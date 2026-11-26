@@ -169,6 +169,11 @@ pub enum Pending {
     Seen { threads: Vec<i64>, seen: bool },
     Flagged { threads: Vec<i64>, flagged: bool },
     Undo { token: String },
+    /// `search` (`/`, section 8.3): the query, to drop a stale answer.
+    Search { query: String },
+    /// `get_attachment` (section 7.3): `open` asks to open the file with the
+    /// default app (local); otherwise it is saved to ~/Downloads.
+    Attachment { id: i64, filename: String, open: bool },
     Other,
 }
 
@@ -192,19 +197,28 @@ pub struct MenuRow {
     pub label: String,
 }
 
-/// A picker (`@`, and `/` `f` in phase 4): a line of query on top, a filtered
-/// list below (section 7.4).
+/// A picker (`@`, `/`, `f`, `l`): a line of query on top, a filtered list
+/// below (section 7.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickerState {
     pub kind: PickerKind,
     pub query: String,
     pub entries: Vec<(String, String)>,
     pub selected: usize,
+    /// While editing the value of an attribute row (`f`): the attribute's
+    /// key — the query line then holds the value, not a filter on the rows.
+    pub editing: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerKind {
     Accounts,
+    /// `/`: the full-text search line (section 8.3); no rows, enter searches.
+    Search,
+    /// `f`: the attribute selector (ui.md, « Sélecteur d'attributs »).
+    Attributes,
+    /// `l`: the attachments of the open mail (section 7.3).
+    Attachments,
 }
 
 /// What is open on top of the mail screen (section 7.4).
@@ -270,6 +284,10 @@ pub struct State {
     last_account_error: Option<String>,
     /// The last keymap error shown, once (section 6.1).
     last_keymap_error: Option<String>,
+    /// Whether the TUI runs on the Mac itself (not over SSH): the actions
+    /// that touch the Mac's screen are local only (section 9). Set by the
+    /// loop from `SSH_CONNECTION` / `SSH_TTY`.
+    pub local: bool,
 }
 
 /// The state of the "read after one second" rule. `ticks` counts the
@@ -314,6 +332,8 @@ pub enum Input {
     ConnectFailed(String),
     /// The connection died (section 10).
     Lost,
+    /// A message from an effect (a file saved, text copied, a file opened).
+    Note(String),
 }
 
 impl std::fmt::Debug for Input {
@@ -328,6 +348,7 @@ impl std::fmt::Debug for Input {
             Input::Connected { position, .. } => write!(f, "Connected({position:?})"),
             Input::ConnectFailed(m) => write!(f, "ConnectFailed({m})"),
             Input::Lost => write!(f, "Lost"),
+            Input::Note(m) => write!(f, "Note({m})"),
         }
     }
 }
@@ -345,6 +366,14 @@ pub enum Effect {
     /// Open the sanitized HTML of a mail in the browser (local only,
     /// section 7.3); over SSH the status bar says it instead.
     OpenHtml(String),
+    /// Open a file with the default application (local only, section 9);
+    /// over SSH the state sends `SaveFile` instead.
+    OpenPath(String),
+    /// Copy a file into ~/Downloads, never overwriting (section 7.3).
+    SaveFile { from: String, name: String },
+    /// Copy text to the clipboard: `pbcopy` locally, OSC 52 over SSH
+    /// (section 9).
+    CopyText(String),
     /// Arm a one-second timer; it comes back as `Input::Timer`.
     Timer,
     Quit,
@@ -379,6 +408,7 @@ impl State {
             read: None,
             last_account_error: None,
             last_keymap_error: None,
+            local: true,
         }
     }
 
@@ -647,6 +677,12 @@ pub fn update(state: &mut State, input: Input) -> Vec<Effect> {
         Input::Timer => on_timer(state),
         Input::Response { request, result } => on_response(state, request, result),
         Input::Key(key) => on_key(state, key),
+        Input::Note(message) => {
+            // A message from an effect (a file saved, text copied…).
+            state.status = Some(message);
+            state.touch();
+            Vec::new()
+        }
     }
 }
 
@@ -713,6 +749,13 @@ fn on_choice_key(state: &mut State, key: Key) -> Vec<Effect> {
 fn on_esc(state: &mut State) -> Vec<Effect> {
     match &state.overlay {
         Overlay::None => {
+            if state.list.query.is_some() {
+                // esc leaves the search results, back to the folder's list
+                // (section 8.3).
+                state.list.query = None;
+                state.status = None;
+                return state.load_list().into_iter().collect();
+            }
             if state.layout.columns == Columns::One {
                 if let Some(reader) = &mut state.reader {
                     reader.full = false;
@@ -788,14 +831,37 @@ fn on_picker_key(state: &mut State, key: Key) -> Vec<Effect> {
                 p.selected = p.selected.saturating_sub(1);
             }
         }
-        Some("picker.choose") => {
+        Some("picker.choose") | Some("picker.choose_alt") => {
+            let alt = action == Some("picker.choose_alt");
+            // The search line (`/`) has no rows: enter runs the query
+            // (section 8.3).
+            let search_query = match &state.overlay {
+                Overlay::Picker(p) if p.kind == PickerKind::Search => Some(p.query.trim().to_string()),
+                _ => None,
+            };
+            if let Some(query) = search_query {
+                state.overlay = Overlay::None;
+                if query.is_empty() {
+                    return Vec::new();
+                }
+                state.list.query = Some(query.clone());
+                state.status = Some(strings::search_query(&query));
+                return vec![state.call(method::SEARCH, json!({ "query": query, "limit": 100 }), Pending::Search { query })];
+            }
+            // The attribute selector stays open while choosing: the chips of
+            // the status bar follow each choice (ui.md, « Sélecteur
+            // d'attributs »).
+            if matches!(&state.overlay, Overlay::Picker(p) if p.kind == PickerKind::Attributes) {
+                return choose_attribute(state);
+            }
             let chosen = match &state.overlay {
                 Overlay::Picker(p) => p.entries.get(p.selected).cloned(),
                 _ => None,
             };
+            let kind = p_kind(state);
             state.overlay = Overlay::None;
             if let Some((value, action)) = chosen {
-                return dispatch_picker(state, p_kind(state), &value, &action);
+                return dispatch_picker(state, kind, &value, &action, alt);
             }
         }
         _ => {
@@ -820,14 +886,19 @@ fn on_picker_key(state: &mut State, key: Key) -> Vec<Effect> {
 
 /// Edits the query of the open picker and recomputes its filtered entries.
 fn edit_picker_query(state: &mut State, edit: impl FnOnce(&mut String)) {
-    let (kind, query) = match &mut state.overlay {
+    let (kind, editing, query) = match &mut state.overlay {
         Overlay::Picker(p) => {
             edit(&mut p.query);
             p.selected = 0;
-            (p.kind, p.query.clone())
+            (p.kind, p.editing.clone(), p.query.clone())
         }
         _ => return,
     };
+    // While editing an attribute's value, the query line holds the value:
+    // the rows stay as they are.
+    if editing.is_some() {
+        return;
+    }
     let entries = picker_entries(state, kind, &query);
     if let Overlay::Picker(p) = &mut state.overlay {
         p.entries = entries;
@@ -855,12 +926,137 @@ fn picker_entries(state: &State, kind: PickerKind, query: &str) -> Vec<(String, 
             entries.retain(|(name, _)| query.is_empty() || name.to_lowercase().contains(&query.to_lowercase()));
             entries
         }
+        // `/` is a pure line: no rows, enter searches.
+        PickerKind::Search => Vec::new(),
+        // `f`: the rows of the attribute selector, ranked by the query.
+        PickerKind::Attributes => crate::filter::attribute_rows(&state.list.filter, query),
+        // `l`: the attachments of the open mail, filtered on the name.
+        PickerKind::Attachments => attachment_entries(state)
+            .into_iter()
+            .filter(|(name, _)| query.is_empty() || crate::filter::fold(name).contains(&crate::filter::fold(query)))
+            .collect(),
+    }
+}
+
+/// The rows of the attachments picker (`l`): one per file of the open
+/// conversation, with its size (section 7.3).
+fn attachment_entries(state: &State) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Some(reader) = &state.reader {
+        if let Some(thread) = &reader.thread {
+            for message in &thread.messages {
+                for att in &message.attachments {
+                    let name = att.filename.clone().unwrap_or_else(|| format!("attachment-{}", att.id));
+                    out.push((format!("📎 {} ({})", name, crate::text::human_size(att.size)), format!("attach.{}", att.id)));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The file name of an attachment of the open mail, for the save.
+fn attachment_filename(state: &State, id: i64) -> Option<String> {
+    state.reader.as_ref()?.thread.as_ref()?.messages.iter().flat_map(|m| &m.attachments).find(|a| a.id == id).map(|a| a.filename.clone().unwrap_or_else(|| format!("attachment-{id}")))
+}
+
+/// Enter on the attribute selector (`f`): a flag row toggles the attribute,
+/// a value row opens its line, "clear" empties the filter; the selector stays
+/// open and the list is reloaded with the new `filter` (section 8.3).
+fn choose_attribute(state: &mut State) -> Vec<Effect> {
+    let (editing, query, action) = match &state.overlay {
+        Overlay::Picker(p) => (p.editing.clone(), p.query.clone(), p.entries.get(p.selected).map(|(_, a)| a.clone())),
+        _ => return Vec::new(),
+    };
+    // Committing a typed value.
+    if let Some(field) = editing {
+        match crate::filter::commit_value(&mut state.list.filter, &field, &query) {
+            Ok(()) => {
+                if let Overlay::Picker(p) = &mut state.overlay {
+                    p.editing = None;
+                    p.query.clear();
+                    p.selected = 0;
+                    p.entries = crate::filter::attribute_rows(&state.list.filter, "");
+                }
+                return state.load_list().into_iter().collect();
+            }
+            Err(e) => {
+                state.status = Some(e);
+                return Vec::new();
+            }
+        }
+    }
+    let Some(action) = action else { return Vec::new() };
+    if action == "attr.clear" {
+        state.list.filter = ThreadFilter::default();
+    } else if let Some(rest) = action.strip_prefix("attr.toggle.") {
+        let mut parts = rest.split('.');
+        let key = parts.next().unwrap_or("");
+        let value = parts.next() == Some("true");
+        let flags = [
+            crate::filter::Flag::Seen,
+            crate::filter::Flag::Flagged,
+            crate::filter::Flag::Attachments,
+            crate::filter::Flag::Answered,
+            crate::filter::Flag::Conversation,
+            crate::filter::Flag::Human,
+        ];
+        if let Some(flag) = flags.iter().find(|f| f.key() == key) {
+            crate::filter::toggle_flag(&mut state.list.filter, *flag, value);
+        }
+    } else if let Some(key) = action.strip_prefix("attr.edit.") {
+        // The value line opens on the current value of the attribute.
+        let current = current_attr_value(&state.list.filter, key);
+        if let Overlay::Picker(p) = &mut state.overlay {
+            p.editing = Some(key.to_string());
+            p.query = current;
+        }
+        return Vec::new();
+    } else {
+        return Vec::new();
+    }
+    // A flag changed or the filter was cleared: refresh the rows (the • / −
+    // marks) and reload the list with the new filter.
+    let query = match &state.overlay {
+        Overlay::Picker(p) => p.query.clone(),
+        _ => String::new(),
+    };
+    if let Overlay::Picker(p) = &mut state.overlay {
+        p.entries = crate::filter::attribute_rows(&state.list.filter, &query);
+    }
+    state.load_list().into_iter().collect()
+}
+
+/// The current value of an attribute, to prefill its line. The multi-value
+/// fields (from, to) start empty: each commit adds one value (`-v` excludes),
+/// prefilling would glue the new value to the old ones.
+fn current_attr_value(filter: &ThreadFilter, key: &str) -> String {
+    match key {
+        "from" | "to" => String::new(),
+        "text" => filter.text.clone().unwrap_or_default(),
+        "subject" => filter.subject.clone().unwrap_or_default(),
+        "after" => filter.after.map(crate::filter::iso_date).unwrap_or_default(),
+        "before" => filter.before.map(crate::filter::iso_date).unwrap_or_default(),
+        "mail_after" => filter.mail_after.map(crate::filter::iso_date).unwrap_or_default(),
+        "mail_before" => filter.mail_before.map(crate::filter::iso_date).unwrap_or_default(),
+        _ => String::new(),
     }
 }
 
 /// Choosing a picker entry.
-fn dispatch_picker(state: &mut State, kind: PickerKind, value: &str, action: &str) -> Vec<Effect> {
+fn dispatch_picker(state: &mut State, kind: PickerKind, value: &str, action: &str, alt: bool) -> Vec<Effect> {
     match kind {
+        PickerKind::Attachments => {
+            // Enter opens the file (locally); the second action (alt-enter)
+            // saves it to ~/Downloads. Over SSH, opening is replaced by
+            // saving (section 9).
+            if let Some(id) = action.strip_prefix("attach.").and_then(|s| s.parse::<i64>().ok()) {
+                let filename = attachment_filename(state, id).unwrap_or_else(|| format!("attachment-{id}"));
+                let open = !alt && state.local;
+                return vec![state.call(method::GET_ATTACHMENT, json!({ "attachment_id": id }), Pending::Attachment { id, filename, open })];
+            }
+            Vec::new()
+        }
         PickerKind::Accounts => {
             if value == "all" {
                 let role = state.scope_role().unwrap_or(FolderRole::Inbox);
@@ -880,6 +1076,9 @@ fn dispatch_picker(state: &mut State, kind: PickerKind, value: &str, action: &st
             }
             state.load_list().into_iter().collect()
         }
+        // Search and attributes are handled in `on_picker_key` (the search
+        // line has no row to choose; the selector stays open).
+        PickerKind::Search | PickerKind::Attributes => Vec::new(),
     }
 }
 
@@ -920,8 +1119,41 @@ fn dispatch(state: &mut State, action: &str, _context: &str) -> Vec<Effect> {
             if state.accounts.len() <= 1 {
                 return Vec::new(); // one account: `@` has no effect (section 8.1)
             }
-            state.overlay = Overlay::Picker(PickerState { kind: PickerKind::Accounts, query: String::new(), entries: picker_entries(state, PickerKind::Accounts, ""), selected: 0 });
+            state.overlay = Overlay::Picker(PickerState { kind: PickerKind::Accounts, query: String::new(), entries: picker_entries(state, PickerKind::Accounts, ""), selected: 0, editing: None });
             Vec::new()
+        }
+        "picker.search" => {
+            state.overlay = Overlay::Picker(PickerState { kind: PickerKind::Search, query: String::new(), entries: Vec::new(), selected: 0, editing: None });
+            Vec::new()
+        }
+        "picker.attributes" => {
+            let entries = crate::filter::attribute_rows(&state.list.filter, "");
+            state.overlay = Overlay::Picker(PickerState { kind: PickerKind::Attributes, query: String::new(), entries, selected: 0, editing: None });
+            Vec::new()
+        }
+        "picker.links" => {
+            let entries = attachment_entries(state);
+            if entries.is_empty() {
+                state.status = Some(strings::NO_ATTACHMENTS.to_string());
+                return Vec::new();
+            }
+            state.overlay = Overlay::Picker(PickerState { kind: PickerKind::Attachments, query: String::new(), entries, selected: 0, editing: None });
+            Vec::new()
+        }
+        "sender.card_or_copy" => {
+            // No Contacts screen in the v1: the copy half of the action
+            // copies the address of the message under the reader's cursor
+            // (section 9).
+            let addr = state
+                .reader
+                .as_ref()
+                .and_then(|r| r.thread.as_ref().map(|t| (r.cursor, t)))
+                .and_then(|(cursor, t)| t.messages.get(cursor))
+                .and_then(|m| m.from_addr.clone());
+            match addr {
+                Some(a) => vec![Effect::CopyText(a)],
+                None => Vec::new(),
+            }
         }
         "view.one_column" => change_layout(state, Columns::One, None, None),
         "view.two_columns" => change_layout(state, Columns::Two, None, None),
@@ -1720,6 +1952,48 @@ fn on_result(state: &mut State, pending: Pending, value: Value) -> Vec<Effect> {
             state.touch();
             Vec::new()
         }
+        Pending::Search { query } => {
+            if state.list.query.as_deref() != Some(query.as_str()) {
+                return Vec::new(); // a stale search: the query changed since
+            }
+            match serde_json::from_value::<nm_api::SearchResult>(value) {
+                Ok(result) => {
+                    // The hits become the rows of the list, so selecting,
+                    // opening and moving work as in a folder list.
+                    state.list.items = result.items.iter().filter_map(hit_summary).collect();
+                    state.list.next_cursor = None;
+                    state.list.request = None;
+                    state.list.selected = 0;
+                    state.status = Some(strings::search_query(&query));
+                    state.touch();
+                    let mut effects = arm_read_timer(state, false);
+                    if let Some(e) = state.load_selected_thread() {
+                        effects.push(e);
+                    }
+                    effects
+                }
+                Err(e) => {
+                    state.status = Some(e.to_string());
+                    Vec::new()
+                }
+            }
+        }
+        Pending::Attachment { filename, open, .. } => match serde_json::from_value::<nm_api::AttachmentFileView>(value) {
+            Ok(file) => {
+                if open {
+                    vec![Effect::OpenPath(file.path)]
+                } else {
+                    // The core's safe name when it gives one, else the name
+                    // the sender gave.
+                    let name = if file.filename.is_empty() { filename } else { file.filename };
+                    vec![Effect::SaveFile { from: file.path, name }]
+                }
+            }
+            Err(e) => {
+                state.status = Some(e.to_string());
+                Vec::new()
+            }
+        },
         Pending::Undo { .. } => {
             state.status = Some(strings::UNDONE.to_string());
             state.dirty.list = true;
@@ -1826,6 +2100,7 @@ pub fn state_json(state: &State) -> Value {
             "correspondent": t.correspondent,
             "unread": t.unread_count > 0,
             "flagged": t.is_flagged,
+            "has_attachments": t.has_attachments,
             "folder_id": t.folder_id,
         })
     });
@@ -1852,6 +2127,36 @@ pub fn state_json(state: &State) -> Value {
         "pending": state.pending.len(),
         "marks": state.marks.len(),
         "undo": state.undo_tokens.len(),
+        "search": state.list.query,
+        "filter": serde_json::to_value(&state.list.filter).unwrap_or(Value::Null),
+    })
+}
+
+/// A search hit as a list row: the thread it belongs to, so selecting,
+/// opening and moving a result work as in a folder list (section 8.3).
+fn hit_summary(hit: &nm_api::SearchHit) -> Option<ThreadSummary> {
+    let id = hit.thread_id?;
+    let who = hit.from_name.clone().or(hit.from_addr.clone()).unwrap_or_default();
+    Some(ThreadSummary {
+        id,
+        subject: hit.subject.clone(),
+        participants: vec![who.clone()],
+        correspondent: Some(who),
+        correspondent_kind: None,
+        last_is_mine: false,
+        // The highlight's `[` `]` markers are stripped: the row shows plain
+        // text.
+        snippet: Some(hit.highlight.replace(['[', ']'], "")),
+        date_last_received: hit.date_received,
+        message_count: 1,
+        unread_count: 0,
+        is_flagged: false,
+        has_attachments: false,
+        returned_from: None,
+        reply_target: None,
+        folder_id: hit.folder_id,
+        date_last_modified: hit.date_received,
+        tags: Vec::new(),
     })
 }
 
@@ -1859,6 +2164,9 @@ impl PickerKind {
     fn kind_name(&self) -> &'static str {
         match self {
             PickerKind::Accounts => "accounts",
+            PickerKind::Search => "search",
+            PickerKind::Attributes => "attributes",
+            PickerKind::Attachments => "attachments",
         }
     }
 }
@@ -1879,6 +2187,7 @@ fn reader_json(state: &State) -> Value {
     state.reader.as_ref().map(|r| json!({
         "open": true, "full": r.full, "thread_id": r.thread_id, "loaded": r.thread.is_some(),
         "subject": r.thread.as_ref().map(|t| t.subject.clone()), "messages": r.thread.as_ref().map(|t| t.messages.len()),
+        "attachments": r.thread.as_ref().map(|t| t.messages.iter().map(|m| m.attachments.len()).sum::<usize>()).unwrap_or(0),
         "cursor": r.cursor, "scroll": r.scroll,
     })).unwrap_or(Value::Null)
 }
@@ -2591,5 +2900,179 @@ mod tests_phase3_quit {
         update(&mut st, Input::Key(Key::char(';')));
         update(&mut st, Input::Key(Key::alt('q')));
         assert!(st.quit);
+    }
+}
+
+#[cfg(test)]
+mod tests_phase4 {
+    use super::tests::*;
+    use super::*;
+    use crate::fake;
+    use nm_api::MessageView;
+    use serde_json::json;
+
+    fn type_str(st: &mut State, s: &str) {
+        for c in s.chars() {
+            update(st, Input::Key(Key::char(c)));
+        }
+    }
+
+    #[test]
+    fn search_runs_on_enter_and_the_hits_become_the_list() {
+        let mut st = booted();
+        update(&mut st, Input::Key(Key::char('/')));
+        let Overlay::Picker(p) = &st.overlay else { panic!("search picker") };
+        assert_eq!(p.kind, PickerKind::Search);
+        type_str(&mut st, "facture");
+        let effects = update(&mut st, Input::Key(Key::parse("enter").unwrap()));
+        let req = match &effects[0] {
+            Effect::Call { request, method: m, params } => {
+                assert_eq!(*m, method::SEARCH);
+                assert_eq!(params["query"], json!("facture"));
+                assert_eq!(params["limit"], json!(100));
+                *request
+            }
+            _ => panic!(),
+        };
+        update(
+            &mut st,
+            ok(req, json!({ "items": [
+                { "message_id": 5, "thread_id": 100, "folder_id": 10, "folder_role": "inbox",
+                  "subject": "La facture", "from_name": "Alice", "from_addr": "alice@example.fr",
+                  "date_received": 1795678245, "highlight": "la [facture] de mars" }
+            ], "as_of": { "epoch": "e", "seq": 1 } })),
+        );
+        assert_eq!(st.list.query.as_deref(), Some("facture"));
+        assert_eq!(st.list.items.len(), 1);
+        assert_eq!(st.list.items[0].id, 100);
+        assert_eq!(st.list.items[0].subject, "La facture");
+        // The `[` `]` markers of the highlight are stripped in the row.
+        assert_eq!(st.list.items[0].snippet.as_deref(), Some("la facture de mars"));
+        assert_eq!(st.status.as_deref(), Some("search: facture"));
+        // esc leaves the results, back to the folder's list.
+        let effects = update(&mut st, Input::Key(Key::parse("esc").unwrap()));
+        assert_eq!(st.list.query, None);
+        assert!(effects.iter().any(|e| matches!(e, Effect::Call { method: m, .. } if *m == method::LIST_THREADS)));
+    }
+
+    #[test]
+    fn the_attribute_selector_filters_the_list_and_stays_open() {
+        let mut st = booted();
+        update(&mut st, Input::Key(Key::char('f')));
+        let Overlay::Picker(p) = &st.overlay else { panic!("attributes picker") };
+        assert_eq!(p.kind, PickerKind::Attributes);
+        assert!(p.entries.iter().any(|(_, a)| a == "attr.toggle.seen.true"));
+        // "un" ranks "Unread" first (seen = false).
+        type_str(&mut st, "un");
+        let Overlay::Picker(p) = &st.overlay else { panic!() };
+        assert_eq!(p.entries[0].1, "attr.toggle.seen.false");
+        let effects = update(&mut st, Input::Key(Key::parse("enter").unwrap()));
+        assert_eq!(st.list.filter.seen, Some(false));
+        // The selector stays open; the list reloads with the filter.
+        assert!(matches!(&st.overlay, Overlay::Picker(_)));
+        assert!(effects.iter().any(|e| matches!(e, Effect::Call { method: m, params, .. } if *m == method::LIST_THREADS && params["filter"]["seen"] == json!(false))));
+        // "clear" empties the filter (the query line still held "un").
+        update(&mut st, Input::Key(Key::parse("backspace").unwrap()));
+        update(&mut st, Input::Key(Key::parse("backspace").unwrap()));
+        type_str(&mut st, "clear");
+        let effects = update(&mut st, Input::Key(Key::parse("enter").unwrap()));
+        assert!(st.list.filter.is_empty());
+        assert!(effects.iter().any(|e| matches!(e, Effect::Call { method: m, .. } if *m == method::LIST_THREADS)));
+    }
+
+    #[test]
+    fn editing_a_value_attribute_commits_it_into_the_filter() {
+        let mut st = booted();
+        update(&mut st, Input::Key(Key::char('f')));
+        type_str(&mut st, "from");
+        let Overlay::Picker(p) = &st.overlay else { panic!() };
+        assert_eq!(p.entries[0].1, "attr.edit.from");
+        update(&mut st, Input::Key(Key::parse("enter").unwrap()));
+        let Overlay::Picker(p) = &st.overlay else { panic!() };
+        assert_eq!(p.editing.as_deref(), Some("from"));
+        type_str(&mut st, "alice");
+        let effects = update(&mut st, Input::Key(Key::parse("enter").unwrap()));
+        assert_eq!(st.list.filter.from, vec!["alice".to_string()]);
+        assert!(effects.iter().any(|e| matches!(e, Effect::Call { method: m, params, .. } if *m == method::LIST_THREADS && params["filter"]["from"] == json!(["alice"]))));
+        // Again, excluded with `-` this time: into not_from.
+        type_str(&mut st, "from");
+        update(&mut st, Input::Key(Key::parse("enter").unwrap()));
+        type_str(&mut st, "-@acme.fr");
+        update(&mut st, Input::Key(Key::parse("enter").unwrap()));
+        assert_eq!(st.list.filter.not_from, vec!["@acme.fr".to_string()]);
+        // A date bound: "after 2026-10-01".
+        type_str(&mut st, "date");
+        update(&mut st, Input::Key(Key::parse("enter").unwrap())); // Conversation date after…
+        type_str(&mut st, "2026-10-01");
+        let effects = update(&mut st, Input::Key(Key::parse("enter").unwrap()));
+        let expected = crate::text::days_from_civil(2026, 10, 1) * 86_400;
+        assert_eq!(st.list.filter.after, Some(expected));
+        assert!(effects.iter().any(|e| matches!(e, Effect::Call { method: m, params, .. } if *m == method::LIST_THREADS && params["filter"]["after"] == json!(expected))));
+    }
+
+    #[test]
+    fn attachments_open_locally_and_save_with_alt_enter_or_over_ssh() {
+        let mut st = booted();
+        // The open thread has one attachment.
+        let reader = st.reader.as_mut().unwrap();
+        let msg = MessageView {
+            attachments: vec![fake::attachment(42, "devis.pdf", 12_000)],
+            has_attachments: true,
+            ..fake::message(1, "Alice", Some("voir ci-joint"), vec![fake::segment("text", "voir ci-joint", 0, false)], true)
+        };
+        reader.thread.as_mut().unwrap().messages = vec![msg];
+        // `l` opens the picker with the file.
+        update(&mut st, Input::Key(Key::char('l')));
+        let Overlay::Picker(p) = &st.overlay else { panic!("attachments picker") };
+        assert_eq!(p.kind, PickerKind::Attachments);
+        assert_eq!(p.entries.len(), 1);
+        assert_eq!(p.entries[0].1, "attach.42");
+        assert!(p.entries[0].0.contains("devis.pdf"));
+        // Enter: get_attachment, then open (local by default).
+        let effects = update(&mut st, Input::Key(Key::parse("enter").unwrap()));
+        let req = match &effects[0] {
+            Effect::Call { request, method: m, params } => {
+                assert_eq!(*m, method::GET_ATTACHMENT);
+                assert_eq!(params["attachment_id"], json!(42));
+                *request
+            }
+            _ => panic!(),
+        };
+        let effects = update(&mut st, ok(req, json!({ "path": "/data/attachments.noindex/a42.pdf", "filename": "devis.pdf", "mime_type": "application/pdf", "size": 12000 })));
+        assert!(matches!(&effects[0], Effect::OpenPath(p) if p == "/data/attachments.noindex/a42.pdf"));
+        // alt-enter: save to Downloads instead.
+        update(&mut st, Input::Key(Key::char('l')));
+        let effects = update(&mut st, Input::Key(Key::parse("alt-enter").unwrap()));
+        let req = match &effects[0] { Effect::Call { request, .. } => *request, _ => panic!() };
+        let effects = update(&mut st, ok(req, json!({ "path": "/data/attachments.noindex/a42.pdf", "filename": "devis.pdf", "mime_type": "application/pdf", "size": 12000 })));
+        assert!(matches!(&effects[0], Effect::SaveFile { name, .. } if name == "devis.pdf"));
+        // Over SSH, enter saves instead of opening (section 9).
+        st.local = false;
+        update(&mut st, Input::Key(Key::char('l')));
+        let effects = update(&mut st, Input::Key(Key::parse("enter").unwrap()));
+        let req = match &effects[0] { Effect::Call { request, .. } => *request, _ => panic!() };
+        let effects = update(&mut st, ok(req, json!({ "path": "/data/attachments.noindex/a42.pdf", "filename": "devis.pdf", "mime_type": "application/pdf", "size": 12000 })));
+        assert!(matches!(&effects[0], Effect::SaveFile { name, .. } if name == "devis.pdf"));
+    }
+
+    #[test]
+    fn ctrl_c_copies_the_address_of_the_message_under_the_cursor() {
+        let mut st = booted();
+        let reader = st.reader.as_mut().unwrap();
+        reader.thread.as_mut().unwrap().messages =
+            vec![fake::message(1, "Alice", Some("hi"), vec![fake::segment("text", "hi", 0, false)], true)];
+        let effects = update(&mut st, Input::Key(Key::parse("ctrl-c").unwrap()));
+        assert!(matches!(&effects[0], Effect::CopyText(a) if a == "alice@example.fr"));
+    }
+
+    #[test]
+    fn state_json_exposes_search_and_filter_for_the_scenarios() {
+        let mut st = booted();
+        update(&mut st, Input::Key(Key::char('f')));
+        type_str(&mut st, "un");
+        update(&mut st, Input::Key(Key::parse("enter").unwrap()));
+        let j = state_json(&st);
+        assert_eq!(j["filter"]["seen"], json!(false));
+        assert_eq!(j["search"], Value::Null);
     }
 }

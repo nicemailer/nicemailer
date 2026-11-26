@@ -19,6 +19,7 @@ How to write it:
 - **Terminal:** A terminal interface, `nicemailer-tui`, lists and reads your mail (docs/tui.md).
 - **Terminal:** In `nicemailer-tui`, the keys of the app's geek theme (`keymap.toml`, translated `cmd-` to `alt-`), the `;` and `v` menus, the folder column (`v3`), the one/three-line list, the status bar position, the accounts (`@`) and the help (`?`); the layout is remembered.
 - **Terminal:** In `nicemailer-tui`, process your mail: the move menu (`m`) and the direct keys, the Quarantine targets, marks and grouped actions, undo (`z`), read / unread (`u` `U`), flag (`I`), the confirmation of a suspect sender, and the "read after one second" rule.
+- **Terminal:** In `nicemailer-tui`, search (`/`) and filter by attributes (`f`, with the chips in the status bar), and handle attachments: open (`l` then Enter) or save to Downloads (`alt-enter`), copy an address (`ctrl-c`, OSC 52 over SSH).
 
 ## 0.3.0 — 2026-11-26
 

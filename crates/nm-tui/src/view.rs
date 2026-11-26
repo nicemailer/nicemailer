@@ -410,13 +410,7 @@ fn first_text(message: &MessageView) -> String {
 }
 
 fn human_size(size: i64) -> String {
-    if size >= 1_000_000 {
-        format!("{:.1} MB", size as f64 / 1_000_000.0)
-    } else if size >= 1_000 {
-        format!("{:.1} kB", size as f64 / 1_000.0)
-    } else {
-        format!("{size} B")
-    }
+    crate::text::human_size(size)
 }
 
 fn draw_reader(state: &State, frame: &mut Frame, area: Rect) {
@@ -441,6 +435,16 @@ fn draw_status_bar(state: &State, frame: &mut Frame, area: Rect) {
         None => "…".into(),
     };
     left.push(Span::styled(format!("; {scope_name}"), Style::default()));
+    // The search in progress (`/`), and the attribute chips (`f`) — the
+    // pastilles of the app, next to the folder (ui.md, « Sélecteur
+    // d'attributs »).
+    if let Some(q) = &state.list.query {
+        left.push(Span::styled(format!("  / {q}"), Style::default().fg(ACCENT)));
+    }
+    let chips = crate::filter::chips(&state.list.filter);
+    if !chips.is_empty() {
+        left.push(Span::styled(format!("  f {}", chips.join(" · ")), Style::default().fg(ACCENT)));
+    }
     if !state.marks.is_empty() {
         left.push(Span::styled(format!("  {}", crate::strings::marked(state.marks.len())), Style::default().fg(ACCENT)));
     }
@@ -523,7 +527,14 @@ fn draw_picker(_state: &State, frame: &mut Frame, area: Rect, p: &crate::state::
         lines.push(Line::from(Span::styled(format!(" {value}"), style)));
     }
     let title = match p.kind {
-        crate::state::PickerKind::Accounts => "accounts",
+        crate::state::PickerKind::Accounts => "accounts".to_string(),
+        crate::state::PickerKind::Search => "search (enter searches, esc cancels)".to_string(),
+        crate::state::PickerKind::Attributes => match &p.editing {
+            // While a value is typed, the line holds it: say which attribute.
+            Some(field) => format!("{field}… (enter applies, esc cancels)"),
+            None => "attributes (enter chooses, esc closes)".to_string(),
+        },
+        crate::state::PickerKind::Attachments => "attachments (enter opens, alt-enter saves)".to_string(),
     };
     let block = Paragraph::new(lines).block(Block::default().title(format!(" {title} ")).borders(Borders::ALL));
     frame.render_widget(block, rect);

@@ -111,6 +111,29 @@ pub fn format_date_time(ts: i64) -> String {
 
 const MONTHS_EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+/// The inverse of `civil_from_days`: days since 1970-01-01 for a civil date
+/// (Howard Hinnant's algorithm).
+pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m as i64 + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// A size in bytes, as shown for an attachment (section 7.3).
+pub fn human_size(size: i64) -> String {
+    if size >= 1_000_000 {
+        format!("{:.1} MB", size as f64 / 1_000_000.0)
+    } else if size >= 1_000 {
+        format!("{:.1} kB", size as f64 / 1_000.0)
+    } else {
+        format!("{size} B")
+    }
+}
+
 /// Days since 1970-01-01 to (year, month, day), UTC (Howard Hinnant's
 /// algorithm, valid for the whole proleptic Gregorian calendar).
 pub fn civil_from_days(z: i64) -> (i64, u32, u32) {

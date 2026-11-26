@@ -153,6 +153,9 @@ pub async fn run_script(script: &Path, data_dir: &Path, start_core: bool) -> any
     let text = std::fs::read_to_string(script).map_err(|e| anyhow::anyhow!("{}: {e}", script.display()))?;
     let commands = parse_script(&text).map_err(|e| anyhow::anyhow!("{}: {e}", script.display()))?;
     let (mut runner, mut mailbox) = Runner::new((80, 24), data_dir.to_path_buf(), start_core);
+    // Script mode: the effects never touch the screen, Downloads or the
+    // clipboard, they only report their message.
+    runner.script = true;
     let mut size = (80u16, 24u16);
     let mut backend = ratatui::backend::TestBackend::new(size.0, size.1);
     let mut terminal = ratatui::Terminal::new(backend.clone())?;

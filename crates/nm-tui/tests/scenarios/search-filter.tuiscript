@@ -1,0 +1,54 @@
+# Search (`/`), attribute filter (`f`) and attachments (`l`), phase 4.
+wait connection = "connected"
+wait list.count >= 10
+# `/` opens the search line; enter runs the query; the list shows the hits.
+key /
+expect overlay.kind = "picker"
+expect overlay.picker = "search"
+key f
+key a
+key c
+key t
+key u
+key r
+key e
+key enter
+wait search != null
+wait list.count >= 1
+snapshot search
+# esc goes back to the folder's list.
+key esc
+expect search = null
+wait list.count >= 10
+# `f`: the attribute selector; "un" + enter filters on unread.
+key f
+expect overlay.picker = "attributes"
+key u
+key n
+key enter
+wait filter.seen = false
+wait list.count >= 1
+snapshot filter-unread
+key esc
+# Only the mails with attachments, then `l` lists the files of the open one.
+key f
+key a
+key t
+key t
+key a
+key c
+key h
+key enter
+wait filter.attachments = true
+key esc
+# Wait for the reloaded list and the reader to hold a mail with a file.
+wait selected.has_attachments = true
+wait reader.attachments >= 1
+key l
+expect overlay.picker = "attachments"
+expect overlay.entries >= 1
+# enter fetches the file and opens it (local); the status bar says so.
+key enter
+wait pending = 0
+snapshot attachment-opened
+key q

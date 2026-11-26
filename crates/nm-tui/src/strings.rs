@@ -65,3 +65,24 @@ pub const QUARANTINE_REFUSED: &str = "In Quarantine, a mail can only be moved or
 pub fn no_command(key: &str) -> String {
     format!("No command {key}")
 }
+
+/// The search (`/`, section 8.3): the query the list shows.
+pub fn search_query(query: &str) -> String {
+    format!("search: {query}")
+}
+/// `l` on a mail without attachments (section 7.3).
+pub const NO_ATTACHMENTS: &str = "No attachment in this mail";
+/// A file was opened with the default app (section 7.3).
+pub fn opened(name: &str) -> String {
+    format!("Opened {name}")
+}
+/// A file was saved (section 7.3).
+pub fn saved_to(path: &str) -> String {
+    format!("Saved to {path}")
+}
+/// Text was copied, locally with `pbcopy` (section 9).
+pub const COPIED: &str = "Copied to the clipboard";
+/// Text was copied over SSH, through OSC 52 (section 9).
+pub const COPIED_OSC52: &str = "Copied to the clipboard (OSC 52)";
+/// Opening a file on the Mac's screen is local only (section 9).
+pub const OPEN_ONLY_LOCAL: &str = "Opening a file is only available on this Mac";

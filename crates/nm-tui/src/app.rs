@@ -39,6 +39,10 @@ pub struct Runner {
     mailbox: mpsc::Sender<Input>,
     /// When each call in flight was sent, for the slow indicator.
     calls: HashMap<u64, Instant>,
+    /// Script mode (`--script`): no file is opened, written or copied, the
+    /// effects only report their message — a scenario never touches the
+    /// user's screen, Downloads or clipboard.
+    pub script: bool,
 }
 
 impl Runner {
@@ -49,7 +53,9 @@ impl Runner {
     pub fn new(size: (u16, u16), data_dir: PathBuf, start_core: bool) -> (Runner, mpsc::Receiver<Input>) {
         let (mailbox, rx) = mpsc::channel(512);
         spawn_connect(data_dir, start_core, mailbox.clone());
-        let runner = Runner { state: State::new(size), core: None, mailbox, calls: HashMap::new() };
+        let mut state = State::new(size);
+        state.local = is_local();
+        let runner = Runner { state, core: None, mailbox, calls: HashMap::new(), script: false };
         (runner, rx)
     }
 
@@ -88,6 +94,9 @@ impl Runner {
                 }
                 Effect::SaveLayout => self.save_layout(),
                 Effect::OpenHtml(html) => self.open_html(html.clone()),
+                Effect::OpenPath(path) => self.open_path(path),
+                Effect::SaveFile { from, name } => self.save_file(from, name),
+                Effect::CopyText(text) => self.copy_text(text),
                 // The one-second read rule: the timer comes back as
                 // `Input::Timer` (ui.md, "Lecture").
                 Effect::Timer => {
@@ -112,8 +121,7 @@ impl Runner {
     /// `h`: the sanitized HTML of the mail in the browser, locally (section
     /// 7.3). Over SSH, the status bar says it instead.
     fn open_html(&mut self, html: String) {
-        let ssh = std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
-        if ssh {
+        if !is_local() {
             self.state.status = Some("HTML view is only available on this Mac".to_string());
             return;
         }
@@ -133,6 +141,103 @@ impl Runner {
     /// Whether a call has been running for more than [`SLOW_CALL`].
     pub fn slow(&self) -> bool {
         self.calls.values().any(|t| t.elapsed() > SLOW_CALL)
+    }
+
+    /// Opens a file with the default application, locally (section 9). In
+    /// script mode nothing is spawned: the scenario only sees the message.
+    fn open_path(&mut self, path: &str) {
+        let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if !self.script {
+            let _ = std::process::Command::new("/usr/bin/open").arg(path).spawn();
+        }
+        let _ = self.mailbox.try_send(Input::Note(strings::opened(&name)));
+    }
+
+    /// Saves a file to ~/Downloads, never overwriting: ` (2)` before the
+    /// extension (section 7.3). In script mode no file is written.
+    fn save_file(&mut self, from: &str, name: &str) {
+        if self.script {
+            let _ = self.mailbox.try_send(Input::Note(strings::saved_to(&format!("~/Downloads/{name}"))));
+            return;
+        }
+        let dir = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("/tmp")).join("Downloads");
+        let _ = std::fs::create_dir_all(&dir);
+        let dest = dir.join(unique_name(name, &|candidate| dir.join(candidate).exists()));
+        match std::fs::copy(from, &dest) {
+            Ok(_) => {
+                let _ = self.mailbox.try_send(Input::Note(strings::saved_to(&dest.to_string_lossy())));
+            }
+            Err(e) => {
+                let _ = self.mailbox.try_send(Input::Note(format!("Save failed: {e}")));
+            }
+        }
+    }
+
+    /// Copies text to the clipboard: `pbcopy` locally, OSC 52 over SSH when
+    /// the terminal accepts it (section 9).
+    fn copy_text(&mut self, text: &str) {
+        if self.script {
+            let _ = self.mailbox.try_send(Input::Note(strings::COPIED.to_string()));
+            return;
+        }
+        if is_local() {
+            if let Ok(mut child) = std::process::Command::new("/usr/bin/pbcopy").stdin(std::process::Stdio::piped()).spawn() {
+                use std::io::Write;
+                if let Some(stdin) = child.stdin.as_mut() {
+                    let _ = stdin.write_all(text.as_bytes());
+                }
+                let _ = child.wait();
+            }
+            let _ = self.mailbox.try_send(Input::Note(strings::COPIED.to_string()));
+        } else {
+            use std::io::Write;
+            let mut out = std::io::stdout();
+            let _ = out.write_all(&crate::osc::osc52_clipboard(text));
+            let _ = out.flush();
+            let _ = self.mailbox.try_send(Input::Note(strings::COPIED_OSC52.to_string()));
+        }
+    }
+}
+
+/// Whether the TUI runs on the Mac itself, not over SSH (section 9):
+/// `SSH_CONNECTION` or `SSH_TTY` present means a remote session.
+pub fn is_local() -> bool {
+    std::env::var_os("SSH_CONNECTION").is_none() && std::env::var_os("SSH_TTY").is_none()
+}
+
+/// The name to save `name` under, without overwriting an existing file:
+/// `devis.pdf`, then `devis (2).pdf`, `devis (3).pdf`… (ui.md, « Pièces
+/// jointes »). `exists` answers for a candidate name.
+pub fn unique_name(name: &str, exists: &dyn Fn(&str) -> bool) -> String {
+    if !exists(name) {
+        return name.to_string();
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+        _ => (name.to_string(), String::new()),
+    };
+    for i in 2..1000 {
+        let candidate = format!("{stem} ({i}){ext}");
+        if !exists(&candidate) {
+            return candidate;
+        }
+    }
+    format!("{stem} (copy){ext}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unique_name_never_overwrites() {
+        let existing = ["devis.pdf", "devis (2).pdf"];
+        let exists = |c: &str| existing.contains(&c);
+        assert_eq!(unique_name("devis.pdf", &exists), "devis (3).pdf");
+        assert_eq!(unique_name("rapport", &exists), "rapport");
+        assert_eq!(unique_name("archive.tar.gz", &|c| c == "archive.tar.gz"), "archive.tar (2).gz");
+        // A dot at the start is not an extension.
+        assert_eq!(unique_name(".env", &|c| c == ".env"), ".env (2)");
     }
 }
 

@@ -11,8 +11,10 @@
 pub mod app;
 pub mod core;
 pub mod fake;
+pub mod filter;
 pub mod keymap;
 pub mod keys;
+pub mod osc;
 pub mod script;
 pub mod state;
 pub mod strings;

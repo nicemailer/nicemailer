@@ -46,6 +46,18 @@ The layout choices are remembered in `tui-state.json`, next to the `data-dir` fi
 - `u` / `U` mark unread / read, `I` flags, on the marks or the selected mail.
 - Reading rule: a mail you select yourself is marked read after one second on it; a mail selected on its own (opening a list) only when you leave it after one second. When the selected mail leaves the list (moved, or no longer matching a filter), the selection goes to the next one still there, never back to the top.
 
+## Search and filters
+
+- `/` opens the search line; Enter calls `search` and the list shows the hits (subject, correspondent, date; opening one reads its conversation); the status bar shows the query (`/ facture`); `esc` goes back to the folder's list.
+- `f` opens the attribute selector: the same attributes as the app (unread/read, flagged, attachments, my reply, conversations, human/robot, From…, To…, Text…, Subject…, conversation and mail dates), typed text ranks the rows as in the app, Enter toggles the highlighted row (the active value is marked `•`, its opposite `−`) and the selector stays open; a value row opens its line — Enter commits it into the `filter` sent to `list_threads` exactly as the app builds it, `-value` excludes (into `not_from` / `not_to`), dates are `after YYYY-MM-DD` / `before YYYY-MM-DD`. "Clear all attributes" empties the filter. The active attributes show as chips in the status bar (`f unread · de: alice`).
+- Tags and groups are not selectable in this version (v1 limits).
+
+## Attachments
+
+- An unfolded mail lists its files, one line each (📎 name, size); the list row shows 📎 when the mail has some (on a wide enough list).
+- `l` opens the mail's attachment picker. Enter fetches the file (`get_attachment`) and opens it with the default app; `alt-enter` saves it to `~/Downloads`, never overwriting (`devis (2).pdf`), with the path in the status bar. Over SSH, Enter saves instead of opening.
+- `ctrl-c` on the reader copies the address of the message under the cursor: `pbcopy` locally, OSC 52 over SSH (when the terminal accepts it).
+
 ## Keys
 
 The keys are the app's, read from the core's `keymap.toml` with `keymap_get` (at startup and at each change), in the canonical notation — the same file, the same contexts, the same menus (`;` `v` `@`…), so someone who knows the geek theme uses the TUI without reading help. `nicemailer-tui --keys` prints the keys in effect and exits.
@@ -62,4 +74,4 @@ The TUI runs on the Mac itself, in Terminal or over SSH to that Mac. Opening a f
 
 ## Limits of this version
 
-Reading, navigating, the folder column, the menus, the accounts (`@` with several accounts opens on the unified "all", Inbox) and processing (moves, Quarantine, marks, undo, read / flag) are in. Search (`/`), attribute filters (`f`), attachments, and replying come next. An action of the app that the terminal does not do yet says "Not available in the terminal yet" in the status bar, and does not appear in the help.
+Reading, navigating, the folder column, the menus, the accounts (`@` with several accounts opens on the unified "all", Inbox), processing (moves, Quarantine, marks, undo, read / flag), search (`/`), attribute filters (`f`) and attachments (open, save, copy) are in. Replying (`r` `R` `F` `c`) comes next. An action of the app that the terminal does not do yet says "Not available in the terminal yet" in the status bar, and does not appear in the help.

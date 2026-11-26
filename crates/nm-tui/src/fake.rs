@@ -183,6 +183,17 @@ pub fn pos() -> Position {
     Position { epoch: "e1".into(), seq: 1 }
 }
 
+/// An attachment of a fake message.
+pub fn attachment(id: i64, filename: &str, size: i64) -> nm_api::AttachmentView {
+    nm_api::AttachmentView {
+        id,
+        filename: Some(filename.into()),
+        mime_type: "application/pdf".into(),
+        size,
+        readable: true,
+    }
+}
+
 use nm_api::{AddressView, MessageView, SegmentView};
 
 pub fn segment(kind: &str, text: &str, depth: u8, hidden: bool) -> SegmentView {
@@ -255,6 +266,7 @@ pub fn keymap_view() -> KeymapView {
                     ("J", "list.mark_down"), ("K", "list.mark_up"), ("cmd-a", "list.mark_all"),
                     ("r", "compose.reply_all"), ("c", "compose.new"),
                     ("/", "picker.search"), ("f", "picker.attributes"), ("@", "picker.accounts"),
+                    ("l", "picker.links"), ("ctrl-c", "sender.card_or_copy"),
                     ("v", "menu.view"),
                 ]),
             ),
@@ -266,7 +278,7 @@ pub fn keymap_view() -> KeymapView {
                 ]),
             ),
             ("menu_navigation", bindings(&[("down", "menu.next"), ("up", "menu.previous"), ("enter", "menu.choose"), ("cmd-enter", "menu.choose_alt")])),
-            ("picker", bindings(&[("down", "picker.next"), ("up", "picker.previous"), ("enter", "picker.choose")])),
+            ("picker", bindings(&[("down", "picker.next"), ("up", "picker.previous"), ("enter", "picker.choose"), ("cmd-enter", "picker.choose_alt")])),
             ("line_edit", bindings(&[("ctrl-a", "line.start"), ("cmd-left", "line.start"), ("home", "line.start"), ("alt-left", "line.word_left")])),
             ("choice", bindings(&[("down", "choice.next"), ("up", "choice.previous"), ("enter", "choice.choose")])),
             ("compose", bindings(&[("cmd-enter", "compose.send"), ("cmd-shift-enter", "compose.file_and_send"), ("cmd-esc", "compose.abandon"), ("cmd-alt-f", "compose.from"), ("tab", "compose.next_field"), ("shift-tab", "compose.previous_field")])),
