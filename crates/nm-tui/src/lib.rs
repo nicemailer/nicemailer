@@ -11,6 +11,7 @@
 pub mod app;
 pub mod core;
 pub mod fake;
+pub mod keymap;
 pub mod keys;
 pub mod script;
 pub mod state;
@@ -87,9 +88,10 @@ pub fn main() -> ExitCode {
     ExitCode::from(code)
 }
 
-/// `--keys`: reads the keymap from the core and prints it, one context per
-/// block, in the canonical notation. The translation to the terminal's keys
-/// (`cmd-` → `alt-`, collisions) is documented in `docs/tui.md`.
+/// `--keys`: reads the keymap from the core and prints the keys in effect
+/// after translation for the terminal (`cmd-` → `alt-`, section 6.2), with
+/// the collisions removed and the ambiguous keys marked, then exits — useful
+/// for support and tests.
 async fn run_keys(data_dir: &std::path::Path) -> u8 {
     let client = match nm_client::Client::connect_once(data_dir, "tui").await {
         Ok(c) => c,
@@ -105,22 +107,31 @@ async fn run_keys(data_dir: &std::path::Path) -> u8 {
             return 1;
         }
     };
-    for (context, bindings) in &keymap.contexts {
+    let km = crate::keymap::Keymap::from_view(&keymap);
+    for (context, bindings) in &km.contexts {
         println!("[{context}]");
         for binding in bindings {
-            println!("{} = \"{}\"", binding.key, binding.action);
+            let modern = if binding.needs_modern_terminal { "  # needs a modern terminal" } else { "" };
+            println!("{} = \"{}\"{}", binding.key.to_canonical(), binding.action, modern);
         }
         println!();
     }
-    for menu in &keymap.menus {
+    for menu in &km.menus {
         println!("[menu.{}]", menu.name);
         for entry in &menu.entries {
-            println!("{} = \"{}\"", entry.key, entry.action);
+            let modern = if entry.needs_modern_terminal { "  # needs a modern terminal" } else { "" };
+            println!("{} = \"{}\"{}", entry.key.to_canonical(), entry.action, modern);
         }
         println!();
     }
-    if let Some(error) = &keymap.error {
-        eprintln!("keymap.toml refused: line {}: {}", error.line.unwrap_or(0), error.message);
+    if !km.collisions.is_empty() {
+        println!("# collisions removed (the native key wins, section 6.2):");
+        for (context, key, action) in &km.collisions {
+            println!("#   [{context}] {key} = \"{action}\"");
+        }
+    }
+    if let Some(error) = &km.error {
+        eprintln!("keymap.toml refused: {error}");
     }
     0
 }

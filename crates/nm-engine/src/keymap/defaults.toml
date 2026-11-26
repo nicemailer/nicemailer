@@ -12,6 +12,7 @@ version = 1
 ";" = "menu.goto"                             # go to a folder or a screen
 "?" = "help.show"                             # the list of keys
 z = "undo.last"                               # undo the last move or decision
+q = "app.quit"                                # quit (the terminal's q; the app quits with cmd-q)
 
 [mail]
 j = "list.down"                               # next mail

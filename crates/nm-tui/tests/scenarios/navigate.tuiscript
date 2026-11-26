@@ -1,0 +1,49 @@
+# Navigation and keyboard, phase 2: the `;` menu and the virtual folders,
+# the `v` menu (columns, list rows, status bar), the help.
+wait connection = "connected"
+wait list.count >= 10
+# The goto menu opens with `;`; `a` goes to the Archive.
+key ;
+expect overlay.kind = "menu"
+expect overlay.menu = "goto"
+key a
+wait scope.kind = "folder"
+expect scope.role = "archive"
+wait list.count >= 1
+# `e` in the goto menu: Everything.
+key ;
+key e
+wait scope.kind = "virtual"
+wait list.count >= 10
+# The view menu: three columns, three-line rows, status bar on top.
+key v
+key 3
+expect layout.columns = "three"
+key v
+key l
+expect layout.list_rows = "three"
+key v
+key s
+expect layout.status_bar = "top"
+snapshot navigate
+# The help, then back.
+key ?
+expect overlay.kind = "help"
+key esc
+expect overlay = "none"
+# The status bar cycles: top -> hidden -> bottom.
+key v
+key s
+key v
+key s
+expect layout.status_bar = "bottom"
+# Back to two columns and one line; the status bar stays at the bottom.
+key v
+key 2
+key v
+key l
+expect layout.columns = "two"
+expect layout.list_rows = "one"
+expect layout.status_bar = "bottom"
+snapshot back-to-two-columns
+key q

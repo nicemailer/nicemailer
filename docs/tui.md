@@ -19,29 +19,37 @@ When no core answers, the TUI says so with the command to start one (`nicemailer
 
 ## Layout
 
-The geek skeleton ([geek-ui.md](geek-ui.md), "Layout"):
+The geek skeleton ([geek-ui.md](geek-ui.md), "Layout"), through the `v` (view) menu:
 
-- `2` (the default): the list on the left (a third of the width), the reading pane on the right, a vertical filet between them.
-- `1`: the list alone; Enter reads the selected mail in the whole window, `j` / `k` go to the next / previous mail, Esc goes back to the list.
+- `v 2` (the default): the list on the left (a third of the width in one line per mail, a quarter in three), the reading pane on the right, a vertical filet between them.
+- `v 1`: the list alone; Enter reads the selected mail in the whole window, `j` / `k` go on, Esc goes back to the list.
+- `v 3`: the folder column on the left, titled by the current view (`all` or the account's name), with the unread counts.
+- `v l`: the list on one line per mail (columns: dot, date, person, paperclip, subject, count, flag) or on three (person and date; subject, folder, count; the beginning of the last message, dimmed).
+- `v s`: the status bar at the bottom (the default), on top, or hidden.
 
-The status bar at the bottom shows the folder (`; Inbox`), the messages on the right, and a reminder of `?`. The terminal must be at least 60×15; below that the TUI only says "Terminal too small (60×15 minimum)" and resumes when it grows again.
+The layout choices are remembered in `tui-state.json`, next to the `data-dir` file of the default data directory (written atomically; an unreadable file gives the defaults). The status bar shows the view (`@ all` with several accounts), the folder (`; Inbox`), the messages on the right, and a reminder of `?`. The terminal must be at least 60×15; below that the TUI only says "Terminal too small (60×15 minimum)" and resumes when it grows again.
 
 ## Reading
 
-- `j` / `k` (or the arrows) move in the list; the mail under the cursor is read in the reading pane. The list is paginated: the next page is fetched when the selection nears the end of what is loaded.
-- Messages of a conversation are folded on one line, except the latest and the unread ones. The quoted text the core hides shows as "… quoted text (12 lines)". A body not downloaded yet shows "Downloading…" until the core announces it. A mail whose sender fails authentication shows a red warning under the header.
+- `j` / `k` (or the arrows), `ctrl-d` / `ctrl-u` (half pages) move in the list; the mail under the cursor is read in the reading pane. The list is paginated: the next page is fetched when the selection nears the end of what is loaded.
+- In the reader: `ctrl-f` / `space` and `ctrl-b` scroll by pages, `ctrl-j` / `ctrl-k` move from message to message, Enter unfolds / folds the message under the cursor, `T` unfolds or folds all of them.
+- Messages of a conversation are folded on one line, except the latest and the unread ones. The quoted text the core hides shows as "… quoted text (12 lines)". A body not downloaded yet shows "Downloading…" until the core announces it. A mail whose sender fails authentication shows a red warning under the header. `h` opens the mail's HTML in the browser (locally only; over SSH the status bar says so).
 - Colors are the terminal's ANSI 16, plus bold, dim and reversed; nothing relies on color alone (the unread dot is `●`, the flag `⚑`). Text is cut with `…` at the exact column, so accents, emoji and CJK never shift the columns.
 
-## Keys in this first version
+## Keys
 
-`j` `k` (or `↑` `↓`): next / previous mail · `1` / `2`: one / two columns · Enter: read the mail (full screen in one column) · Esc: back · `alt-r`: reload the list · `q` or `alt-q`: quit. The full keymap, read from the core's `keymap.toml` like the app's, with the `cmd-` keys translated to `alt-`, comes with the next versions; `nicemailer-tui --keys` prints the keymap the core gives.
+The keys are the app's, read from the core's `keymap.toml` with `keymap_get` (at startup and at each change), in the canonical notation — the same file, the same contexts, the same menus (`;` `v` `@`…), so someone who knows the geek theme uses the TUI without reading help. `nicemailer-tui --keys` prints the keys in effect and exits.
 
-On macOS, make sure your terminal sends the Option key as Alt ("Use Option as Meta key" in Terminal.app and iTerm2, the default in Ghostty, WezTerm and kitty), or the `alt-` keys will type special characters.
+A terminal receives no ⌘: every `cmd-` key is translated to `alt-` (`cmd-enter` → `alt-enter`, `cmd-shift-enter` → `alt-shift-enter`, `cmd-alt-f` → `alt-f`). When the translated key is already bound in the same context, the native binding wins and the translation is dropped (for example `cmd-left` in a text line would be `alt-left`, already "previous word": the line keeps `ctrl-a` and `home`); `--keys` lists the dropped ones. Without the kitty keyboard protocol, a few pairs of keys send the same bytes (`ctrl-i`/Tab, `ctrl-m`/Enter, `ctrl-h`/⌫, `ctrl-shift-c`/`ctrl-c`): the named key wins and the help marks the other `*` ("needs a modern terminal"); with the protocol, the TUI enables it and `esc` answers at once.
+
+`?` opens the help of the current context: the keys in effect with their action, the ambiguous ones marked, and a permanent line about the macOS Option key. On macOS, make sure your terminal sends Option as Alt ("Use Option as Meta key" in Terminal.app and iTerm2; the default in Ghostty, WezTerm and kitty), or the `alt-` keys type special characters.
+
+`esc` goes back (closes a menu, a picker, the help, the full-screen mail). `q` and `alt-q` quit (the new `app.quit` action, `q` in `normal`; in the app, ⌘Q stays the quit key and `q` does nothing).
 
 ## Over SSH
 
 The TUI runs on the Mac itself, in Terminal or over SSH to that Mac. Opening a file on the Mac's screen is only done when running locally; over SSH, the TUI says so in the status bar.
 
-## Limits of this first version
+## Limits of this version
 
-Reading and navigating only: filing (the `m` menu, Quarantine), search and filters, attachments, replying, the folder column and the menus come next, in the same order as the app's geek theme. An action of the app that the terminal does not do yet says "Not available in the terminal yet" in the status bar.
+Reading, navigating, the folder column, the menus and the accounts (`@` with several accounts opens on the unified "all", Inbox) are in. Filing (the `m` menu, Quarantine), search (`/`) and attribute filters (`f`), attachments, and replying come next. An action of the app that the terminal does not do yet says "Not available in the terminal yet" in the status bar, and does not appear in the help.

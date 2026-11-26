@@ -1,0 +1,48 @@
+---
+source: crates/nm-tui/src/view.rs
+expression: out
+---
+● 07:30    Alice    À propos du …│À propos du devis pour la rénovation
+  07:30    A┌ ? ──────────────────────────────────────────────────────────────────────┐
+● 07:30    A│Keys                                                                     │
+            │j down         Next mail                                                 │ demandé.
+            │k up           Previous mail                                             │
+            │ctrl-d         Half page down                                            │
+            │ctrl-u         Half page up                                              │
+            │ctrl-j         Next message                                              │
+            │ctrl-k         Previous message                                          │
+            │enter          Open                                                      │
+            │space          Open / page down                                          │
+            │ctrl-f         Page down                                                 │
+            │ctrl-b         Page up                                                   │
+            │shift-t        Unfold / fold all                                         │
+            │h              Text / HTML                                               │
+            │m              Move to…                                                  │
+            │d              Done (archive)                                            │
+            │u              Read / unread                                             │
+            │shift-i        Flag                                                      │
+            │r              Reply to all                                              │
+            │c              New mail                                                  │
+            │/              Search…                                                   │
+            │f              Filter…                                                   │
+            │@              Accounts…                                                 │
+            │v              View…                                                     │
+            │;              Go to folder…                                             │
+            │?              Help                                                      │
+            │z              Undo                                                      │
+            │q              Quit                                                      │
+            │ctrl-alt-f     window full_screen                                        │
+            │alt-r          Reload                                                    │
+            │                                                                         │
+            │* needs a terminal with the kitty keyboard protocol                      │
+            │On macOS, set Option as Meta key in your terminal (Terminal.app, iTerm2) │
+            └─────────────────────────────────────────────────────────────────────────┘
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+ ; Inbox                                                                                         ?

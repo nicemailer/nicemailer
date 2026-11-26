@@ -224,3 +224,70 @@ pub fn message(id: i64, from: &str, body: Option<&str>, segments: Vec<SegmentVie
         link: String::new(),
     }
 }
+
+use nm_api::{KeyBinding, KeymapMenu, KeymapView};
+
+fn bindings(list: &[(&str, &str)]) -> Vec<KeyBinding> {
+    list.iter().map(|(k, a)| KeyBinding { key: k.to_string(), action: a.to_string() }).collect()
+}
+
+/// A keymap close to the defaults, for the tests of the routing.
+pub fn keymap_view() -> KeymapView {
+    KeymapView {
+        path: "/tmp/keymap.toml".into(),
+        exists: true,
+        contexts: [
+            ("everywhere", bindings(&[("ctrl-cmd-f", "window.full_screen"), ("cmd-r", "app.reload")])),
+            ("normal", bindings(&[(";", "menu.goto"), ("?", "help.show"), ("z", "undo.last"), ("q", "app.quit")])),
+            (
+                "mail",
+                bindings(&[
+                    ("j", "list.down"), ("down", "list.down"),
+                    ("k", "list.up"), ("up", "list.up"),
+                    ("ctrl-d", "list.half_page_down"), ("ctrl-u", "list.half_page_up"),
+                    ("ctrl-j", "message.next"), ("ctrl-k", "message.previous"),
+                    ("enter", "mail.open"), ("space", "reader.open_or_page_down"),
+                    ("ctrl-f", "reader.page_down"), ("ctrl-b", "reader.page_up"),
+                    ("T", "reader.toggle_all"),
+                    ("h", "view.toggle_html"),
+                    ("m", "menu.move"), ("d", "mail.archive"), ("u", "mail.toggle_seen"),
+                    ("I", "mail.toggle_flag"),
+                    ("r", "compose.reply_all"), ("c", "compose.new"),
+                    ("/", "picker.search"), ("f", "picker.attributes"), ("@", "picker.accounts"),
+                    ("v", "menu.view"),
+                ]),
+            ),
+            ("menu_navigation", bindings(&[("down", "menu.next"), ("up", "menu.previous"), ("enter", "menu.choose"), ("cmd-enter", "menu.choose_alt")])),
+            ("picker", bindings(&[("down", "picker.next"), ("up", "picker.previous"), ("enter", "picker.choose")])),
+            ("line_edit", bindings(&[("ctrl-a", "line.start"), ("cmd-left", "line.start"), ("home", "line.start"), ("alt-left", "line.word_left")])),
+            ("choice", bindings(&[("down", "choice.next"), ("up", "choice.previous"), ("enter", "choice.choose")])),
+            ("compose", bindings(&[("cmd-enter", "compose.send"), ("cmd-shift-enter", "compose.file_and_send"), ("cmd-esc", "compose.abandon"), ("cmd-alt-f", "compose.from"), ("tab", "compose.next_field"), ("shift-tab", "compose.previous_field")])),
+        ]
+        .into_iter()
+        .map(|(c, b)| (c.to_string(), b))
+        .collect(),
+        menus: vec![
+            KeymapMenu { name: "goto".into(), builtin: true, entries: bindings(&[
+                ("i", "goto.inbox"), ("t", "goto.todo"), ("w", "goto.waiting"), ("o", "goto.work"),
+                ("a", "goto.archive"), ("s", "goto.sent"), ("r", "goto.drafts"), ("m", "goto.all_mail"),
+                ("q", "goto.quarantine"), ("d", "goto.deleted"), ("x", "goto.junk"), ("b", "goto.banned"),
+                ("e", "goto.everything"),
+            ]) },
+            KeymapMenu { name: "view".into(), builtin: true, entries: bindings(&[
+                ("h", "view.toggle_html"), ("1", "view.one_column"), ("2", "view.two_columns"), ("3", "view.three_columns"),
+                ("l", "view.toggle_list_layout"), ("s", "view.cycle_status_bar"), ("c", "view.sort_received"), ("m", "view.sort_modified"),
+            ]) },
+            KeymapMenu { name: "move".into(), builtin: true, entries: bindings(&[
+                ("i", "move.inbox"), ("t", "move.todo"), ("w", "move.waiting"), ("a", "move.archive"),
+                ("n", "move.newsletter"), ("p", "move.paperwork"), ("q", "move.quarantine"),
+                ("d", "move.deleted"), ("x", "move.junk"), ("b", "move.banned"),
+            ]) },
+        ],
+        error: None,
+        warnings: vec![],
+    }
+}
+
+pub fn keymap_json() -> Value {
+    serde_json::to_value(keymap_view()).unwrap()
+}

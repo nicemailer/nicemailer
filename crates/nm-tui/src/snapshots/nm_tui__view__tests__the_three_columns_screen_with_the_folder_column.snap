@@ -1,0 +1,28 @@
+---
+source: crates/nm-tui/src/view.rs
+expression: out
+---
+perso             ● 07:30    Alice À propos …│À propos du devis pour la rénovation
+ Inbox (2)          07:30    Alice la réunio…│Inbox
+ Archive (2)      ● 07:30    Alice Question …│
+                                             │Alice · Nov 26, 2026 · 07:30  Bonjour, Voici le devis
+                                             │demandé.
+                                             │Moi · Nov 26, 2026 · 07:30
+                                             │Merci !
+                                             │… quoted text (2 lines)
+                                             │
+                                             │
+                                             │
+                                             │
+                                             │
+                                             │
+                                             │
+                                             │
+                                             │
+                                             │
+                                             │
+                                             │
+                                             │
+                                             │
+                                             │
+ ; Inbox                                                                                         ?

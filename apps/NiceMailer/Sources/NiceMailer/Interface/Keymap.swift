@@ -58,6 +58,7 @@ enum KeyAction: String, CaseIterable {
     case textSmaller = "text.smaller"
     case textReset = "text.reset"
     case appReload = "app.reload"
+    case appQuit = "app.quit"
     case menuGoto = "menu.goto"
     case helpShow = "help.show"
     case undoLast = "undo.last"

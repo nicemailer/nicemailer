@@ -17,6 +17,7 @@ How to write it:
 ### Added
 
 - **Terminal:** A terminal interface, `nicemailer-tui`, lists and reads your mail (docs/tui.md).
+- **Terminal:** In `nicemailer-tui`, the keys of the app's geek theme (`keymap.toml`, translated `cmd-` to `alt-`), the `;` and `v` menus, the folder column (`v3`), the one/three-line list, the status bar position, the accounts (`@`) and the help (`?`); the layout is remembered.
 
 ## 0.3.0 — 2026-11-26
 

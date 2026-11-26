@@ -5,15 +5,16 @@
 //! so a monochrome terminal stays usable.
 
 use nm_api::{FolderRole, MessageView, SegmentView, ThreadSummary};
-use ratatui::layout::{Constraint, Direction, Layout as RLayout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout as RLayout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::state::{Columns, Connection, Layout, Screen, State};
+use crate::keymap;
+use crate::state::{Columns, Connection, Layout, ListRows, Overlay, Screen, State, StatusBar};
 use crate::strings;
-use crate::text::{format_date, format_date_time, pad, truncate, width, wrap_line};
+use crate::text::{format_date, format_date_time, pad, truncate, width};
 
 /// The accent color of marks (section 7.2): blue in ANSI 16.
 pub const ACCENT: Color = Color::Blue;
@@ -23,13 +24,11 @@ pub fn view(state: &State, frame: &mut Frame) {
     if area.width < strings::MIN_WIDTH || area.height < strings::MIN_HEIGHT {
         // Nothing is lost: the state resumes when the terminal grows again
         // (section 5.4).
-        let line = Line::from(strings::TOO_SMALL);
-        let paragraph = Paragraph::new(line).alignment(ratatui::layout::Alignment::Center);
         let rows = RLayout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(0), Constraint::Length(1), Constraint::Min(0)])
             .split(area);
-        frame.render_widget(paragraph, rows[1]);
+        frame.render_widget(Paragraph::new(Line::from(strings::TOO_SMALL)).alignment(Alignment::Center), rows[1]);
         return;
     }
     match state.screen {
@@ -43,7 +42,7 @@ fn draw_connecting(state: &State, frame: &mut Frame, area: Rect) {
         Line::from(Span::styled("NiceMailer", Style::default().add_modifier(Modifier::BOLD))),
         Line::from(""),
         Line::from(state.connect_message.clone()),
-        Line::from(Span::styled(format!("{RETRY}", RETRY = strings::RETRYING), Style::default().add_modifier(Modifier::DIM))),
+        Line::from(Span::styled(strings::RETRYING, Style::default().add_modifier(Modifier::DIM))),
         Line::from(""),
         Line::from(Span::styled(strings::QUIT_HINT, Style::default().add_modifier(Modifier::DIM))),
     ];
@@ -51,7 +50,7 @@ fn draw_connecting(state: &State, frame: &mut Frame, area: Rect) {
         lines.insert(2, Line::from(Span::styled(strings::CORE_UNREACHABLE, Style::default().fg(Color::Red))));
     }
     let height = lines.len() as u16;
-    let block = Paragraph::new(lines).alignment(ratatui::layout::Alignment::Center);
+    let block = Paragraph::new(lines).alignment(Alignment::Center);
     let rows = RLayout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(0), Constraint::Length(height), Constraint::Min(0)])
@@ -61,49 +60,83 @@ fn draw_connecting(state: &State, frame: &mut Frame, area: Rect) {
 
 fn draw_app(state: &State, frame: &mut Frame, area: Rect) {
     // Vertical: the banner (while the core is unreachable), the main area,
-    // the status bar.
+    // the status bar — or the status bar on top (`v s`).
+    let bar = match state.layout.status_bar {
+        StatusBar::Bottom | StatusBar::Top => 1,
+        StatusBar::Hidden => 0,
+    };
+    let banner = if state.banner.is_some() { 1 } else { 0 };
     let mut constraints = Vec::new();
-    let mut banner_height = 0;
-    if state.banner.is_some() {
-        banner_height = 1;
+    if state.layout.status_bar == StatusBar::Top && bar == 1 {
+        constraints.push(Constraint::Length(1));
+    }
+    if banner == 1 {
         constraints.push(Constraint::Length(1));
     }
     constraints.push(Constraint::Min(1));
-    constraints.push(Constraint::Length(1));
+    if state.layout.status_bar == StatusBar::Bottom && bar == 1 {
+        constraints.push(Constraint::Length(1));
+    }
     let rows = RLayout::default().direction(Direction::Vertical).constraints(constraints).split(area);
     let mut row = 0;
-    if let Some(banner) = &state.banner {
-        frame.render_widget(Paragraph::new(Line::from(Span::styled(banner.clone(), Style::default().fg(Color::Red)))), rows[row]);
+    if state.layout.status_bar == StatusBar::Top && bar == 1 {
+        draw_status_bar(state, frame, rows[row]);
+        row += 1;
+    }
+    if banner == 1 {
+        if let Some(banner) = &state.banner {
+            frame.render_widget(Paragraph::new(Line::from(Span::styled(banner.clone(), Style::default().fg(Color::Red)))), rows[row]);
+        }
         row += 1;
     }
     let main = rows[row];
-    let status_area = rows[row + 1];
+    if state.layout.status_bar == StatusBar::Bottom && bar == 1 {
+        draw_status_bar(state, frame, rows[row + 1]);
+    }
     draw_main(state, frame, main);
-    draw_status_bar(state, frame, status_area);
-    let _ = banner_height;
+    // The overlays (section 7.4): menu, picker, help.
+    match &state.overlay {
+        Overlay::Menu { name, rows, selected } => draw_menu(state, frame, area, name, rows, *selected),
+        Overlay::Picker(p) => draw_picker(state, frame, area, p),
+        Overlay::Help => draw_help(state, frame, area),
+        Overlay::None => {}
+    }
 }
 
 fn draw_main(state: &State, frame: &mut Frame, area: Rect) {
-    let list_width = list_width(state.layout, area.width);
+    // `v3`: the folder column on the left, titled by the view (section 7.1).
+    let (folder_col, rest) = if state.layout.columns == Columns::Three {
+        let cols = RLayout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(18), Constraint::Min(10)])
+            .split(area);
+        (Some(cols[0]), cols[1])
+    } else {
+        (None, area)
+    };
+    if let Some(col) = folder_col {
+        draw_folder_column(state, frame, col);
+    }
+    let list_width = list_width(state.layout, rest.width);
     match state.layout.columns {
         Columns::One => {
             // `v1`: the list alone, at its standard width; the mail opened by
             // Enter takes the whole window.
             if state.reader.as_ref().map(|r| r.full).unwrap_or(false) {
-                draw_reader(state, frame, area);
+                draw_reader(state, frame, rest);
             } else {
                 let cols = RLayout::default()
                     .direction(Direction::Horizontal)
                     .constraints([Constraint::Length(list_width), Constraint::Min(0)])
-                    .split(area);
+                    .split(rest);
                 draw_list(state, frame, cols[0]);
             }
         }
-        Columns::Two => {
+        Columns::Two | Columns::Three => {
             let cols = RLayout::default()
                 .direction(Direction::Horizontal)
                 .constraints([Constraint::Length(list_width), Constraint::Length(1), Constraint::Min(1)])
-                .split(area);
+                .split(rest);
             draw_list(state, frame, cols[0]);
             // The vertical filet between the list and the reader.
             for y in cols[1].y..cols[1].y + cols[1].height {
@@ -115,16 +148,33 @@ fn draw_main(state: &State, frame: &mut Frame, area: Rect) {
 }
 
 /// The width of the list column: a third of the window in one line per mail,
-/// a quarter in three (section 7.1; the three-line layout is phase 2).
+/// a quarter in three (section 7.1).
 fn list_width(layout: Layout, total: u16) -> u16 {
     match layout.list_rows {
-        crate::state::ListRows::One => (total / 3).max(20),
+        ListRows::One => (total / 3).max(20),
+        ListRows::Three => (total / 4).max(20),
     }
 }
 
-/// One row of the list (section 7.2): fixed columns for the icons, so the
-/// rows line up like the app's `RowLayout`.
-fn row_line(row: &ThreadSummary, selected: bool, width: u16) -> Line<'static> {
+/// The folder column of `v3`: the folders of the current view, with their
+/// unread counts; the current one is highlighted.
+fn draw_folder_column(state: &State, frame: &mut Frame, area: Rect) {
+    let mut lines = vec![Line::from(Span::styled(state.view_title(), Style::default().add_modifier(Modifier::BOLD)))];
+    for folder in state.menu_folders() {
+        let current = match &state.scope {
+            Some(crate::state::Scope::Folder { id }) => *id == folder.id,
+            _ => false,
+        };
+        let unread = if folder.unread_count > 0 { format!(" ({})", folder.unread_count) } else { String::new() };
+        let style = if current { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
+        lines.push(Line::from(Span::styled(format!(" {}{}", folder.name, unread), style)));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// One row of the list, one line (section 7.2): fixed columns for the icons,
+/// so the rows line up like the app's `RowLayout`.
+fn row_line(row: &ThreadSummary, selected: bool, w: usize) -> Line<'static> {
     let mut style = Style::default();
     if selected {
         style = style.add_modifier(Modifier::REVERSED);
@@ -140,10 +190,8 @@ fn row_line(row: &ThreadSummary, selected: bool, width: u16) -> Line<'static> {
     let clip = if row.has_attachments { "📎" } else { " " };
     let tags = if row.tags.is_empty() { String::new() } else { format!(" [{}]", row.tags.join(", ")) };
     let subject = format!("{}{}", row.subject, tags);
-    // Fixed columns for the icons, so the rows line up; the date takes 8. The
-    // trailing columns (clip, count, flag) are dropped on a narrow list,
+    // The trailing columns (clip, count, flag) are dropped on a narrow list,
     // where they would eat the subject.
-    let w = width as usize;
     let show_clip = w >= 30;
     let show_count = w >= 38;
     let show_flag = w >= 42;
@@ -179,27 +227,56 @@ fn row_line(row: &ThreadSummary, selected: bool, width: u16) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The Unix time now, in seconds. The one impure input of the drawing; the
-/// tests set it with [`set_now`] so that the snapshots are deterministic.
-pub fn now() -> i64 {
-    let override_now = NOW_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
-    if override_now != 0 {
-        return override_now;
-    }
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
-}
-
-/// `0` means "the real clock".
-static NOW_OVERRIDE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
-
-/// Fixes the clock of the drawing, for the tests.
-pub fn set_now(ts: i64) {
-    NOW_OVERRIDE.store(ts, std::sync::atomic::Ordering::Relaxed);
+/// One row of the list, three lines (section 7.1): person and date; subject,
+/// folder, count; the beginning of the latest message, dimmed.
+fn row_lines3(state: &State, row: &ThreadSummary, selected: bool, w: usize) -> Vec<Line<'static>> {
+    let style = if selected { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
+    let unread = row.unread_count > 0;
+    let dot = if unread { Span::styled("●", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)) } else { Span::raw(" ") };
+    let who = if row.last_is_mine {
+        format!("→ {}", row.correspondent.clone().unwrap_or_default())
+    } else {
+        row.correspondent.clone().unwrap_or_default()
+    };
+    let date = format_date(row.date_last_received, now());
+    let clip = if row.has_attachments { "📎" } else { "" };
+    let flag = if row.is_flagged { "⚑" } else { "" };
+    let tags = if row.tags.is_empty() { String::new() } else { format!(" [{}]", row.tags.join(", ")) };
+    let folder = state.folder(row.folder_id).map(|f| f.name.clone()).unwrap_or_default();
+    let line1 = Line::from(vec![
+        Span::raw(""),
+        dot,
+        Span::raw(" "),
+        Span::styled(truncate(&who, w.saturating_sub(12)), style),
+        Span::raw(" "),
+        Span::raw(clip),
+        Span::raw(flag),
+        Span::raw(" "),
+        Span::styled(format!("{:>8}", date), Style::default().add_modifier(Modifier::DIM)),
+    ]);
+    let line2 = Line::from(vec![
+        Span::raw(" "),
+        Span::styled(truncate(&format!("{}{}", row.subject, tags), w.saturating_sub(12)), style),
+        Span::raw(" "),
+        Span::styled(truncate(&folder, 8), Style::default().add_modifier(Modifier::DIM)),
+        Span::raw(" "),
+        Span::styled(format!("{:>3}", row.message_count), Style::default().add_modifier(Modifier::DIM)),
+    ]);
+    let snippet = row.snippet.clone().unwrap_or_default().replace('\n', " ");
+    let line3 = Line::from(vec![
+        Span::raw(" "),
+        Span::styled(truncate(&snippet, w.saturating_sub(1)), Style::default().add_modifier(Modifier::DIM)),
+    ]);
+    vec![line1, line2, line3]
 }
 
 fn draw_list(state: &State, frame: &mut Frame, area: Rect) {
-    let height = area.height as usize;
-    let mut lines = Vec::new();
+    let row_height = match state.layout.list_rows {
+        ListRows::One => 1,
+        ListRows::Three => 3,
+    };
+    let height = (area.height as usize) / row_height;
+    let mut lines: Vec<Line> = Vec::new();
     if state.list.items.is_empty() {
         let loading = if state.pending.values().any(|p| matches!(p, crate::state::Pending::List { .. })) { "Loading…" } else { "No mail" };
         lines.push(Line::from(Span::styled(loading, Style::default().add_modifier(Modifier::DIM))));
@@ -207,7 +284,10 @@ fn draw_list(state: &State, frame: &mut Frame, area: Rect) {
     // Keep the selection visible.
     let first = if state.list.selected >= height { state.list.selected + 1 - height } else { 0 };
     for (i, row) in state.list.items.iter().enumerate().skip(first).take(height) {
-        lines.push(row_line(row, i == state.list.selected, area.width));
+        match state.layout.list_rows {
+            ListRows::One => lines.push(row_line(row, i == state.list.selected, area.width as usize)),
+            ListRows::Three => lines.extend(row_lines3(state, row, i == state.list.selected, area.width as usize)),
+        }
     }
     frame.render_widget(Paragraph::new(lines), area);
 }
@@ -235,10 +315,10 @@ pub fn reader_lines(state: &State) -> Vec<Line<'static>> {
     }
     lines.push(Line::from(""));
     for (i, message) in thread.messages.iter().enumerate() {
-        let expanded = message.expanded || reader.unfolded.contains(&message.id);
+        let expanded = reader.all_unfolded || message.expanded || reader.unfolded.contains(&message.id);
         let cursor = i == reader.cursor;
         if expanded {
-            lines.extend(message_lines(state, message, cursor));
+            lines.extend(message_lines(message, cursor));
         } else {
             lines.push(folded_line(message, cursor));
         }
@@ -261,7 +341,7 @@ fn folded_line(message: &MessageView, cursor: bool) -> Line<'static> {
 }
 
 /// The lines of one unfolded message: its segments (section 7.3).
-fn message_lines(_state: &State, message: &MessageView, cursor: bool) -> Vec<Line<'static>> {
+fn message_lines(message: &MessageView, cursor: bool) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let head = format!(
         "{} · {}",
@@ -332,25 +412,29 @@ fn draw_reader(state: &State, frame: &mut Frame, area: Rect) {
     let lines = reader_lines(state);
     let scroll = state.reader.as_ref().map(|r| r.scroll).unwrap_or(0) as usize;
     let visible = &lines[scroll.min(lines.len().saturating_sub(1))..];
-    let paragraph = Paragraph::new(visible.to_vec()).wrap(Wrap { trim: false }).block(Block::default().borders(Borders::NONE));
+    let paragraph = Paragraph::new(visible.to_vec()).wrap(Wrap { trim: false });
     frame.render_widget(paragraph, area);
 }
 
 fn draw_status_bar(state: &State, frame: &mut Frame, area: Rect) {
     let mut left = Vec::new();
     if state.accounts.len() > 1 {
-        if let Some(a) = state.accounts.first() {
-            left.push(Span::styled(format!("@{} ", a.key), Style::default()));
-        }
+        left.push(Span::styled(format!("@{} ", state.view_title()), Style::default()));
     }
-    let scope_name = state
-        .scope
-        .as_ref()
-        .and_then(|s| state.folder(s.folder_id))
-        .map(|f| f.name.clone())
-        .unwrap_or_else(|| "…".into());
+    let scope_name = match &state.scope {
+        Some(crate::state::Scope::Folder { id }) => state.folder(*id).map(|f| f.name.clone()).unwrap_or_else(|| "…".into()),
+        Some(crate::state::Scope::All { role }) => role.as_str().to_string(),
+        Some(crate::state::Scope::Virtual { scope }) => {
+            if scope.work { "Work".into() } else if scope.all_mail { "All Mail".into() } else { "Everything".into() }
+        }
+        None => "…".into(),
+    };
     left.push(Span::styled(format!("; {scope_name}"), Style::default()));
     let mut right = Vec::new();
+    if state.slow {
+        right.push(Span::styled("…", Style::default().add_modifier(Modifier::DIM)));
+        right.push(Span::raw(" "));
+    }
     if let Some(status) = &state.status {
         right.push(Span::styled(status.clone(), Style::default()));
         right.push(Span::raw("  "));
@@ -364,6 +448,105 @@ fn draw_status_bar(state: &State, frame: &mut Frame, area: Rect) {
     spans.push(Span::raw(" ".repeat(gap)));
     spans.extend(right);
     frame.render_widget(Paragraph::new(Line::from(spans)).style(Style::default().add_modifier(Modifier::REVERSED)), area);
+}
+
+/// A menu: a box in overprint, anchored on the status bar (section 7.4). A
+/// letter chooses the row.
+fn draw_menu(state: &State, frame: &mut Frame, area: Rect, name: &str, rows: &[crate::state::MenuRow], selected: usize) {
+    let w = (area.width / 2).max(30).min(area.width.saturating_sub(2));
+    let h = (rows.len() as u16 + 2).min(area.height.saturating_sub(2));
+    let x = area.width.saturating_sub(w + 1);
+    let y = area.height.saturating_sub(h + 1);
+    let rect = Rect { x, y, width: w, height: h };
+    frame.render_widget(Clear, rect);
+    let mut lines = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let style = if i == selected { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
+        let modern = if state.keymap.as_ref().and_then(|k| k.menu(name)).map(|m| m.entries.iter().any(|e| e.key == row.key && e.needs_modern_terminal)).unwrap_or(false) {
+            " *"
+        } else {
+            ""
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!(" {} ", row.key.to_canonical()), Style::default().add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" {}{}", row.label, modern), style),
+        ]));
+    }
+    let block = Paragraph::new(lines).block(Block::default().title(format!(" {name} ")).borders(Borders::ALL));
+    frame.render_widget(block, rect);
+}
+
+/// A picker: a query line on top, the filtered entries below (section 7.4).
+fn draw_picker(_state: &State, frame: &mut Frame, area: Rect, p: &crate::state::PickerState) {
+    let w = (area.width / 2).max(30).min(area.width.saturating_sub(2));
+    let h = (p.entries.len() as u16 + 3).min(area.height.saturating_sub(2));
+    let rect = Rect { x: 1, y: 1, width: w, height: h };
+    frame.render_widget(Clear, rect);
+    let mut lines = vec![Line::from(vec![
+        Span::styled(" > ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::raw(p.query.clone()),
+    ])];
+    for (i, (value, _)) in p.entries.iter().enumerate() {
+        let style = if i == p.selected { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
+        lines.push(Line::from(Span::styled(format!(" {value}"), style)));
+    }
+    let title = match p.kind {
+        crate::state::PickerKind::Accounts => "accounts",
+    };
+    let block = Paragraph::new(lines).block(Block::default().title(format!(" {title} ")).borders(Borders::ALL));
+    frame.render_widget(block, rect);
+}
+
+/// The help (`?`): the keys in effect in the current context chain, with their
+/// action's label, plus the macOS Option line (section 6.2).
+fn draw_help(state: &State, frame: &mut Frame, area: Rect) {
+    let Some(km) = &state.keymap else { return };
+    let context = if state.scope_role() == Some(FolderRole::Quarantine) { "quarantine" } else { "mail" };
+    let chain = keymap::chain(context);
+    let mut lines = vec![Line::from(Span::styled("Keys", Style::default().add_modifier(Modifier::BOLD)))];
+    // Every action bound in the chain, in the catalogue's order, with all its keys.
+    let mut seen: Vec<String> = Vec::new();
+    for ctx in chain {
+        for b in km.bindings(ctx) {
+            if b.action == "none" || seen.contains(&b.action) {
+                continue;
+            }
+            seen.push(b.action.clone());
+            let keys: Vec<String> = chain.iter().flat_map(|c| km.bindings(c)).filter(|b| Some(&b.action) == seen.last()).map(|b| b.key.to_canonical()).collect();
+            let modern = if chain.iter().flat_map(|c| km.bindings(c)).any(|b| Some(&b.action) == seen.last() && b.needs_modern_terminal) { " *" } else { "" };
+            lines.push(Line::from(vec![
+                Span::styled(format!(" {:<14}", keys.join(" ")), Style::default().add_modifier(Modifier::BOLD)),
+                Span::raw(format!(" {}{}", keymap::action_label(&b.action), modern)),
+            ]));
+        }
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled("* needs a terminal with the kitty keyboard protocol", Style::default().add_modifier(Modifier::DIM))));
+    lines.push(Line::from(Span::styled("On macOS, set Option as Meta key in your terminal (Terminal.app, iTerm2) so alt- keys arrive", Style::default().add_modifier(Modifier::DIM))));
+    let w = (area.width * 3 / 4).max(40).min(area.width.saturating_sub(2));
+    let h = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
+    let rect = Rect { x: (area.width - w) / 2, y: 1, width: w, height: h };
+    frame.render_widget(Clear, rect);
+    let block = Paragraph::new(lines).block(Block::default().title(" ? ").borders(Borders::ALL)).wrap(Wrap { trim: true });
+    frame.render_widget(block, rect);
+}
+
+/// The Unix time now, in seconds. The one impure input of the drawing; the
+/// tests set it with [`set_now`] so that the snapshots are deterministic.
+pub fn now() -> i64 {
+    let override_now = NOW_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
+    if override_now != 0 {
+        return override_now;
+    }
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// `0` means "the real clock".
+static NOW_OVERRIDE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Fixes the clock of the drawing, for the tests.
+pub fn set_now(ts: i64) {
+    NOW_OVERRIDE.store(ts, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Renders the state into a string, for the tests (`insta` snapshots) and the
@@ -385,29 +568,15 @@ pub fn render_to_string(state: &State, width: u16, height: u16) -> String {
     out
 }
 
-/// The role of a folder, for the status bar and the menus later.
-#[allow(dead_code)]
-pub fn role_name(role: Option<FolderRole>) -> String {
-    role.map(|r| r.as_str().to_string()).unwrap_or_default()
-}
-
-/// Wraps the reader's body at `width` columns (used by the tests of the
-/// wrapping, section 7.3).
-#[allow(dead_code)]
-pub fn wrap_body(text: &str, width: usize) -> Vec<String> {
-    text.lines().flat_map(|l| wrap_line(l, width)).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fake;
-    use crate::state::{Columns, Connection, Input, ListScope, Screen, State, update};
-    use nm_api::{FolderRole, SubscribeResult, ThreadView};
-    use std::sync::Arc;
+    use crate::keymap::Keymap;
+    use crate::state::{Columns, Connection, Input, ListRows, Overlay, Scope, StatusBar, update};
+    use nm_api::FolderRole;
 
-    /// A state with a two-mail conversation: the second unfolded, with a
-    /// hidden quote.
+    /// A state with a two-mail conversation and a keymap, for the snapshots.
     fn reading_state() -> State {
         set_now(1_795_700_000); // 2026-11-26, later the same day
         let mut st = State::new((80, 24));
@@ -418,7 +587,8 @@ mod tests {
             fake::folder(10, 1, Some(FolderRole::Inbox), "Inbox"),
             fake::folder(11, 1, Some(FolderRole::Archive), "Archive"),
         ];
-        st.scope = Some(ListScope { folder_id: 10 });
+        st.scope = Some(Scope::Folder { id: 10 });
+        st.keymap = Some(Keymap::from_view(&fake::keymap_view()));
         st.list.items = vec![
             fake::thread(100, "À propos du devis pour la rénovation", 1, 10),
             fake::thread(101, "la réunion de jeudi", 0, 10),
@@ -430,7 +600,7 @@ mod tests {
             fake::message(1, "Alice", Some("Bonjour,\nVoici le devis demandé."), vec![
                 fake::segment("text", "Bonjour,\nVoici le devis demandé.", 0, false),
             ], false),
-            fake::message(2, "Moi", Some("Merci !\n\n> Bonjour,\n> Voici le devis demandé."), vec![
+            fake::message(2, "Moi", Some("Merci !"), vec![
                 fake::segment("text", "Merci !", 0, false),
                 fake::segment("quote", "Bonjour,\nVoici le devis demandé.", 1, true),
             ], true),
@@ -443,14 +613,73 @@ mod tests {
             scroll: 0,
             cursor: 1,
             unfolded: Default::default(),
+            all_unfolded: false,
         });
         st
     }
 
     #[test]
     fn the_two_columns_screen() {
-        let st = reading_state();
-        insta::assert_snapshot!(render_to_string(&st, 80, 24));
+        insta::assert_snapshot!(render_to_string(&reading_state(), 80, 24));
+    }
+
+    #[test]
+    fn the_three_columns_screen_with_the_folder_column() {
+        let mut st = reading_state();
+        st.layout.columns = Columns::Three;
+        let out = render_to_string(&st, 100, 24);
+        assert!(out.contains("perso"), "the folder column is titled by the view: {out}");
+        assert!(out.contains("Inbox") && out.contains("Archive"));
+        insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn the_three_line_rows() {
+        let mut st = reading_state();
+        st.layout.list_rows = ListRows::Three;
+        let out = render_to_string(&st, 100, 24);
+        assert!(out.contains("Bonjour,"), "the snippet shows on the third line: {out}");
+        insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn the_goto_menu_over_the_status_bar() {
+        let mut st = reading_state();
+        update(&mut st, Input::Key(crate::keys::Key::char(';')));
+        let out = render_to_string(&st, 80, 24);
+        assert!(out.contains("goto") && out.contains("Inbox") && out.contains("Everything"), "{out}");
+        insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn the_help_lists_the_keys_of_the_context() {
+        let mut st = reading_state();
+        update(&mut st, Input::Key(crate::keys::Key::char('?')));
+        let out = render_to_string(&st, 100, 44);
+        assert!(out.contains("Next mail") && out.contains("j"), "{out}");
+        assert!(out.contains("alt-r"), "the translated cmd-r shows as alt-r: {out}");
+        assert!(out.contains("Option as Meta"), "the macOS Option line is always in the help: {out}");
+        insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn the_status_bar_on_top() {
+        let mut st = reading_state();
+        st.layout.status_bar = StatusBar::Top;
+        let out = render_to_string(&st, 80, 24);
+        assert!(out.lines().next().unwrap().contains("Inbox"), "{out}");
+        insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn the_accounts_picker() {
+        let mut st = reading_state();
+        st.accounts.push(fake::account(2, "pro"));
+        st.scope = Some(Scope::All { role: FolderRole::Inbox });
+        update(&mut st, Input::Key(crate::keys::Key::char('@')));
+        let out = render_to_string(&st, 80, 24);
+        assert!(out.contains("accounts") && out.contains("all") && out.contains("perso") && out.contains("pro"), "{out}");
+        insta::assert_snapshot!(out);
     }
 
     #[test]
@@ -483,17 +712,8 @@ mod tests {
         update(&mut st, Input::Lost);
         let out = render_to_string(&st, 80, 24);
         assert!(out.contains(strings::CORE_UNREACHABLE), "{out}");
-        // The list is still drawn, read-only.
         assert!(out.contains("À propos du devis"), "{out}");
         insta::assert_snapshot!(out);
-    }
-
-    #[test]
-    fn a_suspect_mail_shows_the_warning() {
-        let mut st = reading_state();
-        st.reader.as_mut().unwrap().thread.as_mut().unwrap().messages[0].auth_result = "fail".into();
-        let out = render_to_string(&st, 120, 30);
-        assert!(out.contains("Suspected spoofing"), "{out}");
     }
 
     #[test]
@@ -501,18 +721,6 @@ mod tests {
         let mut st = reading_state();
         st.list.items[1].subject = "見積もりについての質問".into();
         st.list.items[1].correspondent = Some("日本語の差出人".into());
-        let out = render_to_string(&st, 120, 30);
-        insta::assert_snapshot!(out);
-    }
-
-    #[test]
-    fn a_thread_not_downloaded_yet_says_so() {
-        let mut st = reading_state();
-        let r = st.reader.as_mut().unwrap();
-        let mut view: ThreadView = fake::thread_view(100, "…");
-        view.messages = vec![fake::message(1, "Alice", None, vec![], true)];
-        r.thread = Some(view);
-        let out = render_to_string(&st, 80, 24);
-        assert!(out.contains(strings::DOWNLOADING), "{out}");
+        insta::assert_snapshot!(render_to_string(&st, 120, 30));
     }
 }

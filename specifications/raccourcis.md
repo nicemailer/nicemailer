@@ -123,6 +123,7 @@ Ce tableau est l'inventaire des touches d'aujourd'hui. Il devient les valeurs pa
 | `;` | `menu.goto` | menu des dossiers et des écrans |
 | `?` | `help.show` | liste des touches |
 | `z` | `undo.last` | annuler le dernier déplacement ou la dernière décision |
+| `q` | `app.quit` | quitter (dans l'app, ⌘Q reste la touche de quitter ; `q` y est sans effet) |
 
 **`mail`**
 

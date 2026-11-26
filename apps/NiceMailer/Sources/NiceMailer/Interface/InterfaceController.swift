@@ -930,6 +930,10 @@ final class InterfaceController {
             model.changeTextSize(.reset)
         case .appReload:
             Task { await model.reloadAll() }
+        case .appQuit:
+            // The app quits with cmd-q; `q` is the terminal's quit key
+            // (specifications/tui.md, section 6.2) and does nothing here.
+            return true
         // normal
         case .menuGoto:
             overlay = .menu(.goto)

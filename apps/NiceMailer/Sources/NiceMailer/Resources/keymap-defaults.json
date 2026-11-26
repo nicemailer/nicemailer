@@ -5,6 +5,7 @@
     "text.smaller",
     "text.reset",
     "app.reload",
+    "app.quit",
     "menu.goto",
     "help.show",
     "undo.last",
@@ -583,6 +584,10 @@
       {
         "action": "undo.last",
         "key": "z"
+      },
+      {
+        "action": "app.quit",
+        "key": "q"
       }
     ],
     "picker": [

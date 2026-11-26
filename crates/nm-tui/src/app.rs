@@ -86,7 +86,37 @@ impl Runner {
                         }
                     }
                 }
+                Effect::SaveLayout => self.save_layout(),
+                Effect::OpenHtml(html) => self.open_html(html.clone()),
                 Effect::Quit => {}
+            }
+        }
+    }
+
+    /// Persists the layout in `tui-state.json`, next to the `data-dir` choice
+    /// file of the default directory (section 5.5): a temporary file, then
+    /// `rename`, so a crash never leaves a half-written file.
+    fn save_layout(&self) {
+        save_layout_to(&nm_api::paths::default_data_dir(), &self.state.layout);
+    }
+
+    /// `h`: the sanitized HTML of the mail in the browser, locally (section
+    /// 7.3). Over SSH, the status bar says it instead.
+    fn open_html(&mut self, html: String) {
+        let ssh = std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
+        if ssh {
+            self.state.status = Some("HTML view is only available on this Mac".to_string());
+            return;
+        }
+        // A private directory (0700) and file (0600), removed when the TUI
+        // exits.
+        let dir = std::env::temp_dir().join(format!("nicemailer-tui-{}", unsafe { libc::getuid() }));
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+            let path = dir.join("mail.html");
+            if std::fs::write(&path, html).is_ok() {
+                let _ = std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600));
+                let _ = std::process::Command::new("/usr/bin/open").arg(&path).status();
             }
         }
     }
@@ -149,12 +179,33 @@ fn spawn_connect(data_dir: PathBuf, start_core: bool, mailbox: mpsc::Sender<Inpu
     });
 }
 
+/// Writes the layout to `<dir>/tui-state.json`: a temporary file, then
+/// `rename`, so a crash never leaves a half-written file (section 5.5).
+pub fn save_layout_to(dir: &std::path::Path, layout: &crate::state::Layout) {
+    let path = dir.join("tui-state.json");
+    let tmp = dir.join("tui-state.json.tmp");
+    let Ok(text) = serde_json::to_string(layout) else { return };
+    if std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)).is_err() {
+        tracing::warn!("cannot write {}", path.display());
+    }
+}
+
+/// Reads the remembered layout from `<dir>/tui-state.json`; an unreadable
+/// file gives the defaults, without an error (section 5.5).
+pub fn load_layout_from(dir: &std::path::Path) -> crate::state::Layout {
+    std::fs::read_to_string(dir.join("tui-state.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
 /// The interactive loop. Returns when the user quits or a signal arrives; the
 /// terminal guard restores the terminal on the way out.
 pub async fn run_interactive(data_dir: &PathBuf, start_core: bool) -> anyhow::Result<()> {
     let (mut terminal, guard) = terminal::enter()?;
     let size = terminal.size()?;
     let (mut runner, mut mailbox) = Runner::new((size.width, size.height), data_dir.clone(), start_core);
+    runner.state.set_layout(load_layout_from(&nm_api::paths::default_data_dir()));
     let mut keys = crossterm::event::EventStream::new();
     let mut tick = tokio::time::interval(TICK);
     // Rust note: `signal` registers a handler and returns a stream; the

@@ -172,6 +172,7 @@ pub const ACTIONS: &[Action] = &[
     a("text.smaller", Everywhere),
     a("text.reset", Everywhere),
     a("app.reload", Everywhere),
+    a("app.quit", Normal),
     // normal: every screen
     a("menu.goto", Normal),
     a("help.show", Normal),
