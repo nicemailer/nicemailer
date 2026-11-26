@@ -4,8 +4,8 @@
 # that a signature that notarization or the Keychain would refuse fails the
 # build here, not on the Mac of a user.
 #
-# Checked on the app, on each of its helpers (the core, the CLI, the MCP
-# server) and on the programs of Sparkle.framework:
+# Checked on the app, on each of its helpers (the core, the CLI, the TUI, the
+# MCP server) and on the programs of Sparkle.framework:
 # - the signature is valid, and the app's seal covers its helpers;
 # - the hardened runtime is on (notarization refuses a program without it);
 # - the signing identifier is the expected one: the Keychain items of the
@@ -81,6 +81,7 @@ done <<'LIST'
 Contents/MacOS/NiceMailer eu.nicemailer.NiceMailer
 Contents/Helpers/nicemailer-core eu.nicemailer.core
 Contents/Helpers/nicemailer eu.nicemailer.cli
+Contents/Helpers/nicemailer-tui eu.nicemailer.tui
 Contents/Helpers/nicemailer-mcp eu.nicemailer.mcp
 Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle org.sparkle-project.Sparkle
 Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate Autoupdate

@@ -122,9 +122,9 @@ if [ -z "$IDENTITY" ]; then
   FEATURES="--features nm-signing/dev-unverified"
 fi
 
-echo "Building the core, the CLI and the MCP server (release)…"
+echo "Building the core, the CLI, the TUI and the MCP server (release)…"
 # shellcheck disable=SC2086 # $FEATURES is empty or two words.
-cargo build --release $FEATURES --quiet --manifest-path "$ROOT/Cargo.toml" --bin nicemailer-core --bin nicemailer --bin nicemailer-mcp
+cargo build --release $FEATURES --quiet --manifest-path "$ROOT/Cargo.toml" --bin nicemailer-core --bin nicemailer --bin nicemailer-tui --bin nicemailer-mcp
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
@@ -135,7 +135,7 @@ cp "$BIN_DIR/NiceMailer" "$APP/Contents/MacOS/NiceMailer"
 # rpath @executable_path/../Frameworks). ditto keeps the symbolic links of
 # the framework, which its signature covers.
 ditto "$BIN_DIR/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
-cp "$ROOT/target/release/nicemailer-core" "$ROOT/target/release/nicemailer" "$ROOT/target/release/nicemailer-mcp" "$APP/Contents/Helpers/"
+cp "$ROOT/target/release/nicemailer-core" "$ROOT/target/release/nicemailer" "$ROOT/target/release/nicemailer-tui" "$ROOT/target/release/nicemailer-mcp" "$APP/Contents/Helpers/"
 
 # The agent of the core (architecture.md, section 6): started at once when
 # the app registers it, at each session, and again after a crash; a stop
@@ -247,6 +247,8 @@ done
 SIGN_IDENTITY="$IDENTITY" CODESIGN_TIMESTAMP="$TIMESTAMP" "$ROOT/scripts/sign-core.sh" "$APP/Contents/Helpers/nicemailer-core"
 codesign --force --sign "${IDENTITY:--}" --identifier eu.nicemailer.cli \
   --options runtime "$TIMESTAMP" "$APP/Contents/Helpers/nicemailer" >/dev/null
+codesign --force --sign "${IDENTITY:--}" --identifier eu.nicemailer.tui \
+  --options runtime "$TIMESTAMP" "$APP/Contents/Helpers/nicemailer-tui" >/dev/null
 codesign --force --sign "${IDENTITY:--}" --identifier eu.nicemailer.mcp \
   --options runtime "$TIMESTAMP" "$APP/Contents/Helpers/nicemailer-mcp" >/dev/null
 # Sparkle's programs, from the inside out as its documentation says
