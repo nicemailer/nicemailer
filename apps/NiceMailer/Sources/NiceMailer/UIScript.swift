@@ -33,6 +33,9 @@ enum UIScript {
     /// Frames of the clickable rows, in window coordinates (bottom-left
     /// origin), recorded by `.uiTarget(_:)` while the script runs.
     static var frames: [String: CGRect] = [:]
+    /// The fit the status bar is drawn in (`BarFit`): `full`, `tight` or
+    /// `icons`.
+    static var statusFit = ""
     /// What the HTML reader shows (text, font loaded, font family), set
     /// when a page finishes loading.
     static var html: [String: String] = [:]
@@ -1113,6 +1116,20 @@ private final class Runner {
             // that size, not with the window's.
             "status_bar_font_size": "\(Int(TextSize.shared.statusBarSize))",
             "status_help_height": "\(Int((UIScript.frames["status-help"]?.height ?? 0).rounded()))",
+            // The fit of the status bar in the width of the window
+            // (`BarFit`: full, tight, icons), and whether the name of the
+            // folder is drawn whole, not cut ("Qu…"): its text is at least
+            // as wide as the name in the bar's font.
+            "status_fit": UIScript.statusFit,
+            // The width of the window's content, in points: a bar that
+            // cannot shrink holds the window wider than `resize` asks.
+            "window_width": "\(Int((window?.contentView?.bounds.width ?? 0).rounded()))",
+            "status_folder_whole": {
+                guard let drawn = UIScript.frames["bar-folder-text"] else { return "" }
+                let font = Fonts.interface(barScaled(Look.pillBlocks ? 12 : 11), weight: Look.pillBlocks ? .semibold : .regular)
+                let whole = (m.currentFolderName as NSString).size(withAttributes: [.font: font]).width
+                return drawn.width >= whole - 1 ? "true" : "false"
+            }(),
             "reader_text": UIScript.readerText,
             "reader_links": "\(UIScript.readerLinks)",
             "reader_folded": "\(m.openThread.map { ThreadDisplay.foldedCount(ThreadDisplay.blocks($0, c.readerState)) } ?? 0)",

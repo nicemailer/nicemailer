@@ -285,6 +285,25 @@ struct StatusLayoutTests {
     }
 }
 
+/// How the status bar fits a narrow window (`BarFit`, `themes.md`,
+/// "Narrow windows"): the bar is drawn in the first fit that holds, so
+/// their order is the order in which it gives things up.
+struct BarFitTests {
+    @Test func theFitsGiveUpTheGapsBeforeTheNames() {
+        #expect(BarFit.allCases == [.full, .tight, .icons])
+        // Whole: wide gaps and the names of the actions.
+        #expect(BarFit.full.wideGaps && BarFit.full.labels)
+        // Then the gaps narrow, the names stay.
+        #expect(!BarFit.tight.wideGaps && BarFit.tight.labels)
+        // Last, the actions by their icon alone.
+        #expect(!BarFit.icons.wideGaps && !BarFit.icons.labels)
+    }
+
+    @Test func theFitIsNamedForTheUIScripts() {
+        #expect(BarFit.allCases.map(\.rawValue) == ["full", "tight", "icons"])
+    }
+}
+
 /// The size of the bar (`window.bar_size`): a proportion of the text size
 /// of the bar, as the three sizes of a Mac toolbar.
 @MainActor

@@ -1,0 +1,4 @@
+# Settings of statusbar-narrow.uiscript: the built-in theme clean, at the
+# default text sizes (16 pt, 18 pt for the bar), as a new install.
+[ui]
+theme = "clean"
