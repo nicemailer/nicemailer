@@ -66,6 +66,14 @@ The user chose to decide on the sender of the latest received mail (`dossiers.md
 - **Never twice, fully**: a crash between the SMTP server's acceptance and `send_accepted` sends again where the provider does not copy to Sent (`brouillons.md`, "Double envoi"). A test of the restart after `data_sent` against the test servers is missing too.
 - **`nicemailer reply`**: a CLI bench of the contract, for agents later.
 
+## Resizing the list from the keyboard
+
+**What.** A resize mode for the width of the list column, shared by the app and the terminal interface (`specifications/tui.md`, section 7.1). `v w` (a new action, `view.resize_list`, in `menu.view`) enters it: `h` / `l` or `left` / `right` make the list one character column narrower or wider, `H` / `L` five columns; `enter` or `esc` leaves. The status bar shows `RESIZE` and the current width. The list keeps at least 20 columns and the reader at least 30. The width is remembered per list layout (one line or three per mail), as when the separator is dragged in the app; `v r` (`view.reset_columns_width`) still gives back the standard width.
+
+**Why.** The terminal interface has no mouse, so v1 always shows the standard width: a narrow terminal, or long sender names, cannot be accommodated. In the app, it gives a keyboard alternative to dragging the separator.
+
+**Where to start.** A new context for the mode in `specifications/raccourcis.md` (sections 5.1 and 6.1), the action in the keymap catalogue of the core, then `ListLayout` in the app and the layout state of `nm-tui`. Fix first the standard widths, which disagree: `raccourcis.md` (`menu.view`, line `r`) says a third on three lines and half on one line, `docs/geek-ui.md` a third in columns and a quarter on three lines.
+
 ## MCP server: what phases 1 and 2 leave out
 
 `specifications/mcp.md` (section 10) has four phases; reading and drafts are done (`docs/mcp.md`). Left, each its own change:
