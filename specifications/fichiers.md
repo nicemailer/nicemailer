@@ -1,0 +1,164 @@
+# Écran Files (pièces jointes)
+
+Rédigé le 26 novembre 2026. L'écran Files liste les pièces jointes des mails, pour retrouver un document sans savoir dans quel mail il est arrivé. Il est commun aux trois thèmes (`ui.md`, « Un thème est une présentation ») : mêmes touches, même contenu, seul l'habillage change.
+
+## 1. Accès
+
+- `;F` (majuscule, comme `;T` pour Tags : `f` reste libre pour un futur dossier). Dans le menu `;` et la colonne des dossiers (`v3`), la ligne « Files » est la dernière du bloc Contacts, Tags, Groups ; History reste à part, après.
+- Libellé localisé : « Files » en anglais, « Fichiers » en français (String Catalog).
+- Le bloc dossier de la barre de statut affiche « Files » pendant qu'on est sur l'écran.
+
+## 2. Périmètre : la sélection de la liste de mails
+
+**À l'entrée, l'écran reprend ce que montre la liste de mails** de la fenêtre et le fige :
+- la vue (« all » ou un compte) et le dossier, le dossier virtuel (Work, All Mail, Everything), ou la liste d'un tag, d'un groupe ou d'un contact ;
+- la recherche (`/`) et les attributs (`f`).
+
+Ne sont pas repris : le tri de la liste (l'écran a le sien, section 5) et les mails marqués (`J`/`K`). Les marques sont ignorées : on ouvre Files pour chercher, pas pour agir sur des mails marqués.
+
+**Pastilles.** Le périmètre s'affiche dans la barre de statut sous forme de pastilles, comme les attributs : d'abord le dossier (« Archive »), le tag, le groupe ou le contact listé, puis la recherche et les attributs. Un clic sur une pastille (ou son `×`) la retire et élargit la liste. Retirer la pastille du dossier fait passer à All Mail de la vue : Everything ferait remonter la corbeille et les indésirables, qu'on ne cherche presque jamais. Pour les y inclure, on choisit Everything avec `;e` avant d'ouvrir Files.
+
+**Figé.** Ce qu'on change sur Files (pastilles retirées, attributs ajoutés, filtre `/`) ne touche pas la liste de mails. Au retour, elle est telle qu'on l'a laissée. À chaque entrée, le périmètre est recalculé à partir de la liste du moment, et le filtre `/` repart vide.
+
+**Attributs sur l'écran.** `f` ouvre le sélecteur d'attributs habituel (`ui.md`, « Sélecteur d'attributs »), avec deux attributs propres à Files en plus :
+- **Type…** : une ou plusieurs catégories (section 4, colonne Type), combinées par « ou », voulues ou exclues comme les autres attributs. Pastilles « type : PDF », « hors type : image ».
+- **Petites images** : réaffiche les images de moins de 20 Ko (section 3). Pastille « petites images ».
+
+**Filtre `/`.** Il filtre sur le nom du fichier : une partie du nom, sans tenir compte de la casse ni des accents. Entrée ferme la saisie et garde le filtre, affiché en pastille (`/devis ×`), comme sur l'écran Contacts.
+
+## 3. Ce qui est listé
+
+Une ligne par pièce jointe, **seulement pour les messages qui satisfont eux-mêmes les critères** : dossier, De, À, dates mail, texte, tag, groupe… Avec « De : alice », les fichiers joints par Bob dans le même fil n'apparaissent pas. C'est plus fin que la liste de mails, qui retient une conversation dès qu'un de ses messages correspond. Pour un critère qui ne porte que sur la conversation (conversation ou mail seul, Date conversation…, répondu), tous les messages de la conversation retenue y satisfont.
+
+Les mails de l'utilisateur (Envoyés) sont listés quand le périmètre les contient. La colonne Expéditeur nomme alors l'utilisateur, comme la liste.
+
+Sont exclus :
+- **les images affichées dans le corps HTML** (`cid:`) : même règle que les dalles (`ui.md`, « Pièces jointes »). Une image « intégrée » qu'aucun HTML n'affiche reste listée. Cette règle est appliquée par le noyau, au même endroit que pour `MessageView.attachments`, pour que l'écran et les dalles ne divergent jamais ;
+- **les doublons** : un même fichier rejoint à une réponse (même conversation, même nom, même type, même taille), ou le même message présent dans plusieurs dossiers (même `link_key`), ne donne qu'une ligne. C'est la règle de `s a`. La ligne gardée est **la plus ancienne occurrence** : celle du message qui a apporté le fichier. C'est donc à ce message que mène « aller au mail » ;
+- **les petites images** : `image/*` de moins de 20 480 octets (logos, icônes de signature). Une photo ou une capture d'écran reste visible. L'attribut « petites images » les réaffiche. Tant que des petites images sont cachées, la ligne d'aide de l'écran le dit, avec leur nombre (« 37 petites images masquées · f pour les afficher » ; au-delà de 999, « 999+ »).
+
+Un mail dont le corps n'est pas encore téléchargé n'a pas encore de pièces jointes connues (la table `attachment` se remplit avec le corps). Ses fichiers apparaissent dès que le corps arrive (section 9). Pendant la première synchronisation, la barre de statut dit déjà où elle en est (`ui.md`, « Avancement de la synchronisation »).
+
+## 4. Colonnes
+
+Dans cet ordre, avec une ligne d'en-tête cliquable (section 5) :
+
+| Colonne | Contenu |
+|---|---|
+| Date | La date de réception du message, au même format que la liste de mails. |
+| Nom | Le nom donné par l'expéditeur, coupé au milieu pour garder l'extension, comme les dalles. Sans nom : « sans nom » (localisé) suivi de l'extension déduite du type MIME. |
+| Expéditeur | Le nom du contact (`address.name`), comme la colonne De de la liste (`ui.md`, « Sélecteur d'attributs », De…), à défaut l'adresse. |
+| Titre du mail | Le sujet du message. |
+| Taille | La taille décodée, au format du système (`ByteCountFormatter` : « 1,2 Mo »), alignée à droite. |
+| Type | L'icône de la dalle suivie de la catégorie localisée : image, PDF, texte, tableur, présentation, archive, audio, vidéo, code, agenda, contact, mail, fichier. |
+
+**Une seule source pour la catégorie.** La catégorie est calculée aujourd'hui dans l'app (`AttachmentDisplay.swift`). Elle passe dans le noyau (`AttachmentKind`, dans `nm-api`), parce que le filtre Type… s'applique dans la requête paginée : sinon, une page de 200 lignes pourrait n'avoir aucun PDF alors que la suivante en a. L'app garde seulement la correspondance entre la catégorie et le SF Symbol. Les dalles utilisent aussi la catégorie du noyau (`AttachmentView.kind`), et les tests de `AttachmentDisplayTests` passent côté Rust.
+
+**Largeur.** Date, Taille et Type gardent leur largeur. Dans une fenêtre étroite, le Titre du mail rétrécit d'abord, puis l'Expéditeur, puis le Nom. Le Nom n'est jamais coupé en dessous de 12 caractères.
+
+## 5. Tri
+
+Par défaut, par date, du plus récent au plus ancien. On peut aussi trier par nom, expéditeur, taille ou type :
+- **souris** : un clic sur un en-tête trie par cette colonne ; un second clic inverse l'ordre. Une flèche dans l'en-tête montre la colonne et le sens du tri ;
+- **clavier** : sur Files, le bloc « tri » du menu `v` (Afficher) liste Date, Nom, Expéditeur, Taille, Type, au lieu de « par réception / par modification ». Choisir le tri actuel inverse son sens.
+
+Le tri est propre à la fenêtre et dure jusqu'au relancement de l'app. Égalité : par date décroissante, puis par identifiant de la pièce jointe, pour que l'ordre soit stable entre deux pages.
+
+## 6. Navigation et sélection
+
+Comme la liste de mails (`ui.md`, « raccourcis ») :
+- `j`/`k` et les flèches : ligne suivante ou précédente ;
+- `ctrl-d`/`ctrl-u` : une demi-page plus bas ou plus haut. Le curseur avance de la moitié des lignes visibles et s'arrête à la première ou à la dernière ligne. Les pages suivantes se chargent avant que le curseur atteigne la fin de ce qui est chargé ;
+- `J`/`K` et ⇧-flèches : marquer en avançant. Souris : ⌘-clic marque ou démarque une ligne, ⇧-clic marque une plage ;
+- échap : ferme un panneau, puis démarque, puis revient à la liste de mails, telle qu'elle était.
+
+## 7. Actions sur une ligne
+
+Les actions portent sur les lignes marquées, sinon sur la ligne courante.
+
+- **↩ enregistre** le fichier dans Téléchargements, sans jamais écraser un fichier existant (« devis (2).pdf »), comme un clic sur une dalle. La barre de statut le confirme : « devis.pdf enregistré dans Téléchargements », ou « 4 fichiers enregistrés dans Téléchargements » pour plusieurs. Un échec (fichier introuvable, disque plein) est dit par fichier, et n'empêche pas d'enregistrer les autres.
+- **⌘↩ enregistre puis ouvre** la copie avec l'app par défaut, au premier plan. Au-delà de 5 fichiers, ils sont enregistrés mais pas ouverts, et la barre de statut le dit (même règle que le menu `s`).
+- **`o` va au mail.** Cette action vise la ligne courante seulement, même s'il y a des marques. Le mail s'ouvre dans son dossier, avec les règles d'un lien `nicemailer://m/<clé>` (`ui.md`, `l`, « Lien vers ce mail » ; `locate_message`) : le message qui porte le fichier devient le message courant, déplié, et le lecteur défile jusqu'à ses dalles. Un message de l'utilisateur s'affiche dans le dossier où la conversation est rangée. **Échap revient à Files**, sur la même ligne, avec le même périmètre, les mêmes marques et le même défilement. Un second échap revient à la liste de mails d'origine. Pendant qu'on est sur ce mail, les touches de la liste agissent normalement (`d`, `m`…). Si le mail quitte le périmètre, la ligne disparaît au retour et le curseur va à la suivante.
+- **Espace : Quick Look.** Un aperçu macOS (`QLPreviewPanel`) du fichier, extrait dans le cache des pièces jointes du noyau (`get_attachment`), jamais dans Téléchargements. L'aperçu suit le curseur (`j`/`k`). Espace ou échap le ferme. Avec des lignes marquées, l'aperçu les parcourt, comme dans le Finder.
+
+**Souris.**
+- Un clic sélectionne la ligne et efface les marques. Un double-clic vaut ↩. Le clic agit tout de suite, sans attendre un éventuel double-clic, comme sur les autres écrans.
+- Au bout de la ligne survolée et de la ligne courante, deux icônes : enregistrer (flèche vers le bas) et aller au mail (enveloppe). Elles se dessinent par-dessus la fin de la colonne Type, pour ne pas réserver de largeur sur chaque ligne.
+- Le clic droit ouvre un menu contextuel : Enregistrer, Enregistrer et ouvrir, Aperçu, Aller au mail. Sur une ligne marquée, il vise les lignes marquées, sauf Aller au mail.
+
+**Aide.** La ligne d'aide de l'écran rappelle `↩ enregistrer · ⌘↩ et ouvrir · o aller au mail · espace aperçu · / nom · f filtrer`. La liste des touches (`?`) les ajoute dans un groupe « Files ».
+
+## 8. Colonne de lecture (`v2`, `v3`)
+
+En deux ou trois colonnes, le lecteur affiche **le message qui porte le fichier de la ligne courante**, déplié, et fait défiler jusqu'à ses dalles. Le message n'est pas marqué lu, contrairement à la sélection d'un mail dans la liste : on ne fait que parcourir des fichiers. La lecture attend 150 ms sans mouvement du curseur (anti-rebond), pour que `ctrl-d` ou `j` maintenu n'envoie pas un `get_thread` par ligne. En une colonne, rien de plus : `o` mène au mail.
+
+## 9. Noyau et contrat
+
+**Nouvelle méthode `list_attachments`** (`nm_api::method::LIST_ATTACHMENTS`). Paramètres :
+- le périmètre, exactement celui de `list_threads` : `folder_id` / `folder_ids` / `everything` (un seul des trois) et `filter: ThreadFilter`. Les critères qui portent sur le message sont appliqués au message (section 3). C'est le même type et le même code de filtre, pas une copie : un attribut ajouté à la liste vaut aussitôt pour Files ;
+- `name: Option<String>` : le filtre `/` (partie du nom, sans casse ni accents) ;
+- `kinds: Vec<AttachmentKind>`, `not_kinds: Vec<AttachmentKind>` ;
+- `small_images: bool` (false par défaut : cachées) ;
+- `sort: AttachmentSort` (`date`, `name`, `sender`, `size`, `kind`) et `ascending: bool` ;
+- `cursor`, `limit` (200 par défaut, 500 au plus), avec la même règle de curseur opaque que `list_threads`.
+
+Résultat : `items: Vec<AttachmentRow>`, `next_cursor`, `hidden_small_images: u32` (compté jusqu'à 1 000). `AttachmentRow` contient `attachment_id`, `message_id`, `thread_id`, `folder_id`, `account_id`, `date`, `filename`, `mime_type`, `kind`, `size`, `sender_name`, `sender_address`, `subject`, `link_key`. Avec ces champs, la ligne s'affiche, `o` ouvre le mail et la colonne de lecture se remplit sans autre requête.
+
+**Enregistrer et prévisualiser** réutilisent `get_attachment` et le code des dalles, sans nouvelle méthode.
+
+**Vitesse** (`architecture.md`, « Pagination partout ») :
+- objectif : première page en moins de 50 ms avec le tri par date sur une base de 100 000 pièces jointes, en moins de 300 ms avec les autres tris. Un test de performance dans `nm-store` le vérifie sur une base générée ;
+- le tri par date parcourt les messages dans l'ordre d'un index de date et s'arrête après `limit` lignes. Les autres tris peuvent demander un index sur `attachment` (`size`, nom normalisé) : à ajouter par migration (`docs/migrations.md`) si l'objectif n'est pas atteint ;
+- les doublons (section 3) ne doivent pas être recalculés par une fenêtre SQL sur tout le périmètre à chaque page. Solution conseillée : une colonne `first_of` (ou un drapeau `is_repeat`) calculée à l'ingestion du corps, pour que la requête n'ait plus qu'à filtrer ;
+- la catégorie (`kind`) est stockée dans `attachment` à l'ingestion (migration, avec un rattrapage des lignes existantes), pour que le filtre Type… utilise une colonne et non une fonction sur `mime_type` et le nom.
+
+**Événements.** L'écran recharge sa page dans les mêmes cas que la liste de mails (`evenements.md`) : arrivée d'un message ou de son corps, déplacement, suppression, changement de tag. Le curseur reste sur la même pièce jointe (`attachment_id`). Si elle n'est plus dans le périmètre, il va à la suivante.
+
+**Droits.** L'agent MCP n'y a pas accès (méthode hors de la liste permise). Pas d'outil MCP ni de commande CLI dédiée dans cette version (`nicemailer call list_attachments` suffit). Dans `docs/contract.md`, la colonne CLI est « — ».
+
+## 10. Localisation
+
+Toutes les chaînes passent par le String Catalog, en anglais et en français : le nom de l'écran, les titres des colonnes, les catégories, « sans nom », les messages de la barre de statut et de l'aide, les pastilles et les lignes du menu contextuel.
+
+## 11. Documentation
+
+Dans la même modification :
+- `docs/files-screen.md` : la nouvelle page (périmètre, exclusions, touches) ;
+- `docs/keymap.md` : `;F`, et les touches de l'écran ;
+- `docs/contract.md` : la ligne `list_attachments`, et `kind` dans `AttachmentView` ;
+- `CHANGELOG.md`, sous `## Unreleased` : « New Files screen (`;F`): every attachment of the current list, to save, preview or open its mail. »
+- `ui.md` : la ligne `F Files` du menu `;` (fait avec cette spec).
+
+## 12. Tests
+
+**Noyau (Rust)** :
+- périmètre : dossier, Work, All Mail, Everything, vue « all », liste d'un tag, d'un groupe, d'un contact ;
+- un critère qui porte sur le message : dans une conversation d'Alice et Bob, « De : alice » ne donne que les fichiers d'Alice ;
+- exclusions : image `cid:` affichée exclue, image intégrée non affichée gardée, doublon dans une réponse gardé une seule fois sur la plus ancienne occurrence, même message dans deux dossiers, petites images cachées puis réaffichées, et le compte `hidden_small_images` ;
+- filtres `name` (casse, accents), `kinds` et `not_kinds` ;
+- chaque tri dans les deux sens, stabilité entre pages, curseur refusé avec un autre tri ;
+- catégories : les cas de `AttachmentDisplayTests` passés en Rust ;
+- performance (section 9).
+
+**App (Swift Testing, `InterfaceController` contre `FakeCore`)** :
+- `;F` depuis Archive avec recherche et attributs : les paramètres envoyés reprennent le périmètre, sans les marques ;
+- retirer une pastille élargit Files sans toucher la liste de mails, et le périmètre est recalculé à l'entrée suivante ;
+- `ctrl-d`/`ctrl-u`, `J`/`K`, ↩ (une ligne et plusieurs), ⌘↩ au-delà de 5, `o` puis échap qui revient à Files sur la même ligne, puis échap qui revient à la liste ;
+- tri par en-tête et par `v` ;
+- colonne de lecture : anti-rebond, message non marqué lu ;
+- un événement qui retire la ligne courante.
+
+**Scénarios d'interface** (`apps/NiceMailer/UITests/files-*.uiscript`). Chaque nouvelle vue cliquable reçoit un `.uiTarget(...)`, et l'état de l'écran (ligne courante, périmètre, tri) est exposé dans `Runner.state()` :
+- ouvrir Files depuis Archive filtrée, naviguer, enregistrer, aller au mail et revenir ;
+- clic sur un en-tête, double-clic, icônes au survol, menu contextuel ;
+- `v3` avec la colonne de lecture ;
+- captures dans les trois thèmes, en clair et en sombre, dans une fenêtre large et dans une fenêtre étroite (ordre de rétrécissement des colonnes).
+
+## 13. Choix faits par défaut, à valider
+
+Ces points n'ont pas été tranchés explicitement. La spec retient l'option indiquée :
+- retirer la pastille du dossier mène à All Mail de la vue, pas à Everything ;
+- un doublon est gardé sur sa plus ancienne occurrence ;
+- le seuil des petites images est 20 Ko, en dur (pas de réglage dans `config.toml`) ;
+- la catégorie passe de l'app au noyau ;
+- le tri n'est pas gardé après un relancement.

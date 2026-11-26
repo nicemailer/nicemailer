@@ -354,7 +354,7 @@ z annule le dernier déplacement ou la dernière décision (les mails reviennent
 en une colonne, sur la liste, espace ouvre le mail comme entrée ; mail affiché, espace et ctrl-f le font défiler d'une page vers le bas, maj-espace et ctrl-b vers le haut, en texte comme en HTML
 
 Le prefix ";" permet de changer d’écran
-; aller à un dossier. Le menu (et la colonne des dossiers) les range en quatre blocs, séparés par une ligne vide, chacun terminé par son dossier virtuel (« Dossiers virtuels ») : ce qui est à traiter, puis Work ; ce qui est classé, Quarantine comprise (son mail attend une décision sur l'expéditeur, pas un travail) ; ce qui a été écrit, puis All Mail ; ce qui a été jeté, puis Everything. Viennent ensuite les écrans Contacts, Tags, Groups, et History à part. Les dossiers propres à l'utilisateur forment un bloc après les dossiers classés. Le nombre de mails non lus de chaque dossier est aligné à l'extrémité droite de sa ligne.
+; aller à un dossier. Le menu (et la colonne des dossiers) les range en quatre blocs, séparés par une ligne vide, chacun terminé par son dossier virtuel (« Dossiers virtuels ») : ce qui est à traiter, puis Work ; ce qui est classé, Quarantine comprise (son mail attend une décision sur l'expéditeur, pas un travail) ; ce qui a été écrit, puis All Mail ; ce qui a été jeté, puis Everything. Viennent ensuite les écrans Contacts, Tags, Groups, Files (`fichiers.md`), et History à part. Les dossiers propres à l'utilisateur forment un bloc après les dossiers classés. Le nombre de mails non lus de chaque dossier est aligné à l'extrémité droite de sa ligne.
 
 i Inbox
 t Todo
@@ -378,6 +378,7 @@ e Everything
 c Contacts
 T Tags
 g Groups
+F Files
 
 h History
 
@@ -390,6 +391,7 @@ c Contact (liste des adresses, avec leur provenance « humain » ou « robot »,
 h History (affichage de l'historique issu de l audit log, plus récent d'abord)
 T tag (majuscule : `;t` est Todo ; une ligne par nom, les tags de même nom des autres comptes compris, avec leur nombre de mails cumulé ; entrée liste les mails du tag, dans tous les comptes)
 g group (entrée liste les mails des membres du groupe)
+F Files (les pièces jointes des mails de la liste en cours : `fichiers.md`)
 
 Sur ces écrans, j/k se déplacent et échap revient aux mails.
 
