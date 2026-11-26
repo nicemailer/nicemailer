@@ -84,7 +84,23 @@ impl Core for ClientCore {
     }
 
     fn take_events(&mut self) -> Option<mpsc::Receiver<Event>> {
-        self.client.take_events()
+        // nm-client hands the raw notifications; they are parsed here, so an
+        // event of a newer core is skipped rather than fatal.
+        let mut raw = self.client.take_events()?;
+        let (tx, out) = mpsc::channel(nm_client::EVENTS_CAPACITY);
+        tokio::spawn(async move {
+            while let Some(v) = raw.recv().await {
+                match serde_json::from_value::<Event>(v) {
+                    Ok(e) => {
+                        if tx.send(e).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+        });
+        Some(out)
     }
 
     fn last_position(&self) -> Option<Position> {

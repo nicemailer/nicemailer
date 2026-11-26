@@ -11,7 +11,7 @@ use clap::Subcommand;
 use nm_api::method;
 use serde_json::{Value, json};
 
-use crate::Client;
+use crate::{Client, connect};
 
 /// `nicemailer ai …`.
 #[derive(Subcommand)]
@@ -106,13 +106,13 @@ fn prompts_dir() -> PathBuf {
 pub fn run(data_dir: &Path, action: AiAction) -> anyhow::Result<()> {
     match action {
         AiAction::Status { check } => {
-            let mut c = Client::connect(data_dir)?;
+            let mut c = connect(data_dir)?;
             let s = c.call(method::AI_STATUS, json!({ "check": check }))?;
             print!("{}", status_text(&s));
             Ok(())
         }
         AiAction::Prompts { action: PromptsAction::List { screen, folder, lang, new_mail } } => {
-            let mut c = Client::connect(data_dir)?;
+            let mut c = connect(data_dir)?;
             // Without --new-mail, every prompt (`reply` absent).
             let reply = if new_mail { Some(false) } else { None };
             let list = c.call(method::AI_LIST_PROMPTS, json!({ "screen": screen, "folder": folder, "lang": lang, "reply": reply }))?;
@@ -270,7 +270,7 @@ fn run_prompt(
     apply: bool,
     choice: Option<usize>,
 ) -> anyhow::Result<()> {
-    let mut c = Client::connect(data_dir)?;
+    let mut c = connect(data_dir)?;
     // Subscribe before starting, so that no fragment and no end is missed.
     c.call(method::SUBSCRIBE, json!({}))?;
     // The draft's revision, as the app has it; opened and closed again as
@@ -305,7 +305,7 @@ fn start_and_follow(
     loop {
         let v = match queue.pop_front() {
             Some(v) => v,
-            None => serde_json::from_str(&c.read_line()?)?,
+            None => serde_json::from_str(&c.read_event_line()?)?,
         };
         let p = &v["params"];
         if p["run_id"].as_i64() != Some(run_id) {

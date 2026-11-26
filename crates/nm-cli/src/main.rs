@@ -11,8 +11,7 @@
 use std::fs::{self, File};
 // `BufRead` and `Write` are traits: importing them makes `read_line` and
 // `writeln!` available on the reader and the stream.
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,7 +22,7 @@ mod core_agent;
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
-use nm_api::{PROTOCOL_VERSION, Response, method, paths};
+use nm_api::{method, paths};
 use nm_store::Store;
 use nm_store::seed::{SeedOptions, seed};
 // `json!` builds a JSON value with a JSON-like syntax.
@@ -817,16 +816,6 @@ impl std::fmt::Display for InMaintenance {
 
 impl std::error::Error for InMaintenance {}
 
-/// The maintenance of a line from the core, if it is a refusal for one:
-/// the answer to a request, or the line a connection gets when a
-/// maintenance closes it (no id).
-fn maintenance_of(error: &nm_api::RpcError) -> Option<InMaintenance> {
-    if error.code != nm_api::error_code::MAINTENANCE {
-        return None;
-    }
-    serde_json::from_value(error.data.clone()?).ok().map(InMaintenance)
-}
-
 /// Runs the command; the exit status says how it went (`--help`): 75 for
 /// a core in maintenance, which a script may want to try again later.
 fn main() -> std::process::ExitCode {
@@ -857,7 +846,7 @@ fn run() -> anyhow::Result<()> {
             run_import(&data_dir, &file, &account, &address, !no_correspondents)
         }
         Command::ImportStatus => {
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             let status = client.call(method::IMPORT_STATUS, Value::Null)?;
             if status.is_null() {
                 println!("No import since the core started.");
@@ -871,13 +860,17 @@ fn run() -> anyhow::Result<()> {
                 Some(p) => serde_json::from_str(&p).context("invalid JSON parameters")?,
                 None => Value::Null,
             };
-            let mut client = Client::connect(&data_dir)?;
-            let result = client.call(&method, params)?;
+            let mut client = connect(&data_dir)?;
+            // `call` takes a `&'static str` (the contract methods are
+            // constants); a method typed on the command line is leaked once,
+            // this process exits right after.
+            let method: &'static str = Box::leak(method.into_boxed_str());
+            let result = client.call(method, params)?;
             println!("{}", serde_json::to_string_pretty(&result)?);
             Ok(())
         }
         Command::Folders => {
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             let result = client.call(method::LIST_FOLDERS, Value::Null)?;
             // `as_array()` returns `Option<&Vec<Value>>`; `into_iter().flatten()`
             // iterates over the elements, or over nothing if it is `None`.
@@ -896,20 +889,20 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Address { addr, target } => {
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             let result = client.call(method::SET_ADDRESS_SCREENING, json!({ "addr": addr, "target": decision_target(&target)? }))?;
             print_workflow(&result);
             Ok(())
         }
         Command::Domain { domain, target } => {
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             let result =
                 client.call(method::SET_DOMAIN_SCREENING, json!({ "domain": domain, "target": decision_target(&target)? }))?;
             print_workflow(&result);
             Ok(())
         }
         Command::Undo { token } => {
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             let result = client.call(method::UNDO, json!({ "token": token }))?;
             print_workflow(&result);
             Ok(())
@@ -923,7 +916,7 @@ fn run() -> anyhow::Result<()> {
         Command::Account { action: AccountAction::Password { key, smtp } } => {
             // Connect first: no point asking for a password the core
             // cannot receive.
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             let what = if smtp { "SMTP" } else { "IMAP" };
             let password = read_password(&format!("{what} password of {key}: "))?;
             client.call(method::SET_PASSWORD, json!({ "account": key, "password": password, "smtp": smtp }))?;
@@ -936,7 +929,7 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Account { action: AccountAction::Login { key, no_browser } } => {
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             let accounts = client.call(method::LIST_ACCOUNTS, Value::Null)?["items"].as_array().cloned().unwrap_or_default();
             if !accounts.iter().any(|a| a["key"].as_str() == Some(key.as_str())) {
                 bail!("no account {key} in accounts.toml");
@@ -967,7 +960,7 @@ fn run() -> anyhow::Result<()> {
                     no_browser,
                 },
         } => {
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             let roles = parse_roles(&roles)?;
             let given = host.map(|host| nm_api::ImapParams {
                 host,
@@ -1149,7 +1142,7 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Account { action: AccountAction::Activate { key, roles, no_archive, no_correspondents, yes } } => {
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             let roles = parse_roles(&roles)?;
             eprintln!("Connecting to the server of {key}…");
             let r: nm_api::TestAccountReport = serde_json::from_value(client.call(method::PREPARE_ACTIVATION, json!({ "account": key }))?)?;
@@ -1194,7 +1187,7 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Account { action: AccountAction::Roles { key, roles, create_missing } } => {
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             let roles = parse_roles(&roles)?;
             let created = client.call(method::SET_FOLDER_ROLES, json!({ "account": key, "roles": roles, "create_missing": create_missing }))?;
             for c in created.as_array().into_iter().flatten() {
@@ -1204,13 +1197,13 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Account { action: AccountAction::Rename { from, to } } => {
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             client.call(method::RENAME_ACCOUNT, json!({ "from": from, "to": to }))?;
             println!("Account {from} is now {to}.");
             Ok(())
         }
         Command::Account { action: AccountAction::Remove { key, yes } } => {
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             if !yes {
                 eprint!("This deletes the mail of {key} in NiceMailer (not on the server) and its password. Type {key} to confirm: ");
                 std::io::stderr().flush()?;
@@ -1225,7 +1218,7 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Account { action: AccountAction::Order { keys } } => {
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             let items = client.call(method::LIST_ACCOUNTS, Value::Null)?["items"].as_array().cloned().unwrap_or_default();
             let mut ids = Vec::new();
             for k in &keys {
@@ -1241,7 +1234,7 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Raw { action: RawAction::Gc } => {
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             let r: nm_api::RawGcResult = serde_json::from_value(client.call(method::RAW_GC, Value::Null)?)?;
             println!(
                 "{} raw files no mail referenced, {} temporary files, {} orphans, {} attachment folders deleted.",
@@ -1250,7 +1243,7 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Sync { action } => {
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             match action {
                 SyncAction::Status { key, json } => {
                     let r = client.call(method::SYNC_STATUS, json!({ "account": key }))?;
@@ -1283,7 +1276,7 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Imap { action: ImapAction::Probe { key, json } } => {
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             let report = client.call(method::PROBE_ACCOUNT, json!({ "account": key }))?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
@@ -1294,7 +1287,7 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Accounts => {
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             let result = client.call(method::LIST_ACCOUNTS, Value::Null)?;
             let items = result["items"].as_array().cloned().unwrap_or_default();
             if items.is_empty() {
@@ -1320,13 +1313,13 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Watch => {
-            let mut client = Client::connect(&data_dir)?;
+            let mut client = connect(&data_dir)?;
             let pos = client.call(method::SUBSCRIBE, json!({}))?;
             eprintln!("subscribed from {pos}");
             // Print every line pushed by the core, until it closes the
             // connection (then `read_line` returns an error and `?` exits).
             loop {
-                let line = client.read_line()?;
+                let line = client.read_event_line()?;
                 println!("{line}");
             }
         }
@@ -1380,17 +1373,14 @@ fn oauth_sign_in(client: &mut Client, data_dir: &Path, params: Value, no_browser
             while !SIGINT_SEEN.load(Ordering::SeqCst) {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            if let Ok(mut c) = Client::connect(&data_dir) {
+            if let Ok(mut c) = connect(&data_dir) {
                 let _ = c.call(method::OAUTH_CANCEL, json!({ "flow": flow }));
             }
         }
     });
     let waited = loop {
-        let line = client.read_line()?;
+        let line = client.read_event_line()?;
         let v: Value = serde_json::from_str(&line)?;
-        if let Some(e) = Client::closing(&v) {
-            break Err(e);
-        }
         if v.get("id").is_some() {
             continue; // a late answer, not an event
         }
@@ -1877,7 +1867,7 @@ fn run_seed(data_dir: &Path, threads: usize, s: u64, reset: bool) -> anyhow::Res
 fn run_import(data_dir: &Path, file: &Path, account: &str, address: &str, correspondents: bool) -> anyhow::Result<()> {
     // The core has its own working directory, so it needs an absolute path.
     let path = fs::canonicalize(file).with_context(|| format!("{}", file.display()))?;
-    let mut client = Client::connect(data_dir)?;
+    let mut client = connect(data_dir)?;
     // Subscribe *before* starting, so no event of this import can be missed.
     client.call(method::SUBSCRIBE, json!({}))?;
     let started = client.call(
@@ -1893,7 +1883,7 @@ fn run_import(data_dir: &Path, file: &Path, account: &str, address: &str, corres
     eprintln!("Importing {} into the archive account \"{account}\" (Ctrl-C stops following, not the import)", path.display());
     let clock = Instant::now();
     loop {
-        let line = client.read_line()?;
+        let line = client.read_event_line()?;
         let v: Value = serde_json::from_str(&line)?;
         let params = &v["params"];
         match v["method"].as_str() {
@@ -1957,143 +1947,44 @@ fn print_status(s: &Value) {
 }
 
 /// Minimal synchronous JSON-RPC client.
-struct Client {
-    /// Writing side of the socket.
-    stream: UnixStream,
-    /// Reading side, buffered to read line by line. It wraps a clone of the
-    /// same socket (`try_clone` duplicates the file descriptor).
-    reader: BufReader<UnixStream>,
-    /// Id of the next request.
-    next_id: u64,
+/// The CLI's client is now the blocking façade of `nm-client`
+/// (`specifications/tui.md`, phase 7): same socket, same checks, one code path.
+type Client = nm_client::blocking::Blocking;
+
+/// The handshake [`method::HELLO`] is sent by `nm_client::blocking::connect`
+/// when the CLI connects; the constant is named here so that
+/// `contract_doc.rs` keeps seeing that the CLI performs it (the CLI column
+/// of `docs/contract.md`).
+const _: &str = method::HELLO;
+
+/// Maps a `nm-client` error to the CLI's own wording (kept identical to the
+/// previous built-in client, so scripts and tests do not see a change).
+fn client_error(e: nm_client::ClientError) -> anyhow::Error {
+    use nm_client::ClientError::*;
+    match e {
+        CoreAbsent { path } => anyhow::anyhow!(
+            "cannot connect to {}: is the core running? (make core)",
+            path.display()
+        ),
+        Maintenance(m) => InMaintenance(m).into(),
+        other => anyhow::anyhow!("{other}"),
+    }
 }
 
-impl Client {
-    /// Connects to the core and performs the `hello` handshake. A core in
-    /// maintenance refuses it ([`InMaintenance`]); with `--wait`, an update
-    /// or a migration is waited for, trying again every second
-    /// (`mise-a-jour.md`, section 5), and a maintenance that only the user
-    /// can end fails at once.
-    fn connect(data_dir: &std::path::Path) -> anyhow::Result<Client> {
-        let mut told = false;
-        loop {
-            match Self::connect_once(data_dir) {
-                Err(e) if WAIT.load(std::sync::atomic::Ordering::Relaxed) => {
-                    let Some(m) = e.downcast_ref::<InMaintenance>().filter(|m| m.0.is_transient()) else { return Err(e) };
-                    if !told {
-                        told = true;
-                        eprintln!("Waiting: {}…", m.to_string().split(';').next().unwrap_or_default());
-                    }
-                    std::thread::sleep(std::time::Duration::from_secs(1));
-                }
-                other => return other,
+/// Connects to the core, retrying every second while it is in maintenance
+/// (the CLI keeps its historical "Waiting: …" line, printed once).
+fn connect(data_dir: &Path) -> anyhow::Result<Client> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    nm_client::blocking::connect(data_dir, "cli", WAIT.load(Ordering::Relaxed), |e| {
+        if let nm_client::ClientError::Maintenance(m) = &e {
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                let text = InMaintenance(m.clone()).to_string();
+                let first = text.split(';').next().unwrap_or(&text);
+                eprintln!("Waiting: {first}…");
             }
         }
-    }
-
-    fn connect_once(data_dir: &std::path::Path) -> anyhow::Result<Client> {
-        let path = data_dir.join(paths::SOCKET);
-        let stream = UnixStream::connect(&path)
-            .with_context(|| format!("cannot connect to {}: is the core running? (make core)", path.display()))?;
-        // The program at the other end must be our core, verified by its
-        // code signature before anything is sent: a password, a draft
-        // (`architecture.md`, section 9; `nm-signing`). A few milliseconds;
-        // nothing is checked in a development build.
-        {
-            use std::os::unix::io::AsRawFd;
-            let token = nm_signing::peer_audit_token(stream.as_raw_fd()).with_context(|| format!("{}: no audit token", path.display()))?;
-            nm_signing::verify_core(&token)
-                .map_err(|why| anyhow::anyhow!("{} is not served by NiceMailer's core ({why}): refused", path.display()))?;
-        }
-        let reader = BufReader::new(stream.try_clone()?);
-        let mut client = Client { stream, reader, next_id: 1 };
-        client.call(method::HELLO, json!({"protocol_version": PROTOCOL_VERSION, "client": "cli"}))?;
-        Ok(client)
-    }
-
-    /// The error of a response, turned into an error of the command: a
-    /// maintenance as [`InMaintenance`], anything else with its code.
-    fn failure(e: nm_api::RpcError) -> anyhow::Error {
-        match maintenance_of(&e) {
-            Some(m) => m.into(),
-            None => anyhow::anyhow!("error {}: {}", e.code, e.message),
-        }
-    }
-
-    /// A line without an id that says the core closed the connection for a
-    /// maintenance (`update.rs` of the core): that error, else None.
-    fn closing(v: &Value) -> Option<anyhow::Error> {
-        if !v.get("id").is_some_and(Value::is_null) {
-            return None;
-        }
-        let e: nm_api::RpcError = serde_json::from_value(v.get("error")?.clone()).ok()?;
-        maintenance_of(&e).map(Into::into)
-    }
-
-    /// Reads one line from the core, without the trailing newline.
-    fn read_line(&mut self) -> anyhow::Result<String> {
-        let mut line = String::new();
-        // `read_line` returns the number of bytes read; 0 means end of stream.
-        if self.reader.read_line(&mut line)? == 0 {
-            bail!("connection closed by the core");
-        }
-        Ok(line.trim_end().to_string())
-    }
-
-    /// Like [`Client::call`], but keeps the events received while waiting
-    /// for the response instead of dropping them: an event caused by the
-    /// request (the first fragment of an AI run) may come before it.
-    fn call_keeping_events(&mut self, method: &str, params: Value) -> anyhow::Result<(Value, Vec<Value>)> {
-        let id = self.next_id;
-        self.next_id += 1;
-        writeln!(self.stream, "{}", json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
-        let mut events = Vec::new();
-        loop {
-            let v: Value = serde_json::from_str(&self.read_line()?)?;
-            if let Some(e) = Self::closing(&v) {
-                return Err(e);
-            }
-            match v.get("id").and_then(Value::as_u64) {
-                Some(i) if i == id => {
-                    let r: Response = serde_json::from_value(v)?;
-                    if let Some(e) = r.error {
-                        return Err(Self::failure(e));
-                    }
-                    return Ok((r.result.unwrap_or(Value::Null), events));
-                }
-                Some(_) => {}
-                None => events.push(v),
-            }
-        }
-    }
-
-    /// Sends a request and waits for its response, returning its `result`
-    /// or turning its `error` into an error.
-    fn call(&mut self, method: &str, params: Value) -> anyhow::Result<Value> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        // `writeln!` writes the request followed by a newline: one request
-        // per line, as the protocol requires.
-        writeln!(self.stream, "{req}")?;
-        loop {
-            let line = self.read_line()?;
-            let v: Value = serde_json::from_str(&line)?;
-            if let Some(e) = Self::closing(&v) {
-                return Err(e);
-            }
-            // Skip lines that are not the response to this request: these are
-            // event notifications, which can arrive at any time after
-            // `subscribe`.
-            if v.get("id").and_then(Value::as_u64) != Some(id) {
-                continue;
-            }
-            let r: Response = serde_json::from_value(v)?;
-            if let Some(e) = r.error {
-                return Err(Self::failure(e));
-            }
-            return Ok(r.result.unwrap_or(Value::Null));
-        }
-    }
+    }, client_error)
 }
 
 #[cfg(test)]

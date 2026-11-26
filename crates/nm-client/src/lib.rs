@@ -57,9 +57,9 @@ pub enum ClientError {
     #[error("error {code}: {message}")]
     Rpc { code: i64, message: String, data: Option<Value> },
     /// The core is in maintenance (error 1003, or the closing line without an
-    /// `id`): `0` says why (`mise-a-jour.md`). Retriable.
-    #[error("the core is in maintenance: {0}")]
-    Maintenance(String),
+    /// `id`): `0` says why (`mise-a-jour.md`). Retriable when transient.
+    #[error("{}", maintenance_text(.0))]
+    Maintenance(nm_api::Maintenance),
     /// No answer within [`CALL_TIMEOUT`].
     #[error("no answer within {} s", CALL_TIMEOUT.as_secs())]
     Timeout,
@@ -74,7 +74,19 @@ impl ClientError {
     /// data.
     fn from_rpc(e: RpcError) -> ClientError {
         if e.code == error_code::MAINTENANCE {
-            ClientError::Maintenance(e.message)
+            let m = e
+                .data
+                .clone()
+                .and_then(|d| serde_json::from_value::<nm_api::Maintenance>(d).ok())
+                .unwrap_or(nm_api::Maintenance {
+                    reason: nm_api::MaintenanceReason::Update,
+                    from: None,
+                    to: None,
+                    at: None,
+                    since: 0,
+                    message: Some(e.message.clone()),
+                });
+            ClientError::Maintenance(m)
         } else {
             ClientError::Rpc { code: e.code, message: e.message, data: e.data }
         }
@@ -96,6 +108,11 @@ impl ClientError {
     }
 }
 
+/// The one-line text of a maintenance, for logs and banners.
+fn maintenance_text(m: &nm_api::Maintenance) -> String {
+    format!("the core is in maintenance: {}", m.message.as_deref().unwrap_or("it will be back shortly"))
+}
+
 /// One connection to the core: typed calls in flight, and the stream of its
 /// events.
 ///
@@ -106,12 +123,15 @@ pub struct Client {
     writer: Arc<Mutex<BufWriter<tokio::net::unix::OwnedWriteHalf>>>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, ClientError>>>>>,
     next_id: Arc<AtomicU64>,
-    events: Arc<std::sync::Mutex<Option<mpsc::Receiver<Event>>>>,
+    events: Arc<std::sync::Mutex<Option<mpsc::Receiver<Value>>>>,
     /// Last event position seen by the reader task, shared with it.
     last_position: Arc<std::sync::Mutex<Option<Position>>>,
     /// Set by the reader task when the connection is dead: later calls fail
     /// at once instead of waiting for their timeout.
     dead: Arc<std::sync::atomic::AtomicBool>,
+    /// Why the connection died, when the reader task saw it (a maintenance
+    /// closing line, the stream ended): reported by [`Client::dead_error`].
+    dead_error: Arc<std::sync::Mutex<Option<ClientError>>>,
 }
 
 /// Rust note: `derive(Clone)` on a struct of `Arc`s clones the handles, not
@@ -126,6 +146,7 @@ impl Clone for Client {
             events: self.events.clone(),
             last_position: self.last_position.clone(),
             dead: self.dead.clone(),
+            dead_error: self.dead_error.clone(),
         }
     }
 }
@@ -158,9 +179,10 @@ impl Client {
         let (reader, writer) = stream.into_split();
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, ClientError>>>>> = Arc::new(Mutex::new(HashMap::new()));
         let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dead_error: Arc<std::sync::Mutex<Option<ClientError>>> = Arc::new(std::sync::Mutex::new(None));
         let (tx, events) = mpsc::channel(EVENTS_CAPACITY);
         let last_position = Arc::new(std::sync::Mutex::new(None));
-        tokio::spawn(reader_task(BufReader::new(reader), pending.clone(), last_position.clone(), dead.clone(), tx));
+        tokio::spawn(reader_task(BufReader::new(reader), pending.clone(), last_position.clone(), dead.clone(), dead_error.clone(), tx));
         let client = Client {
             writer: Arc::new(Mutex::new(BufWriter::new(writer))),
             pending,
@@ -168,6 +190,7 @@ impl Client {
             events: Arc::new(std::sync::Mutex::new(Some(events))),
             last_position,
             dead,
+            dead_error,
         };
         let _: nm_api::HelloResult = client
             .call(
@@ -241,8 +264,9 @@ impl Client {
     ///
     /// Rust note: taking the receiver (`&mut self`) lets the caller `recv`
     /// it in a `tokio::select!` loop without locking.
-    /// Takes the stream of the core's events (once; `None` after).
-    pub fn take_events(&mut self) -> Option<mpsc::Receiver<Event>> {
+    /// Takes the stream of the core's events (once; `None` after). Each is
+    /// the raw notification, as the core sent it — `Event` parses from it.
+    pub fn take_events(&mut self) -> Option<mpsc::Receiver<Value>> {
         self.events.lock().unwrap().take()
     }
 
@@ -263,6 +287,19 @@ impl Client {
     pub fn is_dead(&self) -> bool {
         self.dead.load(Ordering::Relaxed)
     }
+
+    /// Why the connection died, when the reader task saw it.
+    pub fn dead_error(&self) -> Option<ClientError> {
+        self.dead_error.lock().unwrap().clone()
+    }
+}
+
+/// The notification pushed when events were lost: `ResyncRequired`, in the
+/// wire shape (`{"jsonrpc":"2.0","method":"ResyncRequired","params":{}}`).
+fn resync_notification() -> Value {
+    let mut v = serde_json::to_value(Event::ResyncRequired {}).expect("plain enum");
+    v.as_object_mut().unwrap().insert("jsonrpc".into(), Value::String("2.0".into()));
+    v
 }
 
 /// Reads the socket line by line and routes each line: responses to the
@@ -282,7 +319,8 @@ async fn reader_task(
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, ClientError>>>>>,
     last_position: Arc<std::sync::Mutex<Option<Position>>>,
     dead: Arc<std::sync::atomic::AtomicBool>,
-    events: mpsc::Sender<Event>,
+    dead_error: Arc<std::sync::Mutex<Option<ClientError>>>,
+    events: mpsc::Sender<Value>,
 ) {
     let mut line = String::new();
     loop {
@@ -320,8 +358,9 @@ async fn reader_task(
             // The closing line of a maintenance, without an `id`.
             if let Ok(e) = serde_json::from_value::<RpcError>(error.clone()) {
                 let error = ClientError::from_rpc(e);
-                fail_all(&pending, error).await;
+                fail_all(&pending, error.clone()).await;
                 dead.store(true, Ordering::Relaxed);
+                *dead_error.lock().unwrap() = Some(error);
                 return;
             }
             continue;
@@ -339,23 +378,23 @@ async fn reader_task(
                 Some(l) => l.epoch != position.epoch || position.seq != l.seq + 1,
             };
             *last = Some(position.clone());
-            if gap && events.try_send(Event::ResyncRequired {}).is_err() {
+            if gap && events.try_send(resync_notification()).is_err() {
                 // The channel was full anyway: the client reloads everything.
             }
         }
-        match serde_json::from_value::<Event>(value.clone()) {
-            Ok(event) => {
-                if events.try_send(event).is_err() {
-                    // The client reads too slowly: it must reload everything
-                    // rather than miss what does not fit.
-                    let _ = events.try_send(Event::ResyncRequired {});
-                }
+        // Only an event this version knows is forwarded, as the raw line:
+        // a one-shot client (the CLI's `watch`) prints it as the core sent it.
+        if serde_json::from_value::<Event>(value.clone()).is_ok() {
+            if events.try_send(value.clone()).is_err() {
+                // The client reads too slowly: it must reload everything
+                // rather than miss what does not fit.
+                let _ = events.try_send(resync_notification());
             }
-            Err(_) => {} // An event of a newer core: ignored, not fatal.
         }
     }
     // The stream ended: the connection is dead.
     dead.store(true, Ordering::Relaxed);
+    *dead_error.lock().unwrap() = Some(ClientError::Closed);
     fail_all(&pending, ClientError::Closed).await;
 }
 
@@ -378,6 +417,96 @@ impl Clone for ClientError {
             ClientError::Maintenance(m) => ClientError::Maintenance(m.clone()),
             ClientError::Timeout => ClientError::Timeout,
             ClientError::Invalid(m) => ClientError::Invalid(m.clone()),
+        }
+    }
+}
+
+/// A blocking façade over the async [`Client`], for one-shot programs like
+/// the CLI: one current-thread runtime, one call at a time (`specifications/tui.md`,
+/// section 5.2, phase 7). The errors are mapped by `map`, so each program
+/// keeps its own messages and exit codes.
+pub mod blocking {
+    use super::{Client, ClientError, Duration};
+    use serde_json::Value;
+    use std::path::Path;
+    use tokio::sync::mpsc;
+
+    /// A connected client on its own single-threaded runtime.
+    pub struct Blocking {
+        rt: tokio::runtime::Runtime,
+        client: Client,
+        events: mpsc::Receiver<Value>,
+        map: fn(ClientError) -> anyhow::Error,
+    }
+
+    /// Connects with `source` (`"cli"`, `"tui"`…). With `wait`, a transient
+    /// maintenance is retried every second and `note` is told of each attempt;
+    /// anything else returns at once. `map` turns a [`ClientError`] into the
+    /// program's own error (message, exit code).
+    pub fn connect(
+        data_dir: &Path,
+        source: &str,
+        wait: bool,
+        mut note: impl FnMut(&ClientError),
+        map: fn(ClientError) -> anyhow::Error,
+    ) -> anyhow::Result<Blocking> {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let mut client = rt
+            .block_on(async {
+                if !wait {
+                    return Client::connect_once(data_dir, source).await;
+                }
+                loop {
+                    match Client::connect_once(data_dir, source).await {
+                        Ok(c) => return Ok(c),
+                        // Only a maintenance that ends by itself is waited
+                        // for; a newer schema needs the user, not a retry.
+                        Err(e) if matches!(&e, ClientError::Maintenance(m) if m.is_transient()) => {
+                            note(&e);
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            })
+            .map_err(map)?;
+        let events = client.take_events().ok_or_else(|| map(ClientError::Closed))?;
+        Ok(Blocking { rt, client, events, map })
+    }
+
+    impl Blocking {
+        /// A call, its result as a `Value`.
+        pub fn call(&mut self, method: &'static str, params: Value) -> anyhow::Result<Value> {
+            self.rt.block_on(self.client.call_value(method, params)).map_err(self.map)
+        }
+
+        /// A call that keeps the events received while waiting for the
+        /// answer (an AI run's first fragments can come before it).
+        pub fn call_keeping_events(&mut self, method: &'static str, params: Value) -> anyhow::Result<(Value, Vec<Value>)> {
+            let _ = self.drain_events();
+            let result = self.call(method, params)?;
+            Ok((result, self.drain_events()))
+        }
+
+        /// The next event line, as the core sent it (for `watch`-style
+        /// following). When the connection died, the error says why.
+        pub fn read_event_line(&mut self) -> anyhow::Result<String> {
+            let line = self.rt.block_on(async {
+                match self.events.recv().await {
+                    Some(v) => Ok(serde_json::to_string(&v).unwrap_or_default()),
+                    None => Err(self.client.dead_error().unwrap_or(ClientError::Closed)),
+                }
+            });
+            line.map_err(self.map)
+        }
+
+        /// The events waiting on the channel.
+        fn drain_events(&mut self) -> Vec<Value> {
+            let mut out = Vec::new();
+            while let Ok(v) = self.events.try_recv() {
+                out.push(v);
+            }
+            out
         }
     }
 }
@@ -478,11 +607,12 @@ mod tests {
         let mut client = client;
         let events = client.take_events().unwrap();
         let events = Box::leak(Box::new(events));
-        let first = events.recv().await.unwrap();
+        let as_event = |v: Value| serde_json::from_value::<Event>(v).unwrap();
+        let first = as_event(events.recv().await.unwrap());
         assert!(matches!(first, Event::ThreadChanged { thread_id: 1, .. }));
-        let second = events.recv().await.unwrap();
+        let second = as_event(events.recv().await.unwrap());
         assert!(matches!(second, Event::ResyncRequired {}), "{second:?}");
-        let third = events.recv().await.unwrap();
+        let third = as_event(events.recv().await.unwrap());
         assert!(matches!(third, Event::ThreadChanged { thread_id: 2, .. }));
     }
 
@@ -492,7 +622,7 @@ mod tests {
         let (_dir, _path) = fake_core(vec![hello_ok(), maintenance]).await;
         let client = Client::connect_once(_dir.path(), "test").await.unwrap();
         let err = client.call_value(method::PING, serde_json::json!({})).await.unwrap_err();
-        assert!(matches!(&err, ClientError::Maintenance(m) if m.contains("Updating")), "{err:?}");
+        assert!(matches!(&err, ClientError::Maintenance(m) if m.message.as_deref().unwrap_or("").contains("Updating")), "{err:?}");
 
         // The closing line without an id: pending calls fail, the channel closes.
         let closing = serde_json::json!({"jsonrpc":"2.0","error":{"code":1003,"message":"Updating NiceMailer…","data":{"reason":"update"}}}).to_string();
