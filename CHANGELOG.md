@@ -20,6 +20,7 @@ How to write it:
 - **Terminal:** In `nicemailer-tui`, the keys of the app's geek theme (`keymap.toml`, translated `cmd-` to `alt-`), the `;` and `v` menus, the folder column (`v3`), the one/three-line list, the status bar position, the accounts (`@`) and the help (`?`); the layout is remembered.
 - **Terminal:** In `nicemailer-tui`, process your mail: the move menu (`m`) and the direct keys, the Quarantine targets, marks and grouped actions, undo (`z`), read / unread (`u` `U`), flag (`I`), the confirmation of a suspect sender, and the "read after one second" rule.
 - **Terminal:** In `nicemailer-tui`, search (`/`) and filter by attributes (`f`, with the chips in the status bar), and handle attachments: open (`l` then Enter) or save to Downloads (`alt-enter`), copy an address (`ctrl-c`, OSC 52 over SSH).
+- **Terminal:** In `nicemailer-tui`, reply (`r` `R` `F` `c`): the reply screen with the headers and suggestions, the body in your `$VISUAL` / `$EDITOR`, send (`alt-enter`) with the 5 s cancellation (`z`), filing after sending (`alt-shift-enter`), keep on Esc, abandon (`alt-esc`) and restore (`z`), and drafts reopened from Drafts — unsaved texts are recovered from `tui-drafts/` after a crash.
 
 ## 0.3.0 — 2026-11-26
 

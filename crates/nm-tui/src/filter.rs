@@ -468,7 +468,7 @@ mod tests {
         assert!(rows.iter().any(|(_, a)| a == "attr.clear") == false);
         f.seen = Some(false);
         let rows = attribute_rows(&f, "");
-        let (label, action) = rows.iter().find(|(_, a)| a == "attr.toggle.seen.false").unwrap();
+        let (label, _) = rows.iter().find(|(_, a)| a == "attr.toggle.seen.false").unwrap();
         assert!(label.starts_with('−'), "the active opposite is marked: {label}");
         assert!(rows.iter().any(|(_, a)| a == "attr.clear"));
         // A query sorts by rank: "un" finds Unread first.

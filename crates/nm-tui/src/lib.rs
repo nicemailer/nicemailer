@@ -9,6 +9,7 @@
 //! real core through `nm-client`, or `fake::FakeCore` in the tests).
 
 pub mod app;
+pub mod compose;
 pub mod core;
 pub mod fake;
 pub mod filter;

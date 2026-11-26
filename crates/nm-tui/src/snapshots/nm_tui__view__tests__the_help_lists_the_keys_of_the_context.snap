@@ -31,6 +31,7 @@ expression: out
             │@              Accounts…                                                 │
             │l              picker links                                              │
             │ctrl-c         sender card_or_copy                                       │
+            │t              picker tag                                                │
             │v              View…                                                     │
             │alt-a          Mark all                                                  │
             │;              Go to folder…                                             │
@@ -43,6 +44,5 @@ expression: out
             │* needs a terminal with the kitty keyboard protocol                      │
             │On macOS, set Option as Meta key in your terminal (Terminal.app, iTerm2) │
             └─────────────────────────────────────────────────────────────────────────┘
-                                 │
                                  │
  ; Inbox                                                                                         ?

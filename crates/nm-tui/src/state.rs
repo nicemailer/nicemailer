@@ -14,9 +14,10 @@
 use std::collections::{BTreeSet, HashMap};
 
 use nm_api::{
-    AccountView, EverythingScope, Event, FolderList, FolderRole, FolderView, Items, ListThreadsParams, MoveThreadParams,
-    MoveThreadsParams, Page, RpcError, SetThreadFlaggedParams, SetThreadSeenParams, SubscribeResult, ThreadFilter,
-    ThreadInFolder, ThreadSort, ThreadSummary, ThreadView, UndoParams, WorkflowResult, error_code, method,
+    AccountView, AddressView, AfterSend, CreateDraftParams, DraftIdParams, DraftKind, EverythingScope, Event, FolderList,
+    FolderRole, FolderView, Items, ListThreadsParams, MoveThreadParams, MoveThreadsParams, Page, RpcError,
+    SendDraftParams, SetThreadFlaggedParams, SetThreadSeenParams, SubscribeResult, ThreadFilter, ThreadInFolder,
+    ThreadSort, ThreadSummary, ThreadView, UndoParams, UpdateDraftParams, WorkflowResult, error_code, method,
 };
 use serde_json::{Value, json};
 
@@ -155,7 +156,7 @@ pub struct ReaderState {
 /// What a request in flight was for, so that a stale answer (the list of a
 /// scope already left, the conversation of a mail already left) is ignored
 /// (section 5.3).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Pending {
     Accounts,
     Folders,
@@ -174,7 +175,34 @@ pub enum Pending {
     /// `get_attachment` (section 7.3): `open` asks to open the file with the
     /// default app (local); otherwise it is saved to ~/Downloads.
     Attachment { id: i64, filename: String, open: bool },
+    /// `prepare_draft` (section 8.5): writes nothing; the answer is a
+    /// proposal (`id` 0) or the existing draft.
+    PrepareDraft { kind: DraftKind, reply_to: Option<i64>, quote_header: String },
+    /// `create_draft`; `send` / `close`: the send (or the close, into
+    /// Drafts) follows as soon as the row exists.
+    CreateDraft { kind: DraftKind, reply_to: Option<i64>, quote_header: String, send: bool, close: bool, after_send: Option<AfterSend> },
+    /// `update_draft`: `then_send` chains the send after the save; the file
+    /// is deleted once the core has acknowledged its content.
+    UpdateDraft { then_send: Option<Option<AfterSend>>, delete_file: Option<String> },
+    SendDraft { after_send: Option<AfterSend> },
+    CancelSend { id: i64, parked: Box<crate::compose::ComposeState> },
+    /// `parse_addresses` on the pending text of an address line (8.5);
+    /// `then` continues (send, or close) once the line is committed.
+    Parse { field: crate::compose::ComposeField, then: Option<Box<ParseThen>> },
+    /// `suggest_recipients` from the typed text (8.5).
+    Suggest { field: crate::compose::ComposeField },
+    /// `list_senders`, for the `alt-f` picker of the reply screen.
+    Senders,
     Other,
+}
+
+/// A send in its cancellation delay: the reply screen is parked, and `z`
+/// cancels it (section 8.5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SendingState {
+    pub draft_id: i64,
+    pub send_at: i64,
+    pub parked: Box<crate::compose::ComposeState>,
 }
 
 /// Which part of the screen the core's events dirtied; the events received in
@@ -219,10 +247,13 @@ pub enum PickerKind {
     Attributes,
     /// `l`: the attachments of the open mail (section 7.3).
     Attachments,
+    /// `alt-f` on the reply screen: the addresses the mail can be sent
+    /// from (`list_senders`, reponse.md, section 4 ter).
+    Senders,
 }
 
 /// What is open on top of the mail screen (section 7.4).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Overlay {
     None,
     Menu { name: String, rows: Vec<MenuRow>, selected: usize },
@@ -233,12 +264,26 @@ pub enum Overlay {
     Choice { question: String, action: Box<ChoiceAction> },
 }
 
-/// What a `y` answers: resend the move with `confirm_suspect`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChoiceAction {
-    /// `(thread_id, from_folder_id)`.
-    pub threads: Vec<(i64, Option<i64>)>,
-    pub target: FolderRole,
+/// What `z` undoes (section 8.2, 8.5).
+#[derive(Debug, Clone, PartialEq)]
+pub enum UndoEntry {
+    Move { token: String, desc: String },
+    /// A draft abandoned with alt-esc: `z` restores it, text included, with
+    /// `prepare_draft` and its `body` (section 8.5).
+    DiscardedDraft { kind: DraftKind, reply_to: Option<i64>, quote_header: String, body: String },
+}
+
+/// What a `y` answers on a question (`choice` overlay).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChoiceAction {
+    /// Resend the move with `confirm_suspect` (section 8.2).
+    Move {
+        /// `(thread_id, from_folder_id)`.
+        threads: Vec<(i64, Option<i64>)>,
+        target: FolderRole,
+    },
+    /// Restore an unsaved draft file found in `tui-drafts/` (section 8.5).
+    OrphanFile { path: String },
 }
 
 /// Everything that is displayed.
@@ -276,7 +321,23 @@ pub struct State {
     /// or to the selected one when none is marked.
     pub marks: BTreeSet<i64>,
     /// The undo tokens of the session, last on top (`z`, section 8.2).
-    pub undo_tokens: Vec<(String, String)>,
+    /// What `z` can undo, a stack for the session: a move's token, or a
+    /// draft abandoned (its text is kept in memory, section 8.5).
+    pub undo_tokens: Vec<UndoEntry>,
+    /// The reply screen, when open: it replaces the reader (section 8.5).
+    pub compose: Option<crate::compose::ComposeState>,
+    /// A send in its cancellation delay (section 8.5): `z` cancels it.
+    pub sending: Option<SendingState>,
+    /// The draft files found in `tui-drafts/` at startup: (draft id from
+    /// the file name, path, mtime), to propose a recovery (section 8.5).
+    pub orphan_files: Vec<(i64, String, i64)>,
+    /// Unsaved texts read back from orphan files, by draft id (0: the next
+    /// new mail), applied when that draft opens (section 8.5).
+    pub orphan_bodies: HashMap<i64, String>,
+    /// The private directory of the draft files (`tui-drafts/`, 0700, files
+    /// 0600), next to `tui-state.json` (section 8.5); the loop sets it from
+    /// the data directory.
+    pub drafts_dir: std::path::PathBuf,
     /// The "read after one second" rule (ui.md, "Lecture"): armed when a
     /// mail is selected and shown, disarmed when it is left before.
     pub read: Option<ReadState>,
@@ -334,6 +395,13 @@ pub enum Input {
     Lost,
     /// A message from an effect (a file saved, text copied, a file opened).
     Note(String),
+    /// The editor exited; `content` is the file read by the loop (`None`:
+    /// unreadable) — `update` stays pure, the file is read outside.
+    EditorDone { path: String, content: Option<String> },
+    /// Answer to `Effect::ReadFile`.
+    FileContent { path: String, content: Option<String> },
+    /// Answer to `Effect::ScanDraftFiles`: `(path, mtime in Unix seconds)`.
+    DraftFiles { files: Vec<(String, i64)> },
 }
 
 impl std::fmt::Debug for Input {
@@ -349,6 +417,9 @@ impl std::fmt::Debug for Input {
             Input::ConnectFailed(m) => write!(f, "ConnectFailed({m})"),
             Input::Lost => write!(f, "Lost"),
             Input::Note(m) => write!(f, "Note({m})"),
+            Input::EditorDone { path, .. } => write!(f, "EditorDone({path})"),
+            Input::FileContent { path, .. } => write!(f, "FileContent({path})"),
+            Input::DraftFiles { files } => write!(f, "DraftFiles({} files)", files.len()),
         }
     }
 }
@@ -374,6 +445,16 @@ pub enum Effect {
     /// Copy text to the clipboard: `pbcopy` locally, OSC 52 over SSH
     /// (section 9).
     CopyText(String),
+    /// Open the body file in `$VISUAL` / `$EDITOR`: the loop renders the
+    /// terminal, runs the editor on the file (written with `content`), takes
+    /// the terminal back, and answers with `Input::EditorDone` (section 8.5).
+    EditFile { path: String, content: String },
+    /// Read a draft file (orphan recovery), answered by `Input::FileContent`.
+    ReadFile { path: String },
+    /// Delete a draft file, once the core has acknowledged its content.
+    DeleteFile { path: String },
+    /// List `tui-drafts/` (orphan files), answered by `Input::DraftFiles`.
+    ScanDraftFiles,
     /// Arm a one-second timer; it comes back as `Input::Timer`.
     Timer,
     Quit,
@@ -405,6 +486,11 @@ impl State {
             quit: false,
             marks: BTreeSet::new(),
             undo_tokens: Vec::new(),
+            compose: None,
+            sending: None,
+            orphan_files: Vec::new(),
+            orphan_bodies: HashMap::new(),
+            drafts_dir: nm_api::paths::default_data_dir().join("tui-drafts"),
             read: None,
             last_account_error: None,
             last_keymap_error: None,
@@ -683,6 +769,9 @@ pub fn update(state: &mut State, input: Input) -> Vec<Effect> {
             state.touch();
             Vec::new()
         }
+        Input::EditorDone { path, content } => on_editor_done(state, &path, content),
+        Input::FileContent { path, content } => on_file_content(state, &path, content),
+        Input::DraftFiles { files } => on_draft_files(state, files),
     }
 }
 
@@ -722,6 +811,8 @@ fn on_key(state: &mut State, key: Key) -> Vec<Effect> {
             }
             Vec::new()
         }
+        // The reply screen replaces the reader: its keys go to it (8.5).
+        Overlay::None if state.compose.is_some() => on_compose_key(state, key),
         Overlay::None => on_mail_key(state, key),
     }
 }
@@ -735,11 +826,29 @@ fn on_choice_key(state: &mut State, key: Key) -> Vec<Effect> {
             _ => unreachable!(),
         };
         state.overlay = Overlay::None;
-        return move_threads(state, &action.threads, action.target, true);
+        return match action {
+            ChoiceAction::Move { threads, target } => move_threads(state, &threads, target, true),
+            // Restore the unsaved text of a draft file (section 8.5).
+            ChoiceAction::OrphanFile { path } => vec![Effect::ReadFile { path }],
+        };
     }
     if key == Key::char('n') {
+        let action = match &state.overlay {
+            Overlay::Choice { action, .. } => (**action).clone(),
+            _ => unreachable!(),
+        };
         state.overlay = Overlay::None;
-        state.status = Some("Not moved".to_string());
+        return match action {
+            ChoiceAction::Move { .. } => {
+                state.status = Some("Not moved".to_string());
+                Vec::new()
+            }
+            // Discard the unsaved file: it is deleted (section 8.5).
+            ChoiceAction::OrphanFile { path } => {
+                state.orphan_files.retain(|(_, p, _)| p != &path);
+                vec![Effect::DeleteFile { path }]
+            }
+        };
     }
     Vec::new()
 }
@@ -749,6 +858,16 @@ fn on_choice_key(state: &mut State, key: Key) -> Vec<Effect> {
 fn on_esc(state: &mut State) -> Vec<Effect> {
     match &state.overlay {
         Overlay::None => {
+            // In the reply screen, esc closes the suggestions first, then
+            // keeps the draft and goes back to the mail (section 8.5).
+            if let Some(c) = &mut state.compose {
+                if !c.suggestions.is_empty() {
+                    c.suggestions.clear();
+                    c.sugg_field = None;
+                    return Vec::new();
+                }
+                return close_compose(state);
+            }
             if state.list.query.is_some() {
                 // esc leaves the search results, back to the folder's list
                 // (section 8.3).
@@ -935,6 +1054,21 @@ fn picker_entries(state: &State, kind: PickerKind, query: &str) -> Vec<(String, 
             .into_iter()
             .filter(|(name, _)| query.is_empty() || crate::filter::fold(name).contains(&crate::filter::fold(query)))
             .collect(),
+        // `alt-f`: the sending addresses of the reply screen.
+        PickerKind::Senders => {
+            let senders = state.compose.as_ref().map(|c| c.senders.clone()).unwrap_or_default();
+            senders
+                .into_iter()
+                .map(|s| {
+                    let label = match &s.name {
+                        Some(n) => format!("{n} <{}> · {}", s.addr, s.account),
+                        None => format!("{} · {}", s.addr, s.account),
+                    };
+                    (label, format!("sender.{}:{}", s.account_id, s.addr))
+                })
+                .filter(|(label, _)| query.is_empty() || crate::filter::fold(label).contains(&crate::filter::fold(query)))
+                .collect()
+        }
     }
 }
 
@@ -1076,6 +1210,18 @@ fn dispatch_picker(state: &mut State, kind: PickerKind, value: &str, action: &st
             }
             state.load_list().into_iter().collect()
         }
+        PickerKind::Senders => {
+            // Choose the address the mail is sent from (section 4 ter).
+            if let Some((account_id, addr)) = action.strip_prefix("sender.").and_then(|s| s.split_once(':')).and_then(|(a, addr)| a.parse::<i64>().ok().map(|a| (a, addr.to_string()))) {
+                if let Some(c) = &mut state.compose {
+                    let name = c.senders.iter().find(|s| s.addr == addr).and_then(|s| s.name.clone());
+                    c.from = AddressView { addr, name };
+                    let _ = account_id;
+                }
+                return save_compose_field(state);
+            }
+            Vec::new()
+        }
         // Search and attributes are handled in `on_picker_key` (the search
         // line has no row to choose; the selector stays open).
         PickerKind::Search | PickerKind::Attributes => Vec::new(),
@@ -1140,6 +1286,10 @@ fn dispatch(state: &mut State, action: &str, _context: &str) -> Vec<Effect> {
             state.overlay = Overlay::Picker(PickerState { kind: PickerKind::Attachments, query: String::new(), entries, selected: 0, editing: None });
             Vec::new()
         }
+        "compose.reply_all" => start_reply(state, DraftKind::ReplyAll, None, None, String::new()),
+        "compose.reply_sender" => start_reply(state, DraftKind::ReplySender, None, None, String::new()),
+        "compose.forward" => start_reply(state, DraftKind::Forward, None, None, String::new()),
+        "compose.new" => start_reply(state, DraftKind::New, None, None, String::new()),
         "sender.card_or_copy" => {
             // No Contacts screen in the v1: the copy half of the action
             // copies the address of the message under the reader's cursor
@@ -1187,6 +1337,11 @@ fn dispatch(state: &mut State, action: &str, _context: &str) -> Vec<Effect> {
         "list.half_page_down" => move_selection(state, state.list_height() as i32 / 2),
         "list.half_page_up" => move_selection(state, -(state.list_height() as i32 / 2)),
         "mail.open" => {
+            // In Drafts, enter reopens the draft, as `r` does (reponse.md,
+            // section 5): `prepare_draft` finds it by the message replied to.
+            if state.scope_role() == Some(FolderRole::Drafts) {
+                return start_reply(state, DraftKind::ReplyAll, None, None, String::new());
+            }
             if state.layout.columns == Columns::One {
                 if let Some(reader) = &mut state.reader {
                     reader.full = true;
@@ -1274,6 +1429,17 @@ fn dispatch(state: &mut State, action: &str, _context: &str) -> Vec<Effect> {
         "mail.toggle_seen" => set_seen(state, None),
         "mail.mark_seen" => set_seen(state, Some(true)),
         "mail.toggle_flag" => set_flagged(state),
+        a if a.starts_with("after_send.") => {
+            // The choice of the filing after sending (reponse.md, section 8).
+            let after = match &a["after_send.".len()..] {
+                "archive" => AfterSend::Archive,
+                "waiting" => AfterSend::Waiting,
+                "todo" => AfterSend::Todo,
+                "stay" => AfterSend::Stay,
+                _ => return Vec::new(),
+            };
+            send_draft(state, Some(after))
+        }
         a if a.starts_with("move.") => {
             let role = FolderRole::parse(&a[5..]);
             match role {
@@ -1578,12 +1744,26 @@ fn move_threads(state: &mut State, threads: &[(i64, Option<i64>)], target: Folde
 
 /// `z`: undo the last move, with the token the core returned.
 fn undo_last(state: &mut State) -> Vec<Effect> {
-    let Some((token, _)) = state.undo_tokens.pop() else {
+    // A send in its cancellation delay comes first: `z` cancels it and
+    // reopens the reply screen (section 8.5).
+    if let Some(sending) = state.sending.take() {
+        return vec![state.call(
+            method::CANCEL_SEND,
+            serde_json::to_value(DraftIdParams { id: sending.draft_id }).unwrap(),
+            Pending::CancelSend { id: sending.draft_id, parked: sending.parked },
+        )];
+    }
+    let Some(entry) = state.undo_tokens.pop() else {
         state.status = Some("Nothing to undo".to_string());
         return Vec::new();
     };
-    let effect = state.call(method::UNDO, serde_json::to_value(UndoParams { token: token.clone() }).unwrap(), Pending::Undo { token });
-    vec![effect]
+    match entry {
+        UndoEntry::Move { token, .. } => {
+            let effect = state.call(method::UNDO, serde_json::to_value(UndoParams { token: token.clone() }).unwrap(), Pending::Undo { token });
+            vec![effect]
+        }
+        UndoEntry::DiscardedDraft { kind, reply_to, quote_header, body } => start_reply(state, kind, reply_to, Some(body), quote_header),
+    }
 }
 
 /// `u` (toggle) / `U` (mark read), on the marks or the selected thread.
@@ -1716,6 +1896,458 @@ fn on_timer(state: &mut State) -> Vec<Effect> {
     Vec::new()
 }
 
+/// What continues after an address line was committed (section 8.5).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParseThen {
+    Send(Option<AfterSend>),
+    Close,
+}
+
+/// `r` / `R` / `F` / `c` (and the `z` restore of an abandoned draft):
+/// `prepare_draft` writes nothing, the reply screen opens on its proposal
+/// (section 8.5). `restore_body` is the text of an abandoned draft.
+fn start_reply(state: &mut State, kind: DraftKind, reply_to: Option<i64>, restore_body: Option<String>, quote_header: String) -> Vec<Effect> {
+    // The message answered: the one under the reader's cursor, else the
+    // latest of the open conversation.
+    let message = if kind == DraftKind::New {
+        None
+    } else {
+        state
+            .reader
+            .as_ref()
+            .and_then(|r| r.thread.as_ref().and_then(|t| t.messages.get(r.cursor).or(t.messages.last())))
+            .map(|m| (m.id, m.from_name.clone(), m.from_addr.clone(), m.date_sent))
+    };
+    let reply_to = reply_to.or_else(|| message.as_ref().map(|m| m.0));
+    let header = if quote_header.is_empty() {
+        message.map(|(_, n, a, d)| crate::compose::quote_header(n.as_deref(), a.as_deref(), d)).unwrap_or_default()
+    } else {
+        quote_header
+    };
+    let params = serde_json::to_value(CreateDraftParams { kind, reply_to, account: None, quote_header: header.clone(), body: restore_body, body_format: None }).unwrap();
+    vec![state.call(method::PREPARE_DRAFT, params, Pending::PrepareDraft { kind, reply_to, quote_header: header })]
+}
+
+/// A key on the reply screen: the `compose` context chain, plus the line
+/// editing of the fields (section 8.5). `e` / enter on the body opens the
+/// editor — a terminal-specific key, the app edits inline.
+fn on_compose_key(state: &mut State, key: Key) -> Vec<Effect> {
+    // The body field: `e` or enter opens the external editor (section 8.5).
+    // A formatted draft (HTML, written in the app) is read-only here.
+    if let Some(c) = &state.compose {
+        if c.field == crate::compose::ComposeField::Body && (key == Key::char('e') || key == Key::parse("enter").unwrap()) {
+            if c.draft.body_format == "html" {
+                state.status = Some(strings::FORMATTED_DRAFT.to_string());
+                return Vec::new();
+            }
+            return open_editor(state);
+        }
+    }
+    let action = state.keymap.as_ref().and_then(|km| km.action(keymap::chain("compose"), key)).map(str::to_string);
+    match action.as_deref() {
+        Some("compose.send") => send_draft(state, None),
+        Some("compose.file_and_send") => open_after_send_menu(state),
+        Some("compose.abandon") => abandon_draft(state),
+        Some("compose.from") => open_from_picker(state),
+        Some("compose.bcc") => {
+            if let Some(c) = &mut state.compose {
+                c.show_bcc = !c.show_bcc;
+            }
+            Vec::new()
+        }
+        Some("compose.next_field") => switch_field(state, true),
+        Some("compose.previous_field") => switch_field(state, false),
+        // Excluded from the v1 (section 4): said so, not an error.
+        Some("compose.toggle_plain") | Some("compose.attach") | Some("compose.paste") | Some("compose.paste_plain") => {
+            state.status = Some(strings::NOT_IN_TERMINAL.to_string());
+            Vec::new()
+        }
+        _ => edit_compose_field(state, key),
+    }
+}
+
+/// `tab` / `shift-tab`: the next / previous field, saving the one left
+/// when it changed (reponse.md, section 6: saved when leaving the field).
+fn switch_field(state: &mut State, next: bool) -> Vec<Effect> {
+    let effects = save_compose_field(state);
+    if let Some(c) = &mut state.compose {
+        let show_bcc = c.show_bcc;
+        c.field = if next { c.field.next(show_bcc) } else { c.field.prev(show_bcc) };
+        c.suggestions.clear();
+        c.sugg_field = None;
+    }
+    effects
+}
+
+/// Plain keys in the active field: text in the address lines and the
+/// subject, suggestions and commits in the address lines.
+fn edit_compose_field(state: &mut State, key: Key) -> Vec<Effect> {
+    let Some(c) = &state.compose else { return Vec::new() };
+    let field = c.field;
+    if field == crate::compose::ComposeField::Body {
+        state.status = Some(strings::EDIT_BODY_HINT.to_string());
+        return Vec::new();
+    }
+    if field == crate::compose::ComposeField::From {
+        state.status = Some(strings::no_command(&key.to_canonical()));
+        return Vec::new();
+    }
+    if field == crate::compose::ComposeField::Subject {
+        if let KeyCode::Char(ch) = key.code {
+            if key.mods == 0 || key.mods == mods::SHIFT {
+                let c = state.compose.as_mut().unwrap();
+                c.subject.push(ch);
+                return Vec::new();
+            }
+        }
+        if key == (Key { code: KeyCode::Backspace, mods: 0 }) {
+            let c = state.compose.as_mut().unwrap();
+            c.subject.pop();
+            return Vec::new();
+        }
+        if key == Key::parse("enter").unwrap() {
+            return switch_field(state, true);
+        }
+        return Vec::new();
+    }
+    // An address line (To / Cc / Bcc).
+    if key == Key::parse("down").unwrap() || key == Key::parse("up").unwrap() {
+        let c = state.compose.as_mut().unwrap();
+        if !c.suggestions.is_empty() {
+            let n = c.suggestions.len();
+            if key == Key::parse("down").unwrap() {
+                c.sugg_selected = (c.sugg_selected + 1) % n;
+            } else {
+                c.sugg_selected = (c.sugg_selected + n - 1) % n;
+            }
+        }
+        return Vec::new();
+    }
+    if key == Key::parse("enter").unwrap() {
+        let c = state.compose.as_ref().unwrap();
+        // A suggestion is open: enter takes the highlighted one.
+        if c.sugg_field == Some(field) && !c.suggestions.is_empty() {
+            let picked = c.suggestions[c.sugg_selected].clone();
+            let c = state.compose.as_mut().unwrap();
+            if !c.is_recipient(&picked.addr) {
+                let (line, text) = c.line_mut(field);
+                line.push(picked);
+                text.clear();
+            } else {
+                state.status = Some(strings::ALREADY_RECIPIENT.to_string());
+            }
+            let c = state.compose.as_mut().unwrap();
+            c.suggestions.clear();
+            c.sugg_field = None;
+            return Vec::new();
+        }
+        return commit_address_line(state, field, None);
+    }
+    if key == Key::char(',') || key == Key::char(';') {
+        return commit_address_line(state, field, None);
+    }
+    if key == (Key { code: KeyCode::Backspace, mods: 0 }) {
+        let c = state.compose.as_mut().unwrap();
+        let (line, text) = c.line_mut(field);
+        if !text.is_empty() {
+            text.pop();
+        } else if let Some(last) = line.pop() {
+            // ⌫ in an empty line takes the last address back into the line
+            // (reponse.md, section 6).
+            *text = format_addr(&last);
+        }
+        // Suggest from the first letter (section 8.5).
+        let query = text.clone();
+        if !query.trim().is_empty() {
+            return vec![state.call(method::SUGGEST_RECIPIENTS, json!({ "query": query, "limit": 8 }), Pending::Suggest { field })];
+        }
+        let c = state.compose.as_mut().unwrap();
+        c.suggestions.clear();
+        c.sugg_field = None;
+        return Vec::new();
+    }
+    if let KeyCode::Char(ch) = key.code {
+        if key.mods == 0 || key.mods == mods::SHIFT {
+            let c = state.compose.as_mut().unwrap();
+            let (_, text) = c.line_mut(field);
+            text.push(ch);
+            let query = text.clone();
+            return vec![state.call(method::SUGGEST_RECIPIENTS, json!({ "query": query, "limit": 8 }), Pending::Suggest { field })];
+        }
+    }
+    Vec::new()
+}
+
+/// `enter`, `,` or `;` on an address line: `parse_addresses` makes an
+/// address of the typed text (reponse.md, section 6); `then` continues
+/// after the commit (send, close).
+fn commit_address_line(state: &mut State, field: crate::compose::ComposeField, then: Option<ParseThen>) -> Vec<Effect> {
+    let text = state.compose.as_ref().map(|c| c.pending_text()).unwrap_or_default();
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    vec![state.call(method::PARSE_ADDRESSES, json!({ "text": text }), Pending::Parse { field, then: then.map(Box::new) })]
+}
+
+/// `e` on the body: the editor opens on the draft file in `tui-drafts/`
+/// (0700 dir, 0600 file), the loop renders the terminal around it.
+fn open_editor(state: &mut State) -> Vec<Effect> {
+    let Some(c) = &mut state.compose else { return Vec::new() };
+    let path = c.body_file_path(&state.drafts_dir).to_string_lossy().into_owned();
+    let content = c.body.clone();
+    c.body_file = Some(path.clone());
+    vec![Effect::EditFile { path, content }]
+}
+
+/// The editor exited: if the text changed, save it — `create_draft` the
+/// first time (a proposal has `id` 0), `update_draft` with the known
+/// revision after (section 8.5). The file is deleted only after the core
+/// acknowledged it; a refused revision keeps the file.
+fn on_editor_done(state: &mut State, path: &str, content: Option<String>) -> Vec<Effect> {
+    let Some(c) = &state.compose else { return Vec::new() };
+    if c.body_file.as_deref() != Some(path) {
+        return Vec::new();
+    }
+    let Some(content) = content else {
+        state.status = Some(strings::DRAFT_FILE_UNREADABLE.to_string());
+        return Vec::new();
+    };
+    if content == c.body {
+        return Vec::new(); // nothing changed in the editor
+    }
+    let mut c = state.compose.take().unwrap();
+    c.body = content;
+    let (kind, reply_to, quote_header, id, revision) = (c.kind, c.reply_to, c.quote_header.clone(), c.draft.id, c.draft.revision);
+    if id == 0 {
+        let params = serde_json::to_value(CreateDraftParams {
+            kind,
+            reply_to,
+            account: None,
+            quote_header: quote_header.clone(),
+            body: Some(c.body.clone()),
+            body_format: None,
+        })
+        .unwrap();
+        state.compose = Some(c);
+        vec![state.call(method::CREATE_DRAFT, params, Pending::CreateDraft { kind, reply_to, quote_header, send: false, close: false, after_send: None })]
+    } else {
+        let params = serde_json::to_value(UpdateDraftParams { id, revision, body: Some(c.body.clone()), ..Default::default() }).unwrap();
+        state.compose = Some(c);
+        vec![state.call(method::UPDATE_DRAFT, params, Pending::UpdateDraft { then_send: None, delete_file: Some(path.to_string()) })]
+    }
+}
+
+/// esc on the reply screen: the draft is kept — closed into Drafts when it
+/// exists, created first when something was written on a proposal
+/// (section 8.5).
+fn close_compose(state: &mut State) -> Vec<Effect> {
+    let mut effects = save_compose_field(state);
+    let pending = state.compose.as_ref().map(|c| c.pending_text()).unwrap_or_default();
+    if !pending.trim().is_empty() {
+        let field = state.compose.as_ref().unwrap().field;
+        effects.push(state.call(method::PARSE_ADDRESSES, json!({ "text": pending }), Pending::Parse { field, then: Some(Box::new(ParseThen::Close)) }));
+        return effects;
+    }
+    let Some(c) = state.compose.take() else { return effects };
+    if c.draft.id == 0 {
+        if c.is_dirty() {
+            let params = serde_json::to_value(CreateDraftParams {
+                kind: c.kind,
+                reply_to: c.reply_to,
+                account: None,
+                quote_header: c.quote_header.clone(),
+                body: Some(c.body.clone()),
+                body_format: None,
+            })
+            .unwrap();
+            effects.push(state.call(method::CREATE_DRAFT, params, Pending::CreateDraft { kind: c.kind, reply_to: c.reply_to, quote_header: c.quote_header.clone(), send: false, close: true, after_send: None }));
+        } else {
+            // A proposal left without anything written leaves nothing.
+            state.status = Some(strings::NOTHING_WRITTEN.to_string());
+        }
+    } else {
+        effects.push(state.call(method::CLOSE_DRAFT, serde_json::to_value(DraftIdParams { id: c.draft.id }).unwrap(), Pending::Other));
+        if let Some(f) = &c.body_file {
+            effects.push(Effect::DeleteFile { path: f.clone() });
+        }
+        state.status = Some(strings::DRAFT_KEPT.to_string());
+    }
+    effects
+}
+
+/// `alt-esc`: abandon the draft (`discard_draft`); `z` restores it during
+/// the session, text included (section 8.5).
+fn abandon_draft(state: &mut State) -> Vec<Effect> {
+    let Some(c) = state.compose.take() else { return Vec::new() };
+    if c.draft.id == 0 {
+        state.status = Some(strings::NOTHING_WRITTEN.to_string());
+        return Vec::new();
+    }
+    state.undo_tokens.push(UndoEntry::DiscardedDraft { kind: c.kind, reply_to: c.reply_to, quote_header: c.quote_header.clone(), body: c.body.clone() });
+    if let Some(f) = &c.body_file {
+        // The text stays in memory for `z`; the file goes with the draft.
+        let _ = f;
+    }
+    state.status = Some(strings::DRAFT_DISCARDED.to_string());
+    vec![state.call(method::DISCARD_DRAFT, serde_json::to_value(DraftIdParams { id: c.draft.id }).unwrap(), Pending::Other)]
+}
+
+/// Saves the field left (its line committed and the header fields) when it
+/// changed since the draft was loaded (reponse.md, section 6).
+fn save_compose_field(state: &mut State) -> Vec<Effect> {
+    let Some(c) = &state.compose else { return Vec::new() };
+    if c.draft.id == 0 {
+        return Vec::new();
+    }
+    let mut p = UpdateDraftParams { id: c.draft.id, revision: c.draft.revision, ..Default::default() };
+    if c.to != c.draft.to {
+        p.to = Some(c.to.clone());
+    }
+    if c.cc != c.draft.cc {
+        p.cc = Some(c.cc.clone());
+    }
+    if c.bcc != c.draft.bcc {
+        p.bcc = Some(c.bcc.clone());
+    }
+    if c.subject != c.draft.subject {
+        p.subject = Some(c.subject.clone());
+    }
+    if c.from != c.draft.from {
+        if let Some(s) = c.senders.iter().find(|s| s.addr == c.from.addr) {
+            p.from = Some(nm_api::DraftSender { account_id: s.account_id, addr: s.addr.clone() });
+        }
+    }
+    if p.to.is_none() && p.cc.is_none() && p.bcc.is_none() && p.subject.is_none() && p.from.is_none() {
+        return Vec::new();
+    }
+    let params = serde_json::to_value(p).unwrap();
+    vec![state.call(method::UPDATE_DRAFT, params, Pending::UpdateDraft { then_send: None, delete_file: None })]
+}
+
+/// `alt-enter` (send) / the choice of a filing then send: the pending text
+/// of the active line becomes an address first; a send without any
+/// recipient is refused (reponse.md, section 6).
+fn send_draft(state: &mut State, after_send: Option<AfterSend>) -> Vec<Effect> {
+    let pending = state.compose.as_ref().map(|c| c.pending_text()).unwrap_or_default();
+    if !pending.trim().is_empty() {
+        let field = state.compose.as_ref().unwrap().field;
+        return vec![state.call(method::PARSE_ADDRESSES, json!({ "text": pending }), Pending::Parse { field, then: Some(Box::new(ParseThen::Send(after_send))) })];
+    }
+    do_send(state, after_send)
+}
+
+fn do_send(state: &mut State, after_send: Option<AfterSend>) -> Vec<Effect> {
+    let Some(c) = &state.compose else { return Vec::new() };
+    if c.to.is_empty() && c.cc.is_empty() && c.bcc.is_empty() {
+        state.status = Some(strings::NO_RECIPIENT.to_string());
+        return Vec::new();
+    }
+    if c.draft.id == 0 {
+        // A proposal is written first: the send follows the creation.
+        let params = serde_json::to_value(CreateDraftParams {
+            kind: c.kind,
+            reply_to: c.reply_to,
+            account: None,
+            quote_header: c.quote_header.clone(),
+            body: Some(c.body.clone()),
+            body_format: None,
+        })
+        .unwrap();
+        return vec![state.call(
+            method::CREATE_DRAFT,
+            params,
+            Pending::CreateDraft { kind: c.kind, reply_to: c.reply_to, quote_header: c.quote_header.clone(), send: true, close: false, after_send },
+        )];
+    }
+    // Save the changed headers, then send in the same breath.
+    let mut effects = save_compose_field(state);
+    let c = state.compose.as_ref().unwrap();
+    let params = serde_json::to_value(SendDraftParams { id: c.draft.id, revision: c.draft.revision, body: c.body.clone(), body_format: None, after_send }).unwrap();
+    if effects.is_empty() {
+        effects.push(state.call(method::SEND_DRAFT, params, Pending::SendDraft { after_send }));
+    } else {
+        // The save answers first; the send follows it (Pending::UpdateDraft).
+        if let Some(Effect::Call { request, .. }) = effects.first() {
+            if let Some(p) = state.pending.get_mut(request) {
+                if let Pending::UpdateDraft { then_send, .. } = p {
+                    *then_send = Some(after_send);
+                }
+            }
+        }
+    }
+    effects
+}
+
+/// `alt-shift-enter`: the choice of the filing after sending (reponse.md,
+/// section 8), then the send with it.
+fn open_after_send_menu(state: &mut State) -> Vec<Effect> {
+    let Some(c) = &state.compose else { return Vec::new() };
+    let preselected = c.draft.after_send_target.map(crate::compose::FolderRoleOf::from);
+    let rows: Vec<MenuRow> = crate::compose::after_send_rows(preselected)
+        .into_iter()
+        .map(|(a, label, marked)| MenuRow {
+            key: Key::char(match a { AfterSend::Archive => 'a', AfterSend::Waiting => 'w', AfterSend::Todo => 't', AfterSend::Stay => 's' }),
+            action: format!("after_send.{}", a.as_str()),
+            label: if marked { format!("• {label}") } else { label.to_string() },
+        })
+        .collect();
+    state.overlay = Overlay::Menu { name: "after_send".into(), rows, selected: 0 };
+    Vec::new()
+}
+
+/// `alt-f`: the picker of the addresses the mail can be sent from
+/// (`list_senders`, reponse.md, section 4 ter).
+fn open_from_picker(state: &mut State) -> Vec<Effect> {
+    let entries = picker_entries(state, PickerKind::Senders, "");
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    state.overlay = Overlay::Picker(PickerState { kind: PickerKind::Senders, query: String::new(), entries, selected: 0, editing: None });
+    Vec::new()
+}
+
+/// The files found in `tui-drafts/` at startup: an unsaved text newer than
+/// its draft is proposed (section 8.5).
+fn on_draft_files(state: &mut State, files: Vec<(String, i64)>) -> Vec<Effect> {
+    state.orphan_files = files
+        .iter()
+        .filter_map(|(path, mtime)| {
+            let name = std::path::Path::new(path).file_stem()?.to_str()?;
+            let id: i64 = name.parse().unwrap_or(0);
+            Some((id, path.clone(), *mtime))
+        })
+        .collect();
+    if state.orphan_files.is_empty() {
+        return Vec::new();
+    }
+    // Propose the newest one, once.
+    let (_, path, mtime) = state.orphan_files.iter().max_by_key(|f| f.2).unwrap().clone();
+    state.overlay = Overlay::Choice {
+        question: format!("Unsaved text from {} found: y restore · n discard", crate::text::format_date_time(mtime)),
+        action: Box::new(ChoiceAction::OrphanFile { path }),
+    };
+    Vec::new()
+}
+
+/// A draft file was read back (the `y` of the orphan question): kept by
+/// draft id, applied when that draft opens; the reply screen takes it at
+/// once when it is open (section 8.5).
+fn on_file_content(state: &mut State, path: &str, content: Option<String>) -> Vec<Effect> {
+    let Some(content) = content else { return Vec::new() };
+    let id = state.orphan_files.iter().find(|(_, p, _)| p == path).map(|(id, _, _)| *id).unwrap_or(0);
+    state.orphan_files.retain(|(_, p, _)| p != path);
+    state.orphan_bodies.insert(id, content.clone());
+    if let Some(c) = &mut state.compose {
+        if c.draft.id == id || (id == 0 && c.draft.id == 0) {
+            c.body = content;
+            state.status = Some(strings::UNSAVED_RESTORED.to_string());
+            return Vec::new();
+        }
+    }
+    state.status = Some(strings::UNSAVED_KEPT.to_string());
+    Vec::new()
+}
+
 /// The answer to a call.
 fn on_response(state: &mut State, request: u64, result: Result<Value, RpcError>) -> Vec<Effect> {
     let Some(pending) = state.pending.remove(&request) else {
@@ -1735,7 +2367,7 @@ fn on_response(state: &mut State, request: u64, result: Result<Value, RpcError>)
             let verdict = error.data.as_ref().and_then(|d| d.get("verdict")).and_then(|a| a.as_str()).unwrap_or("");
             state.overlay = Overlay::Choice {
                 question: format!("Probable spoofing of {addr} (verdict {verdict}): move anyway? y/n"),
-                action: Box::new(ChoiceAction { threads: threads.clone(), target: *target }),
+                action: Box::new(ChoiceAction::Move { threads: threads.clone(), target: *target }),
             };
             state.touch();
             return Vec::new();
@@ -1743,6 +2375,13 @@ fn on_response(state: &mut State, request: u64, result: Result<Value, RpcError>)
     }
     // Any RPC error becomes a message of the status bar, with its reason
     // (section 10), never an exit.
+    if error.code == error_code::REVISION_CONFLICT {
+        // The draft changed elsewhere: the local file is kept, the TUI does
+        // not overwrite it (section 8.5).
+        state.status = Some(strings::DRAFT_CHANGED_ELSEWHERE.to_string());
+        state.touch();
+        return Vec::new();
+    }
     let reason = error.reason().unwrap_or("");
     state.status = Some(if reason.is_empty() { error.message.clone() } else { format!("{} ({reason})", error.message) });
     state.touch();
@@ -1783,7 +2422,11 @@ fn on_result(state: &mut State, pending: Pending, value: Value) -> Vec<Effect> {
                 Vec::new()
             }
         },
-        Pending::Keymap => match serde_json::from_value::<nm_api::KeymapView>(value) {
+        Pending::Keymap => {
+            // The draft files of `tui-drafts/` are scanned once the keymap
+            // is in: an unsaved text is proposed (section 8.5).
+            let scan = vec![Effect::ScanDraftFiles];
+            match serde_json::from_value::<nm_api::KeymapView>(value) {
             Ok(view) => {
                 let error = view.error.as_ref().map(|e| format!("keymap.toml line {}: {}", e.line.unwrap_or(0), e.message));
                 state.keymap = Some(Keymap::from_view(&view));
@@ -1794,11 +2437,12 @@ fn on_result(state: &mut State, pending: Pending, value: Value) -> Vec<Effect> {
                     }
                 }
                 state.touch();
-                Vec::new()
+                scan
             }
             Err(e) => {
                 state.status = Some(e.to_string());
                 Vec::new()
+            }
             }
         },
         Pending::List { generation, first_page } => {
@@ -1889,7 +2533,7 @@ fn on_result(state: &mut State, pending: Pending, value: Value) -> Vec<Effect> {
                     } else {
                         strings::moved_many(threads.len(), &folder)
                     };
-                    state.undo_tokens.push((token.clone(), desc.clone()));
+                    state.undo_tokens.push(UndoEntry::Move { token: token.clone(), desc: desc.clone() });
                     state.status = Some(desc);
                 }
                 // A batch: the threads left aside (suspects) are said in a
@@ -1900,7 +2544,7 @@ fn on_result(state: &mut State, pending: Pending, value: Value) -> Vec<Effect> {
                         let left: Vec<(i64, Option<i64>)> = threads.iter().filter(|t| batch.suspects.iter().any(|s| s.thread_id == t.0)).copied().collect();
                         state.overlay = Overlay::Choice {
                             question: format!("{n} sender(s) suspected of spoofing, left in place: move them anyway? y/n"),
-                            action: Box::new(ChoiceAction { threads: left, target }),
+                            action: Box::new(ChoiceAction::Move { threads: left, target }),
                         };
                     }
                 }
@@ -2000,6 +2644,184 @@ fn on_result(state: &mut State, pending: Pending, value: Value) -> Vec<Effect> {
             state.touch();
             Vec::new()
         }
+        Pending::PrepareDraft { kind, reply_to, quote_header } => match serde_json::from_value::<nm_api::CreateDraftResult>(value) {
+            Ok(result) => {
+                let mut c = crate::compose::ComposeState::from_draft(result.draft.clone(), kind, reply_to, quote_header, Vec::new());
+                // A new mail starts on To; a reply starts on the body, and
+                // the editor opens at once on the proposed body (8.5).
+                c.field = if kind == DraftKind::New { crate::compose::ComposeField::To } else { crate::compose::ComposeField::Body };
+                // An unsaved file for this draft is restored.
+                if let Some(body) = state.orphan_bodies.remove(&result.draft.id) {
+                    c.body = body;
+                    state.status = Some(strings::UNSAVED_RESTORED.to_string());
+                }
+                state.compose = Some(c);
+                state.touch();
+                let mut effects = vec![state.call(method::LIST_SENDERS, json!({}), Pending::Senders)];
+                // An orphan file for this draft: propose it before editing.
+                if result.draft.id != 0 {
+                    if let Some((_, path, mtime)) = state.orphan_files.iter().find(|(id, _, _)| *id == result.draft.id).cloned() {
+                        state.overlay = Overlay::Choice {
+                            question: format!("Unsaved text from {} found: y restore · n discard", crate::text::format_date_time(mtime)),
+                            action: Box::new(ChoiceAction::OrphanFile { path }),
+                        };
+                        return effects;
+                    }
+                }
+                if kind != DraftKind::New {
+                    if result.draft.body_format == "html" {
+                        // Read-only: the headers stay editable, the send too.
+                        state.status = Some(strings::FORMATTED_DRAFT.to_string());
+                    } else {
+                        effects.extend(open_editor(state));
+                    }
+                }
+                effects
+            }
+            Err(e) => {
+                state.status = Some(e.to_string());
+                Vec::new()
+            }
+        },
+        Pending::Senders => match serde_json::from_value::<nm_api::ListSendersResult>(value) {
+            Ok(list) => {
+                if let Some(c) = &mut state.compose {
+                    c.senders = list.items;
+                }
+                Vec::new()
+            }
+            Err(_) => Vec::new(),
+        },
+        Pending::CreateDraft { send, close, after_send, .. } => match serde_json::from_value::<nm_api::CreateDraftResult>(value) {
+            Ok(result) => {
+                let mut effects = Vec::new();
+                if let Some(c) = &mut state.compose {
+                    // The old file (`new.txt`) is replaced by the draft's id.
+                    if c.draft.id == 0 && c.body_file.is_some() {
+                        let old = c.body_file.take().unwrap();
+                        c.body_file = Some(c.body_file_path(&state.drafts_dir).to_string_lossy().into_owned());
+                        effects.push(Effect::DeleteFile { path: old });
+                    }
+                    c.draft = result.draft.clone();
+                }
+                if close {
+                    effects.push(state.call(method::CLOSE_DRAFT, serde_json::to_value(DraftIdParams { id: result.draft.id }).unwrap(), Pending::Other));
+                    state.status = Some(strings::DRAFT_KEPT.to_string());
+                }
+                if send {
+                    let c = state.compose.as_ref().unwrap();
+                    let params = serde_json::to_value(SendDraftParams { id: c.draft.id, revision: c.draft.revision, body: c.body.clone(), body_format: None, after_send }).unwrap();
+                    effects.push(state.call(method::SEND_DRAFT, params, Pending::SendDraft { after_send }));
+                }
+                state.touch();
+                effects
+            }
+            Err(e) => {
+                state.status = Some(e.to_string());
+                Vec::new()
+            }
+        },
+        Pending::UpdateDraft { then_send, delete_file } => {
+            match serde_json::from_value::<nm_api::UpdateDraftResult>(value.clone()) {
+                Ok(result) => {
+                    let mut effects = Vec::new();
+                    if let Some(c) = &mut state.compose {
+                        c.draft.revision = result.revision;
+                    }
+                    // The file is deleted only once the core acknowledged it.
+                    if let Some(f) = delete_file {
+                        effects.push(Effect::DeleteFile { path: f });
+                    }
+                    if let Some(after_send) = then_send {
+                        if let Some(c) = &state.compose {
+                            let params = serde_json::to_value(SendDraftParams { id: c.draft.id, revision: c.draft.revision, body: c.body.clone(), body_format: None, after_send }).unwrap();
+                            effects.push(state.call(method::SEND_DRAFT, params, Pending::SendDraft { after_send }));
+                        }
+                    }
+                    effects
+                }
+                Err(e) => {
+                    state.status = Some(e.to_string());
+                    Vec::new()
+                }
+            }
+        }
+        Pending::SendDraft { after_send } => match serde_json::from_value::<nm_api::SendDraftResult>(value) {
+            Ok(result) => {
+                // Back to the mail; the send can still be cancelled with `z`.
+                let c = state.compose.take().expect("send from the reply screen");
+                let secs = (result.send_at - now_unix()).max(1);
+                state.sending = Some(SendingState { draft_id: c.draft.id, send_at: result.send_at, parked: Box::new(c) });
+                state.status = Some(strings::sending_in(secs));
+                state.dirty.list = true;
+                state.touch();
+                let _ = after_send;
+                Vec::new()
+            }
+            Err(e) => {
+                // CANNOT_SEND (no recipient…): the screen stays open.
+                state.status = Some(e.to_string());
+                Vec::new()
+            }
+        },
+        Pending::CancelSend { id, parked } => match serde_json::from_value::<nm_api::DraftView>(value) {
+            Ok(draft) => {
+                let mut c = crate::compose::ComposeState::from_draft(draft, parked.kind, parked.reply_to, parked.quote_header.clone(), parked.senders.clone());
+                c.body = parked.body.clone();
+                state.compose = Some(c);
+                state.status = Some(strings::SEND_CANCELLED.to_string());
+                state.touch();
+                Vec::new()
+            }
+            Err(e) => {
+                state.status = Some(e.to_string());
+                state.dirty.list = true;
+                let _ = id;
+                Vec::new()
+            }
+        },
+        Pending::Parse { field, then } => match serde_json::from_value::<nm_api::ParseAddressesResult>(value) {
+            Ok(result) => {
+                let mut effects = Vec::new();
+                let invalid = if let Some(c) = &mut state.compose {
+                    c.commit_addresses(field, result.addresses, result.invalid)
+                } else {
+                    result.invalid
+                };
+                if !invalid.is_empty() {
+                    state.status = Some(strings::not_an_address(&invalid.join(", ")));
+                }
+                // Continue: send or close once the line is committed.
+                match then {
+                    Some(t) => match *t {
+                        ParseThen::Send(after) => effects.extend(do_send(state, after)),
+                        ParseThen::Close => effects.extend(close_compose(state)),
+                    },
+                    None => {
+                        effects.extend(save_compose_field(state));
+                    }
+                }
+                effects
+            }
+            Err(e) => {
+                state.status = Some(e.to_string());
+                Vec::new()
+            }
+        },
+        Pending::Suggest { field } => match serde_json::from_value::<nm_api::SuggestRecipientsResult>(value) {
+            Ok(result) => {
+                if let Some(c) = &mut state.compose {
+                    // Only if the field is still the one typed in.
+                    if c.field == field {
+                        c.suggestions = result.items;
+                        c.sugg_selected = 0;
+                        c.sugg_field = Some(field);
+                    }
+                }
+                Vec::new()
+            }
+            Err(_) => Vec::new(),
+        },
         Pending::Other => Vec::new(),
     }
 }
@@ -2037,6 +2859,33 @@ fn on_event(state: &mut State, event: Event) {
                 state.status = Some(error);
                 state.touch();
             }
+        }
+        Event::DraftSent { draft_id, moved_to, .. } => {
+            if state.sending.as_ref().map(|s| s.draft_id) == Some(draft_id) {
+                state.sending = None;
+            }
+            state.status = Some(match moved_to {
+                Some(role) => format!("Sent · moved to {}", role.as_str()),
+                None => strings::SENT.to_string(),
+            });
+            state.dirty.list = true;
+            state.touch();
+        }
+        Event::SendFailed { draft_id, message, .. } => {
+            if state.sending.as_ref().map(|s| s.draft_id) == Some(draft_id) {
+                state.sending = None;
+            }
+            state.status = Some(message);
+            state.dirty.list = true;
+            state.touch();
+        }
+        Event::SendPartial { draft_id, refused } => {
+            if state.sending.as_ref().map(|s| s.draft_id) == Some(draft_id) {
+                state.sending = None;
+            }
+            state.status = Some(format!("Sent, but refused: {}", refused.join(", ")));
+            state.dirty.list = true;
+            state.touch();
         }
         _ => {}
     }
@@ -2129,7 +2978,31 @@ pub fn state_json(state: &State) -> Value {
         "undo": state.undo_tokens.len(),
         "search": state.list.query,
         "filter": serde_json::to_value(&state.list.filter).unwrap_or(Value::Null),
+        "compose": state.compose.as_ref().map(|c| json!({
+            "field": c.field.label(),
+            "draft_id": c.draft.id,
+            "kind": c.draft.kind,
+            "subject": c.subject,
+            "to": c.to.len(),
+            "cc": c.cc.len(),
+            "body_len": c.body.len(),
+            "suggestions": c.suggestions.len(),
+        })),
+        "sending": state.sending.as_ref().map(|s| json!({ "draft_id": s.draft_id, "send_at": s.send_at })),
     })
+}
+
+/// `Name <addr>` for an address chip, `addr` alone when it has no name.
+fn format_addr(a: &AddressView) -> String {
+    match &a.name {
+        Some(n) => format!("{n} <{}>", a.addr),
+        None => a.addr.clone(),
+    }
+}
+
+/// Unix seconds now (the loop would use the same clock).
+fn now_unix() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 /// A search hit as a list row: the thread it belongs to, so selecting,
@@ -2167,6 +3040,7 @@ impl PickerKind {
             PickerKind::Search => "search",
             PickerKind::Attributes => "attributes",
             PickerKind::Attachments => "attachments",
+            PickerKind::Senders => "from",
         }
     }
 }
@@ -2493,9 +3367,8 @@ mod tests {
     #[test]
     fn excluded_actions_say_not_available_in_the_terminal() {
         let mut st = booted();
-        update(&mut st, Input::Key(Key::char('r'))); // compose.reply_all: phase 5
-        assert_eq!(st.status.as_deref(), Some(strings::NOT_IN_TERMINAL));
-        update(&mut st, Input::Key(Key::char('d'))); // mail.archive: phase 3
+        // `t` is picker.tag: tags are read-only in the v1 (section 4).
+        update(&mut st, Input::Key(Key::char('t')));
         assert_eq!(st.status.as_deref(), Some(strings::NOT_IN_TERMINAL));
     }
 
@@ -3074,5 +3947,267 @@ mod tests_phase4 {
         let j = state_json(&st);
         assert_eq!(j["filter"]["seen"], json!(false));
         assert_eq!(j["search"], Value::Null);
+    }
+}
+
+#[cfg(test)]
+mod tests_phase5 {
+    use super::tests::*;
+    use super::*;
+    use crate::compose::ComposeField;
+    use crate::fake;
+    use serde_json::json;
+
+    /// A booted state whose reader holds one message (id 1) to reply to.
+    fn booted_with_message() -> State {
+        let mut st = booted();
+        let reader = st.reader.as_mut().unwrap();
+        reader.thread.as_mut().unwrap().messages =
+            vec![fake::message(1, "Alice", Some("hello"), vec![fake::segment("text", "hello", 0, false)], true)];
+        st
+    }
+
+    /// Plays the `r` until the compose screen is open, and answers senders.
+    fn open_reply(st: &mut State) -> Vec<Effect> {
+        let effects = update(st, Input::Key(Key::char('r')));
+        let req = match &effects[0] {
+            Effect::Call { request, method: m, params } => {
+                assert_eq!(*m, method::PREPARE_DRAFT);
+                assert_eq!(params["kind"], json!("reply_all"));
+                assert_eq!(params["reply_to"], json!(1));
+                assert!(params["quote_header"].as_str().unwrap().contains("wrote:"));
+                *request
+            }
+            _ => panic!("prepare_draft"),
+        };
+        let effects = update(st, ok(req, fake::create_draft_json(fake::draft_view(0))));
+        // LIST_SENDERS is asked, and the editor opens at once on the body.
+        assert!(effects.iter().any(|e| matches!(e, Effect::Call { method: m, .. } if *m == method::LIST_SENDERS)));
+        let edit = effects.iter().find(|e| matches!(e, Effect::EditFile { .. })).expect("the editor opens at once on a reply");
+        match edit {
+            Effect::EditFile { path, content } => {
+                assert!(path.ends_with("new.txt"));
+                assert!(content.contains("wrote:"));
+            }
+            _ => unreachable!(),
+        }
+        // The senders answer fills the alt-f picker.
+        let senders_req = effects.iter().find_map(|e| match e {
+            Effect::Call { request, method: m, .. } if *m == method::LIST_SENDERS => Some(*request),
+            _ => None,
+        }).unwrap();
+        update(st, ok(senders_req, json!({ "items": [
+            { "account_id": 1, "account": "perso", "addr": "me@example.com", "name": "Me" }
+        ] })));
+        assert!(st.compose.is_some());
+        assert_eq!(st.compose.as_ref().unwrap().field, ComposeField::Body);
+        effects
+    }
+
+    #[test]
+    fn r_opens_the_reply_screen_and_the_editor_at_once() {
+        let mut st = booted_with_message();
+        open_reply(&mut st);
+        assert!(st.compose.is_some());
+        assert_eq!(st.compose.as_ref().unwrap().to[0].addr, "alice@example.fr");
+    }
+
+    #[test]
+    fn the_editor_saves_the_body_create_then_update() {
+        let mut st = booted_with_message();
+        open_reply(&mut st);
+        // The editor returns a changed text: the proposal (id 0) is created.
+        let path = st.compose.as_ref().unwrap().body_file.clone().unwrap();
+        let effects = update(&mut st, Input::EditorDone { path, content: Some("my reply\n".into()) });
+        let req = match &effects[0] {
+            Effect::Call { request, method: m, params } => {
+                assert_eq!(*m, method::CREATE_DRAFT);
+                assert_eq!(params["body"], json!("my reply\n"));
+                *request
+            }
+            _ => panic!(),
+        };
+        update(&mut st, ok(req, fake::create_draft_json(fake::draft_view(7))));
+        assert_eq!(st.compose.as_ref().unwrap().draft.id, 7);
+        // The old file (new.txt) is deleted once the core acknowledged.
+        // Editing again on the real draft: update_draft with the revision.
+        let effects = update(&mut st, Input::Key(Key::char('e')));
+        let path = match &effects[0] { Effect::EditFile { path, .. } => path.clone(), _ => panic!() };
+        assert!(path.ends_with("7.txt"));
+        let effects = update(&mut st, Input::EditorDone { path, content: Some("my reply, more\n".into()) });
+        let req = match &effects[0] {
+            Effect::Call { request, method: m, params } => {
+                assert_eq!(*m, method::UPDATE_DRAFT);
+                assert_eq!(params["id"], json!(7));
+                assert_eq!(params["revision"], json!(3));
+                assert_eq!(params["body"], json!("my reply, more\n"));
+                *request
+            }
+            _ => panic!(),
+        };
+        let effects = update(&mut st, ok(req, json!({ "revision": 4 })));
+        assert_eq!(st.compose.as_ref().unwrap().draft.revision, 4);
+        assert!(effects.iter().any(|e| matches!(e, Effect::DeleteFile { .. })));
+    }
+
+    #[test]
+    fn address_lines_suggest_parse_and_dedup() {
+        let mut st = booted_with_message();
+        open_reply(&mut st);
+        // tab from the body: From, then To
+        update(&mut st, Input::Key(Key::parse("tab").unwrap()));
+        update(&mut st, Input::Key(Key::parse("tab").unwrap()));
+        assert_eq!(st.compose.as_ref().unwrap().field, ComposeField::To);
+        // typing suggests from the first letter
+        let effects = update(&mut st, Input::Key(Key::char('c')));
+        let req = match &effects[0] {
+            Effect::Call { request, method: m, params } => {
+                assert_eq!(*m, method::SUGGEST_RECIPIENTS);
+                assert_eq!(params["query"], json!("c"));
+                assert_eq!(params["limit"], json!(8));
+                *request
+            }
+            _ => panic!(),
+        };
+        update(&mut st, ok(req, json!({ "items": [ { "addr": "carol@y.fr", "name": "Carol" } ] })));
+        assert_eq!(st.compose.as_ref().unwrap().suggestions.len(), 1);
+        // enter takes the suggestion
+        update(&mut st, Input::Key(Key::parse("enter").unwrap()));
+        let c = st.compose.as_ref().unwrap();
+        assert!(c.to.iter().any(|a| a.addr == "carol@y.fr"));
+        assert!(c.to_text.is_empty());
+        // typing an invalid piece, then enter: parse_addresses keeps it in the line
+        update(&mut st, Input::Key(Key::char('z')));
+        let effects = update(&mut st, Input::Key(Key::parse("enter").unwrap()));
+        let req = match &effects[0] { Effect::Call { request, method: m, .. } => { assert_eq!(*m, method::PARSE_ADDRESSES); *request }, _ => panic!() };
+        update(&mut st, ok(req, json!({ "addresses": [], "invalid": ["zzz"] })));
+        assert_eq!(st.compose.as_ref().unwrap().to_text, "zzz");
+        assert_eq!(st.status.as_deref(), Some(strings::not_an_address("zzz").as_str()));
+    }
+
+    #[test]
+    fn send_needs_a_recipient_then_parks_for_the_cancel_delay() {
+        let mut st = booted_with_message();
+        // A new mail (`c`) starts on To, empty: alt-enter is refused.
+        let effects = update(&mut st, Input::Key(Key::char('c')));
+        let req = match &effects[0] { Effect::Call { request, method: m, params } => { assert_eq!(*m, method::PREPARE_DRAFT); assert_eq!(params["kind"], json!("new")); *request }, _ => panic!() };
+        let mut proposal = fake::draft_view(0);
+        proposal.to = vec![];
+        proposal.kind = "new".into();
+        let effects = update(&mut st, ok(req, fake::create_draft_json(proposal)));
+        let senders_req = effects.iter().find_map(|e| match e { Effect::Call { request, method: m, .. } if *m == method::LIST_SENDERS => Some(*request), _ => None }).unwrap();
+        update(&mut st, ok(senders_req, json!({ "items": [] })));
+        assert_eq!(st.compose.as_ref().unwrap().field, ComposeField::To);
+        let effects = update(&mut st, Input::Key(Key::parse("alt-enter").unwrap()));
+        // alt-enter with no recipient: refused, the screen stays open
+        assert_eq!(st.status.as_deref(), Some(strings::NO_RECIPIENT));
+        assert!(effects.is_empty());
+        assert!(st.compose.is_some());
+        // type a recipient and commit it with enter
+        update(&mut st, Input::Key(Key::char('a')));
+        let effects = update(&mut st, Input::Key(Key::parse("enter").unwrap()));
+        let req = match &effects[0] { Effect::Call { request, method: m, .. } => { assert_eq!(*m, method::PARSE_ADDRESSES); *request }, _ => panic!() };
+        update(&mut st, ok(req, json!({ "addresses": [ { "addr": "alice@example.fr", "name": "Alice" } ], "invalid": [] })));
+        assert!(st.compose.as_ref().unwrap().to.iter().any(|a| a.addr == "alice@example.fr"));
+        // now send: create (proposal) then send
+        let effects = update(&mut st, Input::Key(Key::parse("alt-enter").unwrap()));
+        let req = match &effects[0] { Effect::Call { request, method: m, .. } => { assert_eq!(*m, method::CREATE_DRAFT); *request }, _ => panic!() };
+        let effects = update(&mut st, ok(req, fake::create_draft_json(fake::draft_view(9))));
+        let req = match &effects[0] { Effect::Call { request, method: m, params } => { assert_eq!(*m, method::SEND_DRAFT); assert_eq!(params["id"], json!(9)); *request }, _ => panic!() };
+        update(&mut st, ok(req, json!({ "send_at": now_unix() + 5 })));
+        // parked: back on the mail, the bar says z cancels
+        assert!(st.compose.is_none());
+        assert!(st.sending.is_some());
+        assert!(st.status.as_deref().unwrap().contains("z to cancel"));
+        // z cancels and reopens the reply
+        let effects = update(&mut st, Input::Key(Key::char('z')));
+        let req = match &effects[0] { Effect::Call { request, method: m, params } => { assert_eq!(*m, method::CANCEL_SEND); assert_eq!(params["id"], json!(9)); *request }, _ => panic!() };
+        update(&mut st, ok(req, fake::draft_json(fake::draft_view(9))));
+        assert!(st.sending.is_none());
+        assert!(st.compose.is_some());
+        assert_eq!(st.status.as_deref(), Some(strings::SEND_CANCELLED));
+    }
+
+    #[test]
+    fn alt_shift_enter_chooses_the_filing_then_sends() {
+        let mut st = booted_with_message();
+        open_reply(&mut st);
+        update(&mut st, Input::Key(Key::parse("alt-shift-enter").unwrap()));
+        let Overlay::Menu { name, rows, .. } = &st.overlay else { panic!("after_send menu") };
+        assert_eq!(name, "after_send");
+        assert!(rows.iter().any(|r| r.action == "after_send.stay"));
+        // `s` = stay
+        let effects = update(&mut st, Input::Key(Key::char('s')));
+        // create then send with after_send = stay
+        let req = match &effects[0] { Effect::Call { request, method: m, .. } => { assert_eq!(*m, method::CREATE_DRAFT); *request }, _ => panic!() };
+        let effects = update(&mut st, ok(req, fake::create_draft_json(fake::draft_view(11))));
+        let send = effects.iter().find(|e| matches!(e, Effect::Call { method: m, .. } if *m == method::SEND_DRAFT)).expect("send after create");
+        match send {
+            Effect::Call { params, .. } => assert_eq!(params["after_send"], json!("stay")),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn esc_keeps_the_draft_and_abandon_restores_with_z() {
+        let mut st = booted_with_message();
+        open_reply(&mut st);
+        // esc on a proposal with nothing written: nothing is kept
+        let effects = update(&mut st, Input::Key(Key::parse("esc").unwrap()));
+        assert!(st.compose.is_none());
+        assert_eq!(st.status.as_deref(), Some(strings::NOTHING_WRITTEN));
+        assert!(effects.is_empty());
+        // again, but write something first: the editor save creates the
+        // draft, esc then closes it into Drafts
+        open_reply(&mut st);
+        let path = st.compose.as_ref().unwrap().body_file.clone().unwrap();
+        let effects = update(&mut st, Input::EditorDone { path, content: Some("draft text\n".into()) });
+        let create_req = match &effects[0] { Effect::Call { request, method: m, .. } => { assert_eq!(*m, method::CREATE_DRAFT); *request }, _ => panic!() };
+        update(&mut st, ok(create_req, fake::create_draft_json(fake::draft_view(21))));
+        let effects = update(&mut st, Input::Key(Key::parse("esc").unwrap()));
+        assert!(st.compose.is_none());
+        assert!(effects.iter().any(|e| matches!(e, Effect::Call { method: m, params, .. } if *m == method::CLOSE_DRAFT && params["id"] == json!(21))));
+        // alt-esc abandons; z restores with the text
+        open_reply(&mut st);
+        let path = st.compose.as_ref().unwrap().body_file.clone().unwrap();
+        let effects = update(&mut st, Input::EditorDone { path, content: Some("abandoned text\n".into()) });
+        let create_req = match &effects[0] { Effect::Call { request, method: m, .. } => { assert_eq!(*m, method::CREATE_DRAFT); *request }, _ => panic!() };
+        update(&mut st, ok(create_req, fake::create_draft_json(fake::draft_view(22))));
+        let effects = update(&mut st, Input::Key(Key::parse("alt-esc").unwrap()));
+        assert!(st.compose.is_none());
+        assert!(effects.iter().any(|e| matches!(e, Effect::Call { method: m, params, .. } if *m == method::DISCARD_DRAFT && params["id"] == json!(22))));
+        let effects = update(&mut st, Input::Key(Key::char('z')));
+        match &effects[0] {
+            Effect::Call { method: m, params, .. } => {
+                assert_eq!(*m, method::PREPARE_DRAFT);
+                assert_eq!(params["body"], json!("abandoned text\n"));
+            }
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn an_orphan_draft_file_is_proposed_and_restored() {
+        let mut st = booted_with_message();
+        // At startup, tui-drafts/ holds 5.txt (draft 5, modified at t).
+        let effects = update(&mut st, Input::DraftFiles { files: vec![("/data/tui-drafts/5.txt".to_string(), 1_795_678_245)] });
+        assert!(effects.is_empty());
+        let Overlay::Choice { question, .. } = &st.overlay else { panic!("orphan question") };
+        assert!(question.contains("Unsaved text from"));
+        // y reads the file
+        let effects = update(&mut st, Input::Key(Key::char('y')));
+        assert!(matches!(&effects[0], Effect::ReadFile { path } if path == "/data/tui-drafts/5.txt"));
+        update(&mut st, Input::FileContent { path: "/data/tui-drafts/5.txt".into(), content: Some("recovered text\n".into()) });
+        assert_eq!(st.orphan_bodies.get(&5).map(String::as_str), Some("recovered text\n"));
+        // opening draft 5 restores the text into its body
+        let effects = update(&mut st, Input::Key(Key::char('r')));
+        let req = match &effects[0] { Effect::Call { request, .. } => *request, _ => panic!() };
+        update(&mut st, ok(req, fake::create_draft_json({
+            let mut d = fake::draft_view(5);
+            d.body = "old body\n".into();
+            d
+        })));
+        assert_eq!(st.compose.as_ref().unwrap().body, "recovered text\n");
+        assert_eq!(st.status.as_deref(), Some(strings::UNSAVED_RESTORED));
     }
 }

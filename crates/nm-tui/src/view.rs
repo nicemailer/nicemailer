@@ -123,8 +123,8 @@ fn draw_main(state: &State, frame: &mut Frame, area: Rect) {
         Columns::One => {
             // `v1`: the list alone, at its standard width; the mail opened by
             // Enter takes the whole window.
-            if state.reader.as_ref().map(|r| r.full).unwrap_or(false) {
-                draw_reader(state, frame, rest);
+            if state.reader.as_ref().map(|r| r.full).unwrap_or(false) || state.compose.is_some() {
+                draw_right_pane(state, frame, rest);
             } else {
                 let cols = RLayout::default()
                     .direction(Direction::Horizontal)
@@ -143,8 +143,110 @@ fn draw_main(state: &State, frame: &mut Frame, area: Rect) {
             for y in cols[1].y..cols[1].y + cols[1].height {
                 frame.render_widget(Paragraph::new("│"), Rect { x: cols[1].x, y, width: 1, height: 1 });
             }
-            draw_reader(state, frame, cols[2]);
+            draw_right_pane(state, frame, cols[2]);
         }
+    }
+}
+
+/// The right pane: the reply screen when it is open (it replaces the
+/// reader, section 8.5), else the reader.
+fn draw_right_pane(state: &State, frame: &mut Frame, area: Rect) {
+    if state.compose.is_some() {
+        draw_compose(state, frame, area);
+    } else {
+        draw_reader(state, frame, area);
+    }
+}
+
+/// The reply screen (section 8.5): the headers, the body, and the line of
+/// commands with the keys in effect.
+fn draw_compose(state: &State, frame: &mut Frame, area: Rect) {
+    let Some(c) = &state.compose else { return };
+    let w = area.width as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    let field_style = |f: crate::compose::ComposeField| {
+        if c.field == f {
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().add_modifier(Modifier::DIM)
+        }
+    };
+    let addr_line = |addrs: &[nm_api::AddressView], text: &str| -> String {
+        let mut s: Vec<String> = addrs.iter().map(|a| match &a.name {
+            Some(n) => format!("{n} <{}>", a.addr),
+            None => a.addr.clone(),
+        }).collect();
+        if !text.is_empty() {
+            s.push(text.to_string());
+        }
+        s.join(", ")
+    };
+    let from_label = format!("{} · {}", format_addr(&c.from), c.draft.account_id);
+    lines.push(Line::from(vec![
+        Span::styled(pad("From", 8), field_style(crate::compose::ComposeField::From)),
+        Span::raw(format!(" {from_label}")),
+        Span::styled("   alt-f", Style::default().add_modifier(Modifier::DIM)),
+    ]));
+    lines.push(Line::from(vec![
+        Span::styled(pad("To", 8), field_style(crate::compose::ComposeField::To)),
+        Span::raw(format!(" {}", addr_line(&c.to, &c.to_text))),
+    ]));
+    lines.push(Line::from(vec![
+        Span::styled(pad("Cc", 8), field_style(crate::compose::ComposeField::Cc)),
+        Span::raw(format!(" {}", addr_line(&c.cc, &c.cc_text))),
+    ]));
+    if c.show_bcc {
+        lines.push(Line::from(vec![
+            Span::styled(pad("Bcc", 8), field_style(crate::compose::ComposeField::Bcc)),
+            Span::raw(format!(" {}", addr_line(&c.bcc, &c.bcc_text))),
+        ]));
+    }
+    lines.push(Line::from(vec![
+        Span::styled(pad("Subject", 8), field_style(crate::compose::ComposeField::Subject)),
+        Span::raw(format!(" {}", truncate(&c.subject, w.saturating_sub(9)))),
+    ]));
+    let after = c.after_send.map(|a| a.as_str()).or(c.draft.after_send_target.map(|r| r.as_str())).unwrap_or("…");
+    lines.push(Line::from(vec![
+        Span::styled(pad("After", 8), Style::default().add_modifier(Modifier::DIM)),
+        Span::raw(format!(" {after}")),
+        Span::styled("   alt-shift-enter", Style::default().add_modifier(Modifier::DIM)),
+    ]));
+    // The suggestions under the active address line.
+    if c.sugg_field == Some(c.field) && !c.suggestions.is_empty() {
+        for (i, s) in c.suggestions.iter().enumerate() {
+            let style = if i == c.sugg_selected { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
+            let label = match &s.name {
+                Some(n) => format!("{n} <{}>", s.addr),
+                None => s.addr.clone(),
+            };
+            lines.push(Line::from(Span::styled(format!("    {label}"), style)));
+        }
+    }
+    lines.push(Line::from(Span::styled("─".repeat(w.min(area.width as usize)), Style::default().add_modifier(Modifier::DIM))));
+    // The body: the proposed quotation dimmed, or the hint while the
+    // editor is not open.
+    let body_lines = if c.body.is_empty() { 0 } else { c.body.lines().count() };
+    if body_lines == 0 {
+        lines.push(Line::from(Span::styled("(body: e to edit in $EDITOR)", Style::default().add_modifier(Modifier::DIM))));
+    } else {
+        for l in c.body.lines().take(area.height.saturating_sub(12) as usize) {
+            lines.push(Line::from(Span::styled(truncate(l, w), Style::default().add_modifier(Modifier::DIM))));
+        }
+    }
+    lines.push(Line::from(Span::styled("─".repeat(w.min(area.width as usize)), Style::default().add_modifier(Modifier::DIM))));
+    lines.push(Line::from(Span::styled(
+        "alt-enter send · e edit body · tab next field · esc keep · alt-esc discard",
+        Style::default().add_modifier(Modifier::BOLD),
+    )));
+    let _ = field_style(crate::compose::ComposeField::Body);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+}
+
+/// `Name <addr>` for an address chip, `addr` alone when it has no name.
+fn format_addr(a: &nm_api::AddressView) -> String {
+    match &a.name {
+        Some(n) => format!("{n} <{}>", a.addr),
+        None => a.addr.clone(),
     }
 }
 
@@ -535,6 +637,7 @@ fn draw_picker(_state: &State, frame: &mut Frame, area: Rect, p: &crate::state::
             None => "attributes (enter chooses, esc closes)".to_string(),
         },
         crate::state::PickerKind::Attachments => "attachments (enter opens, alt-enter saves)".to_string(),
+        crate::state::PickerKind::Senders => "from (enter chooses the sending address)".to_string(),
     };
     let block = Paragraph::new(lines).block(Block::default().title(format!(" {title} ")).borders(Borders::ALL));
     frame.render_widget(block, rect);

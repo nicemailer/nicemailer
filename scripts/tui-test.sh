@@ -45,6 +45,19 @@ for script in "${scripts[@]}"; do
     # this script's own variable, never from an expanded one.
     dir=$(mktemp -d /tmp/nmtui.XXXXXX)
     mkdir -p "$OUT/$name"
+    # A fake editor for the scenarios that reply: it appends a known line to
+    # the draft file, once (so a restored draft is not overwritten).
+    cat > "$dir/fake-editor.sh" <<'EOS'
+#!/bin/sh
+grep -q EDITED-BY-FAKE-EDITOR "$1" 2>/dev/null || printf 'EDITED-BY-FAKE-EDITOR\n' >> "$1"
+EOS
+    chmod +x "$dir/fake-editor.sh"
+    # Files a scenario needs in its data directory before the core starts
+    # (an orphan draft file, …): scenarios/<name>.files/ is copied into it.
+    prep="$ROOT/crates/nm-tui/tests/scenarios/$name.files"
+    if [ -d "$prep" ]; then
+        cp -R "$prep/." "$dir/"
+    fi
     # Settings of their own, in a directory of their own: a test never reads
     # the settings of the machine, whose accounts the core would synchronize.
     NICEMAILER_DATA_DIR="$dir" "$CLI" seed --threads "${NM_TUI_THREADS:-300}" --seed 1 >/dev/null
@@ -64,7 +77,7 @@ for script in "${scripts[@]}"; do
         failed=1
         continue
     fi
-    if NM_TUI_SNAPSHOT_DIR="$OUT/$name" "$TUI" --script "$script" --data-dir "$dir"; then
+    if NM_TUI_SNAPSHOT_DIR="$OUT/$name" EDITOR="$dir/fake-editor.sh" "$TUI" --script "$script" --data-dir "$dir"; then
         echo "PASS $name"
     else
         echo "FAIL $name"

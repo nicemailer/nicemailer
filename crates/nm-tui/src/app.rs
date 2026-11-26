@@ -41,8 +41,12 @@ pub struct Runner {
     calls: HashMap<u64, Instant>,
     /// Script mode (`--script`): no file is opened, written or copied, the
     /// effects only report their message — a scenario never touches the
-    /// user's screen, Downloads or clipboard.
+    /// user's screen, Downloads or clipboard. (The editor still runs: a
+    /// scenario points `EDITOR` at a fake script.)
     pub script: bool,
+    /// The terminal guard, to render the terminal around the external
+    /// editor (section 8.5). `None` in script mode: nothing is drawn.
+    pub terminal: Option<Arc<terminal::TerminalGuard>>,
 }
 
 impl Runner {
@@ -52,10 +56,14 @@ impl Runner {
     /// (`subscribe` with `since` = the last position seen).
     pub fn new(size: (u16, u16), data_dir: PathBuf, start_core: bool) -> (Runner, mpsc::Receiver<Input>) {
         let (mailbox, rx) = mpsc::channel(512);
+        // The draft files live in `tui-drafts/` inside the data directory,
+        // next to `tui-state.json` (section 8.5).
+        let drafts_dir = data_dir.join("tui-drafts");
         spawn_connect(data_dir, start_core, mailbox.clone());
         let mut state = State::new(size);
         state.local = is_local();
-        let runner = Runner { state, core: None, mailbox, calls: HashMap::new(), script: false };
+        state.drafts_dir = drafts_dir;
+        let runner = Runner { state, core: None, mailbox, calls: HashMap::new(), script: false, terminal: None };
         (runner, rx)
     }
 
@@ -97,6 +105,10 @@ impl Runner {
                 Effect::OpenPath(path) => self.open_path(path),
                 Effect::SaveFile { from, name } => self.save_file(from, name),
                 Effect::CopyText(text) => self.copy_text(text),
+                Effect::EditFile { path, content } => self.edit_file(path, content),
+                Effect::ReadFile { path } => self.read_file(path),
+                Effect::DeleteFile { path } => self.delete_file(path),
+                Effect::ScanDraftFiles => self.scan_draft_files(),
                 // The one-second read rule: the timer comes back as
                 // `Input::Timer` (ui.md, "Lecture").
                 Effect::Timer => {
@@ -171,6 +183,80 @@ impl Runner {
                 let _ = self.mailbox.try_send(Input::Note(format!("Save failed: {e}")));
             }
         }
+    }
+
+    /// `Effect::EditFile`: the body of a draft in `$VISUAL`, else `$EDITOR`,
+    /// else `vi`, split like a shell would (so `code --wait` works). The
+    /// file is written first (0600, in the 0700 `tui-drafts/`), the terminal
+    /// is rendered around the editor, taken back after, and the file is read
+    /// back into `Input::EditorDone` — `update` stays pure (section 8.5).
+    /// In script mode the editor still runs (a test points `EDITOR` at a
+    /// fake script) but the terminal is not touched.
+    fn edit_file(&mut self, path: &str, content: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = self.state.drafts_dir.clone();
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        let file = std::path::Path::new(path);
+        if std::fs::write(file, content).is_ok() {
+            let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600));
+        }
+        let editor = std::env::var("VISUAL")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .or_else(|| std::env::var("EDITOR").ok().filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| "vi".to_string());
+        // Rust note: `split_first` on a slice gives the head and the rest as
+        // two borrows, here the program and its arguments.
+        let parts = shell_words::split(&editor).unwrap_or_else(|_| vec![editor]);
+        let Some((prog, args)) = parts.split_first() else { return };
+        if !self.script {
+            if let Some(guard) = &self.terminal {
+                guard.suspend();
+            }
+        }
+        let _ = std::process::Command::new(prog).args(args).arg(path).status();
+        if !self.script {
+            if let Some(guard) = &self.terminal {
+                let _ = guard.resume();
+            }
+        }
+        self.state.needs_draw = true;
+        let content = std::fs::read_to_string(path).ok();
+        let _ = self.mailbox.try_send(Input::EditorDone { path: path.to_string(), content });
+    }
+
+    /// Reads a draft file back (the `y` of the orphan question).
+    fn read_file(&mut self, path: &str) {
+        let content = std::fs::read_to_string(path).ok();
+        let _ = self.mailbox.try_send(Input::FileContent { path: path.to_string(), content });
+    }
+
+    /// Deletes a draft file, once the core acknowledged its content.
+    fn delete_file(&self, path: &str) {
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Lists `tui-drafts/*.txt` with their mtime, for the orphan recovery
+    /// (section 8.5).
+    fn scan_draft_files(&self) {
+        let mut files = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&self.state.drafts_dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.extension().map(|x| x == "txt").unwrap_or(false) {
+                    let mtime = entry
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    files.push((p.to_string_lossy().into_owned(), mtime));
+                }
+            }
+        }
+        let _ = self.mailbox.try_send(Input::DraftFiles { files });
     }
 
     /// Copies text to the clipboard: `pbcopy` locally, OSC 52 over SSH when
@@ -320,6 +406,10 @@ pub async fn run_interactive(data_dir: &PathBuf, start_core: bool) -> anyhow::Re
     let size = terminal.size()?;
     let (mut runner, mut mailbox) = Runner::new((size.width, size.height), data_dir.clone(), start_core);
     runner.state.set_layout(load_layout_from(&nm_api::paths::default_data_dir()));
+    // The guard, shared, so the external editor can render the terminal
+    // around itself (section 8.5).
+    let guard = std::sync::Arc::new(guard);
+    runner.terminal = Some(guard.clone());
     let mut keys = crossterm::event::EventStream::new();
     let mut tick = tokio::time::interval(TICK);
     // Rust note: `signal` registers a handler and returns a stream; the

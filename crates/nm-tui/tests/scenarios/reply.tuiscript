@@ -1,0 +1,32 @@
+# Replying, phase 5: `r` opens the reply screen and the editor at once (the
+# fake EDITOR appends a known line), alt-enter sends, `z` cancels during the
+# delay and reopens the reply, alt-esc abandons and `z` restores it.
+wait connection = "connected"
+wait list.count >= 10
+wait reader.loaded = true
+wait reader.messages >= 1
+key r
+wait compose != null
+expect compose.field = "Body"
+# The editor ran at once: the proposal was created with the edited body.
+wait compose.draft_id >= 1
+snapshot reply
+# alt-enter sends; the send is parked for its cancellation delay.
+key alt-enter
+wait sending != null
+snapshot sending
+# `z` cancels and reopens the reply with its text.
+key z
+wait compose != null
+expect sending = null
+# alt-esc abandons the draft; `z` restores it, text included.
+key alt-esc
+wait compose = null
+key z
+wait compose != null
+expect compose.body_len > 0
+snapshot restored
+# esc keeps the draft in Drafts; back to the list.
+key esc
+expect compose = null
+key q

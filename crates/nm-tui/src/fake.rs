@@ -183,6 +183,42 @@ pub fn pos() -> Position {
     Position { epoch: "e1".into(), seq: 1 }
 }
 
+/// A draft as the core gives it (a proposal has `id` 0).
+pub fn draft_view(id: i64) -> nm_api::DraftView {
+    nm_api::DraftView {
+        id,
+        account_id: 1,
+        send_account_id: 1,
+        from: nm_api::AddressView { addr: "me@example.com".into(), name: Some("Me".into()) },
+        to: vec![nm_api::AddressView { addr: "alice@example.fr".into(), name: Some("Alice".into()) }],
+        cc: vec![],
+        bcc: vec![],
+        subject: "Re: Premier".into(),
+        body: "> On … wrote:\n> hello\n".into(),
+        body_format: "text".into(),
+        attachments: vec![],
+        revision: if id == 0 { 0 } else { 3 },
+        state: "editing".into(),
+        kind: "reply".into(),
+        reply_to: Some(1),
+        forward_of: None,
+        thread_id: Some(100),
+        after_send_target: Some(nm_api::FolderRole::Archive),
+        after_send: None,
+        send_at: None,
+    }
+}
+
+/// `prepare_draft` / `create_draft` answer.
+pub fn create_draft_json(draft: nm_api::DraftView) -> Value {
+    serde_json::to_value(nm_api::CreateDraftResult { draft, reused: false, warning: None }).unwrap()
+}
+
+/// A bare `DraftView` as JSON (the answer of `cancel_send`, `open_draft`).
+pub fn draft_json(draft: nm_api::DraftView) -> Value {
+    serde_json::to_value(draft).unwrap()
+}
+
 /// An attachment of a fake message.
 pub fn attachment(id: i64, filename: &str, size: i64) -> nm_api::AttachmentView {
     nm_api::AttachmentView {
@@ -266,7 +302,7 @@ pub fn keymap_view() -> KeymapView {
                     ("J", "list.mark_down"), ("K", "list.mark_up"), ("cmd-a", "list.mark_all"),
                     ("r", "compose.reply_all"), ("c", "compose.new"),
                     ("/", "picker.search"), ("f", "picker.attributes"), ("@", "picker.accounts"),
-                    ("l", "picker.links"), ("ctrl-c", "sender.card_or_copy"),
+                    ("l", "picker.links"), ("ctrl-c", "sender.card_or_copy"), ("t", "picker.tag"),
                     ("v", "menu.view"),
                 ]),
             ),

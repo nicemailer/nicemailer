@@ -86,3 +86,36 @@ pub const COPIED: &str = "Copied to the clipboard";
 pub const COPIED_OSC52: &str = "Copied to the clipboard (OSC 52)";
 /// Opening a file on the Mac's screen is local only (section 9).
 pub const OPEN_ONLY_LOCAL: &str = "Opening a file is only available on this Mac";
+
+/// The reply screen (section 8.5).
+pub const EDIT_BODY_HINT: &str = "Edit the body in the editor: e";
+/// A proposal left without anything written leaves nothing (reponse.md, section 5).
+pub const NOTHING_WRITTEN: &str = "Nothing written: no draft kept";
+/// esc kept the draft (it is a line of Drafts now).
+pub const DRAFT_KEPT: &str = "Draft kept in Drafts";
+/// alt-esc abandoned the draft; `z` restores it during the session.
+pub const DRAFT_DISCARDED: &str = "Draft abandoned · z restores it";
+/// The send is in its cancellation delay (reponse.md, section 7).
+pub fn sending_in(secs: i64) -> String {
+    format!("Sending in {secs} s · z to cancel")
+}
+pub const SEND_CANCELLED: &str = "Send cancelled · the reply is open again";
+pub const SENT: &str = "Sent";
+/// No recipient: the send is refused (reponse.md, section 6).
+pub const NO_RECIPIENT: &str = "No recipient: the mail is not sent";
+/// A piece of the typed line is not an address (reponse.md, section 6).
+pub fn not_an_address(text: &str) -> String {
+    format!("Not an address: {text}")
+}
+/// An address already in To, Cc or Bcc (reponse.md, section 6).
+pub const ALREADY_RECIPIENT: &str = "Already a recipient";
+/// The draft was changed elsewhere; the file is kept (section 8.5).
+pub const DRAFT_CHANGED_ELSEWHERE: &str = "The draft changed elsewhere: the text was not overwritten";
+/// The draft file could not be read back after the editor.
+pub const DRAFT_FILE_UNREADABLE: &str = "The draft file could not be read back";
+/// An unsaved text was restored into the open draft (section 8.5).
+pub const UNSAVED_RESTORED: &str = "Unsaved text restored";
+/// An unsaved text is kept, proposed when its draft reopens (section 8.5).
+pub const UNSAVED_KEPT: &str = "Unsaved text kept for when the draft reopens";
+/// A draft written in the app's formatted mode is read-only here (8.5).
+pub const FORMATTED_DRAFT: &str = "Formatted draft: edit it in the app";

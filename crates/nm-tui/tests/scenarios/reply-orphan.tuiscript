@@ -1,0 +1,13 @@
+# An orphan draft file, phase 5: `reply-orphan.files/tui-drafts/new.txt` is
+# in the data directory before the start; the TUI proposes it, `y` restores
+# it, and the next new mail (`c`) starts with that text.
+wait connection = "connected"
+wait list.count >= 10
+wait overlay.kind = "choice"
+key y
+key c
+wait compose != null
+expect compose.body_len > 0
+snapshot orphan-restored
+key esc
+key q
