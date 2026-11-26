@@ -14,6 +14,14 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **Accounts:** an account that cannot connect (a refused password, most often) is now said in red in the window's bar, until it connects again; a click there opens its settings to give the password again.
+
+### Fixed
+
+- **Accounts:** the "New password" field of an account's settings can be typed in again: it was drawn with no width.
+
 ## 0.3.0 — 2026-11-26
 
 NiceMailer now supports themes, with four built in: Clean (the default), Regular (a Mac-style window with a toolbar, like Mail), Geek (for IDE lovers), and Minimal (Clean with a monospaced font, showing emails as plain text).

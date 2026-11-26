@@ -74,10 +74,14 @@ struct AccountsPane: View {
             }
             await list.load()
             setup.proposeDisplayName(list.items)
+            // Opened from the alert of the top bar: on its account.
+            selectRequestedAccount()
             // No account yet: the form is what the user came for.
             if list.selection == nil { list.selection = list.items.first.map { .account($0.id) } ?? .add }
             UIScript.preferencesOpened(list: list, setup: setup)
         }
+        // The alert clicked while the Preferences are already open.
+        .onChange(of: model.preferencesAccountRequest) { selectRequestedAccount() }
         // The core announced a change (another client added an account,
         // a server refused its password): read the list again.
         .onChange(of: model.accountsRevision) {
@@ -90,6 +94,15 @@ struct AccountsPane: View {
             if case .account(let id) = new, list.items.first(where: { $0.id == id })?.key == activation?.key { return }
             activation = nil
         }
+    }
+
+    /// Selects the account the top bar asked for (`preferencesAccountRequest`)
+    /// and forgets the request. Before the list is read it waits: the
+    /// `.task` calls this again once it is.
+    private func selectRequestedAccount() {
+        guard list.loaded, let key = model.preferencesAccountRequest else { return }
+        model.preferencesAccountRequest = nil
+        if let a = list.items.first(where: { $0.key == key }) { list.selection = .account(a.id) }
     }
 
     /// "Organize…" on an account only looked at: what it would do, read
@@ -361,7 +374,16 @@ private struct PasswordSection: View {
     var body: some View {
         Section {
             HStack {
-                SecureField(L("New password"), text: $edit.password)
+                // A grouped form lays out a field with a label as a row of
+                // its own: the label on the left, the field on the right in
+                // the room left. Inside this `HStack`, beside the button,
+                // that room was none: the field was drawn zero points wide
+                // and could not be clicked. The label is hidden (VoiceOver
+                // still reads it) and the field takes the width, with the
+                // same words as its placeholder (`prompt`).
+                SecureField(L("New password"), text: $edit.password, prompt: Text(L("New password")))
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity)
                     .onSubmit { Task { await edit.save() } }
                     .uiTarget("prefs-new-password")
                 Button(L("Save")) { Task { await edit.save() } }

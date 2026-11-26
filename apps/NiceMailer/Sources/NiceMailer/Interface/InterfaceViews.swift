@@ -307,7 +307,22 @@ extension View {
 /// and, at the right end, the list of keys with `?`.
 struct StatusBarView: View {
     @Environment(AppModel.self) private var model
+    /// SwiftUI note: the action that opens the `Settings` scene, as the app
+    /// menu's "Settings…" does (macOS 14 and later).
+    @Environment(\.openSettings) private var openSettings
     let controller: InterfaceController
+
+    /// The Preferences, on the account `key`. UI script mode opens its own
+    /// window, off screen (`UIScript.openPreferences`): its `Settings` scene
+    /// is empty.
+    private func openAccountSettings(_ key: String) {
+        model.requestAccountSettings(key)
+        if UIScript.isActive {
+            UIScript.openPreferences()
+        } else {
+            openSettings()
+        }
+    }
 
     var body: some View {
         // regular: a macOS toolbar, whose buttons are the same blocks
@@ -332,6 +347,17 @@ struct StatusBarView: View {
             Text(message).foregroundStyle(Palette.error).lineLimit(1)
         } else if case .maintenance(_, let short) = model.status {
             Text(short).foregroundStyle(Palette.muted).lineLimit(1)
+        } else if let alert = model.accountAlertLine, let first = model.accountAlerts.first {
+            // An account that cannot connect (a refused password, most
+            // often): said here until it connects again, and a click opens
+            // its settings, where the password is given again
+            // (`docs/accounts.md`, "In the app").
+            Button { openAccountSettings(first.key) } label: {
+                Text(alert).foregroundStyle(Palette.error).lineLimit(1).truncationMode(.middle)
+            }
+            .buttonStyle(.plain)
+            .help(L("Open the settings of this account"))
+            .uiTarget("status-account-alert")
         } else if let problem = model.keymapProblem {
             // `keymap.toml` refused: the previous keys stay, and this
             // stays until the file is fixed (`raccourcis.md`, 3).

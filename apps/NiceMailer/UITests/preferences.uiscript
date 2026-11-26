@@ -187,6 +187,9 @@ click prefs:account-look
 expect prefs_selection = look
 expect password_account = look
 expect password_app =
+# The field has the width of the row: a grouped form once gave it none,
+# beside the button, and no click could reach it.
+expect password_field_width > 200
 click prefs:new-password
 type new-secret
 expect password_set = true
@@ -246,3 +249,23 @@ click prefs:reconnect
 expect setup_calls ~ oauth_begin
 snap preferences-oauth2-account
 preferences close
+
+# An account that cannot connect: said in the window's bar until it
+# connects again, and a click there opens its settings. The core of a
+# scenario has no mail server: the refusal is the event as the core sends
+# it (`AccountError`), for the account "perso". A first event sets the
+# position of the events, as at the start of a session: the next ones come
+# in order.
+event AccountChanged {"account_id": 1}
+expect account_alert =
+event AccountError {"account_id": 1, "error": "the server refused the login: AUTHENTICATIONFAILED", "why": {"reason": "imap_auth_refused", "server_text": "AUTHENTICATIONFAILED"}}
+expect account_alert ~ alex@moreau-conseil.fr cannot connect: The server refused the login: AUTHENTICATIONFAILED
+snap account-alert
+click status:account-alert
+expect prefs_selection = perso
+snap account-alert-settings
+preferences close
+# The password given again, the account connects: the core says it changed
+# and lists it without an error.
+event AccountChanged {"account_id": 1}
+expect account_alert =

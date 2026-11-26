@@ -436,7 +436,16 @@ private final class Runner {
                 fail(lineNumber, line, "event: a method, then its params as a JSON object")
                 return
             }
-            let ev = CoreClient.Event(method: method, epoch: "", seq: nil, params: object.compactMapValues(JSONValue.init))
+            // Numbered as the core numbers them: the progress of a
+            // synchronization and of an AI run has no number (transient,
+            // `crates/nm-daemon/src/events.rs`); any other event comes next
+            // in order, else the model would take it for a progress and
+            // ignore it (an `AccountError`).
+            let transient: Set<String> = ["SyncProgress", "AiDelta", "AiProgress"]
+            let position = model.nextEventPosition()
+            let ev = CoreClient.Event(method: method, epoch: position.epoch,
+                                      seq: transient.contains(method) ? nil : position.seq,
+                                      params: object.compactMapValues(JSONValue.init))
             // To the waiters of `waitEvent` too (an `OAuthFinished` ends a
             // sign-in in the Preferences), then handled as the stream would.
             (model.core as? CoreClient)?.notifyWaiters(ev)
@@ -866,6 +875,7 @@ private final class Runner {
             // What the status bar says of the synchronization in progress,
             // empty when there is none (`AppModel+Sync.swift`).
             "sync_line": m.syncLine ?? "",
+            "account_alert": m.accountAlertLine ?? "",
             // The keys of the folders in the folder column (`;` menu), as
             // `i Inbox, t Todo…`.
             "folder_keys": c.scopeFolders.map { "\(c.gotoKeyLabel($0)) \($0.name)" }.joined(separator: ", "),
@@ -1490,6 +1500,9 @@ private final class Runner {
             "password_app": pw?.appPassword?.rawValue ?? "",
             "password_error": pw?.error ?? "",
             "password_saved": pw?.saved ?? "",
+            // The width of the field as laid out: 0 when a grouped form
+            // gave it no room, which no click can reach.
+            "password_field_width": "\(Int((UIScript.frames["prefs-new-password"]?.width ?? 0).rounded()))",
         ]
         return accounts
     }

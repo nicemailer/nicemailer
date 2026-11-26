@@ -248,6 +248,19 @@ final class AppModel {
     /// (`AccountChanged`, `AccountError`, `ConfigChanged`): the account list
     /// of the Preferences reads it again.
     private(set) var accountsRevision = 0
+    /// The accounts that cannot connect, said in the top bar of the window
+    /// (`AppModel+Accounts.swift`).
+    var accountAlerts: [AccountAlert] = []
+    /// The accounts as `list_accounts` last gave them: the names of the
+    /// alerts an `AccountError` brings.
+    @ObservationIgnored var alertAccounts: [AccountInfo] = []
+    /// Goes up at each `AccountError`: a list of the accounts asked for
+    /// before it is dropped (`loadAccountAlerts`).
+    @ObservationIgnored var accountAlertsGeneration = 0
+    /// The account the Preferences select when they open, or at once when
+    /// they are open: the one of the alert clicked in the top bar. The pane
+    /// sets it back to `nil` once done.
+    var preferencesAccountRequest: String?
 
     /// The reply being written (`AppModel+Compose.swift`); nil when the
     /// reader shows the mail.
@@ -698,6 +711,14 @@ final class AppModel {
     private var connection: CoreClient?
     /// Position of the last event received, to detect missed events.
     private var lastEvent: Position?
+
+    /// The position the core would give its next numbered event: the one
+    /// after the last event received, else the first of a new epoch (a
+    /// gap). For the events a UI script sends (`event`), handled in order
+    /// as the core's are.
+    func nextEventPosition() -> (epoch: String, seq: Int) {
+        lastEvent.map { ($0.epoch, $0.seq + 1) } ?? ("uiscript", 1)
+    }
     private var loadingMore = false
     /// The reload due or running (`scheduleRefresh`): the next one waits
     /// for it, so that two reloads never run at once.
@@ -1213,6 +1234,7 @@ final class AppModel {
                 await loadUISettings()
                 await loadKeymap()
                 await loadTheme()
+                await loadAccountAlerts()
             }
             return
         }
@@ -1230,6 +1252,7 @@ final class AppModel {
             // `accounts.toml` its accounts.
             accountsRevision += 1
             Task { await loadUISettings() }
+            Task { await loadAccountAlerts() }
             return
         case "KeymapChanged":
             Task { await loadKeymap() }
@@ -1251,6 +1274,13 @@ final class AppModel {
             // Preferences list it again. Its folders come with their own
             // `FolderChanged`.
             accountsRevision += 1
+            // The top bar says it too: an error from the event at once, an
+            // error gone (`AccountChanged`) by reading the accounts again.
+            if e.method == "AccountError" {
+                accountErrorEvent(e.params)
+            } else {
+                Task { await loadAccountAlerts() }
+            }
             return
         case "DraftSent", "SendFailed", "SendPartial":
             draftEvent(e.method, e.params)
@@ -2114,11 +2144,16 @@ final class AppModel {
         async let settings: Void = loadUISettings()
         async let keys: Void = loadKeymap()
         async let themes: Void = loadTheme()
+        // The accounts that cannot connect, for the top bar: an error
+        // announced before this connection is in `list_accounts` only.
+        async let alerts: Void = loadAccountAlerts()
         await reloadAll()
         await settings
         await keys
         await themes
         openPendingDeepLink()
+        // Waited for last: a slow answer must not hold the deep link back.
+        await alerts
     }
 
     /// Reloads the open thread (after a change of display preference).
