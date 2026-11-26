@@ -2,13 +2,13 @@
 source: crates/nm-tui/src/view.rs
 expression: out
 ---
-● Alice     07:30        │À propos du devis pour la rénovation
+ ● Alice     07:30       │À propos du devis pour la rénovation
  À propos du … Inbox   2 │Inbox
  Bonjour,                │
-  Alice     07:30        │Alice · Nov 26, 2026 · 07:30  Bonjour, Voici le devis demandé.
+   Alice     07:30       │Alice · Nov 26, 2026 · 07:30  Bonjour, Voici le devis demandé.
  la réunion d… Inbox   2 │Moi · Nov 26, 2026 · 07:30
  Bonjour,                │Merci !
-● Alice     07:30        │… quoted text (2 lines)
+ ● Alice     07:30       │… quoted text (2 lines)
  Question sur… Inbox   2 │
  Bonjour,                │
                          │

@@ -2,9 +2,9 @@
 source: crates/nm-tui/src/view.rs
 expression: out
 ---
-● 07:30    Alice À propos…│À propos du devis pour la rénovation
+ ●  07:30    Ali… À propo…│À propos du devis pour la rénovation
  ┌ accounts ────────────────────────────┐
-●│ >                                    │
+ │ >                                    │
  │ all                                  │, 2026 · 07:30  Bonjour, Voici le devis
  │ perso                                │
  │ pro                                  │2026 · 07:30

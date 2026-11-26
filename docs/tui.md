@@ -36,6 +36,16 @@ The layout choices are remembered in `tui-state.json`, next to the `data-dir` fi
 - Messages of a conversation are folded on one line, except the latest and the unread ones. The quoted text the core hides shows as "… quoted text (12 lines)". A body not downloaded yet shows "Downloading…" until the core announces it. A mail whose sender fails authentication shows a red warning under the header. `h` opens the mail's HTML in the browser (locally only; over SSH the status bar says so).
 - Colors are the terminal's ANSI 16, plus bold, dim and reversed; nothing relies on color alone (the unread dot is `●`, the flag `⚑`). Text is cut with `…` at the exact column, so accents, emoji and CJK never shift the columns.
 
+## Processing
+
+- `m` opens the move menu: only the targets the core allows from the current folder, one key each; a letter chooses, `esc` closes. `d` archives (outside Quarantine); the other direct keys of the keymap work the same.
+- In Quarantine, `m` opens nothing: the targets are direct keys (`i` Inbox, `n` Newsletter, `p` Paperwork, `x` Junk, `b` Banned, `d` Deleted), shown at the right end of the status bar. The other actions are refused with a message, and a mail there is never marked read just by viewing it.
+- A sender the core suspects of spoofing opens a question (`y` / `n`) before the move; `y` moves anyway (`confirm_suspect`). In a grouped move, the conversations left aside are named in the question.
+- `J` / `K` mark the current mail and move down / up; `alt-a` (the app's `cmd-a`) marks every loaded mail, `esc` unmarks. A grouped action (`d`, `u`…) applies to the marks, or to the mail under the cursor when there are none.
+- Every move returns an undo token; `z` undoes the last one of the session. The status bar says what happened: "“Devis toiture” moved to Archive", "3 threads moved to Archive".
+- `u` / `U` mark unread / read, `I` flags, on the marks or the selected mail.
+- Reading rule: a mail you select yourself is marked read after one second on it; a mail selected on its own (opening a list) only when you leave it after one second. When the selected mail leaves the list (moved, or no longer matching a filter), the selection goes to the next one still there, never back to the top.
+
 ## Keys
 
 The keys are the app's, read from the core's `keymap.toml` with `keymap_get` (at startup and at each change), in the canonical notation — the same file, the same contexts, the same menus (`;` `v` `@`…), so someone who knows the geek theme uses the TUI without reading help. `nicemailer-tui --keys` prints the keys in effect and exits.
@@ -52,4 +62,4 @@ The TUI runs on the Mac itself, in Terminal or over SSH to that Mac. Opening a f
 
 ## Limits of this version
 
-Reading, navigating, the folder column, the menus and the accounts (`@` with several accounts opens on the unified "all", Inbox) are in. Filing (the `m` menu, Quarantine), search (`/`) and attribute filters (`f`), attachments, and replying come next. An action of the app that the terminal does not do yet says "Not available in the terminal yet" in the status bar, and does not appear in the help.
+Reading, navigating, the folder column, the menus, the accounts (`@` with several accounts opens on the unified "all", Inbox) and processing (moves, Quarantine, marks, undo, read / flag) are in. Search (`/`), attribute filters (`f`), attachments, and replying come next. An action of the app that the terminal does not do yet says "Not available in the terminal yet" in the status bar, and does not appear in the help.

@@ -99,7 +99,8 @@ fn draw_app(state: &State, frame: &mut Frame, area: Rect) {
         Overlay::Menu { name, rows, selected } => draw_menu(state, frame, area, name, rows, *selected),
         Overlay::Picker(p) => draw_picker(state, frame, area, p),
         Overlay::Help => draw_help(state, frame, area),
-        Overlay::None => {}
+        // A question is drawn in the status bar itself.
+        Overlay::Choice { .. } | Overlay::None => {}
     }
 }
 
@@ -174,13 +175,21 @@ fn draw_folder_column(state: &State, frame: &mut Frame, area: Rect) {
 
 /// One row of the list, one line (section 7.2): fixed columns for the icons,
 /// so the rows line up like the app's `RowLayout`.
-fn row_line(row: &ThreadSummary, selected: bool, w: usize) -> Line<'static> {
+fn row_line(state: &State, row: &ThreadSummary, selected: bool, w: usize) -> Line<'static> {
     let mut style = Style::default();
     if selected {
         style = style.add_modifier(Modifier::REVERSED);
     }
     let unread = row.unread_count > 0;
     let dot = if unread { Span::styled("●", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)) } else { Span::raw(" ") };
+    // The mark, in the margin (section 7.2).
+    let mark = if state.marks.contains(&row.id) { Span::styled("▌", Style::default().fg(ACCENT)) } else { Span::raw(" ") };
+    // In Quarantine: silhouette or gear, by `correspondent_kind` (ui.md).
+    let kind_icon = match row.correspondent_kind {
+        Some(nm_api::SenderKind::Robot) => "⚙",
+        Some(nm_api::SenderKind::Person) => "👤",
+        None => " ",
+    };
     let date = format_date(row.date_last_received, now());
     let who = if row.last_is_mine {
         format!("→ {}", row.correspondent.clone().unwrap_or_default())
@@ -195,7 +204,7 @@ fn row_line(row: &ThreadSummary, selected: bool, w: usize) -> Line<'static> {
     let show_clip = w >= 30;
     let show_count = w >= 38;
     let show_flag = w >= 42;
-    let mut fixed = 1 + 1 + 8 + 1; // dot, space, date, space
+    let mut fixed = 1 + 1 + 2 + 8 + 1; // mark, dot, space+icon, date, space
     if show_clip { fixed += 2; }
     if show_count { fixed += 4; }
     if show_flag { fixed += 2; }
@@ -203,9 +212,10 @@ fn row_line(row: &ThreadSummary, selected: bool, w: usize) -> Line<'static> {
     let who_w = (remaining / 3).max(4);
     let subj_w = remaining.saturating_sub(who_w + 1);
     let mut spans = vec![
-        Span::raw(""),
+        mark,
         dot,
         Span::raw(" "),
+        Span::raw(kind_icon),
         Span::styled(pad(&date, 8), Style::default().add_modifier(Modifier::DIM)),
         Span::raw(" "),
         Span::styled(pad(&truncate(&who, who_w), who_w), style),
@@ -243,8 +253,9 @@ fn row_lines3(state: &State, row: &ThreadSummary, selected: bool, w: usize) -> V
     let flag = if row.is_flagged { "⚑" } else { "" };
     let tags = if row.tags.is_empty() { String::new() } else { format!(" [{}]", row.tags.join(", ")) };
     let folder = state.folder(row.folder_id).map(|f| f.name.clone()).unwrap_or_default();
+    let mark = if state.marks.contains(&row.id) { Span::styled("▌", Style::default().fg(ACCENT)) } else { Span::raw(" ") };
     let line1 = Line::from(vec![
-        Span::raw(""),
+        mark,
         dot,
         Span::raw(" "),
         Span::styled(truncate(&who, w.saturating_sub(12)), style),
@@ -285,7 +296,7 @@ fn draw_list(state: &State, frame: &mut Frame, area: Rect) {
     let first = if state.list.selected >= height { state.list.selected + 1 - height } else { 0 };
     for (i, row) in state.list.items.iter().enumerate().skip(first).take(height) {
         match state.layout.list_rows {
-            ListRows::One => lines.push(row_line(row, i == state.list.selected, area.width as usize)),
+            ListRows::One => lines.push(row_line(state, row, i == state.list.selected, area.width as usize)),
             ListRows::Three => lines.extend(row_lines3(state, row, i == state.list.selected, area.width as usize)),
         }
     }
@@ -430,7 +441,28 @@ fn draw_status_bar(state: &State, frame: &mut Frame, area: Rect) {
         None => "…".into(),
     };
     left.push(Span::styled(format!("; {scope_name}"), Style::default()));
+    if !state.marks.is_empty() {
+        left.push(Span::styled(format!("  {}", crate::strings::marked(state.marks.len())), Style::default().fg(ACCENT)));
+    }
     let mut right = Vec::new();
+    // A question (`choice`) is one line in the status bar with its letters.
+    if let Overlay::Choice { question, .. } = &state.overlay {
+        right.push(Span::styled(question.clone(), Style::default().fg(Color::Red)));
+        right.push(Span::raw("  "));
+    }
+    // In Quarantine, the targets and their keys at the far right (ui.md).
+    if state.scope_role() == Some(FolderRole::Quarantine) {
+        if let Some(menu) = state.keymap.as_ref().and_then(|k| k.menu("move")) {
+            let targets: Vec<String> = menu
+                .entries
+                .iter()
+                .filter(|e| e.action.starts_with("move."))
+                .map(|e| format!("{} {}", e.key.to_canonical(), crate::keymap::action_label(&e.action)))
+                .collect();
+            right.push(Span::styled(targets.join("  "), Style::default().fg(Color::Yellow)));
+            right.push(Span::raw("  "));
+        }
+    }
     if state.slow {
         right.push(Span::styled("…", Style::default().add_modifier(Modifier::DIM)));
         right.push(Span::raw(" "));
@@ -573,7 +605,7 @@ mod tests {
     use super::*;
     use crate::fake;
     use crate::keymap::Keymap;
-    use crate::state::{Columns, Connection, Input, ListRows, Overlay, Scope, StatusBar, update};
+    use crate::state::{Columns, Connection, Input, ListRows, Scope, StatusBar, update};
     use nm_api::FolderRole;
 
     /// A state with a two-mail conversation and a keymap, for the snapshots.

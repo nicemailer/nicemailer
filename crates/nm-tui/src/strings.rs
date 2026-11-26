@@ -58,6 +58,9 @@ pub const UNDONE: &str = "Undone";
 /// An action of the app that the terminal does not do yet (section 4, "Exclus
 /// de la v1").
 pub const NOT_IN_TERMINAL: &str = "Not available in the terminal yet";
+/// The refusal of an action in Quarantine (ui.md, "Quarantine"): a mail there
+/// is only moved or flagged.
+pub const QUARANTINE_REFUSED: &str = "In Quarantine, a mail can only be moved or flagged";
 /// An unknown key.
 pub fn no_command(key: &str) -> String {
     format!("No command {key}")

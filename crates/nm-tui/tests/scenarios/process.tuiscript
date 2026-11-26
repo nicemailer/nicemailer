@@ -1,0 +1,34 @@
+# Processing, phase 3: move with `d`, undo with `z`, marks, seen, and the
+# direct target keys of the Quarantine.
+wait connection = "connected"
+wait list.count >= 10
+# `d` archives the selected mail: the status bar says it and an undo token
+# is kept for `z`.
+key d
+wait undo >= 1
+snapshot moved
+# `z` undoes the move with the token.
+key z
+wait undo = 0
+# Marks: `J` marks the current mail and moves down, esc unmarks.
+key J
+expect marks = 1
+key esc
+expect marks = 0
+# `U` marks the selected mail read.
+key U
+wait selected.unread = false
+# The Quarantine, with `; q`: the targets are direct keys there.
+key ;
+key q
+wait scope.role = "quarantine"
+wait list.count >= 1
+snapshot quarantine
+# `m` opens no menu in Quarantine: the status bar says the target keys.
+key m
+expect overlay = "none"
+# `i` moves the selected mail to the Inbox.
+key i
+wait undo >= 1
+snapshot quarantine-moved
+key q

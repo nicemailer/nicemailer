@@ -88,6 +88,15 @@ impl Runner {
                 }
                 Effect::SaveLayout => self.save_layout(),
                 Effect::OpenHtml(html) => self.open_html(html.clone()),
+                // The one-second read rule: the timer comes back as
+                // `Input::Timer` (ui.md, "Lecture").
+                Effect::Timer => {
+                    let mailbox = self.mailbox.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        let _ = mailbox.send(Input::Timer).await;
+                    });
+                }
                 Effect::Quit => {}
             }
         }

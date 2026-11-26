@@ -14,8 +14,9 @@
 use std::collections::{BTreeSet, HashMap};
 
 use nm_api::{
-    AccountView, EverythingScope, Event, FolderList, FolderRole, FolderView, Items, ListThreadsParams, Page, RpcError,
-    SubscribeResult, ThreadFilter, ThreadSort, ThreadSummary, ThreadView, method,
+    AccountView, EverythingScope, Event, FolderList, FolderRole, FolderView, Items, ListThreadsParams, MoveThreadParams,
+    MoveThreadsParams, Page, RpcError, SetThreadFlaggedParams, SetThreadSeenParams, SubscribeResult, ThreadFilter,
+    ThreadInFolder, ThreadSort, ThreadSummary, ThreadView, UndoParams, WorkflowResult, error_code, method,
 };
 use serde_json::{Value, json};
 
@@ -164,6 +165,10 @@ pub enum Pending {
     /// (reload) or appends to them (next page).
     List { generation: u64, first_page: bool },
     Thread { thread_id: i64 },
+    Move { threads: Vec<(i64, Option<i64>)>, target: FolderRole },
+    Seen { threads: Vec<i64>, seen: bool },
+    Flagged { threads: Vec<i64>, flagged: bool },
+    Undo { token: String },
     Other,
 }
 
@@ -209,6 +214,17 @@ pub enum Overlay {
     Menu { name: String, rows: Vec<MenuRow>, selected: usize },
     Picker(PickerState),
     Help,
+    /// A question in the status bar with its answers and their letters
+    /// (`y` / `n`): the confirmation of a suspect sender.
+    Choice { question: String, action: Box<ChoiceAction> },
+}
+
+/// What a `y` answers: resend the move with `confirm_suspect`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoiceAction {
+    /// `(thread_id, from_folder_id)`.
+    pub threads: Vec<(i64, Option<i64>)>,
+    pub target: FolderRole,
 }
 
 /// Everything that is displayed.
@@ -242,10 +258,33 @@ pub struct State {
     /// indicator (section 10). Set by the loop, not by `update`.
     pub slow: bool,
     pub quit: bool,
+    /// The marked threads (section 8.2); the grouped actions apply to them,
+    /// or to the selected one when none is marked.
+    pub marks: BTreeSet<i64>,
+    /// The undo tokens of the session, last on top (`z`, section 8.2).
+    pub undo_tokens: Vec<(String, String)>,
+    /// The "read after one second" rule (ui.md, "Lecture"): armed when a
+    /// mail is selected and shown, disarmed when it is left before.
+    pub read: Option<ReadState>,
     /// The last `AccountError` shown, to show it once (section 8.4).
     last_account_error: Option<String>,
     /// The last keymap error shown, once (section 6.1).
     last_keymap_error: Option<String>,
+}
+
+/// The state of the "read after one second" rule. `ticks` counts the
+/// `Input::Tick`s (50 ms each in the loop, sent by hand in the tests): 20
+/// ticks are one second.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadState {
+    pub thread_id: i64,
+    /// Whether the user selected this mail herself (j/k): an app-selected
+    /// mail is only marked when the user leaves it after one second.
+    pub by_user: bool,
+    pub ticks: u32,
+    /// One second elapsed: the mail is marked when left (app-selected) or
+    /// was marked at once (user-selected).
+    pub due: bool,
 }
 
 /// One thing that happened.
@@ -261,8 +300,11 @@ pub enum Input {
     /// An event pushed by the core.
     Event(Event),
     /// The clock tick: 50 ms in the real loop, sent by hand in the tests. The
-    /// window that merges the events (section 8.4).
+    /// window that merges the events (section 8.4), and the clock of the
+    /// "read after one second" rule.
     Tick,
+    /// A timer armed by an `Effect::Timer` fired (the one-second read rule).
+    Timer,
     /// A (re)connection succeeded and the subscription is in place;
     /// `position` is where the event stream stands, `core` the handle the
     /// loop now calls on.
@@ -282,6 +324,7 @@ impl std::fmt::Debug for Input {
             Input::Response { request, .. } => write!(f, "Response({request})"),
             Input::Event(e) => write!(f, "Event({e:?})"),
             Input::Tick => write!(f, "Tick"),
+            Input::Timer => write!(f, "Timer"),
             Input::Connected { position, .. } => write!(f, "Connected({position:?})"),
             Input::ConnectFailed(m) => write!(f, "ConnectFailed({m})"),
             Input::Lost => write!(f, "Lost"),
@@ -302,6 +345,8 @@ pub enum Effect {
     /// Open the sanitized HTML of a mail in the browser (local only,
     /// section 7.3); over SSH the status bar says it instead.
     OpenHtml(String),
+    /// Arm a one-second timer; it comes back as `Input::Timer`.
+    Timer,
     Quit,
 }
 
@@ -329,6 +374,9 @@ impl State {
             needs_draw: true,
             slow: false,
             quit: false,
+            marks: BTreeSet::new(),
+            undo_tokens: Vec::new(),
+            read: None,
             last_account_error: None,
             last_keymap_error: None,
         }
@@ -529,6 +577,28 @@ impl State {
     }
 }
 
+/// The mail selected after one leaves the list: the next one still listed,
+/// never the head (`docs/geek-ui.md`, `AppModel.successor`). Same function,
+/// same cases as the app's.
+pub fn successor(selected: Option<i64>, previous: &[i64], listed: &[i64]) -> Option<i64> {
+    let ids: std::collections::BTreeSet<i64> = listed.iter().copied().collect();
+    if let Some(sel) = selected {
+        // Still listed: it stays selected (docs/geek-ui.md, AppModel.successor).
+        if ids.contains(&sel) {
+            return Some(sel);
+        }
+        if let Some(index) = previous.iter().position(|&p| p == sel) {
+            if let Some(after) = previous[index + 1..].iter().find(|p| ids.contains(p)) {
+                return Some(*after);
+            }
+            if let Some(before) = previous[..index].iter().rev().find(|p| ids.contains(p)) {
+                return Some(*before);
+            }
+        }
+    }
+    listed.first().copied()
+}
+
 /// The pure update (section 5.3).
 pub fn update(state: &mut State, input: Input) -> Vec<Effect> {
     match input {
@@ -574,6 +644,7 @@ pub fn update(state: &mut State, input: Input) -> Vec<Effect> {
             Vec::new()
         }
         Input::Tick => on_tick(state),
+        Input::Timer => on_timer(state),
         Input::Response { request, result } => on_response(state, request, result),
         Input::Key(key) => on_key(state, key),
     }
@@ -584,13 +655,13 @@ pub fn update(state: &mut State, input: Input) -> Vec<Effect> {
 /// the app.
 fn on_key(state: &mut State, key: Key) -> Vec<Effect> {
     state.touch();
-    // Quitting works everywhere, connected or not, keymap or not (section
-    // 6.2: reserved keys).
-    if key == Key::char('q') || key == Key::alt('q') {
-        if state.keymap.is_none() || state.keymap.as_ref().unwrap().action(keymap::chain("normal"), key) == Some("app.quit") || state.overlay == Overlay::None && state.screen == Screen::Connecting {
-            state.quit = true;
-            return vec![Effect::Quit];
-        }
+    // Reserved keys (section 6.2): `alt-q` quits everywhere, and `q` does too
+    // when no keymap is loaded yet (the connecting screen). With a keymap, `q`
+    // quits through the `normal` context, and an open menu takes the key before
+    // `normal` (`menu.move` binds `q` to `move.quarantine` there).
+    if key == Key::alt('q') || (key == Key::char('q') && state.keymap.is_none()) {
+        state.quit = true;
+        return vec![Effect::Quit];
     }
     if state.connection != Connection::Connected {
         // A command typed during the cut is refused, never queued silently
@@ -608,6 +679,7 @@ fn on_key(state: &mut State, key: Key) -> Vec<Effect> {
     match &state.overlay {
         Overlay::Menu { .. } => on_menu_key(state, key),
         Overlay::Picker(_) => on_picker_key(state, key),
+        Overlay::Choice { .. } => on_choice_key(state, key),
         Overlay::Help => {
             if key == Key::char('?') {
                 state.overlay = Overlay::None;
@@ -616,6 +688,24 @@ fn on_key(state: &mut State, key: Key) -> Vec<Effect> {
         }
         Overlay::None => on_mail_key(state, key),
     }
+}
+
+/// A question (`choice`): `y` / `n` answer it, esc gives up.
+fn on_choice_key(state: &mut State, key: Key) -> Vec<Effect> {
+    let Overlay::Choice { .. } = &state.overlay else { return Vec::new() };
+    if key == Key::char('y') {
+        let action = match &state.overlay {
+            Overlay::Choice { action, .. } => (**action).clone(),
+            _ => unreachable!(),
+        };
+        state.overlay = Overlay::None;
+        return move_threads(state, &action.threads, action.target, true);
+    }
+    if key == Key::char('n') {
+        state.overlay = Overlay::None;
+        state.status = Some("Not moved".to_string());
+    }
+    Vec::new()
 }
 
 /// `esc`: back, like in the app — close the overlay, else the full-screen
@@ -628,7 +718,14 @@ fn on_esc(state: &mut State) -> Vec<Effect> {
                     reader.full = false;
                 }
             }
-            state.status = None;
+            if !state.marks.is_empty() {
+                // Escape unmarks (section 8.2).
+                let n = state.marks.len();
+                state.marks.clear();
+                state.status = Some(format!("{n} marks removed"));
+            } else {
+                state.status = None;
+            }
         }
         _ => state.overlay = Overlay::None,
     }
@@ -863,6 +960,19 @@ fn dispatch(state: &mut State, action: &str, _context: &str) -> Vec<Effect> {
                     reader.full = true;
                 }
                 let mut effects = Vec::new();
+                // Opened in the whole window: marked read at once
+                // (geek-ui.md, "When a mail becomes read").
+                if let Some(t) = state.selected() {
+                    let id = t.id;
+                    let quarantine = is_quarantine_thread(state, t);
+                    if !quarantine {
+                        effects.push(state.call(
+                            method::SET_THREAD_SEEN,
+                            json!({ "thread_id": id, "seen": true }),
+                            Pending::Seen { threads: vec![id], seen: true },
+                        ));
+                    }
+                }
                 if let Some(e) = state.load_selected_thread() {
                     effects.push(e);
                 }
@@ -877,6 +987,16 @@ fn dispatch(state: &mut State, action: &str, _context: &str) -> Vec<Effect> {
                     reader.full = true;
                 }
                 let mut effects = Vec::new();
+                if let Some(t) = state.selected() {
+                    let id = t.id;
+                    if !is_quarantine_thread(state, t) {
+                        effects.push(state.call(
+                            method::SET_THREAD_SEEN,
+                            json!({ "thread_id": id, "seen": true }),
+                            Pending::Seen { threads: vec![id], seen: true },
+                        ));
+                    }
+                }
                 if let Some(e) = state.load_selected_thread() {
                     effects.push(e);
                 }
@@ -896,6 +1016,44 @@ fn dispatch(state: &mut State, action: &str, _context: &str) -> Vec<Effect> {
             Vec::new()
         }
         "view.toggle_html" => open_html(state),
+        "list.mark_down" => {
+            mark_and_move(state, 1)
+        }
+        "list.mark_up" => {
+            mark_and_move(state, -1)
+        }
+        "list.mark_all" => {
+            state.marks = state.list.items.iter().map(|t| t.id).collect();
+            let n = state.marks.len();
+            state.status = Some(strings::marked(n));
+            Vec::new()
+        }
+        "menu.move" => open_move_menu(state),
+        "mail.archive" => {
+            if quarantine_listed(state) {
+                // In Quarantine, `d` means Deleted (ui.md, "Quarantine").
+                move_selected(state, FolderRole::Deleted)
+            } else {
+                move_selected(state, FolderRole::Archive)
+            }
+        }
+        "mail.delete" => move_selected(state, FolderRole::Deleted),
+        "undo.last" => undo_last(state),
+        "mail.toggle_seen" => set_seen(state, None),
+        "mail.mark_seen" => set_seen(state, Some(true)),
+        "mail.toggle_flag" => set_flagged(state),
+        a if a.starts_with("move.") => {
+            let role = FolderRole::parse(&a[5..]);
+            match role {
+                Some(role) if quarantine_listed(state) => move_selected(state, role),
+                Some(role) => move_selected(state, role),
+                None => Vec::new(),
+            }
+        }
+        a if quarantine_refused(a) && quarantine_listed(state) => {
+            state.status = Some(strings::QUARANTINE_REFUSED.to_string());
+            Vec::new()
+        }
         _ => {
             // An action of the app the terminal does not do yet (section 4).
             state.status = Some(strings::NOT_IN_TERMINAL.to_string());
@@ -1004,7 +1162,7 @@ fn move_selection(state: &mut State, delta: i32) -> Vec<Effect> {
         return Vec::new();
     }
     state.list.selected = new;
-    let mut effects = Vec::new();
+    let mut effects = arm_read_timer(state, true);
     // Within a screen of the end: ask the next page.
     if new + state.list_height() as usize >= len {
         if let Some(e) = state.load_next_page() {
@@ -1087,6 +1245,245 @@ fn open_html(state: &mut State) -> Vec<Effect> {
     }
 }
 
+/// Whether the listed folder is Quarantine.
+fn quarantine_listed(state: &State) -> bool {
+    state.scope_role() == Some(FolderRole::Quarantine)
+}
+
+/// The actions refused in Quarantine (ui.md, "Quarantine"): a mail there is
+/// only moved or flagged.
+fn quarantine_refused(action: &str) -> bool {
+    matches!(
+        action,
+        "mail.toggle_seen" | "mail.mark_seen" | "picker.tag" | "picker.group" | "compose.reply_all" | "compose.reply_sender" | "compose.forward" | "menu.save"
+    )
+}
+
+/// The threads a grouped action applies to: the marks, or the selected one.
+fn action_threads(state: &State) -> Vec<(i64, Option<i64>)> {
+    let rows: Vec<&ThreadSummary> = if state.marks.is_empty() {
+        state.selected().into_iter().collect()
+    } else {
+        state.list.items.iter().filter(|t| state.marks.contains(&t.id)).collect()
+    };
+    rows.iter().map(|t| (t.id, Some(t.folder_id))).collect()
+}
+
+/// `m`: the move menu shows only the targets the core allows from the
+/// current folder (`move_targets`, dossiers.md, "Cibles proposées"). In
+/// Quarantine it opens nothing: the targets are direct keys there.
+fn open_move_menu(state: &mut State) -> Vec<Effect> {
+    if quarantine_listed(state) {
+        let keys: Vec<String> = state
+            .keymap
+            .as_ref()
+            .and_then(|k| k.menu("move"))
+            .map(|m| m.entries.iter().map(|e| e.key.to_canonical()).collect())
+            .unwrap_or_default();
+        state.status = Some(format!("In Quarantine, move with the target keys: {}", keys.join(" ")));
+        return Vec::new();
+    }
+    let targets: Vec<FolderRole> = match &state.scope {
+        Some(Scope::Folder { id }) => state.folder(*id).map(|f| f.move_targets.clone()).unwrap_or_default(),
+        _ => state.menu_folders().iter().flat_map(|f| f.move_targets.clone()).collect(),
+    };
+    let key_of = |action: &str| state.keymap.as_ref()?.menu("move")?.entries.iter().find(|e| e.action == action).map(|e| e.key);
+    let rows: Vec<MenuRow> = targets
+        .iter()
+        .filter_map(|role| {
+            let action = format!("move.{}", role.as_str());
+            key_of(&action).map(|key| MenuRow { key, action, label: crate::keymap::action_label(&format!("goto.{}", role.as_str())) })
+        })
+        .collect();
+    if rows.is_empty() {
+        state.status = Some("Nothing to move to from here".to_string());
+        return Vec::new();
+    }
+    state.overlay = Overlay::Menu { name: "move".into(), rows, selected: 0 };
+    Vec::new()
+}
+
+/// Moves the marked threads (or the selected one) to `target`.
+fn move_selected(state: &mut State, target: FolderRole) -> Vec<Effect> {
+    let threads: Vec<(i64, Option<i64>)> = action_threads(state);
+    if threads.is_empty() {
+        return Vec::new();
+    }
+    move_threads(state, &threads, target, false)
+}
+
+/// `move_thread` (one) or `move_threads` (several), with the folder each is
+/// shown in (`from_folder_id`). A suspect sender opens the confirmation
+/// question instead (`CONFIRMATION_REQUIRED`).
+fn move_threads(state: &mut State, threads: &[(i64, Option<i64>)], target: FolderRole, confirm: bool) -> Vec<Effect> {
+    let as_params: Vec<ThreadInFolder> = threads.iter().map(|(id, from)| ThreadInFolder { thread_id: *id, from_folder_id: *from }).collect();
+    if threads.len() == 1 {
+        let t = &as_params[0];
+        Some(state.call(
+            method::MOVE_THREAD,
+            serde_json::to_value(MoveThreadParams {
+                thread_id: t.thread_id,
+                target,
+                from_folder_id: t.from_folder_id,
+                confirm_suspect: confirm,
+                auth_policy: None,
+            })
+            .unwrap(),
+            Pending::Move { threads: threads.to_vec(), target },
+        ))
+        .into_iter()
+        .collect()
+    } else {
+        Some(state.call(
+            method::MOVE_THREADS,
+            serde_json::to_value(MoveThreadsParams { threads: as_params, target, confirm_suspect: confirm, auth_policy: None }).unwrap(),
+            Pending::Move { threads: threads.to_vec(), target },
+        ))
+        .into_iter()
+        .collect()
+    }
+}
+
+/// `z`: undo the last move, with the token the core returned.
+fn undo_last(state: &mut State) -> Vec<Effect> {
+    let Some((token, _)) = state.undo_tokens.pop() else {
+        state.status = Some("Nothing to undo".to_string());
+        return Vec::new();
+    };
+    let effect = state.call(method::UNDO, serde_json::to_value(UndoParams { token: token.clone() }).unwrap(), Pending::Undo { token });
+    vec![effect]
+}
+
+/// `u` (toggle) / `U` (mark read), on the marks or the selected thread.
+fn set_seen(state: &mut State, seen: Option<bool>) -> Vec<Effect> {
+    if quarantine_listed(state) {
+        state.status = Some(strings::QUARANTINE_REFUSED.to_string());
+        return Vec::new();
+    }
+    let threads = action_threads(state);
+    if threads.is_empty() {
+        return Vec::new();
+    }
+    let ids: Vec<i64> = threads.iter().map(|t| t.0).collect();
+    let seen = seen.unwrap_or_else(|| {
+        // toggle: the selected thread's current state
+        !state.selected().map(|t| t.unread_count > 0).unwrap_or(false)
+    });
+    let effect = state.call(
+        method::SET_THREAD_SEEN,
+        serde_json::to_value(if ids.len() == 1 {
+            SetThreadSeenParams { thread_id: Some(ids[0]), thread_ids: None, seen }
+        } else {
+            SetThreadSeenParams { thread_id: None, thread_ids: Some(ids.clone()), seen }
+        })
+        .unwrap(),
+        Pending::Seen { threads: ids, seen },
+    );
+    vec![effect]
+}
+
+/// `I`: flag toggle, on the marks or the selected thread (allowed in
+/// Quarantine).
+fn set_flagged(state: &mut State) -> Vec<Effect> {
+    let threads = action_threads(state);
+    if threads.is_empty() {
+        return Vec::new();
+    }
+    let ids: Vec<i64> = threads.iter().map(|t| t.0).collect();
+    let flagged = !state.selected().map(|t| t.is_flagged).unwrap_or(false);
+    let effect = state.call(
+        method::SET_THREAD_FLAGGED,
+        serde_json::to_value(if ids.len() == 1 {
+            SetThreadFlaggedParams { thread_id: Some(ids[0]), thread_ids: None, flagged }
+        } else {
+            SetThreadFlaggedParams { thread_id: None, thread_ids: Some(ids.clone()), flagged }
+        })
+        .unwrap(),
+        Pending::Flagged { threads: ids, flagged },
+    );
+    vec![effect]
+}
+
+/// `J` / `K`: mark the mail under the cursor and move.
+fn mark_and_move(state: &mut State, delta: i32) -> Vec<Effect> {
+    if let Some(t) = state.selected() {
+        let id = t.id;
+        state.marks.insert(id);
+        let n = state.marks.len();
+        state.status = Some(strings::marked(n));
+    }
+    move_selection(state, delta)
+}
+
+/// Whether the reader shows the selected mail's content: `v2`/`v3` always,
+/// `v1` only when opened full-screen (geek-ui.md, "When a mail becomes
+/// read").
+fn reader_visible(state: &State) -> bool {
+    state.layout.columns != Columns::One || state.reader.as_ref().map(|r| r.full).unwrap_or(false)
+}
+
+/// Whether a thread is in Quarantine (never marked read by viewing it,
+/// wherever it is listed — ui.md, "Quarantine").
+fn is_quarantine_thread(state: &State, row: &ThreadSummary) -> bool {
+    state.folder(row.folder_id).and_then(|f| f.role) == Some(FolderRole::Quarantine)
+}
+
+/// Arms the "read after one second" timer for the selected mail, after
+/// settling the previous one (an app-selected mail is marked when left
+/// after one second, a user-selected one at once).
+fn arm_read_timer(state: &mut State, by_user: bool) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    // Leaving the previous selection.
+    if let Some(prev) = state.read.take() {
+        if prev.due && !prev.by_user && state.selected().map(|t| t.id) != Some(prev.thread_id) {
+            if let Some(row) = state.list.items.iter().find(|t| t.id == prev.thread_id) {
+                if !is_quarantine_thread(state, row) {
+                    effects.push(state.call(
+                        method::SET_THREAD_SEEN,
+                        json!({ "thread_id": prev.thread_id, "seen": true }),
+                        Pending::Seen { threads: vec![prev.thread_id], seen: true },
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(row) = state.selected().cloned() {
+        if !is_quarantine_thread(state, &row) && reader_visible(state) {
+            state.read = Some(ReadState { thread_id: row.id, by_user, ticks: 0, due: false });
+            effects.push(Effect::Timer);
+        } else {
+            state.read = None;
+        }
+    }
+    effects
+}
+
+/// The one-second timer fired.
+fn on_timer(state: &mut State) -> Vec<Effect> {
+    let current = state.selected().map(|t| t.id);
+    let Some(read) = &mut state.read else { return Vec::new() };
+    // Still on the same mail?
+    if current != Some(read.thread_id) {
+        return Vec::new();
+    }
+    // The one-second timer fired while still on the mail: one second elapsed.
+    read.due = true;
+    if read.by_user {
+        // A mail the user selected and kept one second is marked read
+        // (ui.md, "Lecture").
+        let id = read.thread_id;
+        state.read = None;
+        return vec![state.call(
+            method::SET_THREAD_SEEN,
+            json!({ "thread_id": id, "seen": true }),
+            Pending::Seen { threads: vec![id], seen: true },
+        )];
+    }
+    // An app-selected mail is only marked when left after one second
+    // (arm_read_timer); the flag is enough here.
+    Vec::new()
+}
+
 /// The answer to a call.
 fn on_response(state: &mut State, request: u64, result: Result<Value, RpcError>) -> Vec<Effect> {
     let Some(pending) = state.pending.remove(&request) else {
@@ -1098,6 +1495,20 @@ fn on_response(state: &mut State, request: u64, result: Result<Value, RpcError>)
         let value = result.unwrap();
         return on_result(state, pending, value);
     };
+    // A suspect sender: the question asks before moving
+    // (CONFIRMATION_REQUIRED, section 8.2).
+    if error.code == error_code::CONFIRMATION_REQUIRED {
+        if let Pending::Move { threads, target } = &pending {
+            let addr = error.data.as_ref().and_then(|d| d.get("addr")).and_then(|a| a.as_str()).unwrap_or("");
+            let verdict = error.data.as_ref().and_then(|d| d.get("verdict")).and_then(|a| a.as_str()).unwrap_or("");
+            state.overlay = Overlay::Choice {
+                question: format!("Probable spoofing of {addr} (verdict {verdict}): move anyway? y/n"),
+                action: Box::new(ChoiceAction { threads: threads.clone(), target: *target }),
+            };
+            state.touch();
+            return Vec::new();
+        }
+    }
     // Any RPC error becomes a message of the status bar, with its reason
     // (section 10), never an exit.
     let reason = error.reason().unwrap_or("");
@@ -1181,17 +1592,20 @@ fn on_result(state: &mut State, pending: Pending, value: Value) -> Vec<Effect> {
                         }
                     }
                     state.list.next_cursor = cursor;
-                    if let Some(id) = selected_id {
+                    let previous: Vec<i64> = state.list.items.iter().map(|t| t.id).collect();
+                    let listed: Vec<i64> = state.list.items.iter().map(|t| t.id).collect();
+                    if first_page {
+                        // The selected mail left the list: the next one still
+                        // present, never the head (successor, section 7.2).
+                        let next = successor(selected_id, &previous, &listed);
+                        state.list.selected = next.and_then(|id| state.list.items.iter().position(|t| t.id == id)).unwrap_or(0);
+                    } else if let Some(id) = selected_id {
                         if let Some(pos) = state.list.items.iter().position(|t| t.id == id) {
                             state.list.selected = pos;
-                        } else {
-                            state.list.selected = state.list.selected.min(state.list.items.len().saturating_sub(1));
                         }
-                    } else {
-                        state.list.selected = 0;
                     }
                     state.touch();
-                    let mut effects = Vec::new();
+                    let mut effects = arm_read_timer(state, false);
                     if let Some(e) = state.load_selected_thread() {
                         effects.push(e);
                     }
@@ -1226,6 +1640,91 @@ fn on_result(state: &mut State, pending: Pending, value: Value) -> Vec<Effect> {
                     Vec::new()
                 }
             }
+        }
+        Pending::Move { threads, target } => {
+            // `move_threads` answers a `MoveThreadsResult` (a `WorkflowResult`
+            // with the batch details); parse the original value for both, the
+            // suspects are not part of `WorkflowResult`.
+            let batch: Option<nm_api::MoveThreadsResult> = serde_json::from_value(value.clone()).ok();
+            match serde_json::from_value::<WorkflowResult>(value) {
+            Ok(result) => {
+                // The undo token, for `z` (section 8.2).
+                if let Some(token) = &result.undo {
+                    let folder = crate::keymap::action_label(&format!("goto.{}", target.as_str()));
+                    let desc = if threads.len() == 1 {
+                        let subject = state.list.items.iter().find(|t| t.id == threads[0].0).map(|t| t.subject.clone()).unwrap_or_default();
+                        strings::moved_one(&subject, &folder)
+                    } else {
+                        strings::moved_many(threads.len(), &folder)
+                    };
+                    state.undo_tokens.push((token.clone(), desc.clone()));
+                    state.status = Some(desc);
+                }
+                // A batch: the threads left aside (suspects) are said in a
+                // question; the moved ones leave the list at the next event.
+                if let Some(batch) = batch {
+                    if !batch.suspects.is_empty() && threads.len() > 1 {
+                        let n = batch.suspects.len();
+                        let left: Vec<(i64, Option<i64>)> = threads.iter().filter(|t| batch.suspects.iter().any(|s| s.thread_id == t.0)).copied().collect();
+                        state.overlay = Overlay::Choice {
+                            question: format!("{n} sender(s) suspected of spoofing, left in place: move them anyway? y/n"),
+                            action: Box::new(ChoiceAction { threads: left, target }),
+                        };
+                    }
+                }
+                state.dirty.list = true;
+                state.touch();
+                Vec::new()
+            }
+            Err(e) => {
+                state.status = Some(e.to_string());
+                Vec::new()
+            }
+            }
+        }
+        Pending::Seen { threads, seen } => {
+            // Optimistic: the rows show the new state at once (ui.md,
+            // "Actions groupées"); the events confirm.
+            for t in &mut state.list.items {
+                if threads.contains(&t.id) {
+                    t.unread_count = if seen { 0 } else { t.message_count };
+                }
+            }
+            if let Some(reader) = &mut state.reader {
+                if threads.contains(&reader.thread_id) {
+                    if let Some(thread) = &mut reader.thread {
+                        for m in &mut thread.messages {
+                            m.is_seen = seen;
+                        }
+                    }
+                }
+            }
+            state.touch();
+            Vec::new()
+        }
+        Pending::Flagged { threads, flagged } => {
+            for t in &mut state.list.items {
+                if threads.contains(&t.id) {
+                    t.is_flagged = flagged;
+                }
+            }
+            if let Some(reader) = &mut state.reader {
+                if threads.contains(&reader.thread_id) {
+                    if let Some(thread) = &mut reader.thread {
+                        for m in &mut thread.messages {
+                            m.is_flagged = flagged;
+                        }
+                    }
+                }
+            }
+            state.touch();
+            Vec::new()
+        }
+        Pending::Undo { .. } => {
+            state.status = Some(strings::UNDONE.to_string());
+            state.dirty.list = true;
+            state.touch();
+            Vec::new()
         }
         Pending::Other => Vec::new(),
     }
@@ -1272,6 +1771,16 @@ fn on_event(state: &mut State, event: Event) {
 /// The tick: the events of the 50 ms window are merged into one reload per
 /// part of the screen (section 8.4).
 fn on_tick(state: &mut State) -> Vec<Effect> {
+    // The clock of the read rule: 20 ticks of 50 ms are one second.
+    let current = state.selected().map(|t| t.id);
+    if let Some(read) = &mut state.read {
+        if current == Some(read.thread_id) {
+            read.ticks += 1;
+            if read.ticks >= 20 {
+                read.due = true;
+            }
+        }
+    }
     let dirty = std::mem::take(&mut state.dirty);
     if dirty == Dirty::default() {
         return Vec::new();
@@ -1325,6 +1834,7 @@ pub fn state_json(state: &State) -> Value {
         Overlay::Menu { name, selected, .. } => json!({"kind": "menu", "menu": name, "menu_selected": selected}),
         Overlay::Picker(p) => json!({"kind": "picker", "picker": p.kind.kind_name(), "query": p.query, "entries": p.entries.len(), "selected_value": p.entries.get(p.selected).map(|(v, _)| v.clone())}),
         Overlay::Help => json!({"kind": "help"}),
+        Overlay::Choice { question, .. } => json!({"kind": "choice", "question": question}),
     };
     json!({
         "screen": screen_json(state),
@@ -1340,6 +1850,8 @@ pub fn state_json(state: &State) -> Value {
         "folders": state.folders.len(),
         "scope": scope_json(state),
         "pending": state.pending.len(),
+        "marks": state.marks.len(),
+        "undo": state.undo_tokens.len(),
     })
 }
 
@@ -1396,25 +1908,25 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
 
-    fn connected() -> Input {
+    pub(super) fn connected() -> Input {
         Input::Connected {
             core: Arc::new(FakeCore::new()),
             position: SubscribeResult { epoch: "e".into(), seq: 0, replayed: false },
         }
     }
 
-    fn ok(request: u64, value: Value) -> Input {
+    pub(super) fn ok(request: u64, value: Value) -> Input {
         Input::Response { request, result: Ok(value) }
     }
 
-    fn err(request: u64, code: i64, message: &str, reason: &str) -> Input {
+    pub(super) fn err(request: u64, code: i64, message: &str, reason: &str) -> Input {
         Input::Response {
             request,
             result: Err(RpcError { code, message: message.into(), data: Some(json!({ "reason": reason })) }),
         }
     }
 
-    fn folders() -> Value {
+    pub(super) fn folders() -> Value {
         fake::folders_json(vec![
             fake::folder(10, 1, Some(FolderRole::Inbox), "Inbox"),
             fake::folder(11, 1, Some(FolderRole::Archive), "Archive"),
@@ -1423,7 +1935,7 @@ mod tests {
     }
 
     /// The startup chain: accounts → folders (+keymap) → list → thread.
-    fn booted() -> State {
+    pub(super) fn booted() -> State {
         let mut st = State::new((80, 24));
         let effects = update(&mut st, connected());
         assert_eq!(effects, vec![Effect::Call { request: 1, method: method::LIST_ACCOUNTS, params: json!({}) }]);
@@ -1450,17 +1962,20 @@ mod tests {
             &mut st,
             ok(list_req, fake::page(vec![fake::thread(100, "Premier", 1, 10), fake::thread(101, "Second", 0, 10)], Some("cur1"))),
         );
-        assert_eq!(effects.len(), 1);
-        match &effects[0] {
-            Effect::Call { method: m, params, .. } => {
-                assert_eq!(*m, method::GET_THREAD);
-                assert_eq!(params["thread_id"], json!(100));
-            }
+        // The read timer is armed (one second rule) and the thread is loaded.
+        assert!(effects.contains(&Effect::Timer));
+        let thread_call = effects.iter().find(|e| matches!(e, Effect::Call { method: m, .. } if *m == method::GET_THREAD)).expect("get_thread");
+        match thread_call {
+            Effect::Call { params, .. } => assert_eq!(params["thread_id"], json!(100)),
             _ => panic!(),
         }
         assert_eq!(st.list.items.len(), 2);
         assert_eq!(st.list.selected, 0);
-        update(&mut st, ok(5, fake::thread_json(fake::thread_view(100, "Premier"))));
+        let thread_req = effects.iter().find_map(|e| match e {
+            Effect::Call { request, method: m, .. } if *m == method::GET_THREAD => Some(*request),
+            _ => None,
+        }).unwrap();
+        update(&mut st, ok(thread_req, fake::thread_json(fake::thread_view(100, "Premier"))));
         assert!(st.reader.as_ref().unwrap().thread.is_some());
         st
     }
@@ -1800,5 +2315,281 @@ mod tests {
         // An unreadable file gives the defaults, without an error.
         std::fs::write(dir.path().join("tui-state.json"), "not json").unwrap();
         assert_eq!(crate::app::load_layout_from(dir.path()), Layout::default());
+    }
+}
+
+#[cfg(test)]
+mod tests_phase3 {
+    use super::tests::*;
+    use super::*;
+    use crate::fake;
+    use nm_api::FolderRole;
+    use serde_json::json;
+
+    #[test]
+    fn successor_picks_the_next_still_listed_never_the_head() {
+        // The same cases as AppModel.successor (apps/NiceMailer).
+        let listed = [1, 2, 3, 4];
+        // The selected one is still there: itself.
+        assert_eq!(successor(Some(2), &[1, 2, 3, 4], &listed), Some(2));
+        // It left: the next still listed.
+        assert_eq!(successor(Some(2), &[1, 2, 3, 4], &[1, 3, 4]), Some(3));
+        // Nothing after it is listed: the last before.
+        assert_eq!(successor(Some(4), &[1, 2, 3, 4], &[1, 2]), Some(2));
+        // None of the previous around it: the head of the listed.
+        assert_eq!(successor(Some(9), &[1, 2, 3, 4], &[1, 2]), Some(1));
+        // No selection: the head.
+        assert_eq!(successor(None, &[1, 2], &[3, 4]), Some(3));
+    }
+
+    #[test]
+    fn the_selected_mail_leaving_the_list_goes_to_its_successor() {
+        let mut st = booted();
+        update(&mut st, Input::Key(Key::char('j'))); // select 101
+        assert_eq!(st.list.selected, 1);
+        // A reload where 101 is gone: the successor of 101 in [100, 101] still
+        // listed is… 100 is before it, so the last before: 100.
+        let effects = update(&mut st, Input::Key(Key::alt('r')));
+        let req = match &effects[0] { Effect::Call { request, .. } => *request, _ => panic!() };
+        update(&mut st, ok(req, fake::page(vec![fake::thread(100, "Premier", 1, 10), fake::thread(102, "Troisième", 0, 10)], None)));
+        assert_eq!(st.list.selected, 0, "101 left: back to the one before it, not the head 102");
+        assert_eq!(st.selected().unwrap().id, 100);
+    }
+
+    #[test]
+    fn the_one_second_rule_marks_a_user_selected_mail() {
+        let mut st = booted();
+        // j selects 101 by the user: the timer is armed.
+        let effects = update(&mut st, Input::Key(Key::char('j')));
+        assert!(effects.contains(&Effect::Timer));
+        assert_eq!(st.read.as_ref().unwrap().thread_id, 101);
+        assert!(st.read.as_ref().unwrap().by_user);
+        // 20 ticks of 50 ms = one second.
+        for _ in 0..20 {
+            update(&mut st, Input::Tick);
+        }
+        let effects = update(&mut st, Input::Timer);
+        let call = effects.iter().find(|e| matches!(e, Effect::Call { method: m, .. } if *m == method::SET_THREAD_SEEN)).expect("marked read");
+        match call {
+            Effect::Call { params, .. } => {
+                assert_eq!(params["thread_id"], json!(101));
+                assert_eq!(params["seen"], json!(true));
+            }
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn leaving_before_one_second_marks_nothing() {
+        let mut st = booted();
+        update(&mut st, Input::Key(Key::char('j')));
+        for _ in 0..5 {
+            update(&mut st, Input::Tick);
+        }
+        // Leave before the second: no set_thread_seen.
+        let effects = update(&mut st, Input::Key(Key::char('k')));
+        assert!(effects.iter().all(|e| !matches!(e, Effect::Call { method: m, .. } if *m == method::SET_THREAD_SEEN)));
+    }
+
+    #[test]
+    fn an_app_selected_mail_is_marked_only_when_left_after_one_second() {
+        let mut st = booted();
+        // The first mail of the list is selected by the app: timer armed with
+        // by_user = false (armed at the list answer).
+        assert_eq!(st.read.as_ref().unwrap().by_user, false);
+        for _ in 0..20 {
+            update(&mut st, Input::Tick);
+        }
+        // The timer fires: not marked (app-selected).
+        let effects = update(&mut st, Input::Timer);
+        assert!(effects.is_empty());
+        // The user leaves it after one second: marked.
+        let effects = update(&mut st, Input::Key(Key::char('j')));
+        assert!(effects.iter().any(|e| matches!(e, Effect::Call { method: m, params, .. } if *m == method::SET_THREAD_SEEN && params["thread_id"] == json!(100))));
+    }
+
+    #[test]
+    fn a_quarantine_mail_is_never_marked_read_by_the_rule() {
+        let mut st = booted();
+        // List Quarantine.
+        st.scope = Some(Scope::Folder { id: 12 });
+        st.list.items = vec![fake::thread(200, "Spam?", 1, 12)];
+        st.list.selected = 0;
+        update(&mut st, Input::Key(Key::alt('r')));
+        // Reload answer arms the timer for the quarantine mail…
+        // (the arm function refuses it: read stays None).
+        // Simulate: select it by the user.
+        let _ = update(&mut st, Input::Key(Key::char('j')));
+        let _ = update(&mut st, Input::Key(Key::char('k')));
+        for _ in 0..25 {
+            update(&mut st, Input::Tick);
+        }
+        let effects = update(&mut st, Input::Timer);
+        assert!(effects.iter().all(|e| !matches!(e, Effect::Call { method: m, .. } if *m == method::SET_THREAD_SEEN)), "quarantine is never marked by viewing");
+    }
+
+    #[test]
+    fn marks_move_and_grouped_actions_use_them() {
+        let mut st = booted();
+        // J marks the current and moves down.
+        update(&mut st, Input::Key(Key::parse("J").unwrap()));
+        assert!(st.marks.contains(&100));
+        assert_eq!(st.list.selected, 1);
+        assert_eq!(st.status.as_deref(), Some("1 marked"));
+        // U on the marks: one call with thread_ids.
+        let effects = update(&mut st, Input::Key(Key::parse("U").unwrap()));
+        let call = effects.iter().find(|e| matches!(e, Effect::Call { method: m, .. } if *m == method::SET_THREAD_SEEN)).unwrap();
+        match call {
+            Effect::Call { params, .. } => {
+                // One marked mail: the single-thread form of the params.
+                assert_eq!(params["thread_id"], json!(100));
+                assert_eq!(params["seen"], json!(true));
+            }
+            _ => panic!(),
+        }
+        // esc unmarks.
+        update(&mut st, Input::Key(Key::parse("esc").unwrap()));
+        assert!(st.marks.is_empty());
+        // alt-a marks all loaded.
+        update(&mut st, Input::Key(Key::alt('a')));
+        assert_eq!(st.marks.len(), 2);
+    }
+
+    #[test]
+    fn d_archives_and_the_answer_pushes_an_undo_token_and_a_message() {
+        let mut st = booted();
+        let effects = update(&mut st, Input::Key(Key::char('d')));
+        let req = match &effects[0] { Effect::Call { request, method: m, params } => {
+            assert_eq!(*m, method::MOVE_THREAD);
+            assert_eq!(params["thread_id"], json!(100));
+            assert_eq!(params["target"], json!("archive"));
+            assert_eq!(params["from_folder_id"], json!(10));
+            *request
+        }, _ => panic!() };
+        let effects = update(&mut st, ok(req, json!({"changed": 2, "moved": 2, "filed": 0, "decision": null, "undo": "tok1"})));
+        assert!(effects.is_empty());
+        assert_eq!(st.undo_tokens.len(), 1);
+        assert_eq!(st.status.as_deref(), Some("“Premier” moved to Archive"));
+        // z undoes with the token.
+        let effects = update(&mut st, Input::Key(Key::char('z')));
+        match &effects[0] {
+            Effect::Call { method: m, params, .. } => {
+                assert_eq!(*m, method::UNDO);
+                assert_eq!(params["token"], json!("tok1"));
+            }
+            _ => panic!(),
+        }
+        assert_eq!(st.undo_tokens.len(), 0);
+    }
+
+    #[test]
+    fn the_move_menu_shows_only_the_targets_of_the_folder() {
+        let mut st = booted();
+        // Give the Inbox move targets.
+        st.folders.iter_mut().find(|f| f.id == 10).unwrap().move_targets = vec![FolderRole::Todo, FolderRole::Archive, FolderRole::Deleted];
+        update(&mut st, Input::Key(Key::char('m')));
+        let Overlay::Menu { name, rows, .. } = &st.overlay else { panic!("move menu") };
+        assert_eq!(name, "move");
+        let actions: Vec<&str> = rows.iter().map(|r| r.action.as_str()).collect();
+        assert_eq!(actions, vec!["move.todo", "move.archive", "move.deleted"]);
+        // `a` chooses Archive.
+        let effects = update(&mut st, Input::Key(Key::char('a')));
+        assert!(effects.iter().any(|e| matches!(e, Effect::Call { method: m, params, .. } if *m == method::MOVE_THREAD && params["target"] == json!("archive"))));
+    }
+
+    #[test]
+    fn a_suspect_sender_opens_the_question_and_y_resends_with_confirm() {
+        let mut st = booted();
+        let effects = update(&mut st, Input::Key(Key::char('d')));
+        let req = match &effects[0] { Effect::Call { request, .. } => *request, _ => panic!() };
+        let mut data = serde_json::Map::new();
+        data.insert("reason".into(), json!("confirmation_required"));
+        data.insert("addr".into(), json!("alice@example.fr"));
+        data.insert("verdict".into(), json!("fail"));
+        update(&mut st, Input::Response { request: req, result: Err(RpcError { code: 1005, message: "confirmation required".into(), data: Some(Value::Object(data)) }) });
+        let Overlay::Choice { question, .. } = &st.overlay else { panic!("question open") };
+        assert!(question.contains("alice@example.fr"));
+        // y resends with confirm_suspect.
+        let effects = update(&mut st, Input::Key(Key::char('y')));
+        match &effects[0] {
+            Effect::Call { method: m, params, .. } => {
+                assert_eq!(*m, method::MOVE_THREAD);
+                assert_eq!(params["confirm_suspect"], json!(true));
+            }
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn in_quarantine_the_targets_are_direct_keys_and_the_rest_is_refused() {
+        let mut st = booted();
+        st.scope = Some(Scope::Folder { id: 12 }); // Quarantine
+        // `m` opens nothing, it says the target keys.
+        let effects = update(&mut st, Input::Key(Key::char('m')));
+        assert!(effects.is_empty());
+        assert!(st.status.as_deref().unwrap().contains("In Quarantine"));
+        // `i` moves to Inbox directly.
+        let effects = update(&mut st, Input::Key(Key::char('i')));
+        assert!(effects.iter().any(|e| matches!(e, Effect::Call { method: m, params, .. } if *m == method::MOVE_THREAD && params["target"] == json!("inbox"))));
+        // `u` is refused with the app's message.
+        update(&mut st, Input::Key(Key::char('u')));
+        assert_eq!(st.status.as_deref(), Some(strings::QUARANTINE_REFUSED));
+        // `d` means Deleted in Quarantine.
+        let effects = update(&mut st, Input::Key(Key::char('d')));
+        assert!(effects.iter().any(|e| matches!(e, Effect::Call { method: m, params, .. } if *m == method::MOVE_THREAD && params["target"] == json!("deleted"))));
+        // `I` (flag) is allowed in Quarantine.
+        let effects = update(&mut st, Input::Key(Key::parse("I").unwrap()));
+        assert!(effects.iter().any(|e| matches!(e, Effect::Call { method: m, .. } if *m == method::SET_THREAD_FLAGGED)));
+    }
+
+    #[test]
+    fn a_grouped_move_uses_move_threads() {
+        let mut st = booted();
+        update(&mut st, Input::Key(Key::alt('a'))); // mark all (2)
+        let effects = update(&mut st, Input::Key(Key::char('d')));
+        match &effects[0] {
+            Effect::Call { method: m, params, .. } => {
+                assert_eq!(*m, method::MOVE_THREADS);
+                assert_eq!(params["threads"].as_array().unwrap().len(), 2);
+                assert_eq!(params["target"], json!("archive"));
+            }
+            _ => panic!(),
+        }
+        // The batch answer with suspects left aside opens the question.
+        let req = match &effects[0] { Effect::Call { request, .. } => *request, _ => panic!() };
+        update(&mut st, ok(req, json!({
+            "changed": 4, "moved": 2, "filed": 0, "decisions": [], "undo": "tok9",
+            "moved_threads": [100], "refused": [], "suspects": [{"thread_id": 101, "addr": "b@x.fr", "verdict": "fail"}]
+        })));
+        assert!(matches!(&st.overlay, Overlay::Choice { .. }));
+        assert_eq!(st.status.as_deref(), Some("2 threads moved to Archive"));
+        assert_eq!(st.undo_tokens.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod tests_phase3_quit {
+    use super::tests::*;
+    use super::*;
+
+    #[test]
+    fn q_in_an_open_menu_chooses_the_row_it_does_not_quit() {
+        let mut st = booted();
+        // The goto menu binds `q` to goto.quarantine: a menu open takes the
+        // key before `normal` (spec 6.2).
+        update(&mut st, Input::Key(Key::char(';')));
+        let effects = update(&mut st, Input::Key(Key::char('q')));
+        assert!(!st.quit, "q in the menu must not quit");
+        assert!(effects.iter().any(|e| matches!(e, Effect::Call { method: m, .. } if *m == method::LIST_THREADS)));
+        assert_eq!(st.scope_role(), Some(nm_api::FolderRole::Quarantine));
+        // Without a menu, `q` in the normal context quits.
+        let effects = update(&mut st, Input::Key(Key::char('q')));
+        assert!(st.quit);
+        assert!(effects.contains(&Effect::Quit));
+        // `alt-q` quits everywhere, even with a menu open.
+        let mut st = booted();
+        update(&mut st, Input::Key(Key::char(';')));
+        update(&mut st, Input::Key(Key::alt('q')));
+        assert!(st.quit);
     }
 }

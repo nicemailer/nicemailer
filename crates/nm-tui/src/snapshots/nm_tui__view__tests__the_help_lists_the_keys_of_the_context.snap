@@ -2,9 +2,9 @@
 source: crates/nm-tui/src/view.rs
 expression: out
 ---
-● 07:30    Alice    À propos du …│À propos du devis pour la rénovation
-  07:30    A┌ ? ──────────────────────────────────────────────────────────────────────┐
-● 07:30    A│Keys                                                                     │
+ ●  07:30    Alice    À propos d…│À propos du devis pour la rénovation
+    07:30   ┌ ? ──────────────────────────────────────────────────────────────────────┐
+ ●  07:30   │Keys                                                                     │
             │j down         Next mail                                                 │ demandé.
             │k up           Previous mail                                             │
             │ctrl-d         Half page down                                            │
@@ -20,13 +20,17 @@ expression: out
             │m              Move to…                                                  │
             │d              Done (archive)                                            │
             │u              Read / unread                                             │
+            │shift-u        Mark read                                                 │
             │shift-i        Flag                                                      │
+            │shift-j        Mark and go down                                          │
+            │shift-k        Mark and go up                                            │
             │r              Reply to all                                              │
             │c              New mail                                                  │
             │/              Search…                                                   │
             │f              Filter…                                                   │
             │@              Accounts…                                                 │
             │v              View…                                                     │
+            │alt-a          Mark all                                                  │
             │;              Go to folder…                                             │
             │?              Help                                                      │
             │z              Undo                                                      │
@@ -37,10 +41,6 @@ expression: out
             │* needs a terminal with the kitty keyboard protocol                      │
             │On macOS, set Option as Meta key in your terminal (Terminal.app, iTerm2) │
             └─────────────────────────────────────────────────────────────────────────┘
-                                 │
-                                 │
-                                 │
-                                 │
                                  │
                                  │
                                  │
