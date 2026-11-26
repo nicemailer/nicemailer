@@ -11,7 +11,7 @@ XCODE ?= /Applications/Xcode.app/Contents/Developer
 THREADS ?= 2500
 
 # These targets are commands, not files to produce.
-.PHONY: editor editor-test dev-cert build test swift-test ui-test bench seed autoconfig core core-stop core-start app bundle open release release-check imap-up imap-down imap-test volume-test
+.PHONY: editor editor-test dev-cert build test swift-test ui-test tui tui-test bench seed autoconfig core core-stop core-start app bundle open release release-check imap-up imap-down imap-test volume-test
 
 # The editor of a mail's text (apps/editor, TypeScript, specifications/
 # edition.md): its dependencies installed from the lock file, then bundled

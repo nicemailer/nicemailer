@@ -17,7 +17,10 @@
 
 use std::collections::BTreeMap;
 
-use nm_core::{AfterSend, AuthPolicy, FolderCategory, FolderRole, ScreeningTarget, SenderKind};
+// Re-exported so that a client of the contract names the domain enums
+// (`FolderRole`, `SenderKind`…) without depending on `nm-core`: the TUI must
+// not (`specifications/tui.md`, section 5.1), it only sees the contract.
+pub use nm_core::{AfterSend, AuthPolicy, FolderCategory, FolderRole, ScreeningTarget, SenderKind};
 use serde::{Deserialize, Serialize};
 // `Value` is serde_json's type for "any JSON value" (object, array, string...).
 // It is used where the shape is not known in advance, e.g. request params

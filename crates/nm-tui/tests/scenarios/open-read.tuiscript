@@ -1,0 +1,24 @@
+# The first scenario: the list opens on the Inbox, `j` goes down, the mail
+# under the cursor is read in the reader. Played against a real core on a
+# temporary seeded database by `make tui-test` (scripts/tui-test.sh).
+wait connection = "connected"
+wait list.count >= 10
+expect screen = "app"
+expect layout.columns = "two"
+key j
+key j
+expect list.selected_index = 2
+wait reader.loaded = true
+expect reader.open = true
+wait reader.messages >= 1
+snapshot open-read
+key 1
+expect layout.columns = "one"
+key enter
+expect reader.full = true
+snapshot full-screen
+key esc
+expect reader.full = false
+key 2
+expect layout.columns = "two"
+key q

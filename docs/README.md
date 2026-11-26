@@ -13,6 +13,7 @@ User and developer documentation, in English. It is written together with the co
 | [spool.md](spool.md) | The changes made in NiceMailer sent to the server: actions, merging, grouping, retries, refusals undone, crash recovery, two Macs on one mailbox |
 | [ingestion.md](ingestion.md) | How a message enters the database, from an mbox or IMAP: headers then body, threads, streaming writes of large messages, failures |
 | [geek-ui.md](geek-ui.md) | The geek theme of the app: layout, keys, menus and pickers |
+| [tui.md](tui.md) | The terminal interface `nicemailer-tui`: launching, options, layout, keys, SSH, limits of the first version |
 | [thread-display.md](thread-display.md) | Simplified display of a thread: hidden quotes, signatures and copies, folded messages, light headers, `T` and `S` |
 | [localization.md](localization.md) | The app in the user's language: the two locales (the app's language, the Mac's region and clock), dates by template, one key per sentence, plural forms, how to add a string, the tests |
 | [testing.md](testing.md) | How the core and the app are tested: Rust tests, Swift unit tests, scripted UI tests |

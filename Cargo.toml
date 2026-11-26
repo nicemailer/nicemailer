@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 nm-core = { path = "crates/nm-core" }
+nm-client = { path = "crates/nm-client" }
 nm-store = { path = "crates/nm-store" }
 nm-api = { path = "crates/nm-api" }
 nm-proto = { path = "crates/nm-proto" }
@@ -70,6 +71,23 @@ rustls-pki-types = { version = "1", features = ["std"] }
 # Only what reading the system's resolvers takes: no DNS over TLS/HTTPS,
 # no DNSSEC.
 hickory-resolver = { version = "0.26", default-features = false, features = ["tokio", "system-config"] }
+# The terminal interface (`specifications/tui.md`): the TUI draws with ratatui
+# and reads the keyboard with crossterm; the CLI never depends on them.
+ratatui = "0.29"
+crossterm = { version = "0.29", features = ["event-stream"] }
+# `StreamExt::next` on crossterm's `EventStream` (the keyboard events).
+tokio-stream = "0.1"
+# Display width of a string in terminal columns (accents, emoji, CJK), so the
+# columns of the list never shift (`specifications/tui.md`, section 5.4).
+unicode-width = "0.2"
+# Splits an editor command like a shell would, to accept `code --wait`
+# (`$VISUAL`/`$EDITOR`, specifications/tui.md, section 8.5).
+shell-words = "1"
+# Journal of the TUI (`--log <file>`, specifications/tui.md, section 10).
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# Text snapshots of the rendered screens in the unit tests (`insta`).
+insta = "1"
 
 # The tests build in debug mode, where hashing and MIME parsing are 10 to
 # 50 times slower than in release: the test of a 150 MB message

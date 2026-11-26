@@ -1,0 +1,19 @@
+---
+source: crates/nm-tui/src/view.rs
+expression: out
+---
+
+
+
+
+
+
+
+
+
+                                   NiceMailer
+
+                             Connecting to the core…
+                              retrying every second
+
+                                    q to quit

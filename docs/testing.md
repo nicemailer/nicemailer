@@ -7,6 +7,7 @@
 | `make editor-test` | the editor of a mail's text: type check and Vitest ([editor.md](editor.md)) | Node |
 | `make swift-test` | Swift unit tests only | |
 | `make ui-test` | scripted UI tests of the app | builds the core; starts its own cores on temporary data |
+| `make tui-test` | scripted scenarios of the terminal interface (`crates/nm-tui/tests/scenarios/*.tuiscript`, below) | builds the core, the CLI and the TUI; starts its own cores on temporary data |
 | `make imap-up`, `make imap-down` | start and stop the test IMAP servers (Dovecot, see below) | OrbStack or Docker |
 | `make imap-test` | the tests that talk to the test IMAP servers: the IMAP client on both servers, `probe_account` end to end, a large body streamed from the server into the raw store ([ingestion.md](ingestion.md)), the synchronization end to end against a second connection playing the phone, with network cuts ([sync.md](sync.md)), the spool: changes reaching the server, refusals, two cores, a crash after a MOVE ([spool.md](spool.md)), the screening of new mail ([screening.md](screening.md)), the sending of replies through the test SMTP servers ([sending.md](sending.md)), and the creation of an account with its initial import ([accounts.md](accounts.md)) | `make imap-up` |
 | `make volume-test` | the volume test: a generated mailbox of `NM_VOLUME` mails (100,000) synchronized from nothing by the real core; durations, memory, latency of the lists during the sync ([sync.md](sync.md), "Volume") | `make imap-up` |
@@ -76,6 +77,24 @@ Tests use their own `UserDefaults` domain and export directory: they never touch
 ## Scripted UI tests
 
 `apps/NiceMailer/UITests`: scenarios played by the app itself, with simulated keys and clicks, on fresh data. See `apps/NiceMailer/UITests/README.md` for the script language, the state fields and the list of scenarios. The app stays in the background and off screen, so the tests can run while someone uses the machine.
+
+## Scripted scenarios of the TUI
+
+`make tui-test` (`scripts/tui-test.sh`) plays every `crates/nm-tui/tests/scenarios/*.tuiscript` with `nicemailer-tui --script <file> --data-dir <dir>` against a real core started on a fresh database filled by `nicemailer seed`. The scenario mode draws into a ratatui `TestBackend`: no real terminal is opened and no key reaches a window, so the tests run while someone works. Results and snapshots go to `target/tui-test/<scenario>/`.
+
+One command per line; `#` starts a comment:
+
+```
+size 100 30                          # the terminal the scenario plays on (default 80x24)
+key j                                # a key in the canonical notation (key alt-enter, key esc…)
+wait list.count >= 10                # pump the loop until the expression holds (15 s max)
+expect selected.subject = "Devis"    # check the state now
+snapshot reading                     # write the screen to <name>.txt
+```
+
+The state the expressions read is the JSON of `state_json` (`crates/nm-tui/src/state.rs`): `screen`, `connection`, `status`, `banner`, `list.count`, `list.selected_index`, `list.has_next_page`, `selected.id` / `selected.subject` / `selected.correspondent` / `selected.unread` / `selected.flagged`, `reader.open` / `reader.full` / `reader.loaded` / `reader.subject` / `reader.messages`, `layout.columns`, `accounts`, `folders`, `scope_folder`, `pending`. Operators: `=`, `!=`, `>=`, `<=`, `>`, `<`; values are `"strings"`, numbers, `true`, `false`, `null`. A missing path evaluates to nothing (the `wait` keeps waiting).
+
+The measured goal of the TUI (first list in under 150 ms after `hello` on 100,000 conversations, a navigation key redrawn in under 16 ms) is the `#[ignore]` test `crates/nm-tui/tests/bench.rs`, run by `make bench` with `NM_BENCH_DATA_DIR` set to a generated mailbox whose core runs.
 
 ## Rule
 

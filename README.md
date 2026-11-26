@@ -104,7 +104,7 @@ make app      # in another terminal
 make test     # Rust, Swift and editor tests
 ```
 
-`make bundle` builds `NiceMailer.app` and installs it in `/Applications`, with its core run by a launch agent ([docs/app-bundle.md](docs/app-bundle.md)). `make bench` times every list on 100,000 generated conversations ([docs/testing.md](docs/testing.md)). `NICEMAILER_DATA_DIR=/other/directory` gives the core, the CLI and the app another data directory.
+`make bundle` builds `NiceMailer.app` and installs it in `/Applications`, with its core run by a launch agent ([docs/app-bundle.md](docs/app-bundle.md)). `make tui` builds `nicemailer-tui`, the terminal interface that lists and reads the same mailbox in a terminal ([docs/tui.md](docs/tui.md)). `make bench` times every list on 100,000 generated conversations ([docs/testing.md](docs/testing.md)). `NICEMAILER_DATA_DIR=/other/directory` gives the core, the CLI and the app another data directory.
 
 ## Documentation
 

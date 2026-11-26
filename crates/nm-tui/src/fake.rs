@@ -1,0 +1,226 @@
+//! `FakeCore` (`specifications/tui.md`, section 5.3): the second
+//! implementation of the [`Core`](crate::core::Core) trait, for the tests. It
+//! records every call and answers from a queue, so a test plays the real
+//! order: keys, then the answers, then the state and the effects are checked.
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use nm_api::{Event, Position, RpcError};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::core::Core;
+use crate::state::Input;
+
+/// A canned answer: the method it answers, and its result.
+pub type Answer = (String, Result<Value, RpcError>);
+
+pub struct FakeCore {
+    /// Every call received: `(request, method, params)`.
+    pub calls: Mutex<Vec<(u64, &'static str, Value)>>,
+    /// The answers to give, in order; the first whose method matches.
+    pub answers: Mutex<VecDeque<Answer>>,
+    pub events: Mutex<Option<mpsc::Receiver<Event>>>,
+    pub position: Mutex<Option<Position>>,
+    pub dead: Mutex<bool>,
+}
+
+impl FakeCore {
+    pub fn new() -> FakeCore {
+        FakeCore { calls: Mutex::new(Vec::new()), answers: Mutex::new(VecDeque::new()), events: Mutex::new(None), position: Mutex::new(None), dead: Mutex::new(false) }
+    }
+
+    /// Queues an answer for `method`.
+    pub fn answer(&self, method: &str, result: Value) {
+        self.answers.lock().unwrap().push_back((method.to_string(), Ok(result)));
+    }
+
+    pub fn answer_err(&self, method: &str, code: i64, message: &str) {
+        self.answers.lock().unwrap().push_back((
+            method.to_string(),
+            Err(RpcError { code, message: message.to_string(), data: Some(json!({"reason": "test"})) }),
+        ));
+    }
+
+    /// Gives the core a stream of events.
+    pub fn set_events(&self, rx: mpsc::Receiver<Event>) {
+        *self.events.lock().unwrap() = Some(rx);
+    }
+
+    /// The calls made so far.
+    pub fn calls(&self) -> Vec<(u64, &'static str, Value)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl Default for FakeCore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Core for FakeCore {
+    fn call(&self, request: u64, method: &'static str, params: Value, respond: mpsc::Sender<Input>) {
+        self.calls.lock().unwrap().push((request, method, params.clone()));
+        let answer = self.answers.lock().unwrap().pop_front();
+        let result = match answer {
+            Some((m, result)) if m == method => result,
+            Some((m, result)) => {
+                // Put it back: it was for another method.
+                self.answers.lock().unwrap().push_front((m, result));
+                Ok(Value::Null)
+            }
+            None => Ok(Value::Null),
+        };
+        // The tests' runtime delivers the answer at once; the real loop never
+        // answers synchronously, and neither does the TUI's logic rely on it.
+        let _ = respond.try_send(Input::Response { request, result });
+    }
+
+    fn take_events(&mut self) -> Option<mpsc::Receiver<Event>> {
+        self.events.lock().unwrap().take()
+    }
+
+    fn last_position(&self) -> Option<Position> {
+        self.position.lock().unwrap().clone()
+    }
+
+    fn is_dead(&self) -> bool {
+        *self.dead.lock().unwrap()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Builders of the canned answers the tests play
+// ---------------------------------------------------------------------------
+
+use nm_api::{AccountView, FolderView, Page, ThreadSummary, ThreadView};
+
+pub fn account(id: i64, key: &str) -> AccountView {
+    AccountView {
+        id,
+        key: key.into(),
+        kind: "imap".into(),
+        email: Some(format!("{key}@example.com")),
+        display_name: None,
+        enabled: true,
+        error: None,
+        why: None,
+        position: id,
+        read_only: false,
+        auth: Some("password".into()),
+    }
+}
+
+pub fn folder(id: i64, account_id: i64, role: Option<nm_api::FolderRole>, name: &str) -> FolderView {
+    FolderView {
+        id,
+        role,
+        name: name.into(),
+        letter: None,
+        category: None,
+        total_count: 10,
+        unread_count: 2,
+        move_targets: vec![],
+        account_id,
+        account_name: "perso".into(),
+        account_kind: "imap".into(),
+    }
+}
+
+pub fn thread(id: i64, subject: &str, unread: i64, folder_id: i64) -> ThreadSummary {
+    ThreadSummary {
+        id,
+        subject: subject.into(),
+        participants: vec!["Alice".into()],
+        correspondent: Some("Alice".into()),
+        correspondent_kind: None,
+        last_is_mine: false,
+        snippet: Some("Bonjour,".into()),
+        date_last_received: 1_795_678_245,
+        message_count: 2,
+        unread_count: unread,
+        is_flagged: false,
+        has_attachments: false,
+        returned_from: None,
+        reply_target: None,
+        folder_id,
+        date_last_modified: 1_795_678_245,
+        tags: vec![],
+    }
+}
+
+pub fn page(items: Vec<ThreadSummary>, next: Option<&str>) -> Value {
+    serde_json::to_value(Page { items, next_cursor: next.map(str::to_string), as_of: pos() }).unwrap()
+}
+
+pub fn accounts_json(items: Vec<AccountView>) -> Value {
+    serde_json::to_value(nm_api::Items { items, as_of: pos() }).unwrap()
+}
+
+pub fn folders_json(items: Vec<FolderView>) -> Value {
+    serde_json::to_value(nm_api::FolderList { items, as_of: pos() }).unwrap()
+}
+
+pub fn thread_view(id: i64, subject: &str) -> ThreadView {
+    ThreadView {
+        id,
+        subject: subject.into(),
+        messages: vec![],
+        tags: vec![],
+        correspondent: Some("Alice".into()),
+        correspondent_groups: vec![],
+        as_of: pos(),
+    }
+}
+
+pub fn thread_json(view: ThreadView) -> Value {
+    serde_json::to_value(view).unwrap()
+}
+
+pub fn pos() -> Position {
+    Position { epoch: "e1".into(), seq: 1 }
+}
+
+use nm_api::{AddressView, MessageView, SegmentView};
+
+pub fn segment(kind: &str, text: &str, depth: u8, hidden: bool) -> SegmentView {
+    SegmentView { kind: kind.into(), text: text.into(), depth, hidden, in_thread: true }
+}
+
+pub fn message(id: i64, from: &str, body: Option<&str>, segments: Vec<SegmentView>, expanded: bool) -> MessageView {
+    MessageView {
+        id,
+        folder_id: 10,
+        folder_role: Some(nm_api::FolderRole::Inbox),
+        subject: "Premier".into(),
+        from_name: Some(from.into()),
+        from_addr: Some("alice@example.fr".into()),
+        to: vec![AddressView { addr: "me@example.com".into(), name: None }],
+        cc: vec![],
+        reply_to: vec![],
+        date_sent: Some(1_795_678_245),
+        date_received: 1_795_678_245,
+        body_text: body.map(str::to_string),
+        is_seen: false,
+        is_flagged: false,
+        is_answered: false,
+        has_attachments: false,
+        auth_result: "pass".into(),
+        body_html: None,
+        has_remote_content: false,
+        from_body_format: None,
+        segments,
+        only_quotes: false,
+        no_text: false,
+        expanded,
+        show_recipients: true,
+        attachments: vec![],
+        unsubscribe: None,
+        tracking_pixels: 0,
+        links: vec![],
+        verification_code: None,
+        link: String::new(),
+    }
+}
