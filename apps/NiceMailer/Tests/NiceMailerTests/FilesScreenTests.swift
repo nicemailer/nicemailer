@@ -33,6 +33,8 @@ struct FilesScreenTests {
         model.openFile = { _ in }
         // Never read the user's address book.
         model.addressBook = FixtureAddressBook(cards: [:])
+        // Never put a Quick Look panel in front of the user's work.
+        controller.showsQuickLookPanel = false
         await model.attach(core)
         _ = await eventually { model.threads.count == 8 && model.openThread != nil }
     }
@@ -357,5 +359,76 @@ struct FilesScreenTests {
         model.handle(CoreClient.Event(method: "FolderChanged", epoch: "e_test", seq: 1,
                                       params: ["folder_id": .int(1)]))
         #expect(await eventually { controller.filesIndex == 1 && controller.filesCurrent?.attachmentId == 43 })
+    }
+
+    // MARK: Quick Look
+
+    /// The attachment ids `get_attachment` was asked for, in order.
+    func extracted() -> [Int] {
+        core.calls("get_attachment").compactMap { ($0["attachment_id"] as? NSNumber)?.intValue }
+    }
+
+    /// Space without marks: the file of the current row, then the preview
+    /// follows the cursor, one file at a time; space closes it (section 7).
+    /// A regression: the panel was given the current file only and stayed
+    /// on it whatever the cursor did.
+    @Test func quickLookFollowsTheCursorAndSpaceClosesIt() async {
+        await openFiles()
+        let first = controller.files[0].attachmentId, second = controller.files[1].attachmentId
+        press(" ")
+        #expect(await eventually { controller.filesQuickLook?.shownURL != nil })
+        #expect(controller.filesQuickLook?.selection.shown == first)
+        #expect(extracted() == [first], "one file extracted, not every loaded row")
+        press("j")
+        #expect(controller.filesQuickLook?.selection.shown == second)
+        #expect(await eventually { extracted() == [first, second] })
+        // Space again closes it; Escape then goes on with its own work.
+        press(" ")
+        #expect(controller.filesQuickLook == nil)
+        press("j")
+        #expect(extracted() == [first, second], "closed: the cursor extracts nothing more")
+    }
+
+    /// Space with marks: the panel walks the marked rows, as in the Finder;
+    /// the cursor moving onto one of them shows it, onto another row
+    /// changes nothing. Escape closes it before it drops the marks.
+    @Test func quickLookWalksTheMarkedRowsAndEscapeClosesItFirst() async {
+        await openFiles()
+        let ids = controller.files.map(\.attachmentId)
+        press("J"); press("j"); press("J") // marks rows 0 and 2, cursor on row 3
+        #expect(controller.filesMarked == [ids[0], ids[2]] && controller.filesIndex == 3)
+        press("k") // cursor on row 2, marked
+        press(" ")
+        #expect(await eventually { extracted().sorted() == [ids[0], ids[2]].sorted() })
+        #expect(controller.filesQuickLook?.selection.shown == ids[2])
+        press("k") // row 1, not marked: the panel stays where it is
+        #expect(controller.filesQuickLook?.selection.shown == ids[2])
+        press("k") // row 0, marked
+        #expect(controller.filesQuickLook?.selection.shown == ids[0])
+        press("esc")
+        #expect(controller.filesQuickLook == nil && controller.filesMarked.count == 2, "the panel first")
+        press("esc")
+        #expect(controller.filesMarked.isEmpty && controller.screen == .files)
+    }
+
+    /// The rules of the selection, alone.
+    @Test func quickLookSelectionRules() {
+        // Swift note: `follow` is `mutating`; `#expect` cannot call it on
+        // the variable, so its result is read first.
+        var alone = QuickLookSelection(marked: [], current: 7)
+        #expect(!alone.walksMarks && alone.shown == 7)
+        var changed = alone.follow(8)
+        #expect(changed && alone.shown == 8 && alone.ids == [8])
+        changed = alone.follow(8)
+        #expect(!changed, "the same row: nothing to change")
+        var marks = QuickLookSelection(marked: [3, 5, 9], current: 5)
+        #expect(marks.walksMarks && marks.shown == 5)
+        changed = marks.follow(4)
+        #expect(!changed && marks.shown == 5, "a row not marked")
+        changed = marks.follow(9)
+        #expect(changed && marks.shown == 9 && marks.ids == [3, 5, 9])
+        // The cursor on a row not marked when space is pressed: the first
+        // marked row is shown.
+        #expect(QuickLookSelection(marked: [3, 5], current: 4).shown == 3)
     }
 }

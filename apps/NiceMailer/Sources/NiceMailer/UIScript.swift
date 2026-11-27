@@ -985,6 +985,14 @@ private final class Runner {
             // The message the reading column shows on Files (section 8).
             "files_preview": m.previewThread.map { "\($0.id):\($0.subject)" } ?? "",
             "files_preview_message": m.previewMessageId.map(String.init) ?? "",
+            // Quick Look on Files (section 7): the attachment shown and its
+            // file, once extracted; empty while closed. The panel is not put
+            // on screen in the scripts (`QuickLook`, `showsPanel`).
+            "files_quicklook": c.filesQuickLook.map { $0.isOpen ? "open" : "" } ?? "",
+            "files_quicklook_file": c.filesQuickLook.flatMap { $0.isOpen ? $0.shownURL?.lastPathComponent : nil } ?? "",
+            // Whether the file shown is the current row's (the preview
+            // follows the cursor).
+            "files_quicklook_on_cursor": "\(c.filesQuickLook?.selection.shown != nil && c.filesQuickLook?.selection.shown == c.filesCurrent?.attachmentId)",
             "contacts_count": "\(c.contacts.count)",
             "contacts_filter": c.contactsFilterChip ?? "",
             // The origin column of the contact under the cursor ("human",

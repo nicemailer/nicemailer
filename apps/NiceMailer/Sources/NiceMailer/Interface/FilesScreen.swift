@@ -53,8 +53,7 @@ extension InterfaceController {
         filesIndex = 0
         filesMarked = []
         filesSavedState = nil
-        filesQuickLook?.close()
-        filesQuickLook = nil
+        closeFilesQuickLook()
         model.previewThread = nil
         model.previewMessageId = nil
         screen = .files
@@ -226,7 +225,7 @@ extension InterfaceController {
         guard !files.isEmpty else { return }
         filesIndex = max(0, min(files.count - 1, filesIndex + delta))
         screenIndex = filesIndex
-        filesQuickLook?.follow(filesIndex)
+        filesQuickLookFollow()
         updateFilesPreview()
     }
 
@@ -264,7 +263,7 @@ extension InterfaceController {
         } else {
             filesMarked = []
         }
-        filesQuickLook?.follow(filesIndex)
+        filesQuickLookFollow()
         updateFilesPreview()
     }
 
@@ -309,9 +308,9 @@ extension InterfaceController {
     /// then the marks go, then the screen returns to the mail list as it
     /// was (section 6).
     func filesEscape() {
-        if filesQuickLook != nil {
-            filesQuickLook?.close()
-            filesQuickLook = nil
+        // A panel the user closed by its own button no longer counts.
+        if let ql = filesQuickLook, ql.isOpen {
+            closeFilesQuickLook()
         } else if !filesMarked.isEmpty {
             filesMarked = []
         } else {
@@ -320,33 +319,41 @@ extension InterfaceController {
         }
     }
 
-    /// Space: Quick Look on the files of the marked rows, or on the loaded
-    /// list from the cursor (`filesTargets`, section 7). The preview
-    /// extracts each file in the core's cache (`get_attachment`), never in
-    /// Téléchargements.
+    /// Space: Quick Look (section 7), or closes it when it is open ("Espace
+    /// ou échap le ferme"). With marked rows, the panel walks them, as in the
+    /// Finder; without, it shows the file of the current row and follows the
+    /// cursor (`filesQuickLookFollow`). Each file is extracted in the core's
+    /// cache (`get_attachment`), never in Téléchargements.
     func previewFiles() {
-        guard let client = model.core else { return }
-        let targets = filesTargets
-        guard !targets.isEmpty else { return }
-        Task {
-            var urls: [URL] = []
-            for row in targets {
-                if let file: AttachmentFileView = try? await client.call("get_attachment", ["attachment_id": row.attachmentId]) {
-                    urls.append(URL(fileURLWithPath: file.path))
-                }
-            }
-            guard !urls.isEmpty else { return }
-            let index = targets.firstIndex(where: { $0.attachmentId == filesCurrent?.attachmentId }) ?? 0
-            let ql = QuickLook()
-            filesQuickLook = ql
-            ql.show(urls, at: index)
+        if let ql = filesQuickLook, ql.isOpen {
+            closeFilesQuickLook()
+            return
         }
+        guard let client = model.core, let current = filesCurrent else { return }
+        let marked = files.filter { filesMarked.contains($0.attachmentId) }.map(\.attachmentId)
+        let selection = QuickLookSelection(marked: marked, current: current.attachmentId)
+        let ql = QuickLook(selection: selection, showsPanel: showsQuickLookPanel) { id in
+            guard let file: AttachmentFileView = try? await client.call("get_attachment", ["attachment_id": id]) else { return nil }
+            return URL(fileURLWithPath: file.path)
+        }
+        filesQuickLook = ql
+        Task { await ql.open() }
     }
 
-    /// While Quick Look is open, j / k walk it (the preview follows the
-    /// cursor, section 7).
+    /// The cursor moved while Quick Look is open: the preview follows it
+    /// (section 7) — onto the new row's file, or, when it walks the marked
+    /// rows, onto the row if it is one of them. A panel the user closed
+    /// (its own close button) is forgotten here.
     func filesQuickLookFollow() {
-        filesQuickLook?.follow(filesIndex)
+        guard let ql = filesQuickLook else { return }
+        guard ql.isOpen else { filesQuickLook = nil; return }
+        if let id = filesCurrent?.attachmentId { ql.follow(id) }
+    }
+
+    /// Closes Quick Look, if it is open.
+    func closeFilesQuickLook() {
+        filesQuickLook?.close()
+        filesQuickLook = nil
     }
 
     // MARK: Reading column (v2, v3)
@@ -383,8 +390,7 @@ extension InterfaceController {
 
     /// Clears the preview when the screen is left.
     func leaveFiles() {
-        filesQuickLook?.close()
-        filesQuickLook = nil
+        closeFilesQuickLook()
         model.previewThread = nil
         model.previewMessageId = nil
         filesPreviewRequest += 1
@@ -393,44 +399,133 @@ extension InterfaceController {
 
 // MARK: - Quick Look
 
+/// What Quick Look shows on the Files screen, apart from the panel itself:
+/// the attachments it walks and the one shown (`fichiers.md`, section 7).
+/// A value type with no AppKit in it, so the tests check the rules.
+///
+/// - With marked rows, the panel walks them, as in the Finder: the cursor
+///   moving onto one of them shows it, onto another row changes nothing.
+/// - Without marks, it shows the file of the current row and follows the
+///   cursor: one file at a time, fetched when the cursor gets there, rather
+///   than every loaded row extracted up front.
+struct QuickLookSelection: Equatable {
+    /// The attachments the panel walks, in the order of the list.
+    private(set) var ids: [Int]
+    /// The place of the one shown in `ids`.
+    private(set) var index: Int
+    /// Walks the marked rows (true), or follows the cursor (false).
+    let walksMarks: Bool
+
+    init(marked: [Int], current: Int) {
+        walksMarks = !marked.isEmpty
+        ids = walksMarks ? marked : [current]
+        index = ids.firstIndex(of: current) ?? 0
+    }
+
+    /// The attachment shown.
+    var shown: Int? { ids.indices.contains(index) ? ids[index] : nil }
+
+    /// The cursor is on `current` now. Returns whether what is shown changed.
+    mutating func follow(_ current: Int) -> Bool {
+        if walksMarks {
+            guard let i = ids.firstIndex(of: current), i != index else { return false }
+            index = i
+            return true
+        }
+        guard ids != [current] else { return false }
+        ids = [current]
+        index = 0
+        return true
+    }
+}
+
 /// A Quick Look panel (`QLPreviewPanel`) on files extracted by the core in
 /// its cache of attachments (`get_attachment`), never in Téléchargements
-/// (`fichiers.md`, section 7). With marked rows, the panel walks them, as
-/// in the Finder; without, it follows the cursor of the list.
+/// (`fichiers.md`, section 7).
+///
+/// The panel is put in front **without becoming the key window**: the keys
+/// keep reaching the main window, whose key monitor only handles its own
+/// events (`KeyRouting`), so `j` / `k` move the cursor and the preview
+/// follows, and space or Escape close it. A key panel would take them.
+///
+/// `showsPanel` is false in the UI scripts and the tests: the app must not
+/// put a window in front of the user's work there; everything else (the
+/// selection, the files fetched) happens the same.
 @MainActor
 final class QuickLook: NSObject, @preconcurrency QLPreviewPanelDataSource {
     // The panel calls its data source on the main thread, where the class
     // lives; `@preconcurrency` says the ObjC protocol predates actor
     // isolation.
-    private var items: [URL] = []
-    private var index = 0
+    private(set) var selection: QuickLookSelection
+    /// The files fetched so far, by attachment id.
+    private(set) var urls: [Int: URL] = [:]
+    private let fetch: (Int) async -> URL?
+    private let showsPanel: Bool
+    /// Set by `close`: a headless panel is open until then.
+    private var closed = false
 
-    /// Shows the panel on `urls`, at `index`.
-    func show(_ urls: [URL], at index: Int) {
-        items = urls
-        self.index = max(0, min(urls.count - 1, index))
-        guard let panel = QLPreviewPanel.shared() else { return }
-        panel.dataSource = self
-        if !panel.isVisible { panel.makeKeyAndOrderFront(nil) }
-        panel.reloadData()
-        panel.currentPreviewItemIndex = self.index
+    init(selection: QuickLookSelection, showsPanel: Bool, fetch: @escaping (Int) async -> URL?) {
+        self.selection = selection
+        self.showsPanel = showsPanel
+        self.fetch = fetch
     }
 
-    /// The cursor of the list moved: the preview follows it.
-    func follow(_ listIndex: Int) {
-        guard !items.isEmpty, let panel = QLPreviewPanel.shared(), panel.isVisible, panel.dataSource === self else { return }
-        // Without marks, the panel walks the loaded list: the row's place
-        // in the targets is the cursor's.
-        index = max(0, min(items.count - 1, listIndex))
-        panel.currentPreviewItemIndex = index
+    /// Whether the panel is still open: closed here, or by the user (its own
+    /// close button), it is not.
+    var isOpen: Bool {
+        guard !closed else { return false }
+        guard showsPanel else { return true }
+        guard let panel = QLPreviewPanel.shared() else { return false }
+        return panel.isVisible && panel.dataSource === self
+    }
+
+    /// The URL of the file shown, once fetched (for the scripts and tests).
+    var shownURL: URL? { selection.shown.flatMap { urls[$0] } }
+
+    /// Fetches the files to walk, then shows the panel.
+    func open() async {
+        await fetchMissing()
+        guard !closed, showsPanel, let panel = QLPreviewPanel.shared() else { return }
+        panel.dataSource = self
+        panel.reloadData()
+        panel.currentPreviewItemIndex = shownItemIndex
+        if !panel.isVisible { panel.orderFront(nil) }
+    }
+
+    /// The cursor is on `id`: show its file, when the selection says so.
+    func follow(_ id: Int) {
+        guard selection.follow(id) else { return }
+        Task {
+            await fetchMissing()
+            guard isOpen, showsPanel, let panel = QLPreviewPanel.shared() else { return }
+            panel.reloadData()
+            panel.currentPreviewItemIndex = shownItemIndex
+        }
     }
 
     func close() {
-        if let panel = QLPreviewPanel.shared(), panel.isVisible, panel.dataSource === self {
+        closed = true
+        if showsPanel, let panel = QLPreviewPanel.shared(), panel.isVisible, panel.dataSource === self {
             panel.dataSource = nil
             panel.orderOut(nil)
         }
-        items = []
+    }
+
+    /// The files of the selection not fetched yet, one after the other.
+    private func fetchMissing() async {
+        for id in selection.ids where urls[id] == nil {
+            if let url = await fetch(id) { urls[id] = url }
+        }
+    }
+
+    /// The items the panel walks: the fetched files, in the selection's
+    /// order (a file the core could not give is left out).
+    private var items: [URL] { selection.ids.compactMap { urls[$0] } }
+
+    /// The place of the shown file among `items`.
+    private var shownItemIndex: Int {
+        guard let shown = selection.shown, let url = urls[shown] else { return 0 }
+        return items.firstIndex(of: url) ?? 0
     }
 
     // MARK: QLPreviewPanelDataSource
@@ -438,8 +533,9 @@ final class QuickLook: NSObject, @preconcurrency QLPreviewPanelDataSource {
     func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { items.count }
 
     func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> QLPreviewItem! {
-        guard items.indices.contains(index) else { return nil }
-        return items[index] as NSURL
+        let all = items
+        guard all.indices.contains(index) else { return nil }
+        return all[index] as NSURL
     }
 }
 

@@ -38,7 +38,7 @@ Default sort: by date, newest first. Click a column header to sort by it, click 
 | `↩` | save to Downloads, never overwriting ("devis (2).pdf") |
 | `⌘↩` | save, then open with the default app (beyond 5 files: saved, not opened, and the status bar says so) |
 | `o` | go to the mail that carries the file of the current row (even with marks): it opens in its folder, as a `nicemailer://m/<key>` link; Escape comes back to Files, on the same row, with the same perimeter, marks and scroll; a second Escape returns to the mail list |
-| `space` | Quick Look preview, on the core's cache of attachments (`get_attachment`), never in Downloads; it follows the cursor, and walks the marked rows |
+| `space` | Quick Look preview, on the core's cache of attachments (`get_attachment`), never in Downloads. Without marks it shows the current row's file and follows the cursor (`j`/`k`), fetching each file when the cursor gets there; with marks it walks the marked rows, as in the Finder (the cursor moving onto a marked row shows it). The panel does not take the keyboard, so the keys keep acting on the list; `space` again or Escape closes it |
 | `/` | filter on the file name (case- and accent-insensitive); Return closes the line and keeps the filter as a chip |
 | `f` | the usual attribute selector, plus Type… (one or more categories, combined with "or", wanted or excluded) and Small images (shows the images under 20 KiB) |
 | `esc` | closes a panel, then drops the marks, then returns to the mail list as it was |

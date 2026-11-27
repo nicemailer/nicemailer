@@ -63,6 +63,17 @@ snap files-fixture
 # ↩ saves the file of the row; the status bar says where.
 key ret
 expect flash ~ saved
+# Space: Quick Look on the file of the row, extracted by the core; it
+# follows the cursor; space closes it (the panel stays off screen here).
+key space
+expect files_quicklook = open
+expect files_quicklook_file !=
+expect files_quicklook_on_cursor = true
+key j
+expect files_quicklook_on_cursor = true
+key space
+expect files_quicklook =
+key k
 # J marks the row; `o` goes to the mail that carries the file of the
 # current row, whatever the marks.
 key J

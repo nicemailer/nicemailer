@@ -410,6 +410,10 @@ final class InterfaceController {
     var filesPreviewRequest = 0
     /// Quick Look open on the files, with the items it walks through.
     var filesQuickLook: QuickLook?
+    /// Whether Quick Look puts its panel on screen: not in the UI scripts,
+    /// which keep the app off screen, nor in the tests, which set it false
+    /// (`QuickLook`, `showsPanel`).
+    var showsQuickLookPanel = !UIScript.isActive
     /// Set while a page after the first is being loaded.
     var filesLoadingMore = false
     /// The reader's state of the previewed thread on the Files screen: the
