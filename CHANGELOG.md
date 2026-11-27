@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- New Files screen (`;F`): every attachment of the current list, to save, preview or open its mail.
+
 ### Fixed
 
 - **Status bar:** In a narrow window, the bar no longer cuts the name of the folder ("Qu…" in Quarantine): it first narrows its gaps, then shows Filter, Show and AI by their icon, with their name and key in the tooltip.

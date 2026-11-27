@@ -742,6 +742,26 @@ private final class Runner {
         case "thread":
             guard let i = Int(parts[1]), model.threads.indices.contains(i) else { return nil }
             id = "thread-\(model.threads[i].id)"
+        case "files":
+            // A row of the Files screen, by its index: `files:0` is the
+            // first row, whose frame is `files-<attachment id>`.
+            guard let i = Int(parts[1]), controller.files.indices.contains(i) else { return nil }
+            id = "files-\(controller.files[i].attachmentId)"
+        case "files-save", "files-mail":
+            // The hover icons of a Files row, drawn over the end of its
+            // Type column: no frame of their own (a target there would
+            // swallow the click), so the point is computed from the header's
+            // Type column (same padding as the rows) and the row's frame:
+            // the save icon at its start + 12, the mail icon at + 32.
+            guard let i = Int(parts[1]), controller.files.indices.contains(i) else { return nil }
+            let rowId = "files-\(controller.files[i].attachmentId)"
+            guard await waitUntil(seconds: 3, { UIScript.frames[rowId] != nil }),
+                  let row = UIScript.frames[rowId] else { return nil }
+            // The icons sit at the end of the Type column, the last cell of
+            // the row's content: 40 pt from its end for save, 18 for mail.
+            let w = controller.filesLayoutWidth
+            let x = row.minX + w - (parts[0] == "files-mail" ? 18 : 40)
+            return CGPoint(x: x, y: row.midY)
         case "folder":
             // A folder of the current view, by name.
             id = "folder-\(parts[1])"
@@ -849,7 +869,7 @@ private final class Runner {
             // The lines of the help, `key label`, ` | ` between (while it
             // is open).
             "help_rows": c.overlay == .help
-                ? Help.groups(c.keymap, severalAccounts: c.hasSeveralAccounts).flatMap(\.entries).map { "\($0.key) \($0.label)" }.joined(separator: " | ") : "",
+                ? Help.groups(c.keymap, chain: c.helpChain, severalAccounts: c.hasSeveralAccounts).flatMap(\.entries).map { "\($0.key) \($0.label)" }.joined(separator: " | ") : "",
             // Why keymap.toml is refused, empty when it is applied.
             "keymap_problem": m.keymapProblem?.text ?? "",
             "theme": m.theme.current.name,
@@ -947,6 +967,24 @@ private final class Runner {
                 return ""
             }(),
             "screen_index": "\(c.screenIndex)",
+            // The Files screen (`fichiers.md`): its rows, cursor, perimeter,
+            // filters, sort and marks, for the scenarios.
+            "files_count": "\(c.files.count)",
+            "files_index": "\(c.filesIndex)",
+            "files_row": c.filesCurrent.map { "\($0.filename ?? "")|\($0.kind.rawValue)|\($0.size)" } ?? "",
+            "files_scope": c.filesScopeLabel,
+            "files_name": c.filesName ?? "",
+            "files_kinds": c.filesKinds.map(\.rawValue).joined(separator: ","),
+            "files_not_kinds": c.filesNotKinds.map(\.rawValue).joined(separator: ","),
+            "files_small": "\(c.filesSmallImages)",
+            "files_hidden_small": "\(c.filesHiddenSmall)",
+            "files_sort": c.filesSort.rawValue + (c.filesAscending ? " asc" : " desc"),
+            "files_marked": c.files.indices.contains(c.filesIndex) && c.filesMarked.contains(c.files[c.filesIndex].attachmentId) ? "1" : "0",
+            "files_marked_count": "\(c.filesMarked.count)",
+            "files_chips": c.filesChips.map(\.label).joined(separator: ","),
+            // The message the reading column shows on Files (section 8).
+            "files_preview": m.previewThread.map { "\($0.id):\($0.subject)" } ?? "",
+            "files_preview_message": m.previewMessageId.map(String.init) ?? "",
             "contacts_count": "\(c.contacts.count)",
             "contacts_filter": c.contactsFilterChip ?? "",
             // The origin column of the contact under the cursor ("human",

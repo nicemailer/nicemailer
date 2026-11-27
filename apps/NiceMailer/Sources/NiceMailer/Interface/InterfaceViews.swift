@@ -127,6 +127,8 @@ private struct WindowContent: View {
             NamesScreen(
                 controller: controller, title: L("Groups"),
                 rows: controller.groups.map { ($0.name, L("%lld members", $0.memberCount)) })
+        case .files:
+            FilesColumns(controller: controller)
         }
     }
 
@@ -240,7 +242,8 @@ private struct WindowContent: View {
                 }
             }
         case .help:
-            HelpPanel(groups: Help.groups(controller.keymap, severalAccounts: controller.hasSeveralAccounts))
+            HelpPanel(groups: Help.groups(controller.keymap, chain: controller.helpChain,
+                                          severalAccounts: controller.hasSeveralAccounts))
         case .picker(let kind):
             // Swift note: a `GeometryReader` gives its content the size it
             // is offered, here the window's content: the links panel takes
@@ -251,7 +254,7 @@ private struct WindowContent: View {
                             available: geometry.size.height)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        case .none, .contactFilter, .choice:
+        case .none, .contactFilter, .filesFilter, .choice:
             EmptyView()
         }
     }
@@ -296,6 +299,19 @@ extension View {
             TapGesture().modifiers(.command).onEnded { action(.command) }
                 .exclusively(before: TapGesture().modifiers(.shift).onEnded { action(.shift) })
                 .exclusively(before: TapGesture().onEnded { action(.none) })
+        )
+    }
+
+    /// A click with its location in the view, for the rows of the Files
+    /// screen: their trailing icons are drawn over the end of the last
+    /// column, and a click there must reach them, not the row
+    /// (`fichiers.md`, section 7). `SpatialTapGesture` is the tap gesture
+    /// that also gives the location.
+    func onClickAt(_ action: @escaping (ClickModifiers, CGPoint) -> Void) -> some View {
+        gesture(
+            SpatialTapGesture().modifiers(.command).onEnded { action(.command, $0.location) }
+                .exclusively(before: SpatialTapGesture().modifiers(.shift).onEnded { action(.shift, $0.location) })
+                .exclusively(before: SpatialTapGesture().onEnded { action(.none, $0.location) })
         )
     }
 }
@@ -366,8 +382,8 @@ struct StatusBarView: View {
         switch name {
         case "folder", "help": true
         case "account": listsMail && model.listFilter == nil && controller.hasSeveralAccounts
-        case "attributes": listsMail
-        case "view", "ai": controller.screen == .mail
+        case "attributes": listsMail || controller.screen == .files
+        case "view", "ai": controller.screen == .mail || (controller.screen == .files && name == "view")
         case "move", "save": controller.screen == .mail && controller.directTargets.isEmpty
         default: false
         }
@@ -480,7 +496,7 @@ struct StatusBarView: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .onTapGesture { controller.openPickerFromStatusBar(.attributes) }
                 .uiTarget("status-attributes", barType: "status_bar")
-            ForEach(model.attributes.chips) { chip in
+            ForEach(controller.screen == .files ? [] : model.attributes.chips) { chip in
                 Text(chip.label + " ×")
                     .lineLimit(1)
                     .foregroundStyle(Palette.accentText)
@@ -565,6 +581,31 @@ struct StatusBarView: View {
                 CaretText(line: controller.contactsLine)
             }
             .foregroundStyle(Palette.accentText)
+        }
+        // The Files screen: its perimeter as pastilles, each removed by a
+        // click (`fichiers.md`, section 2) — the folder, the tag, group or
+        // contact listed, then the search and the attributes, then the
+        // screen's own filters — and its `/` input line while it is open.
+        if controller.screen == .files {
+            ForEach(controller.filesChips) { chip in
+                Text(chip.label + " ×")
+                    .lineLimit(1)
+                    .foregroundStyle(Palette.accentText)
+                    .padding(.horizontal, barScaled(4))
+                    .overlay(Rectangle().stroke(Palette.accent.opacity(0.5), lineWidth: 1))
+                    .contentShape(Rectangle())
+                    .onTapGesture { controller.removeFilesChip(chip.id) }
+                    .help(L("Click to widen the list"))
+                    .uiTarget("chip-files-\(chip.id)")
+            }
+            if case .filesFilter = controller.overlay {
+                HStack(spacing: 0) {
+                    Text("/")
+                    CaretText(line: controller.filesLine)
+                }
+                .foregroundStyle(Palette.accentText)
+                .uiTarget("files-filter-line")
+            }
         }
     }
 
@@ -1777,17 +1818,22 @@ struct ReaderTitleBar<Controls: View>: View {
 
 /// The open thread, as text (iA Writer Mono V) or as sanitized HTML,
 /// following the choice remembered for the sender.
-private struct ReaderColumn: View {
+struct ReaderColumn: View {
     @Environment(AppModel.self) private var model
     let controller: InterfaceController
 
     var body: some View {
+        // On the Files screen (`v2`, `v3`), the reader shows the message
+        // that carries the file of the current row, unfolded, not marked
+        // read (`fichiers.md`, section 8).
+        let preview: (ThreadView, ThreadDisplay.State)? = controller.screen == .files
+            ? model.previewThread.map { ($0, controller.filesReaderState) } : nil
         if model.composer != nil {
             // The reply being written takes the reader's place
             // (`reponse.md`, section 6); Escape brings the mail back.
             ComposerView(controller: controller)
-        } else if let thread = model.openThread, thread.id == model.selectedThreadId {
-            let state = controller.readerState
+        } else if let thread = preview?.0 ?? (model.openThread.flatMap { $0.id == model.selectedThreadId ? $0 : nil }) {
+            let state = preview?.1 ?? controller.readerState
             // The address book's icons are part of the blocks: the text is
             // rebuilt when the cards arrive (`TextReader.refresh`).
             let blocks = ThreadDisplay.blocks(thread, state, book: model.senderBook)
@@ -3150,11 +3196,13 @@ struct PickerPopup: View {
     /// The attribute selector (`f`) is as tall as all its rows: its rows
     /// are few and fixed, and one that had to be scrolled to was missed
     /// (Mail date… and "clear" were below the edge until November 2026).
-    static func height(_ kind: InterfaceController.PickerKind, scale: CGFloat) -> CGFloat {
+    static func height(_ kind: InterfaceController.PickerKind, scale: CGFloat, filesScreen: Bool = false) -> CGFloat {
         switch kind {
         case .attributes:
-            (headerHeight + 1 + CGFloat(InterfaceController.attributeRowCount) * rowHeight
-                + CGFloat(InterfaceController.attributeGapCount) * gapHeight + 4) * scale
+            // On the Files screen, the selector has two more rows (Type…,
+            // Petites images) and one more gap (`fichiers.md`, section 2).
+            (headerHeight + 1 + CGFloat(InterfaceController.attributeRowCount + (filesScreen ? 2 : 0)) * rowHeight
+                + CGFloat(InterfaceController.attributeGapCount + (filesScreen ? 1 : 0)) * gapHeight + 4) * scale
         case .attributeValue, .search, .links: 440 * scale
         default: 320 * scale
         }
@@ -3176,8 +3224,8 @@ struct PickerPopup: View {
 
     /// `height`, kept inside a window `available` points tall, with a
     /// margin above and below: in a short window, the rows scroll.
-    static func height(_ kind: InterfaceController.PickerKind, scale: CGFloat, available: CGFloat) -> CGFloat {
-        min(height(kind, scale: scale), max(available - 2 * 16 * scale, 120 * scale))
+    static func height(_ kind: InterfaceController.PickerKind, scale: CGFloat, available: CGFloat, filesScreen: Bool = false) -> CGFloat {
+        min(height(kind, scale: scale, filesScreen: filesScreen), max(available - 2 * 16 * scale, 120 * scale))
     }
 
     var body: some View {
@@ -3281,7 +3329,9 @@ struct PickerPopup: View {
         .popupChrome()
     }
 
-    private var panelHeight: CGFloat { Self.height(kind, scale: TextSize.shared.scale, available: available) }
+    private var panelHeight: CGFloat {
+        Self.height(kind, scale: TextSize.shared.scale, available: available, filesScreen: controller.screen == .files)
+    }
 
     /// Rows that fit below the input line without scrolling (UI scripts).
     private var visibleRows: Int {

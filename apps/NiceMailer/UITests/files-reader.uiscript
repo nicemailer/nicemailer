@@ -1,0 +1,28 @@
+# The Files screen in three columns (`fichiers.md`, section 8): the reading
+# column shows the message that carries the file of the row under the
+# cursor, unfolded, without marking it read; the preview follows the
+# cursor after 150 ms without a move.
+key v
+key 3
+expect columns = 3
+key ;
+key F
+expect screen = files
+expect files_count > 0
+# The first row: the reader shows its message, after the anti-bounce pause.
+wait 400
+expect files_preview ~ :
+snap files-reader
+key j
+expect files_index = 1
+wait 400
+expect files_preview ~ :
+expect files_preview_message !=
+# Moving fast sends one `get_thread` only, for the row the cursor rests on.
+key ctrl-d
+wait 400
+expect files_preview ~ :
+snap files-reader-moved
+key esc
+key esc
+expect screen = mail

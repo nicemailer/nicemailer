@@ -300,7 +300,7 @@ impl Store {
     /// and "équipe" would differ (the same rule as `tag_thread`). An
     /// account has few tags, reading them all is cheap; nothing is read
     /// without a tag criterion.
-    fn tag_ids(&self, filter: &ThreadFilter) -> Result<TagIds> {
+    pub(crate) fn tag_ids(&self, filter: &ThreadFilter) -> Result<TagIds> {
         let lower = |names: &[String]| names.iter().map(|t| t.trim().to_lowercase()).collect::<Vec<_>>();
         let tag = filter.tag.as_deref().map(|t| t.trim().to_lowercase());
         let (wanted, excluded) = (lower(&filter.tags), lower(&filter.not_tags));
@@ -1253,13 +1253,13 @@ pub(crate) fn thread_tag_names(conn: &rusqlite::Connection, thread_id: i64) -> R
 /// The tags the tag criteria of a filter name (`Store::tag_ids`): ids of
 /// the store, integers written into the SQL text (no client text there).
 #[derive(Debug, Clone, Default)]
-struct TagIds {
+pub(crate) struct TagIds {
     /// Named by `tag`.
-    tag: Vec<i64>,
+    pub tag: Vec<i64>,
     /// Named by `tags`.
-    wanted: Vec<i64>,
+    pub wanted: Vec<i64>,
     /// Named by `not_tags`.
-    excluded: Vec<i64>,
+    pub excluded: Vec<i64>,
 }
 
 /// A mail of a thread, as a list row reads it (`THREAD_MESSAGES`).
@@ -1396,7 +1396,7 @@ fn fts_query(query: &str) -> String {
 /// excluded ones (written `-word`, `ui.md`, "Négation"), double quotes
 /// removed. A lone `-` is no word; a dash inside a word (`e-mail`) is part
 /// of it.
-fn fts_words(query: &str) -> (Vec<String>, Vec<String>) {
+pub(crate) fn fts_words(query: &str) -> (Vec<String>, Vec<String>) {
     let mut wanted = Vec::new();
     let mut excluded = Vec::new();
     for w in query.split_whitespace().map(|w| w.replace('"', "")) {
@@ -1420,7 +1420,7 @@ fn fts_words(query: &str) -> (Vec<String>, Vec<String>) {
 /// those candidates (`literal_condition`). Hyphens and apostrophes do not
 /// count: they join the words of prose (`rendez-vous`, `l'eau`, often typed
 /// `l’eau` in a mail), where the index alone is the right answer.
-fn is_literal(word: &str) -> bool {
+pub(crate) fn is_literal(word: &str) -> bool {
     word.chars().any(|c| !c.is_alphanumeric() && !matches!(c, '-' | '\'' | '’'))
 }
 
@@ -1438,7 +1438,7 @@ fn literal_columns(columns: &str) -> &'static [&'static str] {
 /// the word as written, anywhere in one of the columns. `LIKE` ignores ASCII
 /// case; `%` and `_` typed are escaped. Accents are not folded here, unlike
 /// in the index: `eleve.fr` does not find `élève.fr`.
-fn literal_condition(word: &str, columns: &str, bind: &mut dyn FnMut(Value) -> String) -> String {
+pub(crate) fn literal_condition(word: &str, columns: &str, bind: &mut dyn FnMut(Value) -> String) -> String {
     let escaped = word.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
     let p = bind(Value::Text(format!("%{escaped}%")));
     let ors: Vec<String> =
@@ -1449,7 +1449,7 @@ fn literal_condition(word: &str, columns: &str, bind: &mut dyn FnMut(Value) -> S
 /// One FTS5 phrase: the word quoted, as a prefix, behind a column filter
 /// (`{subject body} : ` restricts it to those columns; empty: every
 /// column).
-fn fts_phrase(word: &str, columns: &str) -> String {
+pub(crate) fn fts_phrase(word: &str, columns: &str) -> String {
     format!("{columns}\"{word}\"*")
 }
 
@@ -1581,7 +1581,7 @@ fn text_clause(query: &str, columns: &str, thread: &str, bind: &mut dyn FnMut(Va
 /// indexes (`idx_message_from`, `idx_message_address_address`).
 ///
 /// LIKE ignores ASCII case, and addresses are stored in lower case.
-fn address_condition(value: &str, bind: &mut dyn FnMut(Value) -> String) -> String {
+pub(crate) fn address_condition(value: &str, bind: &mut dyn FnMut(Value) -> String) -> String {
     // `%` and `_` are LIKE wildcards: escape them in the user's text.
     let escape = |s: &str| s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
     let v = value.trim();

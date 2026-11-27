@@ -595,6 +595,18 @@ final class AppModel {
         }
     }
 
+    /// Called at the end of every refresh of the lists scheduled by the
+    /// core's events (`scheduleRefresh`): the Files screen reloads its page
+    /// there, in the same cases as the mail list (`fichiers.md`, section 9).
+    var onListRefreshed: (() -> Void)?
+
+    /// The thread the Files screen's reading column shows (`v2`, `v3`): the
+    /// message that carries the file of the current row, unfolded, not
+    /// marked read (`fichiers.md`, section 8). `nil` on the other screens.
+    var previewThread: ThreadView?
+    /// The message of `previewThread` the row's file belongs to.
+    var previewMessageId: Int?
+
     /// Threads marked for a grouped action (J/K in the geek theme). The
     /// thread under the cursor is `selectedThreadId`.
     var marked = Set<Int>()
@@ -1397,6 +1409,7 @@ final class AppModel {
                     await reloadThreads(keepDepth: true)
                 }
             }
+            onListRefreshed?()
         }
     }
 

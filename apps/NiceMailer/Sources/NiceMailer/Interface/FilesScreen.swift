@@ -1,0 +1,804 @@
+import AppKit
+import SwiftUI
+import Quartz
+
+// MARK: - State and logic of the Files screen
+
+/// The Files screen (`specifications/fichiers.md`): the attachments of the
+/// current mail list, frozen at entry — the view, the folder or virtual
+/// folder, a tag, group or contact list, the search and the attributes —
+/// listed one row per file, to save it, preview it or open its mail.
+///
+/// The perimeter is **frozen** at entry (`openFiles`): what changes on this
+/// screen (a pastille removed, an attribute added, the `/` filter) does not
+/// touch the mail list, and the list is as it was when the screen is left.
+/// At each entry the perimeter is recomputed from the list of the moment,
+/// and the `/` filter starts empty (section 2).
+extension InterfaceController {
+    // MARK: Files state
+
+
+    /// The row under the cursor, if any.
+    var filesCurrent: AttachmentRow? {
+        files.indices.contains(filesIndex) ? files[filesIndex] : nil
+    }
+
+    /// The rows the actions apply to: the marked ones, else the current one
+    /// (section 7). `o` is the exception: the current row only.
+    var filesTargets: [AttachmentRow] {
+        let marked = files.filter { filesMarked.contains($0.attachmentId) }
+        return marked.isEmpty ? (filesCurrent.map { [$0] } ?? []) : marked
+    }
+
+    // MARK: Entry
+
+    /// Opens the Files screen (`;F`): the perimeter is what the mail list
+    /// shows now, frozen; the `/` filter starts empty; the marks of the
+    /// list are ignored (section 2).
+    func openFiles() {
+        filesScope = AppModel.listScope(everything: model.everything, virtual: model.virtual,
+                                        folderIds: model.listedFolderIds, listFilter: model.listFilter)
+        filesAttributes = model.attributes
+        filesListFilter = model.listFilter
+        filesScopeLabel = switch model.listFilter {
+        case .tag(let t): L("tag: %@", t.name)
+        case .group(let g): L("group: %@", g.name)
+        case .contact(let c): L("contact: %@", c.addr)
+        case nil: model.currentFolderName
+        }
+        filesName = nil
+        filesKinds = []
+        filesNotKinds = []
+        filesSmallImages = false
+        filesIndex = 0
+        filesMarked = []
+        filesSavedState = nil
+        filesQuickLook?.close()
+        filesQuickLook = nil
+        model.previewThread = nil
+        model.previewMessageId = nil
+        screen = .files
+        screenIndex = 0
+        Task { await loadFiles(reset: true) }
+    }
+
+    /// The `filter` parameter of `list_attachments`: the frozen attributes,
+    /// plus the criterion of a tag, group or contact list — the same as the
+    /// list's (`AppModel.filterParameters`).
+    var filesFilterParams: [String: Any]? {
+        AppModel.filterParameters(filesAttributes, listFilter: filesListFilter)
+    }
+
+    /// The parameters of a page of `list_attachments`.
+    func filesParams(cursor: String?, limit: Int) -> [String: Any] {
+        var p = filesScope
+        if let f = filesFilterParams { p["filter"] = f }
+        if let name = filesName, !name.isEmpty { p["name"] = name }
+        if !filesKinds.isEmpty { p["kinds"] = filesKinds.map(\.rawValue) }
+        if !filesNotKinds.isEmpty { p["not_kinds"] = filesNotKinds.map(\.rawValue) }
+        if filesSmallImages { p["small_images"] = true }
+        p["sort"] = filesSort.rawValue
+        p["ascending"] = filesAscending
+        p["limit"] = limit
+        if let cursor { p["cursor"] = cursor }
+        return p
+    }
+
+    /// Loads a page of the Files screen: the first one (`reset`), the next
+    /// one, or the pages up to the row of the cursor again (`keep`), after
+    /// an event changed the list (section 9: the cursor stays on the same
+    /// attachment; if it left the perimeter, it goes to the next one).
+    func loadFiles(reset: Bool, keep: Bool = false) async {
+        guard let client = model.core else { return }
+        if reset { filesRequest += 1 }
+        let request = filesRequest
+        let keepId = keep ? filesCurrent?.attachmentId : nil
+        let wanted = keep ? max(files.count, 200) : 200
+        var items: [AttachmentRow] = []
+        // A next page continues where the loaded ones stopped; a reset
+        // starts from the beginning.
+        var cursor: String? = reset ? nil : filesCursor
+        var hidden = 0
+        do {
+            repeat {
+                let page: AttachmentPage = try await client.call("list_attachments", filesParams(cursor: cursor, limit: min(500, max(200, wanted - items.count))))
+                items += page.items
+                hidden = page.hiddenSmallImages
+                cursor = page.nextCursor
+                // With `keep`, stop once the row of the cursor is back.
+                if let keepId, items.contains(where: { $0.attachmentId == keepId }) { break }
+            } while cursor != nil && items.count < wanted
+            guard request == filesRequest else { return }
+            files = reset ? items : files + items
+            filesCursor = cursor
+            filesHiddenSmall = hidden
+            if reset {
+                if keep, let keepId, let i = items.firstIndex(where: { $0.attachmentId == keepId }) {
+                    // After an event, the cursor stays on the same
+                    // attachment (section 9).
+                    filesIndex = i
+                } else if keep {
+                    // It left the perimeter: the cursor goes to the row
+                    // that follows it, clamped to the last one.
+                    filesIndex = min(filesIndex, max(0, items.count - 1))
+                } else {
+                    filesIndex = 0
+                    filesMarked = []
+                }
+                if keep {
+                    // The marks of the rows still in the list stay (the
+                    // return from a mail opened with `o` keeps them,
+                    // section 7).
+                    filesMarked = filesMarked.filter { id in items.contains { $0.attachmentId == id } }
+                }
+            }
+            filesIndex = max(0, min(filesIndex, max(0, files.count - 1)))
+            screenIndex = filesIndex
+            updateFilesPreview()
+        } catch { model.report(error) }
+    }
+
+    /// A row of the list came into view: load the next page before the
+    /// cursor reaches the end of what is loaded (section 6).
+    func filesRowAppeared(_ index: Int) {
+        guard index >= files.count - 10, filesCursor != nil, !filesLoadingMore else { return }
+        filesLoadingMore = true
+        Task {
+            await loadFiles(reset: false)
+            filesLoadingMore = false
+        }
+    }
+
+
+    // MARK: Pastilles
+
+    /// The pastilles of the perimeter in the status bar, each removable by a
+    /// click (or its `×`), in the order of the spec: the folder, the tag,
+    /// group or contact listed, then the search and the attributes, then the
+    /// screen's own filters (section 2).
+    struct FilesChip: Identifiable, Equatable {
+        let id: String
+        let label: String
+    }
+
+    var filesChips: [FilesChip] {
+        var out: [FilesChip] = [FilesChip(id: "scope", label: filesScopeLabel)]
+        for chip in filesAttributes.chips { out.append(FilesChip(id: "attr:\(chip.id)", label: chip.label)) }
+        if let name = filesName, !name.isEmpty { out.append(FilesChip(id: "name", label: "/" + name)) }
+        for k in filesKinds { out.append(FilesChip(id: "kind:\(k.rawValue)", label: L("type: %@", k.label))) }
+        for k in filesNotKinds { out.append(FilesChip(id: "notkind:\(k.rawValue)", label: L("not type: %@", k.label))) }
+        if filesSmallImages { out.append(FilesChip(id: "small", label: L("small images"))) }
+        return out
+    }
+
+    /// A click on a pastille removes it and widens the list (section 2).
+    /// Removing the folder's pastille goes to All Mail of the view —
+    /// Everything would bring back Deleted, Junk and Banned.
+    func removeFilesChip(_ id: String) {
+        switch id {
+        case "scope":
+            var e: [String: Any] = ["all_mail": true]
+            if let a = model.scopeAccountId { e["account_id"] = a }
+            filesScope = ["everything": e]
+            filesListFilter = nil
+            filesScopeLabel = model.folderNames.name(of: .allMail)
+        case "name":
+            filesName = nil
+        case "small":
+            filesSmallImages = false
+        case let s where s.hasPrefix("kind:"):
+            filesKinds.removeAll { $0.rawValue == s.dropFirst("kind:".count) }
+        case let s where s.hasPrefix("notkind:"):
+            filesNotKinds.removeAll { $0.rawValue == s.dropFirst("notkind:".count) }
+        case let s where s.hasPrefix("attr:"):
+            filesAttributes.remove(String(s.dropFirst("attr:".count)))
+        default: return
+        }
+        filesIndex = 0
+        filesMarked = []
+        Task { await loadFiles(reset: true) }
+    }
+
+    // MARK: Sort
+
+    /// Sorts by `sort`: choosing the current sort reverses its direction
+    /// (section 5). The sort is per window and lasts until the app is
+    /// relaunched.
+    func setFilesSort(_ sort: AttachmentSort) {
+        if filesSort == sort {
+            filesAscending.toggle()
+        } else {
+            filesSort = sort
+            filesAscending = false
+        }
+        filesIndex = 0
+        filesMarked = []
+        Task { await loadFiles(reset: true) }
+    }
+
+    // MARK: Navigation
+
+    /// j / k and the arrows move the cursor; ctrl-d / ctrl-u by half of
+    /// the rows that fit (section 6).
+    func moveFilesCursor(_ delta: Int) {
+        guard !files.isEmpty else { return }
+        filesIndex = max(0, min(files.count - 1, filesIndex + delta))
+        screenIndex = filesIndex
+        filesQuickLook?.follow(filesIndex)
+        updateFilesPreview()
+    }
+
+    /// J / K and ⇧-arrows: mark the row and move (section 6).
+    func markFilesAndMove(_ delta: Int) {
+        guard let row = filesCurrent else { return }
+        filesMarked.insert(row.attachmentId)
+        moveFilesCursor(delta)
+    }
+
+    /// A click: select the row and clear the marks; ⌘-click toggles the
+    /// mark; ⇧-click marks the range from the cursor (section 7). A
+    /// double-click saves, as ↩ does.
+    func clickFilesRow(_ index: Int, _ mods: ClickModifiers) {
+        guard files.indices.contains(index) else { return }
+        if isDoubleClick("files-\(index)") {
+            filesIndex = index
+            screenIndex = index
+            saveFiles(open: false)
+            return
+        }
+        // The anchor of a ⇧-click's range is the row the cursor was on
+        // before the click, so it is read before the cursor moves.
+        let anchor = filesCurrent?.attachmentId
+        filesIndex = index
+        screenIndex = index
+        if mods == .command {
+            let id = files[index].attachmentId
+            if filesMarked.contains(id) { filesMarked.remove(id) } else { filesMarked.insert(id) }
+        } else if mods == .shift, let anchor {
+            let ids = files.map(\.attachmentId)
+            if let a = ids.firstIndex(of: anchor), let b = ids.firstIndex(of: files[index].attachmentId) {
+                for i in min(a, b)...max(a, b) { filesMarked.insert(ids[i]) }
+            }
+        } else {
+            filesMarked = []
+        }
+        filesQuickLook?.follow(filesIndex)
+        updateFilesPreview()
+    }
+
+    // MARK: Actions
+
+    /// ↩ saves the files of the marked rows, or of the current one, to
+    /// Téléchargements (section 7).
+    func saveFiles(open: Bool) {
+        let ids = filesTargets.map(\.attachmentId)
+        guard !ids.isEmpty else { return }
+        model.saveAttachmentFiles(ids, open: open)
+    }
+
+    /// `o`: goes to the mail that carries the file of the current row only,
+    /// even when rows are marked (section 7): the same rules as a deep link
+    /// `nicemailer://m/<key>` (`locate_message`). Escape comes back to the
+    /// Files screen, on the same row, with the same perimeter, marks and
+    /// scroll; a second Escape goes back to the mail list.
+    func openFilesMail() async {
+        guard let row = filesCurrent else { return }
+        guard let place = await model.reveal(.id(row.messageId)) else { return }
+        filesSavedState = (filesIndex, filesMarked)
+        returnsToFiles = true
+        showDeepLinkedMail(place)
+    }
+
+    /// Back from a mail opened with `o`: the Files screen, with the state
+    /// saved when it left.
+    func returnToFiles() {
+        returnsToFiles = false
+        reading = false
+        screen = .files
+        if let saved = filesSavedState {
+            filesIndex = saved.index
+            filesMarked = saved.marked
+            screenIndex = filesIndex
+        }
+        Task { await loadFiles(reset: true, keep: true) }
+    }
+
+    /// Escape on the Files screen: a panel closes first (handled above),
+    /// then the marks go, then the screen returns to the mail list as it
+    /// was (section 6).
+    func filesEscape() {
+        if filesQuickLook != nil {
+            filesQuickLook?.close()
+            filesQuickLook = nil
+        } else if !filesMarked.isEmpty {
+            filesMarked = []
+        } else {
+            leaveFiles()
+            screen = .mail
+        }
+    }
+
+    /// Space: Quick Look on the files of the marked rows, or on the loaded
+    /// list from the cursor (`filesTargets`, section 7). The preview
+    /// extracts each file in the core's cache (`get_attachment`), never in
+    /// Téléchargements.
+    func previewFiles() {
+        guard let client = model.core else { return }
+        let targets = filesTargets
+        guard !targets.isEmpty else { return }
+        Task {
+            var urls: [URL] = []
+            for row in targets {
+                if let file: AttachmentFileView = try? await client.call("get_attachment", ["attachment_id": row.attachmentId]) {
+                    urls.append(URL(fileURLWithPath: file.path))
+                }
+            }
+            guard !urls.isEmpty else { return }
+            let index = targets.firstIndex(where: { $0.attachmentId == filesCurrent?.attachmentId }) ?? 0
+            let ql = QuickLook()
+            filesQuickLook = ql
+            ql.show(urls, at: index)
+        }
+    }
+
+    /// While Quick Look is open, j / k walk it (the preview follows the
+    /// cursor, section 7).
+    func filesQuickLookFollow() {
+        filesQuickLook?.follow(filesIndex)
+    }
+
+    // MARK: Reading column (v2, v3)
+
+    /// The reading column shows the message that carries the file of the
+    /// current row, unfolded — but not marked read, unlike a selection in
+    /// the mail list (section 8). The read waits 150 ms without a move of
+    /// the cursor (anti-bounce), so that a held ctrl-d / j does not send a
+    /// `get_thread` per row. In one column, nothing: `o` leads to the mail.
+    func updateFilesPreview() {
+        guard screen == .files, columns > 1, let row = filesCurrent, let threadId = row.threadId else {
+            if screen == .files { model.previewThread = nil; model.previewMessageId = nil }
+            return
+        }
+        filesPreviewRequest += 1
+        let request = filesPreviewRequest
+        let messageId = row.messageId
+        Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard request == filesPreviewRequest, screen == .files else { return }
+            guard let client = model.core else { return }
+            guard let thread: ThreadView = try? await client.call("get_thread", ["thread_id": threadId]) else { return }
+            guard request == filesPreviewRequest, screen == .files else { return }
+            // The message of the file becomes the current one, unfolded.
+            var state = ThreadDisplay.State()
+            state.folding[messageId] = true
+            state.current = messageId
+            filesReaderState = state
+            model.previewThread = thread
+            model.previewMessageId = messageId
+        }
+    }
+
+
+    /// Clears the preview when the screen is left.
+    func leaveFiles() {
+        filesQuickLook?.close()
+        filesQuickLook = nil
+        model.previewThread = nil
+        model.previewMessageId = nil
+        filesPreviewRequest += 1
+    }
+}
+
+// MARK: - Quick Look
+
+/// A Quick Look panel (`QLPreviewPanel`) on files extracted by the core in
+/// its cache of attachments (`get_attachment`), never in Téléchargements
+/// (`fichiers.md`, section 7). With marked rows, the panel walks them, as
+/// in the Finder; without, it follows the cursor of the list.
+@MainActor
+final class QuickLook: NSObject, @preconcurrency QLPreviewPanelDataSource {
+    // The panel calls its data source on the main thread, where the class
+    // lives; `@preconcurrency` says the ObjC protocol predates actor
+    // isolation.
+    private var items: [URL] = []
+    private var index = 0
+
+    /// Shows the panel on `urls`, at `index`.
+    func show(_ urls: [URL], at index: Int) {
+        items = urls
+        self.index = max(0, min(urls.count - 1, index))
+        guard let panel = QLPreviewPanel.shared() else { return }
+        panel.dataSource = self
+        if !panel.isVisible { panel.makeKeyAndOrderFront(nil) }
+        panel.reloadData()
+        panel.currentPreviewItemIndex = self.index
+    }
+
+    /// The cursor of the list moved: the preview follows it.
+    func follow(_ listIndex: Int) {
+        guard !items.isEmpty, let panel = QLPreviewPanel.shared(), panel.isVisible, panel.dataSource === self else { return }
+        // Without marks, the panel walks the loaded list: the row's place
+        // in the targets is the cursor's.
+        index = max(0, min(items.count - 1, listIndex))
+        panel.currentPreviewItemIndex = index
+    }
+
+    func close() {
+        if let panel = QLPreviewPanel.shared(), panel.isVisible, panel.dataSource === self {
+            panel.dataSource = nil
+            panel.orderOut(nil)
+        }
+        items = []
+    }
+
+    // MARK: QLPreviewPanelDataSource
+
+    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { items.count }
+
+    func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> QLPreviewItem! {
+        guard items.indices.contains(index) else { return nil }
+        return items[index] as NSURL
+    }
+}
+
+// MARK: - Views
+
+/// The Files screen: a header line with the clickable columns, then one row
+/// per attachment (`fichiers.md`, sections 4 to 7). In two or three
+/// columns, the reader beside it shows the message that carries the file of
+/// the current row (section 8).
+struct FilesScreen: View {
+    @Environment(AppModel.self) private var model
+    let controller: InterfaceController
+
+    var body: some View {
+        GeometryReader { geo in
+            let layout = FilesLayout(width: geo.size.width - 20)
+            VStack(alignment: .leading, spacing: 0) {
+                header(layout: layout)
+                Palette.separator.frame(height: 1)
+                rows(layout: layout, height: geo.size.height - 25)
+            }
+            .onAppear { controller.filesLayoutWidth = layout.width }
+            .onChange(of: geo.size.width) { _, w in controller.filesLayoutWidth = w - 20 }
+        }
+        .background(Palette.list)
+    }
+
+    /// The column headers, clickable: a click sorts by the column, a second
+    /// reverses the order; an arrow shows the column and the direction
+    /// (section 5). At their right, the screen's help line (section 7), and
+    /// while small images are hidden, how many (`hidden_small_images`).
+    private func header(layout: FilesLayout) -> some View {
+        HStack(spacing: 8) {
+            ForEach(FilesColumn.allCases) { col in
+                let sorted = controller.filesSort == col.sort && col != .subject
+                // `.onClick`, not a `Button`: the click acts at once, without
+                // waiting for a possible double-click (as on the other
+                // screens), and the UI scripts can play it.
+                HStack(spacing: 2) {
+                    Text(col.title)
+                    if sorted {
+                        Image(systemName: controller.filesAscending ? "arrow.up" : "arrow.down")
+                            .font(.system(size: 9))
+                    }
+                }
+                .foregroundStyle(sorted ? Palette.text : Palette.muted)
+                .frame(width: layout.width(of: col), alignment: col.alignment)
+                .contentShape(Rectangle())
+                .onClick { _ in controller.setFilesSort(col.sort) }
+                .uiTarget("files-header-\(col.rawValue)")
+            }
+            Spacer(minLength: 0)
+            Text(hint).foregroundStyle(Palette.muted).lineLimit(1).font(.interface(11))
+        }
+        .padding(.horizontal, 10)
+        .frame(height: scaled(24))
+        .font(.interface(12, weight: .bold))
+    }
+
+    /// The help line of the screen (section 7): the keys, and while small
+    /// images are hidden, their number ("999+" beyond 999).
+    private var hint: String {
+        var parts: [String] = [
+            L("%@ save · %@ save and open · %@ go to the mail · %@ preview · %@ name · %@ filter",
+              controller.screenKey(.filesSave), controller.keyLabel(.filesSaveOpen),
+              controller.screenKey(.filesOpenMail), controller.screenKey(.filesPreview),
+              controller.screenKey(.filesFilterName), controller.screenKey(.pickerAttributes)),
+        ]
+        if controller.filesHiddenSmall > 0 {
+            let n = controller.filesHiddenSmall > 999 ? L("999+") : "\(controller.filesHiddenSmall)"
+            parts.append(L("%@ small images hidden · %@ to show them", n, controller.screenKey(.pickerAttributes)))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func rows(layout: FilesLayout, height: CGFloat) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(controller.files.enumerated()), id: \.element.attachmentId) { i, row in
+                        FilesRow(controller: controller, row: row, layout: layout,
+                                 cursor: i == controller.filesIndex, hovered: i == controller.filesHover,
+                                 marked: controller.filesMarked.contains(row.attachmentId))
+                            .padding(.horizontal, 10)
+                            .frame(height: Look.rowHeight)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .rowFill(i == controller.filesIndex ? Palette.cursor : nil, index: i)
+                            .contentShape(Rectangle())
+                            // A click on the trailing icons (drawn over the
+                            // end of the Type column) reaches them, not the
+                            // row: the tap's location says which (section 7).
+                            // The content ends 10 pt before the right edge of
+                            // `layout.width` (the row's padding); the icons
+                            // occupy its last 40 pt, the mail icon the last 24.
+                            .onClickAt { mods, point in
+                                // The icons sit at the end of the Type column,
+                                // the last cell of the content: its last 44 pt.
+                                if point.x > layout.width - 44, i == controller.filesIndex || i == controller.filesHover {
+                                    controller.filesIndex = i
+                                    controller.screenIndex = i
+                                    if point.x > layout.width - 22 {
+                                        Task { await controller.openFilesMail() }
+                                    } else {
+                                        controller.saveFiles(open: false)
+                                    }
+                                } else {
+                                    controller.clickFilesRow(i, mods)
+                                }
+                            }
+                            .onHover { inside in controller.filesHover = inside ? i : (controller.filesHover == i ? nil : controller.filesHover) }
+                            .contextMenu { FilesContextMenu(controller: controller, row: row) }
+                            .uiTarget("files-\(row.attachmentId)")
+                            .id(row.attachmentId)
+                            .task { controller.filesRowAppeared(i) }
+                    }
+                }
+            }
+            .scrollIndicators(Look.scrollIndicators)
+            .onChange(of: controller.filesIndex) { _, i in
+                if controller.files.indices.contains(i) { proxy.scrollTo(controller.files[i].attachmentId) }
+            }
+            .onAppear {
+                if let id = controller.filesCurrent?.attachmentId { proxy.scrollTo(id) }
+            }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { controller.screenHeightChanged($0) })
+            .overlay {
+                if controller.files.isEmpty {
+                    Text(L("No attachment")).foregroundStyle(Palette.muted)
+                }
+            }
+        }
+    }
+}
+
+/// The columns of the Files screen, in order (section 4).
+enum FilesColumn: String, CaseIterable, Identifiable {
+    var id: String { rawValue }
+    case date, name, sender, subject, size, kind
+
+    var title: String {
+        switch self {
+        case .date: L("Date")
+        case .name: L("Name")
+        case .sender: L("Sender")
+        case .subject: L("Mail subject")
+        case .size: L("Size")
+        case .kind: L("Type")
+        }
+    }
+
+    var sort: AttachmentSort {
+        switch self {
+        case .date: .date
+        case .name: .name
+        case .sender: .sender
+        case .size: .size
+        case .kind: .kind
+        case .subject: .date // the subject column is not a sort key
+        }
+    }
+
+    var alignment: Alignment {
+        self == .size ? .trailing : .leading
+    }
+}
+
+/// Fixed widths of the columns, shrinking in a narrow window: the mail
+/// subject first, then the sender, then the name, never below 12 characters
+/// for the name (section 4). Date, Size and Type keep their width.
+struct FilesLayout: Equatable {
+    let width: CGFloat
+
+    private static let dateW = 76.0, sizeW = 64.0, kindW = 92.0, gap = 8.0
+    /// Width of a character of the rows' font, for the name's floor.
+    private static let char = 7.0
+
+    func width(of col: FilesColumn) -> CGFloat {
+        switch col {
+        case .date: return Self.dateW
+        case .size: return Self.sizeW
+        case .kind: return Self.kindW
+        case .subject: return max(60, width * 0.28)
+        case .sender: return max(80, min(160, width * 0.18))
+        case .name:
+            let rest = width - Self.dateW - Self.sizeW - Self.kindW - 5 * Self.gap
+                - max(60, width * 0.28) - max(80, min(160, width * 0.18))
+            return max(12 * Self.char, rest)
+        }
+    }
+}
+
+/// One row of the Files screen: date, name (cut in the middle, extension
+/// kept, as the tiles), sender, subject, size, type with its icon
+/// (section 4). At the end of the hovered and current rows, two icons drawn
+/// over the end of the Type column, so that no row reserves room for them:
+/// save, and go to the mail (section 7).
+private struct FilesRow: View {
+    let controller: InterfaceController
+    let row: AttachmentRow
+    let layout: FilesLayout
+    let cursor: Bool
+    let hovered: Bool
+    let marked: Bool
+
+    var body: some View {
+        let on = cursor
+        HStack(spacing: 8) {
+            Text(Format.geekListDate(row.date))
+                .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
+                .frame(width: layout.width(of: .date), alignment: .leading)
+            Text(AttachmentDisplay.middleTruncated(row.displayName, max: 60))
+                .foregroundStyle(Look.ink(marked ? Palette.marked : Palette.text, selected: on))
+                .frame(width: layout.width(of: .name), alignment: .leading)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text(row.displaySender)
+                .foregroundStyle(Look.ink(Palette.text, selected: on))
+                .frame(width: layout.width(of: .sender), alignment: .leading)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Text(row.subject)
+                .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
+                .frame(width: layout.width(of: .subject), alignment: .leading)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Text(Format.bytes(row.size))
+                .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
+                .frame(width: layout.width(of: .size), alignment: .trailing)
+            // The Type column ends the row. On the hovered and current
+            // rows, its two icons take its place (section 7): drawn over
+            // the end of the column, reserving no width on the other rows.
+            // All `Text`s, not `Image`s: a click on a text view reaches the
+            // row's gesture, a bare image's does not (and a `ZStack` would
+            // swallow it).
+            HStack(spacing: 4) {
+                if cursor || hovered {
+                    Text(Image(systemName: "arrow.down.circle"))
+                        .help(L("Save to Downloads"))
+                    Text(Image(systemName: "envelope.circle"))
+                        .help(L("Go to the mail"))
+                } else {
+                    Text(Image(systemName: row.kind.symbol)).font(.system(size: 11))
+                    Text(row.kind.label)
+                }
+            }
+            .foregroundStyle(Look.ink(Palette.accentText, selected: on))
+            .frame(width: layout.width(of: .kind), alignment: .trailing)
+            .lineLimit(1)
+        }
+        .font(.interface(12))
+    }
+}
+
+/// The context menu of a row (right click): Save, Save and open, Preview, Go
+/// to the mail. On a marked row, it aims at the marked rows, except "Go to
+/// the mail", which is the row's own (section 7).
+private struct FilesContextMenu: View {
+    let controller: InterfaceController
+    let row: AttachmentRow
+
+    var body: some View {
+        Button(L("Save")) { controller.saveFiles(open: false) }
+        Button(L("Save and open")) { controller.saveFiles(open: true) }
+        Button(L("Preview")) { controller.previewFiles() }
+        Button(L("Go to the mail")) {
+            if let i = controller.files.firstIndex(where: { $0.attachmentId == row.attachmentId }) {
+                controller.filesIndex = i
+                controller.screenIndex = i
+            }
+            Task { await controller.openFilesMail() }
+        }
+    }
+}
+
+extension InterfaceController {
+    /// The `/` input line of the Files screen: it filters on the file name,
+    /// without case or accents (the core folds both, `fichiers.md` section
+    /// 2). Return closes the line and keeps the filter, shown as a pastille;
+    /// Escape closes it and drops the filter.
+    func handleFilesFilterInput(event: NSEvent, key: String, action: KeyAction?, mods: NSEvent.ModifierFlags) {
+        if let change = editLine(&filesLine, event: event, key: key) {
+            if change == .text {
+                filesName = filesLine.text.isEmpty ? nil : filesLine.text
+                Task { await loadFiles(reset: true) }
+            }
+            return
+        }
+        // Return closes the line and keeps the filter (its pastille says
+        // so); the action of the line is `contact_filter.close`.
+        if action == .contactFilterClose || event.keyCode == KeyCode.returnKey {
+            overlay = .none
+            return
+        }
+        if let action, perform(action) { return }
+        if event.keyCode == KeyCode.escape {
+            overlay = .none
+            filesName = nil
+            Task { await loadFiles(reset: true) }
+        } else {
+            guard !mods.contains(.control), !mods.contains(.command), let text = event.characters,
+                  LineEdit.isTypable(text) else { return }
+            filesLine.insert(text)
+            filesName = filesLine.text.isEmpty ? nil : filesLine.text
+            Task { await loadFiles(reset: true) }
+        }
+    }
+
+    /// The attributes the open selector edits: those of the mail list, or
+    /// the Files screen's frozen copy — what changes on Files does not
+    /// touch the list (`fichiers.md`, section 2).
+    var editedAttributes: ThreadFilter {
+        get { screen == .files ? filesAttributes : model.attributes }
+        set {
+            if screen == .files { filesAttributes = newValue } else { model.attributes = newValue }
+        }
+    }
+
+    /// Applies `change` to the attributes of the current screen, and reloads
+    /// what it narrows: the mail list, or the Files screen.
+    func editAttributes(_ change: (inout ThreadFilter) -> Void) {
+        if screen == .files {
+            change(&filesAttributes)
+            filesIndex = 0
+            filesMarked = []
+            Task { await loadFiles(reset: true) }
+        } else {
+            change(&model.attributes) // its didSet reloads the list
+        }
+    }
+}
+
+/// The Files screen laid out in columns: the list alone in one column; with
+/// two or three, the reading column beside it shows the message that
+/// carries the file of the current row (`fichiers.md`, section 8).
+struct FilesColumns: View {
+    @Environment(AppModel.self) private var model
+    let controller: InterfaceController
+
+    var body: some View {
+        GeometryReader { geo in
+            if controller.columns > 1 {
+                let listWidth = max(220, min(geo.size.width - 260, geo.size.width * controller.listFraction))
+                HStack(spacing: 0) {
+                    FilesScreen(controller: controller).frame(width: listWidth).clipped()
+                    Look.separator.frame(width: 1)
+                    ReaderColumn(controller: controller)
+                }
+            } else {
+                FilesScreen(controller: controller)
+            }
+        }
+    }
+}
+
+extension InterfaceController {
+    /// The chain of keys the help lists, for the screen on: the Files
+    /// screen gets its own group ("Files", `fichiers.md`, section 7).
+    var helpChain: [KeyContext] {
+        switch screen {
+        case .files: return [.files, .screen, .normal, .everywhere]
+        default: return quarantineListed ? [.quarantine, .mail, .normal, .everywhere] : [.mail, .normal, .everywhere]
+        }
+    }
+}

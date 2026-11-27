@@ -57,6 +57,7 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | `message_record` | Everything about one message, read from its raw file, for printing it as evidence. | — |
 | `export_message` | Writes one message to a file (`.eml`, `.txt`, `.md`). | — |
 | `get_attachment` | Extracts an attachment from the raw message on first use and returns its read-only path. | — |
+| `list_attachments` | A page of the attachments of the current list (the Files screen, `files-screen.md`): the same perimeter and `filter` as `list_threads`, applied to the message that carries each file, with a `name` filter, `kinds` / `not_kinds` categories, the hidden small images, a sort and an opaque cursor. Result: `AttachmentPage` (`AttachmentRow`, `next_cursor`, `hidden_small_images`). Not allowed to the MCP agent. | — (`nicemailer call list_attachments` suffices) |
 | `attachment_text` | The text of an attachment (text, HTML, PDF, DOCX, mail attached), one page of characters at a time (`offset`, `limit`, `next_offset`); a file whose text cannot be read gives `unreadable` and its path instead of an error. Used by `read_attachment` of `nicemailer-mcp` (`mcp.md`). | — |
 | `set_body_format` | Remembers whether the mails of an address are shown as text or HTML. | — |
 

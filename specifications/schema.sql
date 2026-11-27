@@ -33,7 +33,7 @@ PRAGMA temp_store = MEMORY;
 -- Une base existante est mise à jour par les migrations du noyau
 -- (crates/nm-store/src/migrations.rs) ; ce fichier crée directement la
 -- dernière version.
-PRAGMA user_version = 16;   -- migrations : comparer à la version attendue au démarrage
+PRAGMA user_version = 17;   -- migrations : comparer à la version attendue au démarrage
 
 -- ------------------------------------------------------------
 -- Comptes : état seulement. Les paramètres (adresse, serveurs, identifiants,
@@ -626,10 +626,30 @@ CREATE TABLE attachment (
     is_inline    INTEGER NOT NULL DEFAULT 0 CHECK (is_inline IN (0,1)),
     disk_path    TEXT,                    -- fichier extrait du brut, transmis aux clients
                                           -- par chemin ; NULL si non extrait ou purgé
+    -- (version 17) Écran Files (fichiers.md) : calculés à l'ingestion du
+    -- corps, pour que la requête paginée filtre et trie sur des colonnes.
+    kind         TEXT NOT NULL DEFAULT 'file'
+                 CHECK (kind IN ('image','pdf','text','spreadsheet','presentation','archive',
+                                 'audio','video','code','calendar','contact','mail','file')),
+    name_norm    TEXT,                    -- filename sans casse ni accents (nm_api::fold_name) :
+                                          -- filtre `/` et tri par nom
+    is_repeat    INTEGER NOT NULL DEFAULT 0 CHECK (is_repeat IN (0,1)),
+                                          -- doublon d'une occurrence plus ancienne (même
+                                          -- conversation, même nom/type/taille, ou même
+                                          -- message dans un autre dossier : même link_key) ;
+                                          -- la ligne gardée est la plus ancienne
     UNIQUE (message_id, part_id)
 ) STRICT;
 
 CREATE INDEX idx_attachment_cid ON attachment (message_id, content_id);
+-- (version 17) Écran Files : les pièces jointes retenues (non répétées) d'un
+-- message, pour le tri par date qui parcourt les messages dans l'ordre d'un
+-- index de date ; et les tris par catégorie, taille et nom, qui parcourent
+-- `attachment` directement et rejoignent le message pour le périmètre.
+CREATE INDEX idx_attachment_message ON attachment (message_id, id) WHERE is_repeat = 0;
+CREATE INDEX idx_attachment_kind ON attachment (kind, id) WHERE is_repeat = 0;
+CREATE INDEX idx_attachment_size ON attachment (size, id) WHERE is_repeat = 0;
+CREATE INDEX idx_attachment_name ON attachment (name_norm, id) WHERE is_repeat = 0;
 
 -- ------------------------------------------------------------
 -- Désabonnement d'une liste (ui.md, « Désabonnement »), extrait à la

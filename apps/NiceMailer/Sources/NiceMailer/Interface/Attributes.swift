@@ -407,7 +407,7 @@ struct ThreadFilter: Equatable {
         case .subject: subject = words()
         // Groups and tags are chosen from a list (`toggleGroup`,
         // `toggleTag`), not typed.
-        case .group, .tag, .date, .mailDate: break
+        case .group, .tag, .date, .mailDate, .filesType: break
         }
     }
 
@@ -440,7 +440,7 @@ struct ThreadFilter: Equatable {
         switch field {
         case .text: text
         case .subject: subject
-        case .from, .to, .group, .tag, .date, .mailDate: nil
+        case .from, .to, .group, .tag, .date, .mailDate, .filesType: nil
         }
     }
 
@@ -449,7 +449,7 @@ struct ThreadFilter: Equatable {
         switch field {
         case .text: text = nil
         case .subject: subject = nil
-        case .from, .to, .group, .tag, .date, .mailDate: break
+        case .from, .to, .group, .tag, .date, .mailDate, .filesType: break
         }
     }
 
@@ -464,6 +464,7 @@ struct ThreadFilter: Equatable {
         case .subject: subject != nil
         case .date: after != nil || before != nil
         case .mailDate: mailAfter != nil || mailBefore != nil
+        case .filesType: false // the categories are kept by the controller
         }
     }
 }
@@ -476,6 +477,10 @@ struct ThreadFilter: Equatable {
 /// Group…, a list to choose from.
 enum AttributeField: String, CaseIterable {
     case from, to, group, tag, text, subject, date, mailDate
+    /// Type… of the Files screen (`fichiers.md`, section 2): the
+    /// categories wanted or excluded. Not in `selectorLayout`: the row is
+    /// added by the controller, on that screen only.
+    case filesType
 
     /// Name in the selector, with "…" since a value follows.
     var title: String {
@@ -488,6 +493,7 @@ enum AttributeField: String, CaseIterable {
         case .subject: L("Subject…")
         case .date: L("Conversation date…")
         case .mailDate: L("Mail date…")
+        case .filesType: L("Type…")
         }
     }
 
@@ -506,6 +512,7 @@ enum AttributeField: String, CaseIterable {
         case .subject: L("title")
         case .date: L("when day period")
         case .mailDate: L("message")
+        case .filesType: L("kind category file")
         }
         return words.split(separator: " ").map(String.init)
     }

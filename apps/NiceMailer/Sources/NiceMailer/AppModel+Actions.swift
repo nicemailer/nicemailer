@@ -750,6 +750,48 @@ extension AppModel {
         }
     }
 
+    /// ↩ / ⌘↩ on the Files screen (`fichiers.md`, section 7): saves the
+    /// files of the given attachment ids to `saveDirectory` (Téléchargements),
+    /// never overwriting, then opens them when `open` says so — at most
+    /// `maxOpened`, as the menu `s` does. A file the core cannot give is said
+    /// and does not stop the others.
+    func saveAttachmentFiles(_ ids: [Int], open: Bool) {
+        guard let client = core, !ids.isEmpty else { return }
+        Task {
+            var saved: [URL] = []
+            var failed = 0
+            var firstError: Error?
+            // One after the other: names are chosen against the files
+            // already there ("devis (2).pdf"), so two copies cannot race.
+            for id in ids {
+                do { saved.append(try await copyAttachment(id, client: client)) } catch {
+                    failed += 1
+                    firstError = firstError ?? error
+                }
+            }
+            let place = FileManager.default.displayName(atPath: saveDirectory.path)
+            let opening = open && saved.count <= Self.maxOpened
+            if opening {
+                for url in saved { openFile(url) }
+            }
+            if saved.isEmpty, let firstError {
+                report(firstError)
+            } else if failed > 0 {
+                flash = L("%lld files saved to %@, %lld not available", saved.count, place, failed)
+            } else if saved.count == 1 {
+                flash = opening
+                    ? L("%@ saved to %@ and opened", saved[0].lastPathComponent, place)
+                    : L("%@ saved to %@", saved[0].lastPathComponent, place)
+            } else if opening {
+                flash = L("%lld files saved to %@ and opened", saved.count, place)
+            } else if open {
+                flash = L("%lld files saved to %@, not opened: more than %lld", saved.count, place, Self.maxOpened)
+            } else {
+                flash = L("%lld files saved to %@", saved.count, place)
+            }
+        }
+    }
+
     /// Links of the open thread for `l`, each once (`Link.merge`). The
     /// core finds them (`links.rs`, `phones.rs`). A number that is also in
     /// a sender's card is left to `contactLinks`, which names it.

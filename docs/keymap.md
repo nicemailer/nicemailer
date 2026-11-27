@@ -58,8 +58,8 @@ Each table is a context: where the key works. A key is looked for in the most pr
 | `normal` | on every screen, no panel open, no reply being written | `everywhere` |
 | `mail` | the mail screen (list and reader) | `normal` |
 | `quarantine` | a Quarantine folder is listed | `mail` |
-| `screen` | the Contacts, History, Tags and Groups screens | `normal` |
-| `contacts`, `tags`, `groups` | that screen | `screen` |
+| `screen` | the Contacts, History, Tags, Groups and Files screens | `normal` |
+| `contacts`, `tags`, `groups`, `files` | that screen | `screen` |
 | `menu_navigation` | a menu is open | `everywhere` |
 | `picker` | a picker is open (`@ f / l t g`, a rename) | `line_edit` |
 | `contact_filter` | the filter line of Contacts is open | `line_edit` |
@@ -85,10 +85,11 @@ Each action can be bound in its context and in the contexts under it (`move.inbo
 | Context | Actions |
 | --- | --- |
 | `everywhere` | `window.full_screen`, `text.bigger`, `text.smaller`, `text.reset`, `app.reload` |
-| `normal` | `menu.goto`, `help.show`, `undo.last`, `goto.<folder>` (`inbox`, `todo`, `waiting`, `work`, `archive`, `newsletter`, `paperwork`, `sent`, `drafts`, `all_mail`, `quarantine`, `deleted`, `junk`, `banned`, `everything`), `goto.contacts`, `goto.tags`, `goto.groups`, `goto.history` |
-| `mail` | `list.down`, `list.up`, `list.mark_down`, `list.mark_up`, `list.mark_all`, `list.half_page_down`, `list.half_page_up`, `message.next`, `message.previous`, `mail.open`, `reader.open_or_page_down`, `reader.page_down`, `reader.page_up`, `reader.toggle_all`, `reader.skip_quoted`, `sender.card_or_copy`, `sender.mails`, `mail.archive`, `mail.delete`, `mail.toggle_seen`, `mail.mark_seen`, `mail.toggle_flag`, `mail.unsubscribe`, `picker.links`, `picker.tag`, `picker.group`, `picker.search`, `picker.attributes`, `picker.accounts`, `compose.reply_all`, `compose.reply_sender`, `compose.forward`, `compose.new`, `ai.menu`, `menu.move`, `menu.save`, `menu.view`, `move.<folder>`, `save.*`, `view.*` |
+| `normal` | `menu.goto`, `help.show`, `undo.last`, `goto.<folder>` (`inbox`, `todo`, `waiting`, `work`, `archive`, `newsletter`, `paperwork`, `sent`, `drafts`, `all_mail`, `quarantine`, `deleted`, `junk`, `banned`, `everything`), `goto.contacts`, `goto.tags`, `goto.groups`, `goto.files`, `goto.history`, `menu.view` |
+| `mail` | `list.down`, `list.up`, `list.mark_down`, `list.mark_up`, `list.mark_all`, `list.half_page_down`, `list.half_page_up`, `message.next`, `message.previous`, `mail.open`, `reader.open_or_page_down`, `reader.page_down`, `reader.page_up`, `reader.toggle_all`, `reader.skip_quoted`, `sender.card_or_copy`, `sender.mails`, `mail.archive`, `mail.delete`, `mail.toggle_seen`, `mail.mark_seen`, `mail.toggle_flag`, `mail.unsubscribe`, `picker.links`, `picker.tag`, `picker.group`, `picker.search`, `picker.attributes`, `picker.accounts`, `compose.reply_all`, `compose.reply_sender`, `compose.forward`, `compose.new`, `ai.menu`, `menu.move`, `menu.save`, `move.<folder>`, `save.*`, `view.*` |
 | `screen` | `screen.down`, `screen.up`, `screen.half_page_down`, `screen.half_page_up`, `screen.open`, `label.rename`, `label.delete` (Tags and Groups) |
 | `history` | `history.toggle_read`, `history.filter_source` |
+| `files` | `files.save`, `files.save_open`, `files.open_mail`, `files.preview`, `files.filter_name`, `files.mark_down`, `files.mark_up`; the sorts `files.sort_date`, `files.sort_name`, `files.sort_sender`, `files.sort_size`, `files.sort_kind` are in the menu `v` (`normal`) |
 | `contacts` | `contacts.filter`, `contacts.decide_address`, `contacts.decide_domain`, `contacts.sender_kind` |
 | `menu_navigation` | `menu.next`, `menu.previous`, `menu.choose`, `menu.choose_alt` |
 | `picker` | `picker.next`, `picker.previous`, `picker.choose`, `picker.choose_alt` |

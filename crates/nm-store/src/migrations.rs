@@ -46,6 +46,7 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             13 => to_14(&tx)?,
             14 => to_15(&tx)?,
             15 => to_16(&tx)?,
+            16 => to_17(&tx)?,
             _ => unreachable!("aucune migration depuis la version {version}"),
         }
         version += 1;
@@ -436,6 +437,47 @@ fn to_16(conn: &Connection) -> Result<()> {
          ALTER TABLE account ADD COLUMN login_pause_until INTEGER;
          ALTER TABLE account ADD COLUMN login_ok_at INTEGER;",
     )?;
+    Ok(())
+}
+
+/// Version 17: the Files screen (`specifications/fichiers.md`, section 9):
+/// `attachment.kind` (the category, from the MIME type and the name),
+/// `attachment.name_norm` (the name without case or accents, for the `/`
+/// filter and the name sort) and `attachment.is_repeat` (a duplicate of an
+/// older occurrence: same conversation with the same name, type and size,
+/// or the same message in another folder, same `link_key`), with the indexes
+/// the paginated query walks.
+///
+/// `kind` and `name_norm` are computed here in Rust because the accent
+/// folding is not a SQL function (`nm_api::fold_name`); `is_repeat` is one
+/// set-based statement, the same rule as the one computed at ingestion
+/// (`insert.rs`, `repeat_of`). The indexes are partial (`is_repeat = 0`):
+/// the Files screen lists only the kept occurrences, and the condition is
+/// written exactly as in the queries, so SQLite uses them.
+fn to_17(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE attachment ADD COLUMN kind TEXT NOT NULL DEFAULT 'file'
+             CHECK (kind IN ('image','pdf','text','spreadsheet','presentation','archive',
+                             'audio','video','code','calendar','contact','mail','file'));
+         ALTER TABLE attachment ADD COLUMN name_norm TEXT;
+         ALTER TABLE attachment ADD COLUMN is_repeat INTEGER NOT NULL DEFAULT 0 CHECK (is_repeat IN (0,1));
+         CREATE INDEX idx_attachment_message ON attachment (message_id, id) WHERE is_repeat = 0;
+         CREATE INDEX idx_attachment_kind ON attachment (kind, id) WHERE is_repeat = 0;
+         CREATE INDEX idx_attachment_size ON attachment (size, id) WHERE is_repeat = 0;
+         CREATE INDEX idx_attachment_name ON attachment (name_norm, id) WHERE is_repeat = 0;",
+    )?;
+    // The category and the normalized name of the rows already there.
+    let rows: Vec<(i64, Option<String>, String)> = conn
+        .prepare("SELECT id, filename, mime_type FROM attachment")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut update = conn.prepare("UPDATE attachment SET kind = ?2, name_norm = ?3 WHERE id = ?1")?;
+    for (id, filename, mime_type) in rows {
+        let kind = nm_api::AttachmentKind::of(&mime_type, filename.as_deref());
+        let norm = nm_api::fold_name(filename.as_deref().unwrap_or(""));
+        update.execute(params![id, kind.as_str(), norm])?;
+    }
+    crate::attachments::fill_is_repeat(conn)?;
     Ok(())
 }
 

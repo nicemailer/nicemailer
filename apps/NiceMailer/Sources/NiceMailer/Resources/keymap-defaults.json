@@ -26,6 +26,7 @@
     "goto.contacts",
     "goto.tags",
     "goto.groups",
+    "goto.files",
     "goto.history",
     "list.down",
     "list.up",
@@ -104,6 +105,18 @@
     "screen.half_page_up",
     "history.toggle_read",
     "history.filter_source",
+    "files.save",
+    "files.save_open",
+    "files.open_mail",
+    "files.preview",
+    "files.filter_name",
+    "files.mark_down",
+    "files.mark_up",
+    "files.sort_date",
+    "files.sort_name",
+    "files.sort_sender",
+    "files.sort_size",
+    "files.sort_kind",
     "contacts.filter",
     "contacts.decide_address",
     "contacts.decide_domain",
@@ -295,6 +308,48 @@
       {
         "action": "app.reload",
         "key": "cmd-r"
+      }
+    ],
+    "files": [
+      {
+        "action": "files.save",
+        "key": "enter"
+      },
+      {
+        "action": "files.save_open",
+        "key": "cmd-enter"
+      },
+      {
+        "action": "files.open_mail",
+        "key": "o"
+      },
+      {
+        "action": "files.preview",
+        "key": "space"
+      },
+      {
+        "action": "files.filter_name",
+        "key": "/"
+      },
+      {
+        "action": "files.mark_down",
+        "key": "J"
+      },
+      {
+        "action": "files.mark_down",
+        "key": "shift-down"
+      },
+      {
+        "action": "files.mark_up",
+        "key": "K"
+      },
+      {
+        "action": "files.mark_up",
+        "key": "shift-up"
+      },
+      {
+        "action": "menu.view",
+        "key": "v"
       }
     ],
     "groups": [
@@ -813,6 +868,10 @@
           "key": "g"
         },
         {
+          "action": "goto.files",
+          "key": "F"
+        },
+        {
           "action": "goto.history",
           "key": "h"
         }
@@ -919,6 +978,26 @@
         {
           "action": "view.sort_modified",
           "key": "m"
+        },
+        {
+          "action": "files.sort_date",
+          "key": "d"
+        },
+        {
+          "action": "files.sort_name",
+          "key": "n"
+        },
+        {
+          "action": "files.sort_sender",
+          "key": "e"
+        },
+        {
+          "action": "files.sort_size",
+          "key": "z"
+        },
+        {
+          "action": "files.sort_kind",
+          "key": "k"
         }
       ],
       "name": "view"

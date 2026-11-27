@@ -445,8 +445,9 @@ struct InterfaceControllerTests {
         // Four blocks (`ui.md`, "Dossiers virtuels"), each virtual folder
         // ending the block it gathers: Inbox, Todo, Work (`o`); Archive;
         // All Mail (`m`), alone here with no Sent nor Drafts; Deleted,
-        // Everything (`e`); then the screens.
-        #expect(keys == ["i", "t", "o", "a", "m", "d", "e", "c", "T", "g", "h"])
+        // Everything (`e`); then the screens: Contacts, Tags, Groups, Files
+        // (`F`, `specifications/fichiers.md` §1), History apart after them.
+        #expect(keys == ["i", "t", "o", "a", "m", "d", "e", "c", "T", "g", "F", "h"])
         // A gap before each new block.
         let gaps = controller.menuEntries(.goto).filter(\.gapBefore).map(\.key)
         #expect(gaps == ["a", "m", "d", "c", "h"])
@@ -2284,9 +2285,12 @@ struct InterfaceControllerTests {
         // Typed: ranked rows, no line.
         type("a")
         #expect(controller.pickerEntries(.attributes).allSatisfy { !$0.gapBefore })
-        // Every attribute is in the layout once.
+        // Every attribute is in the layout once. `filesType` is the
+        // exception: its row is added only on the Files screen
+        // (`fichiers.md`, section 2), never here.
         let rows = ThreadFilter.selectorLayout.joined()
-        #expect(rows.count == ThreadFilter.Flag.allCases.count * 2 + AttributeField.allCases.count)
+        #expect(rows.count == ThreadFilter.Flag.allCases.count * 2
+                + AttributeField.allCases.filter { $0 != .filesType }.count)
         #expect(Set(rows.map { "\($0)" }).count == rows.count)
         // The panel is tall enough for the rows and the lines.
         #expect(PickerPopup.height(.attributes, scale: 1)

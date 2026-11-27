@@ -1,0 +1,353 @@
+import AppKit
+import Foundation
+import Testing
+@testable import NiceMailer
+
+/// The Files screen (`specifications/fichiers.md`), against a fake core
+/// (`FakeCore`): the perimeter frozen at entry, the pastilles, the
+/// navigation and marks, the actions (↩, ⌘↩, `o`), the sorts, the reading
+/// column and the reload after an event. `files-*.uiscript` plays them
+/// with real keys.
+@MainActor
+struct FilesScreenTests {
+    let core = FakeCore(handler: Fixture.answer)
+    let model = AppModel()
+    let defaults: UserDefaults
+    let textSize: TextSize
+    let controller: InterfaceController
+    let saveDir: URL
+
+    init() async {
+        defaults = TestDefaults.make()
+        textSize = TextSize()
+        controller = InterfaceController(model: model, defaults: defaults, textSize: textSize)
+        // A pasteboard of its own: a test that copies never overwrites
+        // what the user copied.
+        controller.pasteboard = NSPasteboard(name: NSPasteboard.Name("NiceMailerFilesTests-\(UUID().uuidString)"))
+        // Saves go to a directory of the test, never to the user's
+        // Téléchargements.
+        saveDir = FileManager.default.temporaryDirectory.appendingPathComponent("nicemailer-files-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: saveDir, withIntermediateDirectories: true)
+        model.exportDirectory = saveDir.path
+        // Never launch an app from the tests.
+        model.openFile = { _ in }
+        // Never read the user's address book.
+        model.addressBook = FixtureAddressBook(cards: [:])
+        await model.attach(core)
+        _ = await eventually { model.threads.count == 8 && model.openThread != nil }
+    }
+
+    /// Sends one key: a character, `esc`, `ret`, `down`, `up`, `ctrl-X`…
+    func press(_ name: String) {
+        var chars = name
+        var code: UInt16 = 0
+        var mods: NSEvent.ModifierFlags = []
+        switch name {
+        case "esc": chars = "\u{1b}"; code = KeyCode.escape
+        case "ret": chars = "\r"; code = KeyCode.returnKey
+        case "down": chars = "\u{F701}"; code = KeyCode.down
+        case "up": chars = "\u{F700}"; code = KeyCode.up
+        case "shift-down": chars = "\u{F701}"; code = KeyCode.down; mods = .shift
+        case "cmd-ret": chars = "\r"; code = KeyCode.returnKey; mods = .command
+        default:
+            if name.hasPrefix("ctrl-") { mods = .control; chars = String(name.dropFirst(5)) }
+            if name.hasPrefix("cmd-") { mods = .command; chars = String(name.dropFirst(4)) }
+        }
+        let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0, windowNumber: 0, context: nil,
+            characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!
+        #expect(controller.handle(event))
+    }
+
+    func type(_ text: String) {
+        for c in text { press(String(c)) }
+    }
+
+    func saved() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: saveDir.path)) ?? []).sorted()
+    }
+
+    /// Opens the Files screen and waits for the call of this entry (not
+    /// an older one, when the screen is re-entered).
+    func openFiles() async {
+        let before = core.calls("list_attachments").count
+        press(";"); press("F")
+        #expect(controller.screen == .files)
+        _ = await eventually { core.calls("list_attachments").count > before && !controller.files.isEmpty }
+    }
+
+    /// A `list_attachments` answer of 230 rows in pages of 20, one per
+    /// thread, so that the cursor's row and its mail differ from row to
+    /// row. The first load of the screen wants 200 rows: it stops at the
+    /// tenth page, with a cursor left.
+    func pagedHandler(_ params: [String: Any]) -> [String: Any] {
+        let all = (1...230).map {
+            Fixture.attachmentRow(1000 + $0, message: $0 * 10, thread: $0, filename: "file-\($0).pdf",
+                                  mime: "application/pdf", kind: "pdf", size: $0 * 100,
+                                  date: 1_790_000_000 - $0, sender: "Sender \($0)", subject: "Subject \($0)")
+        }
+        // Already sorted by date, newest first: the default sort.
+        let start = (params["cursor"] as? String).flatMap { Int($0.dropFirst(4)) } ?? 0
+        let items = Array(all[start..<min(start + 20, all.count)])
+        let next: Any = start + items.count < all.count ? "page\(start + 20)" : NSNull()
+        return ["items": items, "next_cursor": next, "hidden_small_images": 0, "as_of": Fixture.position]
+    }
+
+    // MARK: The perimeter frozen at entry
+
+    /// The ids of a scope parameter, whatever integer type it carries.
+    func ints(_ v: Any?) -> [Int] {
+        (v as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? []
+    }
+
+    @Test func semicolonFFromArchiveWithSearchAndAttributesFreezesThePerimeter() async {
+        press(";"); press("a") // Archive
+        // The folder switch clears the marks and reloads the list; wait
+        // for the selection to be back before marking.
+        _ = await eventually { !model.threads.isEmpty && model.selectedThreadId != nil }
+        press("J") // a mark in the mail list
+        #expect(!model.marked.isEmpty)
+        model.attributes.contains = "devis" // the search (`/`)
+        model.attributes.from = ["alice"] // an attribute (`f`)
+        press(";"); press("F")
+        #expect(controller.screen == .files)
+        #expect(await eventually { !core.calls("list_attachments").isEmpty })
+        let p = core.calls("list_attachments").last!
+        // The view and the folder of the list, the search, the attributes.
+        #expect(ints(p["folder_ids"]) == [3])
+        let f = p["filter"] as? [String: Any]
+        #expect(f?["contains"] as? String == "devis")
+        #expect(f?["from"] as? [String] == ["alice"])
+        // The marks of the list are not sent: Files is for looking, not
+        // for acting on marked mails (section 2).
+        #expect(p.keys.allSatisfy { !$0.contains("mark") })
+        // The pastilles say the perimeter: the folder, the attribute, the
+        // search.
+        #expect(controller.filesChips.map(\.id) == ["scope", "attr:from:0", "attr:contains"])
+        // Escape comes back to the list as it was: same folder, same
+        // search, same attribute, the mark still there.
+        press("esc")
+        #expect(controller.screen == .mail)
+        #expect(model.listedFolderIds == [3])
+        #expect(model.attributes.contains == "devis" && model.attributes.from == ["alice"])
+        #expect(!model.marked.isEmpty)
+    }
+
+    @Test func removingAPastilleWidensFilesOnlyAndTheNextEntryRecomputes() async {
+        press(";"); press("a")
+        await openFiles()
+        #expect(core.calls("list_attachments").last?["folder_ids"] as? [Int] == [3])
+        // The `/` filter of the screen, then removed with its pastille.
+        press("/"); type("devis"); press("ret")
+        #expect(await eventually { core.calls("list_attachments").last?["name"] as? String == "devis" })
+        controller.removeFilesChip("name")
+        #expect(await eventually { core.calls("list_attachments").last?["name"] == nil })
+        // Removing the folder pastille widens to All Mail of the view,
+        // not Everything (section 2, choices).
+        controller.removeFilesChip("scope")
+        #expect(await eventually {
+            ((core.calls("list_attachments").last?["everything"] as? [String: Any])?["all_mail"] as? Bool) == true
+        })
+        // The mail list is untouched: still Archive.
+        #expect(model.listedFolderIds == [3] && controller.screen == .files)
+        press("esc")
+        #expect(controller.screen == .mail && model.listedFolderIds == [3])
+        // The next entry recomputes the perimeter from the list of the
+        // moment, and the `/` filter starts empty again (section 2).
+        await openFiles()
+        let q = core.calls("list_attachments").last!
+        #expect(ints(q["folder_ids"]) == [3])
+        #expect(q["name"] == nil)
+    }
+
+    // MARK: Navigation and marks
+
+    @Test func halfPagesAndMarksWalkThePages() async {
+        core.handler = { method, params in
+            method == "list_attachments" ? self.pagedHandler(params) : Fixture.answer(method, params)
+        }
+        controller.screenVisibleRows = 5 // half a page is 2 rows
+        await openFiles()
+        // The first load stops at 200 rows, with a cursor left.
+        #expect(await eventually { controller.files.count == 200 && controller.filesCursor != nil })
+        press("j")
+        #expect(controller.filesIndex == 1)
+        press("down")
+        #expect(controller.filesIndex == 2)
+        press("k")
+        #expect(controller.filesIndex == 1)
+        press("up")
+        #expect(controller.filesIndex == 0)
+        // ctrl-d: half of the visible rows; ctrl-u back.
+        press("ctrl-d")
+        #expect(controller.filesIndex == 2)
+        press("ctrl-d")
+        #expect(controller.filesIndex == 4)
+        press("ctrl-u")
+        #expect(controller.filesIndex == 2)
+        // J marks the row and moves; K marks and moves back.
+        press("J")
+        #expect(controller.filesMarked == [1003] && controller.filesIndex == 3)
+        press("K")
+        #expect(controller.filesMarked == [1003, 1004] && controller.filesIndex == 2)
+        // A row near the end of what is loaded asks for the next page
+        // before the cursor gets there (section 6).
+        controller.filesRowAppeared(195)
+        #expect(await eventually { controller.files.count == 230 && controller.filesCursor == nil })
+        // Escape drops the marks, a second one goes back to the list.
+        press("esc")
+        #expect(controller.filesMarked.isEmpty && controller.screen == .files)
+        press("esc")
+        #expect(controller.screen == .mail)
+    }
+
+    // MARK: Saving
+
+    @Test func returnSavesTheMarkedRowsAndSaysHowMany() async throws {
+        await openFiles()
+        // The small image is hidden, and counted (section 3).
+        #expect(controller.files.count == 4 && controller.filesHiddenSmall == 1)
+        press("J"); press("J") // marks devis.pdf and photo.jpg
+        press("ret")
+        #expect(await eventually { saved() == ["devis.pdf", "photo.jpg"] })
+        #expect(await eventually { model.flash == L("%lld files saved to %@", 2, saveDir.lastPathComponent) })
+        // Saving again never overwrites: "devis (2).pdf".
+        press("esc"); press("esc") // marks gone, back to the list
+        await openFiles()
+        press("ret")
+        #expect(await eventually { saved().contains("devis (2).pdf") })
+        #expect(await eventually { model.flash == L("%@ saved to %@", "devis (2).pdf", saveDir.lastPathComponent) })
+    }
+
+    @Test func commandReturnBeyondFiveSavesWithoutOpening() async {
+        core.handler = { method, params in
+            method == "list_attachments" ? self.pagedHandler(params) : Fixture.answer(method, params)
+        }
+        var opened = 0
+        model.openFile = { _ in opened += 1 }
+        await openFiles()
+        for _ in 0..<6 { press("J") } // six rows marked
+        #expect(controller.filesMarked.count == 6)
+        press("cmd-ret")
+        #expect(await eventually { saved().count == 6 })
+        // More than five: saved, not opened, and the status bar says so.
+        #expect(await eventually {
+            model.flash == L("%lld files saved to %@, not opened: more than %lld", 6, saveDir.lastPathComponent, 5)
+        })
+        #expect(opened == 0)
+        // Five or less: opened with the default app.
+        press("esc"); press("esc")
+        await openFiles()
+        press("J"); press("J")
+        press("cmd-ret")
+        #expect(await eventually { opened == 2 })
+        #expect(await eventually {
+            model.flash == L("%lld files saved to %@ and opened", 2, saveDir.lastPathComponent)
+        })
+    }
+
+    // MARK: Going to the mail
+
+    @Test func oOpensTheMailOfTheRowAndEscapeComesBackThenToTheList() async {
+        await openFiles()
+        press("J") // a mark: `o` still targets the current row only
+        press("o")
+        #expect(await eventually { controller.screen == .mail && model.selectedThreadId == 4 })
+        #expect(core.calls("locate_message").last?["message_id"] as? Int == 40)
+        #expect(controller.returnsToFiles)
+        press("esc")
+        // Back on the Files screen, same row, same mark, perimeter kept
+        // (the page is reloaded, so wait for it).
+        #expect(controller.screen == .files)
+        #expect(await eventually { controller.filesIndex == 1 && controller.filesMarked == [41] })
+        #expect(ints(core.calls("list_attachments").last?["folder_ids"]) == [1])
+        press("esc") // marks first, then the list: two escapes here
+        #expect(controller.filesMarked.isEmpty && controller.screen == .files)
+        press("esc")
+        #expect(controller.screen == .mail)
+    }
+
+    // MARK: Sorts
+
+    @Test func aHeaderClickAndTheViewMenuSortAndReverse() async {
+        await openFiles()
+        #expect(await eventually { core.calls("list_attachments").last?["sort"] as? String == "date" })
+        #expect(core.calls("list_attachments").last?["ascending"] as? Bool == false)
+        // A click on a header (FilesScreen.swift:455) sorts by the column.
+        controller.setFilesSort(.size)
+        #expect(controller.filesSort == .size && !controller.filesAscending)
+        #expect(await eventually { core.calls("list_attachments").last?["sort"] as? String == "size" })
+        // A second click reverses.
+        controller.setFilesSort(.size)
+        #expect(controller.filesAscending)
+        #expect(await eventually { core.calls("list_attachments").last?["ascending"] as? Bool == true })
+        // The keyboard: on Files, the sort block of `v` lists the columns.
+        press("v"); press("k") // files.sort_kind
+        #expect(controller.filesSort == .kind && !controller.filesAscending)
+        #expect(await eventually { core.calls("list_attachments").last?["sort"] as? String == "kind" })
+        press("v"); press("k") // the current sort: reversed
+        #expect(controller.filesAscending)
+        // On the mail list, the files sorts are not offered.
+        press("esc"); press("esc")
+        #expect(controller.menuEntries(.view).allSatisfy { !$0.key.contains("files") })
+        #expect(controller.menuEntries(.view).contains { $0.key == "c" })
+    }
+
+    // MARK: Reading column
+
+    @Test func theReadingColumnWaitsForTheCursorAndMarksNothingRead() async {
+        core.handler = { method, params in
+            method == "list_attachments" ? self.pagedHandler(params) : Fixture.answer(method, params)
+        }
+        press("v"); press("2") // two columns
+        await openFiles()
+        let before = core.calls("get_thread").count
+        // Two moves in a row: the 150 ms anti-bounce sends one `get_thread`
+        // only, for the row the cursor finally rests on (section 8).
+        controller.moveFilesCursor(1)
+        controller.moveFilesCursor(1)
+        #expect(await eventually { model.previewThread?.id == 3 && model.previewMessageId == 30 })
+        let calls = core.calls("get_thread")
+        #expect(calls.count == before + 1)
+        #expect(calls.last?["thread_id"] as? Int == 3)
+        // Browsing files does not mark the mail read.
+        #expect(core.calls("set_thread_seen").isEmpty)
+    }
+
+    // MARK: Events
+
+    /// A change event reloads the page of the Files screen, as for the
+    /// mail list (`fichiers.md`, section 9): the cursor stays on the same
+    /// attachment.
+    @Test func anEventKeepsTheCursorOnTheSameAttachment() async {
+        await openFiles()
+        press("j") // cursor on attachment 42
+        #expect(controller.filesCurrent?.attachmentId == 42)
+        let before = core.calls("list_attachments").count
+        model.handle(CoreClient.Event(method: "FolderChanged", epoch: "e_test", seq: 1,
+                                      params: ["folder_id": .int(1)]))
+        #expect(await eventually {
+            core.calls("list_attachments").count > before
+                && controller.filesIndex == 1 && controller.filesCurrent?.attachmentId == 42
+        })
+    }
+
+    /// The attachment of the cursor left the perimeter: the cursor goes
+    /// to the row that follows it (section 9).
+    @Test func anEventPutsTheCursorOnTheNextRowWhenTheAttachmentLeft() async {
+        await openFiles()
+        press("j") // cursor on attachment 42
+        #expect(controller.filesCurrent?.attachmentId == 42)
+        let answer = core.handler
+        core.handler = { method, params in
+            guard method == "list_attachments", var page = answer(method, params) as? [String: Any] else {
+                return answer(method, params)
+            }
+            page["items"] = (page["items"] as? [[String: Any]] ?? []).filter { $0["attachment_id"] as? Int != 42 }
+            return page
+        }
+        model.handle(CoreClient.Event(method: "FolderChanged", epoch: "e_test", seq: 1,
+                                      params: ["folder_id": .int(1)]))
+        #expect(await eventually { controller.filesIndex == 1 && controller.filesCurrent?.attachmentId == 43 })
+    }
+}

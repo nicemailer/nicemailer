@@ -410,9 +410,14 @@ impl Generator<'_> {
                 }
             }
             if let Some((name, mime)) = m.attachment {
+                // The Files screen's columns, as at ingestion (`insert.rs`).
+                let kind = nm_api::AttachmentKind::of(mime, Some(name));
+                let name_norm = nm_api::fold_name(name);
+                let repeat = crate::attachments::is_repeat(&self.tx, message_id, Some(name), mime, Some(120_000))?;
                 self.tx.execute(
-                    "INSERT INTO attachment (message_id, part_id, filename, mime_type, size) VALUES (?1, '2', ?2, ?3, 120000)",
-                    params![message_id, name, mime],
+                    "INSERT INTO attachment (message_id, part_id, filename, mime_type, size, kind, name_norm, is_repeat)
+                     VALUES (?1, '2', ?2, ?3, 120000, ?4, ?5, ?6)",
+                    params![message_id, name, mime, kind.as_str(), name_norm, repeat],
                 )?;
             }
             for kw in &m.keywords {

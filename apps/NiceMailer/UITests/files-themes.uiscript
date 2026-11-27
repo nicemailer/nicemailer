@@ -1,0 +1,61 @@
+# The Files screen in the three themes (geek, regular, clean — `ui.md`,
+# "Un thème est une présentation"), in light and in dark, in a wide and in a
+# narrow window: the columns shrink in the order of the spec (title, then
+# sender, then name, never below 12 characters).
+expect theme = geek
+key ;
+key F
+expect screen = files
+expect files_count > 0
+resize 1700x900
+appearance light
+snap files-geek-light-wide
+appearance dark
+snap files-geek-dark-wide
+resize 760x800
+appearance light
+snap files-geek-light-narrow
+appearance dark
+snap files-geek-dark-narrow
+key esc
+expect screen = mail
+# regular, then clean, by the theme picker of `v`.
+key v
+key t
+type regular
+key ret
+expect theme = regular
+key ;
+key F
+expect screen = files
+resize 1700x900
+appearance light
+snap files-regular-light-wide
+appearance dark
+snap files-regular-dark-wide
+resize 760x800
+appearance light
+snap files-regular-light-narrow
+appearance dark
+snap files-regular-dark-narrow
+key esc
+key v
+key t
+type clean
+key ret
+expect theme = clean
+key ;
+key F
+expect screen = files
+resize 1700x900
+appearance light
+snap files-clean-light-wide
+appearance dark
+snap files-clean-dark-wide
+resize 760x800
+appearance light
+snap files-clean-light-narrow
+appearance dark
+snap files-clean-dark-narrow
+key esc
+expect screen = mail

@@ -23,6 +23,7 @@ pub enum Context {
     Tags,
     Groups,
     History,
+    Files,
     MenuNavigation,
     Picker,
     ContactFilter,
@@ -34,7 +35,7 @@ pub enum Context {
 
 impl Context {
     /// Every context, in the order of the file of defaults.
-    pub const ALL: [Context; 16] = [
+    pub const ALL: [Context; 17] = [
         Context::Everywhere,
         Context::Normal,
         Context::Mail,
@@ -44,6 +45,7 @@ impl Context {
         Context::Tags,
         Context::Groups,
         Context::History,
+        Context::Files,
         Context::MenuNavigation,
         Context::Picker,
         Context::ContactFilter,
@@ -65,6 +67,7 @@ impl Context {
             Context::Tags => "tags",
             Context::Groups => "groups",
             Context::History => "history",
+            Context::Files => "files",
             Context::MenuNavigation => "menu_navigation",
             Context::Picker => "picker",
             Context::ContactFilter => "contact_filter",
@@ -87,7 +90,7 @@ impl Context {
             Normal | MenuNavigation | LineEdit | Choice | AiPanel | Compose => Some(Everywhere),
             Mail | Screen => Some(Normal),
             Quarantine => Some(Mail),
-            Contacts | Tags | Groups | History => Some(Screen),
+            Contacts | Tags | Groups | History | Files => Some(Screen),
             Picker | ContactFilter => Some(LineEdit),
         }
     }
@@ -160,7 +163,7 @@ const fn a(id: &'static str, scope: Context) -> Action {
     Action { id, scope }
 }
 
-use Context::{AiPanel, Choice, Compose, ContactFilter, Contacts, Everywhere, History, LineEdit, Mail, MenuNavigation, Normal, Picker, Screen};
+use Context::{AiPanel, Choice, Compose, ContactFilter, Contacts, Everywhere, Files, History, LineEdit, Mail, MenuNavigation, Normal, Picker, Screen};
 
 /// Every action, grouped as in the file of defaults. Each has at least one
 /// key by default (a test checks it): an action without a key would not
@@ -194,6 +197,7 @@ pub const ACTIONS: &[Action] = &[
     a("goto.contacts", Normal),
     a("goto.tags", Normal),
     a("goto.groups", Normal),
+    a("goto.files", Normal),
     a("goto.history", Normal),
     // mail
     a("list.down", Mail),
@@ -232,7 +236,10 @@ pub const ACTIONS: &[Action] = &[
     a("picker.search", Mail),
     a("picker.attributes", Mail),
     a("picker.accounts", Mail),
-    a("menu.view", Mail),
+    // Scope Normal, not Mail: on the Files screen too, `v` opens the
+    // Display menu, whose sort block then lists the columns
+    // (`fichiers.md`, section 5).
+    a("menu.view", Normal),
     a("move.inbox", Mail),
     a("move.todo", Mail),
     a("move.waiting", Mail),
@@ -274,6 +281,22 @@ pub const ACTIONS: &[Action] = &[
     a("screen.half_page_up", Screen),
     a("history.toggle_read", History),
     a("history.filter_source", History),
+    // files (the Files screen, `fichiers.md`)
+    a("files.save", Files),
+    a("files.save_open", Files),
+    a("files.open_mail", Files),
+    a("files.preview", Files),
+    a("files.filter_name", Files),
+    a("files.mark_down", Files),
+    a("files.mark_up", Files),
+    // The sort block of `menu.view` on the Files screen: the actions are
+    // scoped to `Normal` so they may be rows of a menu (`Action::in_menu`);
+    // the app shows them only on that screen.
+    a("files.sort_date", Normal),
+    a("files.sort_name", Normal),
+    a("files.sort_sender", Normal),
+    a("files.sort_size", Normal),
+    a("files.sort_kind", Normal),
     a("contacts.filter", Contacts),
     a("contacts.decide_address", Contacts),
     a("contacts.decide_domain", Contacts),

@@ -511,11 +511,23 @@ fn write_body(tx: &Transaction, message_id: i64, m: &ParsedMessage) -> Result<()
         .execute(params![message_id, m.text, m.html, m.has_remote_content, m.tracking_pixels, PARSER_VERSION])?;
     }
     for a in &m.attachments {
+        // The Files screen's columns, computed here once (`fichiers.md`,
+        // section 9): the category, the name without case or accents, and
+        // whether an older message already brought the same file (same
+        // conversation, name, type and size, or same `link_key` in another
+        // folder), so the paginated query only has to filter on them.
+        let kind = nm_api::AttachmentKind::of(&a.mime_type, a.filename.as_deref());
+        let name_norm = nm_api::fold_name(a.filename.as_deref().unwrap_or(""));
+        let repeat = crate::attachments::is_repeat(tx, message_id, a.filename.as_deref(), &a.mime_type, Some(a.size))?;
         tx.prepare_cached(
-            "INSERT OR IGNORE INTO attachment (message_id, part_id, filename, mime_type, size, content_id, is_inline)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT OR IGNORE INTO attachment (message_id, part_id, filename, mime_type, size, content_id, is_inline,
+                                               kind, name_norm, is_repeat)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )?
-        .execute(params![message_id, a.part_id, a.filename, a.mime_type, a.size, a.content_id, a.is_inline])?;
+        .execute(params![
+            message_id, a.part_id, a.filename, a.mime_type, a.size, a.content_id, a.is_inline,
+            kind.as_str(), name_norm, repeat
+        ])?;
     }
     if let Some(u) = &m.unsubscribe {
         tx.prepare_cached(
