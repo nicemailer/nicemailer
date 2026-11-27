@@ -23,6 +23,7 @@ Ne sont pas repris : le tri de la liste (l'écran a le sien, section 5) et les m
 **Attributs sur l'écran.** `f` ouvre le sélecteur d'attributs habituel (`ui.md`, « Sélecteur d'attributs »), avec deux attributs propres à Files en plus :
 - **Type…** : une ou plusieurs catégories (section 4, colonne Type), combinées par « ou », voulues ou exclues comme les autres attributs. Pastilles « type : PDF », « hors type : image ».
 - **Petites images** : réaffiche les images de moins de 20 Ko (section 3). Pastille « petites images ».
+- **Reçus / Envoyés** (ajouté le 27 novembre 2026) : ne garde que les fichiers reçus, ou que ceux que l'utilisateur a envoyés (section 3). Les deux se remplacent l'un l'autre : ensemble, la liste serait vide. Pastilles « reçus », « envoyés ». Ils forment un couple dans le sélecteur, après Type… et Petites images.
 
 **Filtre `/`.** Il filtre sur le nom du fichier : une partie du nom, sans tenir compte de la casse ni des accents. Les accents comptent pour rien sous toutes leurs formes : sur une majuscule (« SIGNÉ »), ou décomposés, une lettre suivie d'un accent combinant, comme le Finder de macOS écrit les noms de fichiers (précisé le 27 novembre 2026 : « final signé.pdf », envoyé depuis un Mac, ne sortait ni avec `/signe` ni avec `/signé`). Entrée ferme la saisie et garde le filtre, affiché en pastille (`/devis ×`), comme sur l'écran Contacts.
 
@@ -30,7 +31,12 @@ Ne sont pas repris : le tri de la liste (l'écran a le sien, section 5) et les m
 
 Une ligne par pièce jointe, **seulement pour les messages qui satisfont eux-mêmes les critères** : dossier, De, À, dates mail, texte, tag, groupe… Avec « De : alice », les fichiers joints par Bob dans le même fil n'apparaissent pas. C'est plus fin que la liste de mails, qui retient une conversation dès qu'un de ses messages correspond. Pour un critère qui ne porte que sur la conversation (conversation ou mail seul, Date conversation…, répondu), tous les messages de la conversation retenue y satisfont.
 
-Les mails de l'utilisateur (Envoyés) sont listés quand le périmètre les contient. La colonne Expéditeur nomme alors l'utilisateur, comme la liste.
+**Fichiers reçus et fichiers envoyés** (ajouté le 27 novembre 2026). Les fichiers des mails de l'utilisateur sont listés quand le périmètre contient ces mails, à côté de ceux qu'il a reçus. Un mail est celui de l'utilisateur selon la règle de la liste de mails (`ui.md`, « Liste », colonne de l'expéditeur) : son expéditeur est une des adresses de la boîte, ou il est dans Sent ou Drafts. Où qu'il soit rangé : une réponse classée avec sa conversation dans Archive reste un envoi. La colonne De / À (section 4) distingue les deux sens, et les attributs Reçus / Envoyés (section 2) filtrent sur le sens.
+
+Le cas d'usage : retrouver ce qu'on a échangé avec quelqu'un. On cherche Helen, puis on affiche les fichiers ; on veut ceux qu'elle a envoyés et ceux qu'on lui a envoyés. Les trois façons de désigner une personne n'ont pas le même sens :
+- **Avec…** (`ui.md`, « Sélecteur d'attributs ») : un message de la personne, ou qui lui est adressé (À, Cc). C'est l'attribut des échanges avec quelqu'un : « avec : Helen » liste les deux sens ;
+- **De…** garde son sens strict, sur Files comme sur la liste : « de : Helen » ne liste que les fichiers reçus d'elle. Un envoi à Helen n'est pas « de Helen » ;
+- la recherche `/` (« Chercher partout ») cherche aussi dans les destinataires, et la liste d'un contact retient les mails de lui et à lui : elles listent déjà les deux sens.
 
 Sont exclus :
 - **les images affichées dans le corps HTML** (`cid:`) : même règle que les dalles (`ui.md`, « Pièces jointes »). Une image « intégrée » qu'aucun HTML n'affiche reste listée. Cette règle est appliquée par le noyau, au même endroit que pour `MessageView.attachments`, pour que l'écran et les dalles ne divergent jamais ;
@@ -47,7 +53,7 @@ Dans cet ordre, avec une ligne d'en-tête cliquable (section 5) :
 |---|---|
 | Date | La date de réception du message, au même format que la liste de mails. |
 | Nom | Le nom donné par l'expéditeur, coupé au milieu pour garder l'extension, comme les dalles. Sans nom : « sans nom » (localisé) suivi de l'extension déduite du type MIME. |
-| Expéditeur | Le nom du contact (`address.name`), comme la colonne De de la liste (`ui.md`, « Sélecteur d'attributs », De…), à défaut l'adresse. |
+| De / À | Pour un fichier reçu, l'expéditeur : le nom du contact (`address.name`), comme la colonne De de la liste (`ui.md`, « Sélecteur d'attributs », De…), à défaut l'adresse. Pour un fichier envoyé par l'utilisateur (section 3), une flèche grisée **→** puis le premier destinataire (À avant Cc), nommé de la même façon : « → Helen Martin ». C'est la flèche de la liste de mails, qui écrit « → Alice » quand on a écrit le dernier mail (ajouté le 27 novembre 2026 ; la colonne s'appelait Expéditeur et nommait l'utilisateur pour ses propres mails, ce qui ne disait pas à qui le fichier était parti). Le titre de colonne est « De / À » (« From / To »). |
 | Titre du mail | Le sujet du message. |
 | Taille | La taille décodée, au format du système (`ByteCountFormatter` : « 1,2 Mo »), alignée à droite. |
 | Type | L'icône de la dalle suivie de la catégorie localisée : image, PDF, texte, tableur, présentation, archive, audio, vidéo, code, agenda, contact, mail, fichier. |
@@ -58,9 +64,11 @@ Dans cet ordre, avec une ligne d'en-tête cliquable (section 5) :
 
 ## 5. Tri
 
-Par défaut, par date, du plus récent au plus ancien. On peut aussi trier par nom, expéditeur, taille ou type :
+Par défaut, par date, du plus récent au plus ancien. On peut aussi trier par nom, De / À, taille ou type :
 - **souris** : un clic sur un en-tête trie par cette colonne ; un second clic inverse l'ordre. Une flèche dans l'en-tête montre la colonne et le sens du tri ;
-- **clavier** : sur Files, le bloc « tri » du menu `v` (Afficher) liste Date, Nom, Expéditeur, Taille, Type, au lieu de « par réception / par modification ». Choisir le tri actuel inverse son sens.
+- **clavier** : sur Files, le bloc « tri » du menu `v` (Afficher) liste Date, Nom, De / À, Taille, Type, au lieu de « par réception / par modification ». Choisir le tri actuel inverse son sens.
+
+Le tri par De / À porte sur le nom affiché, sans la flèche : un envoi à Helen se range avec les fichiers reçus de Helen.
 
 Le tri est propre à la fenêtre et dure jusqu'au relancement de l'app. Égalité : par identifiant de la pièce jointe, dans le sens du tri, pour que l'ordre soit stable entre deux pages. Le tri par date départage ainsi les fichiers d'un même mail. Un départage par date pour les autres tris a été écarté (27 novembre 2026) : il obligerait à trier tout un groupe à égalité, par exemple tous les PDF du tri par type, au lieu de parcourir l'index du tri et de s'arrêter après une page (section 9, « Vitesse »).
 
@@ -101,10 +109,11 @@ En deux ou trois colonnes, le lecteur affiche **le message qui porte le fichier 
 - `name: Option<String>` : le filtre `/` (partie du nom, sans casse ni accents) ;
 - `kinds: Vec<AttachmentKind>`, `not_kinds: Vec<AttachmentKind>` ;
 - `small_images: bool` (false par défaut : cachées) ;
+- `direction: Option<AttachmentDirection>` (`received` ou `sent`) : les attributs Reçus / Envoyés ; absent, les deux sens ;
 - `sort: AttachmentSort` (`date`, `name`, `sender`, `size`, `kind`) et `ascending: bool` ;
 - `cursor`, `limit` (200 par défaut, 500 au plus), avec la même règle de curseur opaque que `list_threads`.
 
-Résultat : `items: Vec<AttachmentRow>`, `next_cursor`, `hidden_small_images: Option<u32>` (compté jusqu'à 1 000, avec la première page seulement : les suivantes ont le même périmètre et les mêmes filtres, donc le même compte, et ne le recalculent pas). `AttachmentRow` contient `attachment_id`, `message_id`, `thread_id`, `folder_id`, `account_id`, `date`, `filename`, `mime_type`, `kind`, `size`, `sender_name`, `sender_address`, `subject`, `link_key`. Avec ces champs, la ligne s'affiche, `o` ouvre le mail et la colonne de lecture se remplit sans autre requête.
+Résultat : `items: Vec<AttachmentRow>`, `next_cursor`, `hidden_small_images: Option<u32>` (compté jusqu'à 1 000, avec la première page seulement : les suivantes ont le même périmètre et les mêmes filtres, donc le même compte, et ne le recalculent pas). `AttachmentRow` contient `attachment_id`, `message_id`, `thread_id`, `folder_id`, `account_id`, `date`, `filename`, `mime_type`, `kind`, `size`, `sender_name`, `sender_address`, `sent` (le mail est de l'utilisateur, section 3), `recipient_name`, `recipient_address` (son premier destinataire, À avant Cc ; présents seulement quand `sent`), `subject`, `link_key`. Avec ces champs, la ligne s'affiche, `o` ouvre le mail et la colonne de lecture se remplit sans autre requête.
 
 **Enregistrer et prévisualiser** réutilisent `get_attachment` et le code des dalles, sans nouvelle méthode.
 
@@ -113,6 +122,7 @@ Résultat : `items: Vec<AttachmentRow>`, `next_cursor`, `hidden_small_images: Op
 - le tri par date parcourt les messages dans l'ordre d'un index de date et s'arrête après `limit` lignes. Les autres tris peuvent demander un index sur `attachment` (`size`, nom normalisé) : à ajouter par migration (`docs/migrations.md`) si l'objectif n'est pas atteint ;
 - les doublons (section 3) ne sont pas recalculés par une fenêtre SQL sur tout le périmètre à chaque page. Ils ne sont pas non plus stockés : un drapeau calculé à l'ingestion du corps (essayé d'abord) est faux quand les corps arrivent du plus récent au plus ancien (première synchronisation), cache le fichier quand l'occurrence la plus ancienne n'est pas listée, et reste faux après la suppression de cette occurrence ou la fusion de deux conversations. Pour chaque ligne candidate, la requête vérifie d'abord, par l'index `idx_attachment_file` (taille, type, nom), qu'une autre copie du fichier existe ; c'est rarement le cas, et la vérification s'arrête là. Sinon, elle parcourt les messages liés à celui de la ligne (lui-même, sa conversation, ses copies par `link_key`) et leurs pièces jointes, à la recherche d'une occurrence plus ancienne et listée. Elle ne part jamais de toutes les copies du fichier : une partie texte sans nom de 119 octets revient 8 000 fois dans une vraie boîte, et les relire pour chaque copie prenait une minute (précisé le 27 novembre 2026) ;
 - le périmètre est un test sur le message (`folder_id`, `account_id`), jamais sur le rôle du dossier : SQLite l'applique alors avant la vérification des doublons et le test des images du corps HTML, et non après, sur toutes les pièces jointes de la boîte (Work trié par nom prenait 50 s sur 160 000 pièces jointes). Les dossiers de Work sont lus avant la requête ; Toutes les archives s'écrit « hors Corbeille, Indésirables et Bannis », pour que le tri par date parcoure les dates. Avec le tri par date, un périmètre de dossiers qui contient au moins 5 % des messages parcourt les dates ; un plus petit lit ses dossiers puis trie (compteurs `folder.total_count`) ;
+- le sens d'un mail (`sent`) suit la règle de la liste de mails, déjà décidée par le noyau pour la colonne de l'expéditeur (« le nôtre ») : le filtre Reçus / Envoyés est un test sur le message, appliqué dans la requête paginée comme le périmètre, pour qu'une page de 200 lignes ne soit pas vide alors que la suivante a des envois. Le tri par De / À porte sur le nom affiché : celui de l'expéditeur, ou du premier destinataire pour un envoi ;
 - la catégorie (`kind`) est stockée dans `attachment` à l'ingestion (migration, avec un rattrapage des lignes existantes), pour que le filtre Type… utilise une colonne et non une fonction sur `mime_type` et le nom.
 
 **Événements.** L'écran recharge sa page dans les mêmes cas que la liste de mails (`evenements.md`) : arrivée d'un message ou de son corps, déplacement, suppression, changement de tag. Le curseur reste sur la même pièce jointe (`attachment_id`). Si elle n'est plus dans le périmètre, il va à la suivante.
@@ -139,6 +149,7 @@ Dans la même modification :
 - un critère qui porte sur le message : dans une conversation d'Alice et Bob, « De : alice » ne donne que les fichiers d'Alice ;
 - exclusions : image `cid:` affichée exclue, image intégrée non affichée gardée, doublon dans une réponse gardé une seule fois sur la plus ancienne occurrence quel que soit l'ordre d'arrivée des corps, même message dans deux dossiers ou deux comptes, occurrence plus ancienne hors du périmètre ou supprimée, conversations fusionnées, petites images cachées puis réaffichées, et le compte `hidden_small_images` ;
 - filtres `name` (casse, accents), `kinds` et `not_kinds` ;
+- fichiers envoyés : un envoi à Helen rangé dans Sent, et un autre classé avec sa conversation dans Archive, sont listés avec `sent` et leur premier destinataire ; « avec : helen » liste les reçus et les envoyés, « de : helen » les reçus seulement ; `direction` garde un seul sens, sur plusieurs pages ; le tri par De / À range un envoi à Helen avec les fichiers reçus d'elle ;
 - chaque tri dans les deux sens, stabilité entre pages, curseur refusé avec un autre tri ;
 - catégories : les cas de `AttachmentDisplayTests` passés en Rust ;
 - performance (section 9).
@@ -149,12 +160,14 @@ Dans la même modification :
 - `ctrl-d`/`ctrl-u`, `J`/`K`, ↩ (une ligne et plusieurs), ⌘↩ au-delà de 5, `o` puis échap qui revient à Files sur la même ligne, puis échap qui revient à la liste ;
 - tri par en-tête et par `v` ;
 - colonne de lecture : anti-rebond, message non marqué lu ;
+- Reçus / Envoyés : les paramètres envoyés (`direction`), les pastilles, l'un remplace l'autre ; la colonne De / À d'un envoi (« → » et le destinataire) ;
 - un événement qui retire la ligne courante.
 
 **Scénarios d'interface** (`apps/NiceMailer/UITests/files-*.uiscript`). Chaque nouvelle vue cliquable reçoit un `.uiTarget(...)`, et l'état de l'écran (ligne courante, périmètre, tri) est exposé dans `Runner.state()` :
 - ouvrir Files depuis Archive filtrée, naviguer, enregistrer, aller au mail et revenir ;
 - clic sur un en-tête, double-clic, icônes au survol, menu contextuel ;
 - `v3` avec la colonne de lecture ;
+- « avec : … » depuis la liste de mails, puis `;F` : reçus et envoyés, la flèche sur les envois ; `f` Envoyés puis Reçus ;
 - captures dans les trois thèmes, en clair et en sombre, dans une fenêtre large et dans une fenêtre étroite (ordre de rétrécissement des colonnes).
 
 ## 13. Choix faits par défaut, à valider
@@ -164,4 +177,6 @@ Ces points n'ont pas été tranchés explicitement. La spec retient l'option ind
 - un doublon est gardé sur sa plus ancienne occurrence listée ;
 - le seuil des petites images est 20 Ko, en dur (pas de réglage dans `config.toml`) ;
 - la catégorie passe de l'app au noyau ;
-- le tri n'est pas gardé après un relancement.
+- le tri n'est pas gardé après un relancement ;
+- un brouillon (Drafts) compte comme un mail de l'utilisateur, donc comme un envoi : c'est la règle de la liste de mails. Ses fichiers ne sont pas encore partis ; les exclure de « envoyés » demanderait un troisième sens ;
+- un envoi nomme son premier destinataire seul, comme la liste, sans « +2 » pour les autres.
