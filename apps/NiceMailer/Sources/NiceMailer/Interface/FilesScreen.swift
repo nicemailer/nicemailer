@@ -1049,9 +1049,51 @@ extension InterfaceController {
     }
 }
 
+/// How the width beside the reader is shared between the Files list and
+/// the reader (`fichiers.md`, section 8): pure functions, tested on their
+/// own (`FilesScreenTests`).
+///
+/// The Files list keeps a width of its own, apart from the mail list's
+/// (`InterfaceController.listFraction`): its six columns want more room
+/// than a list of mails in three lines, and dragging the separator on one
+/// screen must not move it on the other.
+enum FilesSplit {
+    /// Where the width is remembered (`AppDefaults.store`), next to
+    /// `geek.listFraction`.
+    static let fractionKey = "geek.filesListFraction"
+    /// Two thirds of the window for the list, one for the mail, until the
+    /// user drags the separator: the files are what one came for, the mail
+    /// only shows where one comes from. Also the width `v` `r` puts back
+    /// (`view.reset_columns_width`).
+    static let standardFraction = 2.0 / 3.0
+    /// The narrowest list: what its columns need (`FilesLayout.smallest`)
+    /// plus the rows' padding. A narrower list would clip Size, Type and
+    /// the row icons (section 4, « Largeur »).
+    static let listMinimum = FilesLayout.smallest + 20
+    /// The narrowest reader, as beside the mail list (`MailColumns`).
+    static let readerMinimum: CGFloat = 260
+
+    /// Width of the list in a window `total` points wide. The list's
+    /// minimum wins over the reader's when the window cannot hold both.
+    static func listWidth(total: CGFloat, fraction: Double) -> CGFloat {
+        max(listMinimum, min(total - readerMinimum, total * CGFloat(fraction)))
+    }
+
+    /// The fraction a drag of the separator to `x` (from the left edge of
+    /// the columns) gives: the width it would draw, so that a drag past a
+    /// limit stores the limit, not a width that would come back when the
+    /// window gets wider.
+    static func fraction(dragTo x: CGFloat, total: CGFloat) -> Double {
+        guard total > 0 else { return standardFraction }
+        let width = max(listMinimum, min(total - readerMinimum, x))
+        return Double(width / total)
+    }
+}
+
 /// The Files screen laid out in columns: the list alone in one column; with
 /// two or three, the reading column beside it shows the message that
-/// carries the file of the current row (`fichiers.md`, section 8).
+/// carries the file of the current row (`fichiers.md`, section 8). The
+/// separator between them can be dragged, as beside the mail list.
 struct FilesColumns: View {
     @Environment(AppModel.self) private var model
     let controller: InterfaceController
@@ -1059,19 +1101,29 @@ struct FilesColumns: View {
     var body: some View {
         GeometryReader { geo in
             if controller.columns > 1 {
-                // At least what the columns need (`FilesLayout.smallest`,
-                // plus the rows' padding), even if the reader gets narrower:
-                // a narrower list would clip Size, Type and the row icons.
-                let listWidth = max(FilesLayout.smallest + 20, min(geo.size.width - 260, geo.size.width * controller.listFraction))
+                let listWidth = FilesSplit.listWidth(total: geo.size.width, fraction: controller.filesListFraction)
                 HStack(spacing: 0) {
                     FilesScreen(controller: controller).frame(width: listWidth).clipped()
                     Look.separator.frame(width: 1)
+                        // A wider invisible zone makes the line easy to
+                        // grab, with the resize cursor over it.
+                        .overlay(Color.clear.frame(width: 7).contentShape(Rectangle())
+                            .onHover { inside in
+                                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                            }
+                            .uiTarget("split-files"))
+                        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("files-columns")).onChanged { g in
+                            controller.filesListFraction = FilesSplit.fraction(dragTo: g.location.x, total: geo.size.width)
+                        })
                     ReaderColumn(controller: controller)
                 }
             } else {
                 FilesScreen(controller: controller)
             }
         }
+        // The drag is measured from the left edge of the columns, whatever
+        // the view under the pointer.
+        .coordinateSpace(name: "files-columns")
     }
 }
 

@@ -23,6 +23,26 @@ key ctrl-d
 wait 400
 expect files_preview ~ :
 snap files-reader-moved
+# The separator between the list and the reader can be dragged; the Files
+# list keeps its own width, apart from the mail list's.
+# Two thirds for the list by default, a third for the mail.
+expect files_list_fraction = 0.67
+drag split:files -400
+expect files_list_fraction < 0.50
+expect files_fits = true
+snap files-reader-narrower
+# Dragged far to the left, the list keeps the width its columns need.
+drag split:files -2000
+expect files_list_fraction < 0.30
+expect files_fits = true
+# Far to the right, the reader keeps its own minimum.
+drag split:files 3000
+expect files_list_fraction > 0.75
+snap files-reader-wider
+# v r puts the standard width back.
+key v
+key r
+expect files_list_fraction = 0.67
 key esc
 key esc
 expect screen = mail

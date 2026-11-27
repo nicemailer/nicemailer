@@ -51,7 +51,7 @@ A click selects the row and clears the marks; a double-click saves, as ↩ does.
 
 ## Reading column (`v2`, `v3`)
 
-In two or three columns, the reader shows the message that carries the file of the current row, unfolded, and scrolls to its tiles. The mail is not marked read, unlike a selection in the mail list: one only browses files. The read waits 150 ms without a cursor move (anti-bounce), so that a held `ctrl-d`/`j` does not send a `get_thread` per row. In one column, nothing more: `o` leads to the mail.
+In two or three columns, the reader shows the message that carries the file of the current row, unfolded, and scrolls to its tiles. The mail is not marked read, unlike a selection in the mail list: one only browses files. The read waits 150 ms without a cursor move (anti-bounce), so that a held `ctrl-d`/`j` does not send a `get_thread` per row. In one column, nothing more: `o` leads to the mail. The separator between the list and the reader can be dragged, as beside the mail list; the Files list keeps a width of its own (two thirds of the window, a third for the mail, until dragged; remembered across launches), so dragging it on one screen does not move it on the other. It never gets narrower than its columns need, nor leaves the reader less than 260 points. `v` `r` (Reset columns width) on Files puts back the two thirds.
 
 ## Core and contract
 

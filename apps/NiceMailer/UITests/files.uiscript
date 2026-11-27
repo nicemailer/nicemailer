@@ -101,6 +101,14 @@ type small images
 key ret
 expect files_small = true
 expect files_chips ~ small images
+# The Filter block of the status bar opens the same selector, and stays on
+# Files (it used to go back to the mail list).
+click status:attributes
+expect screen = files
+expect overlay = picker(NiceMailer.InterfaceController.PickerKind.attributes)
+key esc
+expect overlay = none
+expect screen = files
 # After `o`, going to another folder forgets the way back: Escape is the
 # list's own again.
 key o

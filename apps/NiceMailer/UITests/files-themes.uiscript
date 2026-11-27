@@ -33,6 +33,13 @@ expect theme = regular
 key ;
 key F
 expect screen = files
+# The toolbar of regular has the Filter button on Files too; a click opens
+# the screen's selector without leaving it.
+click status:attributes
+expect screen = files
+expect overlay = picker(NiceMailer.InterfaceController.PickerKind.attributes)
+key esc
+expect screen = files
 resize 1700x900
 appearance light
 snap files-regular-light-wide

@@ -367,6 +367,12 @@ final class InterfaceController {
     var files: [AttachmentRow] = []
     /// Width of the Files list content (`FilesLayout`), for the UI scripts.
     var filesLayoutWidth: CGFloat = 0
+    /// Width of the Files list beside the reader, as a fraction of the
+    /// window, where the user dragged the separator (`FilesSplit`):
+    /// remembered apart from the mail list's (`listFraction`).
+    var filesListFraction: Double = FilesSplit.standardFraction {
+        didSet { defaults.set(filesListFraction, forKey: FilesSplit.fractionKey) }
+    }
     /// Where the next page continues.
     var filesCursor: String?
     /// Small images the scope holds hidden (counted up to 1 000 by the core).
@@ -750,6 +756,7 @@ final class InterfaceController {
             if let f = defaults.object(forKey: layout.fractionKey) as? Double { fractions[layout] = f }
         }
         listFractions = fractions
+        if let f = defaults.object(forKey: FilesSplit.fractionKey) as? Double { filesListFraction = f }
         // Swift note: `didSet` does not run for assignments made in `init`,
         // so the model is told here about the remembered layout.
         model.readerVisible = readerVisible
@@ -1543,7 +1550,7 @@ final class InterfaceController {
                 // The reset stores exactly `standardFraction` and
                 // `UserDefaults` keeps the double, so the comparison is
                 // exact, no epsilon.
-                if action == .viewResetColumnsWidth, listFraction == listLayout.standardFraction { return nil }
+                if action == .viewResetColumnsWidth, columnsWidthIsStandard { return nil }
                 if action.isOpenVariant, let base = KeyAction(rawValue: String(row.action.dropLast(5))),
                    actions.contains(base.rawValue) {
                     return nil
@@ -1607,9 +1614,22 @@ final class InterfaceController {
 
     /// `v` `r` (`view.reset_columns_width`): the list column back to its
     /// standard width for the presentation shown (`ListLayout.standardFraction`),
-    /// whatever width the separator was dragged to.
+    /// whatever width the separator was dragged to. On the Files screen,
+    /// the Files list's own width (`FilesSplit.standardFraction`).
     private func resetColumnsWidth() {
-        listFraction = listLayout.standardFraction
+        if screen == .files {
+            filesListFraction = FilesSplit.standardFraction
+        } else {
+            listFraction = listLayout.standardFraction
+        }
+    }
+
+    /// The list of the screen shown has its standard width: `v` `r` would
+    /// change nothing.
+    var columnsWidthIsStandard: Bool {
+        screen == .files
+            ? filesListFraction == FilesSplit.standardFraction
+            : listFraction == listLayout.standardFraction
     }
 
     /// A folder of the current view: a real folder of the account, or in
@@ -1913,7 +1933,12 @@ final class InterfaceController {
     func openPickerFromStatusBar(_ kind: PickerKind) {
         model.flash = nil
         if overlay == .picker(kind) { overlay = .none; return }
-        if screen != .mail { screen = .mail }
+        // The Filter block on the Files screen opens the screen's own
+        // selector (Type…, Small images), as `f` does there
+        // (`fichiers.md`, section 2). A regression: the click went back to
+        // the mail list first, then opened the mail list's selector.
+        // Every other picker belongs to the mail list.
+        if screen != .mail && !(kind == .attributes && screen == .files) { screen = .mail }
         openPicker(kind)
     }
 

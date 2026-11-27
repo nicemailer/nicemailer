@@ -815,8 +815,11 @@ extension ToolbarView {
         switch name {
         case "help": true
         case "account": listsMail && model.listFilter == nil && controller.hasSeveralAccounts
-        case "attributes": listsMail
-        case "view", "ai": controller.screen == .mail
+        // On the Files screen too, as in the status bar: its Filter and
+        // its Display menu (the sort by column, `fichiers.md`, section 5).
+        case "attributes": listsMail || controller.screen == .files
+        case "view": controller.screen == .mail || controller.screen == .files
+        case "ai": controller.screen == .mail
         case "move", "save": controller.screen == .mail && controller.directTargets.isEmpty
         default: false
         }
@@ -839,7 +842,9 @@ extension ToolbarView {
                             label: L("Filter"))
             }
             .uiTarget("status-attributes", barType: "toolbar")
-            ForEach(model.attributes.chips) { chip in
+            // The mail list's chips, not on Files: its own filters are
+            // shown in its title line (`filesChips`).
+            ForEach(controller.screen == .files ? [] : model.attributes.chips) { chip in
                 Text(chip.label + " ×")
                     .lineLimit(1)
                     .foregroundStyle(Palette.accentText)

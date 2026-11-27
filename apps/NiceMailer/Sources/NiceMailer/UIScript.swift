@@ -527,6 +527,15 @@ private final class Runner {
                 try? await Task.sleep(for: .milliseconds(50))
                 click(at: point, modifiers: mods, count: 2)
             }
+        case "drag":
+            // `drag TARGET DX`: press on the target, move DX points
+            // sideways (negative: to the left), release.
+            let words = arg.split(separator: " ").map(String.init)
+            guard words.count == 2, let dx = Double(words[1]), let point = await locate(words[0]) else {
+                fail(lineNumber, line, "target not found")
+                return
+            }
+            await drag(from: point, dx: dx)
         case "resize":
             let wh = arg.split(separator: "x").compactMap { Double($0) }
             if wh.count == 2, let w = window {
@@ -696,6 +705,27 @@ private final class Runner {
             else { continue }
             if type == .leftMouseDown { target.mouseDown(with: e) } else { target.mouseUp(with: e) }
         }
+    }
+
+    /// A press at `point`, moves of `dx` points in ten steps, and the
+    /// release, sent to the view under the press as AppKit would: SwiftUI's
+    /// `DragGesture` follows the `mouseDragged` events of the view that got
+    /// the `mouseDown`. The real pointer never moves.
+    func drag(from point: CGPoint, dx: Double) async {
+        guard let w = window, let content = w.contentView else { return }
+        let target = content.hitTest(point) ?? content
+        func event(_ type: NSEvent.EventType, _ p: CGPoint) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        }
+        if let e = event(.leftMouseDown, point) { target.mouseDown(with: e) }
+        var p = point
+        for _ in 0..<10 {
+            p.x += dx / 10
+            if let e = event(.leftMouseDragged, p) { target.mouseDragged(with: e) }
+            try? await Task.sleep(for: .milliseconds(16))
+        }
+        if let e = event(.leftMouseUp, p) { target.mouseUp(with: e) }
     }
 
     /// Moves the pointer over `point`, never the real pointer, which stays
@@ -1000,6 +1030,9 @@ private final class Runner {
                 let l = FilesLayout(width: c.filesLayoutWidth)
                 return FilesColumn.allCases.filter(l.shows).map(\.rawValue).joined(separator: ",")
             }(),
+            // Width of the Files list beside the reader, as a fraction of
+            // the window (`FilesSplit`, section 8).
+            "files_list_fraction": String(format: "%.2f", c.filesListFraction),
             "files_fits": "\(FilesLayout(width: c.filesLayoutWidth).used <= c.filesLayoutWidth + 0.5)",
             "files_quicklook": c.filesQuickLook.map { $0.isOpen ? "open" : "" } ?? "",
             "files_quicklook_file": c.filesQuickLook.flatMap { $0.isOpen ? $0.shownURL?.lastPathComponent : nil } ?? "",

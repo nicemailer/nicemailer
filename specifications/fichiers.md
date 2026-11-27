@@ -92,6 +92,8 @@ Les actions portent sur les lignes marquées, sinon sur la ligne courante.
 
 En deux ou trois colonnes, le lecteur affiche **le message qui porte le fichier de la ligne courante**, déplié, et fait défiler jusqu'à ses dalles. Le message n'est pas marqué lu, contrairement à la sélection d'un mail dans la liste : on ne fait que parcourir des fichiers. La lecture attend 150 ms sans mouvement du curseur (anti-rebond), pour que `ctrl-d` ou `j` maintenu n'envoie pas un `get_thread` par ligne. En une colonne, rien de plus : `o` mène au mail.
 
+**Largeur.** Le séparateur entre la liste et le lecteur se tire à la souris, comme à côté de la liste des mails. La liste de Files garde sa propre largeur, distincte de celle de la liste des mails : les deux tiers de la fenêtre, un tiers pour le mail, tant qu'on ne l'a pas tirée, puis celle laissée, retenue d'un lancement à l'autre. Elle ne descend pas sous la largeur que demandent ses colonnes (section 4) et laisse au lecteur au moins 260 points. `v` `r` lui rend les deux tiers (précisé le 27 novembre 2026 : le séparateur ne se tirait pas sur Files).
+
 ## 9. Noyau et contrat
 
 **Nouvelle méthode `list_attachments`** (`nm_api::method::LIST_ATTACHMENTS`). Paramètres :

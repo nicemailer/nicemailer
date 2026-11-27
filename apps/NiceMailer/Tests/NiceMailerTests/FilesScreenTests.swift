@@ -520,6 +520,47 @@ struct FilesScreenTests {
         }
     }
 
+    /// The separator between the list and the reader: the widths it gives
+    /// (`FilesSplit`). A regression: the Files screen had no handle, so the
+    /// list kept the mail list's width.
+    @Test func theSeparatorSharesTheWidthWithinTheLimits() {
+        // Two thirds of a window of 1,200 points by default, a third for
+        // the mail.
+        #expect(abs(FilesSplit.listWidth(total: 1200, fraction: FilesSplit.standardFraction) - 800) < 0.001)
+        // The list never gets narrower than its columns need, even when
+        // the window is too narrow for the reader's minimum too.
+        // (`listMinimum` is a sum of fractional widths: compared to 0.001.)
+        #expect(abs(FilesSplit.listWidth(total: 1400, fraction: 0.05) - FilesSplit.listMinimum) < 0.001)
+        #expect(abs(FilesSplit.listWidth(total: 500, fraction: 0.5) - FilesSplit.listMinimum) < 0.001)
+        // Nor wider than what leaves the reader its 260 points.
+        #expect(FilesSplit.listWidth(total: 1400, fraction: 0.95) == 1140)
+        // A drag stores the width it draws: past a limit, the limit.
+        #expect(FilesSplit.fraction(dragTo: 560, total: 1400) == 0.4)
+        #expect(FilesSplit.fraction(dragTo: 10, total: 1400) == Double(FilesSplit.listMinimum / 1400))
+        #expect(FilesSplit.fraction(dragTo: 1390, total: 1400) == Double(1140.0 / 1400))
+        #expect(FilesSplit.fraction(dragTo: 100, total: 0) == FilesSplit.standardFraction)
+    }
+
+    /// The Files list keeps its own width, apart from the mail list's,
+    /// remembered by a new window; `v` `r` on Files puts back its standard
+    /// width only.
+    @Test func theFilesListKeepsItsOwnWidthAndVRResetsIt() async {
+        #expect(controller.filesListFraction == 2.0 / 3.0)
+        let mailWidth = controller.listFraction
+        await openFiles()
+        // At the standard width, `v` offers no reset: it would do nothing.
+        #expect(!controller.menuEntries(.view).contains { $0.key == "r" })
+        controller.filesListFraction = 0.62
+        #expect(controller.listFraction == mailWidth, "the mail list keeps its width")
+        let again = InterfaceController(model: AppModel(), defaults: defaults, textSize: textSize)
+        #expect(again.filesListFraction == 0.62, "remembered")
+        #expect(controller.menuEntries(.view).contains { $0.key == "r" })
+        press("v"); press("r")
+        #expect(controller.filesListFraction == FilesSplit.standardFraction)
+        #expect(defaults.double(forKey: FilesSplit.fractionKey) == FilesSplit.standardFraction)
+        #expect(controller.listFraction == mailWidth)
+    }
+
     // MARK: Loading the next pages
 
     /// The rows coming into view and the keys both ask for the next page:
@@ -634,5 +675,21 @@ struct FilesScreenTests {
         press("f")
         #expect(controller.overlay == .picker(.attributes))
         #expect(controller.pickerEntries(.attributes).contains { $0.label == ThreadFilter.capitalizedFirst(L("Small images")) })
+    }
+
+    /// The Filter block of the status bar or the toolbar does what `f`
+    /// does on Files. A regression: the click went back to the mail list.
+    @Test func theFilterButtonStaysOnFiles() async {
+        await openFiles()
+        controller.openPickerFromStatusBar(.attributes)
+        #expect(controller.screen == .files)
+        #expect(controller.overlay == .picker(.attributes))
+        #expect(controller.pickerEntries(.attributes).contains { $0.label == ThreadFilter.capitalizedFirst(L("Small images")) })
+        // A second click closes it, still on Files.
+        controller.openPickerFromStatusBar(.attributes)
+        #expect(controller.screen == .files && controller.overlay == .none)
+        // Another picker belongs to the mail list.
+        controller.openPickerFromStatusBar(.accounts)
+        #expect(controller.screen == .mail)
     }
 }
