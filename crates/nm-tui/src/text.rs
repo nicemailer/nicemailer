@@ -52,9 +52,11 @@ pub fn pad(text: &str, max: usize) -> String {
     out
 }
 
-/// Splits `text` at a word boundary to fit `max` columns; the rest is
-/// returned too, for the wrapping of the reader (section 7.3).
+/// Splits `text` at word boundaries to fit `max` columns (the wrapping of the
+/// reader, section 7.3). A word longer than a line is split across lines,
+/// never cut: no text is lost.
 pub fn wrap_line(text: &str, max: usize) -> Vec<String> {
+    let max = max.max(1);
     let mut lines = Vec::new();
     let mut current = String::new();
     let mut used = 0;
@@ -64,10 +66,21 @@ pub fn wrap_line(text: &str, max: usize) -> Vec<String> {
             lines.push(std::mem::take(&mut current));
             used = 0;
         }
-        if w > max && used == 0 {
-            // A word longer than the line is cut, not dropped.
-            let piece = truncate(word, max);
-            lines.push(piece);
+        if w > max {
+            // A word longer than the line: as many full lines as it takes.
+            if used > 0 {
+                lines.push(std::mem::take(&mut current));
+                used = 0;
+            }
+            for ch in word.chars() {
+                let cw = width(ch.encode_utf8(&mut [0; 4]));
+                if used + cw > max && used > 0 {
+                    lines.push(std::mem::take(&mut current));
+                    used = 0;
+                }
+                current.push(ch);
+                used += cw;
+            }
             continue;
         }
         if used > 0 {
@@ -77,23 +90,82 @@ pub fn wrap_line(text: &str, max: usize) -> Vec<String> {
         current.push_str(word);
         used += w;
     }
-    if !current.is_empty() {
+    if !current.is_empty() || lines.is_empty() {
         lines.push(current);
-    }
-    if lines.is_empty() {
-        lines.push(String::new());
     }
     lines
 }
 
+/// `12,300`: a count with its thousands separated, as the app's status bar
+/// writes them (English).
+pub fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// The offset forced by the tests (`i64::MIN`: none, the system's time zone).
+static OFFSET_OVERRIDE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MIN);
+
+/// Forces the offset from UTC used for the dates (`None`: the system's time
+/// zone again), so that the tests and the snapshots do not depend on the
+/// machine's zone.
+pub fn set_utc_offset(seconds: Option<i64>) {
+    OFFSET_OVERRIDE.store(seconds.unwrap_or(i64::MIN), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The offset from UTC, in seconds, of the user's time zone at `ts`: the
+/// dates are shown in local time, like the app (the core's timestamps are
+/// UTC). The offset is asked at each date, since it changes with summer time.
+///
+/// Rust note: `localtime_r` is the C library's conversion, which reads the
+/// system's time zone (`TZ` or `/etc/localtime`); `unsafe` because Rust
+/// cannot check what a C function does with the pointers it is given.
+pub fn utc_offset(ts: i64) -> i64 {
+    let forced = OFFSET_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
+    if forced != i64::MIN {
+        return forced;
+    }
+    let t: libc::time_t = ts as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let ok = unsafe { !libc::localtime_r(&t, &mut tm).is_null() };
+    if ok { tm.tm_gmtoff as i64 } else { 0 }
+}
+
+/// The Unix time of local midnight on a calendar day: the bound of a date
+/// filter (`after 2026-11-01` starts at midnight here, not in London).
+pub fn local_midnight(y: i64, m: u32, d: u32) -> i64 {
+    local_midnight_with(y, m, d, utc_offset)
+}
+
+/// [`local_midnight`] with the zone given as a function, for the tests.
+pub fn local_midnight_with(y: i64, m: u32, d: u32, offset: impl Fn(i64) -> i64) -> i64 {
+    let utc = days_from_civil(y, m, d) * 86_400;
+    // The offset of that day (two passes settle a change of summer time).
+    let first = utc - offset(utc);
+    utc - offset(first)
+}
+
 /// Formats a Unix timestamp (seconds) the way the list shows dates, in a
-/// fixed column: `07:30` today, `Nov 26` this year, `11/26/25` before. UTC,
-/// like the core's timestamps; the TUI draws what the core gives.
+/// fixed column: `07:30` today, `Nov 26` this year, `11/26/25` before — in
+/// the user's time zone.
 pub fn format_date(ts: i64, now: i64) -> String {
-    let (y, m, d) = civil_from_days(ts.div_euclid(86_400));
-    let (ny, nm, nd) = civil_from_days(now.div_euclid(86_400));
+    format_date_at(ts, now, utc_offset(ts), utc_offset(now))
+}
+
+/// [`format_date`] with the offsets given: the pure part, tested alone.
+pub fn format_date_at(ts: i64, now: i64, offset: i64, now_offset: i64) -> String {
+    let local = ts + offset;
+    let (y, m, d) = civil_from_days(local.div_euclid(86_400));
+    let (ny, nm, nd) = civil_from_days((now + now_offset).div_euclid(86_400));
     if (y, m, d) == (ny, nm, nd) {
-        let secs = ts.rem_euclid(86_400);
+        let secs = local.rem_euclid(86_400);
         format!("{:02}:{:02}", secs / 3600, (secs % 3600) / 60)
     } else if y == ny {
         format!("{} {:>2}", MONTHS_EN[(m - 1) as usize], d)
@@ -104,8 +176,14 @@ pub fn format_date(ts: i64, now: i64) -> String {
 
 /// Formats a timestamp for the reader's header: `Nov 25, 2026 · 14:32`.
 pub fn format_date_time(ts: i64) -> String {
-    let (y, m, d) = civil_from_days(ts.div_euclid(86_400));
-    let secs = ts.rem_euclid(86_400);
+    format_date_time_at(ts, utc_offset(ts))
+}
+
+/// [`format_date_time`] with the offset given.
+pub fn format_date_time_at(ts: i64, offset: i64) -> String {
+    let local = ts + offset;
+    let (y, m, d) = civil_from_days(local.div_euclid(86_400));
+    let secs = local.rem_euclid(86_400);
     format!("{} {}, {y:04} · {:02}:{:02}", MONTHS_EN[(m - 1) as usize], d, secs / 3600, (secs % 3600) / 60)
 }
 
@@ -182,21 +260,47 @@ mod tests {
     #[test]
     fn wrapping_keeps_every_word_and_cuts_the_long_ones() {
         assert_eq!(wrap_line("hello world", 5), vec!["hello", "world"]);
-        assert_eq!(wrap_line("a supercalifragilistic word", 10), vec!["a", "supercali…", "word"]);
+        // A word longer than the line goes on several lines, nothing lost.
+        assert_eq!(wrap_line("a supercalifragilistic word", 10), vec!["a", "supercalif", "ragilistic", "word"]);
+        assert_eq!(wrap_line("https://example.com/a/very/long/path", 12).concat(), "https://example.com/a/very/long/path");
+        assert!(wrap_line("日本語日本語", 5).iter().all(|l| width(l) <= 5));
         assert_eq!(wrap_line("", 10), vec![""]);
         assert_eq!(wrap_line("one two", 40), vec!["one two"]);
     }
 
     #[test]
-    fn dates_are_english_and_utc() {
+    fn dates_are_english_and_local() {
         // 2026-11-26 07:30:45 UTC.
         let ts: i64 = 1_795_678_245;
         assert_eq!(civil_from_days(ts.div_euclid(86_400)), (2026, 11, 26));
-        assert_eq!(format_date(ts, ts), "07:30");
-        assert_eq!(format_date(ts, ts + 86_400), "Nov 26");
-        assert_eq!(format_date(ts - 400 * 86_400, ts), "10/22/25"); // an older year
-        assert_eq!(format_date_time(ts), "Nov 26, 2026 · 07:30");
+        assert_eq!(format_date_at(ts, ts, 0, 0), "07:30");
+        assert_eq!(format_date_at(ts, ts + 86_400, 0, 0), "Nov 26");
+        assert_eq!(format_date_at(ts - 400 * 86_400, ts, 0, 0), "10/22/25"); // an older year
+        assert_eq!(format_date_time_at(ts, 0), "Nov 26, 2026 · 07:30");
+        // In Paris (UTC+1 in November) the same instant is 08:30.
+        assert_eq!(format_date_at(ts, ts, 3600, 3600), "08:30");
+        assert_eq!(format_date_time_at(ts, 3600), "Nov 26, 2026 · 08:30");
+        // 23:30 UTC on the 25th is already the 26th in Paris: "today".
+        let late = 1_795_649_400; // 2026-11-25 23:30 UTC
+        assert_eq!(format_date_at(late, ts, 3600, 3600), "00:30");
+        assert_eq!(format_date_at(late, ts, 0, 0), "Nov 25");
         // Epoch itself: 1970-01-01.
         assert_eq!(civil_from_days(0), (1970, 1, 1));
+    }
+
+    #[test]
+    fn local_midnight_follows_the_offset() {
+        let day = days_from_civil(2026, 11, 26) * 86_400;
+        assert_eq!(local_midnight_with(2026, 11, 26, |_| 3600), day - 3600);
+        assert_eq!(local_midnight_with(2026, 11, 26, |_| 0), day);
+        assert_eq!(local_midnight_with(2026, 11, 26, |_| -5 * 3600), day + 5 * 3600);
+    }
+
+    #[test]
+    fn counts_have_their_thousands_separated() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(12_300), "12,300");
+        assert_eq!(thousands(1_044_829), "1,044,829");
     }
 }

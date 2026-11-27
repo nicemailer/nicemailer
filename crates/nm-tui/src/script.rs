@@ -42,6 +42,9 @@ pub enum Command {
     Expect(Expr),
     /// `snapshot <name>`: writes the screen to `<name>.txt`.
     Snapshot(String),
+    /// `paste "text"`: text pasted in the terminal (bracketed paste); `\n`
+    /// in the quotes is a line break.
+    Paste(String),
 }
 
 /// `list.count >= 10`, `selected.subject = "Devis"`, `reader.loaded = true`.
@@ -68,7 +71,7 @@ enum Op {
 pub fn parse_script(text: &str) -> Result<Vec<(usize, Command)>, String> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
-        let line = line.split('#').next().unwrap().trim();
+        let line = strip_comment(line).trim();
         if line.is_empty() {
             continue;
         }
@@ -87,11 +90,29 @@ pub fn parse_script(text: &str) -> Result<Vec<(usize, Command)>, String> {
             "wait" => Command::Wait(parse_expr(rest).ok_or_else(|| format!("line {lineno}: wait needs <expr>"))?),
             "expect" => Command::Expect(parse_expr(rest).ok_or_else(|| format!("line {lineno}: expect needs <expr>"))?),
             "snapshot" => Command::Snapshot(rest.to_string()),
+            "paste" => {
+                let text = rest.strip_prefix('"').and_then(|r| r.strip_suffix('"')).ok_or_else(|| format!("line {lineno}: paste needs \"text\""))?;
+                Command::Paste(text.replace("\\n", "\n"))
+            }
             other => return Err(format!("line {lineno}: unknown command {other:?}")),
         };
         out.push((lineno, command));
     }
     Ok(out)
+}
+
+/// A line without its comment: `#` starts one, except inside a "quoted
+/// string" (`expect selected.subject = "Re: #42"`).
+fn strip_comment(line: &str) -> &str {
+    let mut quoted = false;
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '#' if !quoted => return &line[..i],
+            _ => {}
+        }
+    }
+    line
 }
 
 /// Parses `list.count >= 10`: a dotted path, an operator, a value (a
@@ -170,6 +191,7 @@ pub async fn run_script(script: &Path, data_dir: &Path, start_core: bool) -> any
             input = mailbox.recv() => {
                 if let Some(input) = input {
                     runner.handle(input).await;
+                    runner.settle_editors().await;
                     true
                 } else {
                     false
@@ -200,6 +222,9 @@ pub async fn run_script(script: &Path, data_dir: &Path, start_core: bool) -> any
             }
             Command::Key(key) => {
                 runner.handle(Input::Key(*key)).await;
+                // The editor a key asked for runs here, without a terminal
+                // (the scenario points `EDITOR` at a fake one).
+                runner.settle_editors().await;
                 draw(&runner, &mut terminal);
             }
             Command::Wait(expr) => {
@@ -236,6 +261,10 @@ pub async fn run_script(script: &Path, data_dir: &Path, start_core: bool) -> any
                         serde_json::to_string_pretty(&state_json(&runner.state)).unwrap()
                     ));
                 }
+            }
+            Command::Paste(text) => {
+                runner.handle(Input::Paste(text.clone())).await;
+                draw(&runner, &mut terminal);
             }
             Command::Snapshot(name) => {
                 draw(&runner, &mut terminal);
@@ -280,7 +309,11 @@ mod tests {
         assert!(matches!(&commands[5].1, Command::Expect(e) if e.path == ["reader", "loaded"] && e.value == Value::Bool(true)));
         assert_eq!(commands[6].1, Command::Snapshot("reading".into()));
         assert!(parse_script("key \u{1b}").is_err());
+        // A `#` inside a quoted value is not a comment.
+        let commands = parse_script("expect selected.subject = \"Re: #42\" # the issue").unwrap();
+        assert!(matches!(&commands[0].1, Command::Expect(e) if e.value == Value::String("Re: #42".into())));
         assert!(parse_script("frobnicate x").is_err());
+        assert_eq!(parse_script("paste \"a@x.fr,\\nb@y.fr\"").unwrap()[0].1, Command::Paste("a@x.fr,\nb@y.fr".into()));
     }
 
     #[test]

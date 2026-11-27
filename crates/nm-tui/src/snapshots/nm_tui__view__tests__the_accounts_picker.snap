@@ -1,15 +1,16 @@
 ---
 source: crates/nm-tui/src/view.rs
+assertion_line: 1090
 expression: out
 ---
  ●  07:30    Ali… À propo…│À propos du devis pour la rénovation
  ┌ accounts ────────────────────────────┐
  │ >                                    │
- │ all                                  │, 2026 · 07:30  Bonjour, Voici le devis
- │ perso                                │
- │ pro                                  │2026 · 07:30
- └──────────────────────────────────────┘
-                          │… quoted text (2 lines)
+ │ all                                  │, 2026 · 07:30  Bonjour, Voici le devi…
+ │ perso                                │2026 · 07:30
+ │ pro                                  │
+ └──────────────────────────────────────┘(2 lines)
+                          │
                           │
                           │
                           │

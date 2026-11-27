@@ -1,6 +1,6 @@
 # NiceMailer : l'interface terminal (TUI)
 
-*Version du 2026-11-26*
+*Version du 2026-11-27 (après la revue de l'implémentation, `revue-tui.md`)*
 
 ## 1. Objet
 
@@ -77,7 +77,7 @@ Reprend, en asynchrone, ce que fait `Client` de `crates/nm-cli/src/main.rs` :
 - **noyau absent** : l'erreur dit comment le démarrer (`nicemailer core start`, ou `make core` en développement) ; démarrer le noyau par launchd est laissé à une option explicite, `nicemailer-tui --start-core`, qui réutilise la logique de `core_agent.rs` déplacée dans `nm-client` ;
 - erreurs typées (`ClientError`) qui gardent `code`, `message` et `data` du JSON-RPC, avec les raisons `nm_api::reason`.
 
-Le CLI garde son client synchrone jusqu'à la phase 7, qui le fait passer par `nm-client` (une façade bloquante, `nm_client::blocking`, sur un runtime tokio à un thread).
+Le CLI garde son client synchrone jusqu'à la phase 7, qui le fait passer par `nm-client` (une façade bloquante, `nm_client::blocking`, sur un runtime tokio à un thread). Le délai de 30 s par appel (section 10) est celui de la TUI : la façade du CLI attend sans délai, comme le CLI l'a toujours fait (une sonde d'un serveur lent, un ramasse-miettes du stockage brut, une exécution d'IA dépassent 30 s). `nm-client` écrit les requêtes d'un client dans l'ordre où il les émet (le noyau répond aux méthodes ordonnées d'une connexion dans l'ordre de lecture) et transmet toutes les notifications, même celles d'un noyau plus récent (`nicemailer watch` les imprime telles quelles).
 
 ### 5.3 `nm-tui` : boucle et état
 
@@ -127,7 +127,9 @@ Un terminal ne reçoit pas ⌘. La traduction est une fonction pure de `nm-tui` 
 
 ### 6.3 Touches ambiguës sans améliorations clavier
 
-Sans le protocole de kitty, un terminal envoie le même octet pour certaines paires : `ctrl-i` et Tab, `ctrl-m` et Entrée, `ctrl-h` et ⌫, `ctrl-shift-c` et `ctrl-c`, et selon crossterm `ctrl-j` et Entrée (à vérifier en phase 2 : `message.next` est lié à `ctrl-j`). La règle : la touche nommée (Tab, Entrée, ⌫) gagne ; l'action de la paire perd cette touche dans ce terminal, et l'aide le montre. Un test couvre chaque paire.
+Sans le protocole de kitty, un terminal envoie les mêmes octets pour certaines paires : `ctrl-i` et `ctrl-tab` comme Tab ; `ctrl-m`, `shift-enter` et `ctrl-enter` comme Entrée, et donc `alt-shift-enter` comme `alt-enter` ; `ctrl-h` et `shift-backspace` comme ⌫ ; tout `ctrl-shift-<lettre>` comme `ctrl-<lettre>` ; `shift-space` comme espace ; `alt-esc` comme Échap. `ctrl-j` et Entrée restent distincts (vérifié en phase 0 : crossterm lit `0x0A` comme `ctrl-j` en mode brut). La règle : l'autre touche gagne ; l'action perd cette touche dans ce terminal, et l'aide la marque (seulement dans un tel terminal). Un test couvre chaque paire.
+
+Conséquence pour la réponse : dans Terminal.app, `alt-shift-enter` (choisir le rangement puis envoyer) arrive comme `alt-enter` et envoie avec le rangement par défaut. L'écran de réponse a donc un champ « After » (après l'Objet) où Entrée choisit le rangement sans envoyer ; `docs/tui.md` le dit.
 
 ### 6.4 Afficher les touches
 
@@ -202,9 +204,10 @@ Comme le thème geek (`docs/geek-ui.md`, « Layout ») :
 
 - `subscribe` après `hello`. `ThreadChanged` dont un `folder_id` est listé, `FolderChanged`, `MessageChanged` de la conversation ouverte : rechargement de la partie concernée.
 - **Regroupement** : les événements reçus dans une fenêtre de 50 ms sont fusionnés en un seul rechargement par liste ou conversation, pour qu'une synchronisation de 10 000 mails ne fasse pas 10 000 appels.
-- Rechargement de la liste : la page autour de la sélection, en gardant le mail sélectionné à sa place à l'écran s'il est encore là, sinon le successeur (7.2).
+- Rechargement de la liste : toutes les lignes déjà chargées sont redemandées (pages de 200, l'API étant à curseur, « la page autour de la sélection » n'est pas demandable), puis remplacent la liste d'un coup ; le mail sélectionné garde sa place s'il est encore là, sinon le successeur (7.2). Un rechargement en cours n'est pas relancé par de nouveaux événements : il est refait à sa fin.
 - `ResyncRequired` ou trou dans les numéros : tout recharger (comptes, dossiers, liste, conversation ouverte).
-- `ImportProgress` : la progression dans la barre, comme l'app (« Importing Inbox: 12,300 of 44,829 »).
+- `SyncProgress` : la progression de la synchronisation dans la barre, comme l'app (« Importing Inbox: 12,300 of 44,829 », puis « Downloading mails: 41,429 left ») ; une activité sans nouvelle depuis 30 s est terminée. `ImportProgress` (import mbox) : « Importing <fichier>: N mails ».
+- Rechargement : seuls les événements qui concernent la liste affichée (un `folder_id` listé, une conversation de la liste) ou la conversation ouverte rechargent quelque chose ; `FolderChanged` recharge les compteurs des dossiers. Une recherche en cours est relancée, pas remplacée par la liste du dossier. Une reconnexion avec rejeu (`replayed`) ne recharge que ce qui était en vol.
 - `AccountError` : le message dans la barre, une fois.
 
 ### 8.5 Réponse
@@ -227,11 +230,12 @@ alt-enter send · e edit body · tab next field · esc keep · alt-esc discard
 - La ligne des commandes rappelle toujours les touches en vigueur (après traduction et `keymap.toml`).
 - **Champs** : De (sélecteur des adresses d'envoi, `alt-f`, `reponse.md` section 4 ter), À, Cc, Cci (affichée si elle a des adresses ou par `alt-b`), Objet, Corps. Tab / shift-Tab passent d'un champ à l'autre. Les lignes d'adresse suivent `reponse.md` (« Édition des destinataires et de l'objet ») : `enter`, `,` et `;` font une adresse du texte (`parse_addresses`), ⌫ dans une ligne vide reprend la dernière adresse sélectionnée, suggestions `suggest_recipients` dès la première lettre (8 au plus, `down` / `up`, `enter`), une adresse n'est qu'à un endroit.
 - **Corps** : `e` (ou Entrée sur le champ Corps) ouvre l'éditeur. À l'ouverture d'une réponse, l'éditeur s'ouvre **aussitôt** sur le corps proposé : on écrit d'abord, on vérifie les en-têtes ensuite. Pour un nouveau mail (`c`), l'écran s'ouvre sur À.
-- **Éditeur** : `$VISUAL`, sinon `$EDITOR`, sinon `vi` ; la commande est découpée comme un shell le ferait (`shell-words`), pour accepter `code --wait` ou `hx`. La TUI rend le terminal (sortie de l'écran alternatif, mode normal), lance l'éditeur sur un fichier `<id>.txt` d'un dossier privé `tui-drafts/` (`0700`, fichier `0600`) à côté de `tui-state.json`, attend sa fin, reprend le terminal et redessine.
-- **Enregistrement** : à la sortie de l'éditeur, si le texte a changé, `create_draft` (première fois) ou `update_draft` avec la révision connue ; un en-tête est enregistré quand on quitte son champ. Écart assumé avec l'app : pas d'enregistrement à chaque pause de frappe, puisque la frappe a lieu dans un autre programme. Le fichier n'est effacé qu'après la réponse positive du noyau.
+- **Éditeur** : `$VISUAL`, sinon `$EDITOR`, sinon `vi` ; la commande est découpée comme un shell le ferait (`shell-words`), pour accepter `code --wait` ou `hx`. La TUI rend le terminal (sortie de l'écran alternatif, mode normal), lance l'éditeur sur un fichier d'un dossier privé `tui-drafts/` (`0700`, fichier `0600`) du **dossier de données** (un brouillon appartient à une base ; décidé à la revue, au lieu de « à côté de `tui-state.json` »), attend sa fin, reprend le terminal et redessine. Le fichier porte l'id du brouillon, ou, avant que le brouillon existe, ce à quoi il répond (`reply_all-1234.txt`, `forward-1234.txt`, `new.txt` pour un nouveau mail) : un texte retrouvé ne revient que dans son brouillon ou la même réponse. Pendant l'éditeur, la TUI cesse de lire le terminal (sinon crossterm prendrait les premières frappes).
+- **Enregistrement** : à la sortie de l'éditeur, si le texte diffère de celui que le noyau a, `create_draft` (première fois) ou `update_draft` avec la révision connue ; sinon rien, et le fichier est effacé. Un en-tête est enregistré quand on quitte son champ. Écart assumé avec l'app : pas d'enregistrement à chaque pause de frappe, puisque la frappe a lieu dans un autre programme. Le fichier n'est effacé qu'après la réponse positive du noyau (ou l'abandon du brouillon), jamais par Échap.
+- **Lignes** : l'Objet et les lignes d'adresse ont un curseur et les actions de `line_edit` ; les majuscules et les accents sont tapés tels quels ; un collage (collage « bracketed » du terminal) arrive d'un bloc, et dans une ligne d'adresse il est aussitôt lu par `parse_addresses`.
 - **Rien n'est perdu** : si la TUI ou le noyau tombe pendant l'édition, le fichier reste. À la réouverture de ce brouillon (ou au démarrage, pour un fichier orphelin), un fichier plus récent que le brouillon est proposé : « Unsaved text from <date> found: y restore · n discard ». Une révision refusée (le brouillon a changé ailleurs, `brouillons.md` section 8) garde le fichier et le dit ; la TUI ne l'écrase pas.
 - **Brouillon mis en forme** (`body_format = html`, écrit dans l'app) : ouvert en lecture seule, la barre dit « Formatted draft: edit it in the app ». Les en-têtes restent modifiables, l'envoi possible.
-- **Envoi** : `alt-enter` (`compose.send`) fait d'abord une adresse du texte encore tapé, puis `send_draft` avec la dernière révision et le corps ; `alt-shift-enter` ouvre le choix du rangement (`reponse.md`, section 8) puis envoie. Retour au mail ; la barre dit « Sending in 5 s · z to cancel » ; `z` appelle `cancel_send` et rouvre l'écran. Un refus (`CANNOT_SEND`, pas de destinataire) laisse l'écran ouvert avec la raison.
+- **Envoi** : `alt-enter` (`compose.send`) fait d'abord une adresse du texte encore tapé, puis `send_draft` avec la dernière révision et le corps ; `alt-shift-enter` ouvre le choix du rangement (`reponse.md`, section 8) puis envoie. Jusqu'à la réponse du noyau, les touches de l'écran attendent (« Sending… ») : Échap fermerait un brouillon en partance. Retour au mail ; la barre dit « Sending in 5 s · z to cancel » ; `z` appelle `cancel_send` et rouvre l'écran. Un refus (`CANNOT_SEND`, pas de destinataire) laisse l'écran ouvert avec la raison. `r` sur un mail dont la réponse est dans son délai (`state = "sending"`) ne la rouvre pas : la barre le dit, `z` l'annule (comme l'app).
 - **Échap** : `close_draft`, retour au mail. **Abandon** : `alt-esc` (`discard_draft`) ; `z` le restaure pendant la session (texte gardé en mémoire, `prepare_draft` avec `body`). Une proposition quittée sans rien écrire ne laisse rien : « Nothing written: no draft kept ».
 - Dans Drafts, Entrée ou `r` rouvre le brouillon.
 
@@ -268,7 +272,7 @@ Exigence : chaque fonction de la TUI est testée deux fois, dans la même modifi
 2. **Scénarios scriptés** (`make tui-test`, `scripts/tui-test.sh`) : fichiers `crates/nm-tui/tests/scenarios/*.tuiscript`, joués par `nicemailer-tui --script <fichier> --data-dir <dossier>` contre un **vrai noyau** lancé sur une base temporaire remplie par `nicemailer seed`. Le mode script dessine dans un `TestBackend` (aucun terminal réel, aucune frappe envoyée à une fenêtre de l'utilisateur), joue les touches, attend les états (`wait list.count >= 10`), vérifie l'état (`expect selected.subject = "…"`) et enregistre des instantanés de l'écran (`snapshot quarantine-targets`) à regarder quand la modification est visuelle. Même esprit que `apps/NiceMailer/UITests/*.uiscript` ; l'état exposé est documenté dans `docs/testing.md`.
 3. **Mesure** : un test `#[ignore]` (lancé par `make bench`) vérifie l'objectif de la section 2 sur 100 000 conversations.
 
-Le dossier temporaire de chaque scénario est un dossier neuf créé par le script (`mktemp -d`), jamais effacé à partir d'une variable (règle du dépôt).
+Le dossier temporaire de chaque scénario est un dossier neuf créé par le script (`mktemp -d` dans `/tmp`), jamais effacé à partir d'une variable (règle du dépôt) : il n'est pas effacé du tout, macOS vide `/tmp` ; chaque exécution écrit ses résultats dans un dossier neuf (`target/tui-test/run-…`, et `latest`). Le mode script n'écrit jamais `tui-state.json` et retire `VISUAL` de l'environnement (l'éditeur factice seul s'ouvre).
 
 ## 12. Documentation
 

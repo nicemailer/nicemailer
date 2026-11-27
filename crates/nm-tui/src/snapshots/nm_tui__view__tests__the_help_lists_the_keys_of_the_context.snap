@@ -1,48 +1,49 @@
 ---
 source: crates/nm-tui/src/view.rs
+assertion_line: 1095
 expression: out
 ---
  ●  07:30    Alice    À propos d…│À propos du devis pour la rénovation
-    07:30   ┌ ? ──────────────────────────────────────────────────────────────────────┐
- ●  07:30   │Keys                                                                     │
-            │j down         Next mail                                                 │ demandé.
-            │k up           Previous mail                                             │
-            │ctrl-d         Half page down                                            │
-            │ctrl-u         Half page up                                              │
-            │ctrl-j         Next message                                              │
-            │ctrl-k         Previous message                                          │
-            │enter          Open                                                      │
-            │space          Open / page down                                          │
-            │ctrl-f         Page down                                                 │
-            │ctrl-b         Page up                                                   │
-            │shift-t        Unfold / fold all                                         │
-            │h              Text / HTML                                               │
-            │m              Move to…                                                  │
-            │d              Done (archive)                                            │
-            │u              Read / unread                                             │
-            │shift-u        Mark read                                                 │
-            │shift-i        Flag                                                      │
-            │shift-j        Mark and go down                                          │
-            │shift-k        Mark and go up                                            │
-            │r              Reply to all                                              │
-            │c              New mail                                                  │
-            │/              Search…                                                   │
-            │f              Filter…                                                   │
-            │@              Accounts…                                                 │
-            │l              picker links                                              │
-            │ctrl-c         sender card_or_copy                                       │
-            │t              picker tag                                                │
-            │v              View…                                                     │
-            │alt-a          Mark all                                                  │
-            │;              Go to folder…                                             │
-            │?              Help                                                      │
-            │z              Undo                                                      │
-            │q              Quit                                                      │
-            │ctrl-alt-f     window full_screen                                        │
-            │alt-r          Reload                                                    │
-            │                                                                         │
-            │* needs a terminal with the kitty keyboard protocol                      │
-            │On macOS, set Option as Meta key in your terminal (Terminal.app, iTerm2) │
-            └─────────────────────────────────────────────────────────────────────────┘
+ ┌ ? ─────────────────────────────────────────────────────────────────────────────────────────────┐
+ │Keys                                                                                            │
+ │On macOS, set Option as Meta key in your terminal (Terminal.app, iTerm2) so alt- keys arrive    │
+ │                                                                                                │
+ │j down         Next mail                        shift-k        Mark and go up                   │
+ │k up           Previous mail                    r              Reply to all                     │
+ │ctrl-d         Half page down                   shift-r        Reply to sender                  │
+ │ctrl-u         Half page up                     shift-f        Forward                          │
+ │ctrl-j         Next message                     c              New mail                         │
+ │ctrl-k         Previous message                 shift-s        Skip the quoted text             │
+ │enter          Open                             /              Search…                          │
+ │space          Open / page down                 f              Filter…                          │
+ │ctrl-f         Page down                        @              Accounts…                        │
+ │ctrl-b         Page up                          l              Attachments…                     │
+ │shift-t        Unfold / fold all                ctrl-c         Copy the sender's address        │
+ │h              Text / HTML                      v              View…                            │
+ │m              Move to…                         alt-a          Mark all                         │
+ │d              Done (archive)                   ;              Go to folder…                    │
+ │u              Read / unread                    ?              Help                             │
+ │shift-u        Mark read                        z              Undo                             │
+ │shift-i        Flag                             q              Quit                             │
+ │shift-j        Mark and go down                 alt-r          Reload                           │
+ └────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
                                  │
  ; Inbox                                                                                         ?

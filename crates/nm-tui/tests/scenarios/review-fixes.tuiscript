@@ -1,0 +1,45 @@
+# The fixes of the review (revue-tui.md): capitals, quotes, the After field,
+# a paste in a recipient line.
+wait connection = "connected"
+wait list.count >= 10
+# Capitals are typed as capitals (the search line).
+key /
+key F
+key a
+key c
+key t
+key u
+key r
+key E
+expect overlay.query = "FacturE"
+key esc
+expect overlay = "none"
+# T shows the quotes (and every message), T again hides them.
+wait reader.loaded = true
+key T
+expect status = "Quoted text shown"
+snapshot quotes-shown
+key T
+expect status = "Quoted text hidden"
+# The reply: the fake editor writes, the draft is created.
+key r
+wait compose.draft_id != 0
+expect compose.field = "Body"
+# Body → After: Enter chooses the filing, without sending.
+key shift-tab
+expect compose.field = "After"
+key enter
+expect overlay.menu = "after_choose"
+key w
+expect compose.after_send = "waiting"
+expect sending = null
+# A paste in Cc makes its addresses at once.
+key shift-tab
+key shift-tab
+expect compose.field = "Cc"
+paste "bob@example.org,\ncarol@example.org"
+wait compose.cc = 2
+snapshot after-and-paste
+# Esc keeps the draft.
+key esc
+expect compose = null

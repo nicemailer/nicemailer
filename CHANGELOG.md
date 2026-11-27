@@ -22,6 +22,7 @@ How to write it:
 - **Terminal:** In `nicemailer-tui`, search (`/`) and filter by attributes (`f`, with the chips in the status bar), and handle attachments: open (`l` then Enter) or save to Downloads (`alt-enter`), copy an address (`ctrl-c`, OSC 52 over SSH).
 - **Terminal:** In `nicemailer-tui`, reply (`r` `R` `F` `c`): the reply screen with the headers and suggestions, the body in your `$VISUAL` / `$EDITOR`, send (`alt-enter`) with the 5 s cancellation (`z`), filing after sending (`alt-shift-enter`), keep on Esc, abandon (`alt-esc`) and restore (`z`), and drafts reopened from Drafts — unsaved texts are recovered from `tui-drafts/` after a crash.
 - **Terminal:** `nicemailer-tui` is in the app bundle (`Contents/Helpers/`), signed `eu.nicemailer.tui`, which the core accepts as a client.
+- **Terminal:** In `nicemailer-tui`, the reader wraps the text to its width and scrolls by screens, `T` shows the hidden quotes and `S` skips them, links are clickable in terminals that support it (OSC 8), dates are in your time zone, the status bar follows the synchronization, the text lines of the reply have a cursor and accept a paste, the After field chooses the filing without sending, and `ctrl-z` suspends like vim.
 
 ## 0.3.0 — 2026-11-26
 

@@ -9,7 +9,10 @@
 use nm_api::{AddressView, AfterSend, DraftKind, DraftView, SenderView};
 
 /// The fields of the reply screen, in `tab` order (reponse.md, section 6:
-/// From, To, Cc, Cci when shown, Subject, body).
+/// From, To, Cc, Cci when shown, Subject, body). `After`, the filing after
+/// sending, is a field of the terminal: Enter on it chooses the filing,
+/// which `alt-shift-enter` does in a terminal with the kitty protocol — in
+/// one without, that key arrives as `alt-enter` and sends (section 6.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposeField {
     From,
@@ -17,6 +20,7 @@ pub enum ComposeField {
     Cc,
     Bcc,
     Subject,
+    After,
     Body,
 }
 
@@ -28,38 +32,33 @@ impl ComposeField {
             ComposeField::Cc => "Cc",
             ComposeField::Bcc => "Bcc",
             ComposeField::Subject => "Subject",
+            ComposeField::After => "After",
             ComposeField::Body => "Body",
         }
     }
     pub fn is_address(self) -> bool {
         matches!(self, ComposeField::To | ComposeField::Cc | ComposeField::Bcc)
     }
-    /// The next field, in a loop; Bcc only when it is shown.
+    /// The fields in `tab` order; Bcc only when it is shown.
+    fn order(show_bcc: bool) -> Vec<ComposeField> {
+        let mut v = vec![ComposeField::From, ComposeField::To, ComposeField::Cc];
+        if show_bcc {
+            v.push(ComposeField::Bcc);
+        }
+        v.extend([ComposeField::Subject, ComposeField::After, ComposeField::Body]);
+        v
+    }
+
+    /// The next field, in a loop.
     pub fn next(self, show_bcc: bool) -> ComposeField {
-        let order = |show_bcc: bool| -> Vec<ComposeField> {
-            let mut v = vec![ComposeField::From, ComposeField::To, ComposeField::Cc];
-            if show_bcc {
-                v.push(ComposeField::Bcc);
-            }
-            v.push(ComposeField::Subject);
-            v.push(ComposeField::Body);
-            v
-        };
-        let v = order(show_bcc);
+        let v = Self::order(show_bcc);
         let i = v.iter().position(|f| *f == self).unwrap_or(0);
         v[(i + 1) % v.len()]
     }
+
+    /// The previous field, in a loop.
     pub fn prev(self, show_bcc: bool) -> ComposeField {
-        let order = |show_bcc: bool| -> Vec<ComposeField> {
-            let mut v = vec![ComposeField::From, ComposeField::To, ComposeField::Cc];
-            if show_bcc {
-                v.push(ComposeField::Bcc);
-            }
-            v.push(ComposeField::Subject);
-            v.push(ComposeField::Body);
-            v
-        };
-        let v = order(show_bcc);
+        let v = Self::order(show_bcc);
         let i = v.iter().position(|f| *f == self).unwrap_or(0);
         v[(i + v.len() - 1) % v.len()]
     }
@@ -100,6 +99,16 @@ pub struct ComposeState {
     /// The quote header sent with `prepare_draft` (kept to recreate the
     /// draft after an abandon).
     pub quote_header: String,
+    /// The cursor in the line of the active field (the subject, or the text
+    /// typed in a recipient line), in characters (`line.rs`).
+    pub cursor: usize,
+    /// A send is being handed to the core (`send_draft`, or the save or
+    /// the address commit before it): the screen's keys wait for the answer
+    /// — Esc then would close a draft that is leaving.
+    pub sending: bool,
+    /// The core refused a save because the draft changed elsewhere
+    /// (`brouillons.md`, section 8): the local file is kept.
+    pub conflict: bool,
 }
 
 impl ComposeState {
@@ -128,6 +137,25 @@ impl ComposeState {
             quote_header,
             draft,
             field: ComposeField::Body,
+            cursor: 0,
+            sending: false,
+            conflict: false,
+        }
+    }
+
+    /// Moves to `field`, the cursor at the end of its line.
+    pub fn focus(&mut self, field: ComposeField) {
+        self.field = field;
+        self.cursor = crate::line::len(self.field_text());
+    }
+
+    /// The text of the active line: the subject, or what is typed in a
+    /// recipient line (empty for the other fields).
+    pub fn field_text(&self) -> &str {
+        match self.field {
+            ComposeField::Subject => &self.subject,
+            f if f.is_address() => self.line(f).1,
+            _ => "",
         }
     }
 
@@ -188,12 +216,19 @@ impl ComposeState {
         }
     }
 
-    /// The file the editor edits for this draft, in `tui-drafts/` next to
-    /// `tui-state.json` (section 8.5): named by the draft's id, `new` for a
-    /// proposal.
+    /// The name of the file of this draft, without `.txt`: its id once it
+    /// exists; for a proposal (`id` 0), what it answers — `reply_all-1234`,
+    /// `forward-1234` — or `new` for a new mail. An unsaved text found at
+    /// startup is restored into the same draft or the same proposal, never
+    /// into another reply (section 8.5).
+    pub fn file_stem(&self) -> String {
+        proposal_stem(self.draft.id, self.kind, self.reply_to)
+    }
+
+    /// The file the editor edits for this draft, in `tui-drafts/` (0700,
+    /// files 0600) inside the data directory (section 8.5).
     pub fn body_file_path(&self, drafts_dir: &std::path::Path) -> std::path::PathBuf {
-        let name = if self.draft.id == 0 { "new".to_string() } else { format!("{}", self.draft.id) };
-        drafts_dir.join(format!("{name}.txt"))
+        drafts_dir.join(format!("{}.txt", self.file_stem()))
     }
 
     /// Whether anything was written worth keeping: a body different from
@@ -216,6 +251,23 @@ impl ComposeState {
 /// The line introducing the quotation, written by the client in its
 /// language (CreateDraftParams.quote_header): "On Nov 25, 2026, at 2:00 PM,
 /// Bob <bob@x.fr> wrote:". The TUI is English-only in v1.
+/// See [`ComposeState::file_stem`].
+pub fn proposal_stem(id: i64, kind: DraftKind, reply_to: Option<i64>) -> String {
+    if id != 0 {
+        return id.to_string();
+    }
+    let kind = match kind {
+        DraftKind::ReplyAll => "reply_all",
+        DraftKind::ReplySender => "reply_sender",
+        DraftKind::Forward => "forward",
+        DraftKind::New => return "new".to_string(),
+    };
+    match reply_to {
+        Some(m) => format!("{kind}-{m}"),
+        None => kind.to_string(),
+    }
+}
+
 pub fn quote_header(from_name: Option<&str>, from_addr: Option<&str>, date_sent: Option<i64>) -> String {
     let who = match (from_name, from_addr) {
         (Some(n), Some(a)) => format!("{n} <{a}>"),

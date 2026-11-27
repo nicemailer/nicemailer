@@ -119,3 +119,42 @@ pub const UNSAVED_RESTORED: &str = "Unsaved text restored";
 pub const UNSAVED_KEPT: &str = "Unsaved text kept for when the draft reopens";
 /// A draft written in the app's formatted mode is read-only here (8.5).
 pub const FORMATTED_DRAFT: &str = "Formatted draft: edit it in the app";
+/// `h` over SSH: the browser is on the Mac's screen (section 9).
+pub const HTML_LOCAL_ONLY: &str = "HTML view is only available on this Mac";
+/// `h`: the HTML of the mail went to the browser (section 7.3).
+pub const HTML_OPENED: &str = "HTML opened in the browser";
+/// `h` on a mail without an HTML part.
+pub const NO_HTML: &str = "No HTML part";
+/// A key while a send is being handed to the core: the reply screen waits
+/// for the answer (section 8.5).
+pub const SEND_IN_PROGRESS: &str = "Sending…";
+/// A reply already handed to the core and in its cancellation delay, found
+/// again by `r` (as the app says it).
+pub const REPLY_BEING_SENT: &str = "This reply is being sent · z to cancel";
+/// The draft changed elsewhere and the local text was kept: Esc keeps the
+/// file for the next opening (section 8.5).
+pub const UNSAVED_FILE_KEPT: &str = "The unsaved text stays in tui-drafts/ and is proposed when the draft reopens";
+/// The marks were dropped because the list changed (section 8.2).
+pub const MARKS_CLEARED: &str = "Marks removed: another list";
+/// Progress of the first synchronization of a folder (`SyncProgress`, the
+/// status bar of the app: "Importing Inbox: 12,300 of 44,829").
+pub fn importing_folder(folder: &str, done: u64, total: u64) -> String {
+    format!("Importing {folder}: {} of {}", crate::text::thousands(done), crate::text::thousands(total))
+}
+/// The same, for a folder not known yet (a new account).
+pub fn importing_mails(done: u64, total: u64) -> String {
+    format!("Importing mails: {} of {}", crate::text::thousands(done), crate::text::thousands(total))
+}
+/// The bodies left to download (`SyncProgress`, stage `bodies`).
+pub fn downloading_left(left: u64) -> String {
+    format!("Downloading mails: {} left", crate::text::thousands(left))
+}
+/// An mbox import in progress (`ImportProgress`).
+pub fn importing_file(file: &str, imported: u64) -> String {
+    format!("Importing {file}: {} mails", crate::text::thousands(imported))
+}
+/// The help line of the quoted text a key unfolds (section 7.3).
+pub const QUOTES_SHOWN: &str = "Quoted text shown";
+pub const QUOTES_HIDDEN: &str = "Quoted text hidden";
+/// `S` with no quote further down (section 7.3).
+pub const NO_MORE_QUOTES: &str = "No more quoted text";

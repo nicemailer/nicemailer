@@ -10,7 +10,7 @@
 
 use nm_api::ThreadFilter;
 
-use crate::text::{civil_from_days, days_from_civil};
+use crate::text::civil_from_days;
 
 /// One attribute of the selector that takes a value in a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -340,7 +340,8 @@ pub fn parse_date_bound(s: &str) -> Option<(bool, i64)> {
         },
     };
     let (y, m, d) = parse_iso_date(rest)?;
-    Some((is_before, days_from_civil(y, m, d) * 86_400))
+    // Local midnight: a day of the user's calendar, as in the app.
+    Some((is_before, crate::text::local_midnight(y, m, d)))
 }
 
 /// `YYYY-MM-DD` (also `/` or `.` separators), a real calendar day.
@@ -434,7 +435,8 @@ pub fn chips(filter: &ThreadFilter) -> Vec<String> {
 
 /// `YYYY-MM-DD` of a Unix time (UTC), for the chips.
 pub fn iso_date(unix: i64) -> String {
-    let days = unix.div_euclid(86_400);
+    // The day of the user's calendar the bound starts.
+    let days = (unix + crate::text::utc_offset(unix)).div_euclid(86_400);
     let (y, m, d) = civil_from_days(days);
     format!("{y:04}-{m:02}-{d:02}")
 }
@@ -442,6 +444,7 @@ pub fn iso_date(unix: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::days_from_civil;
 
     #[test]
     fn ranking_follows_the_four_rules_of_the_app() {
@@ -496,6 +499,9 @@ mod tests {
 
     #[test]
     fn date_bounds_parse_iso_dates() {
+        // The tests read dates in UTC (every test that forces the zone
+        // forces this same one).
+        crate::text::set_utc_offset(Some(0));
         let (before, unix) = parse_date_bound("2026-10-01").unwrap();
         assert!(!before);
         assert_eq!(unix, days_from_civil(2026, 10, 1) * 86_400);

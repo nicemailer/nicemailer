@@ -1,15 +1,16 @@
 ---
 source: crates/nm-tui/src/view.rs
+assertion_line: 1041
 expression: out
 ---
 perso              ●  07:30    Ali… À propos…│À propos du devis pour la rénovation
  Inbox (2)            07:30    Ali… la réuni…│Inbox
  Archive (2)       ●  07:30    Ali… Question…│
-                                             │Alice · Nov 26, 2026 · 07:30  Bonjour, Voici le devis
-                                             │demandé.
+                                             │Alice · Nov 26, 2026 · 07:30  Bonjour, Voici le devis…
                                              │Moi · Nov 26, 2026 · 07:30
                                              │Merci !
                                              │… quoted text (2 lines)
+                                             │
                                              │
                                              │
                                              │

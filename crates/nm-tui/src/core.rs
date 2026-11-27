@@ -30,9 +30,25 @@ pub trait Core: Send + Sync + 'static {
     fn is_dead(&self) -> bool;
 }
 
+/// One call queued for the dispatcher task of [`ClientCore`].
+struct Queued {
+    request: u64,
+    method: &'static str,
+    params: Value,
+    respond: mpsc::Sender<Input>,
+}
+
 /// The real core, over [`nm_client::Client`].
+///
+/// The calls go through one dispatcher task, which *writes* them to the
+/// socket in the order `update` produced them, then waits for each answer on
+/// a task of its own. The core answers the ordered methods of a connection
+/// in the order it reads them, so `update_draft` then `close_draft` (Esc on
+/// the reply screen) can never be swapped — which a task per call, racing
+/// for the socket, allowed.
 pub struct ClientCore {
     client: nm_client::Client,
+    queue: mpsc::UnboundedSender<Queued>,
 }
 
 impl ClientCore {
@@ -40,47 +56,69 @@ impl ClientCore {
     /// events, replaying from `since` when given.
     pub async fn connect(data_dir: &std::path::Path, since: Option<Position>) -> Result<(ClientCore, nm_api::SubscribeResult), nm_client::ClientError> {
         let client = nm_client::Client::connect_once(data_dir, "tui").await?;
-        let mut core = ClientCore { client };
+        // Rust note: an unbounded channel never makes the sender wait, so
+        // `Core::call`, a plain (not async) function, can queue at once; the
+        // queue stays short, `update` produces a handful of calls per input.
+        let (queue, mut rx) = mpsc::unbounded_channel::<Queued>();
+        let dispatcher = client.clone();
+        tokio::spawn(async move {
+            while let Some(q) = rx.recv().await {
+                let Queued { request, method, params, respond } = q;
+                match dispatcher.send(method, params).await {
+                    Ok(call) => {
+                        tokio::spawn(async move {
+                            let result = call.wait(Some(nm_client::CALL_TIMEOUT)).await.map_err(to_rpc);
+                            let _ = respond.send(Input::Response { request, result }).await;
+                        });
+                    }
+                    Err(e) => {
+                        let _ = respond.send(Input::Response { request, result: Err(to_rpc(e)) }).await;
+                    }
+                }
+            }
+        });
+        let mut core = ClientCore { client, queue };
         let position = core.subscribe(since).await?;
         Ok((core, position))
     }
 
-    /// `subscribe`, with the last position when reconnecting.
+    /// `subscribe`, with the last position when reconnecting. After a
+    /// replay, the position the client stands at is `since` (the replayed
+    /// events, read next, move it forward); otherwise the core's.
     pub async fn subscribe(&mut self, since: Option<Position>) -> Result<nm_api::SubscribeResult, nm_client::ClientError> {
         let result: nm_api::SubscribeResult = self
             .client
-            .call(method::SUBSCRIBE, SubscribeParams { since })
+            .call(method::SUBSCRIBE, SubscribeParams { since: since.clone() })
             .await?;
-        if let Some(position) = result.clone().into_position() {
-            self.client.set_last_position(position);
-        }
+        let position = match since {
+            Some(since) if result.replayed => since,
+            _ => Position { epoch: result.epoch.clone(), seq: result.seq },
+        };
+        self.client.set_last_position(position);
         Ok(result)
     }
 }
 
-/// The position of a `subscribe` answer, as a [`Position`].
-trait IntoPosition {
-    fn into_position(self) -> Option<Position>;
-}
-
-impl IntoPosition for nm_api::SubscribeResult {
-    fn into_position(self) -> Option<Position> {
-        Some(Position { epoch: self.epoch, seq: self.seq })
+/// A client error as the `RpcError` the state shows: an RPC error keeps its
+/// code and data; the rest (closed, timeout, maintenance) its message.
+fn to_rpc(e: nm_client::ClientError) -> nm_api::RpcError {
+    match e.rpc() {
+        Some(rpc) => rpc,
+        None => nm_api::RpcError { code: -1, message: e.to_string(), data: None },
     }
 }
 
 impl Core for ClientCore {
     fn call(&self, request: u64, method: &'static str, params: Value, respond: mpsc::Sender<Input>) {
-        let client = self.client.clone();
-        // Rust note: `tokio::spawn` runs the call on its own task, so several
-        // calls are in flight on one connection while the loop keeps drawing.
-        tokio::spawn(async move {
-            let result = client.call_value(method, params).await.map_err(|e| match e.rpc() {
-                Some(rpc) => rpc,
-                None => nm_api::RpcError { code: -1, message: e.to_string(), data: None },
+        if let Err(mpsc::error::SendError(q)) = self.queue.send(Queued { request, method, params, respond }) {
+            // The dispatcher is gone (the runtime is shutting down): the
+            // answer is an error, never a silent drop.
+            let respond = q.respond;
+            tokio::spawn(async move {
+                let error = nm_api::RpcError { code: -1, message: "connection closed by the core".into(), data: None };
+                let _ = respond.send(Input::Response { request, result: Err(error) }).await;
             });
-            let _ = respond.send(Input::Response { request, result }).await;
-        });
+        }
     }
 
     fn take_events(&mut self) -> Option<mpsc::Receiver<Event>> {
@@ -90,13 +128,10 @@ impl Core for ClientCore {
         let (tx, out) = mpsc::channel(nm_client::EVENTS_CAPACITY);
         tokio::spawn(async move {
             while let Some(v) = raw.recv().await {
-                match serde_json::from_value::<Event>(v) {
-                    Ok(e) => {
-                        if tx.send(e).await.is_err() {
-                            break;
-                        }
+                if let Ok(e) = serde_json::from_value::<Event>(v) {
+                    if tx.send(e).await.is_err() {
+                        break;
                     }
-                    Err(_) => {}
                 }
             }
         });

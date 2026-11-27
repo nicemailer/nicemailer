@@ -22,7 +22,7 @@ use nm_api::{
 use serde_json::{Value, json};
 
 use crate::keymap::{self, Keymap};
-use crate::keys::{Key, KeyCode, mods};
+use crate::keys::{Key, KeyCode};
 use crate::strings;
 
 /// What the screen shows at the top level.
@@ -132,6 +132,32 @@ pub struct ListState {
     pub filter: ThreadFilter,
     /// A search query (`/`, phase 4): results instead of the folder's list.
     pub query: Option<String>,
+    /// A refresh in progress (section 8.4): the rows asked again, page after
+    /// page, up to `refill_target`; they replace `items` at once when all are
+    /// in, so that the list never jumps back to its first page and the
+    /// successor of a mail that left is computed against the rows shown.
+    pub refill: Option<Vec<ThreadSummary>>,
+    pub refill_target: usize,
+    /// How many rows were dropped at the head of the list to keep it under
+    /// [`MAX_ROWS`] (section 7.2): going back above them reloads them.
+    pub dropped: usize,
+}
+
+/// The most rows the list keeps (section 7.2): beyond, the farthest from the
+/// selection (the head, since rows are added at the end) are forgotten, and
+/// asked again when the selection goes back up to them.
+pub const MAX_ROWS: usize = 5_000;
+
+/// How a list is (re)loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListLoad {
+    /// Another list (a folder, an account, a search left): its first page,
+    /// the first mail selected (section 7.2).
+    Open,
+    /// The same list again, after events or a move (section 8.4): every row
+    /// loaded so far is asked again, the selected mail keeps its place or
+    /// goes to its successor.
+    Refresh,
 }
 
 /// The conversation shown in the reader (section 7.3).
@@ -149,7 +175,9 @@ pub struct ReaderState {
     pub cursor: usize,
     /// Messages unfolded by hand, on top of the core's `expanded`.
     pub unfolded: BTreeSet<i64>,
-    /// Whether every message is unfolded (`reader.toggle_all`, `T`).
+    /// Whether every message is unfolded, quotes included
+    /// (`reader.toggle_all`, `T`: "show / hide quotes, signatures, folded
+    /// mails").
     pub all_unfolded: bool,
 }
 
@@ -159,19 +187,25 @@ pub struct ReaderState {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pending {
     Accounts,
-    Folders,
+    /// `list_folders`; `chain` goes on with the keymap and the list (the
+    /// startup and a resync), else only the folders are refreshed (their
+    /// counts after a `FolderChanged`).
+    Folders { chain: bool },
     Keymap,
     /// `generation` is the list's: a response of an older generation is
     /// dropped. `first_page` says whether the answer replaces the rows
-    /// (reload) or appends to them (next page).
-    List { generation: u64, first_page: bool },
+    /// (open) or appends to them (next page); `load` whether it opens a list
+    /// or refreshes it (a refresh collects its pages in `ListState::refill`).
+    List { generation: u64, first_page: bool, load: ListLoad },
     Thread { thread_id: i64 },
     Move { threads: Vec<(i64, Option<i64>)>, target: FolderRole },
     Seen { threads: Vec<i64>, seen: bool },
     Flagged { threads: Vec<i64>, flagged: bool },
     Undo { token: String },
-    /// `search` (`/`, section 8.3): the query, to drop a stale answer.
-    Search { query: String },
+    /// `search` (`/`, section 8.3): the query, to drop a stale answer;
+    /// `refresh` when the same search runs again after events (the
+    /// selection keeps its mail).
+    Search { query: String, refresh: bool },
     /// `get_attachment` (section 7.3): `open` asks to open the file with the
     /// default app (local); otherwise it is saved to ~/Downloads.
     Attachment { id: i64, filename: String, open: bool },
@@ -182,15 +216,23 @@ pub enum Pending {
     /// Drafts) follows as soon as the row exists.
     CreateDraft { kind: DraftKind, reply_to: Option<i64>, quote_header: String, send: bool, close: bool, after_send: Option<AfterSend> },
     /// `update_draft`: `then_send` chains the send after the save; the file
-    /// is deleted once the core has acknowledged its content.
-    UpdateDraft { then_send: Option<Option<AfterSend>>, delete_file: Option<String> },
+    /// is deleted once the core has acknowledged its content; `body` is the
+    /// body saved, which becomes the draft's known body.
+    UpdateDraft { then_send: Option<Option<AfterSend>>, delete_file: Option<String>, body: Option<String> },
+    /// `discard_draft`: the file of the draft, if any, goes once the core
+    /// has abandoned it (the text stays in memory for `z`).
+    Discard { delete_file: Option<String> },
     SendDraft { after_send: Option<AfterSend> },
-    CancelSend { id: i64, parked: Box<crate::compose::ComposeState> },
+    /// `cancel_send`; `parked` is the reply screen to reopen (`None` for a
+    /// reply found already in its delay by `r`).
+    CancelSend { id: i64, parked: Option<Box<crate::compose::ComposeState>> },
     /// `parse_addresses` on the pending text of an address line (8.5);
     /// `then` continues (send, or close) once the line is committed.
     Parse { field: crate::compose::ComposeField, then: Option<Box<ParseThen>> },
-    /// `suggest_recipients` from the typed text (8.5).
-    Suggest { field: crate::compose::ComposeField },
+    /// `suggest_recipients` from the typed text (8.5): `query` is the text
+    /// it was asked for, so that the answer for an older prefix, arriving
+    /// late, is dropped.
+    Suggest { field: crate::compose::ComposeField, query: String },
     /// `list_senders`, for the `alt-f` picker of the reply screen.
     Senders,
     Other,
@@ -202,7 +244,9 @@ pub enum Pending {
 pub struct SendingState {
     pub draft_id: i64,
     pub send_at: i64,
-    pub parked: Box<crate::compose::ComposeState>,
+    /// The reply screen to reopen on `z`; `None` when the send was found
+    /// already in its delay (`r` on a mail whose reply is leaving).
+    pub parked: Option<Box<crate::compose::ComposeState>>,
 }
 
 /// Which part of the screen the core's events dirtied; the events received in
@@ -236,6 +280,15 @@ pub struct PickerState {
     /// While editing the value of an attribute row (`f`): the attribute's
     /// key — the query line then holds the value, not a filter on the rows.
     pub editing: Option<String>,
+    /// The cursor in the query line, in characters (`line.rs`).
+    pub cursor: usize,
+}
+
+impl PickerState {
+    /// A picker on its rows, with an empty query.
+    pub fn new(kind: PickerKind, entries: Vec<(String, String)>) -> PickerState {
+        PickerState { kind, query: String::new(), entries, selected: 0, editing: None, cursor: 0 }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,6 +339,13 @@ pub enum ChoiceAction {
     OrphanFile { path: String },
 }
 
+/// A menu of the filing after sending (reponse.md, section 8): from
+/// `alt-shift-enter`, the choice sends; from the After field (reachable in
+/// any terminal, where `alt-shift-enter` may arrive as `alt-enter`), it only
+/// sets the filing.
+pub const AFTER_SEND_MENU: &str = "after_send";
+pub const AFTER_CHOOSE_MENU: &str = "after_choose";
+
 /// Everything that is displayed.
 pub struct State {
     pub screen: Screen,
@@ -328,12 +388,14 @@ pub struct State {
     pub compose: Option<crate::compose::ComposeState>,
     /// A send in its cancellation delay (section 8.5): `z` cancels it.
     pub sending: Option<SendingState>,
-    /// The draft files found in `tui-drafts/` at startup: (draft id from
-    /// the file name, path, mtime), to propose a recovery (section 8.5).
-    pub orphan_files: Vec<(i64, String, i64)>,
-    /// Unsaved texts read back from orphan files, by draft id (0: the next
-    /// new mail), applied when that draft opens (section 8.5).
-    pub orphan_bodies: HashMap<i64, String>,
+    /// The draft files found in `tui-drafts/` at startup: (file stem, path,
+    /// mtime), to propose a recovery (section 8.5). The stem names the draft
+    /// (`ComposeState::file_stem`): its id, or for a proposal its kind and
+    /// the message answered (`reply_all-1234`), `new` for a new mail.
+    pub orphan_files: Vec<(String, String, i64)>,
+    /// Unsaved texts read back from orphan files, by file stem, applied when
+    /// that draft (or that same proposal) opens (section 8.5).
+    pub orphan_bodies: HashMap<String, String>,
     /// The private directory of the draft files (`tui-drafts/`, 0700, files
     /// 0600), next to `tui-state.json` (section 8.5); the loop sets it from
     /// the data directory.
@@ -341,6 +403,19 @@ pub struct State {
     /// The "read after one second" rule (ui.md, "Lecture"): armed when a
     /// mail is selected and shown, disarmed when it is left before.
     pub read: Option<ReadState>,
+    /// The number of the last one-second timer armed: a timer that fires
+    /// carries its number, and only the last one counts.
+    timer_seq: u64,
+    /// Whether the terminal accepted the kitty keyboard protocol (set by the
+    /// loop): without it, some keys are ambiguous (section 6.3).
+    pub enhancements: bool,
+    /// The synchronizations in progress (`SyncProgress`), by account and
+    /// stage, for the status bar as in the app; `ticks` is the clock of the
+    /// last event, to forget a stage the core no longer speaks of.
+    pub sync: Vec<SyncActivity>,
+    /// The clock of the TUI in ticks of 50 ms (`Input::Tick`), for what
+    /// expires (the sync activities).
+    pub ticks: u64,
     /// The last `AccountError` shown, to show it once (section 8.4).
     last_account_error: Option<String>,
     /// The last keymap error shown, once (section 6.1).
@@ -357,14 +432,35 @@ pub struct State {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadState {
     pub thread_id: i64,
-    /// Whether the user selected this mail herself (j/k): an app-selected
+    /// Whether the user selected this mail themselves (j/k): an app-selected
     /// mail is only marked when the user leaves it after one second.
     pub by_user: bool,
-    pub ticks: u32,
+    /// The number of the timer armed for this mail: a timer of an earlier
+    /// selection, firing late, is ignored.
+    pub timer: u64,
     /// One second elapsed: the mail is marked when left (app-selected) or
     /// was marked at once (user-selected).
     pub due: bool,
 }
+
+/// One synchronization in progress (`SyncProgress`, the app's
+/// `SyncActivity`): one per account and stage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncActivity {
+    pub account_id: i64,
+    pub folder_id: Option<i64>,
+    /// `headers` or `bodies`.
+    pub stage: String,
+    pub done: u64,
+    pub total: u64,
+    /// `State::ticks` when it came.
+    pub at: u64,
+}
+
+/// Without an event for this long (in ticks of 50 ms: 30 s), a sync activity
+/// is taken as ended, as in the app (the core sends one every 250–500 ms
+/// while it works).
+pub const SYNC_STALE_TICKS: u64 = 600;
 
 /// One thing that happened.
 ///
@@ -378,12 +474,15 @@ pub enum Input {
     Response { request: u64, result: Result<Value, RpcError> },
     /// An event pushed by the core.
     Event(Event),
-    /// The clock tick: 50 ms in the real loop, sent by hand in the tests. The
-    /// window that merges the events (section 8.4), and the clock of the
-    /// "read after one second" rule.
+    /// The clock tick: 50 ms in the real loop, sent by hand in the tests: the
+    /// window that merges the events (section 8.4).
     Tick,
-    /// A timer armed by an `Effect::Timer` fired (the one-second read rule).
-    Timer,
+    /// A timer armed by an `Effect::Timer` fired (the one-second read rule),
+    /// with the number it was armed with.
+    Timer(u64),
+    /// Text pasted in the terminal (bracketed paste): typed into the line
+    /// that has the keys, at once, rather than key by key.
+    Paste(String),
     /// A (re)connection succeeded and the subscription is in place;
     /// `position` is where the event stream stands, `core` the handle the
     /// loop now calls on.
@@ -412,7 +511,8 @@ impl std::fmt::Debug for Input {
             Input::Response { request, .. } => write!(f, "Response({request})"),
             Input::Event(e) => write!(f, "Event({e:?})"),
             Input::Tick => write!(f, "Tick"),
-            Input::Timer => write!(f, "Timer"),
+            Input::Timer(n) => write!(f, "Timer({n})"),
+            Input::Paste(t) => write!(f, "Paste({} chars)", t.chars().count()),
             Input::Connected { position, .. } => write!(f, "Connected({position:?})"),
             Input::ConnectFailed(m) => write!(f, "ConnectFailed({m})"),
             Input::Lost => write!(f, "Lost"),
@@ -455,8 +555,12 @@ pub enum Effect {
     DeleteFile { path: String },
     /// List `tui-drafts/` (orphan files), answered by `Input::DraftFiles`.
     ScanDraftFiles,
-    /// Arm a one-second timer; it comes back as `Input::Timer`.
-    Timer,
+    /// Arm a one-second timer; it comes back as `Input::Timer` with this
+    /// number.
+    Timer(u64),
+    /// Suspend like vim (`ctrl-z`, section 5.4): the loop renders the
+    /// terminal and stops the process until `fg`.
+    Suspend,
     Quit,
 }
 
@@ -492,6 +596,10 @@ impl State {
             orphan_bodies: HashMap::new(),
             drafts_dir: nm_api::paths::default_data_dir().join("tui-drafts"),
             read: None,
+            timer_seq: 0,
+            enhancements: true,
+            sync: Vec::new(),
+            ticks: 0,
             last_account_error: None,
             last_keymap_error: None,
             local: true,
@@ -595,42 +703,135 @@ impl State {
 
     /// The `list_threads` params for the current scope; the unified view
     /// lists the folders of the same role in every account.
-    fn list_params(&self, cursor: Option<String>) -> Option<Value> {
+    fn list_params(&self, cursor: Option<String>, limit: u32) -> Option<Value> {
         let scope = self.scope.clone()?;
-        let mut params = scope.params(cursor, self.page_limit(), self.list.sort, &self.list.filter);
+        let mut params = scope.params(cursor, limit, self.list.sort, &self.list.filter);
         if let Scope::All { role } = &scope {
-            let ids: Vec<i64> = self.folders.iter().filter(|f| f.role == Some(*role)).map(|f| f.id).collect();
-            params["folder_ids"] = json!(ids);
+            params["folder_ids"] = json!(self.listed_folder_ids_of(*role));
             params["folder_id"] = Value::Null;
         }
         Some(params)
     }
 
-    /// Asks the first page of the current list. Bumps the generation, so that
-    /// the answers of an older list are dropped.
-    fn load_list(&mut self) -> Option<Effect> {
-        let params = self.list_params(None)?;
-        self.list_generation += 1;
-        // The rows already shown stay until the new page arrives: no blank
-        // list on a reload. The selection is kept by id when the answer
-        // comes.
-        self.list.request = None;
-        Some(self.call(method::LIST_THREADS, params, Pending::List { generation: self.list_generation, first_page: true }))
+    /// The folders of a role in every account (the unified view "all").
+    fn listed_folder_ids_of(&self, role: FolderRole) -> Vec<i64> {
+        self.folders.iter().filter(|f| f.role == Some(role)).map(|f| f.id).collect()
     }
 
-    /// Asks the next page, when the selection comes within a screen of the
-    /// end (section 7.2).
-    fn load_next_page(&mut self) -> Option<Effect> {
-        let cursor = self.list.next_cursor.clone()?;
-        if self.list.request.is_some() {
-            return None;
+    /// Whether a change in `folder_ids` concerns the list shown (section
+    /// 8.4: a `ThreadChanged` "dont un folder_id est listé"). A virtual
+    /// folder and a search mix folders: every change may concern them.
+    pub fn lists_any_of(&self, folder_ids: &[i64]) -> bool {
+        if self.list.query.is_some() {
+            return true;
         }
-        let params = self.list_params(Some(cursor))?;
+        match &self.scope {
+            Some(Scope::Folder { id }) => folder_ids.contains(id),
+            Some(Scope::All { role }) => {
+                let listed = self.listed_folder_ids_of(*role);
+                folder_ids.iter().any(|f| listed.contains(f))
+            }
+            Some(Scope::Virtual { .. }) => true,
+            None => false,
+        }
+    }
+
+    /// Loads the current list: its first page (`Open`), or every row loaded
+    /// so far again (`Refresh`, section 8.4). Bumps the generation, so that
+    /// the answers of an older load are dropped. A search is run again
+    /// rather than replaced by the folder's list.
+    pub fn load_list(&mut self, load: ListLoad) -> Option<Effect> {
+        let target = (self.list.dropped + self.list.items.len()).min(self.list.dropped + MAX_ROWS);
+        self.load_list_to(load, target)
+    }
+
+    /// The selection went back up to the first row kept, with rows
+    /// forgotten above it (section 7.2: "redemandées au besoin"): the list
+    /// is asked again from its head down to a few screens below the
+    /// selection — the rows far below are the ones forgotten now.
+    fn reload_above(&mut self) -> Option<Effect> {
+        let target = self.list.dropped + 3 * self.list_height() as usize;
+        self.load_list_to(ListLoad::Refresh, target)
+    }
+
+    fn load_list_to(&mut self, load: ListLoad, target: usize) -> Option<Effect> {
+        if let Some(query) = self.list.query.clone() {
+            let refresh = load == ListLoad::Refresh;
+            let effect = self.call(method::SEARCH, json!({ "query": query, "limit": SEARCH_LIMIT }), Pending::Search { query, refresh });
+            if let Effect::Call { request, .. } = &effect {
+                self.list.request = Some(*request);
+            }
+            return Some(effect);
+        }
+        let (limit, target) = match load {
+            ListLoad::Open => (self.page_limit(), 0),
+            // The rows above the selection that were dropped count too: the
+            // refresh starts at the head of the list.
+            ListLoad::Refresh => (self.page_limit().max(target.min(nm_api::MAX_LIMIT as usize) as u32), target),
+        };
+        let params = self.list_params(None, limit)?;
+        self.list_generation += 1;
+        // The rows already shown stay until the new ones arrive: no blank
+        // list on a reload.
+        self.list.request = None;
+        if load == ListLoad::Open {
+            self.list.refill = None;
+            self.list.dropped = 0;
+        } else {
+            self.list.refill = Some(Vec::new());
+            self.list.refill_target = target;
+        }
         let request = self.next_request;
         self.next_request += 1;
         self.list.request = Some(request);
-        self.pending.insert(request, Pending::List { generation: self.list_generation, first_page: false });
+        self.pending.insert(request, Pending::List { generation: self.list_generation, first_page: true, load });
         Some(Effect::Call { request, method: method::LIST_THREADS, params })
+    }
+
+    /// Opens another list: the marks of the previous one go (section 8.2),
+    /// and its first page is asked.
+    fn open_list(&mut self) -> Option<Effect> {
+        if !self.marks.is_empty() {
+            self.marks.clear();
+            self.status = Some(strings::MARKS_CLEARED.to_string());
+        }
+        self.list.selected = 0;
+        self.load_list(ListLoad::Open)
+    }
+
+    /// Asks the next page, when the selection comes within a screen of the
+    /// end (section 7.2). Not during a refresh, which asks its own pages.
+    fn load_next_page(&mut self) -> Option<Effect> {
+        let cursor = self.list.next_cursor.clone()?;
+        if self.list.request.is_some() || self.list.refill.is_some() || self.list.query.is_some() {
+            return None;
+        }
+        let params = self.list_params(Some(cursor), self.page_limit())?;
+        let request = self.next_request;
+        self.next_request += 1;
+        self.list.request = Some(request);
+        self.pending.insert(request, Pending::List { generation: self.list_generation, first_page: false, load: ListLoad::Open });
+        Some(Effect::Call { request, method: method::LIST_THREADS, params })
+    }
+
+    /// Keeps the list under [`MAX_ROWS`]: the rows farthest from the
+    /// selection — the head, as rows are added at the end — are forgotten
+    /// (section 7.2), and `dropped` remembers how many, so that going back
+    /// up reloads them.
+    fn cap_rows(&mut self) {
+        let len = self.list.items.len();
+        if len <= MAX_ROWS {
+            return;
+        }
+        // Keep a screen above the selection.
+        let keep_above = self.list_height() as usize;
+        let excess = (len - MAX_ROWS).min(self.list.selected.saturating_sub(keep_above));
+        if excess == 0 {
+            return;
+        }
+        self.list.items.drain(..excess);
+        self.list.selected -= excess;
+        self.list.dropped += excess;
     }
 
     /// Loads the selected thread in the reader, when it is not the one shown.
@@ -693,6 +894,9 @@ impl State {
     }
 }
 
+/// How many hits `search` returns (section 8.3).
+pub const SEARCH_LIMIT: u32 = 100;
+
 /// The mail selected after one leaves the list: the next one still listed,
 /// never the head (`docs/geek-ui.md`, `AppModel.successor`). Same function,
 /// same cases as the app's.
@@ -724,13 +928,22 @@ pub fn update(state: &mut State, input: Input) -> Vec<Effect> {
             Vec::new()
         }
         Input::Connected { position, .. } => {
+            let first = state.screen == Screen::Connecting || state.keymap.is_none();
             state.screen = Screen::App;
             state.connection = Connection::Connected;
             state.banner = None;
             state.connect_message = String::new();
-            state.dirty = Dirty { all: true, ..Default::default() };
+            if position.replayed && !first {
+                // The core replays what was missed during the cut
+                // (`evenements.md`, section 4): the events bring their own
+                // reloads; only what was in flight at the cut is asked again.
+                state.dirty.list = true;
+                state.dirty.thread = true;
+                state.dirty.folders = true;
+            } else {
+                state.dirty = Dirty { all: true, ..Default::default() };
+            }
             state.touch();
-            let _ = position;
             on_tick(state)
         }
         Input::ConnectFailed(message) => {
@@ -747,11 +960,17 @@ pub fn update(state: &mut State, input: Input) -> Vec<Effect> {
             state.banner = Some(strings::CORE_UNREACHABLE.to_string());
             state.pending.clear();
             state.list.request = None;
+            state.list.refill = None;
             if let Some(reader) = &mut state.reader {
                 reader.request = None;
             }
-            // Everything is reloaded at the reconnection (`evenements.md`).
-            state.dirty = Dirty { all: true, ..Default::default() };
+            // A send whose answer was lost: the reply screen stays, its keys
+            // work again (the core tells, at the reconnection, if it left).
+            if let Some(c) = &mut state.compose {
+                c.sending = false;
+            }
+            // What the reconnection reloads depends on the replay
+            // (`Input::Connected`).
             state.touch();
             Vec::new()
         }
@@ -760,7 +979,8 @@ pub fn update(state: &mut State, input: Input) -> Vec<Effect> {
             Vec::new()
         }
         Input::Tick => on_tick(state),
-        Input::Timer => on_timer(state),
+        Input::Timer(timer) => on_timer(state, timer),
+        Input::Paste(text) => on_paste(state, &text),
         Input::Response { request, result } => on_response(state, request, result),
         Input::Key(key) => on_key(state, key),
         Input::Note(message) => {
@@ -788,7 +1008,18 @@ fn on_key(state: &mut State, key: Key) -> Vec<Effect> {
         state.quit = true;
         return vec![Effect::Quit];
     }
+    // `ctrl-z` suspends like vim, unless `keymap.toml` binds it (section
+    // 5.4). In raw mode it is a key, not the `SIGTSTP` of a shell.
+    if key == Key::ctrl('z') && !keymap_binds(state, key) {
+        return vec![Effect::Suspend];
+    }
     if state.connection != Connection::Connected {
+        // During a cut, `q` still quits where it is not text (the reply
+        // screen and the pickers have their lines).
+        if key == Key::char('q') && state.compose.is_none() && !matches!(state.overlay, Overlay::Picker(_)) {
+            state.quit = true;
+            return vec![Effect::Quit];
+        }
         // A command typed during the cut is refused, never queued silently
         // (section 10).
         state.status = Some(strings::NOT_CONNECTED.to_string());
@@ -814,6 +1045,49 @@ fn on_key(state: &mut State, key: Key) -> Vec<Effect> {
         // The reply screen replaces the reader: its keys go to it (8.5).
         Overlay::None if state.compose.is_some() => on_compose_key(state, key),
         Overlay::None => on_mail_key(state, key),
+    }
+}
+
+/// Whether `key` is bound to an action in any context of the keymap.
+fn keymap_binds(state: &State, key: Key) -> bool {
+    state
+        .keymap
+        .as_ref()
+        .map(|km| km.contexts.values().flatten().chain(km.menus.iter().flat_map(|m| &m.entries)).any(|b| b.key == key && b.action != "none"))
+        .unwrap_or(false)
+}
+
+/// Text pasted in the terminal: into the line that has the keys — the
+/// query of a picker, a line of the reply — on one line. A recipient line
+/// makes addresses of it at once (`parse_addresses`), as typing `,` would.
+fn on_paste(state: &mut State, text: &str) -> Vec<Effect> {
+    state.touch();
+    let text = crate::line::one_line(text);
+    if let Overlay::Picker(_) = &state.overlay {
+        edit_picker_query(state, |q, cursor| crate::line::insert(q, cursor, &text));
+        return Vec::new();
+    }
+    if state.overlay != Overlay::None {
+        return Vec::new();
+    }
+    let Some(c) = &mut state.compose else { return Vec::new() };
+    if c.sending {
+        return Vec::new();
+    }
+    let field = c.field;
+    match field {
+        crate::compose::ComposeField::Subject => {
+            crate::line::insert(&mut c.subject, &mut c.cursor, &text);
+            Vec::new()
+        }
+        f if f.is_address() => {
+            let mut cursor = c.cursor;
+            let (_, line) = c.line_mut(f);
+            crate::line::insert(line, &mut cursor, &text);
+            c.cursor = cursor;
+            commit_address_line(state, f, None)
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -843,9 +1117,11 @@ fn on_choice_key(state: &mut State, key: Key) -> Vec<Effect> {
                 state.status = Some("Not moved".to_string());
                 Vec::new()
             }
-            // Discard the unsaved file: it is deleted (section 8.5).
+            // Discard the unsaved file: it is deleted (section 8.5), and
+            // the next one, if any, is proposed.
             ChoiceAction::OrphanFile { path } => {
                 state.orphan_files.retain(|(_, p, _)| p != &path);
+                propose_next_orphan(state);
                 vec![Effect::DeleteFile { path }]
             }
         };
@@ -859,8 +1135,13 @@ fn on_esc(state: &mut State) -> Vec<Effect> {
     match &state.overlay {
         Overlay::None => {
             // In the reply screen, esc closes the suggestions first, then
-            // keeps the draft and goes back to the mail (section 8.5).
+            // keeps the draft and goes back to the mail (section 8.5) —
+            // not while a send is handed to the core: the draft is leaving.
             if let Some(c) = &mut state.compose {
+                if c.sending {
+                    state.status = Some(strings::SEND_IN_PROGRESS.to_string());
+                    return Vec::new();
+                }
                 if !c.suggestions.is_empty() {
                     c.suggestions.clear();
                     c.sugg_field = None;
@@ -873,7 +1154,8 @@ fn on_esc(state: &mut State) -> Vec<Effect> {
                 // (section 8.3).
                 state.list.query = None;
                 state.status = None;
-                return state.load_list().into_iter().collect();
+                state.reader = None;
+                return state.open_list().into_iter().collect();
             }
             if state.layout.columns == Columns::One {
                 if let Some(reader) = &mut state.reader {
@@ -965,7 +1247,8 @@ fn on_picker_key(state: &mut State, key: Key) -> Vec<Effect> {
                 }
                 state.list.query = Some(query.clone());
                 state.status = Some(strings::search_query(&query));
-                return vec![state.call(method::SEARCH, json!({ "query": query, "limit": 100 }), Pending::Search { query })];
+                state.reader = None;
+                return state.open_list().into_iter().collect();
             }
             // The attribute selector stays open while choosing: the chips of
             // the status bar follow each choice (ui.md, « Sélecteur
@@ -983,17 +1266,26 @@ fn on_picker_key(state: &mut State, key: Key) -> Vec<Effect> {
                 return dispatch_picker(state, kind, &value, &action, alt);
             }
         }
-        _ => {
-            // The query line: plain characters edit it.
-            if let KeyCode::Char(c) = key.code {
-                if key.mods == 0 || key.mods == mods::SHIFT {
-                    edit_picker_query(state, |q| q.push(c));
-                    return Vec::new();
+        other => {
+            // The query line: the `line_edit` actions, the arrows, and the
+            // characters typed (with their case).
+            let line_action = other.filter(|a| a.starts_with("line.")).or_else(|| crate::line::native_action(key));
+            if let Some(action) = line_action {
+                let action = action.to_string();
+                let mut known = true;
+                edit_picker_query(state, |q, cursor| known = crate::line::apply(&action, q, cursor));
+                if !known {
+                    state.status = Some(strings::NOT_IN_TERMINAL.to_string());
                 }
+                return Vec::new();
+            }
+            if let Some(text) = key.typed_text() {
+                edit_picker_query(state, |q, cursor| crate::line::insert(q, cursor, &text));
+                return Vec::new();
             }
             if key == (Key { code: KeyCode::Backspace, mods: 0 }) {
-                edit_picker_query(state, |q| {
-                    q.pop();
+                edit_picker_query(state, |q, cursor| {
+                    crate::line::backspace(q, cursor);
                 });
                 return Vec::new();
             }
@@ -1004,10 +1296,10 @@ fn on_picker_key(state: &mut State, key: Key) -> Vec<Effect> {
 }
 
 /// Edits the query of the open picker and recomputes its filtered entries.
-fn edit_picker_query(state: &mut State, edit: impl FnOnce(&mut String)) {
+fn edit_picker_query(state: &mut State, edit: impl FnOnce(&mut String, &mut usize)) {
     let (kind, editing, query) = match &mut state.overlay {
         Overlay::Picker(p) => {
-            edit(&mut p.query);
+            edit(&mut p.query, &mut p.cursor);
             p.selected = 0;
             (p.kind, p.editing.clone(), p.query.clone())
         }
@@ -1109,10 +1401,11 @@ fn choose_attribute(state: &mut State) -> Vec<Effect> {
                 if let Overlay::Picker(p) = &mut state.overlay {
                     p.editing = None;
                     p.query.clear();
+                    p.cursor = 0;
                     p.selected = 0;
                     p.entries = crate::filter::attribute_rows(&state.list.filter, "");
                 }
-                return state.load_list().into_iter().collect();
+                return filter_changed(state);
             }
             Err(e) => {
                 state.status = Some(e);
@@ -1143,6 +1436,7 @@ fn choose_attribute(state: &mut State) -> Vec<Effect> {
         let current = current_attr_value(&state.list.filter, key);
         if let Overlay::Picker(p) = &mut state.overlay {
             p.editing = Some(key.to_string());
+            p.cursor = crate::line::len(&current);
             p.query = current;
         }
         return Vec::new();
@@ -1158,7 +1452,15 @@ fn choose_attribute(state: &mut State) -> Vec<Effect> {
     if let Overlay::Picker(p) = &mut state.overlay {
         p.entries = crate::filter::attribute_rows(&state.list.filter, &query);
     }
-    state.load_list().into_iter().collect()
+    filter_changed(state)
+}
+
+/// The attributes changed: the folder's list with the new `filter` (a search
+/// in progress is left: the attributes filter a folder's list, ui.md,
+/// « Sélecteur d'attributs »).
+fn filter_changed(state: &mut State) -> Vec<Effect> {
+    state.list.query = None;
+    state.open_list().into_iter().collect()
 }
 
 /// The current value of an attribute, to prefill its line. The multi-value
@@ -1208,7 +1510,9 @@ fn dispatch_picker(state: &mut State, kind: PickerKind, value: &str, action: &st
                     state.scope = Some(Scope::Folder { id: f.id });
                 }
             }
-            state.load_list().into_iter().collect()
+            state.list.query = None;
+            state.reader = None;
+            state.open_list().into_iter().collect()
         }
         PickerKind::Senders => {
             // Choose the address the mail is sent from (section 4 ter).
@@ -1243,12 +1547,19 @@ fn on_mail_key(state: &mut State, key: Key) -> Vec<Effect> {
 /// Runs one action of the catalogue. The actions of the v1 that the terminal
 /// does not do yet say so in the status bar (section 4).
 fn dispatch(state: &mut State, action: &str, _context: &str) -> Vec<Effect> {
+    // In Quarantine, the actions on a mail other than moving and flagging
+    // are refused first, whatever arm below would run them (ui.md,
+    // "Quarantine").
+    if quarantine_refused(action) && quarantine_listed(state) {
+        state.status = Some(strings::QUARANTINE_REFUSED.to_string());
+        return Vec::new();
+    }
     match action {
         "app.quit" => {
             state.quit = true;
             vec![Effect::Quit]
         }
-        "app.reload" => state.load_list().into_iter().collect(),
+        "app.reload" => state.load_list(ListLoad::Refresh).into_iter().collect(),
         "help.show" => {
             state.overlay = if state.overlay == Overlay::Help { Overlay::None } else { Overlay::Help };
             Vec::new()
@@ -1265,16 +1576,17 @@ fn dispatch(state: &mut State, action: &str, _context: &str) -> Vec<Effect> {
             if state.accounts.len() <= 1 {
                 return Vec::new(); // one account: `@` has no effect (section 8.1)
             }
-            state.overlay = Overlay::Picker(PickerState { kind: PickerKind::Accounts, query: String::new(), entries: picker_entries(state, PickerKind::Accounts, ""), selected: 0, editing: None });
+            let entries = picker_entries(state, PickerKind::Accounts, "");
+            state.overlay = Overlay::Picker(PickerState::new(PickerKind::Accounts, entries));
             Vec::new()
         }
         "picker.search" => {
-            state.overlay = Overlay::Picker(PickerState { kind: PickerKind::Search, query: String::new(), entries: Vec::new(), selected: 0, editing: None });
+            state.overlay = Overlay::Picker(PickerState::new(PickerKind::Search, Vec::new()));
             Vec::new()
         }
         "picker.attributes" => {
             let entries = crate::filter::attribute_rows(&state.list.filter, "");
-            state.overlay = Overlay::Picker(PickerState { kind: PickerKind::Attributes, query: String::new(), entries, selected: 0, editing: None });
+            state.overlay = Overlay::Picker(PickerState::new(PickerKind::Attributes, entries));
             Vec::new()
         }
         "picker.links" => {
@@ -1283,7 +1595,7 @@ fn dispatch(state: &mut State, action: &str, _context: &str) -> Vec<Effect> {
                 state.status = Some(strings::NO_ATTACHMENTS.to_string());
                 return Vec::new();
             }
-            state.overlay = Overlay::Picker(PickerState { kind: PickerKind::Attachments, query: String::new(), entries, selected: 0, editing: None });
+            state.overlay = Overlay::Picker(PickerState::new(PickerKind::Attachments, entries));
             Vec::new()
         }
         "compose.reply_all" => start_reply(state, DraftKind::ReplyAll, None, None, String::new()),
@@ -1325,11 +1637,11 @@ fn dispatch(state: &mut State, action: &str, _context: &str) -> Vec<Effect> {
         }
         "view.sort_received" => {
             state.list.sort = ThreadSort::Received;
-            state.load_list().into_iter().collect()
+            state.open_list().into_iter().collect()
         }
         "view.sort_modified" => {
             state.list.sort = ThreadSort::Modified;
-            state.load_list().into_iter().collect()
+            state.open_list().into_iter().collect()
         }
         a if a.starts_with("goto.") => goto(state, a),
         "list.down" => move_selection(state, 1),
@@ -1389,26 +1701,34 @@ fn dispatch(state: &mut State, action: &str, _context: &str) -> Vec<Effect> {
                 }
                 effects
             } else {
-                scroll_reader(state, state.list_height() as i32 - 1)
+                let page = reader_page(state);
+                scroll_reader(state, page)
             }
         }
-        "reader.page_down" => scroll_reader(state, state.list_height() as i32 - 1),
-        "reader.page_up" => scroll_reader(state, -(state.list_height() as i32 - 1)),
+        "reader.page_down" => {
+            let page = reader_page(state);
+            scroll_reader(state, page)
+        }
+        "reader.page_up" => {
+            let page = reader_page(state);
+            scroll_reader(state, -page)
+        }
         "message.next" => move_cursor(state, 1),
         "message.previous" => move_cursor(state, -1),
         "reader.toggle_all" => {
+            // Every message unfolded and the hidden quotes shown, or back
+            // (`docs/thread-display.md`).
             if let Some(reader) = &mut state.reader {
                 reader.all_unfolded = !reader.all_unfolded;
+                state.status = Some(if reader.all_unfolded { strings::QUOTES_SHOWN } else { strings::QUOTES_HIDDEN }.to_string());
             }
+            clamp_reader_scroll(state);
             Vec::new()
         }
+        "reader.skip_quoted" => skip_quoted(state),
         "view.toggle_html" => open_html(state),
-        "list.mark_down" => {
-            mark_and_move(state, 1)
-        }
-        "list.mark_up" => {
-            mark_and_move(state, -1)
-        }
+        "list.mark_down" => mark_and_move(state, 1),
+        "list.mark_up" => mark_and_move(state, -1),
         "list.mark_all" => {
             state.marks = state.list.items.iter().map(|t| t.id).collect();
             let n = state.marks.len();
@@ -1429,29 +1749,31 @@ fn dispatch(state: &mut State, action: &str, _context: &str) -> Vec<Effect> {
         "mail.toggle_seen" => set_seen(state, None),
         "mail.mark_seen" => set_seen(state, Some(true)),
         "mail.toggle_flag" => set_flagged(state),
-        a if a.starts_with("after_send.") => {
-            // The choice of the filing after sending (reponse.md, section 8).
-            let after = match &a["after_send.".len()..] {
+        a if a.starts_with("after_send.") || a.starts_with("after_choose.") => {
+            // The choice of the filing after sending (reponse.md, section 8):
+            // then the send (`alt-shift-enter`), or only the choice (the
+            // After field).
+            let (prefix, name) = a.split_once('.').unwrap_or((a, ""));
+            let after = match name {
                 "archive" => AfterSend::Archive,
                 "waiting" => AfterSend::Waiting,
                 "todo" => AfterSend::Todo,
                 "stay" => AfterSend::Stay,
                 _ => return Vec::new(),
             };
-            send_draft(state, Some(after))
-        }
-        a if a.starts_with("move.") => {
-            let role = FolderRole::parse(&a[5..]);
-            match role {
-                Some(role) if quarantine_listed(state) => move_selected(state, role),
-                Some(role) => move_selected(state, role),
-                None => Vec::new(),
+            if prefix == "after_send" {
+                send_draft(state, Some(after))
+            } else {
+                if let Some(c) = &mut state.compose {
+                    c.after_send = Some(after);
+                }
+                Vec::new()
             }
         }
-        a if quarantine_refused(a) && quarantine_listed(state) => {
-            state.status = Some(strings::QUARANTINE_REFUSED.to_string());
-            Vec::new()
-        }
+        a if a.starts_with("move.") => match FolderRole::parse(&a[5..]) {
+            Some(role) => move_selected(state, role),
+            None => Vec::new(),
+        },
         _ => {
             // An action of the app the terminal does not do yet (section 4).
             state.status = Some(strings::NOT_IN_TERMINAL.to_string());
@@ -1493,8 +1815,9 @@ fn goto(state: &mut State, action: &str) -> Vec<Effect> {
     };
     if let Some(scope) = target {
         state.scope = Some(scope);
+        state.list.query = None;
         state.reader = None;
-        state.load_list().into_iter().collect()
+        state.open_list().into_iter().collect()
     } else {
         Vec::new()
     }
@@ -1561,6 +1884,12 @@ fn move_selection(state: &mut State, delta: i32) -> Vec<Effect> {
     }
     state.list.selected = new;
     let mut effects = arm_read_timer(state, true);
+    // Back at the first row kept, with rows forgotten above: asked again.
+    if new == 0 && state.list.dropped > 0 && state.list.refill.is_none() {
+        if let Some(e) = state.reload_above() {
+            effects.push(e);
+        }
+    }
     // Within a screen of the end: ask the next page.
     if new + state.list_height() as usize >= len {
         if let Some(e) = state.load_next_page() {
@@ -1573,35 +1902,37 @@ fn move_selection(state: &mut State, delta: i32) -> Vec<Effect> {
     effects
 }
 
-/// Scrolls the reader (section 7.3).
+/// Scrolls the reader by `delta` rows as drawn (section 7.3): the rows
+/// after wrapping, so that a page is a page of the screen and a long
+/// paragraph is never skipped.
 fn scroll_reader(state: &mut State, delta: i32) -> Vec<Effect> {
     if let Some(reader) = &mut state.reader {
-        let max = reader_lines_count(reader).saturating_sub(1) as i32;
-        reader.scroll = (reader.scroll as i32 + delta).clamp(0, max) as u16;
-        state.touch();
+        reader.scroll = (reader.scroll as i32 + delta).max(0) as u16;
     }
+    clamp_reader_scroll(state);
+    state.touch();
     Vec::new()
 }
 
-/// The number of lines the reader currently holds (for the scroll bounds).
-fn reader_lines_count(reader: &ReaderState) -> usize {
-    let Some(thread) = &reader.thread else { return 1 };
-    let mut n = 3; // header + folder + blank
-    if thread.messages.iter().any(|m| m.auth_result == "fail") {
-        n += 1;
+/// Keeps the reader's scroll within its rows: the last page ends on the
+/// last row.
+fn clamp_reader_scroll(state: &mut State) {
+    let (width, height) = crate::view::reader_size(state);
+    let rows = crate::view::reader_layout(state, width).lines.len();
+    if let Some(reader) = &mut state.reader {
+        let max = rows.saturating_sub(height as usize) as u16;
+        reader.scroll = reader.scroll.min(max);
     }
-    for m in &thread.messages {
-        let expanded = reader.all_unfolded || m.expanded || reader.unfolded.contains(&m.id);
-        if expanded {
-            n += 1 + m.segments.iter().map(|s| if s.hidden { 1 } else { s.text.lines().count().max(1) }).sum::<usize>() + m.attachments.len() + 1;
-        } else {
-            n += 1;
-        }
-    }
-    n
 }
 
-/// `message.next` / `message.previous`: the reader's cursor.
+/// A page of the reader: its height, less one row kept for the context.
+fn reader_page(state: &State) -> i32 {
+    let (_, height) = crate::view::reader_size(state);
+    (height as i32 - 1).max(1)
+}
+
+/// `message.next` / `message.previous`: the reader's cursor, scrolled into
+/// view.
 fn move_cursor(state: &mut State, delta: i32) -> Vec<Effect> {
     let Some(reader) = &mut state.reader else { return Vec::new() };
     let Some(thread) = &reader.thread else { return Vec::new() };
@@ -1609,8 +1940,32 @@ fn move_cursor(state: &mut State, delta: i32) -> Vec<Effect> {
     if len == 0 {
         return Vec::new();
     }
-    let new = (reader.cursor as i32 + delta).clamp(0, len as i32 - 1) as usize;
-    reader.cursor = new;
+    reader.cursor = (reader.cursor as i32 + delta).clamp(0, len as i32 - 1) as usize;
+    let cursor = reader.cursor;
+    let (width, height) = crate::view::reader_size(state);
+    let layout = crate::view::reader_layout(state, width);
+    if let (Some(row), Some(reader)) = (layout.message_rows.get(cursor).copied(), &mut state.reader) {
+        let (top, bottom) = (reader.scroll as usize, reader.scroll as usize + height as usize);
+        if row < top || row >= bottom {
+            reader.scroll = row as u16;
+        }
+    }
+    clamp_reader_scroll(state);
+    Vec::new()
+}
+
+/// `S` (`reader.skip_quoted`): to the text after the next quote below the
+/// top of the reader (`docs/thread-display.md`).
+fn skip_quoted(state: &mut State) -> Vec<Effect> {
+    let (width, _) = crate::view::reader_size(state);
+    let layout = crate::view::reader_layout(state, width);
+    let Some(reader) = &mut state.reader else { return Vec::new() };
+    let top = reader.scroll as usize;
+    match layout.after_quote_rows.iter().find(|&&r| r > top) {
+        Some(&row) => reader.scroll = row as u16,
+        None => state.status = Some(strings::NO_MORE_QUOTES.to_string()),
+    }
+    clamp_reader_scroll(state);
     Vec::new()
 }
 
@@ -1625,6 +1980,7 @@ fn toggle_unfold(state: &mut State) -> Vec<Effect> {
     } else {
         reader.unfolded.insert(message.id);
     }
+    clamp_reader_scroll(state);
     Vec::new()
 }
 
@@ -1637,7 +1993,7 @@ fn open_html(state: &mut State) -> Vec<Effect> {
     match &message.body_html {
         Some(html) => vec![Effect::OpenHtml(html.clone())],
         None => {
-            state.status = Some("No HTML part".to_string());
+            state.status = Some(strings::NO_HTML.to_string());
             Vec::new()
         }
     }
@@ -1681,10 +2037,22 @@ fn open_move_menu(state: &mut State) -> Vec<Effect> {
         state.status = Some(format!("In Quarantine, move with the target keys: {}", keys.join(" ")));
         return Vec::new();
     }
-    let targets: Vec<FolderRole> = match &state.scope {
+    // The targets the core allows from the folder listed: in "all", from
+    // the folders of that role (the same in every account); in a virtual
+    // folder, which mixes folders, from the selected mail's own folder.
+    let mut targets: Vec<FolderRole> = match &state.scope {
         Some(Scope::Folder { id }) => state.folder(*id).map(|f| f.move_targets.clone()).unwrap_or_default(),
-        _ => state.menu_folders().iter().flat_map(|f| f.move_targets.clone()).collect(),
+        Some(Scope::All { role }) => state.folders.iter().find(|f| f.role == Some(*role)).map(|f| f.move_targets.clone()).unwrap_or_default(),
+        Some(Scope::Virtual { .. }) | None => {
+            let folder = state.selected().map(|t| t.folder_id);
+            folder.and_then(|id| state.folder(id)).map(|f| f.move_targets.clone()).unwrap_or_default()
+        }
     };
+    // A target appears once, in the core's order. Rust note: `retain` keeps
+    // the elements for which the closure returns `true`; the closure may
+    // change what it captured (`seen`), hence `FnMut`.
+    let mut seen = Vec::new();
+    targets.retain(|t| if seen.contains(t) { false } else { seen.push(*t); true });
     let key_of = |action: &str| state.keymap.as_ref()?.menu("move")?.entries.iter().find(|e| e.action == action).map(|e| e.key);
     let rows: Vec<MenuRow> = targets
         .iter()
@@ -1861,8 +2229,10 @@ fn arm_read_timer(state: &mut State, by_user: bool) -> Vec<Effect> {
     }
     if let Some(row) = state.selected().cloned() {
         if !is_quarantine_thread(state, &row) && reader_visible(state) {
-            state.read = Some(ReadState { thread_id: row.id, by_user, ticks: 0, due: false });
-            effects.push(Effect::Timer);
+            state.timer_seq += 1;
+            let timer = state.timer_seq;
+            state.read = Some(ReadState { thread_id: row.id, by_user, timer, due: false });
+            effects.push(Effect::Timer(timer));
         } else {
             state.read = None;
         }
@@ -1870,15 +2240,16 @@ fn arm_read_timer(state: &mut State, by_user: bool) -> Vec<Effect> {
     effects
 }
 
-/// The one-second timer fired.
-fn on_timer(state: &mut State) -> Vec<Effect> {
+/// A one-second timer fired. Only the timer of the current selection
+/// counts: `j` at 0 s then `j` at 0.6 s arm two timers, and the first one,
+/// firing at 1 s, must not mark the second mail read after 0.4 s.
+fn on_timer(state: &mut State, timer: u64) -> Vec<Effect> {
     let current = state.selected().map(|t| t.id);
     let Some(read) = &mut state.read else { return Vec::new() };
-    // Still on the same mail?
-    if current != Some(read.thread_id) {
+    if read.timer != timer || current != Some(read.thread_id) {
         return Vec::new();
     }
-    // The one-second timer fired while still on the mail: one second elapsed.
+    // One second elapsed on this mail.
     read.due = true;
     if read.by_user {
         // A mail the user selected and kept one second is marked read
@@ -1919,6 +2290,10 @@ fn start_reply(state: &mut State, kind: DraftKind, reply_to: Option<i64>, restor
             .map(|m| (m.id, m.from_name.clone(), m.from_addr.clone(), m.date_sent))
     };
     let reply_to = reply_to.or_else(|| message.as_ref().map(|m| m.0));
+    if kind != DraftKind::New && reply_to.is_none() {
+        state.status = Some(if kind == DraftKind::Forward { "No mail to forward" } else { "No mail to answer" }.to_string());
+        return Vec::new();
+    }
     let header = if quote_header.is_empty() {
         message.map(|(_, n, a, d)| crate::compose::quote_header(n.as_deref(), a.as_deref(), d)).unwrap_or_default()
     } else {
@@ -1928,25 +2303,37 @@ fn start_reply(state: &mut State, kind: DraftKind, reply_to: Option<i64>, restor
     vec![state.call(method::PREPARE_DRAFT, params, Pending::PrepareDraft { kind, reply_to, quote_header: header })]
 }
 
-/// A key on the reply screen: the `compose` context chain, plus the line
-/// editing of the fields (section 8.5). `e` / enter on the body opens the
-/// editor — a terminal-specific key, the app edits inline.
+/// A key on the reply screen: the `compose` context chain (with `line_edit`
+/// first in a line), plus the editing of the fields (section 8.5). `e` /
+/// enter on the body opens the editor — a terminal-specific key, the app
+/// edits inline.
 fn on_compose_key(state: &mut State, key: Key) -> Vec<Effect> {
+    let Some(c) = &state.compose else { return Vec::new() };
+    // A send is being handed to the core: the screen waits for its answer
+    // (Esc now would close a draft that is leaving).
+    if c.sending {
+        state.status = Some(strings::SEND_IN_PROGRESS.to_string());
+        return Vec::new();
+    }
     // The body field: `e` or enter opens the external editor (section 8.5).
     // A formatted draft (HTML, written in the app) is read-only here.
-    if let Some(c) = &state.compose {
-        if c.field == crate::compose::ComposeField::Body && (key == Key::char('e') || key == Key::parse("enter").unwrap()) {
-            if c.draft.body_format == "html" {
-                state.status = Some(strings::FORMATTED_DRAFT.to_string());
-                return Vec::new();
-            }
-            return open_editor(state);
+    if c.field == crate::compose::ComposeField::Body && (key == Key::char('e') || key == Key::enter()) {
+        if c.draft.body_format == "html" {
+            state.status = Some(strings::FORMATTED_DRAFT.to_string());
+            return Vec::new();
         }
+        return open_editor(state);
     }
-    let action = state.keymap.as_ref().and_then(|km| km.action(keymap::chain("compose"), key)).map(str::to_string);
+    // The After field: enter chooses the filing, without sending.
+    if c.field == crate::compose::ComposeField::After && key == Key::enter() {
+        return open_after_send_menu(state, AFTER_CHOOSE_MENU);
+    }
+    let in_line = c.field == crate::compose::ComposeField::Subject || c.field.is_address();
+    let chain = if in_line { keymap::chain("compose_line") } else { keymap::chain("compose") };
+    let action = state.keymap.as_ref().and_then(|km| km.action(chain, key)).map(str::to_string);
     match action.as_deref() {
         Some("compose.send") => send_draft(state, None),
-        Some("compose.file_and_send") => open_after_send_menu(state),
+        Some("compose.file_and_send") => open_after_send_menu(state, AFTER_SEND_MENU),
         Some("compose.abandon") => abandon_draft(state),
         Some("compose.from") => open_from_picker(state),
         Some("compose.bcc") => {
@@ -1962,7 +2349,30 @@ fn on_compose_key(state: &mut State, key: Key) -> Vec<Effect> {
             state.status = Some(strings::NOT_IN_TERMINAL.to_string());
             Vec::new()
         }
+        Some(a) if in_line && a.starts_with("line.") => {
+            let a = a.to_string();
+            edit_line(state, &a);
+            Vec::new()
+        }
         _ => edit_compose_field(state, key),
+    }
+}
+
+/// A `line_edit` action on the active line of the reply screen.
+fn edit_line(state: &mut State, action: &str) {
+    let Some(c) = &mut state.compose else { return };
+    let mut cursor = c.cursor;
+    let known = match c.field {
+        crate::compose::ComposeField::Subject => crate::line::apply(action, &mut c.subject, &mut cursor),
+        f if f.is_address() => {
+            let (_, text) = c.line_mut(f);
+            crate::line::apply(action, text, &mut cursor)
+        }
+        _ => true,
+    };
+    c.cursor = cursor;
+    if !known {
+        state.status = Some(strings::NOT_IN_TERMINAL.to_string());
     }
 }
 
@@ -1972,7 +2382,8 @@ fn switch_field(state: &mut State, next: bool) -> Vec<Effect> {
     let effects = save_compose_field(state);
     if let Some(c) = &mut state.compose {
         let show_bcc = c.show_bcc;
-        c.field = if next { c.field.next(show_bcc) } else { c.field.prev(show_bcc) };
+        let field = if next { c.field.next(show_bcc) } else { c.field.prev(show_bcc) };
+        c.focus(field);
         c.suggestions.clear();
         c.sugg_field = None;
     }
@@ -1980,32 +2391,34 @@ fn switch_field(state: &mut State, next: bool) -> Vec<Effect> {
 }
 
 /// Plain keys in the active field: text in the address lines and the
-/// subject, suggestions and commits in the address lines.
+/// subject (with its case, at the cursor), suggestions and commits in the
+/// address lines.
 fn edit_compose_field(state: &mut State, key: Key) -> Vec<Effect> {
     let Some(c) = &state.compose else { return Vec::new() };
     let field = c.field;
-    if field == crate::compose::ComposeField::Body {
-        state.status = Some(strings::EDIT_BODY_HINT.to_string());
-        return Vec::new();
+    match field {
+        crate::compose::ComposeField::Body => {
+            state.status = Some(strings::EDIT_BODY_HINT.to_string());
+            return Vec::new();
+        }
+        crate::compose::ComposeField::From | crate::compose::ComposeField::After => {
+            state.status = Some(strings::no_command(&key.to_canonical()));
+            return Vec::new();
+        }
+        _ => {}
     }
-    if field == crate::compose::ComposeField::From {
-        state.status = Some(strings::no_command(&key.to_canonical()));
+    // The arrows, home, end, del: the line's own keys.
+    if let Some(action) = crate::line::native_action(key) {
+        edit_line(state, action);
         return Vec::new();
     }
     if field == crate::compose::ComposeField::Subject {
-        if let KeyCode::Char(ch) = key.code {
-            if key.mods == 0 || key.mods == mods::SHIFT {
-                let c = state.compose.as_mut().unwrap();
-                c.subject.push(ch);
-                return Vec::new();
-            }
-        }
-        if key == (Key { code: KeyCode::Backspace, mods: 0 }) {
-            let c = state.compose.as_mut().unwrap();
-            c.subject.pop();
-            return Vec::new();
-        }
-        if key == Key::parse("enter").unwrap() {
+        let c = state.compose.as_mut().unwrap();
+        if let Some(text) = key.typed_text() {
+            crate::line::insert(&mut c.subject, &mut c.cursor, &text);
+        } else if key == (Key { code: KeyCode::Backspace, mods: 0 }) {
+            crate::line::backspace(&mut c.subject, &mut c.cursor);
+        } else if key == Key::enter() {
             return switch_field(state, true);
         }
         return Vec::new();
@@ -2023,7 +2436,7 @@ fn edit_compose_field(state: &mut State, key: Key) -> Vec<Effect> {
         }
         return Vec::new();
     }
-    if key == Key::parse("enter").unwrap() {
+    if key == Key::enter() {
         let c = state.compose.as_ref().unwrap();
         // A suggestion is open: enter takes the highlighted one.
         if c.sugg_field == Some(field) && !c.suggestions.is_empty() {
@@ -2033,48 +2446,45 @@ fn edit_compose_field(state: &mut State, key: Key) -> Vec<Effect> {
                 let (line, text) = c.line_mut(field);
                 line.push(picked);
                 text.clear();
+                c.cursor = 0;
             } else {
                 state.status = Some(strings::ALREADY_RECIPIENT.to_string());
             }
             let c = state.compose.as_mut().unwrap();
             c.suggestions.clear();
             c.sugg_field = None;
-            return Vec::new();
+            return save_compose_field(state);
         }
         return commit_address_line(state, field, None);
     }
     if key == Key::char(',') || key == Key::char(';') {
         return commit_address_line(state, field, None);
     }
+    let c = state.compose.as_mut().unwrap();
+    let mut cursor = c.cursor;
+    let (line, text) = c.line_mut(field);
     if key == (Key { code: KeyCode::Backspace, mods: 0 }) {
-        let c = state.compose.as_mut().unwrap();
-        let (line, text) = c.line_mut(field);
-        if !text.is_empty() {
-            text.pop();
-        } else if let Some(last) = line.pop() {
-            // ⌫ in an empty line takes the last address back into the line
-            // (reponse.md, section 6).
-            *text = format_addr(&last);
+        if !crate::line::backspace(text, &mut cursor) && text.is_empty() {
+            if let Some(last) = line.pop() {
+                // ⌫ in an empty line takes the last address back into the
+                // line (reponse.md, section 6).
+                *text = format_addr(&last);
+                cursor = crate::line::len(text);
+            }
         }
-        // Suggest from the first letter (section 8.5).
-        let query = text.clone();
-        if !query.trim().is_empty() {
-            return vec![state.call(method::SUGGEST_RECIPIENTS, json!({ "query": query, "limit": 8 }), Pending::Suggest { field })];
-        }
-        let c = state.compose.as_mut().unwrap();
-        c.suggestions.clear();
-        c.sugg_field = None;
+    } else if let Some(typed) = key.typed_text() {
+        crate::line::insert(text, &mut cursor, &typed);
+    } else {
         return Vec::new();
     }
-    if let KeyCode::Char(ch) = key.code {
-        if key.mods == 0 || key.mods == mods::SHIFT {
-            let c = state.compose.as_mut().unwrap();
-            let (_, text) = c.line_mut(field);
-            text.push(ch);
-            let query = text.clone();
-            return vec![state.call(method::SUGGEST_RECIPIENTS, json!({ "query": query, "limit": 8 }), Pending::Suggest { field })];
-        }
+    let query = text.clone();
+    c.cursor = cursor;
+    // Suggest from the first letter (section 8.5).
+    if !query.trim().is_empty() {
+        return vec![state.call(method::SUGGEST_RECIPIENTS, json!({ "query": query, "limit": 8 }), Pending::Suggest { field, query })];
     }
+    c.suggestions.clear();
+    c.sugg_field = None;
     Vec::new()
 }
 
@@ -2082,7 +2492,7 @@ fn edit_compose_field(state: &mut State, key: Key) -> Vec<Effect> {
 /// address of the typed text (reponse.md, section 6); `then` continues
 /// after the commit (send, close).
 fn commit_address_line(state: &mut State, field: crate::compose::ComposeField, then: Option<ParseThen>) -> Vec<Effect> {
-    let text = state.compose.as_ref().map(|c| c.pending_text()).unwrap_or_default();
+    let text = state.compose.as_ref().map(|c| c.line(field).1.to_string()).unwrap_or_default();
     if text.trim().is_empty() {
         return Vec::new();
     }
@@ -2099,12 +2509,15 @@ fn open_editor(state: &mut State) -> Vec<Effect> {
     vec![Effect::EditFile { path, content }]
 }
 
-/// The editor exited: if the text changed, save it — `create_draft` the
-/// first time (a proposal has `id` 0), `update_draft` with the known
-/// revision after (section 8.5). The file is deleted only after the core
-/// acknowledged it; a refused revision keeps the file.
+/// The editor exited. The text is what counts, compared with the draft's
+/// body the core knows (section 8.5):
+/// - the same: nothing to save, and the file goes — an `r` quit without
+///   writing leaves no "unsaved text" behind;
+/// - different: `create_draft` the first time (a proposal has `id` 0),
+///   `update_draft` with the known revision after. The file is deleted only
+///   once the core acknowledged it; a refused revision keeps it.
 fn on_editor_done(state: &mut State, path: &str, content: Option<String>) -> Vec<Effect> {
-    let Some(c) = &state.compose else { return Vec::new() };
+    let Some(c) = &mut state.compose else { return Vec::new() };
     if c.body_file.as_deref() != Some(path) {
         return Vec::new();
     }
@@ -2112,34 +2525,28 @@ fn on_editor_done(state: &mut State, path: &str, content: Option<String>) -> Vec
         state.status = Some(strings::DRAFT_FILE_UNREADABLE.to_string());
         return Vec::new();
     };
-    if content == c.body {
-        return Vec::new(); // nothing changed in the editor
-    }
-    let mut c = state.compose.take().unwrap();
     c.body = content;
+    if c.body == c.draft.body {
+        c.body_file = None;
+        return vec![Effect::DeleteFile { path: path.to_string() }];
+    }
     let (kind, reply_to, quote_header, id, revision) = (c.kind, c.reply_to, c.quote_header.clone(), c.draft.id, c.draft.revision);
+    let body = c.body.clone();
     if id == 0 {
-        let params = serde_json::to_value(CreateDraftParams {
-            kind,
-            reply_to,
-            account: None,
-            quote_header: quote_header.clone(),
-            body: Some(c.body.clone()),
-            body_format: None,
-        })
-        .unwrap();
-        state.compose = Some(c);
+        let params = serde_json::to_value(CreateDraftParams { kind, reply_to, account: None, quote_header: quote_header.clone(), body: Some(body), body_format: None }).unwrap();
         vec![state.call(method::CREATE_DRAFT, params, Pending::CreateDraft { kind, reply_to, quote_header, send: false, close: false, after_send: None })]
     } else {
-        let params = serde_json::to_value(UpdateDraftParams { id, revision, body: Some(c.body.clone()), ..Default::default() }).unwrap();
-        state.compose = Some(c);
-        vec![state.call(method::UPDATE_DRAFT, params, Pending::UpdateDraft { then_send: None, delete_file: Some(path.to_string()) })]
+        let params = serde_json::to_value(UpdateDraftParams { id, revision, body: Some(body.clone()), ..Default::default() }).unwrap();
+        vec![state.call(method::UPDATE_DRAFT, params, Pending::UpdateDraft { then_send: None, delete_file: Some(path.to_string()), body: Some(body) })]
     }
 }
 
 /// esc on the reply screen: the draft is kept — closed into Drafts when it
 /// exists, created first when something was written on a proposal
-/// (section 8.5).
+/// (section 8.5). The body file is never deleted here: it is deleted when a
+/// save of its text is acknowledged, so one still there holds a text the
+/// core does not have (a refused revision, a save that failed) and is
+/// proposed again at the next opening.
 fn close_compose(state: &mut State) -> Vec<Effect> {
     let mut effects = save_compose_field(state);
     let pending = state.compose.as_ref().map(|c| c.pending_text()).unwrap_or_default();
@@ -2166,30 +2573,36 @@ fn close_compose(state: &mut State) -> Vec<Effect> {
             state.status = Some(strings::NOTHING_WRITTEN.to_string());
         }
     } else {
-        effects.push(state.call(method::CLOSE_DRAFT, serde_json::to_value(DraftIdParams { id: c.draft.id }).unwrap(), Pending::Other));
-        if let Some(f) = &c.body_file {
-            effects.push(Effect::DeleteFile { path: f.clone() });
+        // A body the core does not have yet (an unsaved text restored, a
+        // save that failed): saved before the close — the two requests reach
+        // the core in this order (`core.rs`).
+        if c.body != c.draft.body && !c.conflict && c.draft.body_format != "html" {
+            let params = serde_json::to_value(UpdateDraftParams { id: c.draft.id, revision: c.draft.revision, body: Some(c.body.clone()), ..Default::default() }).unwrap();
+            effects.push(state.call(method::UPDATE_DRAFT, params, Pending::UpdateDraft { then_send: None, delete_file: c.body_file.clone(), body: None }));
         }
-        state.status = Some(strings::DRAFT_KEPT.to_string());
+        effects.push(state.call(method::CLOSE_DRAFT, serde_json::to_value(DraftIdParams { id: c.draft.id }).unwrap(), Pending::Other));
+        state.status = Some(if c.conflict { strings::UNSAVED_FILE_KEPT } else { strings::DRAFT_KEPT }.to_string());
     }
     effects
 }
 
 /// `alt-esc`: abandon the draft (`discard_draft`); `z` restores it during
-/// the session, text included (section 8.5).
+/// the session, text included (section 8.5). Its file goes once the core
+/// has abandoned it: an abandoned draft must not come back at the next
+/// start as an "unsaved text".
 fn abandon_draft(state: &mut State) -> Vec<Effect> {
     let Some(c) = state.compose.take() else { return Vec::new() };
+    let file = c.body_file.clone().or_else(|| {
+        let p = c.body_file_path(&state.drafts_dir);
+        p.exists().then(|| p.to_string_lossy().into_owned())
+    });
     if c.draft.id == 0 {
         state.status = Some(strings::NOTHING_WRITTEN.to_string());
-        return Vec::new();
+        return file.map(|path| vec![Effect::DeleteFile { path }]).unwrap_or_default();
     }
     state.undo_tokens.push(UndoEntry::DiscardedDraft { kind: c.kind, reply_to: c.reply_to, quote_header: c.quote_header.clone(), body: c.body.clone() });
-    if let Some(f) = &c.body_file {
-        // The text stays in memory for `z`; the file goes with the draft.
-        let _ = f;
-    }
     state.status = Some(strings::DRAFT_DISCARDED.to_string());
-    vec![state.call(method::DISCARD_DRAFT, serde_json::to_value(DraftIdParams { id: c.draft.id }).unwrap(), Pending::Other)]
+    vec![state.call(method::DISCARD_DRAFT, serde_json::to_value(DraftIdParams { id: c.draft.id }).unwrap(), Pending::Discard { delete_file: file })]
 }
 
 /// Saves the field left (its line committed and the header fields) when it
@@ -2220,8 +2633,16 @@ fn save_compose_field(state: &mut State) -> Vec<Effect> {
     if p.to.is_none() && p.cc.is_none() && p.bcc.is_none() && p.subject.is_none() && p.from.is_none() {
         return Vec::new();
     }
+    // Known at once: a second save before the answer sends only what
+    // changed since (the revision follows with the answer).
+    let c = state.compose.as_mut().unwrap();
+    c.draft.to = c.to.clone();
+    c.draft.cc = c.cc.clone();
+    c.draft.bcc = c.bcc.clone();
+    c.draft.subject = c.subject.clone();
+    c.draft.from = c.from.clone();
     let params = serde_json::to_value(p).unwrap();
-    vec![state.call(method::UPDATE_DRAFT, params, Pending::UpdateDraft { then_send: None, delete_file: None })]
+    vec![state.call(method::UPDATE_DRAFT, params, Pending::UpdateDraft { then_send: None, delete_file: None, body: None })]
 }
 
 /// `alt-enter` (send) / the choice of a filing then send: the pending text
@@ -2230,18 +2651,23 @@ fn save_compose_field(state: &mut State) -> Vec<Effect> {
 fn send_draft(state: &mut State, after_send: Option<AfterSend>) -> Vec<Effect> {
     let pending = state.compose.as_ref().map(|c| c.pending_text()).unwrap_or_default();
     if !pending.trim().is_empty() {
-        let field = state.compose.as_ref().unwrap().field;
+        let c = state.compose.as_mut().unwrap();
+        c.sending = true;
+        let field = c.field;
         return vec![state.call(method::PARSE_ADDRESSES, json!({ "text": pending }), Pending::Parse { field, then: Some(Box::new(ParseThen::Send(after_send))) })];
     }
     do_send(state, after_send)
 }
 
 fn do_send(state: &mut State, after_send: Option<AfterSend>) -> Vec<Effect> {
-    let Some(c) = &state.compose else { return Vec::new() };
+    let Some(c) = &mut state.compose else { return Vec::new() };
     if c.to.is_empty() && c.cc.is_empty() && c.bcc.is_empty() {
+        c.sending = false;
         state.status = Some(strings::NO_RECIPIENT.to_string());
         return Vec::new();
     }
+    c.sending = true;
+    let after_send = after_send.or(c.after_send);
     if c.draft.id == 0 {
         // A proposal is written first: the send follows the creation.
         let params = serde_json::to_value(CreateDraftParams {
@@ -2253,11 +2679,8 @@ fn do_send(state: &mut State, after_send: Option<AfterSend>) -> Vec<Effect> {
             body_format: None,
         })
         .unwrap();
-        return vec![state.call(
-            method::CREATE_DRAFT,
-            params,
-            Pending::CreateDraft { kind: c.kind, reply_to: c.reply_to, quote_header: c.quote_header.clone(), send: true, close: false, after_send },
-        )];
+        let (kind, reply_to, quote_header) = (c.kind, c.reply_to, c.quote_header.clone());
+        return vec![state.call(method::CREATE_DRAFT, params, Pending::CreateDraft { kind, reply_to, quote_header, send: true, close: false, after_send })];
     }
     // Save the changed headers, then send in the same breath.
     let mut effects = save_compose_field(state);
@@ -2265,33 +2688,31 @@ fn do_send(state: &mut State, after_send: Option<AfterSend>) -> Vec<Effect> {
     let params = serde_json::to_value(SendDraftParams { id: c.draft.id, revision: c.draft.revision, body: c.body.clone(), body_format: None, after_send }).unwrap();
     if effects.is_empty() {
         effects.push(state.call(method::SEND_DRAFT, params, Pending::SendDraft { after_send }));
-    } else {
+    } else if let Some(Effect::Call { request, .. }) = effects.first() {
         // The save answers first; the send follows it (Pending::UpdateDraft).
-        if let Some(Effect::Call { request, .. }) = effects.first() {
-            if let Some(p) = state.pending.get_mut(request) {
-                if let Pending::UpdateDraft { then_send, .. } = p {
-                    *then_send = Some(after_send);
-                }
-            }
+        if let Some(Pending::UpdateDraft { then_send, .. }) = state.pending.get_mut(request) {
+            *then_send = Some(after_send);
         }
     }
     effects
 }
 
-/// `alt-shift-enter`: the choice of the filing after sending (reponse.md,
-/// section 8), then the send with it.
-fn open_after_send_menu(state: &mut State) -> Vec<Effect> {
+/// The filing after sending (reponse.md, section 8): `alt-shift-enter`
+/// chooses then sends ([`AFTER_SEND_MENU`]); Enter on the After field only
+/// chooses ([`AFTER_CHOOSE_MENU`]).
+fn open_after_send_menu(state: &mut State, menu: &str) -> Vec<Effect> {
     let Some(c) = &state.compose else { return Vec::new() };
-    let preselected = c.draft.after_send_target.map(crate::compose::FolderRoleOf::from);
+    let preselected = c.after_send.map(crate::compose::FolderRoleOf::from).or(c.draft.after_send_target.map(crate::compose::FolderRoleOf::from));
+    let prefix = if menu == AFTER_SEND_MENU { "after_send" } else { "after_choose" };
     let rows: Vec<MenuRow> = crate::compose::after_send_rows(preselected)
         .into_iter()
         .map(|(a, label, marked)| MenuRow {
             key: Key::char(match a { AfterSend::Archive => 'a', AfterSend::Waiting => 'w', AfterSend::Todo => 't', AfterSend::Stay => 's' }),
-            action: format!("after_send.{}", a.as_str()),
+            action: format!("{prefix}.{}", a.as_str()),
             label: if marked { format!("• {label}") } else { label.to_string() },
         })
         .collect();
-    state.overlay = Overlay::Menu { name: "after_send".into(), rows, selected: 0 };
+    state.overlay = Overlay::Menu { name: menu.into(), rows, selected: 0 };
     Vec::new()
 }
 
@@ -2302,49 +2723,61 @@ fn open_from_picker(state: &mut State) -> Vec<Effect> {
     if entries.is_empty() {
         return Vec::new();
     }
-    state.overlay = Overlay::Picker(PickerState { kind: PickerKind::Senders, query: String::new(), entries, selected: 0, editing: None });
+    state.overlay = Overlay::Picker(PickerState::new(PickerKind::Senders, entries));
     Vec::new()
 }
 
-/// The files found in `tui-drafts/` at startup: an unsaved text newer than
-/// its draft is proposed (section 8.5).
+/// The files found in `tui-drafts/` at startup: an unsaved text is
+/// proposed, the newest first (section 8.5).
 fn on_draft_files(state: &mut State, files: Vec<(String, i64)>) -> Vec<Effect> {
     state.orphan_files = files
         .iter()
         .filter_map(|(path, mtime)| {
-            let name = std::path::Path::new(path).file_stem()?.to_str()?;
-            let id: i64 = name.parse().unwrap_or(0);
-            Some((id, path.clone(), *mtime))
+            let stem = std::path::Path::new(path).file_stem()?.to_str()?.to_string();
+            Some((stem, path.clone(), *mtime))
         })
         .collect();
-    if state.orphan_files.is_empty() {
-        return Vec::new();
+    propose_next_orphan(state);
+    Vec::new()
+}
+
+/// Asks about the newest orphan file left, if any and if nothing else is
+/// asked.
+fn propose_next_orphan(state: &mut State) {
+    if state.overlay != Overlay::None {
+        return;
     }
-    // Propose the newest one, once.
-    let (_, path, mtime) = state.orphan_files.iter().max_by_key(|f| f.2).unwrap().clone();
+    let Some((_, path, mtime)) = state.orphan_files.iter().max_by_key(|f| f.2).cloned() else { return };
     state.overlay = Overlay::Choice {
         question: format!("Unsaved text from {} found: y restore · n discard", crate::text::format_date_time(mtime)),
         action: Box::new(ChoiceAction::OrphanFile { path }),
     };
-    Vec::new()
 }
 
 /// A draft file was read back (the `y` of the orphan question): kept by
-/// draft id, applied when that draft opens; the reply screen takes it at
-/// once when it is open (section 8.5).
+/// file stem, applied when that draft (or that proposal) opens; the reply
+/// screen takes it at once when it is the one open (section 8.5).
 fn on_file_content(state: &mut State, path: &str, content: Option<String>) -> Vec<Effect> {
     let Some(content) = content else { return Vec::new() };
-    let id = state.orphan_files.iter().find(|(_, p, _)| p == path).map(|(id, _, _)| *id).unwrap_or(0);
+    let stem = state
+        .orphan_files
+        .iter()
+        .find(|(_, p, _)| p == path)
+        .map(|(stem, _, _)| stem.clone())
+        .or_else(|| std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).map(str::to_string))
+        .unwrap_or_default();
     state.orphan_files.retain(|(_, p, _)| p != path);
-    state.orphan_bodies.insert(id, content.clone());
     if let Some(c) = &mut state.compose {
-        if c.draft.id == id || (id == 0 && c.draft.id == 0) {
+        if c.file_stem() == stem {
             c.body = content;
+            c.body_file = Some(path.to_string());
             state.status = Some(strings::UNSAVED_RESTORED.to_string());
             return Vec::new();
         }
     }
+    state.orphan_bodies.insert(stem, content);
     state.status = Some(strings::UNSAVED_KEPT.to_string());
+    propose_next_orphan(state);
     Vec::new()
 }
 
@@ -2377,10 +2810,21 @@ fn on_response(state: &mut State, request: u64, result: Result<Value, RpcError>)
     // (section 10), never an exit.
     if error.code == error_code::REVISION_CONFLICT {
         // The draft changed elsewhere: the local file is kept, the TUI does
-        // not overwrite it (section 8.5).
+        // not overwrite it (section 8.5), and Esc will not delete it.
+        if let Some(c) = &mut state.compose {
+            c.conflict = true;
+            c.sending = false;
+        }
         state.status = Some(strings::DRAFT_CHANGED_ELSEWHERE.to_string());
         state.touch();
         return Vec::new();
+    }
+    // A refused save or send leaves the reply screen usable (CANNOT_SEND:
+    // the screen stays open with the reason).
+    if matches!(pending, Pending::SendDraft { .. } | Pending::CreateDraft { .. } | Pending::UpdateDraft { .. } | Pending::Parse { .. }) {
+        if let Some(c) = &mut state.compose {
+            c.sending = false;
+        }
     }
     let reason = error.reason().unwrap_or("");
     state.status = Some(if reason.is_empty() { error.message.clone() } else { format!("{} ({reason})", error.message) });
@@ -2394,26 +2838,38 @@ fn on_result(state: &mut State, pending: Pending, value: Value) -> Vec<Effect> {
             Ok(list) => {
                 state.accounts = list.items;
                 state.touch();
-                vec![state.call(method::LIST_FOLDERS, json!({}), Pending::Folders)]
+                vec![state.call(method::LIST_FOLDERS, json!({}), Pending::Folders { chain: true })]
             }
             Err(e) => {
                 state.status = Some(e.to_string());
                 Vec::new()
             }
         },
-        Pending::Folders => match serde_json::from_value::<FolderList>(value) {
+        Pending::Folders { chain } => match serde_json::from_value::<FolderList>(value) {
             Ok(list) => {
                 state.folders = list.items;
                 state.touch();
-                let mut effects = vec![state.call(method::KEYMAP_GET, json!({}), Pending::Keymap)];
+                let mut effects = Vec::new();
+                if chain {
+                    effects.push(state.call(method::KEYMAP_GET, json!({}), Pending::Keymap));
+                }
                 // The scope's folder may be gone: choose again.
                 let keep = match &state.scope {
                     Some(Scope::Folder { id }) => state.folder(*id).map(|_| state.scope.clone().unwrap()),
                     other => other.clone(),
                 };
+                let same = keep.is_some();
                 state.scope = keep.or_else(|| state.choose_scope());
-                if let Some(e) = state.load_list() {
-                    effects.push(e);
+                if !same {
+                    if let Some(e) = state.open_list() {
+                        effects.push(e);
+                    }
+                } else if chain {
+                    // The startup (an empty list) or a resync: the same list,
+                    // every row asked again.
+                    if let Some(e) = state.load_list(ListLoad::Refresh) {
+                        effects.push(e);
+                    }
                 }
                 effects
             }
@@ -2424,74 +2880,109 @@ fn on_result(state: &mut State, pending: Pending, value: Value) -> Vec<Effect> {
         },
         Pending::Keymap => {
             // The draft files of `tui-drafts/` are scanned once the keymap
-            // is in: an unsaved text is proposed (section 8.5).
-            let scan = vec![Effect::ScanDraftFiles];
+            // is in: an unsaved text is proposed (section 8.5). Once: a
+            // later `KeymapChanged` does not ask again.
+            let scan = if state.keymap.is_none() { vec![Effect::ScanDraftFiles] } else { Vec::new() };
             match serde_json::from_value::<nm_api::KeymapView>(value) {
-            Ok(view) => {
-                let error = view.error.as_ref().map(|e| format!("keymap.toml line {}: {}", e.line.unwrap_or(0), e.message));
-                state.keymap = Some(Keymap::from_view(&view));
-                if let Some(error) = error {
-                    if state.last_keymap_error.as_deref() != Some(&error) {
-                        state.last_keymap_error = Some(error.clone());
-                        state.status = Some(error);
-                    }
-                }
-                state.touch();
-                scan
-            }
-            Err(e) => {
-                state.status = Some(e.to_string());
-                Vec::new()
-            }
-            }
-        },
-        Pending::List { generation, first_page } => {
-            if generation != state.list_generation {
-                // A stale answer: the list of a scope already left.
-                return Vec::new();
-            }
-            state.list.request = None;
-            match serde_json::from_value::<Page<ThreadSummary>>(value) {
-                Ok(page) => {
-                    // Keep the selected mail at its place when it is still
-                    // there (section 8.4); the successor rule is phase 3.
-                    let selected_id = state.selected().map(|t| t.id);
-                    let cursor = page.next_cursor.clone();
-                    if first_page {
-                        state.list.items = page.items;
-                    } else {
-                        // A next page: append the rows not already there.
-                        for item in page.items {
-                            if !state.list.items.iter().any(|t| t.id == item.id) {
-                                state.list.items.push(item);
-                            }
-                        }
-                    }
-                    state.list.next_cursor = cursor;
-                    let previous: Vec<i64> = state.list.items.iter().map(|t| t.id).collect();
-                    let listed: Vec<i64> = state.list.items.iter().map(|t| t.id).collect();
-                    if first_page {
-                        // The selected mail left the list: the next one still
-                        // present, never the head (successor, section 7.2).
-                        let next = successor(selected_id, &previous, &listed);
-                        state.list.selected = next.and_then(|id| state.list.items.iter().position(|t| t.id == id)).unwrap_or(0);
-                    } else if let Some(id) = selected_id {
-                        if let Some(pos) = state.list.items.iter().position(|t| t.id == id) {
-                            state.list.selected = pos;
+                Ok(view) => {
+                    let error = view.error.as_ref().map(|e| format!("keymap.toml line {}: {}", e.line.unwrap_or(0), e.message));
+                    state.keymap = Some(Keymap::from_view(&view));
+                    if let Some(error) = error {
+                        if state.last_keymap_error.as_deref() != Some(&error) {
+                            state.last_keymap_error = Some(error.clone());
+                            state.status = Some(error);
                         }
                     }
                     state.touch();
-                    let mut effects = arm_read_timer(state, false);
-                    if let Some(e) = state.load_selected_thread() {
-                        effects.push(e);
-                    }
-                    effects
+                    scan
                 }
                 Err(e) => {
                     state.status = Some(e.to_string());
                     Vec::new()
                 }
             }
+        }
+        Pending::List { generation, first_page, load } => {
+            if generation != state.list_generation {
+                // A stale answer: the list of a scope already left.
+                return Vec::new();
+            }
+            state.list.request = None;
+            let page = match serde_json::from_value::<Page<ThreadSummary>>(value) {
+                Ok(page) => page,
+                Err(e) => {
+                    state.list.refill = None;
+                    state.status = Some(e.to_string());
+                    return Vec::new();
+                }
+            };
+            // The rows shown before this answer, and the selected one: the
+            // successor of a mail that left is looked for among them
+            // (`docs/geek-ui.md`, `AppModel.successor`).
+            let selected_id = state.selected().map(|t| t.id);
+            let previous: Vec<i64> = state.list.items.iter().map(|t| t.id).collect();
+            if load == ListLoad::Refresh {
+                // A refresh collects its pages, then replaces the rows at once.
+                let Some(buffer) = state.list.refill.as_mut() else { return Vec::new() };
+                for item in page.items {
+                    if !buffer.iter().any(|t| t.id == item.id) {
+                        buffer.push(item);
+                    }
+                }
+                if buffer.len() < state.list.refill_target {
+                    if let Some(cursor) = page.next_cursor.clone() {
+                        // The next page of the refresh, same generation.
+                        let limit = nm_api::MAX_LIMIT;
+                        if let Some(params) = state.list_params(Some(cursor), limit) {
+                            let request = state.next_request;
+                            state.next_request += 1;
+                            state.list.request = Some(request);
+                            state.pending.insert(request, Pending::List { generation, first_page: false, load });
+                            return vec![Effect::Call { request, method: method::LIST_THREADS, params }];
+                        }
+                    }
+                }
+                state.list.items = state.list.refill.take().unwrap_or_default();
+                state.list.dropped = 0;
+                state.list.next_cursor = page.next_cursor;
+            } else if first_page {
+                state.list.items = page.items;
+                state.list.next_cursor = page.next_cursor;
+            } else {
+                // A next page: append the rows not already there.
+                for item in page.items {
+                    if !state.list.items.iter().any(|t| t.id == item.id) {
+                        state.list.items.push(item);
+                    }
+                }
+                state.list.next_cursor = page.next_cursor;
+            }
+            let listed: Vec<i64> = state.list.items.iter().map(|t| t.id).collect();
+            let next = if load == ListLoad::Open && first_page {
+                // Another list: its first mail (section 7.2).
+                listed.first().copied()
+            } else {
+                // The same list: the selected mail stays, or its successor —
+                // the next one still listed, never the head.
+                successor(selected_id, &previous, &listed)
+            };
+            state.list.selected = next.and_then(|id| state.list.items.iter().position(|t| t.id == id)).unwrap_or(0);
+            state.cap_rows();
+            // The marks of threads no longer listed go.
+            let still: BTreeSet<i64> = state.list.items.iter().map(|t| t.id).collect();
+            state.marks.retain(|id| still.contains(id));
+            state.touch();
+            // The read rule follows the selection only when it changed: a
+            // refresh under a mail the user chose keeps their choice.
+            let mut effects = if state.selected().map(|t| t.id) != selected_id {
+                arm_read_timer(state, false)
+            } else {
+                Vec::new()
+            };
+            if let Some(e) = state.load_selected_thread() {
+                effects.push(e);
+            }
+            effects
         }
         Pending::Thread { thread_id } => {
             let is_current = state.reader.as_ref().map(|r| r.thread_id) == Some(thread_id);
@@ -2596,21 +3087,38 @@ fn on_result(state: &mut State, pending: Pending, value: Value) -> Vec<Effect> {
             state.touch();
             Vec::new()
         }
-        Pending::Search { query } => {
+        Pending::Search { query, refresh } => {
             if state.list.query.as_deref() != Some(query.as_str()) {
                 return Vec::new(); // a stale search: the query changed since
             }
             match serde_json::from_value::<nm_api::SearchResult>(value) {
                 Ok(result) => {
+                    let selected_id = state.selected().map(|t| t.id);
+                    let previous: Vec<i64> = state.list.items.iter().map(|t| t.id).collect();
                     // The hits become the rows of the list, so selecting,
-                    // opening and moving work as in a folder list.
-                    state.list.items = result.items.iter().filter_map(hit_summary).collect();
+                    // opening and moving work as in a folder list; one row
+                    // per conversation (several messages of one thread can
+                    // match).
+                    let mut rows: Vec<ThreadSummary> = Vec::new();
+                    for row in result.items.iter().filter_map(hit_summary) {
+                        if !rows.iter().any(|r| r.id == row.id) {
+                            rows.push(row);
+                        }
+                    }
+                    state.list.items = rows;
                     state.list.next_cursor = None;
                     state.list.request = None;
-                    state.list.selected = 0;
-                    state.status = Some(strings::search_query(&query));
+                    state.list.refill = None;
+                    let listed: Vec<i64> = state.list.items.iter().map(|t| t.id).collect();
+                    let next = if refresh { successor(selected_id, &previous, &listed) } else { listed.first().copied() };
+                    state.list.selected = next.and_then(|id| state.list.items.iter().position(|t| t.id == id)).unwrap_or(0);
+                    let still: BTreeSet<i64> = listed.iter().copied().collect();
+                    state.marks.retain(|id| still.contains(id));
+                    if !refresh {
+                        state.status = Some(strings::search_query(&query));
+                    }
                     state.touch();
-                    let mut effects = arm_read_timer(state, false);
+                    let mut effects = if state.selected().map(|t| t.id) != selected_id { arm_read_timer(state, false) } else { Vec::new() };
                     if let Some(e) = state.load_selected_thread() {
                         effects.push(e);
                     }
@@ -2646,27 +3154,36 @@ fn on_result(state: &mut State, pending: Pending, value: Value) -> Vec<Effect> {
         }
         Pending::PrepareDraft { kind, reply_to, quote_header } => match serde_json::from_value::<nm_api::CreateDraftResult>(value) {
             Ok(result) => {
+                if result.draft.state == "sending" {
+                    // Already on its way (as the app says): `z` cancels it
+                    // while it can.
+                    state.sending = Some(SendingState { draft_id: result.draft.id, send_at: result.draft.send_at.unwrap_or(0), parked: None });
+                    state.status = Some(strings::REPLY_BEING_SENT.to_string());
+                    state.touch();
+                    return Vec::new();
+                }
                 let mut c = crate::compose::ComposeState::from_draft(result.draft.clone(), kind, reply_to, quote_header, Vec::new());
                 // A new mail starts on To; a reply starts on the body, and
                 // the editor opens at once on the proposed body (8.5).
-                c.field = if kind == DraftKind::New { crate::compose::ComposeField::To } else { crate::compose::ComposeField::Body };
-                // An unsaved file for this draft is restored.
-                if let Some(body) = state.orphan_bodies.remove(&result.draft.id) {
+                c.focus(if kind == DraftKind::New { crate::compose::ComposeField::To } else { crate::compose::ComposeField::Body });
+                // An unsaved text read back for this draft — or this very
+                // proposal (same kind, same mail) — is restored.
+                let stem = c.file_stem();
+                if let Some(body) = state.orphan_bodies.remove(&stem) {
                     c.body = body;
+                    c.body_file = Some(c.body_file_path(&state.drafts_dir).to_string_lossy().into_owned());
                     state.status = Some(strings::UNSAVED_RESTORED.to_string());
                 }
                 state.compose = Some(c);
                 state.touch();
                 let mut effects = vec![state.call(method::LIST_SENDERS, json!({}), Pending::Senders)];
                 // An orphan file for this draft: propose it before editing.
-                if result.draft.id != 0 {
-                    if let Some((_, path, mtime)) = state.orphan_files.iter().find(|(id, _, _)| *id == result.draft.id).cloned() {
-                        state.overlay = Overlay::Choice {
-                            question: format!("Unsaved text from {} found: y restore · n discard", crate::text::format_date_time(mtime)),
-                            action: Box::new(ChoiceAction::OrphanFile { path }),
-                        };
-                        return effects;
-                    }
+                if let Some((_, path, mtime)) = state.orphan_files.iter().find(|(s, _, _)| *s == stem).cloned() {
+                    state.overlay = Overlay::Choice {
+                        question: format!("Unsaved text from {} found: y restore · n discard", crate::text::format_date_time(mtime)),
+                        action: Box::new(ChoiceAction::OrphanFile { path }),
+                    };
+                    return effects;
                 }
                 if kind != DraftKind::New {
                     if result.draft.body_format == "html" {
@@ -2695,83 +3212,135 @@ fn on_result(state: &mut State, pending: Pending, value: Value) -> Vec<Effect> {
         Pending::CreateDraft { send, close, after_send, .. } => match serde_json::from_value::<nm_api::CreateDraftResult>(value) {
             Ok(result) => {
                 let mut effects = Vec::new();
+                let saved_body = result.draft.body.clone();
                 if let Some(c) = &mut state.compose {
-                    // The old file (`new.txt`) is replaced by the draft's id.
-                    if c.draft.id == 0 && c.body_file.is_some() {
-                        let old = c.body_file.take().unwrap();
-                        c.body_file = Some(c.body_file_path(&state.drafts_dir).to_string_lossy().into_owned());
-                        effects.push(Effect::DeleteFile { path: old });
+                    // The proposal's file (`reply_all-1234.txt`) held the text
+                    // now saved: it goes; the next edit uses the draft's id.
+                    if c.draft.id == 0 {
+                        if let Some(old) = c.body_file.take() {
+                            if c.body == saved_body {
+                                effects.push(Effect::DeleteFile { path: old });
+                            } else {
+                                c.body_file = Some(old);
+                            }
+                        }
                     }
+                    let body = std::mem::take(&mut c.body);
                     c.draft = result.draft.clone();
+                    c.body = body;
                 }
                 if close {
                     effects.push(state.call(method::CLOSE_DRAFT, serde_json::to_value(DraftIdParams { id: result.draft.id }).unwrap(), Pending::Other));
                     state.status = Some(strings::DRAFT_KEPT.to_string());
                 }
                 if send {
-                    let c = state.compose.as_ref().unwrap();
-                    let params = serde_json::to_value(SendDraftParams { id: c.draft.id, revision: c.draft.revision, body: c.body.clone(), body_format: None, after_send }).unwrap();
-                    effects.push(state.call(method::SEND_DRAFT, params, Pending::SendDraft { after_send }));
+                    match &state.compose {
+                        Some(c) => {
+                            let params = serde_json::to_value(SendDraftParams { id: c.draft.id, revision: c.draft.revision, body: c.body.clone(), body_format: None, after_send }).unwrap();
+                            effects.push(state.call(method::SEND_DRAFT, params, Pending::SendDraft { after_send }));
+                        }
+                        None => state.status = Some(strings::DRAFT_KEPT.to_string()),
+                    }
                 }
                 state.touch();
                 effects
             }
             Err(e) => {
+                if let Some(c) = &mut state.compose {
+                    c.sending = false;
+                }
                 state.status = Some(e.to_string());
                 Vec::new()
             }
         },
-        Pending::UpdateDraft { then_send, delete_file } => {
-            match serde_json::from_value::<nm_api::UpdateDraftResult>(value.clone()) {
-                Ok(result) => {
-                    let mut effects = Vec::new();
-                    if let Some(c) = &mut state.compose {
-                        c.draft.revision = result.revision;
+        Pending::UpdateDraft { then_send, delete_file, body } => match serde_json::from_value::<nm_api::UpdateDraftResult>(value) {
+            Ok(result) => {
+                let mut effects = Vec::new();
+                if let Some(c) = &mut state.compose {
+                    c.draft.revision = result.revision;
+                    if let Some(body) = body {
+                        // The body the core now has: the next editor run is
+                        // compared with it.
+                        c.draft.body = body;
+                        c.body_file = None;
                     }
-                    // The file is deleted only once the core acknowledged it.
-                    if let Some(f) = delete_file {
-                        effects.push(Effect::DeleteFile { path: f });
-                    }
-                    if let Some(after_send) = then_send {
-                        if let Some(c) = &state.compose {
-                            let params = serde_json::to_value(SendDraftParams { id: c.draft.id, revision: c.draft.revision, body: c.body.clone(), body_format: None, after_send }).unwrap();
-                            effects.push(state.call(method::SEND_DRAFT, params, Pending::SendDraft { after_send }));
-                        }
-                    }
-                    effects
                 }
-                Err(e) => {
-                    state.status = Some(e.to_string());
-                    Vec::new()
+                // The file is deleted only once the core acknowledged it.
+                if let Some(f) = delete_file {
+                    effects.push(Effect::DeleteFile { path: f });
                 }
+                if let Some(after_send) = then_send {
+                    if let Some(c) = &state.compose {
+                        let params = serde_json::to_value(SendDraftParams { id: c.draft.id, revision: c.draft.revision, body: c.body.clone(), body_format: None, after_send }).unwrap();
+                        effects.push(state.call(method::SEND_DRAFT, params, Pending::SendDraft { after_send }));
+                    }
+                }
+                effects
             }
-        }
-        Pending::SendDraft { after_send } => match serde_json::from_value::<nm_api::SendDraftResult>(value) {
+            Err(e) => {
+                if let Some(c) = &mut state.compose {
+                    c.sending = false;
+                }
+                state.status = Some(e.to_string());
+                Vec::new()
+            }
+        },
+        Pending::Discard { delete_file } => delete_file.map(|path| vec![Effect::DeleteFile { path }]).unwrap_or_default(),
+        Pending::SendDraft { .. } => match serde_json::from_value::<nm_api::SendDraftResult>(value) {
             Ok(result) => {
                 // Back to the mail; the send can still be cancelled with `z`.
-                let c = state.compose.take().expect("send from the reply screen");
+                // The reply screen is parked for that. (Its keys waited for
+                // this answer: it is still open.)
+                let parked = state.compose.take();
+                let draft_id = parked.as_ref().map(|c| c.draft.id).unwrap_or(0);
                 let secs = (result.send_at - now_unix()).max(1);
-                state.sending = Some(SendingState { draft_id: c.draft.id, send_at: result.send_at, parked: Box::new(c) });
+                let mut effects = Vec::new();
+                if let Some(c) = &parked {
+                    // The text left with the mail: its file is no longer needed.
+                    if let Some(f) = &c.body_file {
+                        effects.push(Effect::DeleteFile { path: f.clone() });
+                    }
+                }
+                state.sending = Some(SendingState { draft_id, send_at: result.send_at, parked: parked.map(|c| Box::new(crate::compose::ComposeState { sending: false, ..c })) });
                 state.status = Some(strings::sending_in(secs));
                 state.dirty.list = true;
                 state.touch();
-                let _ = after_send;
-                Vec::new()
+                effects
             }
             Err(e) => {
-                // CANNOT_SEND (no recipient…): the screen stays open.
+                // The screen stays open with the reason.
+                if let Some(c) = &mut state.compose {
+                    c.sending = false;
+                }
                 state.status = Some(e.to_string());
                 Vec::new()
             }
         },
         Pending::CancelSend { id, parked } => match serde_json::from_value::<nm_api::DraftView>(value) {
             Ok(draft) => {
-                let mut c = crate::compose::ComposeState::from_draft(draft, parked.kind, parked.reply_to, parked.quote_header.clone(), parked.senders.clone());
-                c.body = parked.body.clone();
+                let c = match parked {
+                    Some(parked) => {
+                        let mut c = crate::compose::ComposeState::from_draft(draft, parked.kind, parked.reply_to, parked.quote_header.clone(), parked.senders.clone());
+                        c.body = parked.body.clone();
+                        c
+                    }
+                    None => {
+                        // A reply found in its delay by `r`: reopened from the
+                        // core's draft alone.
+                        let kind = match draft.kind.as_str() {
+                            "reply_sender" => DraftKind::ReplySender,
+                            "forward" => DraftKind::Forward,
+                            "new" => DraftKind::New,
+                            _ => DraftKind::ReplyAll,
+                        };
+                        let reply_to = draft.reply_to.or(draft.forward_of);
+                        crate::compose::ComposeState::from_draft(draft, kind, reply_to, String::new(), Vec::new())
+                    }
+                };
                 state.compose = Some(c);
                 state.status = Some(strings::SEND_CANCELLED.to_string());
                 state.touch();
-                Vec::new()
+                vec![state.call(method::LIST_SENDERS, json!({}), Pending::Senders)]
             }
             Err(e) => {
                 state.status = Some(e.to_string());
@@ -2784,7 +3353,11 @@ fn on_result(state: &mut State, pending: Pending, value: Value) -> Vec<Effect> {
             Ok(result) => {
                 let mut effects = Vec::new();
                 let invalid = if let Some(c) = &mut state.compose {
-                    c.commit_addresses(field, result.addresses, result.invalid)
+                    let invalid = c.commit_addresses(field, result.addresses, result.invalid);
+                    if c.field == field {
+                        c.cursor = crate::line::len(c.line(field).1);
+                    }
+                    invalid
                 } else {
                     result.invalid
                 };
@@ -2797,22 +3370,24 @@ fn on_result(state: &mut State, pending: Pending, value: Value) -> Vec<Effect> {
                         ParseThen::Send(after) => effects.extend(do_send(state, after)),
                         ParseThen::Close => effects.extend(close_compose(state)),
                     },
-                    None => {
-                        effects.extend(save_compose_field(state));
-                    }
+                    None => effects.extend(save_compose_field(state)),
                 }
                 effects
             }
             Err(e) => {
+                if let Some(c) = &mut state.compose {
+                    c.sending = false;
+                }
                 state.status = Some(e.to_string());
                 Vec::new()
             }
         },
-        Pending::Suggest { field } => match serde_json::from_value::<nm_api::SuggestRecipientsResult>(value) {
+        Pending::Suggest { field, query } => match serde_json::from_value::<nm_api::SuggestRecipientsResult>(value) {
             Ok(result) => {
                 if let Some(c) = &mut state.compose {
-                    // Only if the field is still the one typed in.
-                    if c.field == field {
+                    // Only if the line still holds the text it was asked
+                    // for: the answer for an older prefix, late, is dropped.
+                    if c.field == field && c.line(field).1 == query {
                         c.suggestions = result.items;
                         c.sugg_selected = 0;
                         c.sugg_field = Some(field);
@@ -2830,10 +3405,24 @@ fn on_result(state: &mut State, pending: Pending, value: Value) -> Vec<Effect> {
 /// at the next tick, merged (section 8.4).
 fn on_event(state: &mut State, event: Event) {
     match event {
-        Event::FolderChanged { .. } | Event::ThreadChanged { .. } => {
-            state.dirty.list = true;
-            // A changed thread may be the one open.
-            state.dirty.thread = true;
+        Event::FolderChanged { folder_id, threads_announced } => {
+            // Its counts changed; its content too, unless every changed
+            // thread has its own `ThreadChanged` (`threads_announced`).
+            state.dirty.folders = true;
+            if !threads_announced && state.lists_any_of(&[folder_id]) {
+                state.dirty.list = true;
+            }
+        }
+        Event::ThreadChanged { thread_id, folder_ids } => {
+            // Only what concerns the screen is reloaded (section 8.4): a
+            // sync of 10,000 mails elsewhere costs nothing here.
+            let listed = state.list.items.iter().any(|t| t.id == thread_id);
+            if listed || state.lists_any_of(&folder_ids) {
+                state.dirty.list = true;
+            }
+            if state.reader.as_ref().map(|r| r.thread_id) == Some(thread_id) {
+                state.dirty.thread = true;
+            }
         }
         Event::MessageChanged { thread_id, .. } => {
             if let Some(reader) = &state.reader {
@@ -2842,16 +3431,26 @@ fn on_event(state: &mut State, event: Event) {
                 }
             }
         }
+        Event::SyncProgress { account_id, folder_id, stage, done, total } => {
+            // The status bar follows the synchronization, as in the app: an
+            // activity per account and stage, gone at its end.
+            state.sync.retain(|a| !(a.account_id == account_id && a.stage == stage));
+            if done < total {
+                state.sync.push(SyncActivity { account_id, folder_id, stage, done, total, at: state.ticks });
+            }
+            state.touch();
+        }
+        Event::ImportProgress(status) => {
+            let file = std::path::Path::new(&status.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(status.path.clone());
+            state.status = Some(strings::importing_file(&file, status.imported));
+            state.touch();
+        }
         Event::AccountChanged { .. } => {
             state.dirty.accounts = true;
             state.dirty.folders = true;
         }
         Event::KeymapChanged {} => state.dirty.keymap = true,
         Event::ResyncRequired {} => state.dirty.all = true,
-        Event::ImportProgress(status) => {
-            state.status = Some(format!("Importing: {} messages", status.imported));
-            state.touch();
-        }
         Event::AccountError { error, .. } => {
             // Shown once per error (section 8.4).
             if state.last_account_error.as_ref() != Some(&error) {
@@ -2894,37 +3493,44 @@ fn on_event(state: &mut State, event: Event) {
 /// The tick: the events of the 50 ms window are merged into one reload per
 /// part of the screen (section 8.4).
 fn on_tick(state: &mut State) -> Vec<Effect> {
-    // The clock of the read rule: 20 ticks of 50 ms are one second.
-    let current = state.selected().map(|t| t.id);
-    if let Some(read) = &mut state.read {
-        if current == Some(read.thread_id) {
-            read.ticks += 1;
-            if read.ticks >= 20 {
-                read.due = true;
-            }
-        }
+    state.ticks += 1;
+    // The sync activities the core no longer speaks of end (as in the app).
+    let before = state.sync.len();
+    let now = state.ticks;
+    state.sync.retain(|a| now.saturating_sub(a.at) < SYNC_STALE_TICKS);
+    if state.sync.len() != before {
+        state.touch();
     }
-    let dirty = std::mem::take(&mut state.dirty);
+    let mut dirty = std::mem::take(&mut state.dirty);
+    // A refresh of the list still collecting its pages is not restarted —
+    // under a steady flow of events it would never finish: the list is
+    // refreshed again once it is done.
+    if dirty.list && state.list.refill.is_some() && !dirty.all {
+        state.dirty.list = true;
+        dirty.list = false;
+    }
     if dirty == Dirty::default() {
         return Vec::new();
     }
     state.touch();
     let mut effects = Vec::new();
-    if dirty.all || dirty.accounts {
+    let chained = dirty.all || dirty.accounts;
+    if chained {
         // The chain answers the rest: accounts → folders → keymap → list.
         effects.push(state.call(method::LIST_ACCOUNTS, json!({}), Pending::Accounts));
     } else if dirty.folders {
-        effects.push(state.call(method::LIST_FOLDERS, json!({}), Pending::Folders));
+        // The counts of the folders (the `v3` column, the `;` menu).
+        effects.push(state.call(method::LIST_FOLDERS, json!({}), Pending::Folders { chain: false }));
     }
-    if dirty.keymap {
+    if dirty.keymap && !chained {
         effects.push(state.call(method::KEYMAP_GET, json!({}), Pending::Keymap));
     }
-    if dirty.list && !dirty.all && !dirty.accounts && !dirty.folders {
-        if let Some(e) = state.load_list() {
+    if dirty.list && !chained {
+        if let Some(e) = state.load_list(ListLoad::Refresh) {
             effects.push(e);
         }
     }
-    if dirty.thread && !dirty.all && !dirty.accounts && !dirty.folders {
+    if dirty.thread || dirty.all {
         if let Some(reader) = &state.reader {
             let thread_id = reader.thread_id;
             let request = state.next_request;
@@ -2987,6 +3593,8 @@ pub fn state_json(state: &State) -> Value {
             "cc": c.cc.len(),
             "body_len": c.body.len(),
             "suggestions": c.suggestions.len(),
+            "after_send": c.after_send.map(|a| a.as_str()),
+            "sending": c.sending,
         })),
         "sending": state.sending.as_ref().map(|s| json!({ "draft_id": s.draft_id, "send_at": s.send_at })),
     })
@@ -3054,7 +3662,14 @@ fn conn_json(state: &State) -> Value {
 }
 
 fn list_json(state: &State) -> Value {
-    json!({"count": state.list.items.len(), "selected_index": state.list.selected, "has_next_page": state.list.next_cursor.is_some()})
+    json!({
+        "count": state.list.items.len(),
+        "selected_index": state.list.selected,
+        "has_next_page": state.list.next_cursor.is_some(),
+        // A list or a search asked and not answered yet (the rows shown are
+        // the previous ones until then).
+        "loading": state.list.request.is_some(),
+    })
 }
 
 fn reader_json(state: &State) -> Value {
@@ -3086,6 +3701,13 @@ fn scope_json(state: &State) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fires the one-second timer of the current selection (the number it
+    /// was armed with).
+    pub fn fire_timer(st: &mut State) -> Vec<Effect> {
+        let n = st.read.as_ref().map(|r| r.timer).unwrap_or(0);
+        update(st, Input::Timer(n))
+    }
     use crate::fake::{self, FakeCore};
     use nm_api::SubscribeResult;
     use serde_json::json;
@@ -3119,6 +3741,9 @@ mod tests {
 
     /// The startup chain: accounts → folders (+keymap) → list → thread.
     pub(super) fn booted() -> State {
+        // Dates in UTC in the tests, whatever the machine's zone (every
+        // test that forces the zone forces this same one).
+        crate::text::set_utc_offset(Some(0));
         let mut st = State::new((80, 24));
         let effects = update(&mut st, connected());
         assert_eq!(effects, vec![Effect::Call { request: 1, method: method::LIST_ACCOUNTS, params: json!({}) }]);
@@ -3146,7 +3771,7 @@ mod tests {
             ok(list_req, fake::page(vec![fake::thread(100, "Premier", 1, 10), fake::thread(101, "Second", 0, 10)], Some("cur1"))),
         );
         // The read timer is armed (one second rule) and the thread is loaded.
-        assert!(effects.contains(&Effect::Timer));
+        assert!(effects.iter().any(|e| matches!(e, Effect::Timer(_))));
         let thread_call = effects.iter().find(|e| matches!(e, Effect::Call { method: m, .. } if *m == method::GET_THREAD)).expect("get_thread");
         match thread_call {
             Effect::Call { params, .. } => assert_eq!(params["thread_id"], json!(100)),
@@ -3329,17 +3954,36 @@ mod tests {
         {
             let r = st.reader.as_mut().unwrap();
             let mut view = fake::thread_view(100, "Premier");
+            // A long first message: one paragraph of 600 characters (a
+            // single line of text), then forty short lines.
+            let long = format!("{}\n{}", "word ".repeat(120), (0..40).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"));
             view.messages = vec![
-                fake::message(1, "Alice", Some("a"), vec![fake::segment("text", "aaa\nbbb", 0, false)], false),
+                fake::message(1, "Alice", Some("a"), vec![fake::segment("text", &long, 0, false)], true),
                 fake::message(2, "Moi", Some("b"), vec![fake::segment("text", "ccc", 0, false)], false),
             ];
             r.thread = Some(view);
         }
+        // The page is the reader's height, in rows as drawn: the paragraph
+        // wraps on several rows and none is skipped.
+        let (width, height) = crate::view::reader_size(&st);
+        let rows = crate::view::reader_layout(&st, width).lines.len();
+        assert!(rows > height as usize, "more rows than a screen");
         update(&mut st, Input::Key(Key::ctrl('f')));
-        assert!(st.reader.as_ref().unwrap().scroll > 0, "page down scrolls");
-        update(&mut st, Input::Key(Key::ctrl('b')));
+        assert_eq!(st.reader.as_ref().unwrap().scroll, height - 1, "page down scrolls a page of rows, one kept");
+        for _ in 0..20 {
+            update(&mut st, Input::Key(Key::ctrl('f')));
+        }
+        assert_eq!(st.reader.as_ref().unwrap().scroll as usize, rows - height as usize, "the last page ends on the last row");
+        for _ in 0..20 {
+            update(&mut st, Input::Key(Key::ctrl('b')));
+        }
         assert_eq!(st.reader.as_ref().unwrap().scroll, 0);
+        // ctrl-j to the second message scrolls to it.
         update(&mut st, Input::Key(Key::ctrl('j')));
+        assert_eq!(st.reader.as_ref().unwrap().cursor, 1);
+        let second = crate::view::reader_layout(&st, width).message_rows[1];
+        let scroll = st.reader.as_ref().unwrap().scroll as usize;
+        assert!(second >= scroll && second < scroll + height as usize, "the message under the cursor is on screen");
         assert_eq!(st.reader.as_ref().unwrap().cursor, 1);
         // Enter in the reader (v2) unfolds the message under the cursor.
         update(&mut st, Input::Key(Key::enter()));
@@ -3394,7 +4038,31 @@ mod tests {
             Effect::Call { method: m, .. } => Some(*m),
             _ => None,
         }).collect();
-        assert_eq!(methods, vec![method::KEYMAP_GET, method::LIST_THREADS, method::GET_THREAD]);
+        // One reload of each part: the folders' counts, the keymap, the
+        // list, the open conversation.
+        assert_eq!(methods, vec![method::LIST_FOLDERS, method::KEYMAP_GET, method::LIST_THREADS, method::GET_THREAD]);
+    }
+
+    #[test]
+    fn an_event_elsewhere_reloads_nothing() {
+        // A synchronization of another folder (section 8.4): a
+        // `ThreadChanged` of a thread neither listed nor open, in a folder not
+        // listed, costs no call.
+        let mut st = booted();
+        for t in 0..1000 {
+            update(&mut st, Input::Event(Event::ThreadChanged { thread_id: 5_000 + t, folder_ids: vec![99] }));
+        }
+        assert!(update(&mut st, Input::Tick).is_empty());
+        // A thread of the list, moved out to a folder not listed: the list.
+        update(&mut st, Input::Event(Event::ThreadChanged { thread_id: 101, folder_ids: vec![99] }));
+        let effects = update(&mut st, Input::Tick);
+        assert!(effects.iter().any(|e| matches!(e, Effect::Call { method: m, .. } if *m == method::LIST_THREADS)));
+        assert!(effects.iter().all(|e| !matches!(e, Effect::Call { method: m, .. } if *m == method::GET_THREAD)), "the open thread did not change");
+        // A folder's counts only, with its threads announced: no list.
+        let mut st = booted();
+        update(&mut st, Input::Event(Event::FolderChanged { folder_id: 10, threads_announced: true }));
+        let methods: Vec<_> = update(&mut st, Input::Tick).iter().filter_map(|e| match e { Effect::Call { method: m, .. } => Some(*m), _ => None }).collect();
+        assert_eq!(methods, vec![method::LIST_FOLDERS]);
     }
 
     #[test]
@@ -3529,13 +4197,14 @@ mod tests_phase3 {
         let mut st = booted();
         update(&mut st, Input::Key(Key::char('j'))); // select 101
         assert_eq!(st.list.selected, 1);
-        // A reload where 101 is gone: the successor of 101 in [100, 101] still
-        // listed is… 100 is before it, so the last before: 100.
+        // A refresh where 101 is gone: the next one still listed, 102 —
+        // neither the head (100) nor the one before.
+        st.list.items.push(fake::thread(102, "Troisième", 0, 10));
         let effects = update(&mut st, Input::Key(Key::alt('r')));
         let req = match &effects[0] { Effect::Call { request, .. } => *request, _ => panic!() };
         update(&mut st, ok(req, fake::page(vec![fake::thread(100, "Premier", 1, 10), fake::thread(102, "Troisième", 0, 10)], None)));
-        assert_eq!(st.list.selected, 0, "101 left: back to the one before it, not the head 102");
-        assert_eq!(st.selected().unwrap().id, 100);
+        assert_eq!(st.selected().unwrap().id, 102, "101 left: its successor, not the head");
+        assert_eq!(st.list.selected, 1);
     }
 
     #[test]
@@ -3543,14 +4212,14 @@ mod tests_phase3 {
         let mut st = booted();
         // j selects 101 by the user: the timer is armed.
         let effects = update(&mut st, Input::Key(Key::char('j')));
-        assert!(effects.contains(&Effect::Timer));
+        assert!(effects.iter().any(|e| matches!(e, Effect::Timer(_))));
         assert_eq!(st.read.as_ref().unwrap().thread_id, 101);
         assert!(st.read.as_ref().unwrap().by_user);
         // 20 ticks of 50 ms = one second.
         for _ in 0..20 {
             update(&mut st, Input::Tick);
         }
-        let effects = update(&mut st, Input::Timer);
+        let effects = fire_timer(&mut st);
         let call = effects.iter().find(|e| matches!(e, Effect::Call { method: m, .. } if *m == method::SET_THREAD_SEEN)).expect("marked read");
         match call {
             Effect::Call { params, .. } => {
@@ -3583,7 +4252,7 @@ mod tests_phase3 {
             update(&mut st, Input::Tick);
         }
         // The timer fires: not marked (app-selected).
-        let effects = update(&mut st, Input::Timer);
+        let effects = fire_timer(&mut st);
         assert!(effects.is_empty());
         // The user leaves it after one second: marked.
         let effects = update(&mut st, Input::Key(Key::char('j')));
@@ -3606,7 +4275,7 @@ mod tests_phase3 {
         for _ in 0..25 {
             update(&mut st, Input::Tick);
         }
-        let effects = update(&mut st, Input::Timer);
+        let effects = fire_timer(&mut st);
         assert!(effects.iter().all(|e| !matches!(e, Effect::Call { method: m, .. } if *m == method::SET_THREAD_SEEN)), "quarantine is never marked by viewing");
     }
 
@@ -3986,7 +4655,8 @@ mod tests_phase5 {
         let edit = effects.iter().find(|e| matches!(e, Effect::EditFile { .. })).expect("the editor opens at once on a reply");
         match edit {
             Effect::EditFile { path, content } => {
-                assert!(path.ends_with("new.txt"));
+                // A proposal's file is named by what it answers.
+                assert!(path.ends_with("reply_all-1.txt"), "{path}");
                 assert!(content.contains("wrote:"));
             }
             _ => unreachable!(),
@@ -4198,7 +4868,7 @@ mod tests_phase5 {
         let effects = update(&mut st, Input::Key(Key::char('y')));
         assert!(matches!(&effects[0], Effect::ReadFile { path } if path == "/data/tui-drafts/5.txt"));
         update(&mut st, Input::FileContent { path: "/data/tui-drafts/5.txt".into(), content: Some("recovered text\n".into()) });
-        assert_eq!(st.orphan_bodies.get(&5).map(String::as_str), Some("recovered text\n"));
+        assert_eq!(st.orphan_bodies.get("5").map(String::as_str), Some("recovered text\n"));
         // opening draft 5 restores the text into its body
         let effects = update(&mut st, Input::Key(Key::char('r')));
         let req = match &effects[0] { Effect::Call { request, .. } => *request, _ => panic!() };
@@ -4209,5 +4879,509 @@ mod tests_phase5 {
         })));
         assert_eq!(st.compose.as_ref().unwrap().body, "recovered text\n");
         assert_eq!(st.status.as_deref(), Some(strings::UNSAVED_RESTORED));
+    }
+}
+
+/// The tests of the fixes of the review of the TUI (`revue-tui.md` at the
+/// root of the repository): one per point, named after what it guarantees.
+#[cfg(test)]
+mod tests_review {
+    use super::tests::*;
+    use super::*;
+    use crate::compose::ComposeField;
+    use crate::fake;
+    use serde_json::json;
+
+    fn calls(effects: &[Effect]) -> Vec<&'static str> {
+        effects.iter().filter_map(|e| match e { Effect::Call { method: m, .. } => Some(*m), _ => None }).collect()
+    }
+
+    fn request_of(effects: &[Effect], m: &str) -> u64 {
+        effects.iter().find_map(|e| match e { Effect::Call { request, method, .. } if *method == m => Some(*request), _ => None }).unwrap_or_else(|| panic!("no {m} in {effects:?}"))
+    }
+
+    /// A key as the terminal gives it: through crossterm's conversion, so
+    /// that the normalization (`J` = `shift-j`) is the real one.
+    fn typed(c: char) -> Input {
+        use crossterm::event::{KeyCode as C, KeyEvent, KeyModifiers as M};
+        let mods = if c.is_uppercase() { M::SHIFT } else { M::NONE };
+        Input::Key(crate::keys::from_crossterm(KeyEvent::new(C::Char(c), mods)).unwrap())
+    }
+
+    fn type_text(st: &mut State, text: &str) -> Vec<Effect> {
+        let mut all = Vec::new();
+        for c in text.chars() {
+            all.extend(update(st, typed(c)));
+        }
+        all
+    }
+
+    fn with_message() -> State {
+        let mut st = booted();
+        let reader = st.reader.as_mut().unwrap();
+        reader.thread.as_mut().unwrap().messages =
+            vec![fake::message(1, "Alice", Some("hello"), vec![fake::segment("text", "hello", 0, false)], true)];
+        st
+    }
+
+    /// `r` answered with `draft`: the reply screen is open (the editor asked).
+    fn reply_with(st: &mut State, draft: nm_api::DraftView) -> Vec<Effect> {
+        let effects = update(st, Input::Key(Key::char('r')));
+        let req = request_of(&effects, method::PREPARE_DRAFT);
+        update(st, ok(req, fake::create_draft_json(draft)))
+    }
+
+    // 1. Bugs graves
+
+    #[test]
+    fn esc_right_after_alt_enter_waits_for_the_send_and_never_panics() {
+        let mut st = with_message();
+        reply_with(&mut st, fake::draft_view(7));
+        let effects = update(&mut st, Input::Key(Key::parse("alt-enter").unwrap()));
+        let send = request_of(&effects, method::SEND_DRAFT);
+        // Esc before the answer: refused, the draft is not closed under the send.
+        let effects = update(&mut st, Input::Key(Key::parse("esc").unwrap()));
+        assert!(calls(&effects).is_empty(), "{effects:?}");
+        assert_eq!(st.status.as_deref(), Some(strings::SEND_IN_PROGRESS));
+        assert!(st.compose.is_some());
+        update(&mut st, ok(send, json!({ "send_at": now_unix() + 5 })));
+        assert!(st.compose.is_none());
+        assert_eq!(st.sending.as_ref().unwrap().draft_id, 7);
+        // And an answer arriving with no reply screen (a cut, a race) is no
+        // panic either.
+        let mut st = with_message();
+        st.pending.insert(999, Pending::SendDraft { after_send: None });
+        update(&mut st, ok(999, json!({ "send_at": now_unix() + 5 })));
+        assert!(st.sending.is_some());
+    }
+
+    #[test]
+    fn a_refused_send_gives_the_keys_back() {
+        let mut st = with_message();
+        reply_with(&mut st, fake::draft_view(7));
+        let effects = update(&mut st, Input::Key(Key::parse("alt-enter").unwrap()));
+        let send = request_of(&effects, method::SEND_DRAFT);
+        update(&mut st, err(send, error_code::CANNOT_SEND, "no recipient", "no_recipient"));
+        assert!(!st.compose.as_ref().unwrap().sending);
+        let effects = update(&mut st, Input::Key(Key::parse("esc").unwrap()));
+        assert!(calls(&effects).contains(&method::CLOSE_DRAFT));
+    }
+
+    #[test]
+    fn a_late_timer_of_a_mail_left_marks_nothing() {
+        let mut st = booted();
+        st.list.items.push(fake::thread(102, "Troisième", 1, 10));
+        // j at 0 s: timer 1 for 101; j at 0.6 s: timer 2 for 102.
+        let first = update(&mut st, Input::Key(Key::char('j')));
+        let t1 = first.iter().find_map(|e| match e { Effect::Timer(n) => Some(*n), _ => None }).unwrap();
+        update(&mut st, Input::Key(Key::char('j')));
+        assert_eq!(st.selected().unwrap().id, 102);
+        // Timer 1 fires at 1 s: 102 has been seen 0.4 s only.
+        let effects = update(&mut st, Input::Timer(t1));
+        assert!(!calls(&effects).contains(&method::SET_THREAD_SEEN), "{effects:?}");
+        // Its own timer marks it.
+        let effects = fire_timer(&mut st);
+        assert!(effects.iter().any(|e| matches!(e, Effect::Call { method: m, params, .. } if *m == method::SET_THREAD_SEEN && params["thread_id"] == json!(102))));
+    }
+
+    #[test]
+    fn a_refresh_keeps_a_mail_the_user_chose() {
+        let mut st = booted();
+        update(&mut st, Input::Key(Key::char('j')));
+        assert!(st.read.as_ref().unwrap().by_user);
+        // An event refreshes the list under the selection.
+        update(&mut st, Input::Event(Event::ThreadChanged { thread_id: 100, folder_ids: vec![10] }));
+        let effects = update(&mut st, Input::Tick);
+        let req = request_of(&effects, method::LIST_THREADS);
+        update(&mut st, ok(req, fake::page(vec![fake::thread(100, "Premier", 0, 10), fake::thread(101, "Second", 1, 10)], None)));
+        assert!(st.read.as_ref().unwrap().by_user, "still the user's choice");
+        let effects = fire_timer(&mut st);
+        assert!(calls(&effects).contains(&method::SET_THREAD_SEEN));
+    }
+
+    #[test]
+    fn in_quarantine_r_r_and_f_are_refused() {
+        let mut st = with_message();
+        st.scope = Some(Scope::Folder { id: 12 });
+        for key in ["r", "R", "F"] {
+            let effects = update(&mut st, Input::Key(Key::parse(key).unwrap()));
+            assert!(calls(&effects).is_empty(), "{key}: {effects:?}");
+            assert_eq!(st.status.as_deref(), Some(strings::QUARANTINE_REFUSED), "{key}");
+        }
+        // A new mail is not an action on the mail: allowed.
+        let effects = update(&mut st, Input::Key(Key::char('c')));
+        assert!(calls(&effects).contains(&method::PREPARE_DRAFT));
+    }
+
+    #[test]
+    fn capitals_are_typed_as_capitals() {
+        let mut st = with_message();
+        reply_with(&mut st, fake::draft_view(7));
+        // To the subject: tab from the body (Body → From → To → Cc → Subject).
+        st.compose.as_mut().unwrap().focus(ComposeField::Subject);
+        st.compose.as_mut().unwrap().subject.clear();
+        st.compose.as_mut().unwrap().cursor = 0;
+        type_text(&mut st, "Devis Toiture É?");
+        assert_eq!(st.compose.as_ref().unwrap().subject, "Devis Toiture É?");
+        // In the search line too.
+        update(&mut st, Input::Key(Key::parse("esc").unwrap()));
+        let mut st = booted();
+        update(&mut st, typed('/'));
+        type_text(&mut st, "Facture ACME");
+        match &st.overlay {
+            Overlay::Picker(p) => assert_eq!(p.query, "Facture ACME"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_cursor_edits_inside_the_subject() {
+        let mut st = with_message();
+        reply_with(&mut st, fake::draft_view(7));
+        let c = st.compose.as_mut().unwrap();
+        c.subject = "Re: devis".into();
+        c.focus(ComposeField::Subject);
+        update(&mut st, Input::Key(Key::parse("ctrl-a").unwrap()));
+        assert_eq!(st.compose.as_ref().unwrap().cursor, 0);
+        for _ in 0..4 {
+            update(&mut st, Input::Key(Key::parse("right").unwrap()));
+        }
+        type_text(&mut st, "Le ");
+        assert_eq!(st.compose.as_ref().unwrap().subject, "Re: Le devis");
+        update(&mut st, Input::Key(Key::parse("backspace").unwrap()));
+        assert_eq!(st.compose.as_ref().unwrap().subject, "Re: Ledevis");
+    }
+
+    #[test]
+    fn esc_after_a_refused_revision_keeps_the_file() {
+        let mut st = with_message();
+        reply_with(&mut st, fake::draft_view(7));
+        let path = st.compose.as_ref().unwrap().body_file.clone().unwrap();
+        let effects = update(&mut st, Input::EditorDone { path, content: Some("my text\n".into()) });
+        let req = request_of(&effects, method::UPDATE_DRAFT);
+        update(&mut st, err(req, error_code::REVISION_CONFLICT, "changed", "revision_conflict"));
+        let effects = update(&mut st, Input::Key(Key::parse("esc").unwrap()));
+        assert!(effects.iter().all(|e| !matches!(e, Effect::DeleteFile { .. })), "the file holds the only copy: {effects:?}");
+        assert_eq!(st.status.as_deref(), Some(strings::UNSAVED_FILE_KEPT));
+    }
+
+    #[test]
+    fn esc_saves_a_restored_text_before_closing() {
+        let mut st = with_message();
+        reply_with(&mut st, fake::draft_view(7));
+        st.compose.as_mut().unwrap().body = "restored text\n".into();
+        let effects = update(&mut st, Input::Key(Key::parse("esc").unwrap()));
+        // update_draft with the body, then close_draft, in that order.
+        assert_eq!(calls(&effects), vec![method::UPDATE_DRAFT, method::CLOSE_DRAFT]);
+    }
+
+    #[test]
+    fn ctrl_z_suspends_unless_the_keymap_binds_it() {
+        let mut st = booted();
+        assert_eq!(update(&mut st, Input::Key(Key::ctrl('z'))), vec![Effect::Suspend]);
+        // Bound in keymap.toml: the binding wins.
+        let mut view = fake::keymap_view();
+        view.contexts.get_mut("mail").unwrap().push(nm_api::KeyBinding { key: "ctrl-z".into(), action: "undo.last".into() });
+        st.keymap = Some(Keymap::from_view(&view));
+        let effects = update(&mut st, Input::Key(Key::ctrl('z')));
+        assert!(!effects.contains(&Effect::Suspend));
+    }
+
+    #[test]
+    fn a_search_survives_the_events() {
+        let mut st = booted();
+        update(&mut st, typed('/'));
+        type_text(&mut st, "devis");
+        let effects = update(&mut st, Input::Key(Key::enter()));
+        let req = request_of(&effects, method::SEARCH);
+        let hit = |t: i64| json!({ "message_id": t * 10, "thread_id": t, "folder_id": 10, "subject": "Devis", "from_addr": "a@x.fr", "date_received": 1, "highlight": "[devis]" });
+        // Two hits of the same conversation: one row.
+        update(&mut st, ok(req, json!({ "items": [hit(100), hit(100), hit(101)] })));
+        assert_eq!(st.list.items.len(), 2);
+        update(&mut st, Input::Key(Key::char('j')));
+        // An event: the search runs again, the folder's list does not come back.
+        update(&mut st, Input::Event(Event::ThreadChanged { thread_id: 100, folder_ids: vec![10] }));
+        let effects = update(&mut st, Input::Tick);
+        assert!(calls(&effects).contains(&method::SEARCH), "{effects:?}");
+        assert!(!calls(&effects).contains(&method::LIST_THREADS));
+        let req = request_of(&effects, method::SEARCH);
+        update(&mut st, ok(req, json!({ "items": [hit(100), hit(101)] })));
+        assert_eq!(st.list.query.as_deref(), Some("devis"));
+        assert_eq!(st.selected().unwrap().id, 101, "the selection keeps its mail");
+    }
+
+    #[test]
+    fn a_refresh_asks_every_row_loaded_and_keeps_the_place() {
+        let mut st = booted();
+        // 450 rows loaded: the refresh asks them all again, 200 at a time.
+        st.list.items = (0..450).map(|i| fake::thread(1000 + i, "x", 0, 10)).collect();
+        st.list.selected = 400;
+        let selected = st.selected().unwrap().id;
+        let effects = update(&mut st, Input::Key(Key::alt('r')));
+        let mut req = request_of(&effects, method::LIST_THREADS);
+        match &effects[0] {
+            Effect::Call { params, .. } => assert_eq!(params["limit"], json!(200)),
+            _ => panic!(),
+        }
+        let mut pages = 0;
+        let mut next = 0;
+        loop {
+            pages += 1;
+            let items: Vec<_> = (next..(next + 200).min(450)).map(|i| fake::thread(1000 + i, "x", 0, 10)).collect();
+            next += 200;
+            let cursor = if next < 450 { Some("more") } else { None };
+            let effects = update(&mut st, ok(req, fake::page(items, cursor)));
+            // The rows shown do not change until the refresh is complete.
+            assert_eq!(st.list.items.len(), 450);
+            match effects.iter().find_map(|e| match e { Effect::Call { request, method, .. } if *method == method::LIST_THREADS => Some(*request), _ => None }) {
+                Some(r) => req = r,
+                None => break,
+            }
+        }
+        assert_eq!(pages, 3);
+        assert_eq!(st.selected().unwrap().id, selected, "same mail, same place");
+        assert_eq!(st.list.selected, 400);
+    }
+
+    #[test]
+    fn the_list_keeps_at_most_max_rows() {
+        let mut st = booted();
+        st.list.items = (0..MAX_ROWS as i64).map(|i| fake::thread(10_000 + i, "x", 0, 10)).collect();
+        st.list.selected = MAX_ROWS - 1;
+        st.list.next_cursor = Some("more".into());
+        // Near the end: the next page is asked.
+        let effects = update(&mut st, Input::Key(Key::char('k')));
+        let req = request_of(&effects, method::LIST_THREADS);
+        update(&mut st, Input::Key(Key::char('j')));
+        let page: Vec<_> = (0..69).map(|i| fake::thread(50_000 + i, "y", 0, 10)).collect();
+        update(&mut st, ok(req, fake::page(page, None)));
+        assert!(st.list.items.len() <= MAX_ROWS, "{}", st.list.items.len());
+        assert_eq!(st.list.dropped, 69, "the head was forgotten");
+        assert_eq!(st.selected().unwrap().id, 10_000 + MAX_ROWS as i64 - 1, "the selection keeps its mail");
+        // Back up to the first row kept: the rows above are asked again,
+        // from the head down to a few screens below.
+        st.list.selected = 1;
+        let effects = update(&mut st, Input::Key(Key::char('k')));
+        let mut req = request_of(&effects, method::LIST_THREADS);
+        let target = 69 + 3 * st.list_height() as usize;
+        let mut next = 0;
+        loop {
+            let items: Vec<_> = (next..(next + 200).min(target)).map(|i| fake::thread(10_000 + i as i64, "x", 0, 10)).collect();
+            next += 200;
+            let effects = update(&mut st, ok(req, fake::page(items, Some("more"))));
+            match effects.iter().find_map(|e| match e { Effect::Call { request, method, .. } if *method == method::LIST_THREADS => Some(*request), _ => None }) {
+                Some(r) => req = r,
+                None => break,
+            }
+        }
+        assert_eq!(st.list.dropped, 0);
+        assert_eq!(st.list.items[0].id, 10_000, "the head is back");
+        assert_eq!(st.selected().unwrap().id, 10_069, "the selection keeps its mail");
+    }
+
+    #[test]
+    fn the_move_menu_in_all_has_each_target_once() {
+        let mut st = booted();
+        st.accounts.push(fake::account(2, "pro"));
+        let mut inbox1 = fake::folder(10, 1, Some(FolderRole::Inbox), "Inbox");
+        inbox1.move_targets = vec![FolderRole::Archive, FolderRole::Todo];
+        let mut inbox2 = fake::folder(20, 2, Some(FolderRole::Inbox), "Inbox");
+        inbox2.move_targets = vec![FolderRole::Archive, FolderRole::Todo];
+        let mut archive = fake::folder(11, 1, Some(FolderRole::Archive), "Archive");
+        archive.move_targets = vec![FolderRole::Inbox, FolderRole::Deleted];
+        st.folders = vec![inbox1, inbox2, archive];
+        st.scope = Some(Scope::All { role: FolderRole::Inbox });
+        update(&mut st, Input::Key(Key::char('m')));
+        match &st.overlay {
+            Overlay::Menu { rows, .. } => {
+                let actions: Vec<&str> = rows.iter().map(|r| r.action.as_str()).collect();
+                assert_eq!(actions, vec!["move.archive", "move.todo"], "the targets of Inbox, once each");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_editor_quit_without_change_leaves_no_file() {
+        let mut st = with_message();
+        reply_with(&mut st, fake::draft_view(0));
+        let c = st.compose.as_ref().unwrap();
+        let (path, body) = (c.body_file.clone().unwrap(), c.body.clone());
+        let effects = update(&mut st, Input::EditorDone { path: path.clone(), content: Some(body) });
+        assert_eq!(effects, vec![Effect::DeleteFile { path }]);
+        // Esc: nothing written, nothing left.
+        update(&mut st, Input::Key(Key::parse("esc").unwrap()));
+        assert_eq!(st.status.as_deref(), Some(strings::NOTHING_WRITTEN));
+    }
+
+    #[test]
+    fn an_orphan_text_goes_back_only_to_its_own_proposal() {
+        let mut st = with_message();
+        // `reply_all-1.txt` read back: the text of a reply to message 1.
+        st.orphan_bodies.insert("reply_all-1".into(), "my lost reply\n".into());
+        // A new mail is another draft: it does not take the text.
+        let effects = update(&mut st, Input::Key(Key::char('c')));
+        let req = request_of(&effects, method::PREPARE_DRAFT);
+        let mut new_mail = fake::draft_view(0);
+        new_mail.body = String::new();
+        update(&mut st, ok(req, fake::create_draft_json(new_mail)));
+        assert_eq!(st.compose.as_ref().unwrap().body, "");
+        st.compose = None;
+        // The reply to message 1 does.
+        reply_with(&mut st, fake::draft_view(0));
+        assert_eq!(st.compose.as_ref().unwrap().body, "my lost reply\n");
+    }
+
+    #[test]
+    fn an_abandoned_draft_takes_its_file_once_the_core_agrees() {
+        let mut st = with_message();
+        reply_with(&mut st, fake::draft_view(7));
+        let file = st.compose.as_ref().unwrap().body_file.clone().unwrap();
+        let effects = update(&mut st, Input::Key(Key::parse("alt-esc").unwrap()));
+        assert!(effects.iter().all(|e| !matches!(e, Effect::DeleteFile { .. })), "not before the answer");
+        let req = request_of(&effects, method::DISCARD_DRAFT);
+        let effects = update(&mut st, ok(req, fake::draft_json(fake::draft_view(7))));
+        assert_eq!(effects, vec![Effect::DeleteFile { path: file }]);
+    }
+
+    #[test]
+    fn the_after_field_chooses_the_filing_without_sending() {
+        let mut st = with_message();
+        reply_with(&mut st, fake::draft_view(7));
+        st.compose.as_mut().unwrap().focus(ComposeField::After);
+        update(&mut st, Input::Key(Key::enter()));
+        assert!(matches!(&st.overlay, Overlay::Menu { name, .. } if name == AFTER_CHOOSE_MENU));
+        let effects = update(&mut st, Input::Key(Key::char('w')));
+        assert!(calls(&effects).is_empty(), "no send: {effects:?}");
+        assert_eq!(st.compose.as_ref().unwrap().after_send, Some(AfterSend::Waiting));
+        // The send then takes it.
+        let effects = update(&mut st, Input::Key(Key::parse("alt-enter").unwrap()));
+        let send = effects.iter().find_map(|e| match e { Effect::Call { method: m, params, .. } if *m == method::SEND_DRAFT => Some(params.clone()), _ => None }).unwrap();
+        assert_eq!(send["after_send"], json!("waiting"));
+    }
+
+    #[test]
+    fn a_late_suggestion_for_an_older_prefix_is_dropped() {
+        let mut st = with_message();
+        reply_with(&mut st, fake::draft_view(7));
+        st.compose.as_mut().unwrap().focus(ComposeField::Cc);
+        let first = update(&mut st, typed('b'));
+        let r1 = request_of(&first, method::SUGGEST_RECIPIENTS);
+        let second = update(&mut st, typed('o'));
+        let r2 = request_of(&second, method::SUGGEST_RECIPIENTS);
+        let suggestion = |a: &str| json!({ "items": [{ "addr": a, "name": null }] });
+        update(&mut st, ok(r2, suggestion("bob@x.fr")));
+        update(&mut st, ok(r1, suggestion("barbara@x.fr")));
+        assert_eq!(st.compose.as_ref().unwrap().suggestions[0].addr, "bob@x.fr");
+    }
+
+    #[test]
+    fn a_paste_in_a_recipient_line_makes_addresses_at_once() {
+        let mut st = with_message();
+        reply_with(&mut st, fake::draft_view(7));
+        st.compose.as_mut().unwrap().focus(ComposeField::Cc);
+        let effects = update(&mut st, Input::Paste("bob@x.fr,\ncarol@y.fr".into()));
+        // One parse, no suggestion per character.
+        assert_eq!(calls(&effects), vec![method::PARSE_ADDRESSES]);
+        match &effects[0] {
+            Effect::Call { params, .. } => assert_eq!(params["text"], json!("bob@x.fr, carol@y.fr")),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn q_quits_during_a_cut() {
+        let mut st = booted();
+        update(&mut st, Input::Lost);
+        assert_eq!(update(&mut st, Input::Key(Key::char('q'))), vec![Effect::Quit]);
+    }
+
+    #[test]
+    fn another_folder_drops_the_marks() {
+        let mut st = booted();
+        update(&mut st, Input::Key(Key::parse("J").unwrap()));
+        assert_eq!(st.marks.len(), 1);
+        update(&mut st, Input::Key(Key::char(';')));
+        update(&mut st, Input::Key(Key::char('a'))); // Archive
+        assert!(st.marks.is_empty());
+        assert_eq!(st.status.as_deref(), Some(strings::MARKS_CLEARED));
+    }
+
+    #[test]
+    fn a_reply_being_sent_is_not_reopened_and_z_cancels_it() {
+        let mut st = with_message();
+        let mut leaving = fake::draft_view(7);
+        leaving.state = "sending".into();
+        leaving.send_at = Some(now_unix() + 4);
+        reply_with(&mut st, leaving);
+        assert!(st.compose.is_none());
+        assert_eq!(st.status.as_deref(), Some(strings::REPLY_BEING_SENT));
+        let effects = update(&mut st, Input::Key(Key::char('z')));
+        let req = request_of(&effects, method::CANCEL_SEND);
+        update(&mut st, ok(req, fake::draft_json(fake::draft_view(7))));
+        assert_eq!(st.compose.as_ref().unwrap().draft.id, 7, "the reply is open again");
+    }
+
+    #[test]
+    fn a_reconnection_with_a_replay_does_not_reload_everything() {
+        let mut st = booted();
+        update(&mut st, Input::Lost);
+        let effects = update(&mut st, Input::Connected { core: std::sync::Arc::new(crate::fake::FakeCore::new()), position: SubscribeResult { epoch: "e".into(), seq: 9, replayed: true } });
+        let methods = calls(&effects);
+        assert!(!methods.contains(&method::LIST_ACCOUNTS), "{methods:?}");
+        assert!(methods.contains(&method::LIST_THREADS));
+        // Without a replay (the core restarted): everything.
+        update(&mut st, Input::Lost);
+        let effects = update(&mut st, Input::Connected { core: std::sync::Arc::new(crate::fake::FakeCore::new()), position: SubscribeResult { epoch: "f".into(), seq: 0, replayed: false } });
+        assert!(calls(&effects).contains(&method::LIST_ACCOUNTS));
+    }
+
+    #[test]
+    fn t_shows_the_hidden_quotes_and_s_skips_them() {
+        let mut st = booted();
+        {
+            let r = st.reader.as_mut().unwrap();
+            let mut view = fake::thread_view(100, "Premier");
+            let quote = (0..30).map(|i| format!("quoted {i}")).collect::<Vec<_>>().join("\n");
+            view.messages = vec![fake::message(1, "Alice", Some("a"), vec![
+                fake::segment("text", "before", 0, false),
+                fake::segment("quote", &quote, 1, true),
+                fake::segment("text", "after the quote", 0, false),
+            ], true)];
+            r.thread = Some(view);
+        }
+        let text = |st: &State| crate::view::reader_lines(st).iter().map(|l| l.spans.iter().map(|s| s.content.to_string()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        assert!(text(&st).contains("quoted text (30 lines)"));
+        assert!(!text(&st).contains("quoted 12"));
+        update(&mut st, Input::Key(Key::parse("T").unwrap()));
+        assert!(text(&st).contains("quoted 12"), "T shows the quote");
+        // S: to the text after the quote.
+        update(&mut st, Input::Key(Key::parse("S").unwrap()));
+        let (width, _) = crate::view::reader_size(&st);
+        let layout = crate::view::reader_layout(&st, width);
+        let (_, height) = crate::view::reader_size(&st);
+        let top = st.reader.as_ref().unwrap().scroll as usize;
+        assert!(top > 0, "S scrolled");
+        let shown: Vec<String> = layout.lines[top..(top + height as usize).min(layout.lines.len())]
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.to_string()).collect())
+            .collect();
+        assert!(shown.iter().any(|r| r == "after the quote"), "{shown:?}");
+    }
+
+    #[test]
+    fn the_status_bar_follows_the_synchronization_like_the_app() {
+        let mut st = booted();
+        update(&mut st, Input::Event(Event::SyncProgress { account_id: 1, folder_id: Some(10), stage: "headers".into(), done: 12_300, total: 44_829 }));
+        assert_eq!(crate::view::sync_line(&st).as_deref(), Some("Importing Inbox: 12,300 of 44,829"));
+        update(&mut st, Input::Event(Event::SyncProgress { account_id: 1, folder_id: Some(10), stage: "headers".into(), done: 44_829, total: 44_829 }));
+        assert_eq!(crate::view::sync_line(&st), None, "its end removes it");
+        update(&mut st, Input::Event(Event::SyncProgress { account_id: 1, folder_id: None, stage: "bodies".into(), done: 100, total: 41_529 }));
+        assert_eq!(crate::view::sync_line(&st).as_deref(), Some("Downloading mails: 41,429 left"));
+        // 30 s without news: gone.
+        for _ in 0..SYNC_STALE_TICKS {
+            update(&mut st, Input::Tick);
+        }
+        assert_eq!(crate::view::sync_line(&st), None);
     }
 }

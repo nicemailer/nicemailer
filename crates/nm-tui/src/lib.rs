@@ -15,6 +15,7 @@ pub mod fake;
 pub mod filter;
 pub mod keymap;
 pub mod keys;
+pub mod line;
 pub mod osc;
 pub mod script;
 pub mod state;
