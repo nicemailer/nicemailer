@@ -570,6 +570,30 @@ fn every_sort_in_both_directions_and_the_cursor() {
 }
 
 #[test]
+fn every_sort_pages_through_every_row_with_accented_senders_and_names() {
+    // A regression: the sender cursor was computed again in Rust, whose
+    // `to_lowercase` folds "É" while SQLite's `lower` does not: the next
+    // page compared "élodie" with "Élodie" and skipped the rows after it
+    // (5 rows in one page, 1 in pages of one). Every sort, in both
+    // directions, in pages of one row, must give the same rows as one page.
+    let (_dir, store) = fixture();
+    store.conn().execute("UPDATE address SET name = NULL", []).unwrap();
+    store.conn().execute("UPDATE message SET from_name = 'Élodie ' || (id % 2)", []).unwrap();
+    store.conn().execute("UPDATE message SET from_name = NULL, from_addr = NULL WHERE subject = 'Photo'", []).unwrap();
+    let everything = AttachmentScope::Everything(None);
+    let f = ThreadFilter::default();
+    for sort in [AttachmentSort::Date, AttachmentSort::Name, AttachmentSort::Sender, AttachmentSort::Size, AttachmentSort::Kind] {
+        for ascending in [true, false] {
+            let whole = all_pages(&store, &everything, &f, None, &[], &[], true, sort, ascending, 200);
+            let paged = all_pages(&store, &everything, &f, None, &[], &[], true, sort, ascending, 1);
+            assert_eq!(whole.len(), 5, "{sort:?} {ascending}");
+            let ids = |rows: &[nm_api::AttachmentRow]| rows.iter().map(|r| r.attachment_id).collect::<Vec<_>>();
+            assert_eq!(ids(&paged), ids(&whole), "{sort:?} ascending={ascending}: pages of one row");
+        }
+    }
+}
+
+#[test]
 fn a_seeded_base_lists_files_and_the_performance_objective_holds() {
     // The performance objective of `fichiers.md`, section 9: the first page
     // in less than 50 ms with the date sort, less than 300 ms with the other

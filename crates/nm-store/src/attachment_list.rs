@@ -328,7 +328,9 @@ fn sort_sql(sort: AttachmentSort) -> (&'static str, char) {
         // `idx_message_received` and stops after the page.
         AttachmentSort::Date => ("m.date_received", 'd'),
         AttachmentSort::Name => ("a.name_norm", 'n'),
-        AttachmentSort::Sender => ("lower(coalesce(ad.name, m.from_name, m.from_addr))", 's'),
+        // `''` last: a mail without any sender still has a key, and the
+        // row comparison of the cursor never meets a NULL.
+        AttachmentSort::Sender => ("lower(coalesce(ad.name, m.from_name, m.from_addr, ''))", 's'),
         // `a.size` itself, not `coalesce(a.size, 0)`: an expression would
         // keep SQLite from walking `idx_attachment_size`, and it would sort
         // the whole table. Ingestion always writes the size, and the
@@ -345,7 +347,7 @@ fn parse_cursor(cursor: &str, sort: AttachmentSort) -> Result<(Value, i64)> {
     let err = || StoreError::InvalidParams(format!("invalid cursor: {cursor}"));
     let (letter, rest) = cursor.split_once(':').ok_or_else(err)?;
     let expected = sort_sql(sort).1;
-    if letter.len() != 1 || letter.chars().next() != Some(expected) {
+    if letter.len() != 1 || !letter.starts_with(expected) {
         return Err(StoreError::InvalidParams(format!("cursor of another sort: {cursor}")));
     }
     let (key, id) = rest.rsplit_once(':').ok_or_else(err)?;
@@ -468,7 +470,8 @@ impl Store {
         let mut sql = format!(
             "SELECT a.id, a.message_id, m.thread_id, m.folder_id, m.account_id, m.date_received,
                     a.filename, a.mime_type, a.kind, coalesce(a.size, 0),
-                    coalesce(ad.name, m.from_name), m.from_addr, m.subject, m.link_key
+                    coalesce(ad.name, m.from_name), m.from_addr, m.subject, m.link_key,
+                    {sort_expr}
                {from}
               WHERE {where_sql}"
         );
@@ -485,8 +488,14 @@ impl Store {
         }
         sql.push_str(&format!(" ORDER BY {sort_expr} {dir}, a.id {dir} LIMIT {}", i64::from(limit) + 1));
         let mut stmt = self.conn.prepare_cached(&sql)?;
+        // Each row comes with its sort key as SQLite computed it (the last
+        // column): the cursor is made from it, never computed again in Rust,
+        // whose `to_lowercase` folds every letter while SQLite's `lower`
+        // folds only ASCII — "Élodie" would not compare equal to itself, and
+        // the next page would skip rows.
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
-            Ok(AttachmentRow {
+            let key: Value = r.get(14)?;
+            let row = AttachmentRow {
                 attachment_id: r.get(0)?,
                 message_id: r.get(1)?,
                 thread_id: r.get(2)?,
@@ -501,22 +510,21 @@ impl Store {
                 sender_address: r.get(11)?,
                 subject: r.get(12)?,
                 link_key: r.get(13)?,
-            })
+            };
+            Ok((row, key))
         })?;
-        let mut items: Vec<AttachmentRow> = rows.collect::<std::result::Result<_, _>>()?;
-        let has_more = items.len() as i64 > i64::from(limit);
+        let read: Vec<(AttachmentRow, Value)> = rows.collect::<std::result::Result<_, _>>()?;
+        let has_more = read.len() as i64 > i64::from(limit);
+        let last_key = if has_more { read.get(limit as usize - 1).map(|(_, k)| k.clone()) } else { None };
+        let mut items: Vec<AttachmentRow> = read.into_iter().map(|(row, _)| row).collect();
         let next_cursor = if has_more {
             items.truncate(limit as usize);
             let last = items.last().expect("a full page has a last row");
-            let key: String = match sort {
-                AttachmentSort::Date => last.date.to_string(),
-                AttachmentSort::Size => last.size.to_string(),
-                AttachmentSort::Name => fold_name(last.filename.as_deref().unwrap_or("")),
-                // The sender and kind keys are read again below: the row
-                // holds the name, the kind; the sender key is the same
-                // expression as the sort.
-                AttachmentSort::Sender => last.sender_name.clone().or(last.sender_address.clone()).unwrap_or_default().to_lowercase(),
-                AttachmentSort::Kind => last.kind.as_str().to_string(),
+            let key = match last_key {
+                Some(Value::Integer(i)) => i.to_string(),
+                Some(Value::Text(t)) => t,
+                // The sort expressions give integers or texts, never NULL.
+                _ => String::new(),
             };
             Some(format!("{sort_letter}:{key}:{}", last.attachment_id))
         } else {
