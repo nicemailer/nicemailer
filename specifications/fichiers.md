@@ -29,7 +29,7 @@ Ne sont pas repris : le tri de la liste (l'écran a le sien, section 5) et les m
 
 ## 3. Ce qui est listé
 
-Une ligne par pièce jointe, **seulement pour les messages qui satisfont eux-mêmes les critères** : dossier, De, À, dates mail, texte, tag, groupe… Avec « De : alice », les fichiers joints par Bob dans le même fil n'apparaissent pas. C'est plus fin que la liste de mails, qui retient une conversation dès qu'un de ses messages correspond. Pour un critère qui ne porte que sur la conversation (conversation ou mail seul, Date conversation…, répondu), tous les messages de la conversation retenue y satisfont.
+Une ligne par pièce jointe, **seulement pour les messages qui satisfont eux-mêmes les critères** : dossier, De, À, dates mail, texte, tag, groupe… Avec « De : alice », les fichiers joints par Bob dans le même fil n'apparaissent pas. C'est plus fin que la liste de mails, qui retient une conversation dès qu'un de ses messages correspond. Pour un critère qui ne porte que sur la conversation (conversation ou mail seul, Date conversation…, répondu, dernier mot), tous les messages de la conversation retenue y satisfont.
 
 **Fichiers reçus et fichiers envoyés** (ajouté le 27 novembre 2026). Les fichiers des mails de l'utilisateur sont listés quand le périmètre contient ces mails, à côté de ceux qu'il a reçus. Un mail est celui de l'utilisateur selon la règle de la liste de mails (`ui.md`, « Liste », colonne de l'expéditeur) : son expéditeur est une des adresses de la boîte, ou il est dans Sent ou Drafts. Où qu'il soit rangé : une réponse classée avec sa conversation dans Archive reste un envoi. La colonne De / À (section 4) distingue les deux sens, et les attributs Reçus / Envoyés (section 2) filtrent sur le sens.
 
