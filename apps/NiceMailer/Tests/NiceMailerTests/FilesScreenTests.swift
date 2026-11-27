@@ -519,4 +519,56 @@ struct FilesScreenTests {
             #expect(!l.shows(.subject) || l.shows(.sender), "width \(w): the subject leaves first")
         }
     }
+
+    // MARK: Loading the next pages
+
+    /// The rows coming into view and the keys both ask for the next page:
+    /// it is loaded once. A regression: each had its own flag, both started
+    /// from the same cursor, and the page was appended twice.
+    @Test func theNextPageIsLoadedOnceWhateverAsksForIt() async {
+        core.handler = { method, params in
+            method == "list_attachments" ? self.pagedHandler(params) : Fixture.answer(method, params)
+        }
+        await openFiles()
+        #expect(await eventually { controller.files.count == 200 && controller.filesCursor != nil })
+        controller.filesIndex = 194
+        controller.screenIndex = 194
+        controller.filesRowAppeared(195)
+        press("j") // near the end: the keys ask too
+        #expect(await eventually { controller.files.count == 230 && controller.filesCursor == nil })
+        try? await Task.sleep(for: .milliseconds(100))
+        let ids = controller.files.map(\.attachmentId)
+        #expect(ids.count == 230 && Set(ids).count == 230, "no row twice")
+        #expect(core.calls("list_attachments").filter { $0["cursor"] as? String == "page200" }.count == 1)
+    }
+
+    /// A sort changed while pages are loaded: no next page starts from the
+    /// cursor of the old sort. A regression: a next page asked while the new
+    /// first page loaded used the old cursor, the core refused it ("cursor
+    /// of another sort"), and the screen showed the error.
+    @Test func aNewSortForgetsTheCursorOfTheOldOne() async {
+        // As the core: a cursor names its sort, and another sort refuses it.
+        core.handler = { method, params in
+            guard method == "list_attachments" else { return Fixture.answer(method, params) }
+            let sort = params["sort"] as? String ?? "date"
+            if let cursor = params["cursor"] as? String, !cursor.hasPrefix(sort + ":") {
+                return CoreClient.RPCError(code: -32602, message: "cursor of another sort: \(cursor)", data: [:])
+            }
+            var p = params
+            p["cursor"] = (params["cursor"] as? String).map { String($0.dropFirst(sort.count + 1)) }
+            var page = self.pagedHandler(p)
+            if let next = page["next_cursor"] as? String { page["next_cursor"] = sort + ":" + next }
+            return page
+        }
+        await openFiles()
+        #expect(await eventually { controller.filesCursor == "date:page200" })
+        let before = core.calls("list_attachments").count
+        controller.setFilesSort(.name)
+        controller.filesRowAppeared(199) // while the new first page loads
+        #expect(await eventually { controller.filesCursor == "name:page200" })
+        try? await Task.sleep(for: .milliseconds(100))
+        let after = core.calls("list_attachments").dropFirst(before)
+        #expect(!after.contains { $0["sort"] as? String == "name" && $0["cursor"] as? String == "date:page200" })
+        #expect(model.lastError == nil, "no error shown")
+    }
 }

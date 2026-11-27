@@ -89,7 +89,14 @@ extension InterfaceController {
     /// attachment; if it left the perimeter, it goes to the next one).
     func loadFiles(reset: Bool, keep: Bool = false) async {
         guard let client = model.core else { return }
-        if reset { filesRequest += 1 }
+        if reset {
+            filesRequest += 1
+            // The cursor of the loaded pages belongs to the old parameters
+            // (another sort, filter or scope): forgotten at once, so that no
+            // next page starts from it while this load runs — the core
+            // would refuse a cursor of another sort.
+            filesCursor = nil
+        }
         let request = filesRequest
         let keepId = keep ? filesCurrent?.attachmentId : nil
         let wanted = keep ? max(files.count, 200) : 200
@@ -97,6 +104,8 @@ extension InterfaceController {
         // A next page continues where the loaded ones stopped; a reset
         // starts from the beginning.
         var cursor: String? = reset ? nil : filesCursor
+        // A next page with nothing to continue from: nothing to load.
+        if !reset && cursor == nil { return }
         // The count of the hidden small images comes with the first page
         // only (`hidden_small_images`): a next page keeps the one shown.
         var hidden: Int?
@@ -136,13 +145,27 @@ extension InterfaceController {
             filesIndex = max(0, min(filesIndex, max(0, files.count - 1)))
             screenIndex = filesIndex
             updateFilesPreview()
-        } catch { model.report(error) }
+        } catch {
+            // An answer to a load that a newer one replaced says nothing
+            // about the list shown.
+            guard request == filesRequest else { return }
+            model.report(error)
+        }
     }
 
     /// A row of the list came into view: load the next page before the
     /// cursor reaches the end of what is loaded (section 6).
     func filesRowAppeared(_ index: Int) {
-        guard index >= files.count - 10, filesCursor != nil, !filesLoadingMore else { return }
+        guard index >= files.count - 10 else { return }
+        loadMoreFiles()
+    }
+
+    /// Loads the next page, unless one is loading: the one way to do it,
+    /// for the rows coming into view and for the keys (`loadMoreIfNeeded`).
+    /// Two ways with a flag each could both start from the same cursor, and
+    /// the page was appended twice.
+    func loadMoreFiles() {
+        guard filesCursor != nil, !filesLoadingMore else { return }
         filesLoadingMore = true
         Task {
             await loadFiles(reset: false)

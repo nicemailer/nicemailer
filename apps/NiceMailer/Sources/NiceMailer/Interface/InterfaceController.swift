@@ -3750,11 +3750,16 @@ final class InterfaceController {
     }
 
     private func loadMoreIfNeeded(near index: Int? = nil) {
+        // Files has its own guard against two loads of the same page
+        // (`loadMoreFiles`), shared with its rows coming into view.
+        if screen == .files {
+            if (index ?? filesIndex) >= files.count - 10 { loadMoreFiles() }
+            return
+        }
         guard (index ?? screenIndex) >= screenCount - 10, !loadingMoreRows else { return }
         let more = switch screen {
         case .contacts: contactsCursor != nil
         case .history: historyCursor != nil
-        case .files: filesCursor != nil
         default: false
         }
         guard more else { return }
@@ -3764,7 +3769,6 @@ final class InterfaceController {
             switch current {
             case .contacts: await loadContacts(reset: false)
             case .history: await loadHistory(reset: false)
-            case .files: await loadFiles(reset: false)
             default: break
             }
             loadingMoreRows = false
