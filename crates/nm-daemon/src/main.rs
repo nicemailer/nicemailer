@@ -482,6 +482,12 @@ async fn run(args: Args, data_dir: &Path) -> anyhow::Result<()> {
         }
     }
     clock.mark("recovery");
+    // The mailbox's addresses, which only `accounts.toml` declares, for the
+    // Last word attributes (`ui.md`, "Dernier mot"): written to the store,
+    // which computes `thread.last_is_mine` again when they changed (an
+    // identity added, the first start after the migration to version 19).
+    // Lock order: store, then engine, as `reload_config`.
+    sync_own_addresses(&core);
     // Kept alive until the end of `main`: dropping it stops the watch. A
     // watch that cannot start is not fatal: the file is then read at the
     // next start only.
@@ -1620,6 +1626,20 @@ async fn probe_account(core: &Arc<Core>, p: ProbeAccountParams) -> Result<ProbeR
 /// watch (or written by an account command), and emits
 /// what it changed. Runs on the thread of the watch: it may block on the
 /// store while a command or an import batch finishes.
+/// Writes the addresses `accounts.toml` declares to the store
+/// (`Store::set_own_addresses`), at the start and after each reading of the
+/// file (`reload_config`).
+fn sync_own_addresses(core: &Arc<Core>) {
+    let mut store = core.lock_store("own addresses");
+    let declared = drafts::declared_of(&core.engine.lock().unwrap());
+    let start = std::time::Instant::now();
+    match store.set_own_addresses(&declared) {
+        Ok(true) => eprintln!("own addresses: {} declared, last word computed again in {} ms", declared.len(), start.elapsed().as_millis()),
+        Ok(false) => {}
+        Err(e) => eprintln!("own addresses: {e}"),
+    }
+}
+
 fn reload_config(core: &Arc<Core>) {
     // Lock order: store, engine, events. The events are emitted with the
     // store's lock held, like those of the commands, so their order is the
@@ -1651,6 +1671,14 @@ fn reload_config(core: &Arc<Core>) {
         }
     };
     drop(engine);
+    // An identity added or removed changes which mails are the user's
+    // (`sync_own_addresses`), the store's lock still held.
+    if changed {
+        let declared = drafts::declared_of(&core.engine.lock().unwrap());
+        if let Err(e) = store.set_own_addresses(&declared) {
+            eprintln!("own addresses: {e}");
+        }
+    }
     // The workers follow the accounts of the file (`sync.rs`); a file
     // changed may also fix what stopped one (a user name). Not while an
     // update is prepared, which stopped them: they start again when it is

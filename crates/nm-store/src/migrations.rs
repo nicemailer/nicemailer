@@ -48,6 +48,7 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             15 => to_16(&tx)?,
             16 => to_17(&tx)?,
             17 => to_18(&tx)?,
+            18 => to_19(&tx)?,
             _ => unreachable!("aucune migration depuis la version {version}"),
         }
         version += 1;
@@ -219,7 +220,7 @@ fn to_9(conn: &Connection) -> Result<()> {
          ALTER TABLE thread ADD COLUMN has_quarantine INTEGER NOT NULL DEFAULT 0 CHECK (has_quarantine IN (0,1));
          ALTER TABLE thread ADD COLUMN has_deleted INTEGER NOT NULL DEFAULT 0 CHECK (has_deleted IN (0,1));",
     )?;
-    conn.execute_batch(&crate::refresh_all_threads_sql(false))?;
+    conn.execute_batch(&crate::refresh_all_threads_sql(false, false))?;
     conn.execute_batch(
         "DROP TABLE thread_folder;
 
@@ -509,6 +510,25 @@ fn to_18(conn: &Connection) -> Result<()> {
             update.execute(params![id, norm])?;
         }
     }
+    Ok(())
+}
+
+/// Version 19: the Last word attributes (`ui.md`, "Dernier mot").
+/// `own_address`, the mailbox's addresses — those of the archive accounts,
+/// which the database holds (`account.address`), written here; those of
+/// `accounts.toml`, which only the core reads, written at its start
+/// (`Store::set_own_addresses`) — and `thread.last_is_mine`, the user
+/// wrote the latest mail, computed for every thread in one set-based
+/// statement (`last_word_sql`). The core's start then adds the addresses
+/// of the file and computes the column again if they change it.
+fn to_19(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE own_address (addr TEXT PRIMARY KEY COLLATE NOCASE) STRICT, WITHOUT ROWID;
+         INSERT OR IGNORE INTO own_address (addr)
+             SELECT lower(trim(address)) FROM account WHERE address IS NOT NULL AND trim(address) <> '';
+         ALTER TABLE thread ADD COLUMN last_is_mine INTEGER NOT NULL DEFAULT 0 CHECK (last_is_mine IN (0,1));",
+    )?;
+    conn.execute_batch(&crate::last_word_sql())?;
     Ok(())
 }
 

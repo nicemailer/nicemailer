@@ -108,8 +108,9 @@ struct AttributesTests {
         #expect(f.chips.map(\.label) == [L("robot")])
         f.remove("human")
         #expect(f.isEmpty)
-        // Listed last, so that the letters reaching the others stay.
-        #expect(ThreadFilter.Flag.allCases.last == .human)
+        // Listed after the others, so that the letters reaching them stay;
+        // only the last word, added later, comes after it.
+        #expect(ThreadFilter.Flag.allCases.suffix(2) == [.human, .lastWordMine])
         #expect(ThreadFilter.keywords(.human, true) == L("person people").split(separator: " ").map(String.init))
         #expect(ThreadFilter.keywords(.seen, true).isEmpty)
     }

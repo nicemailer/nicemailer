@@ -336,7 +336,11 @@ fn version_18_folds_again_the_decomposed_names() {
             ["PV sign\u{65}\u{301}.pdf", "pv sign\u{65}\u{301}.pdf"],
         )
         .unwrap();
-        conn.execute_batch("PRAGMA user_version = 17;").unwrap();
+        // What version 19 added goes too: the database is version 17's.
+        conn.execute_batch(
+            "DROP TABLE own_address; ALTER TABLE thread DROP COLUMN last_is_mine; PRAGMA user_version = 17;",
+        )
+        .unwrap();
     }
     drop(Store::open(&path).unwrap());
     let conn = Connection::open(&path).unwrap();

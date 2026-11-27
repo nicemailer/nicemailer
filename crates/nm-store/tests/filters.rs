@@ -291,3 +291,65 @@ fn a_word_with_punctuation_is_found_as_written() {
     let hits = env.0.search("paris.fr", 10).unwrap();
     assert_eq!(hits.len(), 2);
 }
+
+/// The Last word attributes (`ui.md`, "Dernier mot"): who wrote the latest
+/// mail, the user or someone else — exactly the rows the list marks with
+/// its arrow (`ThreadSummary::last_is_mine`), whatever the case.
+#[test]
+fn the_last_word_is_the_arrow_of_the_list() {
+    // 0: Jean writes, the owner answers (5): the owner's last word.
+    // 1: Gandi writes, nobody answers: theirs.
+    // 2: the owner writes alone: the owner's.
+    // 3: the owner writes, Sales answers (6): theirs.
+    // 4: Bob writes, the owner answers (7), Bob answers again (8): theirs.
+    const LAST: &[(&str, &str, &str, &str)] = &[
+        ("Jean <jean@acme.fr>", ME, "Jean", "Bonjour."),
+        ("Gandi <registrar@gandi.example>", ME, "Gandi", "Renouvellement."),
+        ("Me <me@hey.example>", "Zoe <zoe@z.example>", "Seul", "Rien."),
+        ("Me <me@hey.example>", "Sales <sales@s.example>", "Devis", "Un devis ?"),
+        ("Bob <bob@b.example>", ME, "Bob", "Salut."),
+        ("Me <me@hey.example>", "Jean <jean@acme.fr>", "Re: Jean", "Merci."),
+        ("Sales <sales@s.example>", ME, "Re: Devis", "Voici."),
+        ("Me <me@hey.example>", "Bob <bob@b.example>", "Re: Bob", "Salut Bob."),
+        ("Bob <bob@b.example>", ME, "Re: Re: Bob", "Encore."),
+    ];
+    let (store, folders) = store_of(LAST, &[(0, 5), (3, 6), (4, 7), (7, 8)]);
+    let subjects = |filter: ThreadFilter| {
+        let (items, _) = store.list_threads_in(&folders, None, 100, ThreadSort::Received, &filter, &[]).unwrap();
+        let mut out: Vec<String> = items.iter().map(|t| t.subject.clone()).collect();
+        out.sort();
+        out
+    };
+    assert_eq!(subjects(ThreadFilter { last_word_mine: Some(true), ..Default::default() }), ["Jean", "Seul"]);
+    assert_eq!(subjects(ThreadFilter { last_word_mine: Some(false), ..Default::default() }), ["Bob", "Devis", "Gandi"]);
+    // The arrow of every row says the same.
+    let (all, _) = store.list_threads_in(&folders, None, 100, ThreadSort::Received, &ThreadFilter::default(), &[]).unwrap();
+    for t in &all {
+        let filtered = subjects(ThreadFilter { last_word_mine: Some(t.last_is_mine), ..Default::default() });
+        assert!(filtered.contains(&t.subject), "{} : the arrow and the filter disagree", t.subject);
+    }
+}
+
+/// An identity declared in `accounts.toml` makes its mails the user's
+/// (`Store::set_own_addresses`): the last word follows, at once, and the
+/// same addresses given again change nothing.
+#[test]
+fn an_identity_added_makes_its_mails_the_users() {
+    const MAILS_OF_ALIAS: &[(&str, &str, &str, &str)] =
+        &[("Moi <alias@hey.example>", "Zoe <zoe@z.example>", "Alias", "Envoyé d'une identité.")];
+    let (mut store, folders) = store_of(MAILS_OF_ALIAS, &[]);
+    let mine = |store: &Store| {
+        let filter = ThreadFilter { last_word_mine: Some(true), ..Default::default() };
+        store.list_threads_in(&folders, None, 100, ThreadSort::Received, &filter, &[]).unwrap().0.len()
+    };
+    assert_eq!(mine(&store), 0, "not one of the mailbox's addresses yet");
+    assert!(store.set_own_addresses(&["Alias@hey.example".into()]).unwrap());
+    assert_eq!(mine(&store), 1);
+    assert!(!store.set_own_addresses(&["alias@hey.example".into()]).unwrap(), "the same set: nothing written");
+    // The archive account's own address stays among them.
+    let n: i64 = store.conn().query_row("SELECT count(*) FROM own_address WHERE addr = ?1", [ME], |r| r.get(0)).unwrap();
+    assert_eq!(n, 1);
+    // Removed from the file: the mail is someone else's again.
+    assert!(store.set_own_addresses(&[]).unwrap());
+    assert_eq!(mine(&store), 0);
+}

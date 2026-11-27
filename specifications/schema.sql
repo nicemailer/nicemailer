@@ -33,7 +33,7 @@ PRAGMA temp_store = MEMORY;
 -- Une base existante est mise à jour par les migrations du noyau
 -- (crates/nm-store/src/migrations.rs) ; ce fichier crée directement la
 -- dernière version.
-PRAGMA user_version = 18;   -- migrations : comparer à la version attendue au démarrage
+PRAGMA user_version = 19;   -- migrations : comparer à la version attendue au démarrage
 
 -- ------------------------------------------------------------
 -- Comptes : état seulement. Les paramètres (adresse, serveurs, identifiants,
@@ -312,8 +312,22 @@ CREATE TABLE thread (
     -- est d'une personne (message.sender_kind, expediteurs.md, section 8).
     -- Le filtre humain / robot teste cette colonne pendant le parcours de la
     -- liste, sans calculer d'ensemble.
-    has_person     INTEGER NOT NULL DEFAULT 0 CHECK (has_person IN (0,1))
+    has_person     INTEGER NOT NULL DEFAULT 0 CHECK (has_person IN (0,1)),
+    -- Version 19 : l'utilisateur a écrit le dernier mail (ui.md, « Dernier
+    -- mot ») : la flèche de la liste, testée pendant le parcours par les
+    -- attributs Mon dernier mot / Leur dernier mot, comme has_person.
+    last_is_mine   INTEGER NOT NULL DEFAULT 0 CHECK (last_is_mine IN (0,1))
 ) STRICT;
+
+-- Version 19 : les adresses de la boîte (celles de accounts.toml, écrites
+-- par le noyau à son démarrage et à chaque relecture du fichier, et celles
+-- des comptes d'archive), pour la règle « ce mail est de l'utilisateur » de
+-- thread.last_is_mine. Une table plutôt qu'une marque sur address : une
+-- identité ajoutée n'a pas encore de ligne address, et la marque manquerait
+-- au premier mail qui la crée.
+CREATE TABLE own_address (
+    addr           TEXT PRIMARY KEY COLLATE NOCASE   -- en minuscules
+) STRICT, WITHOUT ROWID;
 
 -- Chaque liste est un parcours d'index, du plus récent au plus ancien, qui
 -- s'arrête à la page : une requête, quel que soit le nombre de comptes ou

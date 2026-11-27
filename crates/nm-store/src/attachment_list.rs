@@ -282,6 +282,7 @@ fn filter_sql(f: &ThreadFilter, tags: &crate::queries::TagIds, m: &str, bind: &m
         no_group: _,
         address_id: _,
         human: _,
+        last_word_mine: _,
         thread_ids: _,
     } = f;
     let mut sql = String::new();
@@ -472,6 +473,14 @@ fn filter_sql(f: &ThreadFilter, tags: &crate::queries::TagIds, m: &str, bind: &m
         sql.push_str(&format!(
             " AND EXISTS (SELECT 1 FROM thread t WHERE t.id = {m}.thread_id AND t.has_person = {})",
             if yes { 1 } else { 0 }
+        ));
+    }
+    // Last word: a criterion of the conversation (`fichiers.md`, section
+    // 3), every file of a retained conversation listed.
+    if let Some(mine) = f.last_word_mine {
+        sql.push_str(&format!(
+            " AND EXISTS (SELECT 1 FROM thread t WHERE t.id = {m}.thread_id AND t.last_is_mine = {})",
+            if mine { 1 } else { 0 }
         ));
     }
     if !f.thread_ids.is_empty() {

@@ -485,6 +485,8 @@ pub fn seed(store: &mut Store, opts: &SeedOptions) -> Result<SeedReport> {
         [ME_ADDR],
     )?;
     let account_id = tx.last_insert_rowid();
+    // The user's address (`own_address`, `ui.md`, "Dernier mot").
+    tx.execute("INSERT OR IGNORE INTO own_address (addr) VALUES (lower(?1))", [ME_ADDR])?;
     let mut folders = HashMap::new();
     for role in FolderRole::ALL {
         let path = if role == FolderRole::Inbox { "INBOX".to_string() } else { role.display_name().to_string() };
@@ -592,7 +594,7 @@ pub fn seed(store: &mut Store, opts: &SeedOptions) -> Result<SeedReport> {
     }
     // The folder, flags and counters of every thread, by the same rule as
     // `refresh_thread`, in one statement (`refresh_all_threads_sql`).
-    tx.execute_batch(&crate::refresh_all_threads_sql(true))?;
+    tx.execute_batch(&crate::refresh_all_threads_sql(true, true))?;
     tx.execute_batch(
         "UPDATE folder SET
             total_count  = (SELECT count(*) FROM message m WHERE m.folder_id = folder.id),

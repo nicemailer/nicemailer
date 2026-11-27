@@ -16,6 +16,9 @@ struct ThreadFilter: Equatable {
     /// Written by a person (true) or by a machine (false): a mail of the
     /// conversation is a person's, or none is (`expediteurs.md`, section 8).
     var human: Bool?
+    /// Who wrote the latest mail (`ui.md`, "Dernier mot"): the user (true,
+    /// My last word, the list's arrow) or someone else (false).
+    var lastWordMine: Bool?
     /// From one of these (OR-ed); a value starting with `@` is a domain
     /// (the core matches it with its subdomains).
     var from: [String] = []
@@ -167,9 +170,12 @@ struct ThreadFilter: Equatable {
     }
 
     /// The yes / no attributes. `human` comes last so that the letters
-    /// reaching the others do not change (`r` stays "répondus" in French).
+    /// reaching the others do not change (`r` stays "répondus" in French);
+    /// the last word (added on 27 November 2026) after it. The raw value is
+    /// the core's parameter.
     enum Flag: String, CaseIterable {
         case seen, flagged, attachments, answered, conversation, human
+        case lastWordMine = "last_word_mine"
     }
 
     func value(_ flag: Flag) -> Bool? {
@@ -180,6 +186,7 @@ struct ThreadFilter: Equatable {
         case .answered: answered
         case .conversation: conversation
         case .human: human
+        case .lastWordMine: lastWordMine
         }
     }
 
@@ -195,6 +202,7 @@ struct ThreadFilter: Equatable {
         case .answered: answered = new
         case .conversation: conversation = new
         case .human: human = new
+        case .lastWordMine: lastWordMine = new
         }
     }
 
@@ -217,6 +225,10 @@ struct ThreadFilter: Equatable {
         case (.conversation, false): L("single mail")
         case (.human, true): L("human")
         case (.human, false): L("robot")
+        // Who wrote last (`ui.md`, "Dernier mot"); `mo` and `le` reach
+        // them in French.
+        case (.lastWordMine, true): L("my last word")
+        case (.lastWordMine, false): L("their last word")
         }
     }
 
@@ -244,6 +256,7 @@ struct ThreadFilter: Equatable {
         [.flag(.human, true), .flag(.human, false)],
         [.flag(.attachments, true), .flag(.attachments, false)],
         [.flag(.answered, true), .flag(.answered, false)],
+        [.flag(.lastWordMine, true), .flag(.lastWordMine, false)],
         [.flag(.conversation, true), .flag(.conversation, false)],
     ]
 

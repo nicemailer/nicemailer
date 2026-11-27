@@ -1297,6 +1297,12 @@ pub struct ThreadFilter {
     /// with no overlap and no gap.
     #[serde(default)]
     pub human: Option<bool>,
+    /// Who wrote the latest mail of the conversation (`ui.md`, "Dernier
+    /// mot"): the user (`true`, My last word: the list's arrow) or someone
+    /// else (`false`, Their last word). Every folder counts, drafts and
+    /// the rejected mails aside, as for the arrow (`thread.last_is_mine`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_word_mine: Option<bool>,
     /// Only these conversations, among those the list holds: a client
     /// that knows which conversations changed (`FolderChanged` with
     /// `threads_announced`) reloads them alone, with the scope and the

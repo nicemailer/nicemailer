@@ -1690,6 +1690,11 @@ fn filter_clause(f: &ThreadFilter, target: &Target, tags: &TagIds, unread: Unrea
     if let Some(yes) = f.human {
         sql.push_str(if yes { " AND t.has_person = 1" } else { " AND t.has_person = 0" });
     }
+    // Last word (`ui.md`, "Dernier mot"): a column of the thread too, kept
+    // by `refresh_thread`, tested during the walk.
+    if let Some(mine) = f.last_word_mine {
+        sql.push_str(if mine { " AND t.last_is_mine = 1" } else { " AND t.last_is_mine = 0" });
+    }
     if let Some(yes) = f.conversation {
         sql.push_str(if yes { " AND t.message_count > 1" } else { " AND t.message_count = 1" });
     }
@@ -2051,6 +2056,7 @@ mod plan_tests {
             no_group: false,
             address_id: Some(2),
             human: Some(true),
+            last_word_mine: Some(true),
             thread_ids: vec![],
         };
         let mut out = vec![("none", ThreadFilter::default())];
@@ -2061,6 +2067,8 @@ mod plan_tests {
         out.push(("attachments", ThreadFilter { attachments: Some(true), ..Default::default() }));
         out.push(("human", ThreadFilter { human: Some(true), ..Default::default() }));
         out.push(("robot", ThreadFilter { human: Some(false), ..Default::default() }));
+        out.push(("my last word", ThreadFilter { last_word_mine: Some(true), ..Default::default() }));
+        out.push(("their last word", ThreadFilter { last_word_mine: Some(false), ..Default::default() }));
         out.push(("tags", ThreadFilter { tags: v("Urgent"), ..Default::default() }));
         out.push(("not tags", ThreadFilter { not_tags: v("Spam"), ..Default::default() }));
         out.push(("no tag", ThreadFilter { no_tag: true, ..Default::default() }));

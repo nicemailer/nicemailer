@@ -2259,6 +2259,24 @@ struct InterfaceControllerTests {
         #expect(controller.pickerEntries(.attributes).first?.label == L("To…"))
     }
 
+    /// My last word / Their last word (`ui.md`, "Dernier mot"): a pair of
+    /// yes / no values, sent as `last_word_mine`, each replacing the other,
+    /// reached by their first two letters (`mo`, `le` in French).
+    @Test func theLastWordIsAPairSentToTheCore() async {
+        for (value, label) in [(true, L("my last word")), (false, L("their last word"))] {
+            press("f"); type(String(PickerMatch.normalize(label).prefix(2)))
+            let typed = String(PickerMatch.normalize(label).prefix(2))
+            #expect(controller.pickerEntries(.attributes).first?.label == ThreadFilter.capitalizedFirst(label),
+                    "typed \(typed): \(controller.pickerEntries(.attributes).prefix(3).map(\.label)) overlay \(String(describing: controller.overlay))")
+            press("ret")
+            #expect(model.attributes.lastWordMine == value)
+            #expect(await eventually { (core.calls("list_threads").last?["filter"] as? [String: Any])?["last_word_mine"] as? Bool == value })
+        }
+        #expect(model.attributes.chips.map(\.label) == [L("their last word")])
+        model.attributes.remove("last_word_mine")
+        #expect(model.attributes.isEmpty)
+    }
+
     /// With… (`ui.md`, "Avec…"): its first two letters reach it before
     /// "with my reply" (`av` in French), which its initials reach (`am`);
     /// its panel suggests contacts and sends `with`.
@@ -2295,13 +2313,14 @@ struct InterfaceControllerTests {
             C(L("human")), C(L("robot")),
             C(L("with attachments")), C(L("without attachments")),
             C(L("with my reply")), C(L("without my reply")),
+            C(L("my last word")), C(L("their last word")),
             C(L("conversation")), C(L("single mail")),
             C(L("clear all attributes")),
         ])
         #expect(entries.allSatisfy { $0.label.first.map { String($0) == String($0).uppercased() } ?? false })
         // A line before each group — the pairs, and the trio From… / To… /
         // With… — and before "clear".
-        #expect(entries.indices.filter { entries[$0].gapBefore } == [2, 4, 7, 9, 11, 13, 15, 17, 19, 21])
+        #expect(entries.indices.filter { entries[$0].gapBefore } == [2, 4, 7, 9, 11, 13, 15, 17, 19, 21, 23])
         // Typed: ranked rows, no line.
         type("a")
         #expect(controller.pickerEntries(.attributes).allSatisfy { !$0.gapBefore })
@@ -2314,7 +2333,7 @@ struct InterfaceControllerTests {
         #expect(Set(rows.map { "\($0)" }).count == rows.count)
         // The panel is tall enough for the rows and the lines.
         #expect(PickerPopup.height(.attributes, scale: 1)
-            == PickerPopup.headerHeight + 1 + CGFloat(entries.count) * PickerPopup.rowHeight + 10 * PickerPopup.gapHeight + 4)
+            == PickerPopup.headerHeight + 1 + CGFloat(entries.count) * PickerPopup.rowHeight + 11 * PickerPopup.gapHeight + 4)
     }
 
     @Test func withMyReplyIsStillFoundByItsFormerName() {

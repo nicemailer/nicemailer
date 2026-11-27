@@ -131,6 +131,12 @@ async fn senders(core: &Arc<Core>) -> Result<Vec<Candidate>, RpcError> {
 /// accounts' addresses it holds itself).
 pub(crate) fn declared_addresses(core: &Arc<Core>) -> Vec<String> {
     let engine = core.engine.lock().unwrap();
+    declared_of(&engine)
+}
+
+/// `declared_addresses` of an engine already locked (`reload_config`, which
+/// holds the store then the engine).
+pub(crate) fn declared_of(engine: &nm_engine::Engine) -> Vec<String> {
     engine
         .config()
         .accounts
