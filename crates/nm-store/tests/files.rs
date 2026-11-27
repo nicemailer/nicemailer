@@ -514,6 +514,29 @@ fn the_name_filter_ignores_case_and_accents() {
 }
 
 #[test]
+fn the_name_filter_finds_a_name_with_decomposed_accents() {
+    // A file named on a Mac: its accents decomposed (NFD), `e` then the
+    // combining acute U+0301, as the Finder writes them. A regression: the
+    // folded name kept the combining accent, and neither "signe" nor
+    // "signé" typed (precomposed) found "final signé.pdf".
+    let nfd = "De\u{301}vis final sign\u{65}\u{301}.pdf";
+    let (_dir, store) = imported_from(&MBOX.replace("Dévis final.pdf", nfd), "t");
+    let everything = AttachmentScope::Everything(None);
+    let f = ThreadFilter::default();
+    for typed in ["signe", "signé", "SIGNÉ", "sign\u{65}\u{301}", "devis final", "dévis"] {
+        let rows = all_pages(&store, &everything, &f, Some(typed), &[], &[], false, AttachmentSort::Date, false, 50);
+        assert!(names(&rows).iter().any(|n| n == nfd), "{typed:?}: {:?}", names(&rows));
+    }
+    // Stored folded, without the combining accents: the name sort puts it
+    // with the precomposed "devis".
+    let norm: String = store
+        .conn()
+        .query_row("SELECT name_norm FROM attachment WHERE filename = ?1", [nfd], |r| r.get(0))
+        .unwrap();
+    assert_eq!(norm, "devis final signe.pdf");
+}
+
+#[test]
 fn the_kind_filters_want_or_exclude_categories() {
     let (_dir, store) = fixture();
     let everything = AttachmentScope::Everything(None);

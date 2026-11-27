@@ -24,7 +24,7 @@ Ne sont pas repris : le tri de la liste (l'écran a le sien, section 5) et les m
 - **Type…** : une ou plusieurs catégories (section 4, colonne Type), combinées par « ou », voulues ou exclues comme les autres attributs. Pastilles « type : PDF », « hors type : image ».
 - **Petites images** : réaffiche les images de moins de 20 Ko (section 3). Pastille « petites images ».
 
-**Filtre `/`.** Il filtre sur le nom du fichier : une partie du nom, sans tenir compte de la casse ni des accents. Entrée ferme la saisie et garde le filtre, affiché en pastille (`/devis ×`), comme sur l'écran Contacts.
+**Filtre `/`.** Il filtre sur le nom du fichier : une partie du nom, sans tenir compte de la casse ni des accents. Les accents comptent pour rien sous toutes leurs formes : sur une majuscule (« SIGNÉ »), ou décomposés, une lettre suivie d'un accent combinant, comme le Finder de macOS écrit les noms de fichiers (précisé le 27 novembre 2026 : « final signé.pdf », envoyé depuis un Mac, ne sortait ni avec `/signe` ni avec `/signé`). Entrée ferme la saisie et garde le filtre, affiché en pastille (`/devis ×`), comme sur l'écran Contacts.
 
 ## 3. Ce qui est listé
 

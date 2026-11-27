@@ -2219,10 +2219,28 @@ impl AttachmentKind {
 /// The accents of the Latin-1 and Latin Extended-A blocks are folded by
 /// hand: the app's languages are the Latin ones, and pulling a full Unicode
 /// decomposition for this one comparison would cost more than it saves.
+///
+/// A name can also carry its accents decomposed (Unicode NFD): the base
+/// letter, then a combining accent (U+0300 to U+036F) — "signé" as `e` and
+/// U+0301. The Finder of macOS writes the names of files that way, and a
+/// Mac mail client sends them as they are. Those combining accents are
+/// dropped, so both forms fold to the same text: a regression, the NFD
+/// "signé" folded to "signe" plus the accent, and neither `/signe` nor a
+/// typed `/signé` (precomposed) found it.
 pub fn fold_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
-    for c in name.chars() {
-        let folded = match c {
+    // Lowercase first, then fold the accents: the table below holds the
+    // lowercase letters only. A regression: folded before lowercasing, an
+    // uppercase "É" became "é" and kept its accent ("SIGNÉ" was not
+    // "signe"). `to_lowercase` yields an iterator: 'İ' (Turkish) gives "i"
+    // and a combining dot, which the next test drops.
+    for c in name.chars().flat_map(char::to_lowercase) {
+        // The combining diacritical marks: the accent of a decomposed
+        // letter, whose base letter is already written.
+        if ('\u{0300}'..='\u{036F}').contains(&c) {
+            continue;
+        }
+        out.push(match c {
             'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
             'ç' | 'ć' | 'č' | 'ĉ' | 'ċ' => 'c',
             'ď' | 'đ' | 'ð' => 'd',
@@ -2247,12 +2265,27 @@ pub fn fold_name(name: &str) -> String {
             'œ' => 'o',
             'þ' => 't',
             _ => c,
-        };
-        // `to_lowercase` yields an iterator: 'İ' (Turkish) folds to "i̇",
-        // two chars; every other char folds to at most one.
-        out.extend(folded.to_lowercase());
+        });
     }
     out
+}
+
+#[cfg(test)]
+mod fold_name_tests {
+    use super::fold_name;
+
+    #[test]
+    fn precomposed_and_decomposed_accents_fold_alike() {
+        // "signé": precomposed (U+00E9), then decomposed (e, U+0301).
+        assert_eq!(fold_name("Sign\u{e9}"), "signe");
+        assert_eq!(fold_name("Sign\u{65}\u{301}"), "signe");
+        assert_eq!(fold_name("E\u{301}LODIE"), "elodie");
+        // Uppercase accented letters fold too, precomposed or not.
+        assert_eq!(fold_name("SIGN\u{c9} ÉLODIE Ç"), "signe elodie c");
+        assert_eq!(fold_name("Dévis ß"), "devis s");
+        // Characters outside the combining block stay.
+        assert_eq!(fold_name("a\u{2019}b"), "a\u{2019}b");
+    }
 }
 
 /// A piece of a message's text (`MessageView.segments`).

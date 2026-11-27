@@ -128,7 +128,9 @@ pub use rusqlite;
 /// 17: the Files screen (`specifications/fichiers.md`): `attachment.kind`,
 ///     `attachment.name_norm`, computed at ingestion, with the indexes the
 ///     paginated query walks.
-pub const SCHEMA_VERSION: i64 = 17;
+/// 18: `attachment.name_norm` folded again for the names whose accents are
+///     decomposed (NFD, as macOS writes file names) or on uppercase letters.
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// Full text of the schema, at the latest version. `include_str!` reads the
 /// file at compile time and embeds it in the binary as a `&'static str`; the

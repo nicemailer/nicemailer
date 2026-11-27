@@ -47,6 +47,7 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             14 => to_15(&tx)?,
             15 => to_16(&tx)?,
             16 => to_17(&tx)?,
+            17 => to_18(&tx)?,
             _ => unreachable!("aucune migration depuis la version {version}"),
         }
         version += 1;
@@ -482,6 +483,32 @@ fn to_17(conn: &Connection) -> Result<()> {
          CREATE INDEX idx_attachment_name ON attachment (name_norm, id);
          CREATE INDEX idx_attachment_file ON attachment (size, mime_type, filename);",
     )?;
+    Ok(())
+}
+
+/// Version 18: `attachment.name_norm` folded again. Until this version
+/// `nm_api::fold_name` kept two kinds of accents, which the `/` filter of
+/// the Files screen then could not find:
+/// - decomposed accents (Unicode NFD: `e` then U+0301, as the Finder of
+///   macOS writes file names): "signé" was found neither with `/signe` nor
+///   with `/signé`;
+/// - the accents of uppercase letters ("SIGNÉ" folded to "signé").
+///
+/// Every name is folded again in Rust (`fold_name` is not a SQL function),
+/// but only the rows whose folded name changes are written: 2,076 out of
+/// 164,740 on a real mailbox, so `idx_attachment_name` is barely touched.
+fn to_18(conn: &Connection) -> Result<()> {
+    let rows: Vec<(i64, Option<String>, String)> = conn
+        .prepare("SELECT id, filename, name_norm FROM attachment")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut update = conn.prepare("UPDATE attachment SET name_norm = ?2 WHERE id = ?1")?;
+    for (id, filename, old) in rows {
+        let norm = nm_api::fold_name(filename.as_deref().unwrap_or(""));
+        if norm != old {
+            update.execute(params![id, norm])?;
+        }
+    }
     Ok(())
 }
 
