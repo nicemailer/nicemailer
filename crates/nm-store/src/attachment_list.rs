@@ -18,7 +18,7 @@
 use nm_api::{AttachmentKind, AttachmentRow, AttachmentSort, ThreadFilter, fold_name};
 use rusqlite::types::Value;
 
-use crate::attachments::{SMALL_IMAGE_SQL, in_body_sql};
+use crate::attachments::{in_body_sql, small_image_sql};
 use crate::queries::{address_condition, fts_phrase, fts_words, is_literal, literal_condition};
 use crate::{Result, Store, StoreError};
 
@@ -137,6 +137,43 @@ fn first_occurrence_sql(
 /// Each condition is a set of message ids computed once, or a test on the row
 /// itself: never a subquery run for each row of the list.
 fn filter_sql(f: &ThreadFilter, tags: &crate::queries::TagIds, m: &str, bind: &mut dyn FnMut(Value) -> String) -> String {
+    // Every field of the filter, named: an attribute added to `ThreadFilter`
+    // for the mail list stops the build here until this screen applies it
+    // too — the list and Files take the same filter (`fichiers.md`,
+    // section 9), and a criterion silently ignored would list files the
+    // mail list does not show.
+    //
+    // Rust note: a struct pattern without `..` must name every field;
+    // `field: _` names it without binding it.
+    let ThreadFilter {
+        seen: _,
+        flagged: _,
+        attachments: _,
+        answered: _,
+        conversation: _,
+        from: _,
+        not_from: _,
+        to: _,
+        not_to: _,
+        contains: _,
+        text: _,
+        subject: _,
+        after: _,
+        before: _,
+        mail_after: _,
+        mail_before: _,
+        tag: _,
+        tags: _,
+        not_tags: _, // resolved in `tags.excluded` (`Store::tag_ids`)
+        no_tag: _,
+        group_id: _,
+        group_ids: _,
+        not_group_ids: _,
+        no_group: _,
+        address_id: _,
+        human: _,
+        thread_ids: _,
+    } = f;
     let mut sql = String::new();
     let member = |yes: bool, set: &str| format!(" AND {m}.id {} ({set})", if yes { "IN" } else { "NOT IN" });
     // Read, flagged, with attachments: columns of the message itself.
@@ -365,7 +402,8 @@ impl Store {
     /// without the images shown in the HTML body, the duplicates and (unless
     /// `small_images`) the small images. Returns the rows, the cursor of the
     /// next page, and how many small images the scope holds hidden (counted
-    /// up to 1 000).
+    /// up to 1 000; `None` on the pages after the first, which have the same
+    /// count).
     #[allow(clippy::too_many_arguments)]
     pub fn list_attachments(
         &self,
@@ -379,7 +417,7 @@ impl Store {
         ascending: bool,
         cursor: Option<&str>,
         limit: u32,
-    ) -> Result<(Vec<AttachmentRow>, Option<String>, u32)> {
+    ) -> Result<(Vec<AttachmentRow>, Option<String>, Option<u32>)> {
         let tags = self.tag_ids(filter)?;
         // The WHERE shared by the page query and the count of the hidden
         // small images: everything but the sort, the cursor and the limit.
@@ -389,8 +427,8 @@ impl Store {
             let mut sql = listed_sql(scope, filter, &tags, ("a", "m", "f"), bind);
             sql.push_str(&format!(" AND {}", first_occurrence_sql(scope, filter, &tags, bind)));
             match small {
-                Some(false) => sql.push_str(&format!(" AND NOT ({SMALL_IMAGE_SQL})")),
-                Some(true) => sql.push_str(&format!(" AND ({SMALL_IMAGE_SQL})")),
+                Some(false) => sql.push_str(&format!(" AND NOT ({})", small_image_sql())),
+                Some(true) => sql.push_str(&format!(" AND ({})", small_image_sql())),
                 None => {}
             }
             if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
@@ -421,13 +459,18 @@ impl Store {
             format!("?{}", values.len())
         });
         // The count of the hidden small images, over the same scope and
-        // filters, capped at 1 000 (`fichiers.md`, section 3).
-        let mut count_values: Vec<Value> = Vec::new();
-        let count_where = where_for(Some(true), &mut |v: Value| -> String {
-            count_values.push(v);
-            format!("?{}", count_values.len())
-        });
-        let hidden: i64 = self.conn.query_row(
+        // filters, capped at 1 000 (`fichiers.md`, section 3). Only with the
+        // first page: the next pages have the same scope and filters, so the
+        // same count, and a long scroll would otherwise run it once per page.
+        let hidden: Option<i64> = if cursor.is_some() {
+            None
+        } else {
+            let mut count_values: Vec<Value> = Vec::new();
+            let count_where = where_for(Some(true), &mut |v: Value| -> String {
+                count_values.push(v);
+                format!("?{}", count_values.len())
+            });
+            Some(self.conn.query_row(
             &format!(
                 "SELECT count(*) FROM (
                    SELECT 1 FROM attachment a
@@ -439,7 +482,8 @@ impl Store {
             ),
             rusqlite::params_from_iter(count_values),
             |r| r.get(0),
-        )?;
+        )?)
+        };
         // The page. The sender's name is the contact's (`address.name`), else
         // the display name of the header; the address is the fallback the
         // client shows.
@@ -530,6 +574,6 @@ impl Store {
         } else {
             None
         };
-        Ok((items, next_cursor, hidden.min(1000) as u32))
+        Ok((items, next_cursor, hidden.map(|h| h.min(1000) as u32)))
     }
 }

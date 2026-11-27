@@ -62,7 +62,7 @@ Par défaut, par date, du plus récent au plus ancien. On peut aussi trier par n
 - **souris** : un clic sur un en-tête trie par cette colonne ; un second clic inverse l'ordre. Une flèche dans l'en-tête montre la colonne et le sens du tri ;
 - **clavier** : sur Files, le bloc « tri » du menu `v` (Afficher) liste Date, Nom, Expéditeur, Taille, Type, au lieu de « par réception / par modification ». Choisir le tri actuel inverse son sens.
 
-Le tri est propre à la fenêtre et dure jusqu'au relancement de l'app. Égalité : par date décroissante, puis par identifiant de la pièce jointe, pour que l'ordre soit stable entre deux pages.
+Le tri est propre à la fenêtre et dure jusqu'au relancement de l'app. Égalité : par identifiant de la pièce jointe, dans le sens du tri, pour que l'ordre soit stable entre deux pages. Le tri par date départage ainsi les fichiers d'un même mail. Un départage par date pour les autres tris a été écarté (27 novembre 2026) : il obligerait à trier tout un groupe à égalité, par exemple tous les PDF du tri par type, au lieu de parcourir l'index du tri et de s'arrêter après une page (section 9, « Vitesse »).
 
 ## 6. Navigation et sélection
 
@@ -102,7 +102,7 @@ En deux ou trois colonnes, le lecteur affiche **le message qui porte le fichier 
 - `sort: AttachmentSort` (`date`, `name`, `sender`, `size`, `kind`) et `ascending: bool` ;
 - `cursor`, `limit` (200 par défaut, 500 au plus), avec la même règle de curseur opaque que `list_threads`.
 
-Résultat : `items: Vec<AttachmentRow>`, `next_cursor`, `hidden_small_images: u32` (compté jusqu'à 1 000). `AttachmentRow` contient `attachment_id`, `message_id`, `thread_id`, `folder_id`, `account_id`, `date`, `filename`, `mime_type`, `kind`, `size`, `sender_name`, `sender_address`, `subject`, `link_key`. Avec ces champs, la ligne s'affiche, `o` ouvre le mail et la colonne de lecture se remplit sans autre requête.
+Résultat : `items: Vec<AttachmentRow>`, `next_cursor`, `hidden_small_images: Option<u32>` (compté jusqu'à 1 000, avec la première page seulement : les suivantes ont le même périmètre et les mêmes filtres, donc le même compte, et ne le recalculent pas). `AttachmentRow` contient `attachment_id`, `message_id`, `thread_id`, `folder_id`, `account_id`, `date`, `filename`, `mime_type`, `kind`, `size`, `sender_name`, `sender_address`, `subject`, `link_key`. Avec ces champs, la ligne s'affiche, `o` ouvre le mail et la colonne de lecture se remplit sans autre requête.
 
 **Enregistrer et prévisualiser** réutilisent `get_attachment` et le code des dalles, sans nouvelle méthode.
 

@@ -694,7 +694,9 @@ struct AttachmentRow: Decodable, Identifiable, Hashable {
 struct AttachmentPage: Decodable {
     let items: [AttachmentRow]
     let nextCursor: String?
-    let hiddenSmallImages: Int
+    /// With the first page only: the next pages have the same count and
+    /// leave it out (`nil`), and the screen keeps the one it has.
+    let hiddenSmallImages: Int?
     let asOf: Position
 }
 

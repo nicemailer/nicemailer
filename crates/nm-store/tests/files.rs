@@ -203,7 +203,7 @@ fn list(
     ascending: bool,
     cursor: Option<&str>,
     limit: u32,
-) -> (Vec<nm_api::AttachmentRow>, Option<String>, u32) {
+) -> (Vec<nm_api::AttachmentRow>, Option<String>, Option<u32>) {
     store
         .list_attachments(scope, filter, name, kinds, not_kinds, small_images, sort, ascending, cursor, limit)
         .unwrap()
@@ -326,12 +326,16 @@ fn the_exclusions_are_the_images_of_the_html_the_duplicates_and_the_small_images
     assert_eq!(names(&rows), ["Dévis final.pdf", "photo.jpg", "notes.txt", "devis.pdf"]);
     // icon.png only: logo.png is excluded as an image of the HTML body, not
     // hidden as a small image.
-    assert_eq!(hidden, 1, "icon.png is the small image hidden");
+    assert_eq!(hidden, Some(1), "icon.png is the small image hidden");
     // With small_images: the small icon and the logo come back… the logo is
     // excluded anyway (shown in the HTML body), the icon is not.
     let (rows, _, hidden) = list(&store, &everything, &f, None, &[], &[], true, AttachmentSort::Date, false, None, 200);
     assert_eq!(names(&rows), ["Dévis final.pdf", "photo.jpg", "notes.txt", "icon.png", "devis.pdf"]);
-    assert_eq!(hidden, 1, "the count is of the scope, shown or not");
+    assert_eq!(hidden, Some(1), "the count is of the scope, shown or not");
+    // The next pages do not count again: same scope and filters, same count.
+    let (_, next, first) = list(&store, &everything, &f, None, &[], &[], true, AttachmentSort::Date, false, None, 2);
+    let (_, _, later) = list(&store, &everything, &f, None, &[], &[], true, AttachmentSort::Date, false, next.as_deref(), 2);
+    assert_eq!((first, later), (Some(1), None));
     // The duplicate: Bob's reply attached devis.pdf again (same conversation,
     // name, type and size): one row, on the oldest occurrence (Alice's mail).
     let devis: Vec<_> = rows.iter().filter(|r| r.filename.as_deref() == Some("devis.pdf")).collect();
@@ -433,7 +437,7 @@ fn a_duplicate_whose_older_occurrence_is_not_listed_is_listed() {
     // The small images follow the same rule in the count of the hidden ones:
     // icon.png is only on Alice's mail, out of the Archive now.
     let (_, _, hidden) = list(&store, &AttachmentScope::Folders(vec![archive]), &f, None, &[], &[], false, AttachmentSort::Date, false, None, 200);
-    assert_eq!(hidden, 0);
+    assert_eq!(hidden, Some(0));
 }
 
 #[test]

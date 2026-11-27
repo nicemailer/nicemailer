@@ -98,12 +98,14 @@ extension InterfaceController {
         // A next page continues where the loaded ones stopped; a reset
         // starts from the beginning.
         var cursor: String? = reset ? nil : filesCursor
-        var hidden = 0
+        // The count of the hidden small images comes with the first page
+        // only (`hidden_small_images`): a next page keeps the one shown.
+        var hidden: Int?
         do {
             repeat {
                 let page: AttachmentPage = try await client.call("list_attachments", filesParams(cursor: cursor, limit: min(500, max(200, wanted - items.count))))
                 items += page.items
-                hidden = page.hiddenSmallImages
+                if let h = page.hiddenSmallImages { hidden = h }
                 cursor = page.nextCursor
                 // With `keep`, stop once the row of the cursor is back.
                 if let keepId, items.contains(where: { $0.attachmentId == keepId }) { break }
@@ -111,7 +113,7 @@ extension InterfaceController {
             guard request == filesRequest else { return }
             files = reset ? items : files + items
             filesCursor = cursor
-            filesHiddenSmall = hidden
+            if let hidden { filesHiddenSmall = hidden }
             if reset {
                 if keep, let keepId, let i = items.firstIndex(where: { $0.attachmentId == keepId }) {
                     // After an event, the cursor stays on the same

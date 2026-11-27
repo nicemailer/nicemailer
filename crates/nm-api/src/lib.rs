@@ -1415,15 +1415,18 @@ pub struct AttachmentRow {
 }
 
 /// Result of `list_attachments`: a page of rows, the cursor of the next one,
-/// and how many small images the page's scope holds hidden (counted up to
-/// 1 000, `fichiers.md`, section 3).
+/// and, with the first page, how many small images the scope holds hidden
+/// (counted up to 1 000, `fichiers.md`, section 3).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttachmentPage {
     pub items: Vec<AttachmentRow>,
     /// Cursor to pass to get the next page; `None` on the last page.
     pub next_cursor: Option<String>,
-    /// Small images left out by the default, counted up to 1 000.
-    pub hidden_small_images: u32,
+    /// Small images left out by the default, counted up to 1 000. Only on
+    /// the first page (no `cursor`): the next ones have the same scope and
+    /// filters, so the same count, and leave the field out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_small_images: Option<u32>,
     pub as_of: Position,
 }
 

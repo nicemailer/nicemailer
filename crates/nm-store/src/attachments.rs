@@ -40,8 +40,12 @@ pub(crate) fn in_body_sql(a: &str) -> String {
     )
 }
 
-/// The SQL condition of a small image (`fichiers.md`, section 3).
-pub(crate) const SMALL_IMAGE_SQL: &str = "a.kind = 'image' AND coalesce(a.size, 0) < 20480";
+/// The SQL condition of a small image (`fichiers.md`, section 3), with the
+/// threshold of `SMALL_IMAGE_BYTES` written in: one value, never two that
+/// could drift apart.
+pub(crate) fn small_image_sql() -> String {
+    format!("a.kind = 'image' AND a.size < {SMALL_IMAGE_BYTES}")
+}
 
 /// Directory of the extracted files, under the data directory.
 pub const ATTACHMENTS_DIR: &str = "attachments.noindex";

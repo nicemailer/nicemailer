@@ -90,7 +90,11 @@ struct FilesScreenTests {
         let start = (params["cursor"] as? String).flatMap { Int($0.dropFirst(4)) } ?? 0
         let items = Array(all[start..<min(start + 20, all.count)])
         let next: Any = start + items.count < all.count ? "page\(start + 20)" : NSNull()
-        return ["items": items, "next_cursor": next, "hidden_small_images": 0, "as_of": Fixture.position]
+        // The count of the hidden small images comes with the first page
+        // only, as the core sends it.
+        var page: [String: Any] = ["items": items, "next_cursor": next, "as_of": Fixture.position]
+        if params["cursor"] == nil { page["hidden_small_images"] = 37 }
+        return page
     }
 
     // MARK: The perimeter frozen at entry
@@ -192,8 +196,12 @@ struct FilesScreenTests {
         #expect(controller.filesMarked == [1003, 1004] && controller.filesIndex == 2)
         // A row near the end of what is loaded asks for the next page
         // before the cursor gets there (section 6).
+        #expect(controller.filesHiddenSmall == 37)
         controller.filesRowAppeared(195)
         #expect(await eventually { controller.files.count == 230 && controller.filesCursor == nil })
+        // The next pages carry no count of the hidden small images: the
+        // one of the first page stays.
+        #expect(controller.filesHiddenSmall == 37)
         // Escape drops the marks, a second one goes back to the list.
         press("esc")
         #expect(controller.filesMarked.isEmpty && controller.screen == .files)
