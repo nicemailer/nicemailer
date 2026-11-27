@@ -132,13 +132,18 @@ fn translate_bindings(bindings: &[KeyBinding], context: &str, collisions: &mut V
 }
 
 /// The parent chain of a context, most precise first (`raccourcis.md`, 5.1).
+/// A line of the reply screen (the subject, a recipient line) is the one
+/// place where `line_edit` goes on to `compose` (so that `alt-enter` sends
+/// from a line): `compose_line`. A picker's line does not see the keys of
+/// the reply.
 pub fn chain(context: &str) -> &'static [&'static str] {
     match context {
         "mail" => &["mail", "normal", "everywhere"],
         "quarantine" => &["quarantine", "mail", "normal", "everywhere"],
         "menu_navigation" => &["menu_navigation", "everywhere"],
         "picker" => &["picker", "line_edit", "everywhere"],
-        "line_edit" => &["line_edit", "compose", "everywhere"],
+        "line_edit" => &["line_edit", "everywhere"],
+        "compose_line" => &["line_edit", "compose", "everywhere"],
         "choice" => &["choice", "everywhere"],
         "compose" => &["compose", "everywhere"],
         "normal" => &["normal", "everywhere"],
@@ -231,6 +236,24 @@ mod tests {
     }
 
     #[test]
+    fn a_picker_line_does_not_see_the_keys_of_the_reply() {
+        let v = view(
+            &[
+                ("line_edit", &[("ctrl-a", "line.start")]),
+                ("compose", &[("cmd-enter", "compose.send"), ("tab", "compose.next_field")]),
+                ("picker", &[("enter", "picker.choose")]),
+            ],
+            &[],
+        );
+        let km = Keymap::from_view(&v);
+        let alt_enter = Key::parse("alt-enter").unwrap();
+        assert_eq!(km.action(chain("picker"), alt_enter), None, "no send from the search line");
+        assert_eq!(km.action(chain("picker"), Key::parse("ctrl-a").unwrap()), Some("line.start"));
+        assert_eq!(km.action(chain("compose_line"), alt_enter), Some("compose.send"), "a line of the reply sends");
+        assert_eq!(km.action(chain("compose_line"), Key::parse("ctrl-a").unwrap()), Some("line.start"));
+    }
+
+    #[test]
     fn ambiguous_keys_are_marked() {
         let v = view(&[("mail", &[("ctrl-i", "ai.compose_menu"), ("ctrl-j", "message.next"), ("tab", "compose.next_field")])], &[]);
         let km = Keymap::from_view(&v);
@@ -253,6 +276,33 @@ mod tests {
 /// The English label of an action, for the menus and the help (`?`). The
 /// actions of the v1 the terminal does not do yet are not listed in the help
 /// (section 4); their label exists for the menus they appear in.
+/// Whether the terminal does `action` (section 4, "Exclu de la v1"): an
+/// action it does not do says "Not available in the terminal yet" and is
+/// left out of the help.
+pub fn in_terminal(action: &str) -> bool {
+    const EXCLUDED: &[&str] = &[
+        "picker.tag",
+        "picker.group",
+        "menu.save",
+        "mail.unsubscribe",
+        "sender.mails",
+        "compose.toggle_plain",
+        "compose.attach",
+        "compose.paste",
+        "compose.paste_plain",
+        "goto.contacts",
+        "goto.tags",
+        "goto.groups",
+        "goto.history",
+        "window.full_screen",
+        "text.bigger",
+        "text.smaller",
+        "text.reset",
+        "view.reset_columns_width",
+    ];
+    !(action.starts_with("ai.") || EXCLUDED.contains(&action))
+}
+
 pub fn action_label(action: &str) -> String {
     (match action {
         "app.quit" => "Quit",
@@ -296,6 +346,16 @@ pub fn action_label(action: &str) -> String {
         "compose.new" => "New mail",
         "picker.search" => "Search…",
         "picker.attributes" => "Filter…",
+        "picker.links" => "Attachments…",
+        "reader.skip_quoted" => "Skip the quoted text",
+        "sender.card_or_copy" => "Copy the sender's address",
+        "compose.send" => "Send",
+        "compose.file_and_send" => "Choose the filing, then send",
+        "compose.abandon" => "Abandon the draft",
+        "compose.from" => "Sending address…",
+        "compose.bcc" => "Bcc line",
+        "compose.next_field" => "Next field",
+        "compose.previous_field" => "Previous field",
         other if other.starts_with("goto.") => return goto_label(other),
         other if other.starts_with("move.") => return goto_label(&format!("goto.{}", &other[5..])),
         _ => return action.replace('.', " "),

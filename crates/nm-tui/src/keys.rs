@@ -66,22 +66,40 @@ impl Key {
         Key { code: KeyCode::Char(c), mods: mods::ALT }
     }
 
-    /// Normalizes: an uppercase character is `shift-` + the lowercase one
-    /// (`J` and `shift-j` are the same key, `raccourcis.md` section 11), and
-    /// `cmd-` is kept as is here (it becomes `alt-` in [`to_terminal`]).
+    /// Normalizes: an uppercase letter is `shift-` + the lowercase one (`J`
+    /// and `shift-j` are the same key, `raccourcis.md` section 11); a symbol
+    /// typed with shift (`?`, `@`, `;`) is the symbol alone, since the shift
+    /// is part of the character (some terminals report it, some do not).
+    /// `shift-space` stays a key of its own (`reader.page_up`). `cmd-` is
+    /// kept as is here (it becomes `alt-` in `keymap::to_terminal`).
     pub fn normalized(mut self) -> Key {
         if let KeyCode::Char(c) = self.code {
             if c.is_uppercase() {
-                self.code = KeyCode::Char(c.to_ascii_lowercase());
+                // Rust note: `to_lowercase` returns an iterator (one
+                // character can lower to several); a letter lowers to one.
+                self.code = KeyCode::Char(c.to_lowercase().next().unwrap_or(c));
                 self.mods |= mods::SHIFT;
-            }
-            // crossterm reports the shift of a character itself; the canonical
-            // form carries it in the modifiers.
-            if c == ' ' {
+            } else if !c.is_alphabetic() && c != ' ' {
                 self.mods &= !mods::SHIFT;
             }
         }
         self
+    }
+
+    /// The text this key types in a line of text (a field of the reply, the
+    /// query of a picker): the character, uppercase again when the shift
+    /// is held — the normalization keeps letters in lowercase with a
+    /// `shift-` modifier, so the case comes back here. `None` for a key
+    /// with ctrl, alt or cmd, or a key that is not a character.
+    pub fn typed_text(self) -> Option<String> {
+        let KeyCode::Char(c) = self.code else { return None };
+        if self.mods == 0 {
+            Some(c.to_string())
+        } else if self.mods == mods::SHIFT {
+            Some(c.to_uppercase().collect())
+        } else {
+            None
+        }
     }
 
     /// The canonical spelling, e.g. `ctrl-shift-enter`, `J` written
@@ -181,12 +199,13 @@ impl KeyCode {
     }
 }
 
-/// Converts a crossterm key event to our `Key`. Only key presses are kept:
-/// with `DISAMBIGUATE_ESCAPE_CODES` the terminal reports press, repeat and
-/// release, and a repeat is the same key held down, not a new press.
+/// Converts a crossterm key event to our `Key`. Presses and repeats are kept
+/// (holding `j` goes on down the list), releases dropped: a terminal reports
+/// them only when asked to (`REPORT_EVENT_TYPES`, which the TUI does not
+/// ask), but one never acts twice for a key.
 pub fn from_crossterm(event: crossterm::event::KeyEvent) -> Option<Key> {
     use crossterm::event::{KeyCode as C, KeyModifiers as M};
-    if !matches!(event.kind, crossterm::event::KeyEventKind::Press) {
+    if matches!(event.kind, crossterm::event::KeyEventKind::Release) {
         return None;
     }
     let mut mods = 0;
@@ -221,27 +240,46 @@ pub fn from_crossterm(event: crossterm::event::KeyEvent) -> Option<Key> {
     Some(Key { code, mods }.normalized())
 }
 
-/// The pairs of keys a terminal *without* the kitty keyboard protocol sends
-/// as the same bytes (`specifications/tui.md`, section 6.3): the first is the
-/// control combination, the second the key it collides with. The named key
-/// (the second) wins: the action of the pair loses its key in such a terminal.
+/// What a terminal *without* the kitty keyboard protocol sends for `key`,
+/// when it sends the same bytes as for another key (`specifications/tui.md`,
+/// section 6.3): that other key, which wins — the action bound to `key`
+/// cannot be reached in such a terminal, and the help marks it. `None` when
+/// the key is distinct everywhere.
 ///
-/// `ctrl-j` is not here: verified in phase 0, crossterm 0.29 in raw mode reads
-/// `0x0A` as `ctrl-j` (`\r` alone is Enter), so the two are distinct without
-/// the protocol.
-pub const AMBIGUOUS_PAIRS: &[(&str, &str)] = &[
-    ("ctrl-i", "tab"),
-    ("ctrl-m", "enter"),
-    ("ctrl-h", "backspace"),
-    ("ctrl-shift-c", "ctrl-c"),
-];
+/// The pairs, checked against crossterm 0.29's parser in raw mode:
+/// - `ctrl-i` / Tab, `ctrl-m` / Enter, `ctrl-h` / ⌫ (the same control byte);
+/// - `ctrl-shift-<letter>` / `ctrl-<letter>`: a control byte has no case;
+/// - `shift-enter`, `ctrl-enter` / Enter, and with alt (`alt-shift-enter`
+///   arrives as `alt-enter`: in Terminal.app, the key that chooses the
+///   filing before sending would *send*); `shift-space` / space;
+///   `shift-backspace` / ⌫; `ctrl-tab` / Tab;
+/// - `alt-esc` / Esc (two escapes read as one).
+///
+/// `ctrl-j` is not one: crossterm in raw mode reads `0x0A` as `ctrl-j` and
+/// `\r` as Enter, so the two are distinct without the protocol.
+pub fn legacy_equivalent(key: Key) -> Option<Key> {
+    let ctrl = key.mods & mods::CTRL != 0;
+    let shift = key.mods & mods::SHIFT != 0;
+    let alt = key.mods & mods::ALT;
+    let named = |code| Some(Key { code, mods: alt });
+    match key.code {
+        KeyCode::Char('i') if ctrl && !shift => named(KeyCode::Tab),
+        KeyCode::Char('m') if ctrl && !shift => named(KeyCode::Enter),
+        KeyCode::Char('h') if ctrl && !shift => named(KeyCode::Backspace),
+        KeyCode::Char(c) if ctrl && shift && c.is_ascii_alphabetic() => Some(Key { code: key.code, mods: key.mods & !mods::SHIFT }),
+        KeyCode::Char(' ') if shift => Some(Key { code: KeyCode::Char(' '), mods: key.mods & !mods::SHIFT }),
+        KeyCode::Enter if shift || ctrl => named(KeyCode::Enter),
+        KeyCode::Backspace if shift => named(KeyCode::Backspace),
+        KeyCode::Tab if ctrl => named(KeyCode::Tab),
+        KeyCode::Esc if alt != 0 || ctrl || shift => Some(Key { code: KeyCode::Esc, mods: 0 }),
+        _ => None,
+    }
+}
 
-/// Whether `key` is the control side of an ambiguous pair: without keyboard
-/// enhancements, the terminal sends the same bytes for both, and the named
-/// key wins (section 6.3).
+/// Whether `key` cannot be told apart from another key without keyboard
+/// enhancements ([`legacy_equivalent`]): the other key wins (section 6.3).
 pub fn is_ambiguous_without_enhancements(key: Key) -> bool {
-    let canonical = key.to_canonical();
-    AMBIGUOUS_PAIRS.iter().any(|(ctrl, _)| *ctrl == canonical)
+    legacy_equivalent(key).is_some()
 }
 
 #[cfg(test)]
@@ -258,6 +296,7 @@ mod tests {
         assert_eq!(Key::parse("ctrl-C").unwrap(), Key::parse("ctrl-shift-c").unwrap());
         assert_eq!(Key::parse("shift-J").unwrap().to_canonical(), "shift-j");
         assert_eq!(Key::parse("space").unwrap().to_canonical(), "space");
+        assert_ne!(Key::parse("shift-space").unwrap(), Key::parse("space").unwrap());
         assert_eq!(Key::parse("ctrl-shift-enter").unwrap().to_canonical(), "ctrl-shift-enter");
         assert_eq!(Key::parse("cmd-alt-f").unwrap().to_canonical(), "cmd-alt-f");
         // Refused spellings.
@@ -269,16 +308,54 @@ mod tests {
 
     #[test]
     fn each_ambiguous_pair_is_covered() {
-        for (ctrl, named) in AMBIGUOUS_PAIRS {
-            let ctrl = Key::parse(ctrl).unwrap();
-            let named = Key::parse(named).unwrap();
-            assert!(is_ambiguous_without_enhancements(ctrl), "{}", ctrl.to_canonical());
-            assert!(!is_ambiguous_without_enhancements(named), "{}", named.to_canonical());
-            // The named key is never a control combination of the pair.
-            assert_ne!(ctrl, named);
+        let k = |t: &str| Key::parse(t).unwrap();
+        for (ambiguous, arrives_as) in [
+            ("ctrl-i", "tab"),
+            ("ctrl-m", "enter"),
+            ("ctrl-h", "backspace"),
+            ("ctrl-shift-c", "ctrl-c"),
+            ("ctrl-shift-a", "ctrl-a"),
+            ("shift-enter", "enter"),
+            ("ctrl-enter", "enter"),
+            ("alt-shift-enter", "alt-enter"),
+            ("shift-space", "space"),
+            ("shift-backspace", "backspace"),
+            ("ctrl-tab", "tab"),
+            ("alt-esc", "esc"),
+        ] {
+            assert_eq!(legacy_equivalent(k(ambiguous)), Some(k(arrives_as)), "{ambiguous}");
+            assert!(is_ambiguous_without_enhancements(k(ambiguous)));
+            assert!(!is_ambiguous_without_enhancements(k(arrives_as)), "{arrives_as} is the key that wins");
         }
-        // `ctrl-j` is distinct from Enter in raw mode (phase 0 check).
-        assert!(!is_ambiguous_without_enhancements(Key::parse("ctrl-j").unwrap()));
+        // Distinct in every terminal.
+        for key in ["ctrl-j", "ctrl-k", "ctrl-c", "alt-enter", "shift-tab", "esc", "J", "?", "alt-f", "ctrl-d"] {
+            assert!(!is_ambiguous_without_enhancements(k(key)), "{key}");
+        }
+    }
+
+    #[test]
+    fn typed_text_keeps_the_case() {
+        let typed = |code, modifiers| {
+            use crossterm::event::{KeyEvent, KeyEventKind, KeyEventState};
+            from_crossterm(KeyEvent { code, modifiers, kind: KeyEventKind::Press, state: KeyEventState::NONE }).and_then(Key::typed_text)
+        };
+        use crossterm::event::{KeyCode as C, KeyModifiers as M};
+        assert_eq!(typed(C::Char('D'), M::SHIFT).as_deref(), Some("D"));
+        assert_eq!(typed(C::Char('d'), M::NONE).as_deref(), Some("d"));
+        // An accented capital: `É` is not ASCII.
+        assert_eq!(typed(C::Char('É'), M::SHIFT).as_deref(), Some("É"));
+        assert_eq!(typed(C::Char('É'), M::NONE).as_deref(), Some("É"));
+        // A symbol typed with shift, reported or not.
+        assert_eq!(typed(C::Char('?'), M::SHIFT).as_deref(), Some("?"));
+        assert_eq!(typed(C::Char('@'), M::NONE).as_deref(), Some("@"));
+        assert_eq!(typed(C::Char(' '), M::NONE).as_deref(), Some(" "));
+        // A combination types nothing.
+        assert_eq!(typed(C::Char('d'), M::CONTROL), None);
+        assert_eq!(typed(C::Char('f'), M::ALT), None);
+        // `?` with a shift reported is still the help key.
+        assert_eq!(from_crossterm(crossterm::event::KeyEvent::new(C::Char('?'), M::SHIFT)), Some(Key::char('?')));
+        // shift-space stays its own key.
+        assert_eq!(Key::parse("shift-space").unwrap().to_canonical(), "shift-space");
     }
 
     #[test]
