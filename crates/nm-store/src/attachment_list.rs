@@ -39,59 +39,94 @@ pub enum AttachmentScope {
     Work(Option<i64>),
 }
 
-/// The SQL condition of the perimeter, on the message alias `m` and the
-/// folder alias `f` (those of the listed row, or of an older occurrence of
-/// its file, `first_occurrence_sql`). The folder ids and the account id are
-/// bound parameters or integers from the store: no client text is written
-/// into the SQL.
-fn scope_sql(scope: &AttachmentScope, m: &str, f: &str, bind: &mut dyn FnMut(Value) -> String) -> String {
+/// The perimeter resolved to a test on the message alone (`resolve_scope`):
+/// its folders, or its account.
+///
+/// Why on the message, never through a join on `folder`: SQLite tests each
+/// condition as soon as the tables it reads are joined. A condition on
+/// `folder.role` waits for the folder, after the message; the duplicates'
+/// `NOT EXISTS` and the test of the HTML body's images, which read only
+/// the attachment and the message, then ran first, on every attachment of
+/// the mailbox, before the perimeter dropped them. In a small perimeter
+/// (Work) sorted by name, that was the whole index of names: seconds, up to
+/// a minute on 160,000 attachments. On the message, the perimeter is
+/// tested first (it comes first in the `WHERE`, `listed_sql`), and the
+/// subqueries run only for the rows it keeps.
+#[derive(Debug, Clone, PartialEq)]
+enum MessageScope {
+    /// `m.folder_id IN (…)`: integers from the store, written into the SQL
+    /// text. Empty: nothing.
+    Folders(Vec<i64>),
+    /// Every message, of one account (`Some`) or of all (`None`).
+    Account(Option<i64>),
+    /// Every message but those of these folders, of one account or of all:
+    /// All Mail, which leaves out a few folders (Deleted, Junk, Banned).
+    /// Said this way rather than as the list of the folders it keeps: a
+    /// `folder_id IN (…)` of nearly every folder leads SQLite to read each
+    /// folder through its index and sort the whole mailbox (over a second
+    /// on 160,000 attachments), where `NOT IN` lets the date sort walk
+    /// `idx_message_received` and stop after the page.
+    AllBut(Vec<i64>, Option<i64>),
+}
+
+/// The SQL condition of the perimeter, on the message alias `m` (that of
+/// the listed row, or of an older occurrence of its file,
+/// `first_occurrence_sql`). The account id is a bound parameter: no client
+/// text is written into the SQL.
+fn scope_sql(scope: &MessageScope, m: &str, unindexed: bool, bind: &mut dyn FnMut(Value) -> String) -> String {
     match scope {
-        AttachmentScope::Folders(ids) => {
+        MessageScope::Folders(ids) if ids.is_empty() => "0".to_string(),
+        MessageScope::Folders(ids) => {
             let set = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-            format!("{m}.folder_id IN ({set})")
+            // SQL note: the unary `+` makes the column an expression, which
+            // no index serves (`unindexed`). The date sort of a large
+            // perimeter then walks the dates instead of reading the folders
+            // and sorting them (`Store::is_large`); and the duplicates'
+            // check starts from the conversation and the copies of the
+            // message, not from every older message of the folders
+            // (`first_occurrence_sql`).
+            let plus = if unindexed { "+" } else { "" };
+            format!("{plus}{m}.folder_id IN ({set})")
         }
-        AttachmentScope::Everything(account) => {
-            let a = bind(account.map(Value::Integer).unwrap_or(Value::Null));
-            format!("({a} IS NULL OR {m}.account_id = {a})")
+        MessageScope::Account(None) => "1".to_string(),
+        MessageScope::Account(Some(account)) => {
+            let a = bind(Value::Integer(*account));
+            format!("{m}.account_id = {a}")
         }
-        // `folder.role` holds the role's name (`FolderRole::as_str`:
-        // 'inbox', 'deleted'…), not the one-letter code of `thread.folder`
-        // (`FolderRole::code`). A regression: the codes were written here,
-        // so Work matched no folder and All Mail kept Deleted, Junk and
-        // Banned. The names are taken from `FolderRole`, never typed.
-        AttachmentScope::AllMail(account) => {
-            let a = bind(account.map(Value::Integer).unwrap_or(Value::Null));
-            let out = roles_sql(&FolderRole::OUT_OF_ALL_MAIL, bind);
-            format!("coalesce({f}.role, '') NOT IN ({out}) AND ({a} IS NULL OR {m}.account_id = {a})")
-        }
-        AttachmentScope::Work(account) => {
-            let a = bind(account.map(Value::Integer).unwrap_or(Value::Null));
-            let work = roles_sql(&FolderRole::WORK, bind);
-            format!("{f}.role IN ({work}) AND ({a} IS NULL OR {m}.account_id = {a})")
+        MessageScope::AllBut(out, account) => {
+            let set = out.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+            let mut sql = format!("{m}.folder_id NOT IN ({set})");
+            if let Some(account) = account {
+                let a = bind(Value::Integer(*account));
+                sql.push_str(&format!(" AND {m}.account_id = {a}"));
+            }
+            sql
         }
     }
 }
 
-/// The names of `roles`, as bound parameters separated by commas, for an
-/// `IN (…)`.
-fn roles_sql(roles: &[FolderRole], bind: &mut dyn FnMut(Value) -> String) -> String {
-    roles.iter().map(|r| bind(Value::Text(r.as_str().to_string()))).collect::<Vec<_>>().join(",")
-}
-
 /// What makes an attachment a row of the list, before the duplicates and
-/// the screen's own filters: not an image of the HTML body (`in_body_sql`),
-/// in the perimeter, and on a message that satisfies the criteria itself
-/// (`fichiers.md`, section 3). `a`, `m`, `f` are the aliases of the
-/// attachment, its message and its folder.
+/// the screen's own filters: in the perimeter, on a message that satisfies
+/// the criteria itself (`fichiers.md`, section 3), and not an image of the
+/// HTML body (`in_body_sql`). `a` and `m` are the aliases of the attachment
+/// and its message.
+///
+/// In that order, cheapest first: SQLite tests the conditions of one join
+/// level in the order of the `WHERE`, and the body test reads the HTML of
+/// the message. It names the message `m` rather than `a.message_id`, so
+/// that it waits for the message's level, after the perimeter
+/// (`MessageScope`).
 fn listed_sql(
-    scope: &AttachmentScope,
+    scope: &MessageScope,
     filter: &ThreadFilter,
     tags: &crate::queries::TagIds,
-    (a, m, f): (&str, &str, &str),
+    (a, m): (&str, &str),
+    unindexed: bool,
     bind: &mut dyn FnMut(Value) -> String,
 ) -> String {
-    let mut sql = format!("NOT ({}) AND {}", in_body_sql(a), scope_sql(scope, m, f, bind));
+    let mut sql = scope_sql(scope, m, unindexed, bind);
     sql.push_str(&filter_sql(filter, tags, m, bind));
+    sql.push_str(&format!(" AND NOT ({})", in_body_sql(a, m)));
     sql
 }
 
@@ -111,15 +146,29 @@ fn listed_sql(
 /// the perimeter (sent by the user, in another folder or account, from
 /// another sender than the one filtered), and stays wrong after the oldest
 /// occurrence is deleted or two conversations are merged. Here nothing is
-/// stored: the check reads the few rows of `idx_attachment_file` with the
-/// same size, type and name — usually the row itself — and tests the
-/// perimeter and the criteria on each.
+/// stored, and the check is made in two steps, each bounded by a few rows:
+/// - is there another copy of the file at all? One probe of
+///   `idx_attachment_file` (same size, type and name); for most files, no,
+///   and the check ends there;
+/// - if so, the messages related to the row's — itself, its conversation
+///   (`idx_message_thread`), its copies (`idx_message_link`) — and their
+///   attachments (`idx_attachment_cid`, by message), tested for the same
+///   file, older, and themselves listed.
+///
+/// Not the other way round, from every copy of the file: a nameless text
+/// part of 119 bytes can come back 8,000 times in a mailbox, and reading
+/// every copy for each copy cost a minute. The `+` before `pa.size` keeps
+/// SQLite from reading the attachments of a related message through the
+/// file's index, which would bring back those thousands of copies; and the
+/// perimeter of the copy is tested without its index (`scope_sql`,
+/// `unindexed`), so that the walk starts from the conversation, not from
+/// every older message of the perimeter's folders.
 ///
 /// The screen's own filters (`/`, Type…, small images) need not be tested on
 /// the occurrence: the same name, type and size give the same folded name,
 /// the same category and the same smallness.
 fn first_occurrence_sql(
-    scope: &AttachmentScope,
+    scope: &MessageScope,
     filter: &ThreadFilter,
     tags: &crate::queries::TagIds,
     bind: &mut dyn FnMut(Value) -> String,
@@ -127,15 +176,17 @@ fn first_occurrence_sql(
     // `IS` rather than `=`: a file without name (NULL) is the same file as
     // another without name, and SQLite uses the index for `IS` too.
     format!(
-        "NOT EXISTS (SELECT 1 FROM attachment pa
-               JOIN message pm ON pm.id = pa.message_id
-               JOIN folder pf ON pf.id = pm.folder_id
-              WHERE pa.size IS a.size AND pa.mime_type = a.mime_type AND pa.filename IS a.filename
+        "NOT (EXISTS (SELECT 1 FROM attachment c
+                        WHERE c.size IS a.size AND c.mime_type = a.mime_type AND c.filename IS a.filename
+                          AND c.id <> a.id)
+              AND EXISTS (SELECT 1 FROM message pm
+               CROSS JOIN attachment pa ON pa.message_id = pm.id
+              WHERE (pm.id = m.id OR pm.thread_id = m.thread_id OR pm.link_key = m.link_key)
+                AND +pa.size IS a.size AND pa.mime_type = a.mime_type AND pa.filename IS a.filename
                 AND pa.id <> a.id
-                AND (pm.id = m.id OR pm.thread_id = m.thread_id OR pm.link_key = m.link_key)
                 AND (pm.date_received, pm.id, pa.id) < (m.date_received, m.id, a.id)
-                AND {})",
-        listed_sql(scope, filter, tags, ("pa", "pm", "pf"), bind)
+                AND {}))",
+        listed_sql(scope, filter, tags, ("pa", "pm"), true, bind)
     )
 }
 
@@ -411,6 +462,76 @@ fn parse_cursor(cursor: &str, sort: AttachmentSort) -> Result<(Value, i64)> {
 }
 
 impl Store {
+    /// The perimeter as a test on the message (`MessageScope`): the
+    /// virtual folders become the ids of their folders, read here once per
+    /// request — a few rows of `folder`.
+    ///
+    /// `folder.role` holds the role's name (`FolderRole::as_str`: 'inbox',
+    /// 'deleted'…), not the one-letter code of `thread.folder`
+    /// (`FolderRole::code`). A regression: the codes were written in the
+    /// query, so Work matched no folder and All Mail kept Deleted, Junk and
+    /// Banned. The names are taken from `FolderRole`, never typed. All
+    /// Mail keeps the folders without a role, as `list_all_mail` does: it
+    /// leaves out only the folders of its three roles.
+    fn resolve_scope(&self, scope: &AttachmentScope) -> Result<MessageScope> {
+        // The folders of three roles, of one account or of all.
+        let folders = |roles: &[FolderRole; 3], account: Option<i64>| -> Result<Vec<i64>> {
+            let names: Vec<&str> = roles.iter().map(|r| r.as_str()).collect();
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT id FROM folder WHERE (?1 IS NULL OR account_id = ?1) AND role IN (?2, ?3, ?4) ORDER BY id",
+            )?;
+            let ids = stmt
+                .query_map(rusqlite::params![account, names[0], names[1], names[2]], |r| r.get(0))?
+                .collect::<std::result::Result<Vec<i64>, _>>()?;
+            Ok(ids)
+        };
+        Ok(match scope {
+            AttachmentScope::Folders(ids) => MessageScope::Folders(ids.clone()),
+            AttachmentScope::Everything(account) => MessageScope::Account(*account),
+            // Every account's: the account, if any, is tested on the
+            // message.
+            AttachmentScope::AllMail(account) => {
+                MessageScope::AllBut(folders(&FolderRole::OUT_OF_ALL_MAIL, None)?, *account)
+            }
+            AttachmentScope::Work(account) => MessageScope::Folders(folders(&FolderRole::WORK, *account)?),
+        })
+    }
+
+    /// Whether a perimeter of folders holds 5 % of the mailbox's messages
+    /// or more, by the counters of `folder` (`total_count`): a few rows,
+    /// read once per request.
+    ///
+    /// It decides how the date sort reads the messages. A large perimeter
+    /// (a busy Work, several big folders) is best read by walking
+    /// `idx_message_received`, which stops after the page; read through
+    /// the folders' index, all its attachments would be sorted, each with
+    /// the duplicates' check (half a second on the generated base). A small
+    /// one (a Work of a few mails, an empty Inbox) is best read through the
+    /// folders: walking the dates would read the whole mailbox to find a
+    /// few rows (over 200 ms on a real mailbox of 400,000 messages,
+    /// against 40). SQLite cannot tell the two apart from the query alone.
+    /// The threshold sits between the two cases measured: a Work of 15 %
+    /// of the messages (the generated base) walks the dates and finds a
+    /// page within a few hundred messages; a Work of 29 messages out of
+    /// 400,000 (a real mailbox) reads its folders. A stale counter only
+    /// costs speed, never a wrong row.
+    fn is_large(&self, scope: &MessageScope) -> Result<bool> {
+        let MessageScope::Folders(ids) = scope else { return Ok(false) };
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        let set = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let (inside, all): (i64, i64) = self.conn.query_row(
+            &format!(
+                "SELECT coalesce(sum(CASE WHEN id IN ({set}) THEN total_count END), 0), coalesce(sum(total_count), 0)
+                   FROM folder"
+            ),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(inside > 0 && inside * 20 >= all)
+    }
+
     /// One page of the Files screen (`fichiers.md`, section 9): the
     /// attachments of the messages of `scope` that satisfy `filter` themselves,
     /// without the images shown in the HTML body, the duplicates and (unless
@@ -433,12 +554,13 @@ impl Store {
         limit: u32,
     ) -> Result<(Vec<AttachmentRow>, Option<String>, Option<u32>)> {
         let tags = self.tag_ids(filter)?;
+        let scope = &self.resolve_scope(scope)?;
         // The WHERE shared by the page query and the count of the hidden
         // small images: everything but the sort, the cursor and the limit.
         // `small`: `Some(false)` leaves the small images out, `Some(true)`
         // keeps only them (the count), `None` takes both.
-        let where_for = |small: Option<bool>, bind: &mut dyn FnMut(Value) -> String| -> String {
-            let mut sql = listed_sql(scope, filter, &tags, ("a", "m", "f"), bind);
+        let where_for = |small: Option<bool>, walk_dates: bool, bind: &mut dyn FnMut(Value) -> String| -> String {
+            let mut sql = listed_sql(scope, filter, &tags, ("a", "m"), walk_dates, bind);
             sql.push_str(&format!(" AND {}", first_occurrence_sql(scope, filter, &tags, bind)));
             match small {
                 Some(false) => sql.push_str(&format!(" AND NOT ({})", small_image_sql())),
@@ -468,7 +590,8 @@ impl Store {
         // Rust note: each query numbers its own parameters from ?1, so each
         // has its own `values` and its own `bind` closure pushing into it.
         let mut values: Vec<Value> = Vec::new();
-        let where_sql = where_for(if small_images { None } else { Some(false) }, &mut |v: Value| -> String {
+        let walk_dates = sort == AttachmentSort::Date && self.is_large(scope)?;
+        let where_sql = where_for(if small_images { None } else { Some(false) }, walk_dates, &mut |v: Value| -> String {
             values.push(v);
             format!("?{}", values.len())
         });
@@ -480,7 +603,7 @@ impl Store {
             None
         } else {
             let mut count_values: Vec<Value> = Vec::new();
-            let count_where = where_for(Some(true), &mut |v: Value| -> String {
+            let count_where = where_for(Some(true), false, &mut |v: Value| -> String {
                 count_values.push(v);
                 format!("?{}", count_values.len())
             });
@@ -489,7 +612,6 @@ impl Store {
                 "SELECT count(*) FROM (
                    SELECT 1 FROM attachment a
                      JOIN message m ON m.id = a.message_id
-                     JOIN folder f ON f.id = m.folder_id
                     WHERE {count_where}
                     LIMIT 1000
                  )"
@@ -513,7 +635,6 @@ impl Store {
         let from = if sort == AttachmentSort::Date {
             "FROM message m
                CROSS JOIN attachment a ON a.message_id = m.id
-               JOIN folder f ON f.id = m.folder_id
                LEFT JOIN address ad ON ad.id = m.from_address_id"
         } else {
             // Attachment first, so that the sort walks the index of the
@@ -522,7 +643,6 @@ impl Store {
             // `CROSS JOIN` keeps that order, as for the date sort above.
             "FROM attachment a
                CROSS JOIN message m ON m.id = a.message_id
-               CROSS JOIN folder f ON f.id = m.folder_id
                LEFT JOIN address ad ON ad.id = m.from_address_id"
         };
         let mut sql = format!(

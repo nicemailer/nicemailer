@@ -692,4 +692,56 @@ fn a_seeded_base_lists_files_and_the_performance_objective_holds() {
     let ms = start.elapsed().as_millis();
     assert_eq!(rows.len(), 200);
     assert!(ms < 50, "second page by date: {ms} ms");
+
+    // A file repeated thousands of times — the same nameless text part of
+    // 119 bytes on 5 000 messages, as in a real mailbox — and a small
+    // perimeter: Work, a few messages in an Inbox. Regressions:
+    // - the duplicates' check read every copy of the file for each copy,
+    //   5 000 × 5 000 rows;
+    // - the perimeter, tested on `folder.role`, came after that check, so
+    //   it ran on every attachment of the mailbox: Work sorted by name took
+    //   50 s on a real mailbox of 160,000 attachments;
+    // - All Mail as a list of the folders it keeps made SQLite sort the
+    //   whole mailbox instead of walking the dates.
+    let tx = conn.unchecked_transaction().unwrap();
+    tx.execute(
+        "INSERT INTO attachment (message_id, part_id, filename, mime_type, size, kind, name_norm)
+         SELECT id, '9', NULL, 'text/plain', 119, 'text', '' FROM message ORDER BY id LIMIT 5000",
+        [],
+    )
+    .unwrap();
+    let account: i64 = tx.query_row("SELECT min(id) FROM account", [], |r| r.get(0)).unwrap();
+    tx.execute(
+        "INSERT INTO folder (account_id, path, role, created_by, modified_by) VALUES (?1, 'Work test', 'waiting', 'cli', 'cli')",
+        [account],
+    )
+    .unwrap();
+    let waiting = tx.last_insert_rowid();
+    tx.execute(
+        "UPDATE message SET folder_id = ?1 WHERE id IN (SELECT id FROM message ORDER BY id DESC LIMIT 5)",
+        [waiting],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let work = AttachmentScope::Work(None);
+    for sort in [AttachmentSort::Date, AttachmentSort::Name, AttachmentSort::Sender, AttachmentSort::Size, AttachmentSort::Kind] {
+        let start = std::time::Instant::now();
+        let (rows, _, _) = list(&store, &work, &f, None, &[], &[], false, sort, false, None, 200);
+        let ms = start.elapsed().as_millis();
+        assert!(!rows.is_empty(), "Work by {sort:?}: the files of Waiting");
+        assert!(ms < 300, "Work, first page by {sort:?}: {ms} ms (objectif 300 ms)");
+    }
+    for (label, scope) in [("Everything", everything.clone()), ("All Mail", AttachmentScope::AllMail(None))] {
+        let start = std::time::Instant::now();
+        let (rows, _, _) = list(&store, &scope, &f, None, &[], &[], false, AttachmentSort::Date, false, None, 200);
+        let ms = start.elapsed().as_millis();
+        assert_eq!(rows.len(), 200);
+        assert!(ms < 50, "{label}, first page by date with a file repeated 5 000 times: {ms} ms (objectif 50 ms)");
+        for sort in [AttachmentSort::Name, AttachmentSort::Sender, AttachmentSort::Size, AttachmentSort::Kind] {
+            let start = std::time::Instant::now();
+            list(&store, &scope, &f, None, &[], &[], false, sort, false, None, 200);
+            let ms = start.elapsed().as_millis();
+            assert!(ms < 300, "{label}, first page by {sort:?} with a file repeated 5 000 times: {ms} ms (objectif 300 ms)");
+        }
+    }
 }

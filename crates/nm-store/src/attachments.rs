@@ -32,11 +32,14 @@ pub const SMALL_IMAGE_BYTES: i64 = 20_480;
 /// Files screen and the tiles under a message never diverge (`fichiers.md`,
 /// section 3): an inline part whose `cid:` the sanitized HTML of its message
 /// shows. `instr` is the SQL `contains`, on the stored `html_sanitized`. The
-/// alias is a parameter: the Files query tests it on the listed row and on
-/// the older occurrences of its file (`attachment_list.rs`).
-pub(crate) fn in_body_sql(a: &str) -> String {
+/// aliases of the attachment `a` and of its message `m` are parameters: the
+/// Files query tests it on the listed row and on the older occurrences of
+/// its file (`attachment_list.rs`). It names the message, not
+/// `a.message_id`, so that SQLite tests it once the message is joined,
+/// after the perimeter: it reads the message's HTML (`listed_sql`).
+pub(crate) fn in_body_sql(a: &str, m: &str) -> String {
     format!(
-        "{a}.is_inline = 1 AND {a}.content_id IS NOT NULL AND EXISTS (SELECT 1 FROM message_body b WHERE b.message_id = {a}.message_id AND instr(b.html_sanitized, 'cid:' || {a}.content_id) > 0)"
+        "{a}.is_inline = 1 AND {a}.content_id IS NOT NULL AND EXISTS (SELECT 1 FROM message_body b WHERE b.message_id = {m}.id AND instr(b.html_sanitized, 'cid:' || {a}.content_id) > 0)"
     )
 }
 
