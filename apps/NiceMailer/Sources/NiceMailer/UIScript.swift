@@ -488,6 +488,22 @@ private final class Runner {
         case "clipboard":
             controller.pasteboard.clearContents()
             controller.pasteboard.setString(arg.replacingOccurrences(of: "\\n", with: "\n"), forType: .string)
+        case "contextmenu":
+            // `contextmenu files:N <entry>`: chooses an entry of the context
+            // menu of a Files row (`filesMenuItems`: save, save-open,
+            // preview, open-mail), as a right click then a click on the
+            // entry would. The real menu is not opened: an `NSMenu` runs a
+            // modal loop of its own, which would stop the script, and would
+            // come to the front.
+            let words = arg.split(separator: " ").map(String.init)
+            let target = words.first?.split(separator: ":").map(String.init) ?? []
+            guard words.count == 2, target.count == 2, target[0] == "files", let i = Int(target[1]),
+                  controller.files.indices.contains(i),
+                  let item = controller.filesMenuItems(controller.files[i]).first(where: { $0.id == words[1] }) else {
+                fail(lineNumber, line, "no such row or entry")
+                return
+            }
+            item.action()
         case "hover":
             guard let point = await locate(arg) else {
                 fail(lineNumber, line, "target not found")
@@ -748,20 +764,10 @@ private final class Runner {
             guard let i = Int(parts[1]), controller.files.indices.contains(i) else { return nil }
             id = "files-\(controller.files[i].attachmentId)"
         case "files-save", "files-mail":
-            // The hover icons of a Files row, drawn over the end of its
-            // Type column: no frame of their own (a target there would
-            // swallow the click), so the point is computed from the header's
-            // Type column (same padding as the rows) and the row's frame:
-            // the save icon at its start + 12, the mail icon at + 32.
+            // The icons at the end of a hovered or current Files row, by
+            // the row's index: frames of their own (`FilesRowIcon`).
             guard let i = Int(parts[1]), controller.files.indices.contains(i) else { return nil }
-            let rowId = "files-\(controller.files[i].attachmentId)"
-            guard await waitUntil(seconds: 3, { UIScript.frames[rowId] != nil }),
-                  let row = UIScript.frames[rowId] else { return nil }
-            // The icons sit at the end of the Type column, the last cell of
-            // the row's content: 40 pt from its end for save, 18 for mail.
-            let w = controller.filesLayoutWidth
-            let x = row.minX + w - (parts[0] == "files-mail" ? 18 : 40)
-            return CGPoint(x: x, y: row.midY)
+            id = "\(parts[0])-\(controller.files[i].attachmentId)"
         case "folder":
             // A folder of the current view, by name.
             id = "folder-\(parts[1])"
@@ -988,6 +994,13 @@ private final class Runner {
             // Quick Look on Files (section 7): the attachment shown and its
             // file, once extracted; empty while closed. The panel is not put
             // on screen in the scripts (`QuickLook`, `showsPanel`).
+            // The columns drawn on Files, and whether they fit in the list
+            // (`FilesLayout`, section 4, « Largeur »).
+            "files_columns": {
+                let l = FilesLayout(width: c.filesLayoutWidth)
+                return FilesColumn.allCases.filter(l.shows).map(\.rawValue).joined(separator: ",")
+            }(),
+            "files_fits": "\(FilesLayout(width: c.filesLayoutWidth).used <= c.filesLayoutWidth + 0.5)",
             "files_quicklook": c.filesQuickLook.map { $0.isOpen ? "open" : "" } ?? "",
             "files_quicklook_file": c.filesQuickLook.flatMap { $0.isOpen ? $0.shownURL?.lastPathComponent : nil } ?? "",
             // Whether the file shown is the current row's (the preview

@@ -431,4 +431,92 @@ struct FilesScreenTests {
         // marked row is shown.
         #expect(QuickLookSelection(marked: [3, 5], current: 4).shown == 3)
     }
+
+    // MARK: Context menu and row icons
+
+    /// The context menu acts on the row right-clicked, never on the
+    /// cursor's (a right click does not move it): that row alone when it is
+    /// not marked, the marked rows when it is. A regression: Save and
+    /// Preview acted on the cursor's row or on the marks.
+    @Test func theContextMenuActsOnTheRowClicked() async {
+        await openFiles()
+        let rows = controller.files
+        #expect(rows.count >= 3 && controller.filesIndex == 0)
+        // No marks: the row clicked, not the cursor's.
+        #expect(controller.filesMenuTargets(rows[2]).map(\.attachmentId) == [rows[2].attachmentId])
+        // Marks on rows 0 and 1: a menu on row 2 still aims at row 2 only;
+        // on row 1, at the marked rows.
+        press("J"); press("J")
+        #expect(controller.filesMarked.count == 2)
+        #expect(controller.filesMenuTargets(rows[2]).map(\.attachmentId) == [rows[2].attachmentId])
+        #expect(controller.filesMenuTargets(rows[1]).map(\.attachmentId) == [rows[0].attachmentId, rows[1].attachmentId])
+        // Save on row 2: one file saved.
+        controller.filesMenuItems(rows[2]).first { $0.id == "save" }?.action()
+        #expect(await eventually { saved().count == 1 })
+        // Preview on row 2: that file alone; on row 1: the marked rows.
+        controller.filesMenuItems(rows[2]).first { $0.id == "preview" }?.action()
+        #expect(controller.filesQuickLook?.selection.ids == [rows[2].attachmentId])
+        controller.filesMenuItems(rows[1]).first { $0.id == "preview" }?.action()
+        #expect(controller.filesQuickLook?.selection.ids == [rows[0].attachmentId, rows[1].attachmentId])
+        #expect(controller.filesQuickLook?.selection.shown == rows[1].attachmentId)
+        controller.closeFilesQuickLook()
+        // Go to the mail of row 2: the cursor goes there, the marks stay
+        // for the way back.
+        controller.filesMenuItems(rows[2]).first { $0.id == "open-mail" }?.action()
+        #expect(await eventually { controller.screen == .mail })
+        press("esc")
+        #expect(controller.screen == .files)
+        #expect(await eventually { controller.filesIndex == 2 && controller.filesMarked.count == 2 })
+        #expect(controller.filesMenuItems(rows[0]).map(\.label)
+                == [L("Save"), L("Save and open"), L("Preview"), L("Go to the mail")])
+    }
+
+    /// The icons at the end of a row act on that row: save saves its file
+    /// alone, marks or not, and the cursor goes to it.
+    @Test func theRowIconsActOnTheirRow() async {
+        await openFiles()
+        let rows = controller.files
+        press("J") // row 0 marked, cursor on row 1
+        controller.filesIconSave(rows[2])
+        #expect(controller.filesIndex == 2)
+        #expect(await eventually { saved().count == 1 })
+        #expect(controller.filesMarked == [rows[0].attachmentId], "the marks are left as they were")
+        controller.filesIconOpenMail(rows[1])
+        #expect(await eventually { controller.screen == .mail })
+        press("esc")
+        #expect(await eventually { controller.screen == .files && controller.filesIndex == 1 })
+    }
+
+    // MARK: Column widths
+
+    /// The columns fit in the list at every width (section 4, « Largeur »):
+    /// the subject shrinks and leaves first, then the sender; the name keeps
+    /// 12 characters; Date, Size and Type keep their width. A regression:
+    /// beside the reader, the row was wider than the list and was clipped,
+    /// hiding Size, Type and the row's icons.
+    @Test func theColumnsFitAndShrinkInTheOrderOfTheSpec() {
+        let wide = FilesLayout(width: 1200)
+        #expect(FilesColumn.allCases.allSatisfy(wide.shows))
+        #expect(abs(wide.used - 1200) < 0.5, "a wide list is filled")
+        // Beside the reader: no room for the subject.
+        let beside = FilesLayout(width: 448)
+        #expect(!beside.shows(.subject) && beside.shows(.sender) && beside.shows(.kind))
+        #expect(beside.used <= 448)
+        // Narrower: the sender goes too; the name keeps its floor.
+        let narrow = FilesLayout(width: 345)
+        #expect(!narrow.shows(.subject) && !narrow.shows(.sender))
+        #expect(narrow.width(of: .name) >= FilesLayout.nameFloor && narrow.used <= 345)
+        // Every width from 340 (the fixed columns, the name's floor and
+        // their gaps: nothing narrower can fit) to 1600: it fits, the fixed
+        // columns keep their width, and the subject never outlives the
+        // sender.
+        let smallest = FilesLayout.smallest
+        #expect(smallest == 340)
+        for w in stride(from: smallest, through: 1600, by: 7) {
+            let l = FilesLayout(width: w)
+            #expect(l.used <= w + 0.001, "width \(w)")
+            #expect(l.width(of: .date) == FilesLayout.dateW && l.width(of: .kind) == FilesLayout.kindW)
+            #expect(!l.shows(.subject) || l.shows(.sender), "width \(w): the subject leaves first")
+        }
+    }
 }

@@ -301,19 +301,6 @@ extension View {
                 .exclusively(before: TapGesture().onEnded { action(.none) })
         )
     }
-
-    /// A click with its location in the view, for the rows of the Files
-    /// screen: their trailing icons are drawn over the end of the last
-    /// column, and a click there must reach them, not the row
-    /// (`fichiers.md`, section 7). `SpatialTapGesture` is the tap gesture
-    /// that also gives the location.
-    func onClickAt(_ action: @escaping (ClickModifiers, CGPoint) -> Void) -> some View {
-        gesture(
-            SpatialTapGesture().modifiers(.command).onEnded { action(.command, $0.location) }
-                .exclusively(before: SpatialTapGesture().modifiers(.shift).onEnded { action(.shift, $0.location) })
-                .exclusively(before: SpatialTapGesture().onEnded { action(.none, $0.location) })
-        )
-    }
 }
 
 // MARK: - Status bar

@@ -8,11 +8,16 @@ key F
 expect screen = files
 expect files_count > 0
 resize 1700x900
+expect files_fits = true
+expect files_columns = date,name,sender,subject,size,kind
 appearance light
 snap files-geek-light-wide
 appearance dark
 snap files-geek-dark-wide
 resize 760x800
+expect files_fits = true
+expect files_columns ~ name
+expect files_columns ~ kind
 appearance light
 snap files-geek-light-narrow
 appearance dark

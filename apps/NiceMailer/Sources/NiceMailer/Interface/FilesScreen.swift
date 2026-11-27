@@ -329,9 +329,15 @@ extension InterfaceController {
             closeFilesQuickLook()
             return
         }
-        guard let client = model.core, let current = filesCurrent else { return }
+        guard let current = filesCurrent else { return }
         let marked = files.filter { filesMarked.contains($0.attachmentId) }.map(\.attachmentId)
-        let selection = QuickLookSelection(marked: marked, current: current.attachmentId)
+        startQuickLook(QuickLookSelection(marked: marked, current: current.attachmentId))
+    }
+
+    /// Opens Quick Look on `selection`, closing the one open.
+    func startQuickLook(_ selection: QuickLookSelection) {
+        closeFilesQuickLook()
+        guard let client = model.core else { return }
         let ql = QuickLook(selection: selection, showsPanel: showsQuickLookPanel) { id in
             guard let file: AttachmentFileView = try? await client.call("get_attachment", ["attachment_id": id]) else { return nil }
             return URL(fileURLWithPath: file.path)
@@ -354,6 +360,70 @@ extension InterfaceController {
     func closeFilesQuickLook() {
         filesQuickLook?.close()
         filesQuickLook = nil
+    }
+
+    // MARK: Row icons and context menu
+
+    /// The save icon at the end of a row (section 7): saves that row's file.
+    /// The icon is drawn on one row and acts on it, marks or not; the cursor
+    /// goes to it, as a click on the row would.
+    func filesIconSave(_ row: AttachmentRow) {
+        moveFilesCursor(to: row)
+        model.saveAttachmentFiles([row.attachmentId], open: false)
+    }
+
+    /// The mail icon at the end of a row: goes to that row's mail, as `o`.
+    func filesIconOpenMail(_ row: AttachmentRow) {
+        moveFilesCursor(to: row)
+        Task { await openFilesMail() }
+    }
+
+    /// Puts the cursor on `row`, marks untouched.
+    private func moveFilesCursor(to row: AttachmentRow) {
+        guard let i = files.firstIndex(where: { $0.attachmentId == row.attachmentId }) else { return }
+        filesIndex = i
+        screenIndex = i
+        filesQuickLookFollow()
+        updateFilesPreview()
+    }
+
+    /// The rows the context menu of `row` acts on (section 7): the marked
+    /// rows when it opens on a marked one, else that row alone — never the
+    /// row under the cursor, which a right click does not move.
+    func filesMenuTargets(_ row: AttachmentRow) -> [AttachmentRow] {
+        guard filesMarked.contains(row.attachmentId) else { return [row] }
+        return files.filter { filesMarked.contains($0.attachmentId) }
+    }
+
+    /// An entry of a row's context menu: its id (for the UI scripts), its
+    /// label and what it does.
+    struct FilesMenuItem: Identifiable {
+        let id: String
+        let label: String
+        let action: () -> Void
+    }
+
+    /// The context menu of `row` (section 7): Save, Save and open, Preview,
+    /// Go to the mail. The first three act on `filesMenuTargets`; Go to the
+    /// mail on the row itself, marks or not.
+    func filesMenuItems(_ row: AttachmentRow) -> [FilesMenuItem] {
+        let targets = filesMenuTargets(row)
+        let ids = targets.map(\.attachmentId)
+        let walksMarks = filesMarked.contains(row.attachmentId)
+        return [
+            FilesMenuItem(id: "save", label: L("Save")) { [weak self] in
+                self?.model.saveAttachmentFiles(ids, open: false)
+            },
+            FilesMenuItem(id: "save-open", label: L("Save and open")) { [weak self] in
+                self?.model.saveAttachmentFiles(ids, open: true)
+            },
+            FilesMenuItem(id: "preview", label: L("Preview")) { [weak self] in
+                self?.startQuickLook(QuickLookSelection(marked: walksMarks ? ids : [], current: row.attachmentId))
+            },
+            FilesMenuItem(id: "open-mail", label: L("Go to the mail")) { [weak self] in
+                self?.filesIconOpenMail(row)
+            },
+        ]
     }
 
     // MARK: Reading column (v2, v3)
@@ -569,7 +639,7 @@ struct FilesScreen: View {
     /// while small images are hidden, how many (`hidden_small_images`).
     private func header(layout: FilesLayout) -> some View {
         HStack(spacing: 8) {
-            ForEach(FilesColumn.allCases) { col in
+            ForEach(FilesColumn.allCases.filter(layout.shows)) { col in
                 let sorted = controller.filesSort == col.sort && col != .subject
                 // `.onClick`, not a `Button`: the click acts at once, without
                 // waiting for a possible double-click (as on the other
@@ -624,27 +694,13 @@ struct FilesScreen: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .rowFill(i == controller.filesIndex ? Palette.cursor : nil, index: i)
                             .contentShape(Rectangle())
-                            // A click on the trailing icons (drawn over the
-                            // end of the Type column) reaches them, not the
-                            // row: the tap's location says which (section 7).
-                            // The content ends 10 pt before the right edge of
-                            // `layout.width` (the row's padding); the icons
-                            // occupy its last 40 pt, the mail icon the last 24.
-                            .onClickAt { mods, point in
-                                // The icons sit at the end of the Type column,
-                                // the last cell of the content: its last 44 pt.
-                                if point.x > layout.width - 44, i == controller.filesIndex || i == controller.filesHover {
-                                    controller.filesIndex = i
-                                    controller.screenIndex = i
-                                    if point.x > layout.width - 22 {
-                                        Task { await controller.openFilesMail() }
-                                    } else {
-                                        controller.saveFiles(open: false)
-                                    }
-                                } else {
-                                    controller.clickFilesRow(i, mods)
-                                }
-                            }
+                            // The trailing icons have gestures of their own
+                            // (`FilesRow`): SwiftUI gives a click to the
+                            // innermost view with a gesture, so a click on an
+                            // icon never reaches the row, and the row needs
+                            // not guess from the click's place which icon
+                            // was meant.
+                            .onClick { mods in controller.clickFilesRow(i, mods) }
                             .onHover { inside in controller.filesHover = inside ? i : (controller.filesHover == i ? nil : controller.filesHover) }
                             .contextMenu { FilesContextMenu(controller: controller, row: row) }
                             .uiTarget("files-\(row.attachmentId)")
@@ -702,28 +758,76 @@ enum FilesColumn: String, CaseIterable, Identifiable {
     }
 }
 
-/// Fixed widths of the columns, shrinking in a narrow window: the mail
-/// subject first, then the sender, then the name, never below 12 characters
-/// for the name (section 4). Date, Size and Type keep their width.
+/// The widths of the columns in `width` points (section 4, « Largeur »):
+/// Date, Size and Type keep theirs; in a narrow window the mail subject
+/// shrinks first, then the sender, then the name, never below 12
+/// characters. A column that would be narrower than `minShown` is not drawn
+/// at all (width 0, and its gap goes back to the name), rather than a
+/// sliver of "…".
+///
+/// The columns always fit in `width` while it holds the fixed columns and
+/// the name's floor: the list beside the reader (`v2`, `v3`) is often under
+/// 500 points, and a row wider than its column was clipped, hiding Size,
+/// Type and the row's icons.
 struct FilesLayout: Equatable {
     let width: CGFloat
+    let name: CGFloat
+    let sender: CGFloat
+    let subject: CGFloat
 
-    private static let dateW = 76.0, sizeW = 64.0, kindW = 92.0, gap = 8.0
+    static let dateW = 76.0, sizeW = 64.0, kindW = 92.0, gap = 8.0
     /// Width of a character of the rows' font, for the name's floor.
-    private static let char = 7.0
+    static let char = 7.0
+    static let nameFloor = 12 * char
+    /// Under this, a shrinking column is hidden rather than drawn.
+    static let minShown = 40.0
+    /// The narrowest width the columns fit in: Date, Size, Type, the name's
+    /// floor and their three gaps (340 points).
+    static let smallest = dateW + sizeW + kindW + nameFloor + 3 * gap
+
+    init(width: CGFloat) {
+        self.width = width
+        let fixed = Self.dateW + Self.sizeW + Self.kindW
+        var subject = max(60, width * 0.28)
+        var sender = max(80, min(160, width * 0.18))
+        // Five gaps between six columns; a hidden column takes one away.
+        var gaps = 5.0
+        func nameLeft() -> CGFloat { width - fixed - gaps * Self.gap - subject - sender }
+        // The mail subject shrinks first, then the sender; each is hidden
+        // when it would be narrower than `minShown`. (Written out rather than
+        // with an `inout` helper: Swift forbids reading a variable — here in
+        // `nameLeft` — while it is passed `inout`.)
+        if nameLeft() < Self.nameFloor {
+            subject = max(Self.minShown, subject - (Self.nameFloor - nameLeft()))
+            if nameLeft() < Self.nameFloor { subject = 0; gaps -= 1 }
+        }
+        if nameLeft() < Self.nameFloor {
+            sender = max(Self.minShown, sender - (Self.nameFloor - nameLeft()))
+            if nameLeft() < Self.nameFloor { sender = 0; gaps -= 1 }
+        }
+        self.subject = subject
+        self.sender = sender
+        self.name = max(Self.nameFloor, nameLeft()) // then the name, down to its floor.
+    }
 
     func width(of col: FilesColumn) -> CGFloat {
         switch col {
-        case .date: return Self.dateW
-        case .size: return Self.sizeW
-        case .kind: return Self.kindW
-        case .subject: return max(60, width * 0.28)
-        case .sender: return max(80, min(160, width * 0.18))
-        case .name:
-            let rest = width - Self.dateW - Self.sizeW - Self.kindW - 5 * Self.gap
-                - max(60, width * 0.28) - max(80, min(160, width * 0.18))
-            return max(12 * Self.char, rest)
+        case .date: Self.dateW
+        case .size: Self.sizeW
+        case .kind: Self.kindW
+        case .subject: subject
+        case .sender: sender
+        case .name: name
         }
+    }
+
+    /// Whether the column is drawn (its width is not 0).
+    func shows(_ col: FilesColumn) -> Bool { width(of: col) > 0 }
+
+    /// The width the drawn columns and their gaps take.
+    var used: CGFloat {
+        let shown = FilesColumn.allCases.filter(shows)
+        return shown.map(width(of:)).reduce(0, +) + CGFloat(shown.count - 1) * Self.gap
     }
 }
 
@@ -751,61 +855,86 @@ private struct FilesRow: View {
                 .frame(width: layout.width(of: .name), alignment: .leading)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            Text(row.displaySender)
-                .foregroundStyle(Look.ink(Palette.text, selected: on))
-                .frame(width: layout.width(of: .sender), alignment: .leading)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Text(row.subject)
-                .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                .frame(width: layout.width(of: .subject), alignment: .leading)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            // Sender and subject are left out in a narrow list
+            // (`FilesLayout`): no view, so no gap either.
+            if layout.shows(.sender) {
+                Text(row.displaySender)
+                    .foregroundStyle(Look.ink(Palette.text, selected: on))
+                    .frame(width: layout.width(of: .sender), alignment: .leading)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            if layout.shows(.subject) {
+                Text(row.subject)
+                    .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
+                    .frame(width: layout.width(of: .subject), alignment: .leading)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
             Text(Format.bytes(row.size))
                 .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
                 .frame(width: layout.width(of: .size), alignment: .trailing)
             // The Type column ends the row. On the hovered and current
-            // rows, its two icons take its place (section 7): drawn over
-            // the end of the column, reserving no width on the other rows.
-            // All `Text`s, not `Image`s: a click on a text view reaches the
-            // row's gesture, a bare image's does not (and a `ZStack` would
-            // swallow it).
+            // rows, its two icons are drawn over the end of the column
+            // (section 7), reserving no width on the other rows; the
+            // category's symbol stays at its start, so the type of the
+            // current row is still seen (its name comes back when the
+            // cursor leaves). Each icon takes its own click.
             HStack(spacing: 4) {
+                Text(Image(systemName: row.kind.symbol)).font(.system(size: 11))
                 if cursor || hovered {
-                    Text(Image(systemName: "arrow.down.circle"))
-                        .help(L("Save to Downloads"))
-                    Text(Image(systemName: "envelope.circle"))
-                        .help(L("Go to the mail"))
+                    Spacer(minLength: 0)
+                    FilesRowIcon(symbol: "arrow.down.circle", help: L("Save to Downloads"),
+                                 target: "files-save-\(row.attachmentId)") {
+                        controller.filesIconSave(row)
+                    }
+                    FilesRowIcon(symbol: "envelope.circle", help: L("Go to the mail"),
+                                 target: "files-mail-\(row.attachmentId)") {
+                        controller.filesIconOpenMail(row)
+                    }
                 } else {
-                    Text(Image(systemName: row.kind.symbol)).font(.system(size: 11))
                     Text(row.kind.label)
+                    Spacer(minLength: 0)
                 }
             }
             .foregroundStyle(Look.ink(Palette.accentText, selected: on))
-            .frame(width: layout.width(of: .kind), alignment: .trailing)
+            .frame(width: layout.width(of: .kind), alignment: .leading)
             .lineLimit(1)
         }
         .font(.interface(12))
     }
 }
 
-/// The context menu of a row (right click): Save, Save and open, Preview, Go
-/// to the mail. On a marked row, it aims at the marked rows, except "Go to
-/// the mail", which is the row's own (section 7).
+/// One of the two icons at the end of a hovered or current Files row: save,
+/// go to the mail (section 7). It has its own click, so a click on it acts
+/// on its row whatever the row's own gesture does, and its own UI target.
+private struct FilesRowIcon: View {
+    let symbol: String
+    let help: String
+    let target: String
+    let action: () -> Void
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 13))
+            .frame(width: 16, height: 16)
+            .contentShape(Rectangle())
+            .onClick { _ in action() }
+            .help(help)
+            .uiTarget(target)
+    }
+}
+
+/// The context menu of a row (right click): the entries of
+/// `filesMenuItems` (section 7), built from the row clicked, not from the
+/// cursor, which a right click does not move.
 private struct FilesContextMenu: View {
     let controller: InterfaceController
     let row: AttachmentRow
 
     var body: some View {
-        Button(L("Save")) { controller.saveFiles(open: false) }
-        Button(L("Save and open")) { controller.saveFiles(open: true) }
-        Button(L("Preview")) { controller.previewFiles() }
-        Button(L("Go to the mail")) {
-            if let i = controller.files.firstIndex(where: { $0.attachmentId == row.attachmentId }) {
-                controller.filesIndex = i
-                controller.screenIndex = i
-            }
-            Task { await controller.openFilesMail() }
+        ForEach(controller.filesMenuItems(row)) { item in
+            Button(item.label, action: item.action)
         }
     }
 }
@@ -877,7 +1006,10 @@ struct FilesColumns: View {
     var body: some View {
         GeometryReader { geo in
             if controller.columns > 1 {
-                let listWidth = max(220, min(geo.size.width - 260, geo.size.width * controller.listFraction))
+                // At least what the columns need (`FilesLayout.smallest`,
+                // plus the rows' padding), even if the reader gets narrower:
+                // a narrower list would clip Size, Type and the row icons.
+                let listWidth = max(FilesLayout.smallest + 20, min(geo.size.width - 260, geo.size.width * controller.listFraction))
                 HStack(spacing: 0) {
                     FilesScreen(controller: controller).frame(width: listWidth).clipped()
                     Look.separator.frame(width: 1)

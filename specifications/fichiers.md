@@ -54,7 +54,7 @@ Dans cet ordre, avec une ligne d'en-tête cliquable (section 5) :
 
 **Une seule source pour la catégorie.** La catégorie est calculée aujourd'hui dans l'app (`AttachmentDisplay.swift`). Elle passe dans le noyau (`AttachmentKind`, dans `nm-api`), parce que le filtre Type… s'applique dans la requête paginée : sinon, une page de 200 lignes pourrait n'avoir aucun PDF alors que la suivante en a. L'app garde seulement la correspondance entre la catégorie et le SF Symbol. Les dalles utilisent aussi la catégorie du noyau (`AttachmentView.kind`), et les tests de `AttachmentDisplayTests` passent côté Rust.
 
-**Largeur.** Date, Taille et Type gardent leur largeur. Dans une fenêtre étroite, le Titre du mail rétrécit d'abord, puis l'Expéditeur, puis le Nom. Le Nom n'est jamais coupé en dessous de 12 caractères.
+**Largeur.** Date, Taille et Type gardent leur largeur. Dans une fenêtre étroite, le Titre du mail rétrécit d'abord, puis l'Expéditeur, puis le Nom. Le Nom n'est jamais coupé en dessous de 12 caractères. Une colonne qui aurait moins de 40 points est masquée plutôt que réduite à « … ». Les colonnes tiennent toujours dans la liste : à côté du lecteur (`v2`, `v3`), la liste garde au moins la largeur qu'elles demandent, quitte à rétrécir le lecteur (précisé le 27 novembre 2026 : une ligne plus large que la liste était coupée, et Taille, Type et les icônes de la ligne disparaissaient).
 
 ## 5. Tri
 
@@ -83,8 +83,8 @@ Les actions portent sur les lignes marquées, sinon sur la ligne courante.
 
 **Souris.**
 - Un clic sélectionne la ligne et efface les marques. Un double-clic vaut ↩. Le clic agit tout de suite, sans attendre un éventuel double-clic, comme sur les autres écrans.
-- Au bout de la ligne survolée et de la ligne courante, deux icônes : enregistrer (flèche vers le bas) et aller au mail (enveloppe). Elles se dessinent par-dessus la fin de la colonne Type, pour ne pas réserver de largeur sur chaque ligne.
-- Le clic droit ouvre un menu contextuel : Enregistrer, Enregistrer et ouvrir, Aperçu, Aller au mail. Sur une ligne marquée, il vise les lignes marquées, sauf Aller au mail.
+- Au bout de la ligne survolée et de la ligne courante, deux icônes : enregistrer (flèche vers le bas) et aller au mail (enveloppe). Elles se dessinent par-dessus la fin de la colonne Type, pour ne pas réserver de largeur sur chaque ligne ; le symbole de la catégorie reste au début de la colonne. Chacune agit sur sa ligne, qu'il y ait des marques ou non, et y place le curseur.
+- Le clic droit ouvre un menu contextuel : Enregistrer, Enregistrer et ouvrir, Aperçu, Aller au mail. Il vise la ligne cliquée, jamais celle du curseur (le clic droit ne le déplace pas). Sur une ligne marquée, il vise les lignes marquées, sauf Aller au mail.
 
 **Aide.** La ligne d'aide de l'écran rappelle `↩ enregistrer · ⌘↩ et ouvrir · o aller au mail · espace aperçu · / nom · f filtrer`. La liste des touches (`?`) les ajoute dans un groupe « Files ».
 
