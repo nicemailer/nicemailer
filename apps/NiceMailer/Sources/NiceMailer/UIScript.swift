@@ -1013,6 +1013,18 @@ private final class Runner {
             "files_kinds": c.filesKinds.map(\.rawValue).joined(separator: ","),
             "files_not_kinds": c.filesNotKinds.map(\.rawValue).joined(separator: ","),
             "files_small": "\(c.filesSmallImages)",
+            // Received / Sent on Files (section 2): `received`, `sent`, or
+            // empty for both.
+            "files_direction": c.filesDirection?.rawValue ?? "",
+            // The rows loaded the user sent, and those received.
+            "files_sent": "\(c.files.filter(\.isSent).count)",
+            "files_received": "\(c.files.filter { !$0.isSent }.count)",
+            // The From / To column of each row, as drawn: "→ Helen" for a
+            // file the user sent (section 4), ` | ` between rows.
+            "files_from_to": c.files.map { r in
+                let (arrow, name) = r.displaySender
+                return arrow ? "\(SenderColumn.mark) \(name)" : name
+            }.joined(separator: " | "),
             "files_hidden_small": "\(c.filesHiddenSmall)",
             "files_sort": c.filesSort.rawValue + (c.filesAscending ? " asc" : " desc"),
             "files_marked": c.files.indices.contains(c.filesIndex) && c.filesMarked.contains(c.files[c.filesIndex].attachmentId) ? "1" : "0",

@@ -205,8 +205,32 @@ fn list(
     limit: u32,
 ) -> (Vec<nm_api::AttachmentRow>, Option<String>, Option<u32>) {
     store
-        .list_attachments(scope, filter, name, kinds, not_kinds, small_images, sort, ascending, cursor, limit)
+        .list_attachments(scope, filter, name, kinds, not_kinds, small_images, None, sort, ascending, cursor, limit, &[])
         .unwrap()
+}
+
+/// Every row of one direction (Received / Sent), in pages of `limit`, by
+/// date or another sort.
+fn direction_pages(
+    store: &Store,
+    scope: &AttachmentScope,
+    filter: &ThreadFilter,
+    direction: Option<nm_api::AttachmentDirection>,
+    sort: AttachmentSort,
+    limit: u32,
+) -> Vec<nm_api::AttachmentRow> {
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let (items, next, _) = store
+            .list_attachments(scope, filter, None, &[], &[], false, direction, sort, true, cursor.as_deref(), limit, &[])
+            .unwrap();
+        out.extend(items);
+        match next {
+            Some(c) => cursor = Some(c),
+            None => return out,
+        }
+    }
 }
 
 fn names(rows: &[nm_api::AttachmentRow]) -> Vec<String> {
@@ -608,12 +632,12 @@ fn every_sort_in_both_directions_and_the_cursor() {
     assert!(!items.is_empty());
     let cursor = next.unwrap();
     let refused = store.list_attachments(
-        &everything, &f, None, &[], &[], true, AttachmentSort::Name, false, Some(&cursor), 200,
+        &everything, &f, None, &[], &[], true, None, AttachmentSort::Name, false, Some(&cursor), 200, &[],
     );
     assert!(refused.is_err(), "a cursor is only valid with its sort");
     // A malformed cursor is refused too.
     assert!(store
-        .list_attachments(&everything, &f, None, &[], &[], true, AttachmentSort::Date, false, Some("nonsense"), 200)
+        .list_attachments(&everything, &f, None, &[], &[], true, None, AttachmentSort::Date, false, Some("nonsense"), 200, &[])
         .is_err());
     // A row's fields: the line is displayed and `o` opens its mail without
     // another request.
@@ -649,6 +673,16 @@ fn every_sort_pages_through_every_row_with_accented_senders_and_names() {
         }
     }
 }
+
+/// The objective of the sorts other than the date (`fichiers.md`, section
+/// 9): 300 ms for the product, a release build, which `make test` checks
+/// with a release run of this test. In a debug build, SQLite's work per row
+/// costs about two and a half times more (the From / To sort of the
+/// generated base: 125 ms in release, 300 in debug, since the sort by the
+/// name shown reads the first recipient of every sent file): the bound is
+/// three times wider there, still a guard against a page that sorts the
+/// mailbox several times over.
+const SORTED: u128 = if cfg!(debug_assertions) { 900 } else { 300 };
 
 #[test]
 fn a_seeded_base_lists_files_and_the_performance_objective_holds() {
@@ -706,7 +740,7 @@ fn a_seeded_base_lists_files_and_the_performance_objective_holds() {
         let (rows, _, _) = list(&store, &everything, &f, None, &[], &[], false, sort, false, None, 200);
         let ms = start.elapsed().as_millis();
         assert_eq!(rows.len(), 200);
-        assert!(ms < 300, "first page by {sort:?}: {ms} ms (objectif 300 ms)");
+        assert!(ms < SORTED, "first page by {sort:?}: {ms} ms (objectif {SORTED} ms)");
     }
     // The pages that follow are as fast (the cursor jumps in the index).
     let (_, next, _) = list(&store, &everything, &f, None, &[], &[], false, AttachmentSort::Date, false, None, 200);
@@ -752,7 +786,7 @@ fn a_seeded_base_lists_files_and_the_performance_objective_holds() {
         let (rows, _, _) = list(&store, &work, &f, None, &[], &[], false, sort, false, None, 200);
         let ms = start.elapsed().as_millis();
         assert!(!rows.is_empty(), "Work by {sort:?}: the files of Waiting");
-        assert!(ms < 300, "Work, first page by {sort:?}: {ms} ms (objectif 300 ms)");
+        assert!(ms < SORTED, "Work, first page by {sort:?}: {ms} ms (objectif {SORTED} ms)");
     }
     for (label, scope) in [("Everything", everything.clone()), ("All Mail", AttachmentScope::AllMail(None))] {
         let start = std::time::Instant::now();
@@ -764,7 +798,190 @@ fn a_seeded_base_lists_files_and_the_performance_objective_holds() {
             let start = std::time::Instant::now();
             list(&store, &scope, &f, None, &[], &[], false, sort, false, None, 200);
             let ms = start.elapsed().as_millis();
-            assert!(ms < 300, "{label}, first page by {sort:?} with a file repeated 5 000 times: {ms} ms (objectif 300 ms)");
+            assert!(ms < SORTED, "{label}, first page by {sort:?} with a file repeated 5 000 times: {ms} ms (objectif {SORTED} ms)");
         }
+    }
+}
+
+/// A conversation with Helen, both ways (`fichiers.md`, section 3): she
+/// sends `devis-helen.pdf`; the user (me@x.org, the account's address)
+/// answers with `plan.pdf`; she sends `plan.pdf` back, edited in nothing
+/// (the same file: a duplicate of the user's); and a mail the user sent
+/// from an address the mailbox does not declare, filed in Sent, with
+/// `photo-chantier.jpg` to Helen in Cc.
+const HELEN: &str = "From x Mon Nov  9 10:00:00 2026
+From: Helen Martin <helen@x.org>
+To: me@x.org
+Subject: Devis cuisine
+Message-ID: <h1@x>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=\"H\"
+
+--H
+Content-Type: text/plain
+
+Le devis.
+--H
+Content-Type: application/pdf; name=\"devis-helen.pdf\"
+Content-Disposition: attachment; filename=\"devis-helen.pdf\"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKaGVsZW4=
+--H--
+
+From x Mon Nov  9 11:00:00 2026
+From: Me <me@x.org>
+To: Helen Martin <helen@x.org>
+Cc: Zoe <zoe@x.org>
+Subject: Re: Devis cuisine
+Message-ID: <h2@x>
+In-Reply-To: <h1@x>
+References: <h1@x>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=\"I\"
+
+--I
+Content-Type: text/plain
+
+Le plan.
+--I
+Content-Type: application/pdf; name=\"plan.pdf\"
+Content-Disposition: attachment; filename=\"plan.pdf\"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKcGxhbg==
+--I--
+
+From x Mon Nov  9 12:00:00 2026
+From: Helen Martin <helen@x.org>
+To: me@x.org
+Subject: Re: Re: Devis cuisine
+Message-ID: <h3@x>
+In-Reply-To: <h2@x>
+References: <h1@x> <h2@x>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=\"J\"
+
+--J
+Content-Type: text/plain
+
+Le plan en retour.
+--J
+Content-Type: application/pdf; name=\"plan.pdf\"
+Content-Disposition: attachment; filename=\"plan.pdf\"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKcGxhbg==
+--J--
+
+From x Mon Nov  9 13:00:00 2026
+From: Old Me <old-alias@x.org>
+To: Bob <bob@x.org>
+Cc: Helen Martin <helen@x.org>
+Subject: Photos
+Message-ID: <h4@x>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=\"K\"
+
+--K
+Content-Type: text/plain
+
+Les photos.
+--K
+Content-Type: image/jpeg; name=\"photo-chantier.jpg\"
+Content-Disposition: attachment; filename=\"photo-chantier.jpg\"
+Content-Transfer-Encoding: base64
+
+/9j/4AAQSkZJRgABAQ==
+--K--
+";
+
+/// The Helen mailbox, its last mail filed in Sent, its photo made large.
+fn helen() -> (tempfile::TempDir, Store) {
+    let (dir, store) = imported_from(HELEN, "t");
+    let sent = folder_id(&store, "sent");
+    store.conn().execute("UPDATE message SET folder_id = ?1 WHERE subject = 'Photos'", [sent]).unwrap();
+    // A photo, not a small image (hidden by default).
+    store.conn().execute("UPDATE attachment SET size = 30000 WHERE filename = 'photo-chantier.jpg'", []).unwrap();
+    (dir, store)
+}
+
+/// `(name, sent, recipient shown)` of each row.
+fn directions(rows: &[nm_api::AttachmentRow]) -> Vec<(String, bool, Option<String>)> {
+    rows.iter()
+        .map(|r| (r.filename.clone().unwrap_or_default(), r.sent, r.recipient_name.clone().or(r.recipient_address.clone())))
+        .collect()
+}
+
+#[test]
+fn sent_files_are_listed_with_their_first_recipient() {
+    let (_dir, store) = helen();
+    let everything = AttachmentScope::Everything(None);
+    let rows = direction_pages(&store, &everything, &ThreadFilter::default(), None, AttachmentSort::Date, 50);
+    // Oldest first: the user's `plan.pdf` is the oldest occurrence, so
+    // Helen's copy sent back is the duplicate.
+    assert_eq!(
+        directions(&rows),
+        [
+            ("devis-helen.pdf".to_string(), false, None),
+            ("plan.pdf".to_string(), true, Some("Helen Martin".to_string())),
+            // Filed in Sent from an address the mailbox does not declare:
+            // the user's by its folder; its first recipient is the To,
+            // Bob, before Helen in Cc.
+            ("photo-chantier.jpg".to_string(), true, Some("Bob".to_string())),
+        ]
+    );
+    let plan = rows.iter().find(|r| r.filename.as_deref() == Some("plan.pdf")).unwrap();
+    assert_eq!(plan.recipient_address.as_deref(), Some("helen@x.org"));
+    // A received file has no recipient.
+    assert!(rows[0].recipient_name.is_none() && rows[0].recipient_address.is_none());
+}
+
+#[test]
+fn with_lists_both_ways_and_from_only_what_was_received() {
+    let (_dir, store) = helen();
+    let everything = AttachmentScope::Everything(None);
+    let with = ThreadFilter { with: vec!["helen".into()], ..Default::default() };
+    let rows = direction_pages(&store, &everything, &with, None, AttachmentSort::Date, 50);
+    assert_eq!(names(&rows), ["devis-helen.pdf", "plan.pdf", "photo-chantier.jpg"], "from her and to her (To, Cc)");
+    let from = ThreadFilter { from: vec!["helen".into()], ..Default::default() };
+    let rows = direction_pages(&store, &everything, &from, None, AttachmentSort::Date, 50);
+    // From her only: her copy of `plan.pdf` is listed, the user's (older,
+    // not from her) hiding nothing.
+    assert_eq!(names(&rows), ["devis-helen.pdf", "plan.pdf"]);
+    assert!(rows.iter().all(|r| !r.sent));
+    let not_with = ThreadFilter { not_with: vec!["helen".into()], ..Default::default() };
+    assert!(direction_pages(&store, &everything, &not_with, None, AttachmentSort::Date, 50).is_empty());
+}
+
+#[test]
+fn the_direction_keeps_one_way_on_every_page() {
+    use nm_api::AttachmentDirection::{Received, Sent};
+    let (_dir, store) = helen();
+    let everything = AttachmentScope::Everything(None);
+    let f = ThreadFilter::default();
+    for limit in [1, 50] {
+        let sent = direction_pages(&store, &everything, &f, Some(Sent), AttachmentSort::Date, limit);
+        assert_eq!(names(&sent), ["plan.pdf", "photo-chantier.jpg"], "pages of {limit}");
+        assert!(sent.iter().all(|r| r.sent));
+        // Received: Helen's `plan.pdf` comes back, the user's older copy
+        // not being listed (`fichiers.md`, section 3, "les doublons").
+        let received = direction_pages(&store, &everything, &f, Some(Received), AttachmentSort::Date, limit);
+        assert_eq!(names(&received), ["devis-helen.pdf", "plan.pdf"], "pages of {limit}");
+        assert!(received.iter().all(|r| !r.sent));
+        assert!(received[1].sender_address.as_deref() == Some("helen@x.org"));
+    }
+}
+
+#[test]
+fn the_from_to_sort_puts_a_file_sent_to_helen_with_hers() {
+    let (_dir, store) = helen();
+    let everything = AttachmentScope::Everything(None);
+    let f = ThreadFilter::default();
+    for limit in [1, 50] {
+        let rows = direction_pages(&store, &everything, &f, None, AttachmentSort::Sender, limit);
+        // Ascending by the name shown: Bob (the To of the user's photos),
+        // then Helen Martin, received and sent alike.
+        assert_eq!(names(&rows), ["photo-chantier.jpg", "devis-helen.pdf", "plan.pdf"], "pages of {limit}");
     }
 }

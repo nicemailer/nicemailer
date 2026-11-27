@@ -1202,6 +1202,16 @@ pub struct ThreadFilter {
     /// messages in the folder is to one of them.
     #[serde(default)]
     pub not_to: Vec<String>,
+    /// With one of these (same values as `from`), OR-ed: a message is from
+    /// it or to it (To, Cc). The mails exchanged with a person, both ways
+    /// (`ui.md`, "Avec…"): on the Files screen, the files received from
+    /// them and those sent to them (`fichiers.md`, section 3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<String>,
+    /// With none of these: a thread is left out as soon as one of its
+    /// messages in the folder is from or to one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_with: Vec<String>,
     /// Words anywhere: subject, sender, recipients or body. The widest
     /// search, the one of `/` (full text, every word as a prefix, like
     /// `search`). In this field and the two below, a word written `-word`
@@ -1354,6 +1364,10 @@ pub struct ListAttachmentsParams {
     /// Shows the small images (under 20 Ko) too, hidden by default.
     #[serde(default)]
     pub small_images: bool,
+    /// Only the files received, or only those the user sent (the Received /
+    /// Sent attributes, `fichiers.md`, section 2); absent, both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<AttachmentDirection>,
     /// Sort key. Default: date.
     #[serde(default)]
     pub sort: AttachmentSort,
@@ -1369,6 +1383,17 @@ pub struct ListAttachmentsParams {
     pub limit: Option<u32>,
 }
 
+/// The direction of a file on the Files screen (`fichiers.md`, section 3):
+/// received, or sent by the user — a mail of theirs by the rule of the
+/// mail list (one of the mailbox's addresses sent it, or it is in Sent or
+/// Drafts), wherever it is filed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttachmentDirection {
+    Received,
+    Sent,
+}
+
 /// Order of the Files screen's list (`fichiers.md`, section 5).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1378,7 +1403,9 @@ pub enum AttachmentSort {
     Date,
     /// File name, without case or accents.
     Name,
-    /// Sender (the contact's name, else the address).
+    /// The name the From / To column shows: the sender, or for a file the
+    /// user sent, its first recipient (the contact's name, else the
+    /// address).
     Sender,
     /// Decoded size.
     Size,
@@ -1407,6 +1434,17 @@ pub struct AttachmentRow {
     /// The sender's contact name (`address.name`), else its display name.
     pub sender_name: Option<String>,
     pub sender_address: Option<String>,
+    /// The message is the user's (`AttachmentDirection::Sent`): the From /
+    /// To column shows "→" and its first recipient (`fichiers.md`,
+    /// section 4).
+    #[serde(default)]
+    pub sent: bool,
+    /// The first recipient of a sent message (To before Cc): the contact's
+    /// name, else nothing, and the address. Only when `sent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_address: Option<String>,
     /// The subject of the message that carries the file.
     pub subject: String,
     /// The deep-link key of the message (`nicemailer://m/<key>`), when it

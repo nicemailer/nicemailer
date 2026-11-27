@@ -2004,6 +2004,10 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                     return Err(RpcError::invalid("one of folder_id, folder_ids, everything expected"));
                 }
             };
+            // The addresses of the mailbox, which only `accounts.toml`
+            // holds: they decide which files the user sent (`fichiers.md`,
+            // section 3), as they decide the recipients `get_thread` shows.
+            let own = drafts::declared_addresses(core);
             let (items, next_cursor, hidden_small_images) = with_reader(core, move |s| {
                 s.list_attachments(
                     &scope,
@@ -2012,10 +2016,12 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                     &p.kinds,
                     &p.not_kinds,
                     p.small_images,
+                    p.direction,
                     p.sort,
                     p.ascending,
                     p.cursor.as_deref(),
                     attachment_limit(p.limit),
+                    &own,
                 )
             })
             .await?;

@@ -16,7 +16,7 @@
 //! the sort that produced it (`fichiers.md`, section 5).
 
 use nm_core::FolderRole;
-use nm_api::{AttachmentKind, AttachmentRow, AttachmentSort, ThreadFilter, fold_name};
+use nm_api::{AttachmentDirection, AttachmentKind, AttachmentRow, AttachmentSort, ThreadFilter, fold_name};
 use rusqlite::types::Value;
 
 use crate::attachments::{in_body_sql, small_image_sql};
@@ -105,27 +105,75 @@ fn scope_sql(scope: &MessageScope, m: &str, unindexed: bool, bind: &mut dyn FnMu
     }
 }
 
+/// What makes a mail the user's own (`fichiers.md`, section 3): the rule
+/// of the mail list (`queries.rs`, `is_mine`) written in SQL — its sender
+/// is one of the mailbox's addresses, or it is in Sent or Drafts — wherever
+/// it is filed: a reply filed with its conversation in Archive is still
+/// sent. Read once per request (`Store::mine`).
+pub(crate) struct Mine {
+    /// The folders of Sent and Drafts, of every account.
+    folders: Vec<i64>,
+    /// The rows of `address` of the mailbox's addresses.
+    addresses: Vec<i64>,
+}
+
+impl Mine {
+    /// The condition on the message alias `m`: integers of the store
+    /// written into the SQL, so the same text serves in the `WHERE`, the
+    /// columns and the sort without numbering parameters again. A test on
+    /// ids, not on `lower(from_addr)`: the sort by From / To runs it on
+    /// every row of the perimeter, and a text function per row cost a
+    /// fifth more; `coalesce` keeps a mail without sender "not mine"
+    /// rather than unknown.
+    fn sql(&self, m: &str) -> String {
+        let mut ors = Vec::new();
+        if !self.folders.is_empty() {
+            let set = self.folders.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+            ors.push(format!("{m}.folder_id IN ({set})"));
+        }
+        if !self.addresses.is_empty() {
+            let set = self.addresses.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+            ors.push(format!("coalesce({m}.from_address_id, 0) IN ({set})"));
+        }
+        if ors.is_empty() { "0".to_string() } else { format!("({})", ors.join(" OR ")) }
+    }
+}
+
+/// What a request lists, shared by the row and by the older occurrences of
+/// its file (`first_occurrence_sql`): the perimeter, the criteria, the
+/// direction (Received / Sent) and what makes a mail the user's.
+struct Listing<'a> {
+    scope: &'a MessageScope,
+    filter: &'a ThreadFilter,
+    tags: &'a crate::queries::TagIds,
+    mine: &'a Mine,
+    direction: Option<AttachmentDirection>,
+}
+
 /// What makes an attachment a row of the list, before the duplicates and
 /// the screen's own filters: in the perimeter, on a message that satisfies
-/// the criteria itself (`fichiers.md`, section 3), and not an image of the
-/// HTML body (`in_body_sql`). `a` and `m` are the aliases of the attachment
-/// and its message.
+/// the criteria itself (`fichiers.md`, section 3), in the direction asked,
+/// and not an image of the HTML body (`in_body_sql`). `a` and `m` are the
+/// aliases of the attachment and its message.
 ///
 /// In that order, cheapest first: SQLite tests the conditions of one join
 /// level in the order of the `WHERE`, and the body test reads the HTML of
 /// the message. It names the message `m` rather than `a.message_id`, so
 /// that it waits for the message's level, after the perimeter
 /// (`MessageScope`).
-fn listed_sql(
-    scope: &MessageScope,
-    filter: &ThreadFilter,
-    tags: &crate::queries::TagIds,
-    (a, m): (&str, &str),
-    unindexed: bool,
-    bind: &mut dyn FnMut(Value) -> String,
-) -> String {
-    let mut sql = scope_sql(scope, m, unindexed, bind);
-    sql.push_str(&filter_sql(filter, tags, m, bind));
+///
+/// The direction is part of what is listed, and so is tested on the older
+/// occurrences of a file too: with Received, a file Helen sent back after
+/// the user sent it is listed, the user's own copy not being listed and
+/// hiding nothing (section 3, "les doublons").
+fn listed_sql(l: &Listing, (a, m): (&str, &str), unindexed: bool, bind: &mut dyn FnMut(Value) -> String) -> String {
+    let mut sql = scope_sql(l.scope, m, unindexed, bind);
+    sql.push_str(&filter_sql(l.filter, l.tags, m, bind));
+    match l.direction {
+        Some(AttachmentDirection::Sent) => sql.push_str(&format!(" AND {}", l.mine.sql(m))),
+        Some(AttachmentDirection::Received) => sql.push_str(&format!(" AND NOT {}", l.mine.sql(m))),
+        None => {}
+    }
     sql.push_str(&format!(" AND NOT ({})", in_body_sql(a, m)));
     sql
 }
@@ -164,15 +212,10 @@ fn listed_sql(
 /// `unindexed`), so that the walk starts from the conversation, not from
 /// every older message of the perimeter's folders.
 ///
-/// The screen's own filters (`/`, Type…, small images) need not be tested on
+/// The screen's other filters (`/`, Type…, small images) need not be tested on
 /// the occurrence: the same name, type and size give the same folded name,
 /// the same category and the same smallness.
-fn first_occurrence_sql(
-    scope: &MessageScope,
-    filter: &ThreadFilter,
-    tags: &crate::queries::TagIds,
-    bind: &mut dyn FnMut(Value) -> String,
-) -> String {
+fn first_occurrence_sql(l: &Listing, bind: &mut dyn FnMut(Value) -> String) -> String {
     // `IS` rather than `=`: a file without name (NULL) is the same file as
     // another without name, and SQLite uses the index for `IS` too.
     format!(
@@ -186,7 +229,7 @@ fn first_occurrence_sql(
                 AND pa.id <> a.id
                 AND (pm.date_received, pm.id, pa.id) < (m.date_received, m.id, a.id)
                 AND {}))",
-        listed_sql(scope, filter, tags, ("pa", "pm"), true, bind)
+        listed_sql(l, ("pa", "pm"), true, bind)
     )
 }
 
@@ -220,6 +263,8 @@ fn filter_sql(f: &ThreadFilter, tags: &crate::queries::TagIds, m: &str, bind: &m
         not_from: _,
         to: _,
         not_to: _,
+        with: _,
+        not_with: _,
         contains: _,
         text: _,
         subject: _,
@@ -278,6 +323,19 @@ fn filter_sql(f: &ThreadFilter, tags: &crate::queries::TagIds, m: &str, bind: &m
     }
     if let Some(ids) = address_set(&f.not_to, bind) {
         sql.push_str(&member(false, &recipients(ids)));
+    }
+    // With (`ui.md`, "Avec…"): the message is from one of the values or to
+    // one of them — the files received from a person and those sent to
+    // them (section 3). The set of addresses is written once and read
+    // twice: its numbered parameters may appear twice in the SQL.
+    if let Some(ids) = address_set(&f.with, bind) {
+        sql.push_str(&format!(" AND (coalesce({m}.from_address_id, 0) IN ({ids}) OR {m}.id IN ({}))", recipients(ids.clone())));
+    }
+    if let Some(ids) = address_set(&f.not_with, bind) {
+        sql.push_str(&format!(
+            " AND coalesce({m}.from_address_id, 0) NOT IN ({ids}) AND {m}.id NOT IN ({})",
+            recipients(ids.clone())
+        ));
     }
     // Text criteria (`/`, Text…, Subject…): the full-text index, at the
     // message: `m.id IN (SELECT message_fts.rowid …)`, like `text_clause`
@@ -423,22 +481,65 @@ fn filter_sql(f: &ThreadFilter, tags: &crate::queries::TagIds, m: &str, bind: &m
     sql
 }
 
+/// The first recipient of the message `message_id` (To before Cc, then
+/// Bcc, in their order): the person a sent file went to, as the mail list
+/// names it (`queries.rs`, `FIRST_RECIPIENT`). `column` is what to read of
+/// them: `ra.name`, `ra.addr`, or the name shown.
+///
+/// One lookup per role, To first, each a seek in the primary key of
+/// `message_address` (`message_id, role, position`) that stops at its first
+/// row; a sent mail nearly always has a To, so one lookup. Not one query
+/// ordered by `role = 'to' DESC`: that sorts the recipients of each mail,
+/// and the sort by From / To runs it for every sent file of the perimeter
+/// (200 ms more on the generated base).
+fn first_recipient_sql(message_id: &str, column: &str) -> String {
+    let of = |role: &str| {
+        format!(
+            "(SELECT {column} FROM message_address rma JOIN address ra ON ra.id = rma.address_id
+               WHERE rma.message_id = {message_id} AND rma.role = '{role}' ORDER BY rma.position LIMIT 1)"
+        )
+    };
+    format!("coalesce({}, {}, {})", of("to"), of("cc"), of("bcc"))
+}
+
 /// The sort: the ORDER BY expression, and the letter that tags the cursor.
-fn sort_sql(sort: AttachmentSort) -> (&'static str, char) {
+fn sort_sql(sort: AttachmentSort, mine: &Mine) -> (String, char) {
     match sort {
         // The reception date of the message: the walk goes through
         // `idx_message_received` and stops after the page.
-        AttachmentSort::Date => ("m.date_received", 'd'),
-        AttachmentSort::Name => ("a.name_norm", 'n'),
-        // `''` last: a mail without any sender still has a key, and the
-        // row comparison of the cursor never meets a NULL.
-        AttachmentSort::Sender => ("lower(coalesce(ad.name, m.from_name, m.from_addr, ''))", 's'),
+        AttachmentSort::Date => ("m.date_received".into(), 'd'),
+        AttachmentSort::Name => ("a.name_norm".into(), 'n'),
+        // The name the From / To column shows, without its arrow
+        // (`fichiers.md`, section 5): a file sent to Helen sorts with the
+        // files received from her. `''` last: a mail without any sender
+        // still has a key, and the row comparison of the cursor never
+        // meets a NULL.
+        AttachmentSort::Sender => (
+            format!(
+                "lower(CASE WHEN {} THEN coalesce({}, '')
+                            ELSE coalesce(ad.name, m.from_name, m.from_addr, '') END)",
+                mine.sql("m"),
+                first_recipient_sql("m.id", "coalesce(nullif(trim(ra.name), ''), ra.addr)")
+            ),
+            's',
+        ),
         // `a.size` itself, not `coalesce(a.size, 0)`: an expression would
         // keep SQLite from walking `idx_attachment_size`, and it would sort
         // the whole table. Ingestion always writes the size, and the
         // version 17 migration set the old NULLs to 0.
-        AttachmentSort::Size => ("a.size", 'z'),
-        AttachmentSort::Kind => ("a.kind", 'k'),
+        AttachmentSort::Size => ("a.size".into(), 'z'),
+        AttachmentSort::Kind => ("a.kind".into(), 'k'),
+    }
+}
+
+/// The letter that tags the cursor of a sort (`sort_sql`).
+fn sort_letter(sort: AttachmentSort) -> char {
+    match sort {
+        AttachmentSort::Date => 'd',
+        AttachmentSort::Name => 'n',
+        AttachmentSort::Sender => 's',
+        AttachmentSort::Size => 'z',
+        AttachmentSort::Kind => 'k',
     }
 }
 
@@ -448,7 +549,7 @@ fn sort_sql(sort: AttachmentSort) -> (&'static str, char) {
 fn parse_cursor(cursor: &str, sort: AttachmentSort) -> Result<(Value, i64)> {
     let err = || StoreError::InvalidParams(format!("invalid cursor: {cursor}"));
     let (letter, rest) = cursor.split_once(':').ok_or_else(err)?;
-    let expected = sort_sql(sort).1;
+    let expected = sort_letter(sort);
     if letter.len() != 1 || !letter.starts_with(expected) {
         return Err(StoreError::InvalidParams(format!("cursor of another sort: {cursor}")));
     }
@@ -497,6 +598,30 @@ impl Store {
         })
     }
 
+    /// What makes a mail the user's (`Mine`): the folders of Sent and
+    /// Drafts, and the mailbox's addresses (`own`, those of
+    /// `accounts.toml` the caller gives, with the archive accounts').
+    fn mine(&self, own: &[String]) -> Result<Mine> {
+        let folders = self
+            .conn
+            .prepare_cached("SELECT id FROM folder WHERE role IN (?1, ?2) ORDER BY id")?
+            .query_map(rusqlite::params![FolderRole::Sent.as_str(), FolderRole::Drafts.as_str()], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<i64>, _>>()?;
+        // The rows of `address` of the mailbox's addresses, compared without
+        // case (an address is stored as a header wrote it).
+        let own: Vec<String> = self.own_addresses(own)?.into_iter().collect();
+        let addresses = if own.is_empty() {
+            Vec::new()
+        } else {
+            let marks = (1..=own.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
+            self.conn
+                .prepare(&format!("SELECT id FROM address WHERE lower(trim(addr)) IN ({marks})"))?
+                .query_map(rusqlite::params_from_iter(own.iter()), |r| r.get(0))?
+                .collect::<std::result::Result<Vec<i64>, _>>()?
+        };
+        Ok(Mine { folders, addresses })
+    }
+
     /// Whether a perimeter of folders holds 5 % of the mailbox's messages
     /// or more, by the counters of `folder` (`total_count`): a few rows,
     /// read once per request.
@@ -539,6 +664,11 @@ impl Store {
     /// next page, and how many small images the scope holds hidden (counted
     /// up to 1 000; `None` on the pages after the first, which have the same
     /// count).
+    ///
+    /// `direction`: only the files received, or only those sent (section
+    /// 2). `own`: the mailbox's addresses `accounts.toml` holds, which only
+    /// the caller knows (the daemon), for what makes a mail the user's
+    /// (`Mine`), as for `get_thread`.
     #[allow(clippy::too_many_arguments)]
     pub fn list_attachments(
         &self,
@@ -548,20 +678,24 @@ impl Store {
         kinds: &[AttachmentKind],
         not_kinds: &[AttachmentKind],
         small_images: bool,
+        direction: Option<AttachmentDirection>,
         sort: AttachmentSort,
         ascending: bool,
         cursor: Option<&str>,
         limit: u32,
+        own: &[String],
     ) -> Result<(Vec<AttachmentRow>, Option<String>, Option<u32>)> {
         let tags = self.tag_ids(filter)?;
         let scope = &self.resolve_scope(scope)?;
+        let mine = self.mine(own)?;
+        let listing = Listing { scope, filter, tags: &tags, mine: &mine, direction };
         // The WHERE shared by the page query and the count of the hidden
         // small images: everything but the sort, the cursor and the limit.
         // `small`: `Some(false)` leaves the small images out, `Some(true)`
         // keeps only them (the count), `None` takes both.
         let where_for = |small: Option<bool>, walk_dates: bool, bind: &mut dyn FnMut(Value) -> String| -> String {
-            let mut sql = listed_sql(scope, filter, &tags, ("a", "m"), walk_dates, bind);
-            sql.push_str(&format!(" AND {}", first_occurrence_sql(scope, filter, &tags, bind)));
+            let mut sql = listed_sql(&listing, ("a", "m"), walk_dates, bind);
+            sql.push_str(&format!(" AND {}", first_occurrence_sql(&listing, bind)));
             match small {
                 Some(false) => sql.push_str(&format!(" AND NOT ({})", small_image_sql())),
                 Some(true) => sql.push_str(&format!(" AND ({})", small_image_sql())),
@@ -623,7 +757,7 @@ impl Store {
         // The page. The sender's name is the contact's (`address.name`), else
         // the display name of the header; the address is the fallback the
         // client shows.
-        let (sort_expr, sort_letter) = sort_sql(sort);
+        let (sort_expr, sort_letter) = sort_sql(sort, &mine);
         let dir = if ascending { "ASC" } else { "DESC" };
         // The sort by date walks the messages in the order of
         // `idx_message_received` and, for each, its attachments through
@@ -645,11 +779,13 @@ impl Store {
                CROSS JOIN message m ON m.id = a.message_id
                LEFT JOIN address ad ON ad.id = m.from_address_id"
         };
+        // A sent file: the user's mail (`fichiers.md`, section 4).
+        let mine_sql = mine.sql("m");
         let mut sql = format!(
-            "SELECT a.id, a.message_id, m.thread_id, m.folder_id, m.account_id, m.date_received,
+            "SELECT a.id AS aid, a.message_id AS mid, m.thread_id, m.folder_id, m.account_id, m.date_received,
                     a.filename, a.mime_type, a.kind, coalesce(a.size, 0),
                     coalesce(ad.name, m.from_name), m.from_addr, m.subject, m.link_key,
-                    {sort_expr}
+                    {sort_expr} AS sort_key, {mine_sql} AS sent
                {from}
               WHERE {where_sql}"
         );
@@ -665,6 +801,21 @@ impl Store {
             sql.push_str(&format!(" AND ({sort_expr}, a.id) {op} ({kp}, {ip})"));
         }
         sql.push_str(&format!(" ORDER BY {sort_expr} {dir}, a.id {dir} LIMIT {}", i64::from(limit) + 1));
+        // The first recipient of a sent file, read for the rows of the page
+        // only: a sort that is not a walk of an index (From / To) computes
+        // every column of every row of the perimeter before sorting, and
+        // these two lookups on each of the user's mails cost more than the
+        // sort. `MATERIALIZED` keeps SQLite from merging the page into the
+        // outer query, which would bring them back inside.
+        let sql = format!(
+            "WITH page AS MATERIALIZED ({sql})
+             SELECT page.*,
+                    CASE WHEN page.sent THEN {} END,
+                    CASE WHEN page.sent THEN {} END
+               FROM page ORDER BY page.sort_key {dir}, page.aid {dir}",
+            first_recipient_sql("page.mid", "nullif(trim(ra.name), '')"),
+            first_recipient_sql("page.mid", "ra.addr"),
+        );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         // Each row comes with its sort key as SQLite computed it (the last
         // column): the cursor is made from it, never computed again in Rust,
@@ -686,6 +837,9 @@ impl Store {
                 size: r.get(9)?,
                 sender_name: r.get(10)?,
                 sender_address: r.get(11)?,
+                sent: r.get::<_, i64>(15)? != 0,
+                recipient_name: r.get(16)?,
+                recipient_address: r.get(17)?,
                 subject: r.get(12)?,
                 link_key: r.get(13)?,
             };

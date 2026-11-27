@@ -424,4 +424,22 @@ struct AttributesTests {
         f.renameGroup(9, to: nil)
         #expect(f == before)
     }
+
+    /// With… (`ui.md`, "Avec…"): one value for both ways, sent as `with`,
+    /// excluded as `not_with`, a chip each, a value wanted or excluded.
+    @Test func withIsSentChippedAndRemoved() {
+        var f = ThreadFilter()
+        f.add(.with, "helen")
+        f.add(.with, "-@spam.org")
+        #expect(f.parameters["with"] as? [String] == ["helen"])
+        #expect(f.parameters["not_with"] as? [String] == ["@spam.org"])
+        #expect(f.chips.map(\.label) == [L("with: %@", "helen"), L("not with: %@", "@spam.org")])
+        #expect(f.isActive(.with))
+        // Excluding a wanted value moves it, as for From… and To….
+        f.add(.with, "helen", excluded: true)
+        #expect(f.with.isEmpty && f.notWith == ["@spam.org", "helen"])
+        f.remove("not_with:0")
+        f.remove("not_with:0")
+        #expect(f.isEmpty && !f.isActive(.with))
+    }
 }

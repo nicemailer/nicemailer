@@ -2259,6 +2259,25 @@ struct InterfaceControllerTests {
         #expect(controller.pickerEntries(.attributes).first?.label == L("To…"))
     }
 
+    /// With… (`ui.md`, "Avec…"): its first two letters reach it before
+    /// "with my reply" (`av` in French), which its initials reach (`am`);
+    /// its panel suggests contacts and sends `with`.
+    @Test func withIsReachedByItsTwoLettersAndSendsWith() async {
+        let two = String(PickerMatch.normalize(L("With…")).prefix(2))
+        press("f"); type(two)
+        #expect(controller.pickerEntries(.attributes).first?.label == L("With…"))
+        press("esc")
+        let initials = String(PickerMatch.words(PickerMatch.normalize(L("with my reply"))).compactMap(\.first).prefix(2))
+        press("f"); type(initials)
+        #expect(controller.pickerEntries(.attributes).first?.label == ThreadFilter.capitalizedFirst(L("with my reply")))
+        press("esc")
+        press("f"); type(two); press("ret")
+        #expect(controller.overlay == .picker(.attributeValue(.with)))
+        type("helen"); press("ret")
+        #expect(model.attributes.with == ["helen"])
+        #expect(await eventually { (core.calls("list_threads").last?["filter"] as? [String: Any])?["with"] as? [String] == ["helen"] })
+    }
+
     @Test func theSelectorListsItsRowsInPairsWithALineBetween() {
         // `ui.md`, "Sélecteur d'attributs": the order asked for, every row
         // with a capital, a thin line before each pair but the first.
@@ -2269,7 +2288,7 @@ struct InterfaceControllerTests {
         #expect(entries.map(\.label) == [
             C(L("unread")), C(L("read")),
             C(L("flagged")), C(L("not flagged")),
-            L("From…"), L("To…"),
+            L("From…"), L("To…"), L("With…"),
             L("Subject…"), L("Text…"),
             L("Conversation date…"), L("Mail date…"),
             L("Group…"), L("Tag…"),
@@ -2280,8 +2299,9 @@ struct InterfaceControllerTests {
             C(L("clear all attributes")),
         ])
         #expect(entries.allSatisfy { $0.label.first.map { String($0) == String($0).uppercased() } ?? false })
-        // A line before rows 2, 4, 6…, and before "clear".
-        #expect(entries.indices.filter { entries[$0].gapBefore } == [2, 4, 6, 8, 10, 12, 14, 16, 18, 20])
+        // A line before each group — the pairs, and the trio From… / To… /
+        // With… — and before "clear".
+        #expect(entries.indices.filter { entries[$0].gapBefore } == [2, 4, 7, 9, 11, 13, 15, 17, 19, 21])
         // Typed: ranked rows, no line.
         type("a")
         #expect(controller.pickerEntries(.attributes).allSatisfy { !$0.gapBefore })

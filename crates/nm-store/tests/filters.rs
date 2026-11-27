@@ -176,6 +176,25 @@ fn excluded_senders_and_recipients_leave_their_threads_out() {
 }
 
 #[test]
+fn with_keeps_the_mails_from_or_to_a_person() {
+    // `ui.md`, "Avec…": the exchanges with acme.fr, both ways — Jean writes
+    // from acme.fr (1), the owner writes to its subdomain (2). From… and
+    // To… alone each see one way.
+    let env = store();
+    assert_eq!(found(&env, ThreadFilter { with: vec!["@acme.fr".into()], ..Default::default() }), vec![1, 2]);
+    assert_eq!(
+        found(&env, ThreadFilter { with: vec!["@acme.fr".into(), "gandi".into()], ..Default::default() }),
+        vec![0, 1, 2],
+        "values OR-ed"
+    );
+    // Excluded: neither from nor to.
+    assert_eq!(found(&env, ThreadFilter { not_with: vec!["@acme.fr".into()], ..Default::default() }), vec![0, 3, 4]);
+    // Older clients send no `with`; the field is optional.
+    let f: ThreadFilter = serde_json::from_str(r#"{"from":["x"]}"#).unwrap();
+    assert!(f.with.is_empty() && f.not_with.is_empty());
+}
+
+#[test]
 fn the_registrar_example_of_the_spec() {
     // Mails talking about acme.fr, but not those sent to or by acme.fr.
     let env = store();

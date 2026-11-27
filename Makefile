@@ -38,6 +38,9 @@ test: editor editor-test
 	# The signature checks again as a strict (release) build compiles them:
 	# fail-closed without a team, an unsigned peer refused (crates/nm-signing).
 	cargo test --release -q -p nm-signing
+	# The speed objective of the Files screen, as the product runs it
+	# (fichiers.md, section 9): a release build of its performance test.
+	cargo test --release -q -p nm-store --test files a_seeded_base
 	python3 -m unittest discover -s scripts/tests
 	cd apps/NiceMailer && DEVELOPER_DIR=$(XCODE) swift test
 

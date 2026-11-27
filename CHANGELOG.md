@@ -16,7 +16,8 @@ How to write it:
 
 ### Added
 
-- New Files screen (`;F`): every attachment of the current list, to save, preview or open its mail.
+- New Files screen (`;F`): every attachment of the current list, received or sent, to save, preview or open its mail.
+- **Filters:** New With… attribute (`f`): the mails exchanged with a person, from them or to them. In French, `av` now reaches Avec… and `am` Avec ma réponse; in English, `wi` reaches With… and `wa` With attachments.
 
 ### Fixed
 

@@ -351,6 +351,42 @@ struct FilesScreenTests {
         #expect(core.calls("get_thread").count == calls)
     }
 
+    // MARK: Received and sent (section 3)
+
+    /// A file the user sent shows "→" and its first recipient in the From /
+    /// To column; Received and Sent of the selector keep one direction,
+    /// replace each other, show a chip, and "clear" removes them.
+    @Test func receivedAndSentFilterTheDirectionAndTheColumnShowsTheRecipient() async {
+        await openFiles()
+        let notes = controller.files.first { $0.filename == "notes.txt" }
+        #expect(notes?.isSent == true)
+        #expect(notes.map { String($0.fromTo.characters) } == "\(SenderColumn.mark) Helen Martin")
+        let devis = controller.files.first { $0.filename == "devis.pdf" }
+        #expect(devis.map { String($0.fromTo.characters) } == "Sender 4")
+        // The selector has the pair on Files.
+        press("f")
+        let labels = controller.pickerEntries(.attributes).map(\.label)
+        #expect(labels.contains(ThreadFilter.capitalizedFirst(L("received"))) && labels.contains(ThreadFilter.capitalizedFirst(L("sent"))))
+        press("esc")
+        controller.toggleFilesDirection(.sent)
+        #expect(await eventually { core.calls("list_attachments").last?["direction"] as? String == "sent" })
+        #expect(await eventually { controller.files.map(\.attachmentId) == [61] })
+        #expect(controller.filesChips.contains { $0.id == "direction" && $0.label == L("sent") })
+        // The other one replaces it.
+        controller.toggleFilesDirection(.received)
+        #expect(controller.filesDirection == .received)
+        #expect(await eventually { !controller.files.isEmpty && controller.files.allSatisfy { !$0.isSent } })
+        // Its chip removes it: both directions again.
+        controller.removeFilesChip("direction")
+        #expect(controller.filesDirection == nil)
+        #expect(await eventually { core.calls("list_attachments").last?["direction"] == nil })
+        // A new entry starts without it.
+        controller.toggleFilesDirection(.sent)
+        press("esc"); press("esc")
+        await openFiles()
+        #expect(controller.filesDirection == nil)
+    }
+
     // MARK: Events
 
     /// A change event reloads the page of the Files screen, as for the

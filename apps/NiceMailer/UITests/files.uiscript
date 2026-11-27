@@ -10,7 +10,7 @@ key ;
 key a
 expect folder = Archive
 key f
-type with
+type with a
 key ret
 expect filters = with attachments
 key ;

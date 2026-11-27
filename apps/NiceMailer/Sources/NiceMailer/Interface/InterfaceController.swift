@@ -393,6 +393,9 @@ final class InterfaceController {
     var filesNotKinds: [AttachmentKind] = []
     /// The "Petites images" attribute: show the images under 20 Ko.
     var filesSmallImages = false
+    /// Received / Sent: the files of one direction only, or both (`nil`,
+    /// `fichiers.md`, section 2).
+    var filesDirection: AttachmentDirection?
     /// The sort of the screen, per window, kept until the app is relaunched
     /// (section 5). Default: date, newest first.
     var filesSort: AttachmentSort = .date
@@ -2188,6 +2191,12 @@ final class InterfaceController {
     /// that much taller (`PickerPopup.gapHeight`).
     static var attributeGapCount: Int { ThreadFilter.selectorLayout.count }
 
+    /// The rows the Files screen adds to the selector (`attributeEntries`):
+    /// Type… and Small images, then Received and Sent, each pair after a
+    /// line.
+    static let filesAttributeRowCount = 2 + AttachmentDirection.allCases.count
+    static let filesAttributeGapCount = 2
+
     /// The attribute selector, in the pairs of `ThreadFilter.selectorLayout`,
     /// a line between two pairs (`gapBefore`): each value of a yes / no
     /// attribute (an active one is marked "•", choosing it again removes
@@ -2218,8 +2227,16 @@ final class InterfaceController {
                 label: ThreadFilter.capitalizedFirst(L("Small images")), keywords: L("logos icons tiny").split(separator: " ").map(String.init)) {
                 [weak self] in self?.toggleFilesSmallImages()
             })
+            // Received / Sent, a pair of their own (section 2).
+            for (i, direction) in AttachmentDirection.allCases.enumerated() {
+                entries.append(Entry(
+                    key: filesDirection == direction ? "•" : " ",
+                    label: ThreadFilter.capitalizedFirst(direction.label), gapBefore: i == 0) {
+                    [weak self] in self?.toggleFilesDirection(direction)
+                })
+            }
         }
-        if !a.isEmpty || screen == .files && (!filesKinds.isEmpty || !filesNotKinds.isEmpty || filesSmallImages) {
+        if !a.isEmpty || screen == .files && (!filesKinds.isEmpty || !filesNotKinds.isEmpty || filesSmallImages || filesDirection != nil) {
             entries.append(Entry(key: "×", label: ThreadFilter.capitalizedFirst(L("clear all attributes")), gapBefore: true) {
                 [weak self] in
                 if self?.screen == .files {
@@ -2227,6 +2244,7 @@ final class InterfaceController {
                     self?.filesKinds = []
                     self?.filesNotKinds = []
                     self?.filesSmallImages = false
+                    self?.filesDirection = nil
                     self?.filesIndex = 0
                     Task { await self?.loadFiles(reset: true) }
                 } else {
@@ -2287,7 +2305,7 @@ final class InterfaceController {
             return groupEntries()
         case .tag:
             return tagEntries()
-        case .from, .to:
+        case .from, .to, .with:
             var entries: [Entry] = []
             if !value.isEmpty { entries += rows(value, value, detail: detail) }
             for c in valueSuggestions {
@@ -2618,7 +2636,7 @@ final class InterfaceController {
     /// and the From… and To… panels look for contacts.
     private func pickerTextChanged(_ kind: PickerKind) {
         pickerIndex = 0
-        if kind == .attributeValue(.from) || kind == .attributeValue(.to) { loadSuggestions() }
+        if kind == .attributeValue(.from) || kind == .attributeValue(.to) || kind == .attributeValue(.with) { loadSuggestions() }
     }
 
     // MARK: - Reply

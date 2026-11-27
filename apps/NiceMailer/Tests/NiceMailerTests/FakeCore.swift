@@ -138,12 +138,22 @@ enum Fixture {
     /// in nm-api, snake_case): with these fields the line is drawn, `o`
     /// opens its mail and the reading column fills, without another
     /// request (`fichiers.md`, section 9).
+    /// `sentTo`: a file the user sent, to that first recipient
+    /// (`fichiers.md`, section 3).
     static func attachmentRow(_ id: Int, message: Int, thread: Int, filename: String?, mime: String,
-                              kind: String, size: Int, date: Int, sender: String, subject: String) -> [String: Any] {
-        ["attachment_id": id, "message_id": message, "thread_id": thread, "folder_id": 1, "account_id": 1,
-         "date": date, "filename": filename ?? NSNull(), "mime_type": mime, "kind": kind, "size": size,
-         "sender_name": sender, "sender_address": "sender\(thread)@example.org", "subject": subject,
-         "link_key": NSNull()]
+                              kind: String, size: Int, date: Int, sender: String, subject: String,
+                              sentTo: String? = nil) -> [String: Any] {
+        var row: [String: Any] = [
+            "attachment_id": id, "message_id": message, "thread_id": thread, "folder_id": 1, "account_id": 1,
+            "date": date, "filename": filename ?? NSNull(), "mime_type": mime, "kind": kind, "size": size,
+            "sender_name": sender, "sender_address": "sender\(thread)@example.org", "subject": subject,
+            "link_key": NSNull(), "sent": sentTo != nil,
+        ]
+        if let sentTo {
+            row["recipient_name"] = sentTo
+            row["recipient_address"] = "helen@example.org"
+        }
+        return row
     }
 
     /// The rows of the Files screen: the attachments of the messages of
@@ -156,8 +166,10 @@ enum Fixture {
                       kind: "image", size: 1_200_000, date: 1_789_999_760, sender: "Sender 4", subject: "Subject 4"),
         attachmentRow(43, message: 40, thread: 4, filename: nil, mime: "application/zip",
                       kind: "archive", size: 512, date: 1_789_999_760, sender: "Sender 4", subject: "Subject 4"),
+        // A file the user sent, to Helen Martin.
         attachmentRow(61, message: 60, thread: 6, filename: "notes.txt", mime: "text/plain",
-                      kind: "text", size: 120, date: 1_789_999_640, sender: "Sender 6", subject: "Subject 6"),
+                      kind: "text", size: 120, date: 1_789_999_640, sender: "Me", subject: "Subject 6",
+                      sentTo: "Helen Martin"),
         attachmentRow(62, message: 60, thread: 6, filename: "logo.png", mime: "image/png",
                       kind: "image", size: 2_000, date: 1_789_999_640, sender: "Sender 6", subject: "Subject 6"),
     ]
@@ -181,6 +193,9 @@ enum Fixture {
         if let notKinds = params["not_kinds"] as? [String], !notKinds.isEmpty {
             items = items.filter { !notKinds.contains($0["kind"] as? String ?? "") }
         }
+        if let direction = params["direction"] as? String {
+            items = items.filter { ($0["sent"] as? Bool ?? false) == (direction == "sent") }
+        }
         let sort = params["sort"] as? String ?? "date"
         let ascending = params["ascending"] as? Bool ?? false
         items.sort { a, b in
@@ -190,7 +205,11 @@ enum Fixture {
             func cmp(_ x: [String: Any], _ y: [String: Any]) -> Int {
                 switch sort {
                 case "name": return (x["filename"] as? String ?? "").localizedCaseInsensitiveCompare(y["filename"] as? String ?? "").rawValue
-                case "sender": return (x["sender_name"] as? String ?? "").localizedCaseInsensitiveCompare(y["sender_name"] as? String ?? "").rawValue
+                // The name the From / To column shows: the recipient of a
+                // sent file.
+                case "sender":
+                    func shown(_ r: [String: Any]) -> String { (r["recipient_name"] ?? r["sender_name"]) as? String ?? "" }
+                    return shown(x).localizedCaseInsensitiveCompare(shown(y)).rawValue
                 case "size": return ((x["size"] as? Int ?? 0) < (y["size"] as? Int ?? 0)) ? -1 : ((x["size"] as? Int ?? 0) > (y["size"] as? Int ?? 0)) ? 1 : 0
                 case "kind": return (x["kind"] as? String ?? "").compare(y["kind"] as? String ?? "").rawValue
                 default: return ((x["date"] as? Int ?? 0) < (y["date"] as? Int ?? 0)) ? -1 : ((x["date"] as? Int ?? 0) > (y["date"] as? Int ?? 0)) ? 1 : 0

@@ -3193,8 +3193,8 @@ struct PickerPopup: View {
         case .attributes:
             // On the Files screen, the selector has two more rows (Type…,
             // Petites images) and one more gap (`fichiers.md`, section 2).
-            (headerHeight + 1 + CGFloat(InterfaceController.attributeRowCount + (filesScreen ? 2 : 0)) * rowHeight
-                + CGFloat(InterfaceController.attributeGapCount + (filesScreen ? 1 : 0)) * gapHeight + 4) * scale
+            (headerHeight + 1 + CGFloat(InterfaceController.attributeRowCount + (filesScreen ? InterfaceController.filesAttributeRowCount : 0)) * rowHeight
+                + CGFloat(InterfaceController.attributeGapCount + (filesScreen ? InterfaceController.filesAttributeGapCount : 0)) * gapHeight + 4) * scale
         case .attributeValue, .search, .links: 440 * scale
         default: 320 * scale
         }

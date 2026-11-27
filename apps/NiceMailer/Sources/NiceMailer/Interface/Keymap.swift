@@ -342,7 +342,7 @@ enum KeyAction: String, CaseIterable {
         case .filesMarkDown, .filesMarkUp: return L("mark and move")
         case .filesSortDate: return L("Date")
         case .filesSortName: return L("Name")
-        case .filesSortSender: return L("Sender")
+        case .filesSortSender: return L("From / To")
         case .filesSortSize: return L("Size")
         case .filesSortKind: return L("Type")
         case .listDown: return L("next mail")

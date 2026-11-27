@@ -50,6 +50,7 @@ extension InterfaceController {
         filesKinds = []
         filesNotKinds = []
         filesSmallImages = false
+        filesDirection = nil
         filesIndex = 0
         filesMarked = []
         filesSavedState = nil
@@ -77,6 +78,7 @@ extension InterfaceController {
         if !filesKinds.isEmpty { p["kinds"] = filesKinds.map(\.rawValue) }
         if !filesNotKinds.isEmpty { p["not_kinds"] = filesNotKinds.map(\.rawValue) }
         if filesSmallImages { p["small_images"] = true }
+        if let filesDirection { p["direction"] = filesDirection.rawValue }
         p["sort"] = filesSort.rawValue
         p["ascending"] = filesAscending
         p["limit"] = limit
@@ -193,6 +195,7 @@ extension InterfaceController {
         for k in filesKinds { out.append(FilesChip(id: "kind:\(k.rawValue)", label: L("type: %@", k.label))) }
         for k in filesNotKinds { out.append(FilesChip(id: "notkind:\(k.rawValue)", label: L("not type: %@", k.label))) }
         if filesSmallImages { out.append(FilesChip(id: "small", label: L("small images"))) }
+        if let filesDirection { out.append(FilesChip(id: "direction", label: filesDirection.label)) }
         return out
     }
 
@@ -211,6 +214,8 @@ extension InterfaceController {
             filesName = nil
         case "small":
             filesSmallImages = false
+        case "direction":
+            filesDirection = nil
         case let s where s.hasPrefix("kind:"):
             filesKinds.removeAll { $0.rawValue == s.dropFirst("kind:".count) }
         case let s where s.hasPrefix("notkind:"):
@@ -228,6 +233,16 @@ extension InterfaceController {
     /// images under 20 Ko (section 2), and lists again from the top.
     func toggleFilesSmallImages() {
         filesSmallImages.toggle()
+        filesIndex = 0
+        filesMarked = []
+        Task { await loadFiles(reset: true) }
+    }
+
+    /// Received / Sent of the attribute selector (section 2): keeps the
+    /// files of one direction; choosing the other one replaces it (both
+    /// would leave the list empty), choosing the same one again removes it.
+    func toggleFilesDirection(_ direction: AttachmentDirection) {
+        filesDirection = filesDirection == direction ? nil : direction
         filesIndex = 0
         filesMarked = []
         Task { await loadFiles(reset: true) }
@@ -805,7 +820,9 @@ enum FilesColumn: String, CaseIterable, Identifiable {
         switch self {
         case .date: L("Date")
         case .name: L("Name")
-        case .sender: L("Sender")
+        // The column names the sender of a file received, the recipient
+        // of a file sent (section 4).
+        case .sender: L("From / To")
         case .subject: L("Mail subject")
         case .size: L("Size")
         case .kind: L("Type")
@@ -906,6 +923,21 @@ struct FilesLayout: Equatable {
 /// (section 4). At the end of the hovered and current rows, two icons drawn
 /// over the end of the Type column, so that no row reserves room for them:
 /// save, and go to the mail (section 7).
+extension AttachmentRow {
+    /// The From / To column: the name, after a muted arrow for a file the
+    /// user sent (`displaySender`).
+    ///
+    /// Swift note: an `AttributedString` carries styles on ranges of its
+    /// text; a `Text` built from it draws each range in its own style.
+    var fromTo: AttributedString {
+        let (arrow, name) = displaySender
+        guard arrow else { return AttributedString(name) }
+        var mark = AttributedString("\(SenderColumn.mark) ")
+        mark.foregroundColor = Palette.muted
+        return mark + AttributedString(name)
+    }
+}
+
 private struct FilesRow: View {
     let controller: InterfaceController
     let row: AttachmentRow
@@ -928,7 +960,11 @@ private struct FilesRow: View {
             // Sender and subject are left out in a narrow list
             // (`FilesLayout`): no view, so no gap either.
             if layout.shows(.sender) {
-                Text(row.displaySender)
+                // A file the user sent: the muted arrow, then whom it went
+                // to (`fichiers.md`, section 4), as the mail list's sender
+                // column marks the user's last word (`SenderColumn`). One
+                // `Text`, so a long name is cut, never the arrow.
+                Text(row.fromTo)
                     .foregroundStyle(Look.ink(Palette.text, selected: on))
                     .frame(width: layout.width(of: .sender), alignment: .leading)
                     .lineLimit(1)

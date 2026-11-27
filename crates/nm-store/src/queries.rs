@@ -1730,6 +1730,15 @@ fn filter_clause(f: &ThreadFilter, target: &Target, tags: &TagIds, unread: Unrea
             sql.push_str(&member(yes, &set));
         }
     }
+    // With (`ui.md`, "Avec…"): a message of the thread in the listed
+    // folders is from one of the values or to one of them — the two sets
+    // above, joined. Its exclusion leaves out a thread as soon as one of
+    // its messages is from or to one of them.
+    for (list, yes) in [(&f.with, true), (&f.not_with, false)] {
+        if let (Some(from), Some(to)) = (address_set(list, true, &mut bind), address_set(list, false, &mut bind)) {
+            sql.push_str(&member(yes, &format!("{from} UNION {to}")));
+        }
+    }
     // A tag: a message of the thread carries the keyword of one of the tags
     // named (resolved by `tag_ids`), in that tag's account. Read from
     // `idx_message_keyword_kw`. Like the flag, it looks at the whole thread.
@@ -2023,6 +2032,8 @@ mod plan_tests {
             not_from: v("@acme.fr"),
             to: v("bob"),
             not_to: v("@x.org"),
+            with: v("carol"),
+            not_with: v("@spam.org"),
             contains: Some("devis -spam".into()),
             text: Some("rénovation".into()),
             subject: Some("facture".into()),
@@ -2057,6 +2068,8 @@ mod plan_tests {
         out.push(("from", ThreadFilter { from: v("alice"), ..Default::default() }));
         out.push(("not from", ThreadFilter { not_from: v("@acme.fr"), ..Default::default() }));
         out.push(("to", ThreadFilter { to: v("bob"), ..Default::default() }));
+        out.push(("with", ThreadFilter { with: v("carol"), ..Default::default() }));
+        out.push(("not with", ThreadFilter { not_with: v("@spam.org"), ..Default::default() }));
         out.push(("contains", ThreadFilter { contains: Some("devis".into()), ..Default::default() }));
         out.push(("dates", ThreadFilter { after: Some(1), before: Some(2), ..Default::default() }));
         out.push(("mail dates", ThreadFilter { mail_after: Some(1), mail_before: Some(2), ..Default::default() }));

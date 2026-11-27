@@ -648,6 +648,21 @@ enum AttachmentSort: String, CaseIterable {
     case date, name, sender, size, kind
 }
 
+/// The direction of a file (`AttachmentDirection` in nm-api,
+/// `fichiers.md`, section 3): received, or sent by the user. The Received /
+/// Sent attributes of the Files screen keep one of them (section 2).
+enum AttachmentDirection: String, CaseIterable {
+    case received, sent
+
+    /// The chip, and the selector's row with a capital.
+    var label: String {
+        switch self {
+        case .received: L("received")
+        case .sent: L("sent")
+        }
+    }
+}
+
 /// One row of the Files screen (`AttachmentRow` in nm-api): with these
 /// fields, the line is displayed, `o` opens its mail and the reading column
 /// fills, without another request (`fichiers.md`, section 9).
@@ -665,6 +680,12 @@ struct AttachmentRow: Decodable, Identifiable, Hashable {
     let size: Int
     let senderName: String?
     let senderAddress: String?
+    /// The mail is the user's: a file they sent (`fichiers.md`, section 3).
+    /// Optional: a core before it does not send it.
+    let sent: Bool?
+    /// The first recipient of a sent mail (To before Cc), only then.
+    let recipientName: String?
+    let recipientAddress: String?
     let subject: String
     let linkKey: Int?
 
@@ -696,9 +717,18 @@ struct AttachmentRow: Decodable, Identifiable, Hashable {
         }
     }
 
-    /// The sender shown: the contact's name, else the address
-    /// (`fichiers.md`, section 4).
-    var displaySender: String { senderName ?? senderAddress ?? "" }
+    /// Whether the user sent the file.
+    var isSent: Bool { sent ?? false }
+
+    /// The From / To column (`fichiers.md`, section 4): for a file
+    /// received, the sender — the contact's name, else the address; for a
+    /// file the user sent, a grey arrow then its first recipient, named the
+    /// same way ("→ Helen Martin"), the arrow of the mail list ("→ Alice").
+    /// The arrow is kept apart (`arrow`) so the view greys it alone.
+    var displaySender: (arrow: Bool, name: String) {
+        if isSent { return (true, recipientName ?? recipientAddress ?? "") }
+        return (false, senderName ?? senderAddress ?? "")
+    }
 }
 
 /// Result of `list_attachments`: a page of rows, the cursor of the next one,

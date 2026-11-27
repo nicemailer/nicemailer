@@ -25,6 +25,12 @@ struct ThreadFilter: Equatable {
     var to: [String] = []
     /// To or Cc none of these.
     var notTo: [String] = []
+    /// From one of these or to one of them (To, Cc), OR-ed: the mails
+    /// exchanged with a person, both ways (`ui.md`, "Avec…"). On the Files
+    /// screen, the files received from them and those sent to them.
+    var with: [String] = []
+    /// Neither from nor to any of these.
+    var notWith: [String] = []
     /// Of the members of one of these groups (OR-ed): Group… of the
     /// selector, or a group clicked in the folder column (`ui.md`,
     /// "Groupes dans la colonne des dossiers"). A group is kept with its
@@ -230,7 +236,8 @@ struct ThreadFilter: Equatable {
     static let selectorLayout: [[SelectorRow]] = [
         [.flag(.seen, false), .flag(.seen, true)],
         [.flag(.flagged, true), .flag(.flagged, false)],
-        [.field(.from), .field(.to)],
+        // The three ways to name a person, the only trio (`ui.md`).
+        [.field(.from), .field(.to), .field(.with)],
         [.field(.subject), .field(.text)],
         [.field(.date), .field(.mailDate)],
         [.field(.group), .field(.tag)],
@@ -275,6 +282,8 @@ struct ThreadFilter: Equatable {
         if !notFrom.isEmpty { p["not_from"] = notFrom }
         if !to.isEmpty { p["to"] = to }
         if !notTo.isEmpty { p["not_to"] = notTo }
+        if !with.isEmpty { p["with"] = with }
+        if !notWith.isEmpty { p["not_with"] = notWith }
         if !groups.isEmpty { p["group_ids"] = groups.map(\.id) }
         if !notGroups.isEmpty { p["not_group_ids"] = notGroups.map(\.id) }
         if !tags.isEmpty { p["tags"] = tags }
@@ -306,6 +315,8 @@ struct ThreadFilter: Equatable {
         for (i, v) in notFrom.enumerated() { out.append(Chip(id: "not_from:\(i)", label: L("not from: %@", v))) }
         for (i, v) in to.enumerated() { out.append(Chip(id: "to:\(i)", label: L("to: %@", v))) }
         for (i, v) in notTo.enumerated() { out.append(Chip(id: "not_to:\(i)", label: L("not to: %@", v))) }
+        for (i, v) in with.enumerated() { out.append(Chip(id: "with:\(i)", label: L("with: %@", v))) }
+        for (i, v) in notWith.enumerated() { out.append(Chip(id: "not_with:\(i)", label: L("not with: %@", v))) }
         // By the group's id: a rename cannot make a chip remove another one.
         for g in groups { out.append(Chip(id: "group:\(g.id)", label: L("group: %@", g.name))) }
         for g in notGroups { out.append(Chip(id: "not_group:\(g.id)", label: L("not group: %@", g.name))) }
@@ -347,6 +358,8 @@ struct ThreadFilter: Equatable {
         case "not_from": if let i = parts.last.flatMap(Int.init), notFrom.indices.contains(i) { notFrom.remove(at: i) }
         case "to": if let i = parts.last.flatMap(Int.init), to.indices.contains(i) { to.remove(at: i) }
         case "not_to": if let i = parts.last.flatMap(Int.init), notTo.indices.contains(i) { notTo.remove(at: i) }
+        case "with": if let i = parts.last.flatMap(Int.init), with.indices.contains(i) { with.remove(at: i) }
+        case "not_with": if let i = parts.last.flatMap(Int.init), notWith.indices.contains(i) { notWith.remove(at: i) }
         case "group": if let id = parts.last.flatMap(Int.init) { groups.removeAll { $0.id == id } }
         case "not_group": if let id = parts.last.flatMap(Int.init) { notGroups.removeAll { $0.id == id } }
         case "contains": contains = nil
@@ -403,6 +416,7 @@ struct ThreadFilter: Equatable {
         switch field {
         case .from: if out { put(v, into: &notFrom, &from) } else { put(v, into: &from, &notFrom) }
         case .to: if out { put(v, into: &notTo, &to) } else { put(v, into: &to, &notTo) }
+        case .with: if out { put(v, into: &notWith, &with) } else { put(v, into: &with, &notWith) }
         case .text: text = words()
         case .subject: subject = words()
         // Groups and tags are chosen from a list (`toggleGroup`,
@@ -440,7 +454,7 @@ struct ThreadFilter: Equatable {
         switch field {
         case .text: text
         case .subject: subject
-        case .from, .to, .group, .tag, .date, .mailDate, .filesType: nil
+        case .from, .to, .with, .group, .tag, .date, .mailDate, .filesType: nil
         }
     }
 
@@ -449,7 +463,7 @@ struct ThreadFilter: Equatable {
         switch field {
         case .text: text = nil
         case .subject: subject = nil
-        case .from, .to, .group, .tag, .date, .mailDate, .filesType: break
+        case .from, .to, .with, .group, .tag, .date, .mailDate, .filesType: break
         }
     }
 
@@ -458,6 +472,7 @@ struct ThreadFilter: Equatable {
         switch field {
         case .from: !from.isEmpty || !notFrom.isEmpty
         case .to: !to.isEmpty || !notTo.isEmpty
+        case .with: !with.isEmpty || !notWith.isEmpty
         case .group: !groups.isEmpty || !notGroups.isEmpty || noGroup
         case .tag: !tags.isEmpty || !notTags.isEmpty || noTag
         case .text: text != nil
@@ -474,9 +489,10 @@ struct ThreadFilter: Equatable {
 /// `da` reaches it; `mailDate` is Mail date… (`ui.md`, "Deux critères de
 /// date"). `group` (Group…) follows To…: the three attributes about people
 /// come together. `tag` (Tag…, added in November 2026) follows them: like
-/// Group…, a list to choose from.
+/// Group…, a list to choose from. `with` (With…, added on 27 November
+/// 2026): From… or To…, one value for both ways (`ui.md`, "Avec…").
 enum AttributeField: String, CaseIterable {
-    case from, to, group, tag, text, subject, date, mailDate
+    case from, to, with, group, tag, text, subject, date, mailDate
     /// Type… of the Files screen (`fichiers.md`, section 2): the
     /// categories wanted or excluded. Not in `selectorLayout`: the row is
     /// added by the controller, on that screen only.
@@ -487,6 +503,7 @@ enum AttributeField: String, CaseIterable {
         switch self {
         case .from: L("From…")
         case .to: L("To…")
+        case .with: L("With…")
         case .group: L("Group…")
         case .tag: L("Tag…")
         case .text: L("Text…")
@@ -506,6 +523,7 @@ enum AttributeField: String, CaseIterable {
         let words: String = switch self {
         case .from: L("sender")
         case .to: L("recipient cc")
+        case .with: L("correspondent exchange")
         case .group: L("members contacts vip team family")
         case .tag: L("label keyword")
         case .text: L("text words body")
