@@ -417,6 +417,10 @@ final class InterfaceController {
     var filesRequest = 0
     /// The latest read of the reading column's preview, for the anti-bounce.
     var filesPreviewRequest = 0
+    /// The attachment whose mail the reading column shows, or is reading
+    /// (`updateFilesPreview`): a reload of the list that leaves the cursor
+    /// on that row asks nothing again.
+    var filesPreviewFor: Int?
     /// Quick Look open on the files, with the items it walks through.
     var filesQuickLook: QuickLook?
     /// Whether Quick Look puts its panel on screen: not in the UI scripts,

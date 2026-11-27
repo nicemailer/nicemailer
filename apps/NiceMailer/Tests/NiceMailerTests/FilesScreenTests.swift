@@ -324,6 +324,33 @@ struct FilesScreenTests {
         #expect(core.calls("set_thread_seen").isEmpty)
     }
 
+    /// The list reloads after every event of a synchronization; the reader
+    /// still follows the cursor. A regression: each reload asked the
+    /// preview again, which put off the one waiting by another 150 ms;
+    /// with events closer than that, the reader never changed.
+    @Test func theReadingColumnFollowsTheCursorWhileTheListKeepsReloading() async {
+        core.handler = { method, params in
+            method == "list_attachments" ? self.pagedHandler(params) : Fixture.answer(method, params)
+        }
+        press("v"); press("2")
+        await openFiles()
+        controller.moveFilesCursor(2)
+        // Reloads every 50 ms, as the events of a sync bring them, for
+        // 1.5 s: the preview of the row arrives meanwhile.
+        var shown = false
+        for _ in 0..<30 {
+            await controller.loadFiles(reset: true, keep: true)
+            if model.previewThread?.id == 3 && model.previewMessageId == 30 { shown = true; break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(shown, "the reader shows the mail of the cursor's row while the list reloads")
+        // And the reloads ask nothing more for the row already shown.
+        let calls = core.calls("get_thread").count
+        for _ in 0..<5 { await controller.loadFiles(reset: true, keep: true) }
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(core.calls("get_thread").count == calls)
+    }
+
     // MARK: Events
 
     /// A change event reloads the page of the Files screen, as for the

@@ -11,13 +11,21 @@ expect screen = files
 expect files_count > 0
 # The first row: the reader shows its message, after the anti-bounce pause.
 wait 400
-expect files_preview ~ :
+expect files_preview ~ déménagement
+expect reader_text ~ au sujet de le déménagement
 snap files-reader
+# The next row's file came with another mail: the reader follows. Checked
+# on the subject shown, not only on a preview being there (a regression:
+# the reader stayed on the first mail).
 key j
 expect files_index = 1
-wait 400
-expect files_preview ~ :
+expect files_preview ~ planning
+expect reader_text !~ au sujet de le déménagement
 expect files_preview_message !=
+key k
+expect files_preview ~ déménagement
+expect reader_text ~ au sujet de le déménagement
+key j
 # Moving fast sends one `get_thread` only, for the row the cursor rests on.
 key ctrl-d
 wait 400

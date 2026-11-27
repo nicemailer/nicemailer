@@ -56,6 +56,7 @@ extension InterfaceController {
         closeFilesQuickLook()
         model.previewThread = nil
         model.previewMessageId = nil
+        filesPreviewFor = nil
         screen = .files
         screenIndex = 0
         Task { await loadFiles(reset: true) }
@@ -486,19 +487,34 @@ extension InterfaceController {
     /// the mail list (section 8). The read waits 150 ms without a move of
     /// the cursor (anti-bounce), so that a held ctrl-d / j does not send a
     /// `get_thread` per row. In one column, nothing: `o` leads to the mail.
+    ///
+    /// The list reloads after each event (`loadFiles`, `keep`), which calls
+    /// this again: when the cursor is still on the row shown or being read
+    /// (`filesPreviewFor`), nothing is asked. A regression: every reload
+    /// started the read over, put off by another 150 ms; during a
+    /// synchronization, whose events come closer than that, the reader
+    /// never left the mail it showed.
     func updateFilesPreview() {
         guard screen == .files, columns > 1, let row = filesCurrent, let threadId = row.threadId else {
             if screen == .files { model.previewThread = nil; model.previewMessageId = nil }
+            filesPreviewFor = nil
             return
         }
+        if filesPreviewFor == row.attachmentId { return }
+        filesPreviewFor = row.attachmentId
         filesPreviewRequest += 1
         let request = filesPreviewRequest
         let messageId = row.messageId
         Task {
             try? await Task.sleep(for: .milliseconds(150))
             guard request == filesPreviewRequest, screen == .files else { return }
-            guard let client = model.core else { return }
-            guard let thread: ThreadView = try? await client.call("get_thread", ["thread_id": threadId]) else { return }
+            // A read that does not reach the reader lets the next call ask
+            // again, rather than leave the row marked as shown.
+            guard let client = model.core,
+                  let thread: ThreadView = try? await client.call("get_thread", ["thread_id": threadId]) else {
+                if request == filesPreviewRequest { filesPreviewFor = nil }
+                return
+            }
             guard request == filesPreviewRequest, screen == .files else { return }
             // The message of the file becomes the current one, unfolded.
             var state = ThreadDisplay.State()
@@ -517,6 +533,7 @@ extension InterfaceController {
         model.previewThread = nil
         model.previewMessageId = nil
         filesPreviewRequest += 1
+        filesPreviewFor = nil
     }
 }
 
