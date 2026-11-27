@@ -15,6 +15,7 @@
 //! `…_kind`) or sort the rows found. The cursor is opaque and only valid with
 //! the sort that produced it (`fichiers.md`, section 5).
 
+use nm_core::FolderRole;
 use nm_api::{AttachmentKind, AttachmentRow, AttachmentSort, ThreadFilter, fold_name};
 use rusqlite::types::Value;
 
@@ -53,15 +54,28 @@ fn scope_sql(scope: &AttachmentScope, m: &str, f: &str, bind: &mut dyn FnMut(Val
             let a = bind(account.map(Value::Integer).unwrap_or(Value::Null));
             format!("({a} IS NULL OR {m}.account_id = {a})")
         }
+        // `folder.role` holds the role's name (`FolderRole::as_str`:
+        // 'inbox', 'deleted'…), not the one-letter code of `thread.folder`
+        // (`FolderRole::code`). A regression: the codes were written here,
+        // so Work matched no folder and All Mail kept Deleted, Junk and
+        // Banned. The names are taken from `FolderRole`, never typed.
         AttachmentScope::AllMail(account) => {
             let a = bind(account.map(Value::Integer).unwrap_or(Value::Null));
-            format!("coalesce({f}.role, '') NOT IN ('d','x','b') AND ({a} IS NULL OR {m}.account_id = {a})")
+            let out = roles_sql(&FolderRole::OUT_OF_ALL_MAIL, bind);
+            format!("coalesce({f}.role, '') NOT IN ({out}) AND ({a} IS NULL OR {m}.account_id = {a})")
         }
         AttachmentScope::Work(account) => {
             let a = bind(account.map(Value::Integer).unwrap_or(Value::Null));
-            format!("{f}.role IN ('i','t','w') AND ({a} IS NULL OR {m}.account_id = {a})")
+            let work = roles_sql(&FolderRole::WORK, bind);
+            format!("{f}.role IN ({work}) AND ({a} IS NULL OR {m}.account_id = {a})")
         }
     }
+}
+
+/// The names of `roles`, as bound parameters separated by commas, for an
+/// `IN (…)`.
+fn roles_sql(roles: &[FolderRole], bind: &mut dyn FnMut(Value) -> String) -> String {
+    roles.iter().map(|r| bind(Value::Text(r.as_str().to_string()))).collect::<Vec<_>>().join(",")
 }
 
 /// What makes an attachment a row of the list, before the duplicates and

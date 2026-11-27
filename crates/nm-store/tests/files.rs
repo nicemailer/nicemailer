@@ -265,6 +265,36 @@ fn the_perimeter_is_that_of_the_mail_list() {
     let (rows, cursor, _) =
         list(&store, &AttachmentScope::Work(None), &default_filter, None, &[], &[], false, AttachmentSort::Date, false, None, 200);
     assert!(rows.is_empty() && cursor.is_none());
+    // Mails moved to Waiting and to Deleted. A regression: the scope looked
+    // for the one-letter codes of `thread.folder` ('w') in `folder.role`,
+    // which holds the names ('waiting'): Work listed nothing, All Mail
+    // listed the Deleted folder too.
+    let folder = |role: &str| -> i64 {
+        store
+            .conn()
+            .execute(
+                "INSERT INTO folder (account_id, path, role, created_by, modified_by) VALUES (?1, ?2, ?2, 'cli', 'cli')",
+                rusqlite::params![account, role],
+            )
+            .unwrap();
+        store.conn().last_insert_rowid()
+    };
+    let waiting = folder("waiting");
+    let deleted = folder("deleted");
+    let move_to = |subject: &str, to: i64| {
+        store.conn().execute("UPDATE message SET folder_id = ?1 WHERE subject = ?2", rusqlite::params![to, subject]).unwrap();
+    };
+    move_to("Rapport", waiting);
+    move_to("Photo", deleted);
+    for scope in [AttachmentScope::Work(None), AttachmentScope::Work(Some(account))] {
+        let got = names(&all_pages(&store, &scope, &default_filter, None, &[], &[], false, AttachmentSort::Date, false, 50));
+        assert_eq!(got, ["Dévis final.pdf"], "scope {scope:?}: the file of Waiting");
+    }
+    let got = names(&all_pages(&store, &AttachmentScope::AllMail(None), &default_filter, None, &[], &[], false, AttachmentSort::Date, false, 50));
+    assert!(!got.contains(&"photo.jpg".to_string()), "All Mail leaves Deleted out: {got:?}");
+    assert_eq!(names(&all_pages(&store, &everything, &default_filter, None, &[], &[], false, AttachmentSort::Date, false, 50)), base, "Everything keeps it");
+    move_to("Rapport", archive);
+    move_to("Photo", archive);
     // An unknown account: nothing.
     let (rows, cursor, _) = list(&store, &AttachmentScope::Everything(Some(999)), &default_filter, None, &[], &[], false, AttachmentSort::Date, false, None, 200);
     assert!(rows.is_empty() && cursor.is_none());
