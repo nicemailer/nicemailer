@@ -332,6 +332,10 @@
         "key": "/"
       },
       {
+        "action": "picker.attributes",
+        "key": "f"
+      },
+      {
         "action": "files.mark_down",
         "key": "J"
       },

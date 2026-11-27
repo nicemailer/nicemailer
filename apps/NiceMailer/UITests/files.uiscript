@@ -91,3 +91,22 @@ expect files_marked_count = 0
 expect screen = files
 key esc
 expect screen = mail
+# "Small images" in the attribute selector of Files: listed again with them,
+# shown as a pastille.
+key ;
+key F
+expect screen = files
+key f
+type small images
+key ret
+expect files_small = true
+expect files_chips ~ small images
+# After `o`, going to another folder forgets the way back: Escape is the
+# list's own again.
+key o
+expect screen = mail
+key ;
+key i
+expect folder = Inbox
+key esc
+expect screen = mail

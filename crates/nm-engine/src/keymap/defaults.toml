@@ -101,6 +101,7 @@ enter = "files.save"                           # save the file(s) to Downloads
 o = "files.open_mail"                          # go to the mail that carries the file
 space = "files.preview"                        # Quick Look preview
 "/" = "files.filter_name"                      # filter on the file name
+f = "picker.attributes"                        # the attribute selector, with Type… and Small images (`fichiers.md`, section 2)
 J = "files.mark_down"                          # mark and move down
 "shift-down" = "files.mark_down"               # mark and move down
 K = "files.mark_up"                            # mark and move up

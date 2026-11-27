@@ -397,6 +397,9 @@ final class InterfaceController {
     var filesMarked: Set<Int> = []
     /// A mail opened with `o`: Escape comes back here (`returnsToFiles`).
     var returnsToFiles = false
+    /// The list the mail opened with `o` is shown in (its scope parameters,
+    /// `AppModel.listScope`): Escape comes back to Files only from there.
+    var filesReturnList: NSDictionary?
     /// The screen's state saved when `o` opened a mail: the cursor, the
     /// marks, so that Escape restores them (section 7).
     var filesSavedState: (index: Int, marked: Set<Int>)?
@@ -925,7 +928,7 @@ final class InterfaceController {
                 returnsToHistory = false
                 reading = false
                 screen = .history
-            } else if screen == .mail, returnsToFiles {
+            } else if screen == .mail, returnsToFilesFromHere() {
                 // Back to the Files screen, on the same row, with the same
                 // perimeter, marks and scroll (`fichiers.md`, section 7).
                 returnToFiles()
@@ -1174,11 +1177,17 @@ final class InterfaceController {
             if screen == .files { markFilesAndMove(1) } else { return false }
         case .filesMarkUp:
             if screen == .files { markFilesAndMove(-1) } else { return false }
-        case .filesSortDate: setFilesSort(.date)
-        case .filesSortName: setFilesSort(.name)
-        case .filesSortSender: setFilesSort(.sender)
-        case .filesSortSize: setFilesSort(.size)
-        case .filesSortKind: setFilesSort(.kind)
+        // The sorts of Files, rows of `v` on that screen only; bound to a
+        // key elsewhere (`keymap.toml`), they do nothing and let the key go.
+        case .filesSortDate, .filesSortName, .filesSortSender, .filesSortSize, .filesSortKind:
+            guard screen == .files else { return false }
+            switch action {
+            case .filesSortName: setFilesSort(.name)
+            case .filesSortSender: setFilesSort(.sender)
+            case .filesSortSize: setFilesSort(.size)
+            case .filesSortKind: setFilesSort(.kind)
+            default: setFilesSort(.date)
+            }
         case .historyFilterSource:
             choiceIndex = nil
             overlay = .choice(.historySource)
@@ -2178,10 +2187,7 @@ final class InterfaceController {
             entries.append(Entry(
                 key: filesSmallImages ? "•" : " ",
                 label: ThreadFilter.capitalizedFirst(L("Small images")), keywords: L("logos icons tiny").split(separator: " ").map(String.init)) {
-                [weak self] in self?.editAttributes { _ in } // no-op: the toggle is below
-                self?.filesSmallImages.toggle()
-                self?.filesIndex = 0
-                Task { self?.filesRequest += 1; await self?.loadFiles(reset: true) }
+                [weak self] in self?.toggleFilesSmallImages()
             })
         }
         if !a.isEmpty || screen == .files && (!filesKinds.isEmpty || !filesNotKinds.isEmpty || filesSmallImages) {

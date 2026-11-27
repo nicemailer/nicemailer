@@ -571,4 +571,68 @@ struct FilesScreenTests {
         #expect(!after.contains { $0["sort"] as? String == "name" && $0["cursor"] as? String == "date:page200" })
         #expect(model.lastError == nil, "no error shown")
     }
+
+    // MARK: Smaller rules
+
+    /// A category the app does not know (a newer core) reads as a plain
+    /// file; the page is not lost.
+    @Test func anUnknownCategoryReadsAsAFile() async {
+        core.handler = { method, params in
+            guard method == "list_attachments", var page = Fixture.answer(method, params) as? [String: Any] else {
+                return Fixture.answer(method, params)
+            }
+            var items = page["items"] as? [[String: Any]] ?? []
+            items[0]["kind"] = "hologram"
+            page["items"] = items
+            return page
+        }
+        await openFiles()
+        #expect(controller.files.count == 4)
+        #expect(controller.files[0].kind == .file)
+    }
+
+    /// "Small images" in the selector lists again with them, from the top,
+    /// in one request.
+    @Test func theSmallImagesAttributeListsAgainOnce() async {
+        await openFiles()
+        press("j")
+        let before = core.calls("list_attachments").count
+        controller.toggleFilesSmallImages()
+        #expect(await eventually { controller.files.count == 5 })
+        let calls = core.calls("list_attachments").dropFirst(before)
+        #expect(calls.count == 1 && calls.first?["small_images"] as? Bool == true)
+        #expect(controller.filesIndex == 0)
+        #expect(controller.filesChips.map(\.id).contains("small"))
+    }
+
+    /// The sorts of Files act on that screen only: bound to a key on the
+    /// mail list, they let the key go and load nothing.
+    @Test func theFilesSortsDoNothingOnTheMailList() async {
+        let before = core.calls("list_attachments").count
+        #expect(controller.screen == .mail)
+        #expect(!controller.perform(.filesSortName))
+        #expect(core.calls("list_attachments").count == before && controller.filesSort == .date)
+    }
+
+    /// After `o`, going to another folder forgets the way back: Escape is
+    /// the list's own again, not a jump back to Files.
+    @Test func escapeComesBackToFilesOnlyFromTheMailsList() async {
+        await openFiles()
+        press("o")
+        #expect(await eventually { controller.screen == .mail && model.selectedThreadId == 4 })
+        press(";"); press("a") // Archive
+        #expect(await eventually { model.currentFolderName == "Archive" })
+        press("esc")
+        #expect(controller.screen == .mail && !controller.returnsToFiles)
+    }
+
+    /// `f` opens the attribute selector on Files too (section 2), on the
+    /// screen's copy of the attributes. A regression: the key was bound in
+    /// the mail list's context only, and did nothing on Files.
+    @Test func fOpensTheAttributeSelectorOnFiles() async {
+        await openFiles()
+        press("f")
+        #expect(controller.overlay == .picker(.attributes))
+        #expect(controller.pickerEntries(.attributes).contains { $0.label == ThreadFilter.capitalizedFirst(L("Small images")) })
+    }
 }

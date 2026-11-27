@@ -223,6 +223,15 @@ extension InterfaceController {
         Task { await loadFiles(reset: true) }
     }
 
+    /// The "Small images" attribute of the selector: shows or hides the
+    /// images under 20 Ko (section 2), and lists again from the top.
+    func toggleFilesSmallImages() {
+        filesSmallImages.toggle()
+        filesIndex = 0
+        filesMarked = []
+        Task { await loadFiles(reset: true) }
+    }
+
     // MARK: Sort
 
     /// Sorts by `sort`: choosing the current sort reverses its direction
@@ -311,6 +320,27 @@ extension InterfaceController {
         filesSavedState = (filesIndex, filesMarked)
         returnsToFiles = true
         showDeepLinkedMail(place)
+        filesReturnList = currentListScope
+    }
+
+    /// The scope of the mail list shown now, comparable (`NSDictionary`
+    /// compares its values, a Swift `[String: Any]` cannot).
+    private var currentListScope: NSDictionary {
+        AppModel.listScope(everything: model.everything, virtual: model.virtual,
+                           folderIds: model.listedFolderIds, listFilter: model.listFilter) as NSDictionary
+    }
+
+    /// Whether Escape on the mail list comes back to Files: a mail was
+    /// opened with `o`, and its list is still the one shown. Once the user
+    /// went to another folder or list, Escape is the list's own again, and
+    /// the way back is forgotten: coming back to Files from somewhere else
+    /// would surprise.
+    func returnsToFilesFromHere() -> Bool {
+        guard returnsToFiles, let list = filesReturnList, list == currentListScope else {
+            returnsToFiles = false
+            return false
+        }
+        return true
     }
 
     /// Back from a mail opened with `o`: the Files screen, with the state

@@ -589,6 +589,18 @@ extension AttachmentView: Decodable {
 enum AttachmentKind: String, Decodable, CaseIterable, Hashable {
     case image, pdf, text, spreadsheet, presentation, archive, audio, video, code, calendar, contact, mail, file
 
+    /// A category this app does not know (a newer core added one) reads as
+    /// `file`, as the core reads an unknown stored value
+    /// (`AttachmentKind::parse`): the synthesized decoding would throw, and
+    /// one unknown row would fail the whole page.
+    ///
+    /// Swift note: declaring `init(from:)` replaces the decoding Swift
+    /// writes for a `String` raw-value enum.
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = AttachmentKind(rawValue: raw) ?? .file
+    }
+
     /// SF Symbol of the category, as the tiles of the reader drew it from
     /// the MIME type and the name before the category moved to the core.
     var symbol: String {

@@ -234,7 +234,10 @@ pub const ACTIONS: &[Action] = &[
     a("compose.new", Mail),
     a("ai.menu", Mail),
     a("picker.search", Mail),
-    a("picker.attributes", Mail),
+    // Scope Normal, not Mail: on the Files screen too, `f` opens the
+    // attribute selector, on the screen's own copy of the attributes
+    // (`fichiers.md`, section 2).
+    a("picker.attributes", Normal),
     a("picker.accounts", Mail),
     // Scope Normal, not Mail: on the Files screen too, `v` opens the
     // Display menu, whose sort block then lists the columns
