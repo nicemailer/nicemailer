@@ -80,7 +80,7 @@ Tests use their own `UserDefaults` domain and export directory: they never touch
 
 ## Scripted scenarios of the TUI
 
-`make tui-test` (`scripts/tui-test.sh`) plays every `crates/nm-tui/tests/scenarios/*.tuiscript` with `nicemailer-tui --script <file> --data-dir <dir>` against a real core started on a fresh database filled by `nicemailer seed`. The scenario mode draws into a ratatui `TestBackend`: no real terminal is opened and no key reaches a window, so the tests run while someone works. Results and snapshots go to `target/tui-test/<scenario>/`.
+`make tui-test` (`scripts/tui-test.sh`) plays every `crates/nm-tui/tests/scenarios/*.tuiscript` with `nicemailer-tui --script <file> --data-dir <dir>` against a real core started on a fresh database filled by `nicemailer seed` (`scripts/tui-test.sh <name>.tuiscript` plays one). The scenario mode draws into a ratatui `TestBackend`: no real terminal is opened and no key reaches a window, so the tests run while someone works; it never writes the remembered layout (`tui-state.json`), the Downloads or the clipboard either. Results and snapshots go to `target/tui-test/run-<date>.<id>/<scenario>/`, the last run also at `target/tui-test/latest`. Nothing is deleted (`specifications/tui.md`, section 11): each run has its own directory, and the data directories are fresh ones from `mktemp` in `/tmp`, which macOS empties by itself.
 
 One command per line; `#` starts a comment:
 
@@ -90,13 +90,16 @@ key j                                # a key in the canonical notation (key alt-
 wait list.count >= 10                # pump the loop until the expression holds (15 s max)
 expect selected.subject = "Devis"    # check the state now
 snapshot reading                     # write the screen to <name>.txt
+paste "a@x.fr,\nb@y.fr"              # text pasted in the terminal (\n: a line break)
 ```
 
-The state the expressions read is the JSON of `state_json` (`crates/nm-tui/src/state.rs`): `screen`, `connection`, `status`, `banner`, `list.count`, `list.selected_index`, `list.has_next_page`, `selected.id` / `selected.subject` / `selected.correspondent` / `selected.unread` / `selected.flagged`, `reader.open` / `reader.full` / `reader.loaded` / `reader.subject` / `reader.messages`, `layout.columns`, `accounts`, `folders`, `scope`, `overlay`, `pending`, `marks`, `undo`, `search`, `filter`, `compose` (`field`, `draft_id`, `kind`, `subject`, `to`, `cc`, `body_len`, `suggestions`), `sending`. Operators: `=`, `!=`, `>=`, `<=`, `>`, `<`; values are `"strings"`, numbers, `true`, `false`, `null`. A missing path evaluates to nothing (the `wait` keeps waiting).
+`#` starts a comment, except inside a "quoted value".
 
-Two things the script provides around the scenario: `EDITOR` points at a fake editor written into the temporary data directory (it appends a known line to the draft file once, so a restored draft is not overwritten), and a directory `crates/nm-tui/tests/scenarios/<name>.files/`, when present, is copied into the data directory before the core starts (an orphan draft file to recover, `tui-drafts/new.txt`).
+The state the expressions read is the JSON of `state_json` (`crates/nm-tui/src/state.rs`): `screen`, `connection`, `status`, `banner`, `list.count`, `list.selected_index`, `list.has_next_page`, `list.loading` (a list or a search asked and not answered: the rows are still the previous ones), `selected.id` / `selected.subject` / `selected.correspondent` / `selected.unread` / `selected.flagged`, `reader.open` / `reader.full` / `reader.loaded` / `reader.subject` / `reader.messages`, `layout.columns`, `accounts`, `folders`, `scope`, `overlay`, `pending`, `marks`, `undo`, `search`, `filter`, `compose` (`field`, `draft_id`, `kind`, `subject`, `to`, `cc`, `body_len`, `suggestions`, `after_send`, `sending`), `sending`. Operators: `=`, `!=`, `>=`, `<=`, `>`, `<`; values are `"strings"`, numbers, `true`, `false`, `null`. A missing path evaluates to nothing (the `wait` keeps waiting).
 
-The measured goal of the TUI (first list in under 150 ms after `hello` on 100,000 conversations, a navigation key redrawn in under 16 ms) is the `#[ignore]` test `crates/nm-tui/tests/bench.rs`, run by `make bench` with `NM_BENCH_DATA_DIR` set to a generated mailbox whose core runs.
+Two things the script provides around the scenario: `EDITOR` points at a fake editor (and `VISUAL`, which comes first, is unset: your own editor never opens) written into the temporary data directory (it appends a known line to the draft file once, so a restored draft is not overwritten), and a directory `crates/nm-tui/tests/scenarios/<name>.files/`, when present, is copied into the data directory before the core starts (an orphan draft file to recover, `tui-drafts/new.txt`).
+
+The measured goal of the TUI (first list in under 150 ms after `hello` on 100,000 conversations, a navigation key redrawn in under 16 ms — the slowest of 20) is the `#[ignore]` test `crates/nm-tui/tests/bench.rs`, run at the end of `make bench` on the mailbox the bench generated, its core running (`NM_BENCH_DATA_DIR`).
 
 ## Rule
 

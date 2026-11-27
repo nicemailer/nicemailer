@@ -50,6 +50,19 @@ swift-test: editor
 ui-test: editor
 	scripts/ui-test.sh
 
+# The terminal interface (specifications/tui.md, docs/tui.md), built like
+# the clients of `make core`: unsigned, with the signature checks relaxed at
+# compile time (feature nm-signing/dev-unverified). Run it with
+# target/release/nicemailer-tui while `make core` runs.
+tui:
+	cargo build --release --features nm-signing/dev-unverified --bin nicemailer-tui
+
+# Scripted scenarios of the terminal interface (crates/nm-tui/tests/
+# scenarios/*.tuiscript), each on a fresh database with a core of its own,
+# drawn into a test backend: no terminal is opened, no key sent to a window.
+tui-test:
+	scripts/tui-test.sh
+
 # Times the thread lists of the core on a generated mailbox of 100,000
 # conversations (`THREADS=…` to change it), or on an existing data directory
 # with BENCH_DATA_DIR=<dir> (see scripts/bench.sh).

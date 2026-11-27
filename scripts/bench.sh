@@ -112,3 +112,10 @@ for run in 1 2; do
   done
 done
 rm -f "$OUT"
+
+# The goals of the terminal interface (specifications/tui.md, section 2): the
+# first list after `hello`, and a navigation key redrawn, on this mailbox.
+print
+print "Terminal interface:"
+NM_BENCH_DATA_DIR=$DIR cargo test --release --features nm-signing/dev-unverified --quiet \
+  --manifest-path "$ROOT/Cargo.toml" -p nm-tui --test bench -- --ignored --nocapture 2>&1 | grep -E "after hello|navigation key|panicked|goal"

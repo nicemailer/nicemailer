@@ -8,11 +8,19 @@
 # the tests can run while someone works.
 #
 # Usage: scripts/tui-test.sh [scenario.tuiscript...]   (default: all)
-# Results and snapshots: target/tui-test/<scenario>/
+# Results and snapshots: target/tui-test/<run>/<scenario>/, the last run also
+# at target/tui-test/latest.
+#
+# Nothing is deleted (specifications/tui.md, section 11: never a deletion
+# from a variable): each run writes into a directory of its own, and the
+# temporary data directories are fresh ones made by mktemp in /tmp, which
+# macOS empties by itself.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-OUT="$ROOT/target/tui-test"
+mkdir -p "$ROOT/target/tui-test"
+OUT=$(mktemp -d "$ROOT/target/tui-test/run-$(date +%Y%m%d-%H%M%S).XXXX")
+ln -sfn "$OUT" "$ROOT/target/tui-test/latest"
 
 # Unsigned development binaries: the signature checks are relaxed at compile
 # time (crates/nm-signing, feature dev-unverified).
@@ -23,8 +31,6 @@ CLI="$ROOT/target/release/nicemailer"
 CORE="$ROOT/target/release/nicemailer-core"
 TUI="$ROOT/target/release/nicemailer-tui"
 
-rm -rf "$OUT"
-mkdir -p "$OUT"
 
 scripts=("$@")
 if [ ${#scripts[@]} -eq 0 ]; then scripts=("$ROOT"/crates/nm-tui/tests/scenarios/*.tuiscript); fi
@@ -41,8 +47,7 @@ for script in "${scripts[@]}"; do
         continue
     fi
     script=$(cd "$(dirname "$script")" && pwd)/$(basename "$script")
-    # A fresh temporary directory, created by mktemp and removed only through
-    # this script's own variable, never from an expanded one.
+    # A fresh temporary directory, made by mktemp, never emptied nor removed.
     dir=$(mktemp -d /tmp/nmtui.XXXXXX)
     mkdir -p "$OUT/$name"
     # A fake editor for the scenarios that reply: it appends a known line to
@@ -64,26 +69,29 @@ EOS
     NICEMAILER_DATA_DIR="$dir" NICEMAILER_CONFIG="$dir/config.toml" NICEMAILER_FAKE_NETWORK=1 \
         "$CORE" 2>"$dir/core.log" &
     core_pid=$!
-    cleanup() {
+    stop_core() {
         kill -INT "$core_pid" 2>/dev/null || true
         wait "$core_pid" 2>/dev/null || true
-        [ -n "$dir" ] && rm -rf "$dir"
     }
-    trap cleanup EXIT
+    trap stop_core EXIT
     # Wait for the socket (a first start may migrate an older database).
     for _ in $(seq 1 300); do [ -S "$dir/core.sock" ] && break; sleep 0.2; done
     if [ ! -S "$dir/core.sock" ]; then
         echo "FAIL $name: the core did not start: $(cat "$dir/core.log")"
         failed=1
+        stop_core
+        trap - EXIT
         continue
     fi
-    if NM_TUI_SNAPSHOT_DIR="$OUT/$name" EDITOR="$dir/fake-editor.sh" "$TUI" --script "$script" --data-dir "$dir"; then
+    # The fake editor, and no other: `VISUAL` comes before `EDITOR`, and the
+    # user's own (`code --wait`…) must never open on their screen.
+    if env -u VISUAL NM_TUI_SNAPSHOT_DIR="$OUT/$name" EDITOR="$dir/fake-editor.sh" "$TUI" --script "$script" --data-dir "$dir"; then
         echo "PASS $name"
     else
         echo "FAIL $name"
         failed=1
     fi
-    cleanup
+    stop_core
     trap - EXIT
 done
 exit "$failed"
