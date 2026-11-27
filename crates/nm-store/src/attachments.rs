@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use mail_parser::{MessageParser, MessagePart};
 use nm_api::{AttachmentKind, AttachmentView};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::OptionalExtension;
 
 use crate::raw::{Hash, RawStore, hex};
 use crate::{Result, Store, StoreError};
@@ -27,70 +27,21 @@ use crate::{Result, Store, StoreError};
 /// section 3; the threshold is fixed, not a setting — section 13).
 pub const SMALL_IMAGE_BYTES: i64 = 20_480;
 
-/// The SQL condition of "an image shown in the HTML body (`cid:`)", the same
-/// rule as `thread_attachments` below, so the Files screen and the tiles
-/// under a message never diverge (`fichiers.md`, section 3): an inline part
-/// whose `cid:` the sanitized HTML of its message shows. `instr` is the SQL
-/// `contains`, on the stored `html_sanitized`.
-pub(crate) const IN_BODY_SQL: &str =
-    "a.is_inline = 1 AND a.content_id IS NOT NULL AND EXISTS (SELECT 1 FROM message_body b WHERE b.message_id = a.message_id AND instr(b.html_sanitized, 'cid:' || a.content_id) > 0)";
+/// The SQL condition of "an image shown in the HTML body (`cid:`)", on the
+/// attachment alias `a`: the same rule as `thread_attachments` below, so the
+/// Files screen and the tiles under a message never diverge (`fichiers.md`,
+/// section 3): an inline part whose `cid:` the sanitized HTML of its message
+/// shows. `instr` is the SQL `contains`, on the stored `html_sanitized`. The
+/// alias is a parameter: the Files query tests it on the listed row and on
+/// the older occurrences of its file (`attachment_list.rs`).
+pub(crate) fn in_body_sql(a: &str) -> String {
+    format!(
+        "{a}.is_inline = 1 AND {a}.content_id IS NOT NULL AND EXISTS (SELECT 1 FROM message_body b WHERE b.message_id = {a}.message_id AND instr(b.html_sanitized, 'cid:' || {a}.content_id) > 0)"
+    )
+}
 
 /// The SQL condition of a small image (`fichiers.md`, section 3).
 pub(crate) const SMALL_IMAGE_SQL: &str = "a.kind = 'image' AND coalesce(a.size, 0) < 20480";
-
-/// Marks as `is_repeat = 1` every attachment whose file an older message
-/// already brought: the same message in another folder (same `link_key`), or
-/// the same conversation with the same name, type and size (`fichiers.md`,
-/// section 3, the rule of `s a`; the kept row is the oldest occurrence, so
-/// "aller au mail" leads to the message that brought the file). One
-/// set-based statement, used by the version 17 migration; at ingestion the
-/// same rule is checked per attachment (`is_repeat`), where only the rows of
-/// one message are new.
-pub(crate) fn fill_is_repeat(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
-        "UPDATE attachment SET is_repeat = 1 WHERE EXISTS (
-           SELECT 1 FROM attachment a2
-             JOIN message m2 ON m2.id = a2.message_id
-             JOIN message m ON m.id = attachment.message_id
-            WHERE (m2.link_key IS NOT NULL AND m2.link_key = m.link_key
-                   OR (m2.thread_id IS NOT NULL AND m2.thread_id = m.thread_id
-                       AND coalesce(a2.filename, '') = coalesce(attachment.filename, '')
-                       AND a2.mime_type = attachment.mime_type
-                       AND coalesce(a2.size, -1) = coalesce(attachment.size, -1)))
-              AND (m2.date_received, m2.id) < (m.date_received, m.id)
-         )",
-    )?;
-    Ok(())
-}
-
-/// Whether the file of `filename` / `mime_type` / `size`, attached to the
-/// message `message_id`, was already brought by an older message: the same
-/// rule as `fill_is_repeat`, checked for the one new row at ingestion
-/// (`insert.rs`, `insert_body`).
-pub(crate) fn is_repeat(
-    conn: &Connection,
-    message_id: i64,
-    filename: Option<&str>,
-    mime_type: &str,
-    size: Option<i64>,
-) -> Result<bool> {
-    let repeat: i64 = conn.query_row(
-        "SELECT EXISTS (
-           SELECT 1 FROM attachment a2
-             JOIN message m2 ON m2.id = a2.message_id
-             JOIN message m ON m.id = ?1
-            WHERE (m2.link_key IS NOT NULL AND m2.link_key = m.link_key
-                   OR (m2.thread_id IS NOT NULL AND m2.thread_id = m.thread_id
-                       AND coalesce(a2.filename, '') = coalesce(?2, '')
-                       AND a2.mime_type = ?3
-                       AND coalesce(a2.size, -1) = coalesce(?4, -1)))
-              AND (m2.date_received, m2.id) < (m.date_received, m.id)
-         )",
-        rusqlite::params![message_id, filename, mime_type, size],
-        |r| r.get(0),
-    )?;
-    Ok(repeat == 1)
-}
 
 /// Directory of the extracted files, under the data directory.
 pub const ATTACHMENTS_DIR: &str = "attachments.noindex";

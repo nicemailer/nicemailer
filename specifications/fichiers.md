@@ -34,7 +34,7 @@ Les mails de l'utilisateur (Envoyés) sont listés quand le périmètre les cont
 
 Sont exclus :
 - **les images affichées dans le corps HTML** (`cid:`) : même règle que les dalles (`ui.md`, « Pièces jointes »). Une image « intégrée » qu'aucun HTML n'affiche reste listée. Cette règle est appliquée par le noyau, au même endroit que pour `MessageView.attachments`, pour que l'écran et les dalles ne divergent jamais ;
-- **les doublons** : un même fichier rejoint à une réponse (même conversation, même nom, même type, même taille), ou le même message présent dans plusieurs dossiers (même `link_key`), ne donne qu'une ligne. C'est la règle de `s a`. La ligne gardée est **la plus ancienne occurrence** : celle du message qui a apporté le fichier. C'est donc à ce message que mène « aller au mail » ;
+- **les doublons** : un même fichier rejoint à une réponse (même conversation, même nom, même type, même taille), ou le même message présent dans plusieurs dossiers ou plusieurs comptes (même `link_key`), ne donne qu'une ligne. C'est la règle de `s a`. La ligne gardée est **la plus ancienne occurrence listée** : celle du message qui a apporté le fichier, si ce message est lui-même dans la liste. C'est donc à ce message que mène « aller au mail ». Une occurrence plus ancienne qui n'est pas listée (hors du périmètre, ou qui ne satisfait pas les critères) ne cache rien (précisé le 27 novembre 2026) : un fichier qu'on a envoyé puis qu'on reçoit rejoint à la réponse apparaît dans l'Inbox ; avec « De : bob », le fichier que Bob a rejoint apparaît, même si Alice l'avait envoyé avant lui ; la vue d'un seul compte liste ses propres copies ;
 - **les petites images** : `image/*` de moins de 20 480 octets (logos, icônes de signature). Une photo ou une capture d'écran reste visible. L'attribut « petites images » les réaffiche. Tant que des petites images sont cachées, la ligne d'aide de l'écran le dit, avec leur nombre (« 37 petites images masquées · f pour les afficher » ; au-delà de 999, « 999+ »).
 
 Un mail dont le corps n'est pas encore téléchargé n'a pas encore de pièces jointes connues (la table `attachment` se remplit avec le corps). Ses fichiers apparaissent dès que le corps arrive (section 9). Pendant la première synchronisation, la barre de statut dit déjà où elle en est (`ui.md`, « Avancement de la synchronisation »).
@@ -109,7 +109,7 @@ Résultat : `items: Vec<AttachmentRow>`, `next_cursor`, `hidden_small_images: u3
 **Vitesse** (`architecture.md`, « Pagination partout ») :
 - objectif : première page en moins de 50 ms avec le tri par date sur une base de 100 000 pièces jointes, en moins de 300 ms avec les autres tris. Un test de performance dans `nm-store` le vérifie sur une base générée ;
 - le tri par date parcourt les messages dans l'ordre d'un index de date et s'arrête après `limit` lignes. Les autres tris peuvent demander un index sur `attachment` (`size`, nom normalisé) : à ajouter par migration (`docs/migrations.md`) si l'objectif n'est pas atteint ;
-- les doublons (section 3) ne doivent pas être recalculés par une fenêtre SQL sur tout le périmètre à chaque page. Solution conseillée : une colonne `first_of` (ou un drapeau `is_repeat`) calculée à l'ingestion du corps, pour que la requête n'ait plus qu'à filtrer ;
+- les doublons (section 3) ne sont pas recalculés par une fenêtre SQL sur tout le périmètre à chaque page. Ils ne sont pas non plus stockés : un drapeau calculé à l'ingestion du corps (essayé d'abord) est faux quand les corps arrivent du plus récent au plus ancien (première synchronisation), cache le fichier quand l'occurrence la plus ancienne n'est pas listée, et reste faux après la suppression de cette occurrence ou la fusion de deux conversations. Pour chaque ligne candidate, la requête cherche les autres occurrences du même fichier par l'index `idx_attachment_file` (taille, type, nom ; en général la ligne seule) et vérifie si l'une, plus ancienne, est listée ;
 - la catégorie (`kind`) est stockée dans `attachment` à l'ingestion (migration, avec un rattrapage des lignes existantes), pour que le filtre Type… utilise une colonne et non une fonction sur `mime_type` et le nom.
 
 **Événements.** L'écran recharge sa page dans les mêmes cas que la liste de mails (`evenements.md`) : arrivée d'un message ou de son corps, déplacement, suppression, changement de tag. Le curseur reste sur la même pièce jointe (`attachment_id`). Si elle n'est plus dans le périmètre, il va à la suivante.
@@ -134,7 +134,7 @@ Dans la même modification :
 **Noyau (Rust)** :
 - périmètre : dossier, Work, All Mail, Everything, vue « all », liste d'un tag, d'un groupe, d'un contact ;
 - un critère qui porte sur le message : dans une conversation d'Alice et Bob, « De : alice » ne donne que les fichiers d'Alice ;
-- exclusions : image `cid:` affichée exclue, image intégrée non affichée gardée, doublon dans une réponse gardé une seule fois sur la plus ancienne occurrence, même message dans deux dossiers, petites images cachées puis réaffichées, et le compte `hidden_small_images` ;
+- exclusions : image `cid:` affichée exclue, image intégrée non affichée gardée, doublon dans une réponse gardé une seule fois sur la plus ancienne occurrence quel que soit l'ordre d'arrivée des corps, même message dans deux dossiers ou deux comptes, occurrence plus ancienne hors du périmètre ou supprimée, conversations fusionnées, petites images cachées puis réaffichées, et le compte `hidden_small_images` ;
 - filtres `name` (casse, accents), `kinds` et `not_kinds` ;
 - chaque tri dans les deux sens, stabilité entre pages, curseur refusé avec un autre tri ;
 - catégories : les cas de `AttachmentDisplayTests` passés en Rust ;
@@ -158,7 +158,7 @@ Dans la même modification :
 
 Ces points n'ont pas été tranchés explicitement. La spec retient l'option indiquée :
 - retirer la pastille du dossier mène à All Mail de la vue, pas à Everything ;
-- un doublon est gardé sur sa plus ancienne occurrence ;
+- un doublon est gardé sur sa plus ancienne occurrence listée ;
 - le seuil des petites images est 20 Ko, en dur (pas de réglage dans `config.toml`) ;
 - la catégorie passe de l'app au noyau ;
 - le tri n'est pas gardé après un relancement.

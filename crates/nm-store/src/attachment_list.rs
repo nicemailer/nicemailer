@@ -2,11 +2,12 @@
 //! page of the attachments of the current list of mails, with its perimeter
 //! (the same as `list_threads`), its filters, its exclusions and its sort.
 //!
-//! The exclusions and the duplicates are not recomputed by the query: the
-//! `attachment` table carries what ingestion computed (`kind`, `name_norm`,
-//! `is_repeat`), and the image shown in the HTML body is the same rule as
-//! `attachments.rs::thread_attachments` (`IN_BODY_SQL`), so the screen and
-//! the tiles under a message never diverge.
+//! The category and the folded name are columns ingestion computed (`kind`,
+//! `name_norm`), so the query filters and sorts on them. The image shown in
+//! the HTML body is the same rule as `attachments.rs::thread_attachments`
+//! (`in_body_sql`), so the screen and the tiles under a message never
+//! diverge. The duplicates are decided by the query, relative to what is
+//! listed (`first_occurrence_sql`).
 //!
 //! The sort by date walks the messages in the order of
 //! `idx_message_received` and stops after `limit` rows; the other sorts walk
@@ -17,7 +18,7 @@
 use nm_api::{AttachmentKind, AttachmentRow, AttachmentSort, ThreadFilter, fold_name};
 use rusqlite::types::Value;
 
-use crate::attachments::{IN_BODY_SQL, SMALL_IMAGE_SQL};
+use crate::attachments::{SMALL_IMAGE_SQL, in_body_sql};
 use crate::queries::{address_condition, fts_phrase, fts_words, is_literal, literal_condition};
 use crate::{Result, Store, StoreError};
 
@@ -38,31 +39,95 @@ pub enum AttachmentScope {
 }
 
 /// The SQL condition of the perimeter, on the message alias `m` and the
-/// folder alias `f`. The folder ids and the account id are bound parameters
-/// or integers from the store: no client text is written into the SQL.
-fn scope_sql(scope: &AttachmentScope, bind: &mut dyn FnMut(Value) -> String) -> String {
+/// folder alias `f` (those of the listed row, or of an older occurrence of
+/// its file, `first_occurrence_sql`). The folder ids and the account id are
+/// bound parameters or integers from the store: no client text is written
+/// into the SQL.
+fn scope_sql(scope: &AttachmentScope, m: &str, f: &str, bind: &mut dyn FnMut(Value) -> String) -> String {
     match scope {
         AttachmentScope::Folders(ids) => {
             let set = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-            format!("m.folder_id IN ({set})")
+            format!("{m}.folder_id IN ({set})")
         }
         AttachmentScope::Everything(account) => {
             let a = bind(account.map(Value::Integer).unwrap_or(Value::Null));
-            format!("({a} IS NULL OR m.account_id = {a})")
+            format!("({a} IS NULL OR {m}.account_id = {a})")
         }
         AttachmentScope::AllMail(account) => {
             let a = bind(account.map(Value::Integer).unwrap_or(Value::Null));
-            format!("coalesce(f.role, '') NOT IN ('d','x','b') AND ({a} IS NULL OR m.account_id = {a})")
+            format!("coalesce({f}.role, '') NOT IN ('d','x','b') AND ({a} IS NULL OR {m}.account_id = {a})")
         }
         AttachmentScope::Work(account) => {
             let a = bind(account.map(Value::Integer).unwrap_or(Value::Null));
-            format!("f.role IN ('i','t','w') AND ({a} IS NULL OR m.account_id = {a})")
+            format!("{f}.role IN ('i','t','w') AND ({a} IS NULL OR {m}.account_id = {a})")
         }
     }
 }
 
-/// The SQL conditions of the attribute filters, applied to the message `m`
-/// that carries the attachment (`fichiers.md`, section 3): the criteria
+/// What makes an attachment a row of the list, before the duplicates and
+/// the screen's own filters: not an image of the HTML body (`in_body_sql`),
+/// in the perimeter, and on a message that satisfies the criteria itself
+/// (`fichiers.md`, section 3). `a`, `m`, `f` are the aliases of the
+/// attachment, its message and its folder.
+fn listed_sql(
+    scope: &AttachmentScope,
+    filter: &ThreadFilter,
+    tags: &crate::queries::TagIds,
+    (a, m, f): (&str, &str, &str),
+    bind: &mut dyn FnMut(Value) -> String,
+) -> String {
+    let mut sql = format!("NOT ({}) AND {}", in_body_sql(a), scope_sql(scope, m, f, bind));
+    sql.push_str(&filter_sql(filter, tags, m, bind));
+    sql
+}
+
+/// The duplicates (`fichiers.md`, section 3): the row is kept only if no
+/// older occurrence of its file is itself listed. An occurrence is the same
+/// file (same size, type and name) on the same message (two identical
+/// parts), in the same conversation (attached again to a reply), or on a
+/// copy of the message (same `link_key`: another folder, another account);
+/// "older" is by the reception date of its message, then the ids, so that
+/// exactly one occurrence is kept: the one of the message that brought the
+/// file, which "aller au mail" opens.
+///
+/// Why at query time, not a flag stored at ingestion: whether a file is a
+/// repeat depends on what is listed. A flag computed when the body arrives
+/// is wrong when the bodies come newest first (the first synchronization,
+/// `bodies_missing`), hides the file when its oldest occurrence is outside
+/// the perimeter (sent by the user, in another folder or account, from
+/// another sender than the one filtered), and stays wrong after the oldest
+/// occurrence is deleted or two conversations are merged. Here nothing is
+/// stored: the check reads the few rows of `idx_attachment_file` with the
+/// same size, type and name — usually the row itself — and tests the
+/// perimeter and the criteria on each.
+///
+/// The screen's own filters (`/`, Type…, small images) need not be tested on
+/// the occurrence: the same name, type and size give the same folded name,
+/// the same category and the same smallness.
+fn first_occurrence_sql(
+    scope: &AttachmentScope,
+    filter: &ThreadFilter,
+    tags: &crate::queries::TagIds,
+    bind: &mut dyn FnMut(Value) -> String,
+) -> String {
+    // `IS` rather than `=`: a file without name (NULL) is the same file as
+    // another without name, and SQLite uses the index for `IS` too.
+    format!(
+        "NOT EXISTS (SELECT 1 FROM attachment pa
+               JOIN message pm ON pm.id = pa.message_id
+               JOIN folder pf ON pf.id = pm.folder_id
+              WHERE pa.size IS a.size AND pa.mime_type = a.mime_type AND pa.filename IS a.filename
+                AND pa.id <> a.id
+                AND (pm.id = m.id OR pm.thread_id = m.thread_id OR pm.link_key = m.link_key)
+                AND (pm.date_received, pm.id, pa.id) < (m.date_received, m.id, a.id)
+                AND {})",
+        listed_sql(scope, filter, tags, ("pa", "pm", "pf"), bind)
+    )
+}
+
+/// The SQL conditions of the attribute filters, applied to the message (alias
+/// `m`: the listed row's message, or an older occurrence's) that carries the
+/// attachment (`fichiers.md`, section 3): the criteria
 /// that apply to a message are tested on the message — with « De : alice »,
 /// the files Bob attached in the same thread do not appear — and the ones
 /// that only apply to the conversation (conversation or single mail,
@@ -71,18 +136,18 @@ fn scope_sql(scope: &AttachmentScope, bind: &mut dyn FnMut(Value) -> String) -> 
 ///
 /// Each condition is a set of message ids computed once, or a test on the row
 /// itself: never a subquery run for each row of the list.
-fn filter_sql(f: &ThreadFilter, tags: &crate::queries::TagIds, bind: &mut dyn FnMut(Value) -> String) -> String {
+fn filter_sql(f: &ThreadFilter, tags: &crate::queries::TagIds, m: &str, bind: &mut dyn FnMut(Value) -> String) -> String {
     let mut sql = String::new();
-    let member = |yes: bool, set: &str| format!(" AND m.id {} ({set})", if yes { "IN" } else { "NOT IN" });
+    let member = |yes: bool, set: &str| format!(" AND {m}.id {} ({set})", if yes { "IN" } else { "NOT IN" });
     // Read, flagged, with attachments: columns of the message itself.
     if let Some(seen) = f.seen {
-        sql.push_str(&format!(" AND m.is_seen = {}", if seen { 1 } else { 0 }));
+        sql.push_str(&format!(" AND {m}.is_seen = {}", if seen { 1 } else { 0 }));
     }
     if let Some(yes) = f.flagged {
-        sql.push_str(&format!(" AND m.is_flagged = {}", if yes { 1 } else { 0 }));
+        sql.push_str(&format!(" AND {m}.is_flagged = {}", if yes { 1 } else { 0 }));
     }
     if let Some(yes) = f.attachments {
-        sql.push_str(&format!(" AND m.has_attachments = {}", if yes { 1 } else { 0 }));
+        sql.push_str(&format!(" AND {m}.has_attachments = {}", if yes { 1 } else { 0 }));
     }
     // From, and To / Cc: the address set, as in `filter_clause`, but on the
     // message. `coalesce(…, 0)` keeps a message without sender in a "not
@@ -96,10 +161,10 @@ fn filter_sql(f: &ThreadFilter, tags: &crate::queries::TagIds, bind: &mut dyn Fn
         Some(format!("SELECT id FROM address WHERE {}", ors.join(" OR ")))
     };
     if let Some(ids) = address_set(&f.from, bind) {
-        sql.push_str(&format!(" AND coalesce(m.from_address_id, 0) IN ({ids})"));
+        sql.push_str(&format!(" AND coalesce({m}.from_address_id, 0) IN ({ids})"));
     }
     if let Some(ids) = address_set(&f.not_from, bind) {
-        sql.push_str(&format!(" AND coalesce(m.from_address_id, 0) NOT IN ({ids})"));
+        sql.push_str(&format!(" AND coalesce({m}.from_address_id, 0) NOT IN ({ids})"));
     }
     let recipients = |ids: String| {
         format!(
@@ -147,11 +212,11 @@ fn filter_sql(f: &ThreadFilter, tags: &crate::queries::TagIds, bind: &mut dyn Fn
     // Mail date…: on the message, the column the index holds.
     if let Some(after) = f.mail_after {
         let p = bind(Value::Integer(after));
-        sql.push_str(&format!(" AND m.date_received >= {p}"));
+        sql.push_str(&format!(" AND {m}.date_received >= {p}"));
     }
     if let Some(before) = f.mail_before {
         let p = bind(Value::Integer(before));
-        sql.push_str(&format!(" AND m.date_received < {p}"));
+        sql.push_str(&format!(" AND {m}.date_received < {p}"));
     }
     // Tags: a message carries the keyword of one of the tags named (`tag_ids`
     // resolved them, in every account).
@@ -225,33 +290,33 @@ fn filter_sql(f: &ThreadFilter, tags: &crate::queries::TagIds, bind: &mut dyn Fn
     if let Some(yes) = f.conversation {
         let op = if yes { ">" } else { "=" };
         sql.push_str(&format!(
-            " AND EXISTS (SELECT 1 FROM thread t WHERE t.id = m.thread_id AND t.message_count {op} 1)"
+            " AND EXISTS (SELECT 1 FROM thread t WHERE t.id = {m}.thread_id AND t.message_count {op} 1)"
         ));
     }
     if let Some(after) = f.after {
         let p = bind(Value::Integer(after));
-        sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM thread t WHERE t.id = m.thread_id AND t.date_last_received >= {p})"));
+        sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM thread t WHERE t.id = {m}.thread_id AND t.date_last_received >= {p})"));
     }
     if let Some(before) = f.before {
         let p = bind(Value::Integer(before));
-        sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM thread t WHERE t.id = m.thread_id AND t.date_last_received < {p})"));
+        sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM thread t WHERE t.id = {m}.thread_id AND t.date_last_received < {p})"));
     }
     if let Some(yes) = f.answered {
         let set = "SELECT thread_id FROM message WHERE is_answered = 1 AND thread_id IS NOT NULL
                    UNION ALL
                    SELECT sm.thread_id FROM folder sf CROSS JOIN message sm ON sm.folder_id = sf.id
                     WHERE sf.role = 'sent' AND sm.in_reply_to IS NOT NULL AND sm.thread_id IS NOT NULL";
-        sql.push_str(&format!(" AND coalesce(m.thread_id, 0) {}IN ({set})", if yes { "" } else { "NOT " }));
+        sql.push_str(&format!(" AND coalesce({m}.thread_id, 0) {}IN ({set})", if yes { "" } else { "NOT " }));
     }
     if let Some(yes) = f.human {
         sql.push_str(&format!(
-            " AND EXISTS (SELECT 1 FROM thread t WHERE t.id = m.thread_id AND t.has_person = {})",
+            " AND EXISTS (SELECT 1 FROM thread t WHERE t.id = {m}.thread_id AND t.has_person = {})",
             if yes { 1 } else { 0 }
         ));
     }
     if !f.thread_ids.is_empty() {
         let ids = f.thread_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-        sql.push_str(&format!(" AND m.thread_id IN ({ids})"));
+        sql.push_str(&format!(" AND {m}.thread_id IN ({ids})"));
     }
     sql
 }
@@ -264,7 +329,11 @@ fn sort_sql(sort: AttachmentSort) -> (&'static str, char) {
         AttachmentSort::Date => ("m.date_received", 'd'),
         AttachmentSort::Name => ("a.name_norm", 'n'),
         AttachmentSort::Sender => ("lower(coalesce(ad.name, m.from_name, m.from_addr))", 's'),
-        AttachmentSort::Size => ("coalesce(a.size, 0)", 'z'),
+        // `a.size` itself, not `coalesce(a.size, 0)`: an expression would
+        // keep SQLite from walking `idx_attachment_size`, and it would sort
+        // the whole table. Ingestion always writes the size, and the
+        // version 17 migration set the old NULLs to 0.
+        AttachmentSort::Size => ("a.size", 'z'),
         AttachmentSort::Kind => ("a.kind", 'k'),
     }
 }
@@ -312,64 +381,50 @@ impl Store {
         let tags = self.tag_ids(filter)?;
         // The WHERE shared by the page query and the count of the hidden
         // small images: everything but the sort, the cursor and the limit.
+        // `small`: `Some(false)` leaves the small images out, `Some(true)`
+        // keeps only them (the count), `None` takes both.
+        let where_for = |small: Option<bool>, bind: &mut dyn FnMut(Value) -> String| -> String {
+            let mut sql = listed_sql(scope, filter, &tags, ("a", "m", "f"), bind);
+            sql.push_str(&format!(" AND {}", first_occurrence_sql(scope, filter, &tags, bind)));
+            match small {
+                Some(false) => sql.push_str(&format!(" AND NOT ({SMALL_IMAGE_SQL})")),
+                Some(true) => sql.push_str(&format!(" AND ({SMALL_IMAGE_SQL})")),
+                None => {}
+            }
+            if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
+                // The name filter matches the folded name: fold the typed
+                // text the same way (`fold_name`), so case and accents do not
+                // matter. `%` and `_` are LIKE wildcards: escaped.
+                let folded = fold_name(n);
+                let pattern = format!("%{}%", folded.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+                let p = bind(Value::Text(pattern));
+                sql.push_str(&format!(" AND a.name_norm LIKE {p} ESCAPE '\\'"));
+            }
+            // The categories are the enum's own strings, not client text.
+            if !kinds.is_empty() {
+                let list = kinds.iter().map(|k| format!("'{}'", k.as_str())).collect::<Vec<_>>().join(",");
+                sql.push_str(&format!(" AND a.kind IN ({list})"));
+            }
+            if !not_kinds.is_empty() {
+                let list = not_kinds.iter().map(|k| format!("'{}'", k.as_str())).collect::<Vec<_>>().join(",");
+                sql.push_str(&format!(" AND a.kind NOT IN ({list})"));
+            }
+            sql
+        };
+        // Rust note: each query numbers its own parameters from ?1, so each
+        // has its own `values` and its own `bind` closure pushing into it.
         let mut values: Vec<Value> = Vec::new();
-        let mut bind = |v: Value| -> String {
+        let where_sql = where_for(if small_images { None } else { Some(false) }, &mut |v: Value| -> String {
             values.push(v);
             format!("?{}", values.len())
-        };
-        let mut where_sql = String::from("a.is_repeat = 0");
-        // An image shown in the HTML body belongs to the body, not to the
-        // files (`IN_BODY_SQL`); an inline image no HTML shows stays listed.
-        where_sql.push_str(&format!(" AND NOT ({IN_BODY_SQL})"));
-        if !small_images {
-            where_sql.push_str(&format!(" AND NOT ({SMALL_IMAGE_SQL})"));
-        }
-        where_sql.push_str(&format!(" AND {}", scope_sql(scope, &mut bind)));
-        where_sql.push_str(&filter_sql(filter, &tags, &mut bind));
-        if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
-            // The name filter matches the folded name: fold the typed text
-            // the same way (`fold_name`), so case and accents do not matter.
-            // `%` and `_` are LIKE wildcards: escaped.
-            let folded = fold_name(n);
-            let pattern = format!("%{}%", folded.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-            let p = bind(Value::Text(pattern));
-            where_sql.push_str(&format!(" AND a.name_norm LIKE {p} ESCAPE '\\'"));
-        }
-        if !kinds.is_empty() {
-            let list = kinds.iter().map(|k| format!("'{}'", k.as_str())).collect::<Vec<_>>().join(",");
-            where_sql.push_str(&format!(" AND a.kind IN ({list})"));
-        }
-        if !not_kinds.is_empty() {
-            let list = not_kinds.iter().map(|k| format!("'{}'", k.as_str())).collect::<Vec<_>>().join(",");
-            where_sql.push_str(&format!(" AND a.kind NOT IN ({list})"));
-        }
+        });
         // The count of the hidden small images, over the same scope and
-        // filters, capped at 1 000 (`fichiers.md`, section 3). Its own
-        // parameter numbering, from ?1: the page query's values are already
-        // bound to its own numbers.
+        // filters, capped at 1 000 (`fichiers.md`, section 3).
         let mut count_values: Vec<Value> = Vec::new();
-        let mut count_bind = |v: Value| -> String {
+        let count_where = where_for(Some(true), &mut |v: Value| -> String {
             count_values.push(v);
             format!("?{}", count_values.len())
-        };
-        let mut count_where = String::from("a.is_repeat = 0");
-        count_where.push_str(&format!(" AND NOT ({IN_BODY_SQL})"));
-        count_where.push_str(&format!(" AND ({SMALL_IMAGE_SQL})"));
-        count_where.push_str(&format!(" AND {}", scope_sql(scope, &mut count_bind)));
-        count_where.push_str(&filter_sql(filter, &tags, &mut count_bind));
-        if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
-            let folded = fold_name(n);
-            let p = count_bind(Value::Text(format!("%{}%", folded.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))));
-            count_where.push_str(&format!(" AND a.name_norm LIKE {p} ESCAPE '\\'"));
-        }
-        if !kinds.is_empty() {
-            let list = kinds.iter().map(|k| format!("'{}'", k.as_str())).collect::<Vec<_>>().join(",");
-            count_where.push_str(&format!(" AND a.kind IN ({list})"));
-        }
-        if !not_kinds.is_empty() {
-            let list = not_kinds.iter().map(|k| format!("'{}'", k.as_str())).collect::<Vec<_>>().join(",");
-            count_where.push_str(&format!(" AND a.kind NOT IN ({list})"));
-        }
+        });
         let hidden: i64 = self.conn.query_row(
             &format!(
                 "SELECT count(*) FROM (
@@ -390,10 +445,10 @@ impl Store {
         let dir = if ascending { "ASC" } else { "DESC" };
         // The sort by date walks the messages in the order of
         // `idx_message_received` and, for each, its attachments through
-        // `idx_attachment_message`, stopping after the page. `CROSS JOIN`
-        // keeps that order: left free, the planner may start from
-        // `attachment` (whose partial indexes match `is_repeat = 0`) and sort
-        // the whole table. The other sorts start from `attachment` and walk
+        // `idx_attachment_cid` (whose first column is the message), stopping
+        // after the page. `CROSS JOIN` keeps that order: left free, the
+        // planner may start from an index of `attachment` and sort the whole
+        // table. The other sorts start from `attachment` and walk
         // the index of their sort key.
         let from = if sort == AttachmentSort::Date {
             "FROM message m
@@ -401,8 +456,8 @@ impl Store {
                JOIN folder f ON f.id = m.folder_id
                LEFT JOIN address ad ON ad.id = m.from_address_id"
         } else {
-            // Attachment first, so that the sort walks the partial index
-            // of the sort key (`idx_attachment_size`, `idx_attachment_name`…)
+            // Attachment first, so that the sort walks the index of the
+            // sort key (`idx_attachment_size`, `idx_attachment_name`…)
             // and stops after the page, instead of sorting the whole table.
             // `CROSS JOIN` keeps that order, as for the date sort above.
             "FROM attachment a

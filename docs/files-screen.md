@@ -17,7 +17,7 @@ One row per attachment, only for the messages that themselves satisfy the criter
 Excluded:
 
 - the images shown in the HTML body (`cid:`), the same rule as the attachment tiles — an "inline" image no HTML shows stays listed; the rule is applied by the core, in the same place as for `MessageView.attachments`, so the screen and the tiles never diverge;
-- duplicates: the same file attached to a reply (same conversation, same name, same type, same size), or the same message in several folders, gives one row, kept on its oldest occurrence — the message that brought the file, the one "go to the mail" opens;
+- duplicates: the same file attached to a reply (same conversation, same name, same type, same size), or the same message in several folders or accounts, gives one row, kept on its oldest occurrence in the list — the message that brought the file, the one "go to the mail" opens. An older occurrence that is not listed (outside the perimeter, or not matching the criteria) hides nothing: a file you sent and got back attached to the answer shows in the Inbox; with "From: bob", the file Bob attached shows even if Alice sent it first. The core decides it at query time, not when the body arrives, so the order in which the bodies are downloaded, a deleted mail or two conversations merged never leave a file hidden or listed twice;
 - small images: `image/*` under 20 KiB (logos, signature icons). While some are hidden, the help line says how many ("37 small images hidden · f to show them"; "999+" beyond 999).
 
 A mail whose body has not been downloaded yet has no known attachments; its files appear as soon as the body arrives.

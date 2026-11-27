@@ -441,30 +441,25 @@ fn to_16(conn: &Connection) -> Result<()> {
 }
 
 /// Version 17: the Files screen (`specifications/fichiers.md`, section 9):
-/// `attachment.kind` (the category, from the MIME type and the name),
+/// `attachment.kind` (the category, from the MIME type and the name) and
 /// `attachment.name_norm` (the name without case or accents, for the `/`
-/// filter and the name sort) and `attachment.is_repeat` (a duplicate of an
-/// older occurrence: same conversation with the same name, type and size,
-/// or the same message in another folder, same `link_key`), with the indexes
-/// the paginated query walks.
+/// filter and the name sort), with the indexes the paginated query walks.
 ///
 /// `kind` and `name_norm` are computed here in Rust because the accent
-/// folding is not a SQL function (`nm_api::fold_name`); `is_repeat` is one
-/// set-based statement, the same rule as the one computed at ingestion
-/// (`insert.rs`, `repeat_of`). The indexes are partial (`is_repeat = 0`):
-/// the Files screen lists only the kept occurrences, and the condition is
-/// written exactly as in the queries, so SQLite uses them.
+/// folding is not a SQL function (`nm_api::fold_name`). The indexes are
+/// created after the values are written: one sort of the finished column
+/// rather than an index updated row by row.
+///
+/// The duplicates (`fichiers.md`, section 3) are not stored: whether a file
+/// is a repeat depends on what is listed (an older occurrence outside the
+/// perimeter does not hide it), so `list_attachments` decides it, through
+/// `idx_attachment_file` (`attachment_list.rs`, `first_occurrence_sql`).
 fn to_17(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "ALTER TABLE attachment ADD COLUMN kind TEXT NOT NULL DEFAULT 'file'
              CHECK (kind IN ('image','pdf','text','spreadsheet','presentation','archive',
                              'audio','video','code','calendar','contact','mail','file'));
-         ALTER TABLE attachment ADD COLUMN name_norm TEXT;
-         ALTER TABLE attachment ADD COLUMN is_repeat INTEGER NOT NULL DEFAULT 0 CHECK (is_repeat IN (0,1));
-         CREATE INDEX idx_attachment_message ON attachment (message_id, id) WHERE is_repeat = 0;
-         CREATE INDEX idx_attachment_kind ON attachment (kind, id) WHERE is_repeat = 0;
-         CREATE INDEX idx_attachment_size ON attachment (size, id) WHERE is_repeat = 0;
-         CREATE INDEX idx_attachment_name ON attachment (name_norm, id) WHERE is_repeat = 0;",
+         ALTER TABLE attachment ADD COLUMN name_norm TEXT NOT NULL DEFAULT '';",
     )?;
     // The category and the normalized name of the rows already there.
     let rows: Vec<(i64, Option<String>, String)> = conn
@@ -477,7 +472,16 @@ fn to_17(conn: &Connection) -> Result<()> {
         let norm = nm_api::fold_name(filename.as_deref().unwrap_or(""));
         update.execute(params![id, kind.as_str(), norm])?;
     }
-    crate::attachments::fill_is_repeat(conn)?;
+    // The size sort walks `idx_attachment_size` on the column itself
+    // (`attachment_list.rs`, `sort_sql`): no row without a size. Ingestion
+    // always writes it; only rows of very old cores may lack it.
+    conn.execute_batch(
+        "UPDATE attachment SET size = 0 WHERE size IS NULL;
+         CREATE INDEX idx_attachment_kind ON attachment (kind, id);
+         CREATE INDEX idx_attachment_size ON attachment (size, id);
+         CREATE INDEX idx_attachment_name ON attachment (name_norm, id);
+         CREATE INDEX idx_attachment_file ON attachment (size, mime_type, filename);",
+    )?;
     Ok(())
 }
 

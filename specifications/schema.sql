@@ -631,25 +631,22 @@ CREATE TABLE attachment (
     kind         TEXT NOT NULL DEFAULT 'file'
                  CHECK (kind IN ('image','pdf','text','spreadsheet','presentation','archive',
                                  'audio','video','code','calendar','contact','mail','file')),
-    name_norm    TEXT,                    -- filename sans casse ni accents (nm_api::fold_name) :
+    name_norm    TEXT NOT NULL DEFAULT '', -- filename sans casse ni accents (nm_api::fold_name) :
                                           -- filtre `/` et tri par nom
-    is_repeat    INTEGER NOT NULL DEFAULT 0 CHECK (is_repeat IN (0,1)),
-                                          -- doublon d'une occurrence plus ancienne (même
-                                          -- conversation, même nom/type/taille, ou même
-                                          -- message dans un autre dossier : même link_key) ;
-                                          -- la ligne gardée est la plus ancienne
     UNIQUE (message_id, part_id)
 ) STRICT;
 
 CREATE INDEX idx_attachment_cid ON attachment (message_id, content_id);
--- (version 17) Écran Files : les pièces jointes retenues (non répétées) d'un
--- message, pour le tri par date qui parcourt les messages dans l'ordre d'un
--- index de date ; et les tris par catégorie, taille et nom, qui parcourent
--- `attachment` directement et rejoignent le message pour le périmètre.
-CREATE INDEX idx_attachment_message ON attachment (message_id, id) WHERE is_repeat = 0;
-CREATE INDEX idx_attachment_kind ON attachment (kind, id) WHERE is_repeat = 0;
-CREATE INDEX idx_attachment_size ON attachment (size, id) WHERE is_repeat = 0;
-CREATE INDEX idx_attachment_name ON attachment (name_norm, id) WHERE is_repeat = 0;
+-- (version 17) Écran Files : les tris par catégorie, taille et nom, qui
+-- parcourent `attachment` directement et rejoignent le message pour le
+-- périmètre ; et les autres occurrences d'un même fichier (même taille, type
+-- et nom), que la requête cherche pour ne garder que la plus ancienne des
+-- occurrences listées (fichiers.md, section 3, « doublons »). Le tri par date
+-- parcourt les messages et rejoint leurs pièces jointes par idx_attachment_cid.
+CREATE INDEX idx_attachment_kind ON attachment (kind, id);
+CREATE INDEX idx_attachment_size ON attachment (size, id);
+CREATE INDEX idx_attachment_name ON attachment (name_norm, id);
+CREATE INDEX idx_attachment_file ON attachment (size, mime_type, filename);
 
 -- ------------------------------------------------------------
 -- Désabonnement d'une liste (ui.md, « Désabonnement »), extrait à la

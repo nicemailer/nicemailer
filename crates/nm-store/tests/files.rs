@@ -139,10 +139,26 @@ JVBERi0xLjQK
 ";
 
 fn imported(account: &str) -> (tempfile::TempDir, Store) {
+    imported_from(MBOX, account)
+}
+
+/// `MBOX` with its mails in the reverse order: the newest is ingested first,
+/// as the synchronization downloads the bodies (`bodies_missing`: the most
+/// recent first).
+fn reversed_mbox() -> String {
+    let mut mails: Vec<String> = MBOX.split("\nFrom x ").map(str::to_string).collect();
+    for m in mails.iter_mut().skip(1) {
+        *m = format!("From x {m}");
+    }
+    mails.reverse();
+    mails.join("\n")
+}
+
+fn imported_from(mbox: &str, account: &str) -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let raw = RawStore::open(dir.path()).unwrap();
     let path = dir.path().join("a.mbox");
-    std::fs::write(&path, MBOX).unwrap();
+    std::fs::write(&path, mbox).unwrap();
     let store = Mutex::new(Store::open_in_memory().unwrap());
     let opts = ImportOptions {
         path,
@@ -278,11 +294,13 @@ fn a_criterion_on_the_message_applies_to_the_message() {
     let got = names(&all_pages(&store, &everything, &from_alice, None, &[], &[], true, AttachmentSort::Date, false, 50));
     // Same date for both files of the mail: the higher attachment id first.
     assert_eq!(got, ["icon.png", "devis.pdf"]);
-    // « De : bob » gives Bob's two mails' files; the duplicate devis.pdf of the
-    // reply is not listed twice (see the exclusions test).
+    // « De : bob » gives Bob's two mails' files, his copy of devis.pdf
+    // included: Alice's older occurrence is not listed, so it does not hide
+    // his (`fichiers.md`, section 3, the duplicates are relative to the
+    // list).
     let from_bob = ThreadFilter { from: vec!["bob".into()], ..Default::default() };
     let got = names(&all_pages(&store, &everything, &from_bob, None, &[], &[], true, AttachmentSort::Date, false, 50));
-    assert_eq!(got, ["photo.jpg", "notes.txt"]);
+    assert_eq!(got, ["photo.jpg", "notes.txt", "devis.pdf"]);
     // A thread-level criterion (conversation) lets every message of the
     // retained conversation qualify: « conversation » gives the two messages
     // of "Fil" (Alice's and Bob's files), not only the latest.
@@ -360,6 +378,90 @@ fn the_same_message_in_two_accounts_gives_one_row() {
     assert_eq!(names(&rows), ["Dévis final.pdf", "photo.jpg", "notes.txt", "devis.pdf"]);
     let account1: i64 = store.conn().query_row("SELECT min(id) FROM account", [], |r| r.get(0)).unwrap();
     assert!(rows.iter().all(|r| r.account_id == account1));
+    // The view of the second account alone lists its own copies: the older
+    // occurrences of the first account are outside the perimeter, so they
+    // hide nothing (a regression: they hid every file).
+    let account2: i64 = store.conn().query_row("SELECT max(id) FROM account", [], |r| r.get(0)).unwrap();
+    let rows = all_pages(&store, &AttachmentScope::Everything(Some(account2)), &f, None, &[], &[], false, AttachmentSort::Date, false, 50);
+    assert_eq!(names(&rows), ["Dévis final.pdf", "photo.jpg", "notes.txt", "devis.pdf"]);
+    assert!(rows.iter().all(|r| r.account_id == account2));
+}
+
+/// The message id of the mail of `subject`.
+fn message(store: &Store, subject: &str) -> i64 {
+    store.conn().query_row("SELECT id FROM message WHERE subject = ?1", [subject], |r| r.get(0)).unwrap()
+}
+
+/// The rows of devis.pdf in `rows`: their message ids.
+fn devis(rows: &[nm_api::AttachmentRow]) -> Vec<i64> {
+    rows.iter().filter(|r| r.filename.as_deref() == Some("devis.pdf")).map(|r| r.message_id).collect()
+}
+
+#[test]
+fn a_duplicate_is_found_whatever_the_order_the_bodies_arrived_in() {
+    // A regression: the duplicate was flagged when its body arrived, against
+    // the older bodies already there. The synchronization downloads the
+    // newest first, so Bob's reply came before Alice's mail, was not flagged,
+    // and devis.pdf was listed twice.
+    let (_dir, store) = imported_from(&reversed_mbox(), "t");
+    store.conn().execute("UPDATE attachment SET size = 30000 WHERE filename = 'photo.jpg'", []).unwrap();
+    let f = ThreadFilter::default();
+    let rows = all_pages(&store, &AttachmentScope::Everything(None), &f, None, &[], &[], false, AttachmentSort::Date, false, 50);
+    assert_eq!(names(&rows), ["Dévis final.pdf", "photo.jpg", "notes.txt", "devis.pdf"]);
+    // Kept on the oldest occurrence: Alice's mail, which brought the file.
+    assert_eq!(devis(&rows), [message(&store, "Fil")]);
+}
+
+#[test]
+fn a_duplicate_whose_older_occurrence_is_not_listed_is_listed() {
+    // A regression: the oldest occurrence was chosen in the whole base, so a
+    // file whose oldest occurrence was outside the list did not appear at
+    // all (a file sent by the user then attached again to the answer, in
+    // the Inbox; a message in two folders).
+    let (_dir, store) = fixture();
+    let f = ThreadFilter::default();
+    let archive = folder_id(&store, "archive");
+    let (alice, bob) = (message(&store, "Fil"), message(&store, "Re: Fil"));
+    // Alice's mail goes to another folder: the Archive lists Bob's copy.
+    let other: i64 = store.conn().query_row("SELECT id FROM folder WHERE id <> ?1 LIMIT 1", [archive], |r| r.get(0)).unwrap();
+    store.conn().execute("UPDATE message SET folder_id = ?2 WHERE id = ?1", [alice, other]).unwrap();
+    let rows = all_pages(&store, &AttachmentScope::Folders(vec![archive]), &f, None, &[], &[], false, AttachmentSort::Date, false, 50);
+    assert_eq!(devis(&rows), [bob], "the Archive alone: Bob's occurrence");
+    // Both folders: one row, on Alice's.
+    let rows = all_pages(&store, &AttachmentScope::Folders(vec![archive, other]), &f, None, &[], &[], false, AttachmentSort::Date, false, 50);
+    assert_eq!(devis(&rows), [alice], "both folders: the oldest occurrence");
+    // The small images follow the same rule in the count of the hidden ones:
+    // icon.png is only on Alice's mail, out of the Archive now.
+    let (_, _, hidden) = list(&store, &AttachmentScope::Folders(vec![archive]), &f, None, &[], &[], false, AttachmentSort::Date, false, None, 200);
+    assert_eq!(hidden, 0);
+}
+
+#[test]
+fn a_duplicate_comes_back_when_its_older_occurrence_is_deleted() {
+    // A regression: a stored flag stayed on the newer occurrence after the
+    // older one was deleted (expunged on the server), and the file vanished.
+    let (_dir, store) = fixture();
+    let f = ThreadFilter::default();
+    store.conn().execute("DELETE FROM message WHERE id = ?1", [message(&store, "Fil")]).unwrap();
+    let rows = all_pages(&store, &AttachmentScope::Everything(None), &f, None, &[], &[], false, AttachmentSort::Date, false, 50);
+    assert_eq!(devis(&rows), [message(&store, "Re: Fil")]);
+}
+
+#[test]
+fn the_duplicates_follow_the_conversations() {
+    // Two conversations merged later (a missing parent arrives, `insert.rs`)
+    // have their duplicates merged; apart, each keeps its file. Nothing is
+    // stored, so nothing has to be recomputed.
+    let (_dir, store) = fixture();
+    let f = ThreadFilter::default();
+    let (alice, bob) = (message(&store, "Fil"), message(&store, "Re: Fil"));
+    let thread: i64 = store.conn().query_row("SELECT thread_id FROM message WHERE id = ?1", [alice], |r| r.get(0)).unwrap();
+    store.conn().execute("UPDATE message SET thread_id = NULL WHERE id = ?1", [bob]).unwrap();
+    let rows = all_pages(&store, &AttachmentScope::Everything(None), &f, None, &[], &[], false, AttachmentSort::Date, false, 50);
+    assert_eq!(devis(&rows), [bob, alice], "apart: one row each, newest first");
+    store.conn().execute("UPDATE message SET thread_id = ?2 WHERE id = ?1", [bob, thread]).unwrap();
+    let rows = all_pages(&store, &AttachmentScope::Everything(None), &f, None, &[], &[], false, AttachmentSort::Date, false, 50);
+    assert_eq!(devis(&rows), [alice], "merged: one row, on the oldest occurrence");
 }
 
 #[test]
@@ -486,8 +588,8 @@ fn a_seeded_base_lists_files_and_the_performance_objective_holds() {
     let tx = conn.unchecked_transaction().unwrap();
     let mut ins = tx
         .prepare(
-            "INSERT INTO attachment (message_id, part_id, filename, mime_type, size, kind, name_norm, is_repeat)
-             VALUES (?1, ?2, ?3, 'application/pdf', ?4, 'pdf', ?5, 0)",
+            "INSERT INTO attachment (message_id, part_id, filename, mime_type, size, kind, name_norm)
+             VALUES (?1, ?2, ?3, 'application/pdf', ?4, 'pdf', ?5)",
         )
         .unwrap();
     let mut n = 0i64;
@@ -505,7 +607,7 @@ fn a_seeded_base_lists_files_and_the_performance_objective_holds() {
     drop(ins);
     tx.commit().unwrap();
     assert_eq!(
-        conn.query_row("SELECT count(*) FROM attachment WHERE is_repeat = 0", [], |r| r.get::<_, i64>(0)).unwrap(),
+        conn.query_row("SELECT count(*) FROM attachment", [], |r| r.get::<_, i64>(0)).unwrap(),
         100_000
     );
     let everything = AttachmentScope::Everything(None);

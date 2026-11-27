@@ -126,8 +126,8 @@ pub use rusqlite;
 /// 16: the pace of the logins learnt from each server (`account.login_*`,
 ///     `docs/sync.md`, "Pace of the connections").
 /// 17: the Files screen (`specifications/fichiers.md`): `attachment.kind`,
-///     `attachment.name_norm` and `attachment.is_repeat`, computed at
-///     ingestion, with their indexes.
+///     `attachment.name_norm`, computed at ingestion, with the indexes the
+///     paginated query walks.
 pub const SCHEMA_VERSION: i64 = 17;
 
 /// Full text of the schema, at the latest version. `include_str!` reads the
