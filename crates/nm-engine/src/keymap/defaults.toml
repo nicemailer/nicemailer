@@ -107,6 +107,7 @@ J = "files.mark_down"                          # mark and move down
 K = "files.mark_up"                            # mark and move up
 "shift-up" = "files.mark_up"                   # mark and move up
 v = "menu.view"                                # display: on Files, its sort block lists the columns (`fichiers.md`, section 5)
+s = "menu.save"                                # save: on Files, its rows are the files' ones — all the selected files, or as a zip (`fichiers.md`, section 7)
 
 [menu_navigation]
 down = "menu.next"                            # highlight the next row
@@ -218,6 +219,10 @@ p = "save.pdf"                                # as PDF
 P = "save.pdf_open"                           # as PDF, then open it
 i = "save.pdf_evidence"                       # as PDF with technical information
 I = "save.pdf_evidence_open"                  # as PDF with technical information, then open it
+# On the Files screen, the rows of the Save menu are the files' own ones
+# (`fichiers.md`, section 7); on the mail list they never show.
+f = "files.save_all"                          # Files: all the selected files
+z = "files.save_zip"                          # Files: the selected files as one zip
 
 [menu.view]
 # In four blocks, a gap between them (`ui.md`, menu `v`): the mail shown,

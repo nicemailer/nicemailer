@@ -138,6 +138,7 @@ enum Help {
                 line([.pickerAttributes], L("filter by attributes")),
                 line([.filesMarkDown, .filesMarkUp], L("mark and move"), arrows: .no),
                 line([.menuView], L("sort by a column"), suffix: "…"),
+                line([.menuSave], L("save"), suffix: "…"),
             ]))
         }
         // The menus of the user: their key, and their name.

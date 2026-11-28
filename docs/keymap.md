@@ -89,7 +89,7 @@ Each action can be bound in its context and in the contexts under it (`move.inbo
 | `mail` | `list.down`, `list.up`, `list.mark_down`, `list.mark_up`, `list.mark_all`, `list.half_page_down`, `list.half_page_up`, `message.next`, `message.previous`, `mail.open`, `reader.open_or_page_down`, `reader.page_down`, `reader.page_up`, `reader.toggle_all`, `reader.skip_quoted`, `sender.card_or_copy`, `sender.mails`, `mail.archive`, `mail.delete`, `mail.toggle_seen`, `mail.mark_seen`, `mail.toggle_flag`, `mail.unsubscribe`, `picker.links`, `picker.tag`, `picker.group`, `picker.search`, `picker.accounts`, `compose.reply_all`, `compose.reply_sender`, `compose.forward`, `compose.new`, `ai.menu`, `menu.move`, `menu.save`, `move.<folder>`, `save.*`, `view.*` |
 | `screen` | `screen.down`, `screen.up`, `screen.half_page_down`, `screen.half_page_up`, `screen.open`, `label.rename`, `label.delete` (Tags and Groups) |
 | `history` | `history.toggle_read`, `history.filter_source` |
-| `files` | `files.save`, `files.save_open`, `files.open_mail`, `files.preview`, `files.filter_name`, `files.mark_down`, `files.mark_up`; the sorts `files.sort_date`, `files.sort_name`, `files.sort_sender`, `files.sort_size`, `files.sort_kind` are in the menu `v` (`normal`) |
+| `files` | `files.save`, `files.save_open`, `files.open_mail`, `files.preview`, `files.filter_name`, `files.mark_down`, `files.mark_up`, `menu.save` (`s`); the sorts `files.sort_date`, `files.sort_name`, `files.sort_sender`, `files.sort_size`, `files.sort_kind` are in the menu `v` (`normal`), and `files.save_all` (`f`) and `files.save_zip` (`z`) in the menu `s` — on Files only |
 | `contacts` | `contacts.filter`, `contacts.decide_address`, `contacts.decide_domain`, `contacts.sender_kind` |
 | `menu_navigation` | `menu.next`, `menu.previous`, `menu.choose`, `menu.choose_alt` |
 | `picker` | `picker.next`, `picker.previous`, `picker.choose`, `picker.choose_alt` |
@@ -109,7 +109,7 @@ A table `[menu.<name>]` is a menu: its keys are the second keys, after the key t
 
 - `menu.move` (`m`): the move targets, only those allowed from the mail's folder;
 - `menu.goto` (`;`): the folders of the view, in their blocks, then the screens; the folder column shows the key each folder has here;
-- `menu.save` (`s`): `save.text` and `save.text_open` (and the other `save.*` with their `_open` variant) make one row: the variant's key on its right ("T: and open"), and ⌘-Return on the row runs it;
+- `menu.save` (`s`): `save.text` and `save.text_open` (and the other `save.*` with their `_open` variant) make one row: the variant's key on its right ("T: and open"), and ⌘-Return on the row runs it. On the Files screen, its rows are instead `f` `files.save_all` (all the selected files) and `z` `files.save_zip` (as one zip); the mail's `save.*` rows never show there, and the files' rows never show on the mail list;
 - `menu.view` (`v`).
 
 A menu shows each action once, with one key: a key given to an action in a menu **replaces** the default key of that action there, and the row keeps the place of the action, whatever its key (with `c = "goto.deleted"` and `C = "goto.contacts"`, Contacts stays among the screens). With `f = "move.todo"` in `[menu.move]`, the menu shows `f` for Todo where it showed `t`, and `t` no longer moves to Todo. A key already in the menu gets the new action (`b = "goto.drafts"` takes the `b` of Banned, which is left without a key), `"none"` removes a row, and an action the menu did not have is added at the end. A menu left without a row is refused.

@@ -170,6 +170,8 @@ enum KeyAction: String, CaseIterable {
     case filesSortSender = "files.sort_sender"
     case filesSortSize = "files.sort_size"
     case filesSortKind = "files.sort_kind"
+    case filesSaveAll = "files.save_all"
+    case filesSaveZip = "files.save_zip"
     case contactsFilter = "contacts.filter"
     case contactsDecideAddress = "contacts.decide_address"
     case contactsDecideDomain = "contacts.decide_domain"
@@ -345,6 +347,8 @@ enum KeyAction: String, CaseIterable {
         case .filesSortSender: return L("From / To")
         case .filesSortSize: return L("Size")
         case .filesSortKind: return L("Type")
+        case .filesSaveAll: return L("all the selected files")
+        case .filesSaveZip: return L("as a zip archive")
         case .listDown: return L("next mail")
         case .listUp: return L("previous mail")
         case .listMarkDown: return L("mark and move down")

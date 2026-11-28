@@ -364,14 +364,17 @@ struct StatusBarView: View {
 
     /// Whether the block `name` has something to show now: no account
     /// block with a single account, no attributes off a list of mail, no
-    /// `m` and `s` in Quarantine (its targets are at the right end).
+    /// `m` and `s` in Quarantine (its targets are at the right end). On the
+    /// Files screen too, `s` opens the Save menu (its files rows,
+    /// `fichiers.md`, section 7): the block shows its icon there.
     private func draws(_ name: String) -> Bool {
         switch name {
         case "folder", "help": true
         case "account": listsMail && model.listFilter == nil && controller.hasSeveralAccounts
         case "attributes": listsMail || controller.screen == .files
         case "view", "ai": controller.screen == .mail || (controller.screen == .files && name == "view")
-        case "move", "save": controller.screen == .mail && controller.directTargets.isEmpty
+        case "move": controller.screen == .mail && controller.directTargets.isEmpty
+        case "save": (controller.screen == .mail && controller.directTargets.isEmpty) || controller.screen == .files
         default: false
         }
     }
@@ -815,12 +818,14 @@ extension ToolbarView {
         switch name {
         case "help": true
         case "account": listsMail && model.listFilter == nil && controller.hasSeveralAccounts
-        // On the Files screen too, as in the status bar: its Filter and
-        // its Display menu (the sort by column, `fichiers.md`, section 5).
+        // On the Files screen too, as in the status bar: its Filter, its
+        // Display menu (the sort by column, `fichiers.md`, section 5) and
+        // its Save menu (the selected files, or as a zip, section 7).
         case "attributes": listsMail || controller.screen == .files
         case "view": controller.screen == .mail || controller.screen == .files
         case "ai": controller.screen == .mail
-        case "move", "save": controller.screen == .mail && controller.directTargets.isEmpty
+        case "move": controller.screen == .mail && controller.directTargets.isEmpty
+        case "save": (controller.screen == .mail && controller.directTargets.isEmpty) || controller.screen == .files
         default: false
         }
     }

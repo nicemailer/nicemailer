@@ -63,6 +63,47 @@ snap files-fixture
 # ↩ saves the file of the row; the status bar says where.
 key ret
 expect flash ~ saved
+expect export_files = 1
+# Saving the same file again never overwrites it: the copy is numbered
+# (« devis (2).pdf »), no error.
+key ret
+expect flash ~ (2)
+expect export_files = 2
+# The Save menu (s) on the screen: same key and same icon (square.and.arrow
+# .down) as on the mail list; its rows are the files' ones. With rows
+# marked, `f` saves every one of them, `z` saves them as one zip.
+key J
+key J
+expect files_marked_count = 2
+snap files-marked
+key s
+expect overlay = menu(NiceMailer.InterfaceController.Prefix.save)
+snap files-save-menu
+key esc
+# The block of the status bar shows the same icon and key as on the mail
+# list, and opens the same menu from a click.
+click status:s
+expect overlay = menu(NiceMailer.InterfaceController.Prefix.save)
+key esc
+expect overlay = none
+key s
+expect overlay = menu(NiceMailer.InterfaceController.Prefix.save)
+snap files-save-menu
+key f
+expect overlay = none
+expect flash ~ 2 files saved
+expect export_files = 4
+# As a zip: one archive in the exports, named and numbered like a file.
+key s
+key z
+expect flash ~ .zip
+expect flash ~ 2 files
+expect export_files = 5
+key s
+key z
+expect flash ~ (2).zip
+expect export_files = 6
+key esc
 # Space: Quick Look on the file of the row, extracted by the core; it
 # follows the cursor; space closes it (the panel stays off screen here).
 key space

@@ -325,6 +325,15 @@ extension InterfaceController {
         model.saveAttachmentFiles(ids, open: open)
     }
 
+    /// `s` `z` (the Save menu on this screen, section 7): the files of the
+    /// marked rows, or of the current one, as one zip archive in
+    /// Téléchargements.
+    func saveFilesZip() {
+        let ids = filesTargets.map(\.attachmentId)
+        guard !ids.isEmpty else { return }
+        model.saveAttachmentFilesZip(ids)
+    }
+
     /// `o`: goes to the mail that carries the file of the current row only,
     /// even when rows are marked (section 7): the same rules as a deep link
     /// `nicemailer://m/<key>` (`locate_message`). Escape comes back to the
@@ -758,6 +767,9 @@ struct FilesScreen: View {
               controller.screenKey(.filesSave), controller.keyLabel(.filesSaveOpen),
               controller.screenKey(.filesOpenMail), controller.screenKey(.filesPreview),
               controller.screenKey(.filesFilterName), controller.screenKey(.pickerAttributes)),
+            // The Save menu (`s`), whose rows on this screen save the
+            // selected files, or as a zip (section 7).
+            L("%@: save menu", controller.screenKey(.menuSave)),
         ]
         if controller.filesHiddenSmall > 0 {
             let n = controller.filesHiddenSmall > 999 ? L("999+") : "\(controller.filesHiddenSmall)"
@@ -771,13 +783,15 @@ struct FilesScreen: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(controller.files.enumerated()), id: \.element.attachmentId) { i, row in
+                        // A marked row gets the same background fill as in the
+                        // mail list (`Palette.marked`), not a recolored text.
+                        let marked = controller.filesMarked.contains(row.attachmentId)
                         FilesRow(controller: controller, row: row, layout: layout,
-                                 cursor: i == controller.filesIndex, hovered: i == controller.filesHover,
-                                 marked: controller.filesMarked.contains(row.attachmentId))
+                                 cursor: i == controller.filesIndex, hovered: i == controller.filesHover)
                             .padding(.horizontal, 10)
                             .frame(height: Look.rowHeight)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .rowFill(i == controller.filesIndex ? Palette.cursor : nil, index: i)
+                            .rowFill(i == controller.filesIndex ? Palette.cursor : (marked ? Palette.marked : nil), index: i)
                             .contentShape(Rectangle())
                             // The trailing icons have gestures of their own
                             // (`FilesRow`): SwiftUI gives a click to the
@@ -944,7 +958,8 @@ private struct FilesRow: View {
     let layout: FilesLayout
     let cursor: Bool
     let hovered: Bool
-    let marked: Bool
+    // Whether the row is marked is read where the fill is drawn (`rows`):
+    // a marked row gets a background there, its text keeps its color.
 
     var body: some View {
         let on = cursor
@@ -953,7 +968,7 @@ private struct FilesRow: View {
                 .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
                 .frame(width: layout.width(of: .date), alignment: .leading)
             Text(AttachmentDisplay.middleTruncated(row.displayName, max: 60))
-                .foregroundStyle(Look.ink(marked ? Palette.marked : Palette.text, selected: on))
+                .foregroundStyle(Look.ink(Palette.text, selected: on))
                 .frame(width: layout.width(of: .name), alignment: .leading)
                 .lineLimit(1)
                 .truncationMode(.middle)

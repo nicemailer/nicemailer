@@ -792,6 +792,85 @@ extension AppModel {
         }
     }
 
+    /// `s` `z` on the Files screen (`fichiers.md`, section 7): the files of
+    /// `ids` as one zip archive in `saveDirectory` (Téléchargements), under
+    /// a name no file has yet ("Attachments (2).zip") — re-asking for an
+    /// archive already there never overwrites it, the same rule as a single
+    /// file. The core extracts each file (`get_attachment`, as ↩ does); the
+    /// app stages the copies in a temporary directory under unique names
+    /// (two selected files may share a name) and zips them with the system's
+    /// `zip` (`/usr/bin/zip`, `-j` to store the names alone). A file the core
+    /// cannot give is said and does not stop the others.
+    func saveAttachmentFilesZip(_ ids: [Int]) {
+        guard let client = core, !ids.isEmpty else { return }
+        Task {
+            let fm = FileManager.default
+            // Staging directory, removed whatever happens.
+            let staging = fm.temporaryDirectory.appendingPathComponent("nicemailer-zip-\(UUID().uuidString)")
+            try? fm.createDirectory(at: staging, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: staging) }
+            var staged: [URL] = []
+            var failed = 0
+            var firstError: Error?
+            // One after the other: the staged names are chosen against the
+            // ones already staged, so two copies cannot race.
+            for id in ids {
+                do {
+                    let file: AttachmentFileView = try await client.call("get_attachment", ["attachment_id": id])
+                    let dest = AttachmentDisplay.freeURL(in: staging, name: file.filename) { fm.fileExists(atPath: $0.path) }
+                    try await Task.detached {
+                        try fm.copyItem(at: URL(fileURLWithPath: file.path), to: dest)
+                    }.value
+                    staged.append(dest)
+                } catch {
+                    failed += 1
+                    firstError = firstError ?? error
+                }
+            }
+            let place = fm.displayName(atPath: saveDirectory.path)
+            guard !staged.isEmpty else {
+                report(firstError ?? CocoaError(.fileNoSuchFile))
+                return
+            }
+            do {
+                let dir = saveDirectory
+                let zip = try await Task.detached {
+                    try Self.zipDirectory(staging, files: staged, into: dir)
+                }.value
+                if failed > 0 {
+                    flash = L("%@ saved to %@ (%lld of %lld files, %lld not available)",
+                              zip.lastPathComponent, place, staged.count, ids.count, failed)
+                } else {
+                    flash = L("%@ saved to %@ (%lld files)", zip.lastPathComponent, place, staged.count)
+                }
+            } catch {
+                report(error)
+            }
+        }
+    }
+
+    /// Zips `files` (staged in `staging`, their names alone thanks to `-j`)
+    /// into `dir`, under "Attachments.zip", or "Attachments (2).zip"… when a
+    /// file has the name already: never overwrites. Returns the archive.
+    /// `nonisolated`: it runs in a detached task, off the main actor.
+    nonisolated private static func zipDirectory(_ staging: URL, files: [URL], into dir: URL) throws -> URL {
+        let fm = FileManager.default
+        let dest = AttachmentDisplay.freeURL(in: dir, name: L("Attachments") + ".zip") { fm.fileExists(atPath: $0.path) }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        // Run from the staging directory, so that `-j` stores the names only.
+        p.currentDirectoryURL = staging
+        p.arguments = ["-j", "-q", dest.path] + files.map(\.lastPathComponent)
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try p.run()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: L("zip failed (status %lld)", p.terminationStatus)])
+        }
+        return dest
+    }
+
     /// Links of the open thread for `l`, each once (`Link.merge`). The
     /// core finds them (`links.rs`, `phones.rs`). A number that is also in
     /// a sender's card is left to `contactLinks`, which names it.

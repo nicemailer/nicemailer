@@ -226,7 +226,10 @@ pub const ACTIONS: &[Action] = &[
     a("mail.toggle_flag", Mail),
     a("picker.tag", Mail),
     a("picker.group", Mail),
-    a("menu.save", Mail),
+    // Scope Normal, not Mail: on the Files screen too, `s` opens the Save
+    // menu, whose rows are then the files' own ones (`fichiers.md`,
+    // section 7).
+    a("menu.save", Normal),
     a("mail.unsubscribe", Mail),
     a("compose.reply_all", Mail),
     a("compose.reply_sender", Mail),
@@ -300,6 +303,12 @@ pub const ACTIONS: &[Action] = &[
     a("files.sort_sender", Normal),
     a("files.sort_size", Normal),
     a("files.sort_kind", Normal),
+    // The rows of `menu.save` on the Files screen (`s`, `fichiers.md`
+    // section 7): save the selected files, or as one zip. Scoped to
+    // `Normal` for the same reason as the sorts: so they may be rows of a
+    // menu; the app shows them only on that screen.
+    a("files.save_all", Normal),
+    a("files.save_zip", Normal),
     a("contacts.filter", Contacts),
     a("contacts.decide_address", Contacts),
     a("contacts.decide_domain", Contacts),

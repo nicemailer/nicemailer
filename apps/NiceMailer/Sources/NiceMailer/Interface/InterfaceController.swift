@@ -1178,6 +1178,12 @@ final class InterfaceController {
             if screen == .files { saveFiles(open: false) } else { return false }
         case .filesSaveOpen:
             if screen == .files { saveFiles(open: true) } else { return false }
+        case .filesSaveAll:
+            // `s` `f` on the Files screen: the selected files, as ↩ does.
+            if screen == .files { saveFiles(open: false) } else { return false }
+        case .filesSaveZip:
+            // `s` `z` on the Files screen: the selected files as one zip.
+            if screen == .files { saveFilesZip() } else { return false }
         case .filesOpenMail:
             if screen == .files { Task { await openFilesMail() } } else { return false }
         case .filesPreview:
@@ -1538,10 +1544,17 @@ final class InterfaceController {
             // columns of the screen instead of "by reception / by
             // modification" (`fichiers.md`, section 5): the two thread
             // sorts are left out, the five files sorts stay. On the mail
-            // list, the other way round: the files sorts are left out.
-            let rows = screen == .files
+            // list, the other way round: no `files.*` entry shows there.
+            var rows = screen == .files
                 ? rows.filter { $0.action != "view.sort_received" && $0.action != "view.sort_modified" }
-                : rows.filter { !$0.action.hasPrefix("files.sort_") }
+                : rows.filter { !$0.action.hasPrefix("files.") }
+            // On the Files screen, the Save menu (`s`) offers only the
+            // files' own two rows — every selected file, or as one zip
+            // (`fichiers.md`, section 7); the mail's save entries would do
+            // nothing there.
+            if prefix == .save, screen == .files {
+                rows = rows.filter { $0.action.hasPrefix("files.") }
+            }
             // A `save.*` row and its `_open` variant make one row: the
             // variant's key on its right ("T: and open"), and ⌘-Return on
             // the row runs it (`ui.md`, menu `s`).
@@ -1594,8 +1607,9 @@ final class InterfaceController {
         if let v = action.gotoVirtual { return model.folderNames.name(of: v) }
         // The rows of the Show and Save menus start with a capital, as the
         // blocks of the bar do ("Filter", "Show"…): "Text / HTML",
-        // "As PDF" (`ThreadFilter.capitalizedFirst`).
-        if action.rawValue.hasPrefix("view.") || action.rawValue.hasPrefix("save.") {
+        // "As PDF" (`ThreadFilter.capitalizedFirst`). The files' rows of the
+        // Save menu on the Files screen too ("All the selected files").
+        if action.rawValue.hasPrefix("view.") || action.rawValue.hasPrefix("save.") || action.rawValue.hasPrefix("files.") {
             return ThreadFilter.capitalizedFirst(action.label)
         }
         return action.label

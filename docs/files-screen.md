@@ -37,13 +37,14 @@ Default sort: by date, newest first. Click a column header to sort by it, click 
 | `J`/`K`, ⇧-arrows | mark and move |
 | `↩` | save to Downloads, never overwriting ("devis (2).pdf") |
 | `⌘↩` | save, then open with the default app (beyond 5 files: saved, not opened, and the status bar says so) |
+| `s` | the Save menu — same key and icon as on the mail list: the `s` block of the status bar (or toolbar) shows its `square.and.arrow.down` icon on Files too, and a click on it opens the same menu. On Files its two rows are: `f` all the selected files (the marked rows, else the current one), saved one by one like ↩; `z` as one zip archive ("Attachments.zip", never overwriting: "Attachments (2).zip"), built by the app with the system's `zip` from the files extracted by the core (`get_attachment`), two selected files with the same name staged under distinct names |
 | `o` | go to the mail that carries the file of the current row (even with marks): it opens in its folder, as a `nicemailer://m/<key>` link; Escape comes back to Files, on the same row, with the same perimeter, marks and scroll (once you went to another folder or list from that mail, Escape is the list's own again); a second Escape returns to the mail list |
 | `space` | Quick Look preview, on the core's cache of attachments (`get_attachment`), never in Downloads. Without marks it shows the current row's file and follows the cursor (`j`/`k`), fetching each file when the cursor gets there; with marks it walks the marked rows, as in the Finder (the cursor moving onto a marked row shows it). The panel does not take the keyboard, so the keys keep acting on the list; `space` again or Escape closes it |
 | `/` | filter on the file name (case- and accent-insensitive, accents written on capitals or decomposed as macOS writes file names included); Return closes the line and keeps the filter as a chip |
 | `f` | the usual attribute selector, plus Type… (one or more categories, combined with "or", wanted or excluded) Small images (shows the images under 20 KiB), and Received / Sent (one direction only; each replaces the other; chips "received", "sent") |
 | `esc` | closes a panel, then drops the marks, then returns to the mail list as it was |
 
-The actions apply to the marked rows, else to the current one — except `o`, which is the current row only. The help line of the screen reminds: `↩ save · ⌘↩ save and open · o go to the mail · space preview · / name · f filter`; the key list (`?`) adds them in a "Files" group.
+The actions apply to the marked rows, else to the current one — except `o`, which is the current row only. A marked row is shown as in the mail list: with a background fill, not a recolored text. The help line of the screen reminds: `↩ save · ⌘↩ save and open · s: save menu · o go to the mail · space preview · / name · f filter`; the key list (`?`) adds them in a "Files" group.
 
 ## Mouse
 

@@ -77,7 +77,7 @@ Le tri est propre à la fenêtre et dure jusqu'au relancement de l'app. Égalit�
 Comme la liste de mails (`ui.md`, « raccourcis ») :
 - `j`/`k` et les flèches : ligne suivante ou précédente ;
 - `ctrl-d`/`ctrl-u` : une demi-page plus bas ou plus haut. Le curseur avance de la moitié des lignes visibles et s'arrête à la première ou à la dernière ligne. Les pages suivantes se chargent avant que le curseur atteigne la fin de ce qui est chargé ;
-- `J`/`K` et ⇧-flèches : marquer en avançant. Souris : ⌘-clic marque ou démarque une ligne, ⇧-clic marque une plage ;
+- `J`/`K` et ⇧-flèches : marquer en avançant. Souris : ⌘-clic marque ou démarque une ligne, ⇧-clic marque une plage. Une ligne marquée a le même rendu que dans la liste de mails : un fond de couleur (`marked`), pas un texte recoloré ;
 - échap : ferme un panneau, puis démarque, puis revient à la liste de mails, telle qu'elle était.
 
 ## 7. Actions sur une ligne
@@ -86,6 +86,7 @@ Les actions portent sur les lignes marquées, sinon sur la ligne courante.
 
 - **↩ enregistre** le fichier dans Téléchargements, sans jamais écraser un fichier existant (« devis (2).pdf »), comme un clic sur une dalle. La barre de statut le confirme : « devis.pdf enregistré dans Téléchargements », ou « 4 fichiers enregistrés dans Téléchargements » pour plusieurs. Un échec (fichier introuvable, disque plein) est dit par fichier, et n'empêche pas d'enregistrer les autres.
 - **⌘↩ enregistre puis ouvre** la copie avec l'app par défaut, au premier plan. Au-delà de 5 fichiers, ils sont enregistrés mais pas ouverts, et la barre de statut le dit (même règle que le menu `s`).
+- **`s` ouvre le menu Enregistrer** — même touche et même icône que sur la liste de mails : le bloc `s` de la barre de statut (ou de la barre d'outils) affiche `square.and.arrow.down` aussi sur cet écran, et un clic dessus ouvre le même menu. Sur Files, ses lignes sont celles des fichiers, pas celles des mails : `f` **tous les fichiers sélectionnés** (les lignes marquées, sinon la ligne courante), enregistrés un par un dans Téléchargements comme ↩ ; `z` **sous forme de zip** : une seule archive dans Téléchargements. Le zip est créé par l'app (avec `zip` du système) à partir des fichiers extraits par le noyau (`get_attachment`, comme ↩), rangés d'abord dans un dossier temporaire sous des noms distincts quand deux fichiers sélectionnés ont le même nom. L'archive s'appelle « Pièces jointes.zip » (« Attachments.zip »), sans jamais écraser une archive existante (« Pièces jointes (2).zip »), comme un fichier. La barre de statut dit le résultat : « 4 fichiers enregistrés dans Téléchargements », ou « Pièces jointes.zip enregistré dans Téléchargements (4 fichiers) » ; un fichier que le noyau ne peut pas donner est dit et n'empêche pas les autres.
 - **`o` va au mail.** Cette action vise la ligne courante seulement, même s'il y a des marques. Le mail s'ouvre dans son dossier, avec les règles d'un lien `nicemailer://m/<clé>` (`ui.md`, `l`, « Lien vers ce mail » ; `locate_message`) : le message qui porte le fichier devient le message courant, déplié, et le lecteur défile jusqu'à ses dalles. Un message de l'utilisateur s'affiche dans le dossier où la conversation est rangée. **Échap revient à Files**, sur la même ligne, avec le même périmètre, les mêmes marques et le même défilement, tant qu'on est resté sur la liste de ce mail (après être allé à un autre dossier ou une autre liste, Échap est celui de la liste ; précisé le 27 novembre 2026). Un second échap revient à la liste de mails d'origine. Pendant qu'on est sur ce mail, les touches de la liste agissent normalement (`d`, `m`…). Si le mail quitte le périmètre, la ligne disparaît au retour et le curseur va à la suivante.
 - **Espace : Quick Look.** Un aperçu macOS (`QLPreviewPanel`) du fichier, extrait dans le cache des pièces jointes du noyau (`get_attachment`), jamais dans Téléchargements. L'aperçu suit le curseur (`j`/`k`). Espace ou échap le ferme. Avec des lignes marquées, l'aperçu les parcourt, comme dans le Finder.
 
@@ -94,7 +95,7 @@ Les actions portent sur les lignes marquées, sinon sur la ligne courante.
 - Au bout de la ligne survolée et de la ligne courante, deux icônes : enregistrer (flèche vers le bas) et aller au mail (enveloppe). Elles se dessinent par-dessus la fin de la colonne Type, pour ne pas réserver de largeur sur chaque ligne ; le symbole de la catégorie reste au début de la colonne. Chacune agit sur sa ligne, qu'il y ait des marques ou non, et y place le curseur.
 - Le clic droit ouvre un menu contextuel : Enregistrer, Enregistrer et ouvrir, Aperçu, Aller au mail. Il vise la ligne cliquée, jamais celle du curseur (le clic droit ne le déplace pas). Sur une ligne marquée, il vise les lignes marquées, sauf Aller au mail.
 
-**Aide.** La ligne d'aide de l'écran rappelle `↩ enregistrer · ⌘↩ et ouvrir · o aller au mail · espace aperçu · / nom · f filtrer`. La liste des touches (`?`) les ajoute dans un groupe « Files ».
+**Aide.** La ligne d'aide de l'écran rappelle `↩ enregistrer · ⌘↩ et ouvrir · s menu enregistrer · o aller au mail · espace aperçu · / nom · f filtrer`. La liste des touches (`?`) les ajoute dans un groupe « Files ».
 
 ## 8. Colonne de lecture (`v2`, `v3`)
 
@@ -157,14 +158,16 @@ Dans la même modification :
 **App (Swift Testing, `InterfaceController` contre `FakeCore`)** :
 - `;F` depuis Archive avec recherche et attributs : les paramètres envoyés reprennent le périmètre, sans les marques ;
 - retirer une pastille élargit Files sans toucher la liste de mails, et le périmètre est recalculé à l'entrée suivante ;
-- `ctrl-d`/`ctrl-u`, `J`/`K`, ↩ (une ligne et plusieurs), ⌘↩ au-delà de 5, `o` puis échap qui revient à Files sur la même ligne, puis échap qui revient à la liste ;
+- `ctrl-d`/`ctrl-u`, `J`/`K`, ↩ (une ligne et plusieurs), ↩ encore sur un fichier déjà enregistré (« devis (2).pdf », jamais d'écrasement ni d'erreur), ⌘↩ au-delà de 5, `o` puis échap qui revient à Files sur la même ligne, puis échap qui revient à la liste ;
+- le menu `s` sur Files : ses deux lignes (`f` tous les fichiers sélectionnés, `z` en zip), absentes de la liste de mails et réciproquement, l'archive créée et numérotée à la seconde demande, deux fichiers de même nom rangés sous des noms distincts dans le zip ;
 - tri par en-tête et par `v` ;
 - colonne de lecture : anti-rebond, message non marqué lu ;
 - Reçus / Envoyés : les paramètres envoyés (`direction`), les pastilles, l'un remplace l'autre ; la colonne De / À d'un envoi (« → » et le destinataire) ;
 - un événement qui retire la ligne courante.
 
 **Scénarios d'interface** (`apps/NiceMailer/UITests/files-*.uiscript`). Chaque nouvelle vue cliquable reçoit un `.uiTarget(...)`, et l'état de l'écran (ligne courante, périmètre, tri) est exposé dans `Runner.state()` :
-- ouvrir Files depuis Archive filtrée, naviguer, enregistrer, aller au mail et revenir ;
+- ouvrir Files depuis Archive filtrée, naviguer, enregistrer, enregistrer encore le même fichier (« (2) »), aller au mail et revenir ;
+- `s` puis `f` (tous les fichiers marqués) et `s` puis `z` (le zip, puis « (2).zip »), lignes marquées en fond comme dans la liste de mails ;
 - clic sur un en-tête, double-clic, icônes au survol, menu contextuel ;
 - `v3` avec la colonne de lecture ;
 - « avec : … » depuis la liste de mails, puis `;F` : reçus et envoyés, la flèche sur les envois ; `f` Envoyés puis Reçus ;

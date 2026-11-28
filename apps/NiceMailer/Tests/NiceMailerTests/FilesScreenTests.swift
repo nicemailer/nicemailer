@@ -256,6 +256,81 @@ struct FilesScreenTests {
         })
     }
 
+    // MARK: The Save menu (`s`): the selected files, or as a zip
+
+    @Test func theSaveMenuOnFilesOffersOnlyTheTwoFilesRows() async {
+        await openFiles()
+        press("J"); press("J") // two rows marked
+        #expect(controller.filesMarked.count == 2)
+        press("s")
+        #expect(controller.overlay == .menu(.save))
+        // The same menu as on the mail list (same prefix, same key, same
+        // icon in the status bar), but its rows are the files' ones
+        // (section 7): the mail's save entries never show here.
+        let entries = controller.menuEntries(.save)
+        #expect(entries.map(\.key) == ["f", "z"])
+        #expect(entries.map(\.label) == [ThreadFilter.capitalizedFirst(L("all the selected files")),
+                                         ThreadFilter.capitalizedFirst(L("as a zip archive"))])
+        // On the mail list, the other way round: no files row there.
+        press("esc") // closes the menu
+        press("esc"); press("esc") // marks gone, back to the list
+        #expect(controller.screen == .mail)
+        press("s")
+        #expect(controller.overlay == .menu(.save))
+        #expect(controller.menuEntries(.save).allSatisfy { !$0.id.contains("files") })
+        #expect(!controller.menuEntries(.save).isEmpty)
+        press("esc")
+    }
+
+    @Test func sThenFOnFilesSavesEveryMarkedRow() async {
+        await openFiles()
+        press("J"); press("J") // devis.pdf and photo.jpg
+        press("s"); press("f")
+        #expect(controller.overlay == .none)
+        #expect(await eventually { saved() == ["devis.pdf", "photo.jpg"] })
+        #expect(await eventually { model.flash == L("%lld files saved to %@", 2, saveDir.lastPathComponent) })
+        // Saving the same rows again never overwrites: the copies are
+        // numbered ("devis (2).pdf", section 7).
+        press("s"); press("f")
+        #expect(await eventually { saved() == ["devis (2).pdf", "devis.pdf", "photo (2).jpg", "photo.jpg"] })
+    }
+
+    @Test func sThenZOnFilesZipsTheMarkedRowsAndNumbersTheArchive() async {
+        await openFiles()
+        press("J"); press("J") // two rows marked
+        press("s"); press("z")
+        #expect(controller.overlay == .none)
+        // The archive's name is localized ("Attachments.zip" in English,
+        // « Pièces jointes.zip » in French).
+        let zipName = L("Attachments") + ".zip"
+        #expect(await eventually { saved() == [zipName] })
+        #expect(await eventually {
+            model.flash == L("%@ saved to %@ (%lld files)", zipName, saveDir.lastPathComponent, 2)
+        })
+        // The archive holds the two files, under their names.
+        let listing = Self.unzipListing(saveDir.appendingPathComponent(zipName))
+        #expect(listing.contains("devis.pdf") && listing.contains("photo.jpg"))
+        // Zipping again does not overwrite the archive already there:
+        // « Attachments (2).zip ».
+        let second = L("Attachments") + " (2).zip"
+        press("s"); press("z")
+        #expect(await eventually { saved() == [second, zipName] })
+    }
+
+    /// `unzip -l` on `archive`, its output (the names of the files inside).
+    static func unzipListing(_ archive: URL) -> String {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        p.arguments = ["-l", archive.path]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return "" }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
+    }
+
     // MARK: Going to the mail
 
     @Test func oOpensTheMailOfTheRowAndEscapeComesBackThenToTheList() async {
