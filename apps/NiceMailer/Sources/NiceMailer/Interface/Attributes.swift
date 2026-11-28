@@ -255,9 +255,12 @@ struct ThreadFilter: Equatable {
         [.field(.group), .field(.tag)],
         [.flag(.human, true), .flag(.human, false)],
         [.flag(.attachments, true), .flag(.attachments, false)],
+        // The conversation, then the user's part in it: their reply, then
+        // who wrote last. In that order, `m` keeps "mails seuls" in French
+        // (listed before "mon dernier mot", which `mo` reaches).
+        [.flag(.conversation, true), .flag(.conversation, false)],
         [.flag(.answered, true), .flag(.answered, false)],
         [.flag(.lastWordMine, true), .flag(.lastWordMine, false)],
-        [.flag(.conversation, true), .flag(.conversation, false)],
     ]
 
     /// `s` with its first letter in capitals, as every row of the selector

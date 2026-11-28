@@ -2273,6 +2273,18 @@ struct InterfaceControllerTests {
             #expect(await eventually { (core.calls("list_threads").last?["filter"] as? [String: Any])?["last_word_mine"] as? Bool == value })
         }
         #expect(model.attributes.chips.map(\.label) == [L("their last word")])
+        // One letter keeps reaching the row listed first among those it
+        // starts: in French, `m` is "mails seuls", listed before "mon
+        // dernier mot" (the conversation, then the user's part in it). A
+        // regression: the last word came first and took `m`.
+        model.attributes.remove("last_word_mine")
+        let single = ThreadFilter.capitalizedFirst(L("single mail"))
+        let m = String(PickerMatch.normalize(single).prefix(1))
+        if PickerMatch.normalize(L("my last word")).hasPrefix(m) {
+            press("f"); type(m)
+            #expect(controller.pickerEntries(.attributes).first?.label == single)
+            press("esc")
+        }
         model.attributes.remove("last_word_mine")
         #expect(model.attributes.isEmpty)
     }
@@ -2312,9 +2324,9 @@ struct InterfaceControllerTests {
             L("Group…"), L("Tag…"),
             C(L("human")), C(L("robot")),
             C(L("with attachments")), C(L("without attachments")),
+            C(L("conversation")), C(L("single mail")),
             C(L("with my reply")), C(L("without my reply")),
             C(L("my last word")), C(L("their last word")),
-            C(L("conversation")), C(L("single mail")),
             C(L("clear all attributes")),
         ])
         #expect(entries.allSatisfy { $0.label.first.map { String($0) == String($0).uppercased() } ?? false })
