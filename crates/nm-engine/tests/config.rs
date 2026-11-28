@@ -618,6 +618,38 @@ fn the_text_sizes_default_to_16_and_18_and_are_set_apart() {
     assert_eq!(config::changed_keys(&a, &b), vec!["ui.status_bar_text_size".to_string()]);
 }
 
+/// `ui.export_directory` (`ui.md`, "Enregistrer"): where the saved files go,
+/// ~/Downloads by default, an absolute path or one starting with ~/ accepted
+/// (the home is read at each use), a relative one refused on its line.
+#[test]
+fn the_export_directory_defaults_to_downloads_and_takes_a_path() {
+    assert_eq!(settings("").unwrap().config.ui.export_directory, "~/Downloads");
+    assert_eq!(
+        settings("[ui]\nexport_directory = \"~/Documents/exports\"\n").unwrap().config.ui.export_directory,
+        "~/Documents/exports"
+    );
+    assert_eq!(
+        settings("[ui]\nexport_directory = \"/Volumes/Backup/saves\"\n").unwrap().config.ui.export_directory,
+        "/Volumes/Backup/saves"
+    );
+    // `~` alone is the home; the home is expanded at each use.
+    assert_eq!(config::expand_tilde("~/Downloads"), config::expand_tilde("~").join("Downloads"));
+    assert_eq!(config::expand_tilde("/tmp/x"), std::path::PathBuf::from("/tmp/x"));
+    for text in [
+        "[ui]\nexport_directory = \"exports\"\n",   // relative
+        "[ui]\nexport_directory = \"\"\n",          // empty: refused like any string
+        "[ui]\nexport_directory = 42\n",            // not a string
+    ] {
+        let p = refused(text);
+        assert_eq!(p.key.as_deref(), Some("ui.export_directory"), "{text}");
+    }
+    // A change is announced by its own key, and the created file writes it.
+    let a = settings("").unwrap().config;
+    let b = settings("[ui]\nexport_directory = \"~/Sauvegardes\"\n").unwrap().config;
+    assert_eq!(config::changed_keys(&a, &b), vec!["ui.export_directory".to_string()]);
+    assert!(config_template().contains("export_directory = \"~/Downloads\""), "the created file proposes it");
+}
+
 /// The names of the folders (`configuration.md`, "Noms des dossiers"):
 /// English by default, each one replaced on its own, the others kept.
 #[test]

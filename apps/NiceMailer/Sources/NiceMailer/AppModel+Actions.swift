@@ -414,15 +414,20 @@ extension AppModel {
     }
 
     /// `se`, `st`, `sm`: saves one message of each target thread (the
-    /// marked ones, or the one under the cursor) to `exportDirectory`, by
-    /// default ~/Downloads (chosen by the core): in the conversation shown,
+    /// marked ones, or the one under the cursor) to `saveDirectory`
+    /// (`ui.export_directory` of `config.toml`, ~/Downloads by default):
+    /// in the conversation shown,
     /// the one the reader is on (`current`, `exportMessage`), elsewhere the
     /// latest. One file: its path in the status bar; several: how many.
     /// `sT`, `sM` (`open`): then opens the files in front, 5 at most
     /// (`maxOpened`).
     func export(_ format: String, open: Bool = false, current: Int? = nil) {
         guard let client = core, !targetThreads.isEmpty else { return }
-        let dir = exportDirectory
+        // The core wants an absolute path: `~` of `ui.export_directory` is
+        // expanded here, and the folder is made when it does not exist yet
+        // (the core refuses a missing one).
+        let dir = exportDirectory.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+        if let dir { Self.ensureDirectory(dir) }
         let shown = openThread?.id
         Task {
             var paths: [String] = []
@@ -430,7 +435,7 @@ extension AppModel {
             for thread in await targetThreadViews(client: client) {
                 guard let m = Self.exportMessage(thread, current: thread.id == shown ? current : nil) else { continue }
                 var params: [String: Any] = ["message_id": m.id, "format": format]
-                if let dir { params["dir"] = dir }
+                if let dir { params["dir"] = dir.path }
                 do {
                     let r: ExportResult = try await client.call("export_message", params)
                     paths.append(r.path)
@@ -453,6 +458,7 @@ extension AppModel {
     func exportPDF(_ kind: MailPDF.Kind, open: Bool = false, current: Int? = nil) {
         guard let client = core, !targetThreads.isEmpty else { return }
         let dir = saveDirectory
+        Self.ensureDirectory(dir)
         let shown = openThread?.id
         Task {
             var paths: [String] = []
@@ -678,11 +684,21 @@ extension AppModel {
         return (data, file.mimeType)
     }
 
-    /// Where attachments are saved: `exportDirectory`, by default
-    /// ~/Downloads.
+    /// Where the saved files are written: `ui.export_directory` of
+    /// `config.toml` (`exportDirectory`, `~/Downloads` by default), with its
+    /// `~` expanded to the home; ~/Downloads when nothing says otherwise.
+    /// The Files screen, the Save menu of the mail list and the exports of a
+    /// mail all write there.
     var saveDirectory: URL {
-        exportDirectory.map { URL(fileURLWithPath: $0) }
+        exportDirectory.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
             ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+    }
+
+    /// Creates `dir` (and its parents) when it does not exist yet — a
+    /// configured `ui.export_directory` may point to a folder not made yet.
+    /// `nonisolated`: also called from the detached tasks of the saves.
+    nonisolated private static func ensureDirectory(_ dir: URL) {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 
     /// Asks the core for the file of attachment `id` and copies it to
@@ -695,6 +711,7 @@ extension AppModel {
         // thread; `.value` waits for its result.
         return try await Task.detached {
             let fm = FileManager.default
+            Self.ensureDirectory(dir)
             let dest = AttachmentDisplay.freeURL(in: dir, name: file.filename) { fm.fileExists(atPath: $0.path) }
             try fm.copyItem(at: URL(fileURLWithPath: file.path), to: dest)
             // The core's copy is read-only; the user's is not. The quarantine
@@ -855,6 +872,7 @@ extension AppModel {
     /// `nonisolated`: it runs in a detached task, off the main actor.
     nonisolated private static func zipDirectory(_ staging: URL, files: [URL], into dir: URL) throws -> URL {
         let fm = FileManager.default
+        ensureDirectory(dir)
         let dest = AttachmentDisplay.freeURL(in: dir, name: L("Attachments") + ".zip") { fm.fileExists(atPath: $0.path) }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/zip")

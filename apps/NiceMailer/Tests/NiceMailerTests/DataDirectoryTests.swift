@@ -158,6 +158,31 @@ struct WindowChromeTests {
         // The rest of `[ui]` was read: the decoding did not fail.
         #expect(model.autoConfirmCalls)
     }
+
+    /// `ui.export_directory` (`configuration.md`, "Catalogue"): where the
+    /// saved files are written — the Files screen and the Save menu of the
+    /// mail list both use `saveDirectory`. Read from the core with
+    /// `config_status`; its `~` is expanded by `saveDirectory`, and without
+    /// the key (an older core) the app falls back to ~/Downloads.
+    @Test func theExportDirectoryComesFromTheCore() async {
+        let core = FakeCore { method, params in
+            method == "config_status" ? ["ui": ["export_directory": "~/Mes exports"]] : Fixture.answer(method, params)
+        }
+        let model = AppModel()
+        #expect(model.exportDirectory == nil)
+        await model.attach(core)
+        #expect(model.exportDirectory == "~/Mes exports")
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        #expect(model.saveDirectory.path == home + "/Mes exports")
+        // Without the key (an older core): ~/Downloads.
+        let older = FakeCore { method, params in
+            method == "config_status" ? ["ui": ["theme": "clean"]] : Fixture.answer(method, params)
+        }
+        let model2 = AppModel()
+        await model2.attach(older)
+        #expect(model2.exportDirectory == nil)
+        #expect(model2.saveDirectory == FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0])
+    }
 }
 
 /// The window's buttons in a bar of the theme (`window.title_bar =

@@ -13,7 +13,7 @@ For each scenario, `scripts/ui-test.sh`:
    A scenario may have themes of its own: the files of `fixtures/<scenario>.themes/`, when it exists, are copied into the folder `themes/` of its core, next to the three the core creates ([docs/themes.md](../../../docs/themes.md));
    A scenario may answer the AI prompts: `fixtures/<scenario>.ai.json`, when it exists, is given to its core as `NICEMAILER_FAKE_AI`, a table `{"<task>": "<answer>"}` ([docs/ai.md](../../../docs/ai.md)); no AI provider is ever called;
 2. starts a core on it;
-3. runs the app with `NICEMAILER_UI_SCRIPT=<scenario>`, `NICEMAILER_EXPORT_DIR=<temporary directory>` and `-AppleLanguages (en)` (English messages whatever the machine's language) and `-AppleLocale fr_FR` (the same dates whatever the machine's region);
+3. sets `ui.export_directory` to a temporary directory of the scenario in its `config.toml` (the exports never go to ~/Downloads), then runs the app with `NICEMAILER_UI_SCRIPT=<scenario>` and `-AppleLanguages (en)` (English messages whatever the machine's language) and `-AppleLocale fr_FR` (the same dates whatever the machine's region);
    A scenario may have a language of its own: `fixtures/<scenario>.language` (`fr`) replaces `en`;
    A scenario may have the region settings of a Mac: `fixtures/<scenario>.locale` (`en_US`) is passed as `-AppleLocale`, which sets the order of dates and the clock ([docs/localization.md](../../../docs/localization.md)); without it, `fr_FR` (an English interface on a Mac set to France), whatever the machine's;
 4. prints `PASS` or `FAIL` with the failed lines, then removes the data directory.

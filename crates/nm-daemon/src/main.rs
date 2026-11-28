@@ -2193,9 +2193,11 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
         }
         method::EXPORT_MESSAGE => {
             let p: ExportMessageParams = params(req.params)?;
+            // Without `dir`, the configured `ui.export_directory` (~/Downloads
+            // by default), not a hardcoded HOME/Downloads.
             let dir = match p.dir {
                 Some(d) => PathBuf::from(d),
-                None => std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("Downloads"),
+                None => nm_engine::config::expand_tilde(&core.engine.lock().unwrap().config().ui.export_directory),
             };
             if !dir.is_absolute() {
                 return Err(RpcError::new(error_code::INVALID_PARAMS, reason::PATH_NOT_ABSOLUTE.with("path", dir.display().to_string())));
@@ -2536,6 +2538,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                     auto_confirm_calls: engine.config().ui.auto_confirm_calls,
                     text_size: Some(engine.config().ui.text_size),
                     status_bar_text_size: Some(engine.config().ui.status_bar_text_size),
+                    export_directory: Some(engine.config().ui.export_directory.clone()),
                 },
                 mcp: nm_api::McpConfig {
                     message_chars: engine.config().mcp.message_chars,

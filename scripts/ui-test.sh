@@ -62,6 +62,24 @@ for script in "${scripts[@]}"; do
     else
         printf '[ui]\ntext_size = 12\nstatus_bar_text_size = 12\n' >"$dir/config.toml"
     fi
+    # The exports of the scenario go to a directory of its own, set by
+    # `ui.export_directory` in its config.toml (read by the core, sent to
+    # the app with `config_status`): never to ~/Downloads.
+    mkdir -p "$dir/exports"
+    python3 - "$dir/config.toml" "$dir/exports" <<'PYEOF'
+import sys
+path, target = sys.argv[1], sys.argv[2]
+lines = open(path).read().splitlines()
+out, in_ui = [], False
+for line in lines:
+    out.append(line)
+    if line.strip() == "[ui]":
+        out.append('export_directory = "%s"' % target)
+        in_ui = True
+if not in_ui:
+    out += ["", "[ui]", 'export_directory = "%s"' % target]
+open(path, "w").write("\n".join(out) + "\n")
+PYEOF
     # ... and keys of its own (fixtures/<scenario>.keymap.toml, docs/keymap.md),
     # next to config.toml, where the core reads them.
     if [ -f "$APP/UITests/fixtures/$name.keymap.toml" ]; then
@@ -107,7 +125,6 @@ for script in "${scripts[@]}"; do
         NICEMAILER_DATA_DIR="$dir" "$CLI" import-mbox "$APP/UITests/fixtures/$name.mbox" \
             --account fixture --address me@example.com >/dev/null 2>&1
     fi
-    mkdir -p "$dir/exports"
     # `-AppleLanguages (en)`: English UI whatever the machine's language, so
     # that expected messages do not depend on it. A scenario may ask for
     # another language (fixtures/<scenario>.language: `fr`) and for the
@@ -120,7 +137,7 @@ for script in "${scripts[@]}"; do
     if [ -f "$APP/UITests/fixtures/$name.locale" ]; then locale=$(cat "$APP/UITests/fixtures/$name.locale"); fi
     # perl's alarm gives the app 120 s at most (macOS has no `timeout`).
     if NICEMAILER_DATA_DIR="$dir" NICEMAILER_CLI="$CLI" NICEMAILER_MCP="$MCP" NICEMAILER_UI_SCRIPT="$script" NICEMAILER_UI_OUT="$OUT/$name" \
-        NICEMAILER_EXPORT_DIR="$dir/exports" perl -e 'alarm shift; exec @ARGV' 120 "$BIN" -AppleLanguages "($language)" -AppleLocale "$locale" 2>"$OUT/$name.log"; then
+        perl -e 'alarm shift; exec @ARGV' 120 "$BIN" -AppleLanguages "($language)" -AppleLocale "$locale" 2>"$OUT/$name.log"; then
         echo "PASS $name"
     else
         echo "FAIL $name"

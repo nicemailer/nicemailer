@@ -92,10 +92,12 @@ final class AppModel {
     private(set) var searchResults: [SearchHit] = []
     /// Error shown in an alert; the view sets it back to nil when dismissed.
     var lastError: String?
-    /// Directory where `export` writes, passed to the core; `nil` lets the
-    /// core choose ~/Downloads. Set by `NICEMAILER_EXPORT_DIR` in a debug
-    /// build (tests must never write into the user's Downloads).
-    var exportDirectory: String? = DevEnvironment.value("NICEMAILER_EXPORT_DIR")
+    /// Directory where the saved files are written, as `config.toml` says
+    /// it (`ui.export_directory`, `~/Downloads` by default, `~` is the home);
+    /// read again from the core with `config_status` (`loadUISettings`).
+    /// `nil` until then: `saveDirectory` falls back to ~/Downloads. Tests set
+    /// it directly, so they never write into the user's Downloads.
+    var exportDirectory: String?
     /// Opens a file with its default app, which comes to the front. Replaced
     /// in UI script mode and in unit tests, which must never launch Preview
     /// or Word on the user's screen.
@@ -994,6 +996,9 @@ final class AppModel {
                 // Applied at once: the window is rebuilt at the new sizes
                 // (`WindowContent`, `.id`).
                 textSize.configure(size: ui.textSize, statusBar: ui.statusBarTextSize)
+                // `ui.export_directory`: where the saved files go from now on
+                // (the Files screen, the Save menu, the mail exports).
+                if let dir = ui.exportDirectory { exportDirectory = dir }
             }
             // An older core without `[unsubscribe]` keeps it closed, as
             // that core refuses it.

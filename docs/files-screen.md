@@ -35,7 +35,7 @@ Default sort: by date, newest first. Click a column header to sort by it, click 
 | `j`/`k`, arrows | next / previous row |
 | `ctrl-d` / `ctrl-u` | half a page down / up (the next pages load before the cursor reaches the end of what is loaded) |
 | `J`/`K`, ⇧-arrows | mark and move |
-| `↩` | save to Downloads, never overwriting ("devis (2).pdf") |
+| `↩` | save to the `ui.export_directory` folder (`~/Downloads` by default, [configuration.md](configuration.md)), never overwriting ("devis (2).pdf") |
 | `⌘↩` | save, then open with the default app (beyond 5 files: saved, not opened, and the status bar says so) |
 | `s` | the Save menu — same key and icon as on the mail list: the `s` block of the status bar (or toolbar) shows its `square.and.arrow.down` icon on Files too, and a click on it opens the same menu. On Files its two rows are: `f` all the selected files (the marked rows, else the current one), saved one by one like ↩; `z` as one zip archive ("Attachments.zip", never overwriting: "Attachments (2).zip"), built by the app with the system's `zip` from the files extracted by the core (`get_attachment`), two selected files with the same name staged under distinct names |
 | `o` | go to the mail that carries the file of the current row (even with marks): it opens in its folder, as a `nicemailer://m/<key>` link; Escape comes back to Files, on the same row, with the same perimeter, marks and scroll (once you went to another folder or list from that mail, Escape is the list's own again); a second Escape returns to the mail list |

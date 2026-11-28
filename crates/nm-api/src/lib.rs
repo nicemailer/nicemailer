@@ -3705,6 +3705,13 @@ pub struct UiConfig {
     /// `ui.status_bar_text_size`: the text size of the status bar.
     #[serde(default)]
     pub status_bar_text_size: Option<u64>,
+    /// `ui.export_directory`: where the files the user asks to save are
+    /// written (attachments of the Files screen and of the Save menu, a mail
+    /// exported as .eml, text, Markdown or PDF), as written in the file —
+    /// `~/Downloads` by default, `~` means the home. `None` when absent, for
+    /// a client reading an older core: it keeps its own default.
+    #[serde(default)]
+    pub export_directory: Option<String>,
 }
 
 /// `[unsubscribe]` of `config.toml`, sent with `config_status`: the app

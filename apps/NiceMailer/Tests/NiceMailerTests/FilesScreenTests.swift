@@ -256,6 +256,21 @@ struct FilesScreenTests {
         })
     }
 
+    /// The save directory is `ui.export_directory` (`configuration.md`),
+    /// here a path with `~`: the Files screen saves into it once the tilde is
+    /// expanded (`saveDirectory`).
+    @Test func savingExpandsTheTildeOfTheConfiguredExportDirectory() async throws {
+        let leaf = "nicemailer-tilde-\(UUID().uuidString)"
+        model.exportDirectory = "~/" + leaf
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(leaf)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(model.saveDirectory.path == dir.path)
+        await openFiles()
+        press("ret")
+        #expect(await eventually { FileManager.default.fileExists(atPath: dir.appendingPathComponent("devis.pdf").path) })
+    }
+
     // MARK: The Save menu (`s`): the selected files, or as a zip
 
     @Test func theSaveMenuOnFilesOffersOnlyTheTwoFilesRows() async {

@@ -13,7 +13,8 @@ import SwiftUI
 ///   the user's typing keeps going to their own app;
 /// - its window is transparent and moved off screen;
 /// - it uses its own, emptied preferences domain (`AppDefaults`);
-/// - exports go to `NICEMAILER_EXPORT_DIR`, never to ~/Downloads.
+/// - exports go to the `ui.export_directory` of the scenario's own
+///   `config.toml` (scripts/ui-test.sh), never to ~/Downloads.
 ///
 /// Events are delivered with `NSApp.sendEvent` / `NSWindow.sendEvent`: they
 /// go through the same path as real ones (the key monitor, SwiftUI's

@@ -327,6 +327,10 @@ struct UIConfig: Decodable {
     /// from an older core (nil: the defaults of `TextSize`).
     var textSize: Double? = nil
     var statusBarTextSize: Double? = nil
+    /// `ui.export_directory`: where the saved files are written, as written
+    /// in `config.toml` (`~/Downloads` by default; `~` is the home, expanded
+    /// by `saveDirectory`). Absent from an older core (nil: ~/Downloads).
+    var exportDirectory: String? = nil
 }
 
 /// A screening decision taken, changed or removed by a command: on an
