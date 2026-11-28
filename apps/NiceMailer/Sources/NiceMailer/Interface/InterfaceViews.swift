@@ -2628,6 +2628,12 @@ private struct HTMLReader: NSViewRepresentable {
                 ptLine: (e => e ? e.getBoundingClientRect().height : '')(first('.probe-pt')),
                 smallLine: (e => e ? e.getBoundingClientRect().height : '')(first('.probe-small')),
                 styledBackground: (e => e ? getComputedStyle(e).backgroundColor : '')(first('.probe-background')),
+                // A mail's last line inside its frame (which clips what
+                // overflows it), and a page taller than the window: the
+                // whole mail can be scrolled to (`MailFrame.bodyStyle`).
+                endInFrame: (e => e ? frames.find(r => r.contains(e)).host.getBoundingClientRect().bottom
+                    >= e.getBoundingClientRect().bottom : '')(first('.probe-end')),
+                pageTaller: document.documentElement.scrollHeight > window.innerHeight,
             });
             })()
             """

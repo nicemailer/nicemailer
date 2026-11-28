@@ -58,6 +58,11 @@ enum MailFrame {
     static func baseStyle(hiding: String) -> String {
         """
         :host { display: block; contain: layout paint; overflow-x: auto; overflow-y: hidden; }
+        /* The frame is as tall as the mail, whatever height the mail gives
+           its `html` or `:root` (rewritten `:host` by the core): see
+           `bodyStyle`. `:host(.nm-msg)` is more specific than the mail's
+           `:host`, so it wins even over the mail's `!important`. */
+        :host(.nm-msg) { height: auto !important; max-height: none !important; }
         :host(.paper) { color-scheme: light; background: #fff; color: #000; padding: 8px; }
         /* The page has no doctype ("quirks" mode, as mail apps): a table
            would not inherit the size and font of the text around it. */
@@ -76,6 +81,25 @@ enum MailFrame {
     static func wrap(_ body: String, base: String, sheet: Bool = false) -> String {
         let paper = sheet && colours(body) == .paper ? " paper" : ""
         return "<div class=\"nm-msg\(paper)\"><template shadowrootmode=\"open\"><style>\(base)</style>"
-            + "<div class=\"nm-body\">\(body)</div></template></div>"
+            + "<div class=\"nm-body\" style=\"\(bodyStyle)\">\(body)</div></template></div>"
     }
+
+    /// The height of the mail's body is its content's, whatever the mail's
+    /// CSS says.
+    ///
+    /// Mails written for a page of their own set `body { height: 100% }`
+    /// (every Mailchimp template), which the core rewrites `.nm-body`, and
+    /// often `html` too, rewritten `:host` (handled in `baseStyle`). The
+    /// reader's page has no doctype, and in quirks mode a percentage height
+    /// whose parent is `auto` resolves against the window: the body was as
+    /// tall as the window, and the frame, which clips what overflows it
+    /// (`contain: paint`, `overflow-y: hidden`), cut the rest of the mail,
+    /// which could not be scrolled to. A `max-height` would cut it the same way.
+    ///
+    /// The rule is a `style` attribute with `!important`: the only level of
+    /// the cascade that the mail's own sheet, even with `!important`,
+    /// cannot override. The tables inside it may still ask for
+    /// `height: 100%`: for a table that is a minimum, which makes a short
+    /// mail as tall as the window but never cuts a long one.
+    static let bodyStyle = "height:auto!important;max-height:none!important"
 }

@@ -1282,6 +1282,8 @@ private final class Runner {
             // The zoom of the HTML page: the text size (1 at 12 pt).
             "html_zoom": controller.readerWeb.map { String(format: "%.2f", Double($0.pageZoom)) } ?? "",
             "html_styled_background": UIScript.html["styledBackground"] ?? "",
+            "html_end_in_frame": UIScript.html["endInFrame"] ?? "",
+            "html_page_taller": UIScript.html["pageTaller"] ?? "",
             "html_offset": "\(c.htmlOffset)",
             // The folder workflow: steps `z` can undo, a suspect move
             // waiting for its confirmation (its sender), the question shown,

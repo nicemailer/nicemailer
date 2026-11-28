@@ -1,0 +1,18 @@
+# A mail built from a newsletter template (Mailchimp) sets
+# `html, body { height: 100% }`; the reader's page has no doctype, and in
+# quirks mode that height was the window's: the frame of the mail cut the
+# rest, which could not be scrolled to (MailFrame.bodyStyle;
+# docs/thread-display.md). Here the mail is far taller than the window
+# (fixtures/html-full-height.mbox and .config.toml: clean, in HTML).
+expect theme = clean
+key @
+type fixture
+key ret
+key ;
+key a
+expect selected_subject = Lettre pleine hauteur
+expect body_format = html
+# Its last line is inside its frame, below the window: the page scrolls to it.
+expect html_end_in_frame = 1
+expect html_page_taller = 1
+snap html-full-height

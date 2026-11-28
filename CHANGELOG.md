@@ -21,6 +21,7 @@ How to write it:
 ### Fixed
 
 - **Accounts:** the "New password" field of an account's settings can be typed in again: it was drawn with no width.
+- **Reader:** An HTML mail built from a newsletter template (Mailchimp and the like) is no longer cut at the height of the window: the whole mail shows and scrolls.
 
 ## 0.3.0 — 2026-11-26
 

@@ -21,7 +21,7 @@ struct MailFrameTests {
 
     @Test func eachMessageIsInAShadowRoot() {
         let frame = MailFrame.wrap("<p>x</p>", base: "p{}", sheet: true)
-        #expect(frame == "<div class=\"nm-msg paper\"><template shadowrootmode=\"open\"><style>p{}</style><div class=\"nm-body\"><p>x</p></div></template></div>")
+        #expect(frame == "<div class=\"nm-msg paper\"><template shadowrootmode=\"open\"><style>p{}</style><div class=\"nm-body\" style=\"\(MailFrame.bodyStyle)\"><p>x</p></div></template></div>")
         let own = MailFrame.wrap("<style>@media (prefers-color-scheme:dark){p{}}</style><p>x</p>", base: "", sheet: true)
         #expect(own.hasPrefix("<div class=\"nm-msg\"><template"))
         // With Dark Reader, no white sheet.
@@ -52,6 +52,30 @@ struct MailFrameTests {
         // the page's rule does not enter the frames; the hiding rules do;
         // `:host` (the mail's `:root`) styles A's frame.
         #expect(result == "rgb(255, 0, 0)|rgb(0, 0, 0)|rgb(0, 0, 255)|normal|none|7px")
+    }
+
+    /// A mail written for a page of its own sets `body { height: 100% }`
+    /// (Mailchimp templates, rewritten `.nm-body` by the core). The reader's
+    /// page has no doctype: in quirks mode a percentage height whose parent
+    /// is `auto` resolves against the window, and the frame (which clips
+    /// what overflows it) cut the mail at the window's height. The whole
+    /// mail must show, however its CSS sets the body's height.
+    @Test func aMailIsNeverCutAtTheHeightOfTheWindow() async throws {
+        let base = MailFrame.baseStyle(hiding: "")
+        let tall = "<div style=\"height:2000px\">tall</div>"
+        let page = """
+        <html><head></head><body>
+        \(MailFrame.wrap("<style>.nm-body,#nm-bodyTable{height:100%;margin:0}</style><table id=\"nm-bodyTable\"><tr><td>\(tall)</td></tr></table>", base: base))
+        \(MailFrame.wrap("<style>:host .nm-body{height:100% !important;max-height:50% !important}</style>\(tall)", base: base))
+        \(MailFrame.wrap("<style>:host,.nm-body{height:100%}</style>\(tall)", base: base))
+        \(MailFrame.wrap("<style>:host{height:100% !important;max-height:50% !important}</style>\(tall)", base: base))
+        </body></html>
+        """
+        let view = try await load(page)
+        let js = "[...document.querySelectorAll('.nm-msg')].map(h => h.getBoundingClientRect().height >= 2000).join('|')"
+        let result = try await view.evaluateJavaScript(js) as? String
+        // The mail's `html` and `:root` are `:host` (the frame itself).
+        #expect(result == "true|true|true|true")
     }
 
     /// Loads `html` in a web view with JavaScript off, as the reader does.
