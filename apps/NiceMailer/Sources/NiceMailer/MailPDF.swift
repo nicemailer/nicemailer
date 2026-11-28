@@ -16,7 +16,8 @@ import AppKit
 ///   and of reception by the server, to the second, with the time zone.
 /// - The body follows, whole, quotes and signature included.
 /// - Then the attachments, each with its size and the SHA-256 of its
-///   content, and the technical record: Message-ID, `References`, the `Date`
+///   content, and the technical record: Message-ID, the deep link of the
+///   mail (`nicemailer://m/…`, as `l` copies it), `References`, the `Date`
 ///   header as written, the trace headers (`Received`, `Authentication-
 ///   Results`, `DKIM-Signature`…), the size and SHA-256 of the raw message.
 /// - Every page ends with the SHA-256 of the raw message and "Page n / N":
@@ -84,20 +85,22 @@ enum MailPDF {
         case evidence
     }
 
-    /// The PDF of `record`. `locale` and `timeZone` write the dates (the
-    /// interface's locale, `uiLocale`, and the Mac's time zone; fixed in
-    /// tests).
-    static func render(_ record: MessageRecord, kind: Kind,
+    /// The PDF of `record`. `link` is the deep link of the mail
+    /// (`nicemailer://m/…`, `DeepLink.url(of:)`, the one `l` copies),
+    /// printed in the technical record of the evidence. `locale` and
+    /// `timeZone` write the dates (the interface's locale, `uiLocale`, and
+    /// the Mac's time zone; fixed in tests).
+    static func render(_ record: MessageRecord, kind: Kind, link: String,
                        locale: Locale = uiLocale, timeZone: TimeZone = .current) -> Data {
         let dates = Dates(locale: locale, timeZone: timeZone)
-        let text = document(record, kind: kind, dates: dates)
+        let text = document(record, kind: kind, link: link, dates: dates)
         let footer = kind == .evidence ? footerHash(record) : nil
         return draw(text, footer: footer, info: info(record, kind: kind))
     }
 
     /// The whole text of the PDF, before it is cut into pages: a pure
     /// function of the record, tested on its own.
-    static func document(_ r: MessageRecord, kind: Kind, dates: Dates) -> NSAttributedString {
+    static func document(_ r: MessageRecord, kind: Kind, link: String, dates: Dates) -> NSAttributedString {
         let out = NSMutableAttributedString()
 
         // The subject, in bold: the title of the document.
@@ -161,16 +164,19 @@ enum MailPDF {
             }
         }
 
-        if kind == .evidence { out.append(technical(r, dates: dates)) }
+        if kind == .evidence { out.append(technical(r, link: link, dates: dates)) }
         return out
     }
 
     /// The technical record: what identifies the mail and traces its path.
-    static func technical(_ r: MessageRecord, dates: Dates) -> NSAttributedString {
+    /// `link`, the deep link of the mail, sits right after the Message-ID:
+    /// both name the mail itself, the link as NiceMailer opens it (`l`).
+    static func technical(_ r: MessageRecord, link: String, dates: Dates) -> NSAttributedString {
         let out = NSMutableAttributedString()
         out.append(heading(L("Technical information")))
         var items: [(String, String, Bool)] = []  // label, value, monospaced
         items.append(("Message-ID", r.messageId.map { "<\($0)>" } ?? L("none"), true))
+        items.append((L("Link to this mail"), link, true))
         if let irt = r.inReplyTo { items.append(("In-Reply-To", "<\(irt)>", true)) }
         if !r.references.isEmpty {
             items.append(("References", r.references.map { "<\($0)>" }.joined(separator: "\u{2028}"), true))

@@ -39,6 +39,10 @@ The calendar files of the AI's "Dates and appointments" (`docs/ai.md`) carry the
 
 The contact cards of the AI's "Contact card" carry it too, in their note: from Contacts, the card leads back to the mail it was made from.
 
+## In the evidence PDF
+
+The PDF saved with `si` (Save, "as PDF with technical information") prints the link in its technical record, between the Message-ID and the date: the document produced as evidence names the mail by its link as well, so that whoever receives the PDF can open that very mail in NiceMailer (`docs/geek-ui.md`, "Saving a mail as PDF").
+
 ## Installing the app for links
 
 macOS gives a URL only to an app bundle that declares its scheme. `make app` (`swift run`) starts a bare executable, which macOS cannot reach, so the links need:

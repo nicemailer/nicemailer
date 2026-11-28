@@ -449,7 +449,10 @@ extension AppModel {
     /// `sp`); the latest of every other target thread. The core gives the
     /// record of the mail, read from its raw message (`message_record`);
     /// the app lays it out, since only it has the text layout and fonts of
-    /// macOS. `open`: then opens the files in front, as `sT` does.
+    /// macOS. The evidence (`si`) also prints the mail's deep link
+    /// (`DeepLink.url(of:)`, the one `l` copies) in its technical record,
+    /// between the Message-ID and the date. `open`: then opens the files in
+    /// front, as `sT` does.
     func exportPDF(_ kind: MailPDF.Kind, open: Bool = false, current: Int? = nil) {
         guard let client = core, !targetThreads.isEmpty else { return }
         let dir = saveDirectory
@@ -461,9 +464,12 @@ extension AppModel {
                 guard let m = Self.exportMessage(thread, current: thread.id == shown ? current : nil) else { continue }
                 do {
                     let record: MessageRecord = try await client.call("message_record", ["message_id": m.id])
+                    // The deep link of the evidence PDF (`si`): the one the
+                    // core wrote for this message, as `l` copies it.
+                    let link = DeepLink.url(of: m).absoluteString
                     // Laid out on the main actor: TextKit 1 objects belong
                     // to one thread, and a mail takes milliseconds.
-                    let data = MailPDF.render(record, kind: kind)
+                    let data = MailPDF.render(record, kind: kind, link: link)
                     let name = MailPDF.fileName(subject: record.subject, received: record.dateReceived)
                     // Written off the main thread: a long mail with many
                     // pages is a few MB.

@@ -264,7 +264,7 @@ Two PDFs, of one mail of every marked conversation (or of the one under the curs
 **`si` (`I`), as PDF with technical information**, the last row of the menu, to produce in a dispute or before a court, adds:
 
 - the **SHA-256 of each attachment**;
-- **technical information**: Message-ID, In-Reply-To, References, the `Date` header as written (with the sender's time zone), the size and the **SHA-256 of the original message**, then the trace headers as written (`Return-Path`, every `Received`, `Authentication-Results`, `DKIM-Signature`, `ARC-*`, `X-Mailer`), and a sentence that says how to check the PDF against the original `.eml`. The account and folder, the app's authentication verdict and the date of the export are left out: they describe the user's mailbox, not the mail;
+- **technical information**: Message-ID, the **deep link** of the mail (`nicemailer://m/…`, the one `l` copies, `docs/deep-links.md`), In-Reply-To, References, the `Date` header as written (with the sender's time zone), the size and the **SHA-256 of the original message**, then the trace headers as written (`Return-Path`, every `Received`, `Authentication-Results`, `DKIM-Signature`, `ARC-*`, `X-Mailer`), and a sentence that says how to check the PDF against the original `.eml`. The account and folder, the app's authentication verdict and the date of the export are left out: they describe the user's mailbox, not the mail;
 - **at the foot of every page**: "Page n / N" and the SHA-256 of the original message: a page taken out of the document still says which mail it belongs to, and that pages are missing;
 - the hash in the document information of the PDF.
 

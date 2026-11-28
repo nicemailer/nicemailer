@@ -8,6 +8,8 @@ import Testing
 @Suite struct MailPDFTests {
     static let rawHash = String(repeating: "0f", count: 32)
     static let fileHash = String(repeating: "ab", count: 32)
+    /// The deep link of the mail, as the core writes it (`MessageView.link`).
+    static let link = "nicemailer://m/4e4d67b3b0d7"
 
     /// A record as the core gives it for a mail read from its raw file.
     static func record(body: String? = "Madame, Monsieur,\n\nJe vous mets en demeure.\n> Votre mail du 2 juin",
@@ -44,7 +46,7 @@ import Testing
     }
 
     @Test func theEvidenceHasEveryPartyBothDatesAndTheTechnicalRecord() throws {
-        let data = MailPDF.render(try Self.record(), kind: .evidence,
+        let data = MailPDF.render(try Self.record(), kind: .evidence, link: Self.link,
                                   locale: Locale(identifier: "en_GB"), timeZone: Self.paris)
         if let out = ProcessInfo.processInfo.environment["NM_PDF_SAMPLE"] { try data.write(to: URL(fileURLWithPath: out)) }
         let pages = try Self.pages(data)
@@ -52,7 +54,7 @@ import Testing
         for expected in ["Mise en demeure – loyer", "Alice Martin", "<alice@a.example>", "Secrétariat", "<sec@a.example>",
                          "Cabinet", "<avocat@c.example>", "Moi", "<me@x.example>", "bob@b.example", "Carol Petit",
                          "<carol@c.example>", "archive@x.example", "Je vous mets en demeure.", "Votre mail du 2 juin",
-                         "bail.pdf", "SHA-256 \(Self.fileHash)", "<1@a.example>", "<00@x.example>",
+                         "bail.pdf", "SHA-256 \(Self.fileHash)", "<1@a.example>", Self.link, "<00@x.example>",
                          "Tue, 23 Jun 2020 21:20:56 +0200", "from mx.a.example by mx.x.example",
                          "d=a.example", Self.rawHash, "Page 1 / \(pages.count)"] {
             #expect(page.contains(expected), "missing: \(expected)")
@@ -75,8 +77,30 @@ import Testing
         #expect(attrs[PDFDocumentAttribute.subjectAttribute] as? String == "SHA-256 \(Self.rawHash)")
     }
 
+    /// The evidence prints the deep link of the mail between the Message-ID
+    /// and the date, in Menlo like the other identifiers; the plain PDF
+    /// says nothing of it.
+    @Test func theEvidencePrintsTheDeepLinkBetweenTheMessageIdAndTheDate() throws {
+        let text = MailPDF.document(try Self.record(), kind: .evidence, link: Self.link, dates: Self.dates)
+        let s = text.string as NSString
+        let id = s.range(of: "<1@a.example>").location
+        let label = s.range(of: L("Link to this mail")).location
+        let link = s.range(of: Self.link).location
+        let date = s.range(of: "Tue, 23 Jun 2020 21:20:56 +0200").location
+        #expect(id < label && label < link && link < date)
+        // An identifier, set in Menlo where 0 and O cannot be confused.
+        let font = text.attribute(.font, at: link, effectiveRange: nil) as? NSFont
+        #expect(font?.fontName == "Menlo-Regular")
+        // Read back from the rendered pages too.
+        let page = try Self.pages(MailPDF.render(try Self.record(), kind: .evidence, link: Self.link))[0]
+        #expect(page.contains(Self.link))
+        // The plain PDF has no technical record at all.
+        let plain = MailPDF.document(try Self.record(), kind: .plain, link: Self.link, dates: Self.dates).string
+        #expect(!plain.contains(Self.link))
+    }
+
     @Test func thePlainPDFHasTheMailButNoTechnicalInformation() throws {
-        let data = MailPDF.render(try Self.record(), kind: .plain,
+        let data = MailPDF.render(try Self.record(), kind: .plain, link: Self.link,
                                   locale: Locale(identifier: "en_GB"), timeZone: Self.paris)
         let pages = try Self.pages(data)
         let all = pages.joined(separator: "\n")
@@ -87,7 +111,7 @@ import Testing
             #expect(all.contains(expected), "missing: \(expected)")
         }
         // No technical record, no hash, no export line: the page number alone.
-        for absent in [L("Technical information"), Self.rawHash, Self.fileHash, "SHA-256", "<1@a.example>",
+        for absent in [L("Technical information"), Self.rawHash, Self.fileHash, "SHA-256", "<1@a.example>", Self.link,
                        "Tue, 23 Jun 2020 21:20:56 +0200", "mx.a.example", "NiceMailer"] {
             #expect(!all.contains(absent), "unexpected: \(absent)")
         }
@@ -103,7 +127,7 @@ import Testing
     @Test func aLongPlainMailIsNumberedOnEveryPage() throws {
         let body = (1...400).map { "Line \($0) of a long mail, written to fill several pages of the document." }
             .joined(separator: "\n")
-        let pages = try Self.pages(MailPDF.render(try Self.record(body: body), kind: .plain))
+        let pages = try Self.pages(MailPDF.render(try Self.record(body: body), kind: .plain, link: Self.link))
         #expect(pages.count >= 5)
         for (i, page) in pages.enumerated() {
             #expect(page.contains(L("Page %lld / %lld", i + 1, pages.count)))
@@ -112,7 +136,7 @@ import Testing
     }
 
     @Test func theSubjectIsHelveticaBoldAndTheBodyHelvetica() throws {
-        let text = MailPDF.document(try Self.record(), kind: .evidence, dates: Self.dates)
+        let text = MailPDF.document(try Self.record(), kind: .evidence, link: Self.link, dates: Self.dates)
         let font = { (i: Int) in text.attribute(.font, at: i, effectiveRange: nil) as? NSFont }
         #expect(font(0)?.fontName == "Helvetica-Bold")
         let body = (text.string as NSString).range(of: "Je vous mets en demeure.")
@@ -128,7 +152,7 @@ import Testing
     @Test func theSenderAndReplyToAreLeftOutWhenTheyRepeatTheAuthor() throws {
         let r = try Self.record(sender: ["addr": "alice@a.example", "name": "Alice Martin"],
                                 replyTo: [["addr": "alice@a.example", "name": "Alice"]])
-        let text = MailPDF.document(r, kind: .plain, dates: Self.dates).string
+        let text = MailPDF.document(r, kind: .plain, link: Self.link, dates: Self.dates).string
         #expect(!text.contains(L("Sent by")))
         #expect(!text.contains(L("Reply-To") + "\t"))
     }
@@ -136,7 +160,7 @@ import Testing
     @Test func aLongMailRunsOverSeveralNumberedPagesEachWithTheHash() throws {
         let body = (1...400).map { "Line \($0) of a long mail, written to fill several pages of the document." }
             .joined(separator: "\n")
-        let pages = try Self.pages(MailPDF.render(try Self.record(body: body), kind: .evidence, locale: Locale(identifier: "en_GB"),
+        let pages = try Self.pages(MailPDF.render(try Self.record(body: body), kind: .evidence, link: Self.link, locale: Locale(identifier: "en_GB"),
                                                   timeZone: Self.paris))
         #expect(pages.count >= 5)
         for (i, page) in pages.enumerated() {
@@ -167,21 +191,21 @@ import Testing
     }
 
     @Test func withoutTheRawMessageThePDFSaysItCannotBeChecked() throws {
-        let page = try Self.pages(MailPDF.render(try Self.record(raw: false), kind: .evidence))[0]
+        let page = try Self.pages(MailPDF.render(try Self.record(raw: false), kind: .evidence, link: Self.link))[0]
         #expect(page.contains(L("Original message not available")))
         #expect(!page.contains(Self.rawHash))
-        let text = MailPDF.document(try Self.record(raw: false), kind: .evidence, dates: Self.dates).string
+        let text = MailPDF.document(try Self.record(raw: false), kind: .evidence, link: Self.link, dates: Self.dates).string
         #expect(text.contains(L("The original message is not stored on this Mac: this document was made from the mail database, and cannot be checked against the original.")))
         #expect(text.contains(L("SHA-256 not available")))
     }
 
     @Test func aMailWithoutBodySaysSo() throws {
-        let text = MailPDF.document(try Self.record(body: nil), kind: .plain, dates: Self.dates).string
+        let text = MailPDF.document(try Self.record(body: nil), kind: .plain, link: Self.link, dates: Self.dates).string
         #expect(text.contains(L("(body not downloaded)")))
     }
 
     @Test func charactersHelveticaLacksAreKept() throws {
-        let page = try Self.pages(MailPDF.render(try Self.record(body: "会议纪要 Ελληνικά Ünïcødé"), kind: .plain))[0]
+        let page = try Self.pages(MailPDF.render(try Self.record(body: "会议纪要 Ελληνικά Ünïcødé"), kind: .plain, link: Self.link))[0]
         #expect(page.contains("会议纪要") && page.contains("Ελληνικά") && page.contains("Ünïcødé"))
     }
 
