@@ -78,6 +78,10 @@ expect files_marked_count = 2
 snap files-marked
 key s
 expect overlay = menu(NiceMailer.InterfaceController.Prefix.save)
+# Each row of the menu says how many files it saves: the count is in the
+# label of `f` and in the right-aligned detail of `z`.
+expect menu_rows ~ f The 2 selected files
+expect menu_details ~ z 2
 snap files-save-menu
 key esc
 # The block of the status bar shows the same icon and key as on the mail

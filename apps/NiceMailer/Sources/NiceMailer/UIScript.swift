@@ -1266,6 +1266,13 @@ private final class Runner {
                     (e.gapBefore ? "|| " : "") + "\(e.key) \(e.label)" + (e.virtual ? "*" : "")
                 }.joined(separator: " | ").replacingOccurrences(of: " | ||", with: " ||")
             }(),
+            // The rows of the open menu that carry a detail (a count, an
+            // information), "key detail", ` | ` between: `z 2`.
+            "menu_details": {
+                guard case .menu(let p) = c.overlay else { return "" }
+                return c.menuEntries(p).compactMap { e in e.detail.map { "\(e.key) \($0)" } }
+                    .joined(separator: " | ")
+            }(),
             "menu_x": "\(Int(UIScript.frames["menu-0"]?.minX ?? -1))",
             // The open menu drops from its block: the place it was given
             // is the block's (`menuAnchor`), not a block of a theme gone.

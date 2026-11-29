@@ -162,7 +162,7 @@ final class InterfaceController {
     /// One row of a menu or a picker.
     struct Entry: Identifiable {
         var key: String
-        let label: String
+        var label: String
         /// Grayed out: shown for discoverability, not available yet.
         var disabled = false
         /// Starts a new block: the menu leaves a gap above the row.
@@ -1576,6 +1576,19 @@ final class InterfaceController {
                     return nil
                 }
                 var e = entry(row, action)
+                // On the Files screen, each row of the Save menu says how
+                // many files it saves: in the label of the first ("The 3
+                // selected files"), as the count on the right of the zip
+                // row (`fichiers.md`, section 7).
+                if screen == .files, prefix == .save {
+                    let n = filesTargets.count
+                    if action == .filesSaveAll {
+                        e.label = ThreadFilter.capitalizedFirst(L("the %lld selected files", n))
+                    } else if action == .filesSaveZip {
+                        e.detail = "\(n)"
+                        e.detailStyle = .count
+                    }
+                }
                 if let b = action.viewBlock {
                     e.gapBefore = block != nil && block != b
                     block = b

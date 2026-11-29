@@ -16,7 +16,7 @@ How to write it:
 
 ### Added
 
-- New Files screen (`;F`): every attachment of the current list, received or sent, to save (one file with `↩`, all the selected ones or as a single zip with the `s` menu), preview or open its mail. Marked rows are highlighted with a background fill, as in the mail list; saving a file again never overwrites the copy already in Downloads ("devis (2).pdf").
+- New Files screen (`;F`): every attachment of the current list, received or sent, to save (one file with `↩`, all the selected ones or as a single zip with the `s` menu, whose rows say how many files they save), preview or open its mail. Marked rows are highlighted with a background fill, as in the mail list; saving a file again never overwrites the copy already in Downloads ("devis (2).pdf").
 - **Filters:** New With… attribute (`f`): the mails exchanged with a person, from them or to them. In French, `av` now reaches Avec… and `am` Avec ma réponse; in English, `wi` reaches With… and `wa` With attachments.
 - **Filters:** New My last word / Their last word attributes: the conversations whose latest mail you wrote (to follow up), or someone else did.
 - **Settings:** New `ui.export_directory` in `config.toml` (`~/Downloads` by default, `~` is your home): where the app writes the files you save — the attachments of the Files screen and of the Save menu (`s`), and a mail exported as .eml, text, Markdown or PDF.

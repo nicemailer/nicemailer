@@ -275,6 +275,12 @@ struct FilesScreenTests {
 
     @Test func theSaveMenuOnFilesOffersOnlyTheTwoFilesRows() async {
         await openFiles()
+        // Without marks, the menu targets the current row alone: one file
+        // (the singular form of the count).
+        press("s")
+        #expect(controller.overlay == .menu(.save))
+        #expect(controller.menuEntries(.save)[0].label == ThreadFilter.capitalizedFirst(L("the %lld selected files", 1)))
+        press("esc")
         press("J"); press("J") // two rows marked
         #expect(controller.filesMarked.count == 2)
         press("s")
@@ -284,8 +290,11 @@ struct FilesScreenTests {
         // (section 7): the mail's save entries never show here.
         let entries = controller.menuEntries(.save)
         #expect(entries.map(\.key) == ["f", "z"])
-        #expect(entries.map(\.label) == [ThreadFilter.capitalizedFirst(L("all the selected files")),
-                                         ThreadFilter.capitalizedFirst(L("as a zip archive"))])
+        // Each row says how many files it saves: in the label of the first
+        // ("The 2 selected files"), as the count on the right of the zip row.
+        #expect(entries[0].label == ThreadFilter.capitalizedFirst(L("the %lld selected files", 2)))
+        #expect(entries[1].label == ThreadFilter.capitalizedFirst(L("as a zip archive")))
+        #expect(entries[1].detail == "2" && entries[1].detailStyle == .count)
         // On the mail list, the other way round: no files row there.
         press("esc") // closes the menu
         press("esc"); press("esc") // marks gone, back to the list
