@@ -238,8 +238,8 @@ fn a_row_keeps_the_place_of_its_action() {
     let goto = rows(&k, "goto");
     let at = |action: &str| goto.iter().find(|(_, a)| *a == action).map(|(c, _)| c.as_str()).unwrap();
     assert_eq!((at("goto.todo"), at("goto.work"), at("goto.contacts"), at("goto.tags")), ("f", "t", "C", "T"));
-    // The screens together, History last.
-    assert_eq!(&actions[actions.len() - 4..], ["goto.contacts", "goto.tags", "goto.groups", "goto.history"]);
+    // The screens together, Files last of the block, History on its own.
+    assert_eq!(&actions[actions.len() - 5..], ["goto.contacts", "goto.tags", "goto.groups", "goto.files", "goto.history"]);
 }
 
 /// In a context, an action may have several keys: the default key stays,

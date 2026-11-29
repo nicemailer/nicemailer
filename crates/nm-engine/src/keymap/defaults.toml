@@ -95,6 +95,20 @@ d = "label.delete"                            # delete the group
 u = "history.toggle_read"                     # show or hide the mails marked as read
 f = "history.filter_source"                   # only the actions of me, NiceMailer, the terminal or an AI agent
 
+[files]
+enter = "files.save"                           # save the file(s) to Downloads
+"cmd-enter" = "files.save_open"                # save, then open with the default app
+o = "files.open_mail"                          # go to the mail that carries the file
+space = "files.preview"                        # Quick Look preview
+"/" = "files.filter_name"                      # filter on the file name
+f = "picker.attributes"                        # the attribute selector, with Type… and Small images (`fichiers.md`, section 2)
+J = "files.mark_down"                          # mark and move down
+"shift-down" = "files.mark_down"               # mark and move down
+K = "files.mark_up"                            # mark and move up
+"shift-up" = "files.mark_up"                   # mark and move up
+v = "menu.view"                                # display: on Files, its sort block lists the columns (`fichiers.md`, section 5)
+s = "menu.save"                                # save: on Files, its rows are the files' ones — all the selected files, or as a zip (`fichiers.md`, section 7)
+
 [menu_navigation]
 down = "menu.next"                            # highlight the next row
 up = "menu.previous"                          # highlight the previous row
@@ -189,6 +203,7 @@ e = "goto.everything"                         # Everything
 c = "goto.contacts"                           # the Contacts screen
 T = "goto.tags"                               # the Tags screen
 g = "goto.groups"                             # the Groups screen
+F = "goto.files"                              # the Files screen (attachments)
 h = "goto.history"                            # the History screen
 
 [menu.save]
@@ -204,6 +219,10 @@ p = "save.pdf"                                # as PDF
 P = "save.pdf_open"                           # as PDF, then open it
 i = "save.pdf_evidence"                       # as PDF with technical information
 I = "save.pdf_evidence_open"                  # as PDF with technical information, then open it
+# On the Files screen, the rows of the Save menu are the files' own ones
+# (`fichiers.md`, section 7); on the mail list they never show.
+f = "files.save_all"                          # Files: all the selected files
+z = "files.save_zip"                          # Files: the selected files as one zip
 
 [menu.view]
 # In four blocks, a gap between them (`ui.md`, menu `v`): the mail shown,
@@ -219,3 +238,9 @@ s = "view.cycle_status_bar"                   # status bar: bottom, top, hidden
 r = "view.reset_columns_width"                # reset the list column to its standard width
 c = "view.sort_received"                      # sort by reception date
 m = "view.sort_modified"                      # sort by modification date
+# On the Files screen, the sort block lists the five columns instead (`fichiers.md`, section 5).
+d = "files.sort_date"                         # Files: sort by date
+n = "files.sort_name"                         # Files: sort by name
+e = "files.sort_sender"                       # Files: sort by sender
+z = "files.sort_size"                         # Files: sort by size
+k = "files.sort_kind"                         # Files: sort by type

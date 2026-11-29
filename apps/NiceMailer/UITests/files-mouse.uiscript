@@ -1,0 +1,82 @@
+# The Files screen with the mouse (`fichiers.md`, section 7), in the
+# fixture account whose imported mail carries real files: a click on a
+# header sorts by the column, a second click reverses; a click selects the
+# row and clears the marks; ⌘-click marks, ⇧-click marks a range; a
+# double-click saves as ↩ does; the icons at the end of the hovered row
+# save and go to the mail, each taking its own click; the context menu acts
+# on the row clicked.
+key @
+type fixture
+key ret
+# The imported mail is filed in Archive.
+key ;
+key a
+expect folder = Archive
+key ;
+key F
+expect screen = files
+expect files_count > 0
+expect files_sort = date desc
+# The list beside the reader is narrow: the columns fit in it (the subject
+# leaves first), so Size, Type and the row icons stay visible.
+expect files_fits = true
+expect files_columns ~ kind
+# The header row: click to sort, click again to reverse.
+click files-header:size
+expect files_sort = size desc
+snap files-sorted-size
+click files-header:size
+expect files_sort = size asc
+click files-header:date
+expect files_sort = date desc
+# A click selects the row and clears the marks.
+key J
+expect files_marked_count = 1
+click files:0
+expect files_index = 0
+expect files_marked_count = 0
+# ⌘-click marks, ⇧-click marks the range from the row the cursor was on.
+click files:1 cmd
+expect files_marked_count = 1
+click files:0 shift
+expect files_marked_count = 2
+click files:1
+expect files_marked_count = 0
+expect files_index = 1
+# A double-click saves, as ↩ does.
+dblclick files:0
+expect flash ~ saved
+# The icons at the end of the hovered row: save (arrow down), go to the
+# mail (envelope).
+hover files:1
+click files-save:1
+expect flash ~ saved
+click files-mail:1
+expect screen = mail
+key esc
+expect screen = files
+expect files_index = 1
+# The context menu of a row, chosen as a right click then a click on the
+# entry (`contextmenu`: the real menu would run a modal loop). It acts on
+# the row clicked, not on the cursor's: Go to the mail of row 0 while the
+# cursor is on row 1.
+expect files_index = 1
+contextmenu files:0 open-mail
+expect screen = mail
+key esc
+expect screen = files
+expect files_index = 0
+# On a marked row, Save saves the marked rows; on a row that is not
+# marked, that row alone, whatever the marks (the flash then names its
+# file, where it said "2 files" just before).
+click files:0 cmd
+click files:1 cmd
+expect files_marked_count = 2
+contextmenu files:1 save
+expect flash ~ 2 files saved
+click files:0 cmd
+expect files_marked_count = 1
+contextmenu files:0 save
+expect flash ~ budget
+expect flash !~ files saved
+key esc

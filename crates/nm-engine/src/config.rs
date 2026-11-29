@@ -233,6 +233,33 @@ pub struct UiSettings {
     /// top (or bottom) of the window, set apart from the rest so that a
     /// big reading text keeps a compact bar, or the reverse.
     pub status_bar_text_size: u64,
+    /// Where the files the user asks to save are written: the attachments of
+    /// the Files screen and of the menu `s` (mail list), a mail exported as
+    /// .eml, text, Markdown or PDF. An absolute path, or one starting with
+    /// `~/` (the home). `~/Downloads` by default (`ui.md`, "Enregistrer").
+    pub export_directory: String,
+}
+
+/// The default of `ui.export_directory`: Téléchargements.
+pub const DEFAULT_EXPORT_DIRECTORY: &str = "~/Downloads";
+
+/// Expands a leading `~` (or `~/…`) of `path` to the home directory; any
+/// other path is kept as it is. Used for `ui.export_directory`, written as
+/// `~/Downloads` by default: the home is read at each use, so the setting
+/// follows a moved home.
+pub fn expand_tilde(path: &str) -> PathBuf {
+    if path == "~" {
+        home_dir()
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        home_dir().join(rest)
+    } else {
+        PathBuf::from(path)
+    }
+}
+
+/// The home directory of the user (`HOME`).
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
 
 /// The range of `ui.text_size` and `ui.status_bar_text_size`, in points:
@@ -249,6 +276,7 @@ impl Default for UiSettings {
             auto_confirm_calls: false,
             text_size: 16,
             status_bar_text_size: 18,
+            export_directory: DEFAULT_EXPORT_DIRECTORY.to_string(),
         }
     }
 }
@@ -1022,6 +1050,17 @@ impl<'t> Reader<'t> {
                     auto_confirm_calls: self.bool(&mut t, "auto_confirm_calls", d.ui.auto_confirm_calls)?,
                     text_size: self.int(&mut t, "text_size", d.ui.text_size, TEXT_SIZE_RANGE)?,
                     status_bar_text_size: self.int(&mut t, "status_bar_text_size", d.ui.status_bar_text_size, TEXT_SIZE_RANGE)?,
+                    export_directory: match self.string(&mut t, "export_directory")? {
+                        None => d.ui.export_directory.clone(),
+                        Some(p) if expand_tilde(&p).is_absolute() => p,
+                        Some(_) => {
+                            return Err(self.problem(
+                                t.table.get("export_directory"),
+                                t.key("export_directory"),
+                                "an absolute path, or one starting with ~/ (\"~/\" is your home)",
+                            ));
+                        }
+                    },
                 };
                 self.finish(t);
                 u
@@ -1715,6 +1754,11 @@ text_size = {text_size}
 # Text size of the status bar, in points (9 to 32). Cmd-+ and Cmd-- change
 # it with the rest. Applied at once.
 status_bar_text_size = {status_bar_text_size}
+# Where the files you ask to save are written: the attachments of the Files
+# screen and of the Save menu (s), a mail exported as .eml, text, Markdown
+# or PDF. An absolute path, or one starting with ~/ ("~/" is your home).
+# Applied at once.
+export_directory = "{export_directory}"
 
 [folder_names]
 # The names the app shows for the folders, by role. English by default:
@@ -1813,6 +1857,7 @@ in_banned = {unsubscribe_in_banned}
         auto_confirm_calls = d.ui.auto_confirm_calls,
         text_size = d.ui.text_size,
         status_bar_text_size = d.ui.status_bar_text_size,
+        export_directory = d.ui.export_directory,
         retention_days = d.audit.retention_days,
         undo_send_seconds = d.compose.undo_send_seconds,
         compose_format = d.compose.format,

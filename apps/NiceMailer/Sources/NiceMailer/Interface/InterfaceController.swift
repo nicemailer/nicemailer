@@ -80,7 +80,7 @@ final class InterfaceController {
 
     /// Full-window screens reached with `;` (`ui.md`, "changer d'écran").
     enum Screen: Equatable {
-        case mail, contacts, history, tags, groups
+        case mail, contacts, history, tags, groups, files
     }
 
     /// Filterable lists in a popup (Helix's "pickers").
@@ -124,6 +124,8 @@ final class InterfaceController {
         case picker(PickerKind)
         /// `/` on the contacts screen: the filter is being typed.
         case contactFilter
+        /// `/` on the Files screen: the filter on the file name.
+        case filesFilter
         /// A small menu asking for a choice.
         case choice(Choice)
     }
@@ -160,7 +162,7 @@ final class InterfaceController {
     /// One row of a menu or a picker.
     struct Entry: Identifiable {
         var key: String
-        let label: String
+        var label: String
         /// Grayed out: shown for discoverability, not available yet.
         var disabled = false
         /// Starts a new block: the menu leaves a gap above the row.
@@ -359,6 +361,81 @@ final class InterfaceController {
     /// The rows of the History screen read so far, and where the next page
     /// starts.
     var history: [HistoryGroup] = []
+    // MARK: Files screen state (`fichiers.md`)
+
+    /// The rows of the Files screen read so far.
+    var files: [AttachmentRow] = []
+    /// Width of the Files list content (`FilesLayout`), for the UI scripts.
+    var filesLayoutWidth: CGFloat = 0
+    /// Width of the Files list beside the reader, as a fraction of the
+    /// window, where the user dragged the separator (`FilesSplit`):
+    /// remembered apart from the mail list's (`listFraction`).
+    var filesListFraction: Double = FilesSplit.standardFraction {
+        didSet { defaults.set(filesListFraction, forKey: FilesSplit.fractionKey) }
+    }
+    /// Where the next page continues.
+    var filesCursor: String?
+    /// Small images the scope holds hidden (counted up to 1 000 by the core).
+    var filesHiddenSmall = 0
+    /// The frozen perimeter: the scope parameters (`folder_ids` or
+    /// `everything`), as `list_threads` takes them.
+    var filesScope: [String: Any] = [:]
+    /// Its label for the first pastille: the folder, virtual folder, tag,
+    /// group or contact listed.
+    var filesScopeLabel = ""
+    /// The frozen attributes, plus the tag / group / contact list.
+    var filesAttributes = ThreadFilter()
+    var filesListFilter: AppModel.ListFilter?
+    /// The `/` filter of the screen: part of the file name. Empty at entry.
+    var filesName: String?
+    /// The Type… attribute: wanted categories, excluded ones.
+    var filesKinds: [AttachmentKind] = []
+    var filesNotKinds: [AttachmentKind] = []
+    /// The "Petites images" attribute: show the images under 20 Ko.
+    var filesSmallImages = false
+    /// Received / Sent: the files of one direction only, or both (`nil`,
+    /// `fichiers.md`, section 2).
+    var filesDirection: AttachmentDirection?
+    /// The sort of the screen, per window, kept until the app is relaunched
+    /// (section 5). Default: date, newest first.
+    var filesSort: AttachmentSort = .date
+    var filesAscending = false
+    /// The row under the cursor.
+    var filesIndex = 0
+    /// The rows marked (J / K, ⌘-click, ⇧-click).
+    var filesMarked: Set<Int> = []
+    /// A mail opened with `o`: Escape comes back here (`returnsToFiles`).
+    var returnsToFiles = false
+    /// The list the mail opened with `o` is shown in (its scope parameters,
+    /// `AppModel.listScope`): Escape comes back to Files only from there.
+    var filesReturnList: NSDictionary?
+    /// The screen's state saved when `o` opened a mail: the cursor, the
+    /// marks, so that Escape restores them (section 7).
+    var filesSavedState: (index: Int, marked: Set<Int>)?
+    /// The `/` input line, while it is open.
+    var filesLine = LineEdit()
+    /// The row under the pointer, for the icons at its end (section 7).
+    var filesHover: Int?
+    /// The latest load of the Files screen, to drop a stale answer.
+    var filesRequest = 0
+    /// The latest read of the reading column's preview, for the anti-bounce.
+    var filesPreviewRequest = 0
+    /// The attachment whose mail the reading column shows, or is reading
+    /// (`updateFilesPreview`): a reload of the list that leaves the cursor
+    /// on that row asks nothing again.
+    var filesPreviewFor: Int?
+    /// Quick Look open on the files, with the items it walks through.
+    var filesQuickLook: QuickLook?
+    /// Whether Quick Look puts its panel on screen: not in the UI scripts,
+    /// which keep the app off screen, nor in the tests, which set it false
+    /// (`QuickLook`, `showsPanel`).
+    var showsQuickLookPanel = !UIScript.isActive
+    /// Set while a page after the first is being loaded.
+    var filesLoadingMore = false
+    /// The reader's state of the previewed thread on the Files screen: the
+    /// message that carries the file, unfolded (section 8).
+    var filesReaderState: ThreadDisplay.State = .init()
+
     var historyCursor: String?
     /// The lines of the groups unfolded, by the group's `lastId`.
     var historyUnfolded: [Int: [HistoryGroup]] = [:]
@@ -686,12 +763,19 @@ final class InterfaceController {
             if let f = defaults.object(forKey: layout.fractionKey) as? Double { fractions[layout] = f }
         }
         listFractions = fractions
+        if let f = defaults.object(forKey: FilesSplit.fractionKey) as? Double { filesListFraction = f }
         // Swift note: `didSet` does not run for assignments made in `init`,
         // so the model is told here about the remembered layout.
         model.readerVisible = readerVisible
         // Swift note: `[weak self]` keeps the model from holding the
         // controller alive (the controller already holds the model).
         model.onDeepLinkOpened = { [weak self] place in self?.showDeepLinkedMail(place) }
+        // The Files screen reloads its page in the same cases as the mail
+        // list (`fichiers.md`, section 9, "Événements").
+        model.onListRefreshed = { [weak self] in
+            guard let self, self.screen == .files else { return }
+            Task { await self.loadFiles(reset: true, keep: true) }
+        }
     }
 
     // MARK: - Labels
@@ -707,7 +791,7 @@ final class InterfaceController {
         case .none, .help: "NOR"
         case .menu(let p): menuKeyLabel(p)
         case .picker: "PCK"
-        case .contactFilter: "/"
+        case .contactFilter, .filesFilter: "/"
         case .choice: "ASK"
         }
     }
@@ -720,6 +804,7 @@ final class InterfaceController {
         case .history: return L("History")
         case .tags: return L("Tags")
         case .groups: return L("Groups")
+        case .files: return L("Files")
         case .mail: break
         }
         switch model.listFilter {
@@ -758,7 +843,7 @@ final class InterfaceController {
         case .menu: return [.menuNavigation, .everywhere]
         case .help: return [.everywhere]
         case .picker: return [.picker, .lineEdit, .everywhere]
-        case .contactFilter: return [.contactFilter, .lineEdit, .everywhere]
+        case .contactFilter, .filesFilter: return [.contactFilter, .lineEdit, .everywhere]
         case .choice, .none: break
         }
         switch screen {
@@ -767,6 +852,7 @@ final class InterfaceController {
         case .tags: return [.tags, .screen, .normal, .everywhere]
         case .groups: return [.groups, .screen, .normal, .everywhere]
         case .history: return [.history, .screen, .normal, .everywhere]
+        case .files: return [.files, .screen, .normal, .everywhere]
         }
     }
 
@@ -838,6 +924,9 @@ final class InterfaceController {
         case .contactFilter:
             handleContactFilterInput(event: event, key: key, action: action, mods: mods)
             return true
+        case .filesFilter:
+            handleFilesFilterInput(event: event, key: key, action: action, mods: mods)
+            return true
         case .choice, .none:
             break
         }
@@ -853,6 +942,14 @@ final class InterfaceController {
                 returnsToHistory = false
                 reading = false
                 screen = .history
+            } else if screen == .mail, returnsToFilesFromHere() {
+                // Back to the Files screen, on the same row, with the same
+                // perimeter, marks and scroll (`fichiers.md`, section 7).
+                returnToFiles()
+            } else if screen == .files {
+                // A panel closes first (handled with the overlays), then the
+                // marks go, then the mail list comes back as it was.
+                filesEscape()
             } else if screen != .mail {
                 screen = .mail
             } else {
@@ -1051,21 +1148,66 @@ final class InterfaceController {
             model.flash = listLayout.flash
         // The screens
         case .screenDown:
-            screenIndex = min(screenCount - 1, screenIndex + 1)
+            // On the Files screen, the cursor of the list is `filesIndex`,
+            // not `screenIndex` (`fichiers.md`, section 6: j/k as in the
+            // mail list).
+            if screen == .files { moveFilesCursor(1) } else { screenIndex = min(screenCount - 1, screenIndex + 1) }
             loadMoreIfNeeded()
         case .screenUp:
-            screenIndex = max(0, screenIndex - 1)
+            if screen == .files { moveFilesCursor(-1) } else { screenIndex = max(0, screenIndex - 1) }
         case .screenHalfPageDown:
-            screenIndex = max(0, min(screenCount - 1, screenIndex + Self.halfPage(screenVisibleRows)))
+            // Half a page: the cursor advances by half the visible rows and
+            // stops at the last row; the next pages load before it gets
+            // there (section 6).
+            if screen == .files {
+                moveFilesCursor(Self.halfPage(screenVisibleRows))
+            } else {
+                screenIndex = max(0, min(screenCount - 1, screenIndex + Self.halfPage(screenVisibleRows)))
+            }
             loadMoreIfNeeded()
         case .screenHalfPageUp:
-            screenIndex = max(0, screenIndex - Self.halfPage(screenVisibleRows))
+            if screen == .files { moveFilesCursor(-Self.halfPage(screenVisibleRows)) } else { screenIndex = max(0, screenIndex - Self.halfPage(screenVisibleRows)) }
         case .screenOpen:
             activateScreenRow()
         case .historyToggleRead:
             historyIncludesRead.toggle()
             screenIndex = 0
             Task { await loadHistory(reset: true) }
+        // The Files screen (`fichiers.md`)
+        case .filesSave:
+            if screen == .files { saveFiles(open: false) } else { return false }
+        case .filesSaveOpen:
+            if screen == .files { saveFiles(open: true) } else { return false }
+        case .filesSaveAll:
+            // `s` `f` on the Files screen: the selected files, as ↩ does.
+            if screen == .files { saveFiles(open: false) } else { return false }
+        case .filesSaveZip:
+            // `s` `z` on the Files screen: the selected files as one zip.
+            if screen == .files { saveFilesZip() } else { return false }
+        case .filesOpenMail:
+            if screen == .files { Task { await openFilesMail() } } else { return false }
+        case .filesPreview:
+            if screen == .files { previewFiles() } else { return false }
+        case .filesFilterName:
+            if screen == .files {
+                filesLine = LineEdit(filesName ?? "", selected: true)
+                overlay = .filesFilter
+            } else { return false }
+        case .filesMarkDown:
+            if screen == .files { markFilesAndMove(1) } else { return false }
+        case .filesMarkUp:
+            if screen == .files { markFilesAndMove(-1) } else { return false }
+        // The sorts of Files, rows of `v` on that screen only; bound to a
+        // key elsewhere (`keymap.toml`), they do nothing and let the key go.
+        case .filesSortDate, .filesSortName, .filesSortSender, .filesSortSize, .filesSortKind:
+            guard screen == .files else { return false }
+            switch action {
+            case .filesSortName: setFilesSort(.name)
+            case .filesSortSender: setFilesSort(.sender)
+            case .filesSortSize: setFilesSort(.size)
+            case .filesSortKind: setFilesSort(.kind)
+            default: setFilesSort(.date)
+            }
         case .historyFilterSource:
             choiceIndex = nil
             overlay = .choice(.historySource)
@@ -1398,6 +1540,21 @@ final class InterfaceController {
             }
             return entries
         case .save, .view, .user:
+            // On the Files screen, the sort block of `v` lists the five
+            // columns of the screen instead of "by reception / by
+            // modification" (`fichiers.md`, section 5): the two thread
+            // sorts are left out, the five files sorts stay. On the mail
+            // list, the other way round: no `files.*` entry shows there.
+            var rows = screen == .files
+                ? rows.filter { $0.action != "view.sort_received" && $0.action != "view.sort_modified" }
+                : rows.filter { !$0.action.hasPrefix("files.") }
+            // On the Files screen, the Save menu (`s`) offers only the
+            // files' own two rows — every selected file, or as one zip
+            // (`fichiers.md`, section 7); the mail's save entries would do
+            // nothing there.
+            if prefix == .save, screen == .files {
+                rows = rows.filter { $0.action.hasPrefix("files.") }
+            }
             // A `save.*` row and its `_open` variant make one row: the
             // variant's key on its right ("T: and open"), and ⌘-Return on
             // the row runs it (`ui.md`, menu `s`).
@@ -1413,12 +1570,19 @@ final class InterfaceController {
                 // The reset stores exactly `standardFraction` and
                 // `UserDefaults` keeps the double, so the comparison is
                 // exact, no epsilon.
-                if action == .viewResetColumnsWidth, listFraction == listLayout.standardFraction { return nil }
+                if action == .viewResetColumnsWidth, columnsWidthIsStandard { return nil }
                 if action.isOpenVariant, let base = KeyAction(rawValue: String(row.action.dropLast(5))),
                    actions.contains(base.rawValue) {
                     return nil
                 }
                 var e = entry(row, action)
+                // On the Files screen, the first row of the Save menu says
+                // how many files it saves, in its label ("The 3 selected
+                // files"); the zip row keeps its plain label
+                // (`fichiers.md`, section 7).
+                if screen == .files, prefix == .save, action == .filesSaveAll {
+                    e.label = ThreadFilter.capitalizedFirst(L("the %lld selected files", filesTargets.count))
+                }
                 if let b = action.viewBlock {
                     e.gapBefore = block != nil && block != b
                     block = b
@@ -1450,8 +1614,9 @@ final class InterfaceController {
         if let v = action.gotoVirtual { return model.folderNames.name(of: v) }
         // The rows of the Show and Save menus start with a capital, as the
         // blocks of the bar do ("Filter", "Show"…): "Text / HTML",
-        // "As PDF" (`ThreadFilter.capitalizedFirst`).
-        if action.rawValue.hasPrefix("view.") || action.rawValue.hasPrefix("save.") {
+        // "As PDF" (`ThreadFilter.capitalizedFirst`). The files' rows of the
+        // Save menu on the Files screen too ("All the selected files").
+        if action.rawValue.hasPrefix("view.") || action.rawValue.hasPrefix("save.") || action.rawValue.hasPrefix("files.") {
             return ThreadFilter.capitalizedFirst(action.label)
         }
         return action.label
@@ -1477,9 +1642,22 @@ final class InterfaceController {
 
     /// `v` `r` (`view.reset_columns_width`): the list column back to its
     /// standard width for the presentation shown (`ListLayout.standardFraction`),
-    /// whatever width the separator was dragged to.
+    /// whatever width the separator was dragged to. On the Files screen,
+    /// the Files list's own width (`FilesSplit.standardFraction`).
     private func resetColumnsWidth() {
-        listFraction = listLayout.standardFraction
+        if screen == .files {
+            filesListFraction = FilesSplit.standardFraction
+        } else {
+            listFraction = listLayout.standardFraction
+        }
+    }
+
+    /// The list of the screen shown has its standard width: `v` `r` would
+    /// change nothing.
+    var columnsWidthIsStandard: Bool {
+        screen == .files
+            ? filesListFraction == FilesSplit.standardFraction
+            : listFraction == listLayout.standardFraction
     }
 
     /// A folder of the current view: a real folder of the account, or in
@@ -1718,6 +1896,7 @@ final class InterfaceController {
         case .tags: [.tags, .screen, .normal, .everywhere]
         case .groups: [.groups, .screen, .normal, .everywhere]
         case .history: [.history, .screen, .normal, .everywhere]
+        case .files: [.files, .screen, .normal, .everywhere]
         default: [.screen, .normal, .everywhere]
         }
         return keymap.mention(action, in: chain)
@@ -1782,7 +1961,12 @@ final class InterfaceController {
     func openPickerFromStatusBar(_ kind: PickerKind) {
         model.flash = nil
         if overlay == .picker(kind) { overlay = .none; return }
-        if screen != .mail { screen = .mail }
+        // The Filter block on the Files screen opens the screen's own
+        // selector (Type…, Small images), as `f` does there
+        // (`fichiers.md`, section 2). A regression: the click went back to
+        // the mail list first, then opened the mail list's selector.
+        // Every other picker belongs to the mail list.
+        if screen != .mail && !(kind == .attributes && screen == .files) { screen = .mail }
         openPicker(kind)
     }
 
@@ -2028,13 +2212,19 @@ final class InterfaceController {
     /// that much taller (`PickerPopup.gapHeight`).
     static var attributeGapCount: Int { ThreadFilter.selectorLayout.count }
 
+    /// The rows the Files screen adds to the selector (`attributeEntries`):
+    /// Type… and Small images, then Received and Sent, each pair after a
+    /// line.
+    static let filesAttributeRowCount = 2 + AttachmentDirection.allCases.count
+    static let filesAttributeGapCount = 2
+
     /// The attribute selector, in the pairs of `ThreadFilter.selectorLayout`,
     /// a line between two pairs (`gapBefore`): each value of a yes / no
     /// attribute (an active one is marked "•", choosing it again removes
     /// it), and the attributes with a value, which expand the panel; then
     /// "clear". Every row starts with a capital.
     private var attributeEntries: [Entry] {
-        let a = model.attributes
+        let a = editedAttributes
         var entries: [Entry] = []
         for (n, pair) in ThreadFilter.selectorLayout.enumerated() {
             for (i, row) in pair.enumerated() {
@@ -2043,9 +2233,44 @@ final class InterfaceController {
                 entries.append(e)
             }
         }
-        if !a.isEmpty {
+        // On the Files screen, two attributes of its own come after (`fichiers.md`, section 2).
+        if screen == .files {
+            entries.append(Entry(
+                key: (!filesKinds.isEmpty || !filesNotKinds.isEmpty) ? "•" : " ",
+                label: ThreadFilter.capitalizedFirst(L("Type…")),
+                gapBefore: true, keywords: L("kind category file").split(separator: " ").map(String.init)) { [weak self] in
+                self?.overlay = .picker(.attributeValue(.filesType))
+                self?.pickerLine = LineEdit("")
+                self?.pickerIndex = 0
+            })
+            entries.append(Entry(
+                key: filesSmallImages ? "•" : " ",
+                label: ThreadFilter.capitalizedFirst(L("Small images")), keywords: L("logos icons tiny").split(separator: " ").map(String.init)) {
+                [weak self] in self?.toggleFilesSmallImages()
+            })
+            // Received / Sent, a pair of their own (section 2).
+            for (i, direction) in AttachmentDirection.allCases.enumerated() {
+                entries.append(Entry(
+                    key: filesDirection == direction ? "•" : " ",
+                    label: ThreadFilter.capitalizedFirst(direction.label), gapBefore: i == 0) {
+                    [weak self] in self?.toggleFilesDirection(direction)
+                })
+            }
+        }
+        if !a.isEmpty || screen == .files && (!filesKinds.isEmpty || !filesNotKinds.isEmpty || filesSmallImages || filesDirection != nil) {
             entries.append(Entry(key: "×", label: ThreadFilter.capitalizedFirst(L("clear all attributes")), gapBefore: true) {
-                [model] in model.attributes = ThreadFilter()
+                [weak self] in
+                if self?.screen == .files {
+                    self?.filesAttributes = ThreadFilter()
+                    self?.filesKinds = []
+                    self?.filesNotKinds = []
+                    self?.filesSmallImages = false
+                    self?.filesDirection = nil
+                    self?.filesIndex = 0
+                    Task { await self?.loadFiles(reset: true) }
+                } else {
+                    self?.model.attributes = ThreadFilter()
+                }
             })
         }
         return entries
@@ -2058,7 +2283,7 @@ final class InterfaceController {
             return Entry(key: a.value(flag) == value ? "•" : " ",
                          label: ThreadFilter.capitalizedFirst(ThreadFilter.label(flag, value)),
                          keywords: ThreadFilter.keywords(flag, value)) {
-                [model] in model.attributes.toggle(flag, value)
+                [weak self] in self?.editAttributes { $0.toggle(flag, value) }
             }
         case .field(let field):
             return Entry(key: a.isActive(field) ? "•" : " ", label: field.title, keywords: field.keywords) { [weak self] in
@@ -2088,11 +2313,11 @@ final class InterfaceController {
         // A value starting with "@" is a domain: say so on the row.
         let detail = value.hasPrefix("@") && value.count > 1 ? L("domain") : nil
         func rows(_ label: String, _ value: String, key wanted: String = "+", detail: String? = nil) -> [Entry] {
-            let add = Entry(key: wanted, label: label, detail: detail, detailStyle: .info) { [model] in
-                model.attributes.add(field, value)
+            let add = Entry(key: wanted, label: label, detail: detail, detailStyle: .info) { [weak self] in
+                self?.editAttributes { $0.add(field, value) }
             }
-            let exclude = Entry(key: "−", label: L("not %@", label), detail: detail, detailStyle: .info) { [model] in
-                model.attributes.add(field, value, excluded: true)
+            let exclude = Entry(key: "−", label: L("not %@", label), detail: detail, detailStyle: .info) { [weak self] in
+                self?.editAttributes { $0.add(field, value, excluded: true) }
             }
             return excluded ? [exclude] : [add, exclude]
         }
@@ -2101,7 +2326,7 @@ final class InterfaceController {
             return groupEntries()
         case .tag:
             return tagEntries()
-        case .from, .to:
+        case .from, .to, .with:
             var entries: [Entry] = []
             if !value.isEmpty { entries += rows(value, value, detail: detail) }
             for c in valueSuggestions {
@@ -2113,14 +2338,28 @@ final class InterfaceController {
             return entries
         case .text, .subject:
             // The words erased: Return removes the criterion.
-            if value.isEmpty, let current = model.attributes.chips.first(where: { $0.id == field.rawValue }) {
-                return [Entry(key: "×", label: L("remove %@", current.label)) { [model] in
-                    model.attributes.clearWords(of: field)
+            if value.isEmpty, let current = editedAttributes.chips.first(where: { $0.id == field.rawValue }) {
+                return [Entry(key: "×", label: L("remove %@", current.label)) { [weak self] in
+                    self?.editAttributes { $0.clearWords(of: field) }
                 }]
             }
             guard !value.isEmpty else { return [] }
             // The words as typed: a "-word" among them stays an exclusion.
             return rows(value, value)
+        case .filesType:
+            // The Type… panel of the Files screen (`fichiers.md`, section 2):
+            // every category, wanted ("•"), excluded ("−") or not chosen;
+            // choosing a row cycles, and the panel stays open, as Group….
+            let (value, excluded) = ThreadFilter.parse(typed)
+            let rows = AttachmentKind.allCases.map { kind -> Entry in
+                let choice: Bool? = filesKinds.contains(kind) ? true : filesNotKinds.contains(kind) ? false : nil
+                let key = switch choice { case true?: "•"; case false?: "−"; case nil: " " }
+                return Entry(key: key, label: excluded ? L("not %@", kind.label) : kind.label,
+                             icon: kind.symbol, keywords: [kind.rawValue, kind.label]) { [weak self] in
+                    self?.chooseKind(kind, excluded: excluded)
+                }
+            }
+            return PickerMatch.filter(rows, query: value, label: \.label, keywords: \.keywords)
         case .date, .mailDate:
             // A typed date or duration first, then the presets (all of
             // them below a typed date, otherwise those whose label
@@ -2136,11 +2375,33 @@ final class InterfaceController {
             return presets.map { p in
                 // How the date was read is information; an empty interval
                 // is a warning, shown as such.
-                let empty = model.attributes.dateIsEmpty(with: p, on: field)
+                let empty = editedAttributes.dateIsEmpty(with: p, on: field)
                 return Entry(key: " ", label: p.label, detail: empty ? L("nothing in between") : p.detail,
-                             detailStyle: empty ? .count : .info) { [model] in model.attributes.setDate(p, on: field) }
+                             detailStyle: empty ? .count : .info) { [weak self] in self?.editAttributes { $0.setDate(p, on: field) } }
             }
         }
+    }
+
+    /// A category of the Type… panel chosen on the Files screen: wanted,
+    /// then excluded, then no criterion, cycling (`fichiers.md`, section 2);
+    /// the panel stays open, as Group… does.
+    private func chooseKind(_ kind: AttachmentKind, excluded: Bool) {
+        if filesKinds.contains(kind) {
+            filesKinds.removeAll { $0 == kind }
+            if !excluded { filesNotKinds.append(kind) }
+        } else if filesNotKinds.contains(kind) {
+            filesNotKinds.removeAll { $0 == kind }
+        } else if excluded {
+            filesNotKinds.append(kind)
+        } else {
+            filesKinds.append(kind)
+        }
+        pickerLine = LineEdit("")
+        overlay = .picker(.attributeValue(.filesType))
+        pickerIndex = pickerEntries(.attributeValue(.filesType)).firstIndex { $0.label == kind.label } ?? 0
+        filesIndex = 0
+        filesMarked = []
+        Task { await loadFiles(reset: true) }
     }
 
     /// Rows of the Group… panel (`ui.md`, "Sélecteur d'attributs"): every
@@ -2157,7 +2418,7 @@ final class InterfaceController {
         guard !groups.isEmpty else {
             return [Entry(key: " ", label: L("No group yet: g adds the sender of a mail to one"), disabled: true) {}]
         }
-        let a = model.attributes
+        let a = editedAttributes
         let ranked = GroupRanking.ranked(groups)
         let ordered = ranked.filter { a.groupChoice($0.id) != nil } + ranked.filter { a.groupChoice($0.id) == nil }
         let entries = ordered.map { g in
@@ -2184,7 +2445,7 @@ final class InterfaceController {
     /// "without group" or "without tag" chosen in its panel: as a group or
     /// a tag, the panel opens again on its row.
     private func chooseNone(_ field: AttributeField) {
-        if field == .group { model.attributes.toggleNoGroup() } else { model.attributes.toggleNoTag() }
+        editAttributes { field == .group ? $0.toggleNoGroup() : $0.toggleNoTag() }
         pickerLine = LineEdit("")
         overlay = .picker(.attributeValue(field))
         let label = field == .group ? L("without group") : L("without tag")
@@ -2195,7 +2456,7 @@ final class InterfaceController {
     /// attributes, or removed, and the panel opens again, its text cleared
     /// and the cursor on that group, ready for the next one.
     private func chooseGroup(_ group: ThreadFilter.GroupRef, excluded: Bool) {
-        model.attributes.toggleGroup(group, excluded: excluded)
+        editAttributes { $0.toggleGroup(group, excluded: excluded) }
         pickerLine = LineEdit("")
         overlay = .picker(.attributeValue(.group))
         pickerIndex = pickerEntries(.attributeValue(.group)).firstIndex { $0.keywords == [group.name] } ?? 0
@@ -2209,7 +2470,7 @@ final class InterfaceController {
     /// unchooses one and the panel stays open (`chooseTag`).
     private func tagEntries() -> [Entry] {
         let (value, excluded) = ThreadFilter.parse(pickerQuery)
-        let a = model.attributes
+        let a = editedAttributes
         // One row per name, its mails counted in every account; the names
         // chosen stay listed even when no tag has them any more, so that
         // they can be removed here too.
@@ -2253,7 +2514,7 @@ final class InterfaceController {
     /// A row of the Tag… panel chosen: as `chooseGroup`, the panel opens
     /// again on that tag, ready for the next one.
     private func chooseTag(_ name: String, excluded: Bool) {
-        model.attributes.toggleTag(name, excluded: excluded)
+        editAttributes { $0.toggleTag(name, excluded: excluded) }
         pickerLine = LineEdit("")
         overlay = .picker(.attributeValue(.tag))
         pickerIndex = pickerEntries(.attributeValue(.tag)).firstIndex { $0.keywords == [name] } ?? 0
@@ -2396,7 +2657,7 @@ final class InterfaceController {
     /// and the From… and To… panels look for contacts.
     private func pickerTextChanged(_ kind: PickerKind) {
         pickerIndex = 0
-        if kind == .attributeValue(.from) || kind == .attributeValue(.to) { loadSuggestions() }
+        if kind == .attributeValue(.from) || kind == .attributeValue(.to) || kind == .attributeValue(.with) { loadSuggestions() }
     }
 
     // MARK: - Reply
@@ -2900,6 +3161,7 @@ final class InterfaceController {
         case .history: Task { await loadHistory(reset: true) }
         case .tags: Task { await loadTags() }
         case .groups: Task { await loadGroups() }
+        case .files: openFiles()
         case .mail: break
         }
     }
@@ -2933,6 +3195,7 @@ final class InterfaceController {
         case .history: historyRows.count
         case .tags: screenTags.count
         case .groups: groups.count
+        case .files: files.count
         case .mail: 0
         }
     }
@@ -3435,6 +3698,9 @@ final class InterfaceController {
             model.showThreads(of: .group(groups[screenIndex]))
         case .history:
             Task { await openHistoryRow() }
+        case .files:
+            // Return saves the file of the current row, as ↩ does.
+            saveFiles(open: false)
         default:
             break
         }
@@ -3558,13 +3824,27 @@ final class InterfaceController {
     }
 
     private func loadMoreIfNeeded(near index: Int? = nil) {
+        // Files has its own guard against two loads of the same page
+        // (`loadMoreFiles`), shared with its rows coming into view.
+        if screen == .files {
+            if (index ?? filesIndex) >= files.count - 10 { loadMoreFiles() }
+            return
+        }
         guard (index ?? screenIndex) >= screenCount - 10, !loadingMoreRows else { return }
-        let more = screen == .contacts ? contactsCursor != nil : screen == .history && historyCursor != nil
+        let more = switch screen {
+        case .contacts: contactsCursor != nil
+        case .history: historyCursor != nil
+        default: false
+        }
         guard more else { return }
         loadingMoreRows = true
         let current = screen
         Task {
-            if current == .contacts { await loadContacts(reset: false) } else { await loadHistory(reset: false) }
+            switch current {
+            case .contacts: await loadContacts(reset: false)
+            case .history: await loadHistory(reset: false)
+            default: break
+            }
             loadingMoreRows = false
         }
     }
@@ -3638,7 +3918,7 @@ extension InterfaceController {
     /// within the system's double-click interval also "opens" it. Detecting
     /// the double-click by hand avoids SwiftUI's `onTapGesture(count: 2)`,
     /// which delays every single click until it knows no second one follows.
-    private func isDoubleClick(_ tag: String) -> Bool {
+    func isDoubleClick(_ tag: String) -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
         defer { lastClick = (tag, now) }
         return lastClick.tag == tag && now - lastClick.time < NSEvent.doubleClickInterval
@@ -3686,7 +3966,7 @@ extension InterfaceController {
         case .menu, .help, .picker:
             model.flash = nil
             overlay = .none
-        case .none, .contactFilter, .choice:
+        case .none, .contactFilter, .filesFilter, .choice:
             break
         }
     }
@@ -3705,7 +3985,7 @@ extension InterfaceController {
         guard activeChoice == nil else { return false }
         switch overlay {
         case .menu, .help, .picker: return true
-        case .none, .contactFilter, .choice: return false
+        case .none, .contactFilter, .filesFilter, .choice: return false
         }
     }
 

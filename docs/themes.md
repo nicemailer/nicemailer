@@ -83,6 +83,16 @@ A theme holds data only: no code, no image, no font, no address to load. A theme
 
 `blocks` lists the blocks of the status bar or the toolbar, in the order they are drawn: `account`, `folder`, `attributes`, `view`, `move`, `save`, `ai`, `help`, with `"|"` for a wide gap and `"->"` to send what follows to the right. A block left out is hidden; its key still works. A gap is drawn only between two blocks shown (`m` and `s` are not in Quarantine, the menus of the mail are not on the contacts screen…), and without `"->"` the messages go to the right end. In the toolbar, the folder is always its title, on the left. The messages of the app, the progress of the synchronization and its questions are always shown.
 
+## Narrow windows
+
+The status bar never cuts a block while it has room for all of them: each keeps its width, and the room left goes to the messages of the app, which are cut instead. In a window too narrow for the whole bar (Quarantine at 1280 pt, whose move targets take half of it), the bar gives up, in this order, what says the least (`BarFit`, `Interface/InterfaceViews.swift`):
+
+1. **full**: every block whole, the groups set apart by the wide gaps `"|"`;
+2. **tight**: the gaps narrowed to the spacing of the bar;
+3. **icons**: also the actions (filter, show, move, save, AI) by their icon alone, their name and key in the tooltip, as the buttons of the reader's title line. Only in this last fit may a text be cut: the chips of the attributes and the names of the move targets first, the account and the folder last of all, since they say where the list is.
+
+The bar is drawn in the first fit that holds in the window (SwiftUI's `ViewThatFits`): a wide window is unchanged. A message does not count in that choice, so that a message shown for a few seconds never makes the names of the blocks go. Since the move targets of Quarantine may now shrink, the window can be made as narrow as its minimum width (700 pt) there too. The toolbar of regular (`ToolbarView`) keeps its own layout, unchanged. `statusbar-narrow.uiscript` plays it in French in clean, at the default text sizes; the UI scripts read the fit drawn as `status_fit`, and `status_folder_whole` says whether the folder's name is cut.
+
 ## Errors and warnings
 
 A theme file is read again as soon as it is saved. Like `keymap.toml`, an invalid file is refused whole, and alone: the previous version of that theme stays applied, the other files too. Refused:

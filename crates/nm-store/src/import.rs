@@ -212,6 +212,13 @@ impl Store {
                 id
             }
         };
+        // The account's address is the user's (`own_address`, `ui.md`,
+        // "Dernier mot"): written before its mails, so that their threads
+        // know who wrote last. A new address may already have mails in
+        // other accounts: their threads are computed again.
+        if tx.execute("INSERT OR IGNORE INTO own_address (addr) VALUES (lower(trim(?1)))", [&address])? > 0 {
+            tx.execute_batch(&crate::last_word_sql())?;
+        }
         // Every workflow folder, so the user can file imported mail anywhere
         // (moves are local: there is no server). `INSERT OR IGNORE` relies
         // on UNIQUE (account_id, path) and also repairs a missing folder.

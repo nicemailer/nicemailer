@@ -66,7 +66,7 @@ enum Help {
             .map { KeyChord.display($0.key) }
             .joined(separator: " ")
         let move = keymap.label(.menuMove, in: chain)
-        let groups: [(String, [HelpEntry?])] = [
+        var groups: [(String, [HelpEntry?])] = [
             (L("Navigate"), [
                 line([.listDown, .listUp], L("next / previous mail"), arrows: .no),
                 line([.listHalfPageDown, .listHalfPageUp], L("half a page down / up in the list")),
@@ -127,6 +127,20 @@ enum Help {
                 line([.helpShow], L("this list of keys")),
             ]),
         ]
+        // On the Files screen, its own group (`fichiers.md`, section 7).
+        if chain.contains(.files) {
+            groups.append((L("Files"), [
+                line([.filesSave], L("save to Downloads")),
+                line([.filesSaveOpen], L("save and open")),
+                line([.filesOpenMail], L("go to the mail that carries the file")),
+                line([.filesPreview], L("preview (Quick Look)")),
+                line([.filesFilterName], L("filter on the file name")),
+                line([.pickerAttributes], L("filter by attributes")),
+                line([.filesMarkDown, .filesMarkUp], L("mark and move"), arrows: .no),
+                line([.menuView], L("sort by a column"), suffix: "…"),
+                line([.menuSave], L("save"), suffix: "…"),
+            ]))
+        }
         // The menus of the user: their key, and their name.
         let menus: [HelpEntry] = keymap.menus.filter { !$0.builtin }.compactMap { m in
             let key = keymap.label(raw: "menu." + m.name, in: chain)

@@ -13,7 +13,8 @@ import SwiftUI
 ///   the user's typing keeps going to their own app;
 /// - its window is transparent and moved off screen;
 /// - it uses its own, emptied preferences domain (`AppDefaults`);
-/// - exports go to `NICEMAILER_EXPORT_DIR`, never to ~/Downloads.
+/// - exports go to the `ui.export_directory` of the scenario's own
+///   `config.toml` (scripts/ui-test.sh), never to ~/Downloads.
 ///
 /// Events are delivered with `NSApp.sendEvent` / `NSWindow.sendEvent`: they
 /// go through the same path as real ones (the key monitor, SwiftUI's
@@ -33,6 +34,9 @@ enum UIScript {
     /// Frames of the clickable rows, in window coordinates (bottom-left
     /// origin), recorded by `.uiTarget(_:)` while the script runs.
     static var frames: [String: CGRect] = [:]
+    /// The fit the status bar is drawn in (`BarFit`): `full`, `tight` or
+    /// `icons`.
+    static var statusFit = ""
     /// What the HTML reader shows (text, font loaded, font family), set
     /// when a page finishes loading.
     static var html: [String: String] = [:]
@@ -494,6 +498,22 @@ private final class Runner {
         case "clipboard":
             controller.pasteboard.clearContents()
             controller.pasteboard.setString(arg.replacingOccurrences(of: "\\n", with: "\n"), forType: .string)
+        case "contextmenu":
+            // `contextmenu files:N <entry>`: chooses an entry of the context
+            // menu of a Files row (`filesMenuItems`: save, save-open,
+            // preview, open-mail), as a right click then a click on the
+            // entry would. The real menu is not opened: an `NSMenu` runs a
+            // modal loop of its own, which would stop the script, and would
+            // come to the front.
+            let words = arg.split(separator: " ").map(String.init)
+            let target = words.first?.split(separator: ":").map(String.init) ?? []
+            guard words.count == 2, target.count == 2, target[0] == "files", let i = Int(target[1]),
+                  controller.files.indices.contains(i),
+                  let item = controller.filesMenuItems(controller.files[i]).first(where: { $0.id == words[1] }) else {
+                fail(lineNumber, line, "no such row or entry")
+                return
+            }
+            item.action()
         case "hover":
             guard let point = await locate(arg) else {
                 fail(lineNumber, line, "target not found")
@@ -517,6 +537,15 @@ private final class Runner {
                 try? await Task.sleep(for: .milliseconds(50))
                 click(at: point, modifiers: mods, count: 2)
             }
+        case "drag":
+            // `drag TARGET DX`: press on the target, move DX points
+            // sideways (negative: to the left), release.
+            let words = arg.split(separator: " ").map(String.init)
+            guard words.count == 2, let dx = Double(words[1]), let point = await locate(words[0]) else {
+                fail(lineNumber, line, "target not found")
+                return
+            }
+            await drag(from: point, dx: dx)
         case "resize":
             let wh = arg.split(separator: "x").compactMap { Double($0) }
             if wh.count == 2, let w = window {
@@ -688,6 +717,27 @@ private final class Runner {
         }
     }
 
+    /// A press at `point`, moves of `dx` points in ten steps, and the
+    /// release, sent to the view under the press as AppKit would: SwiftUI's
+    /// `DragGesture` follows the `mouseDragged` events of the view that got
+    /// the `mouseDown`. The real pointer never moves.
+    func drag(from point: CGPoint, dx: Double) async {
+        guard let w = window, let content = w.contentView else { return }
+        let target = content.hitTest(point) ?? content
+        func event(_ type: NSEvent.EventType, _ p: CGPoint) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        }
+        if let e = event(.leftMouseDown, point) { target.mouseDown(with: e) }
+        var p = point
+        for _ in 0..<10 {
+            p.x += dx / 10
+            if let e = event(.leftMouseDragged, p) { target.mouseDragged(with: e) }
+            try? await Task.sleep(for: .milliseconds(16))
+        }
+        if let e = event(.leftMouseUp, p) { target.mouseUp(with: e) }
+    }
+
     /// Moves the pointer over `point`, never the real pointer, which stays
     /// the user's. SwiftUI's `onHover` follows tracking areas, which the
     /// window server feeds from the real pointer only: each tracking area
@@ -748,6 +798,16 @@ private final class Runner {
         case "thread":
             guard let i = Int(parts[1]), model.threads.indices.contains(i) else { return nil }
             id = "thread-\(model.threads[i].id)"
+        case "files":
+            // A row of the Files screen, by its index: `files:0` is the
+            // first row, whose frame is `files-<attachment id>`.
+            guard let i = Int(parts[1]), controller.files.indices.contains(i) else { return nil }
+            id = "files-\(controller.files[i].attachmentId)"
+        case "files-save", "files-mail":
+            // The icons at the end of a hovered or current Files row, by
+            // the row's index: frames of their own (`FilesRowIcon`).
+            guard let i = Int(parts[1]), controller.files.indices.contains(i) else { return nil }
+            id = "\(parts[0])-\(controller.files[i].attachmentId)"
         case "folder":
             // A folder of the current view, by name.
             id = "folder-\(parts[1])"
@@ -855,7 +915,7 @@ private final class Runner {
             // The lines of the help, `key label`, ` | ` between (while it
             // is open).
             "help_rows": c.overlay == .help
-                ? Help.groups(c.keymap, severalAccounts: c.hasSeveralAccounts).flatMap(\.entries).map { "\($0.key) \($0.label)" }.joined(separator: " | ") : "",
+                ? Help.groups(c.keymap, chain: c.helpChain, severalAccounts: c.hasSeveralAccounts).flatMap(\.entries).map { "\($0.key) \($0.label)" }.joined(separator: " | ") : "",
             // Why keymap.toml is refused, empty when it is applied.
             "keymap_problem": m.keymapProblem?.text ?? "",
             "theme": m.theme.current.name,
@@ -954,6 +1014,54 @@ private final class Runner {
                 return ""
             }(),
             "screen_index": "\(c.screenIndex)",
+            // The Files screen (`fichiers.md`): its rows, cursor, perimeter,
+            // filters, sort and marks, for the scenarios.
+            "files_count": "\(c.files.count)",
+            "files_index": "\(c.filesIndex)",
+            "files_row": c.filesCurrent.map { "\($0.filename ?? "")|\($0.kind.rawValue)|\($0.size)" } ?? "",
+            "files_scope": c.filesScopeLabel,
+            "files_name": c.filesName ?? "",
+            "files_kinds": c.filesKinds.map(\.rawValue).joined(separator: ","),
+            "files_not_kinds": c.filesNotKinds.map(\.rawValue).joined(separator: ","),
+            "files_small": "\(c.filesSmallImages)",
+            // Received / Sent on Files (section 2): `received`, `sent`, or
+            // empty for both.
+            "files_direction": c.filesDirection?.rawValue ?? "",
+            // The rows loaded the user sent, and those received.
+            "files_sent": "\(c.files.filter(\.isSent).count)",
+            "files_received": "\(c.files.filter { !$0.isSent }.count)",
+            // The From / To column of each row, as drawn: "→ Helen" for a
+            // file the user sent (section 4), ` | ` between rows.
+            "files_from_to": c.files.map { r in
+                let (arrow, name) = r.displaySender
+                return arrow ? "\(SenderColumn.mark) \(name)" : name
+            }.joined(separator: " | "),
+            "files_hidden_small": "\(c.filesHiddenSmall)",
+            "files_sort": c.filesSort.rawValue + (c.filesAscending ? " asc" : " desc"),
+            "files_marked": c.files.indices.contains(c.filesIndex) && c.filesMarked.contains(c.files[c.filesIndex].attachmentId) ? "1" : "0",
+            "files_marked_count": "\(c.filesMarked.count)",
+            "files_chips": c.filesChips.map(\.label).joined(separator: ","),
+            // The message the reading column shows on Files (section 8).
+            "files_preview": m.previewThread.map { "\($0.id):\($0.subject)" } ?? "",
+            "files_preview_message": m.previewMessageId.map(String.init) ?? "",
+            // Quick Look on Files (section 7): the attachment shown and its
+            // file, once extracted; empty while closed. The panel is not put
+            // on screen in the scripts (`QuickLook`, `showsPanel`).
+            // The columns drawn on Files, and whether they fit in the list
+            // (`FilesLayout`, section 4, « Largeur »).
+            "files_columns": {
+                let l = FilesLayout(width: c.filesLayoutWidth)
+                return FilesColumn.allCases.filter(l.shows).map(\.rawValue).joined(separator: ",")
+            }(),
+            // Width of the Files list beside the reader, as a fraction of
+            // the window (`FilesSplit`, section 8).
+            "files_list_fraction": String(format: "%.2f", c.filesListFraction),
+            "files_fits": "\(FilesLayout(width: c.filesLayoutWidth).used <= c.filesLayoutWidth + 0.5)",
+            "files_quicklook": c.filesQuickLook.map { $0.isOpen ? "open" : "" } ?? "",
+            "files_quicklook_file": c.filesQuickLook.flatMap { $0.isOpen ? $0.shownURL?.lastPathComponent : nil } ?? "",
+            // Whether the file shown is the current row's (the preview
+            // follows the cursor).
+            "files_quicklook_on_cursor": "\(c.filesQuickLook?.selection.shown != nil && c.filesQuickLook?.selection.shown == c.filesCurrent?.attachmentId)",
             "contacts_count": "\(c.contacts.count)",
             "contacts_filter": c.contactsFilterChip ?? "",
             // The origin column of the contact under the cursor ("human",
@@ -1123,6 +1231,20 @@ private final class Runner {
             // that size, not with the window's.
             "status_bar_font_size": "\(Int(TextSize.shared.statusBarSize))",
             "status_help_height": "\(Int((UIScript.frames["status-help"]?.height ?? 0).rounded()))",
+            // The fit of the status bar in the width of the window
+            // (`BarFit`: full, tight, icons), and whether the name of the
+            // folder is drawn whole, not cut ("Qu…"): its text is at least
+            // as wide as the name in the bar's font.
+            "status_fit": UIScript.statusFit,
+            // The width of the window's content, in points: a bar that
+            // cannot shrink holds the window wider than `resize` asks.
+            "window_width": "\(Int((window?.contentView?.bounds.width ?? 0).rounded()))",
+            "status_folder_whole": {
+                guard let drawn = UIScript.frames["bar-folder-text"] else { return "" }
+                let font = Fonts.interface(barScaled(Look.pillBlocks ? 12 : 11), weight: Look.pillBlocks ? .semibold : .regular)
+                let whole = (m.currentFolderName as NSString).size(withAttributes: [.font: font]).width
+                return drawn.width >= whole - 1 ? "true" : "false"
+            }(),
             "reader_text": UIScript.readerText,
             "reader_links": "\(UIScript.readerLinks)",
             "reader_folded": "\(m.openThread.map { ThreadDisplay.foldedCount(ThreadDisplay.blocks($0, c.readerState)) } ?? 0)",

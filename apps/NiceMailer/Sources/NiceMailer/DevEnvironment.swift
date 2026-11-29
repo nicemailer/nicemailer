@@ -2,8 +2,7 @@ import Foundation
 
 /// The environment variables that drive the app for its tests
 /// (`NICEMAILER_UI_SCRIPT`, `NICEMAILER_UI_OUT`, `NICEMAILER_CLI`,
-/// `NICEMAILER_MCP`, `NICEMAILER_EXPORT_DIR`), read **in a debug build
-/// only**.
+/// `NICEMAILER_MCP`), read **in a debug build only**.
 ///
 /// Why: the core recognizes the app by its code signature and gives it
 /// rights no other client has (`architecture.md`, section 9). Any program

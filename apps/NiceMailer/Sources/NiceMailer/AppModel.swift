@@ -92,10 +92,12 @@ final class AppModel {
     private(set) var searchResults: [SearchHit] = []
     /// Error shown in an alert; the view sets it back to nil when dismissed.
     var lastError: String?
-    /// Directory where `export` writes, passed to the core; `nil` lets the
-    /// core choose ~/Downloads. Set by `NICEMAILER_EXPORT_DIR` in a debug
-    /// build (tests must never write into the user's Downloads).
-    var exportDirectory: String? = DevEnvironment.value("NICEMAILER_EXPORT_DIR")
+    /// Directory where the saved files are written, as `config.toml` says
+    /// it (`ui.export_directory`, `~/Downloads` by default, `~` is the home);
+    /// read again from the core with `config_status` (`loadUISettings`).
+    /// `nil` until then: `saveDirectory` falls back to ~/Downloads. Tests set
+    /// it directly, so they never write into the user's Downloads.
+    var exportDirectory: String?
     /// Opens a file with its default app, which comes to the front. Replaced
     /// in UI script mode and in unit tests, which must never launch Preview
     /// or Word on the user's screen.
@@ -608,6 +610,18 @@ final class AppModel {
         }
     }
 
+    /// Called at the end of every refresh of the lists scheduled by the
+    /// core's events (`scheduleRefresh`): the Files screen reloads its page
+    /// there, in the same cases as the mail list (`fichiers.md`, section 9).
+    var onListRefreshed: (() -> Void)?
+
+    /// The thread the Files screen's reading column shows (`v2`, `v3`): the
+    /// message that carries the file of the current row, unfolded, not
+    /// marked read (`fichiers.md`, section 8). `nil` on the other screens.
+    var previewThread: ThreadView?
+    /// The message of `previewThread` the row's file belongs to.
+    var previewMessageId: Int?
+
     /// Threads marked for a grouped action (J/K in the geek theme). The
     /// thread under the cursor is `selectedThreadId`.
     var marked = Set<Int>()
@@ -1003,6 +1017,9 @@ final class AppModel {
                 // Applied at once: the window is rebuilt at the new sizes
                 // (`WindowContent`, `.id`).
                 textSize.configure(size: ui.textSize, statusBar: ui.statusBarTextSize)
+                // `ui.export_directory`: where the saved files go from now on
+                // (the Files screen, the Save menu, the mail exports).
+                if let dir = ui.exportDirectory { exportDirectory = dir }
             }
             // An older core without `[unsubscribe]` keeps it closed, as
             // that core refuses it.
@@ -1427,6 +1444,7 @@ final class AppModel {
                     await reloadThreads(keepDepth: true)
                 }
             }
+            onListRefreshed?()
         }
     }
 

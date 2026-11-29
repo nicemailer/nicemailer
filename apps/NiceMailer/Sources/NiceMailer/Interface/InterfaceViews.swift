@@ -127,6 +127,8 @@ private struct WindowContent: View {
             NamesScreen(
                 controller: controller, title: L("Groups"),
                 rows: controller.groups.map { ($0.name, L("%lld members", $0.memberCount)) })
+        case .files:
+            FilesColumns(controller: controller)
         }
     }
 
@@ -240,7 +242,8 @@ private struct WindowContent: View {
                 }
             }
         case .help:
-            HelpPanel(groups: Help.groups(controller.keymap, severalAccounts: controller.hasSeveralAccounts))
+            HelpPanel(groups: Help.groups(controller.keymap, chain: controller.helpChain,
+                                          severalAccounts: controller.hasSeveralAccounts))
         case .picker(let kind):
             // Swift note: a `GeometryReader` gives its content the size it
             // is offered, here the window's content: the links panel takes
@@ -251,7 +254,7 @@ private struct WindowContent: View {
                             available: geometry.size.height)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        case .none, .contactFilter, .choice:
+        case .none, .contactFilter, .filesFilter, .choice:
             EmptyView()
         }
     }
@@ -387,28 +390,50 @@ struct StatusBarView: View {
 
     /// Whether the block `name` has something to show now: no account
     /// block with a single account, no attributes off a list of mail, no
-    /// `m` and `s` in Quarantine (its targets are at the right end).
+    /// `m` and `s` in Quarantine (its targets are at the right end). On the
+    /// Files screen too, `s` opens the Save menu (its files rows,
+    /// `fichiers.md`, section 7): the block shows its icon there.
     private func draws(_ name: String) -> Bool {
         switch name {
         case "folder", "help": true
         case "account": listsMail && model.listFilter == nil && controller.hasSeveralAccounts
-        case "attributes": listsMail
-        case "view", "ai": controller.screen == .mail
-        case "move", "save": controller.screen == .mail && controller.directTargets.isEmpty
+        case "attributes": listsMail || controller.screen == .files
+        case "view", "ai": controller.screen == .mail || (controller.screen == .files && name == "view")
+        case "move": controller.screen == .mail && controller.directTargets.isEmpty
+        case "save": (controller.screen == .mail && controller.directTargets.isEmpty) || controller.screen == .files
         default: false
         }
     }
 
+    /// The status bar, in the first of its three fits that holds in the
+    /// width of the window (`BarFit`): whole, then with narrow gaps, then
+    /// with the actions by their icon alone.
+    ///
+    /// Swift note: `ViewThatFits` measures each of its children at its
+    /// ideal width (what it would take with no limit) and draws the first
+    /// one that fits the width it is offered, or the last one when none
+    /// does. Only the one drawn appears: the others are measured, never
+    /// shown, so their `onAppear` never runs.
     private var statusBar: some View {
+        ViewThatFits(in: .horizontal) {
+            statusBar(.full)
+            statusBar(.tight)
+            statusBar(.icons)
+        }
+    }
+
+    private func statusBar(_ fit: BarFit) -> some View {
         // The blocks in the order of the theme (`window.blocks`), the gaps
         // only between two blocks shown (`StatusLayout`).
         let items = StatusLayout.items(Look.theme.window.blocks, draws: draws)
         // Pills carry their own room: closer together (`window.block_style`).
         return HStack(spacing: Self.spacing) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                statusItem(item)
+                statusItem(item, fit)
             }
         }
+        // Which fit is drawn, for the UI scripts (`status_fit`).
+        .onAppear { if UIScript.isActive { UIScript.statusFit = fit.rawValue } }
         .font(.interfaceBar(Look.pillBlocks ? 12 : 11))
         .padding(.horizontal, Look.pillBlocks ? barScaled(10) : 6)
         // The window's buttons over its left end (`window.title_bar =
@@ -430,14 +455,15 @@ struct StatusBarView: View {
     /// The space between two elements of the bar.
     private static var spacing: CGFloat { Look.pillBlocks ? 2 : 10 }
 
-    /// One element of the status bar.
+    /// One element of the status bar, in the fit `fit` (`BarFit`).
     @ViewBuilder
-    private func statusItem(_ item: String) -> some View {
+    private func statusItem(_ item: String, _ fit: BarFit) -> some View {
         switch item {
         case StatusLayout.gap:
             // A wide gap between two groups: with the spacing of the bar on
-            // each side, 28 points apart at a 12 pt text.
-            Color.clear.frame(width: max(0, barScaled(28) - Self.spacing), height: 1)
+            // each side, 28 points apart at a 12 pt text. Narrowed to the
+            // spacing of the bar when the window is too narrow for it.
+            Color.clear.frame(width: fit.wideGaps ? max(0, barScaled(28) - Self.spacing) : 0, height: 1)
         case StatusLayout.spring:
             // The chips of the screens, the room left, then what the app
             // says, on the right.
@@ -445,8 +471,12 @@ struct StatusBarView: View {
             // Empty: a click there reaches the drag area under the bar
             // (`clickBarBackground`). Its place, for the UI scripts.
             Spacer(minLength: 8).uiTarget("status-empty", barType: "status_bar")
-            messageLine
-            rightEnd
+            // A message never asks for room: it takes what the blocks
+            // leave and is cut, rather than making the bar give up its
+            // labels while it shows (`idealWidth: 0` is the width
+            // `ViewThatFits` measures; drawn, it takes its own width).
+            messageLine.frame(idealWidth: 0, alignment: .trailing)
+            rightEnd(fit)
         case "account":
             // The account ("all" for the unified view), with its icon and
             // the key that opens its picker; a click opens it too.
@@ -454,17 +484,23 @@ struct StatusBarView: View {
                         strong: true, active: controller.overlay == .picker(.accounts))
                 .onTapGesture { controller.openPickerFromStatusBar(.accounts) }
                 .uiTarget("status-account", barType: "status_bar")
+                // Last: the HStack of the bar reads the priority of its
+                // own children only, not of a view inside them.
+                .modifier(BarPlace(fit: fit, place: true))
         case "folder":
             if listsMail, model.listFilter == nil {
                 StatusBlock(icon: InterfaceController.Prefix.goto.icon, text: model.currentFolderName,
-                            key: controller.menuKeyLabel(.goto), strong: true, active: controller.overlay == .menu(.goto))
+                            key: controller.menuKeyLabel(.goto), strong: true, active: controller.overlay == .menu(.goto),
+                            textTarget: "bar-folder-text")
                     .menuAnchor(.goto, controller)
                     .onTapGesture { controller.openMenuFromStatusBar(.goto) }
                     .uiTarget("status-folder", barType: "status_bar")
+                    .modifier(BarPlace(fit: fit, place: true))
             } else {
                 // A tag, group or contact list ("tag: Clients"), or a screen.
                 Text(controller.locationLabel)
                     .lineLimit(1)
+                    .modifier(BarPlace(fit: fit, place: true))
             }
         case "attributes":
             // Attributes narrowing the list, also in a tag, group or
@@ -472,10 +508,11 @@ struct StatusBarView: View {
             // opens the selector (`F`); each active attribute is a chip,
             // removed by a click.
             StatusBlock(icon: "magnifyingglass", text: "", key: controller.keyLabel(.pickerAttributes), label: L("Filter"),
-                        active: controller.overlay == .picker(.attributes))
+                        active: controller.overlay == .picker(.attributes), showsLabel: fit.labels)
+                .fixedSize(horizontal: true, vertical: false)
                 .onTapGesture { controller.openPickerFromStatusBar(.attributes) }
                 .uiTarget("status-attributes", barType: "status_bar")
-            ForEach(model.attributes.chips) { chip in
+            ForEach(controller.screen == .files ? [] : model.attributes.chips) { chip in
                 Text(chip.label + " ×")
                     .lineLimit(1)
                     .foregroundStyle(Palette.accentText)
@@ -484,13 +521,15 @@ struct StatusBarView: View {
                     .contentShape(Rectangle())
                     .onTapGesture { model.attributes.remove(chip.id) }
                     .uiTarget("chip-\(chip.id)")
+                    .modifier(BarPlace(fit: fit, place: false))
             }
         case "view", "move", "save":
             // A menu of a prefix, an icon and the key; the menu drops down
             // from the block.
             let p = InterfaceController.Prefix(name: item)
             StatusBlock(icon: p.icon, text: "", key: controller.menuKeyLabel(p), label: p.title,
-                        active: controller.overlay == .menu(p))
+                        active: controller.overlay == .menu(p), showsLabel: fit.labels)
+                .fixedSize(horizontal: true, vertical: false)
                 .menuAnchor(p, controller)
                 .onTapGesture { controller.openMenuFromStatusBar(p) }
                 .uiTarget("status-\(p.uiID)", barType: "status_bar")
@@ -499,7 +538,8 @@ struct StatusBarView: View {
             // works on the mail (or the reply) as `m` and `s` do.
             StatusBlock(icon: "sparkles", text: "",
                         key: controller.aiKeyLabel(composing: model.composer != nil), label: L("AI"),
-                        active: controller.overlay == .picker(.ai))
+                        active: controller.overlay == .picker(.ai), showsLabel: fit.labels)
+                .fixedSize(horizontal: true, vertical: false)
                 .onTapGesture { controller.openAIFromStatusBar() }
                 .help(L("AI assistance"))
                 .accessibilityLabel(L("AI assistance"))
@@ -509,6 +549,7 @@ struct StatusBarView: View {
             // for whoever has not learned it yet; a click opens it too.
             StatusBlock(icon: "questionmark.circle", text: "", key: controller.keyLabel(.helpShow),
                         active: controller.overlay == .help)
+                .fixedSize(horizontal: true, vertical: false)
                 .onTapGesture { controller.toggleHelpFromStatusBar() }
                 .help(L("Keys"))
                 .uiTarget("status-help", barType: "status_bar")
@@ -557,13 +598,38 @@ struct StatusBarView: View {
             }
             .foregroundStyle(Palette.accentText)
         }
+        // The Files screen: its perimeter as pastilles, each removed by a
+        // click (`fichiers.md`, section 2) — the folder, the tag, group or
+        // contact listed, then the search and the attributes, then the
+        // screen's own filters — and its `/` input line while it is open.
+        if controller.screen == .files {
+            ForEach(controller.filesChips) { chip in
+                Text(chip.label + " ×")
+                    .lineLimit(1)
+                    .foregroundStyle(Palette.accentText)
+                    .padding(.horizontal, barScaled(4))
+                    .overlay(Rectangle().stroke(Palette.accent.opacity(0.5), lineWidth: 1))
+                    .contentShape(Rectangle())
+                    .onTapGesture { controller.removeFilesChip(chip.id) }
+                    .help(L("Click to widen the list"))
+                    .uiTarget("chip-files-\(chip.id)")
+            }
+            if case .filesFilter = controller.overlay {
+                HStack(spacing: 0) {
+                    Text("/")
+                    CaretText(line: controller.filesLine)
+                }
+                .foregroundStyle(Palette.accentText)
+                .uiTarget("files-filter-line")
+            }
+        }
     }
 
     /// The right end, after the message: the synchronization in progress,
     /// the marks, the sort, the move targets of Quarantine. They are not
     /// blocks: a theme cannot hide them (`themes.md`, section 6.1).
     @ViewBuilder
-    private var rightEnd: some View {
+    private func rightEnd(_ fit: BarFit) -> some View {
         if let sync = model.syncLine {
             // The first synchronization of an account, never cut: the app
             // must not look frozen (`ui.md`, "Avancement").
@@ -581,7 +647,52 @@ struct StatusBarView: View {
             Text(L("%lld marked", model.marked.count)).foregroundStyle(Palette.markedBar)
         }
         if model.sort == "modified" { Text(L("by modification")).foregroundStyle(Palette.muted) }
-        quarantineTargets
+        quarantineTargets(fit)
+    }
+}
+
+/// How the status bar fits a window too narrow for all of it, from the
+/// most complete to the most compact (`docs/themes.md`, "Narrow windows").
+/// The bar is drawn in the first one that fits, so a wide window never
+/// loses anything.
+///
+/// Before, every text of the bar could shrink, and SwiftUI's `HStack`
+/// offers its flexible children equal shares of the room: in Quarantine,
+/// whose move targets take half the bar, "Quarantine" was cut to "Qu…" in
+/// a 1280 pt window that had room for it. Now a block keeps its width,
+/// and the bar gives up, in this order, what says the least:
+enum BarFit: String, CaseIterable {
+    /// Every block whole, the groups set apart by wide gaps.
+    case full
+    /// The gaps between groups narrowed to the spacing of the bar.
+    case tight
+    /// Also the actions (filter, show, move, save, AI) by their icon
+    /// alone, their name and key in the tooltip, as the buttons of the
+    /// reader's title line. Only here may a text be cut: the chips and
+    /// the move targets of Quarantine first, the account and the folder
+    /// last of all, as they say where the list is.
+    case icons
+
+    var wideGaps: Bool { self == .full }
+    /// Whether the actions show their name (when the theme gives them one,
+    /// `window.block_labels`).
+    var labels: Bool { self != .icons }
+}
+
+/// The width of a text of the status bar in a fit (`BarFit`): its own
+/// width, never cut, while the bar fits; in the last fit, a text that may
+/// be cut if nothing else is left, the place of the list (`place`: the
+/// account, the folder) after the others.
+private struct BarPlace: ViewModifier {
+    let fit: BarFit
+    let place: Bool
+
+    func body(content: Content) -> some View {
+        if fit == .icons {
+            content.layoutPriority(place ? 1 : 0)
+        } else {
+            content.fixedSize(horizontal: true, vertical: false)
+        }
     }
 }
 
@@ -631,8 +742,13 @@ extension StatusBarView {
     /// chips on the left, so the eye finds them without searching. The
     /// messages (result of a move) come before them, on their left.
     /// Empty elsewhere.
+    ///
+    /// They keep their width while the bar fits (`BarFit`). In the last
+    /// fit their names may be cut, before the folder's: a window too narrow
+    /// for them kept no room at all for "Quarantine", and could not be made
+    /// narrower than the targets.
     @ViewBuilder
-    fileprivate var quarantineTargets: some View {
+    fileprivate func quarantineTargets(_ fit: BarFit) -> some View {
         let targets = controller.directTargets
         if !targets.isEmpty {
             HStack(spacing: barScaled(8)) {
@@ -650,8 +766,9 @@ extension StatusBarView {
             // A wide gap on each side: the targets are a group of their
             // own, apart from the messages and from `?`.
             .padding(.horizontal, barScaled(18))
-            // Never squeezed: a long message on their left is cut instead.
-            .fixedSize(horizontal: true, vertical: false)
+            // Not squeezed while the bar fits: a long message on their
+            // left is cut instead.
+            .modifier(BarPlace(fit: fit, place: false))
         }
     }
 }
@@ -727,9 +844,14 @@ extension ToolbarView {
         switch name {
         case "help": true
         case "account": listsMail && model.listFilter == nil && controller.hasSeveralAccounts
-        case "attributes": listsMail
-        case "view", "ai": controller.screen == .mail
-        case "move", "save": controller.screen == .mail && controller.directTargets.isEmpty
+        // On the Files screen too, as in the status bar: its Filter, its
+        // Display menu (the sort by column, `fichiers.md`, section 5) and
+        // its Save menu (the selected files, or as a zip, section 7).
+        case "attributes": listsMail || controller.screen == .files
+        case "view": controller.screen == .mail || controller.screen == .files
+        case "ai": controller.screen == .mail
+        case "move": controller.screen == .mail && controller.directTargets.isEmpty
+        case "save": (controller.screen == .mail && controller.directTargets.isEmpty) || controller.screen == .files
         default: false
         }
     }
@@ -751,7 +873,9 @@ extension ToolbarView {
                             label: L("Filter"))
             }
             .uiTarget("status-attributes", barType: "toolbar")
-            ForEach(model.attributes.chips) { chip in
+            // The mail list's chips, not on Files: its own filters are
+            // shown in its title line (`filesChips`).
+            ForEach(controller.screen == .files ? [] : model.attributes.chips) { chip in
                 Text(chip.label + " ×")
                     .lineLimit(1)
                     .foregroundStyle(Palette.accentText)
@@ -852,6 +976,20 @@ private struct StatusBlock: View {
     var strong = false
     /// Its menu or picker is open: highlighted in a theme of pills.
     var active = false
+    /// Whether `label` is drawn: false when the window is too narrow for
+    /// it (`BarFit.icons`).
+    var showsLabel = true
+    /// The UI script target of `text` alone, to tell whether it is cut
+    /// (`status_folder_whole`).
+    var textTarget: String? = nil
+
+    /// The name the block would draw, when it draws none: its tooltip
+    /// then says it, with the key (the reminder of the key is not drawn
+    /// in every theme, `window.key_hints`).
+    private var hiddenLabel: String? {
+        guard text.isEmpty, let label, !(Look.blockLabels && showsLabel) else { return nil }
+        return key.isEmpty ? label : L("%@ (%@)", label, key)
+    }
 
     var body: some View {
         let pill = Look.pillBlocks && !Look.toolbar
@@ -865,8 +1003,9 @@ private struct StatusBlock: View {
                 Text(text).lineLimit(1)
                     .fontWeight(pill && strong ? .semibold : nil)
                     .foregroundStyle(pill && !strong ? Palette.muted : Palette.text)
+                    .modifier(OptionalTarget(id: textTarget))
             }
-            if text.isEmpty, Look.blockLabels, let label {
+            if text.isEmpty, Look.blockLabels, showsLabel, let label {
                 Text(label).lineLimit(1).foregroundStyle(pill ? (active ? Palette.text : Palette.muted) : Palette.text)
             }
             // The reminder of the key, unless the theme leaves it out
@@ -886,8 +1025,25 @@ private struct StatusBlock: View {
         .padding(.vertical, pill ? barScaled(4) : 0)
         .background(Capsule().fill(pill && active ? Palette.cursor : Color.clear))
         .contentShape(Rectangle())
+        .modifier(OptionalHelp(text: hiddenLabel))
         // A button of the toolbar in regular (`window.bar_type`).
         .modifier(ToolbarButton(active: Look.toolbar))
+    }
+}
+
+/// A tooltip, or none.
+private struct OptionalHelp: ViewModifier {
+    let text: String?
+    func body(content: Content) -> some View {
+        if let text { content.help(text) } else { content }
+    }
+}
+
+/// A UI script target, or none (`uiTarget`).
+private struct OptionalTarget: ViewModifier {
+    let id: String?
+    func body(content: Content) -> some View {
+        if let id { content.uiTarget(id, barType: "status_bar") } else { content }
     }
 }
 
@@ -1685,17 +1841,22 @@ struct ReaderTitleBar<Controls: View>: View {
 
 /// The open thread, as text (iA Writer Mono V) or as sanitized HTML,
 /// following the choice remembered for the sender.
-private struct ReaderColumn: View {
+struct ReaderColumn: View {
     @Environment(AppModel.self) private var model
     let controller: InterfaceController
 
     var body: some View {
+        // On the Files screen (`v2`, `v3`), the reader shows the message
+        // that carries the file of the current row, unfolded, not marked
+        // read (`fichiers.md`, section 8).
+        let preview: (ThreadView, ThreadDisplay.State)? = controller.screen == .files
+            ? model.previewThread.map { ($0, controller.filesReaderState) } : nil
         if model.composer != nil {
             // The reply being written takes the reader's place
             // (`reponse.md`, section 6); Escape brings the mail back.
             ComposerView(controller: controller)
-        } else if let thread = model.openThread, thread.id == model.selectedThreadId {
-            let state = controller.readerState
+        } else if let thread = preview?.0 ?? (model.openThread.flatMap { $0.id == model.selectedThreadId ? $0 : nil }) {
+            let state = preview?.1 ?? controller.readerState
             // The address book's icons are part of the blocks: the text is
             // rebuilt when the cards arrive (`TextReader.refresh`).
             let blocks = ThreadDisplay.blocks(thread, state, book: model.senderBook)
@@ -3064,11 +3225,13 @@ struct PickerPopup: View {
     /// The attribute selector (`f`) is as tall as all its rows: its rows
     /// are few and fixed, and one that had to be scrolled to was missed
     /// (Mail date… and "clear" were below the edge until November 2026).
-    static func height(_ kind: InterfaceController.PickerKind, scale: CGFloat) -> CGFloat {
+    static func height(_ kind: InterfaceController.PickerKind, scale: CGFloat, filesScreen: Bool = false) -> CGFloat {
         switch kind {
         case .attributes:
-            (headerHeight + 1 + CGFloat(InterfaceController.attributeRowCount) * rowHeight
-                + CGFloat(InterfaceController.attributeGapCount) * gapHeight + 4) * scale
+            // On the Files screen, the selector has two more rows (Type…,
+            // Petites images) and one more gap (`fichiers.md`, section 2).
+            (headerHeight + 1 + CGFloat(InterfaceController.attributeRowCount + (filesScreen ? InterfaceController.filesAttributeRowCount : 0)) * rowHeight
+                + CGFloat(InterfaceController.attributeGapCount + (filesScreen ? InterfaceController.filesAttributeGapCount : 0)) * gapHeight + 4) * scale
         case .attributeValue, .search, .links: 440 * scale
         default: 320 * scale
         }
@@ -3090,8 +3253,8 @@ struct PickerPopup: View {
 
     /// `height`, kept inside a window `available` points tall, with a
     /// margin above and below: in a short window, the rows scroll.
-    static func height(_ kind: InterfaceController.PickerKind, scale: CGFloat, available: CGFloat) -> CGFloat {
-        min(height(kind, scale: scale), max(available - 2 * 16 * scale, 120 * scale))
+    static func height(_ kind: InterfaceController.PickerKind, scale: CGFloat, available: CGFloat, filesScreen: Bool = false) -> CGFloat {
+        min(height(kind, scale: scale, filesScreen: filesScreen), max(available - 2 * 16 * scale, 120 * scale))
     }
 
     var body: some View {
@@ -3195,7 +3358,9 @@ struct PickerPopup: View {
         .popupChrome()
     }
 
-    private var panelHeight: CGFloat { Self.height(kind, scale: TextSize.shared.scale, available: available) }
+    private var panelHeight: CGFloat {
+        Self.height(kind, scale: TextSize.shared.scale, available: available, filesScreen: controller.screen == .files)
+    }
 
     /// Rows that fit below the input line without scrolling (UI scripts).
     private var visibleRows: Int {

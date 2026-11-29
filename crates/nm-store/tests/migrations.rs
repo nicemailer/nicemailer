@@ -313,3 +313,45 @@ fn a_successful_migration_keeps_its_backup_until_the_next_one() {
     let version: i64 = Connection::open(&db).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(version, SCHEMA_VERSION);
 }
+
+/// Version 18 folds again the names of files whose accents are decomposed
+/// (NFD): version 17 had stored them with the combining accent, which the
+/// `/` filter of the Files screen could not find.
+#[test]
+fn version_18_folds_again_the_decomposed_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v17.db");
+    // A mailbox brought to the latest version, then put back to version
+    // 17 with the folded names that version stored.
+    version_1(&path);
+    drop(Store::open(&path).unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        // As version 17 left them: the decomposed name kept its combining
+        // accent once folded; a precomposed one was right already.
+        conn.execute(
+            "INSERT INTO attachment (id, message_id, part_id, filename, mime_type, size, kind, name_norm)
+             VALUES (1, 1, '2', ?1, 'application/pdf', 10, 'pdf', ?2),
+                    (2, 1, '3', 'Dévis.pdf', 'application/pdf', 20, 'pdf', 'devis.pdf')",
+            ["PV sign\u{65}\u{301}.pdf", "pv sign\u{65}\u{301}.pdf"],
+        )
+        .unwrap();
+        // What version 19 added goes too: the database is version 17's.
+        conn.execute_batch(
+            "DROP TABLE own_address; ALTER TABLE thread DROP COLUMN last_is_mine; PRAGMA user_version = 17;",
+        )
+        .unwrap();
+    }
+    drop(Store::open(&path).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    let norms: Vec<String> = conn
+        .prepare("SELECT name_norm FROM attachment ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(norms, ["pv signe.pdf", "devis.pdf"]);
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+}

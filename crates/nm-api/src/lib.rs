@@ -32,6 +32,10 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// from a client asking for 100 000 rows at once.
 pub const DEFAULT_LIMIT: u32 = 50;
 pub const MAX_LIMIT: u32 = 200;
+/// Default page size of `list_attachments` (the Files screen), and the most
+/// it accepts (`fichiers.md`, section 9: 200 by default, 500 at most).
+pub const ATTACHMENT_PAGE_DEFAULT: u32 = 200;
+pub const ATTACHMENT_PAGE_MAX: u32 = 500;
 
 /// Method names, gathered in one place to avoid typos.
 ///
@@ -78,6 +82,9 @@ pub mod method {
     pub const MESSAGE_RECORD: &str = "message_record";
     /// The file of an attachment, extracted from the raw message on first use.
     pub const GET_ATTACHMENT: &str = "get_attachment";
+    /// A page of the attachments of the current list (the Files screen,
+    /// `fichiers.md`): same perimeter as `list_threads`, one row per file.
+    pub const LIST_ATTACHMENTS: &str = "list_attachments";
     /// The text of an attachment (text, HTML, PDF, DOCX, mail attached),
     /// one page of characters at a time (`mcp.md`, section 8).
     pub const ATTACHMENT_TEXT: &str = "attachment_text";
@@ -1195,6 +1202,16 @@ pub struct ThreadFilter {
     /// messages in the folder is to one of them.
     #[serde(default)]
     pub not_to: Vec<String>,
+    /// With one of these (same values as `from`), OR-ed: a message is from
+    /// it or to it (To, Cc). The mails exchanged with a person, both ways
+    /// (`ui.md`, "Avec…"): on the Files screen, the files received from
+    /// them and those sent to them (`fichiers.md`, section 3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<String>,
+    /// With none of these: a thread is left out as soon as one of its
+    /// messages in the folder is from or to one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_with: Vec<String>,
     /// Words anywhere: subject, sender, recipients or body. The widest
     /// search, the one of `/` (full text, every word as a prefix, like
     /// `search`). In this field and the two below, a word written `-word`
@@ -1280,6 +1297,12 @@ pub struct ThreadFilter {
     /// with no overlap and no gap.
     #[serde(default)]
     pub human: Option<bool>,
+    /// Who wrote the latest mail of the conversation (`ui.md`, "Dernier
+    /// mot"): the user (`true`, My last word: the list's arrow) or someone
+    /// else (`false`, Their last word). Every folder counts, drafts and
+    /// the rejected mails aside, as for the arrow (`thread.last_is_mine`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_word_mine: Option<bool>,
     /// Only these conversations, among those the list holds: a client
     /// that knows which conversations changed (`FolderChanged` with
     /// `threads_announced`) reloads them alone, with the scope and the
@@ -1310,6 +1333,145 @@ pub enum ThreadSort {
     /// Latest change by the user (move, flag, read…) to a message of the
     /// thread in the folder: "what did I just do".
     Modified,
+}
+
+/// Params of `list_attachments`, the Files screen (`fichiers.md`,
+/// section 9). The perimeter is exactly that of `list_threads`: exactly one
+/// of `folder_id`, `folder_ids`, `everything`, and the same `filter` type —
+/// the criteria that apply to a message are applied to the message, the
+/// ones that only apply to the conversation to the whole conversation.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListAttachmentsParams {
+    /// The folder to list…
+    #[serde(default)]
+    pub folder_id: Option<i64>,
+    /// …or several folders listed together…
+    #[serde(default)]
+    pub folder_ids: Option<Vec<i64>>,
+    /// …or the virtual folder "Everything" (`EverythingScope`, as in
+    /// `list_threads`).
+    #[serde(default)]
+    pub everything: Option<EverythingScope>,
+    /// Attributes narrowing the list, applied to the message that carries
+    /// each attachment (`fichiers.md`, section 3).
+    #[serde(default)]
+    pub filter: ThreadFilter,
+    /// The `/` filter of the Files screen: part of the file name, without
+    /// case or accents.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Wanted categories, OR-ed (the Type… attribute).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<AttachmentKind>,
+    /// Excluded categories ("hors type").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_kinds: Vec<AttachmentKind>,
+    /// Shows the small images (under 20 Ko) too, hidden by default.
+    #[serde(default)]
+    pub small_images: bool,
+    /// Only the files received, or only those the user sent (the Received /
+    /// Sent attributes, `fichiers.md`, section 2); absent, both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<AttachmentDirection>,
+    /// Sort key. Default: date.
+    #[serde(default)]
+    pub sort: AttachmentSort,
+    /// Ascending (default: descending, newest first for the date).
+    #[serde(default)]
+    pub ascending: bool,
+    /// Opaque cursor returned as `next_cursor` by the previous page. Absent
+    /// for the first page. A cursor is only valid with the `sort` it was
+    /// produced with.
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// The direction of a file on the Files screen (`fichiers.md`, section 3):
+/// received, or sent by the user — a mail of theirs by the rule of the
+/// mail list (one of the mailbox's addresses sent it, or it is in Sent or
+/// Drafts), wherever it is filed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttachmentDirection {
+    Received,
+    Sent,
+}
+
+/// Order of the Files screen's list (`fichiers.md`, section 5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttachmentSort {
+    /// Reception date of the message that carries the file.
+    #[default]
+    Date,
+    /// File name, without case or accents.
+    Name,
+    /// The name the From / To column shows: the sender, or for a file the
+    /// user sent, its first recipient (the contact's name, else the
+    /// address).
+    Sender,
+    /// Decoded size.
+    Size,
+    /// Category (`AttachmentKind`).
+    Kind,
+}
+
+/// One row of the Files screen (`fichiers.md`, sections 4 and 9): with these
+/// fields, the line is displayed, `o` opens its mail and the reading column
+/// fills, without another request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttachmentRow {
+    pub attachment_id: i64,
+    pub message_id: i64,
+    pub thread_id: Option<i64>,
+    pub folder_id: i64,
+    pub account_id: i64,
+    /// Reception date of the message, the sort key of the default order.
+    pub date: i64,
+    /// Name given by the sender; `None` when it gave none.
+    pub filename: Option<String>,
+    pub mime_type: String,
+    pub kind: AttachmentKind,
+    /// Decoded size in bytes.
+    pub size: i64,
+    /// The sender's contact name (`address.name`), else its display name.
+    pub sender_name: Option<String>,
+    pub sender_address: Option<String>,
+    /// The message is the user's (`AttachmentDirection::Sent`): the From /
+    /// To column shows "→" and its first recipient (`fichiers.md`,
+    /// section 4).
+    #[serde(default)]
+    pub sent: bool,
+    /// The first recipient of a sent message (To before Cc): the contact's
+    /// name, else nothing, and the address. Only when `sent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_address: Option<String>,
+    /// The subject of the message that carries the file.
+    pub subject: String,
+    /// The deep-link key of the message (`nicemailer://m/<key>`), when it
+    /// has one.
+    pub link_key: Option<i64>,
+}
+
+/// Result of `list_attachments`: a page of rows, the cursor of the next one,
+/// and, with the first page, how many small images the scope holds hidden
+/// (counted up to 1 000, `fichiers.md`, section 3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentPage {
+    pub items: Vec<AttachmentRow>,
+    /// Cursor to pass to get the next page; `None` on the last page.
+    pub next_cursor: Option<String>,
+    /// Small images left out by the default, counted up to 1 000. Only on
+    /// the first page (no `cursor`): the next ones have the same scope and
+    /// filters, so the same count, and leave the field out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_small_images: Option<u32>,
+    pub as_of: Position,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1927,12 +2089,247 @@ pub struct AttachmentView {
     pub mime_type: String,
     /// Decoded size in bytes.
     pub size: i64,
+    /// The category of the file, computed by the core when the body arrives
+    /// (`AttachmentKind::of`): the single source for the Files screen's
+    /// Type column and filter, and for the icon of the tiles
+    /// (`fichiers.md`, section 4). Read as `AttachmentKind::File` when an
+    /// older core does not send it.
+    #[serde(default)]
+    pub kind: AttachmentKind,
     /// Whether the core can read its text, for the AI to summarize it
     /// (`ia.md`, section 5, `attachment.text`): text, HTML, PDF, DOCX, a
     /// mail attached. Not whether it holds any: a scanned PDF has none,
     /// which reading it says.
     #[serde(default)]
     pub readable: bool,
+}
+
+/// The category of an attachment, for the Files screen's Type column and
+/// Type… filter (`fichiers.md`, sections 4 and 9). Computed once, when the
+/// body is ingested, from the MIME type and the name the sender gave (the
+/// extension first, as the Finder does: Office files often arrive as
+/// `application/octet-stream`), and stored in the `attachment` table, so a
+/// paginated query filters on a column rather than on a function.
+///
+/// The app keeps only the mapping from a category to its SF Symbol and its
+/// localized name.
+///
+/// Rust note: `#[serde(rename_all = "lowercase")]` maps the variants to the
+/// JSON strings `"image"`, `"pdf"`, …; `#[default]` marks the value of
+/// `Default::default()`, read back when an older core omits the field.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttachmentKind {
+    Image,
+    Pdf,
+    /// A text: plain text, HTML, or a word-processor document.
+    Text,
+    Spreadsheet,
+    Presentation,
+    Archive,
+    Audio,
+    Video,
+    Code,
+    /// An agenda file (`.ics`, `text/calendar`).
+    Calendar,
+    /// A contact card (`.vcf`, `text/vcard`).
+    Contact,
+    /// An attached mail (`.eml`, `message/rfc822`).
+    Mail,
+    /// Anything else.
+    #[default]
+    File,
+}
+
+impl AttachmentKind {
+    /// The category of a file, from its MIME type and the name the sender
+    /// gave it. The extension wins, as in the Finder: senders often send
+    /// Office files as `application/octet-stream` (`fichiers.md`,
+    /// section 4, "Une seule source pour la catégorie"; the cases tested
+    /// were those of the app's `AttachmentDisplayTests`, moved here).
+    pub fn of(mime_type: &str, filename: Option<&str>) -> AttachmentKind {
+        let mime = mime_type.to_lowercase();
+        // The extension is what follows the last '.', when the name has one
+        // that is not its last character ("archive.tar.gz" → "gz",
+        // "noext." → none).
+        let ext = filename
+            .and_then(|n| n.rsplit_once('.'))
+            .filter(|(_, e)| !e.is_empty())
+            .map(|(_, e)| e.to_lowercase())
+            .unwrap_or_default();
+        match ext.as_str() {
+            "pdf" => return AttachmentKind::Pdf,
+            "ics" => return AttachmentKind::Calendar,
+            "vcf" => return AttachmentKind::Contact,
+            "eml" => return AttachmentKind::Mail,
+            "xls" | "xlsx" | "numbers" | "csv" | "ods" => return AttachmentKind::Spreadsheet,
+            "ppt" | "pptx" | "key" | "odp" => return AttachmentKind::Presentation,
+            "zip" | "gz" | "tgz" | "7z" | "rar" | "tar" | "dmg" => return AttachmentKind::Archive,
+            "swift" | "rs" | "py" | "js" | "json" | "xml" | "sh" | "html" => return AttachmentKind::Code,
+            "txt" | "md" | "rtf" => return AttachmentKind::Text,
+            _ => {}
+        }
+        match mime.as_str() {
+            "application/pdf" => AttachmentKind::Pdf,
+            "text/calendar" => AttachmentKind::Calendar,
+            "text/vcard" | "text/x-vcard" => AttachmentKind::Contact,
+            "message/rfc822" => AttachmentKind::Mail,
+            "application/zip" | "application/gzip" | "application/x-7z-compressed" => AttachmentKind::Archive,
+            _ => {
+                if mime.contains("spreadsheet") || mime.contains("excel") {
+                    AttachmentKind::Spreadsheet
+                } else if mime.contains("presentation") || mime.contains("powerpoint") {
+                    AttachmentKind::Presentation
+                } else if mime.contains("wordprocessing") || mime.contains("msword") || mime.contains("opendocument.text") {
+                    AttachmentKind::Text
+                } else if let Some(top) = mime.split('/').next() {
+                    match top {
+                        "image" => AttachmentKind::Image,
+                        "audio" => AttachmentKind::Audio,
+                        "video" => AttachmentKind::Video,
+                        "text" => AttachmentKind::Text,
+                        _ => AttachmentKind::File,
+                    }
+                } else {
+                    AttachmentKind::File
+                }
+            }
+        }
+    }
+
+    /// The string form stored in the `attachment.kind` column and sent in
+    /// JSON (`"pdf"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AttachmentKind::Image => "image",
+            AttachmentKind::Pdf => "pdf",
+            AttachmentKind::Text => "text",
+            AttachmentKind::Spreadsheet => "spreadsheet",
+            AttachmentKind::Presentation => "presentation",
+            AttachmentKind::Archive => "archive",
+            AttachmentKind::Audio => "audio",
+            AttachmentKind::Video => "video",
+            AttachmentKind::Code => "code",
+            AttachmentKind::Calendar => "calendar",
+            AttachmentKind::Contact => "contact",
+            AttachmentKind::Mail => "mail",
+            AttachmentKind::File => "file",
+        }
+    }
+
+    /// Reads a stored category back. Unknown (a newer core): `File`.
+    pub fn parse(s: &str) -> AttachmentKind {
+        match s {
+            "image" => AttachmentKind::Image,
+            "pdf" => AttachmentKind::Pdf,
+            "text" => AttachmentKind::Text,
+            "spreadsheet" => AttachmentKind::Spreadsheet,
+            "presentation" => AttachmentKind::Presentation,
+            "archive" => AttachmentKind::Archive,
+            "audio" => AttachmentKind::Audio,
+            "video" => AttachmentKind::Video,
+            "code" => AttachmentKind::Code,
+            "calendar" => AttachmentKind::Calendar,
+            "contact" => AttachmentKind::Contact,
+            "mail" => AttachmentKind::Mail,
+            _ => AttachmentKind::File,
+        }
+    }
+
+    /// Every category, in the order of the Files screen's Type… selector.
+    pub const ALL: [AttachmentKind; 13] = [
+        AttachmentKind::Image,
+        AttachmentKind::Pdf,
+        AttachmentKind::Text,
+        AttachmentKind::Spreadsheet,
+        AttachmentKind::Presentation,
+        AttachmentKind::Archive,
+        AttachmentKind::Audio,
+        AttachmentKind::Video,
+        AttachmentKind::Code,
+        AttachmentKind::Calendar,
+        AttachmentKind::Contact,
+        AttachmentKind::Mail,
+        AttachmentKind::File,
+    ];
+}
+
+/// A file name normalized for the Files screen's `/` filter and name sort
+/// (`fichiers.md`, sections 2 and 5): lowercase, accents removed, so that
+/// "Dévis" matches "devis". Stored in `attachment.name_norm` at ingestion,
+/// so the paginated query filters and sorts on a column. Kept short: a
+/// filter word is matched inside it with `LIKE '%…%'`.
+///
+/// The accents of the Latin-1 and Latin Extended-A blocks are folded by
+/// hand: the app's languages are the Latin ones, and pulling a full Unicode
+/// decomposition for this one comparison would cost more than it saves.
+///
+/// A name can also carry its accents decomposed (Unicode NFD): the base
+/// letter, then a combining accent (U+0300 to U+036F) — "signé" as `e` and
+/// U+0301. The Finder of macOS writes the names of files that way, and a
+/// Mac mail client sends them as they are. Those combining accents are
+/// dropped, so both forms fold to the same text: a regression, the NFD
+/// "signé" folded to "signe" plus the accent, and neither `/signe` nor a
+/// typed `/signé` (precomposed) found it.
+pub fn fold_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    // Lowercase first, then fold the accents: the table below holds the
+    // lowercase letters only. A regression: folded before lowercasing, an
+    // uppercase "É" became "é" and kept its accent ("SIGNÉ" was not
+    // "signe"). `to_lowercase` yields an iterator: 'İ' (Turkish) gives "i"
+    // and a combining dot, which the next test drops.
+    for c in name.chars().flat_map(char::to_lowercase) {
+        // The combining diacritical marks: the accent of a decomposed
+        // letter, whose base letter is already written.
+        if ('\u{0300}'..='\u{036F}').contains(&c) {
+            continue;
+        }
+        out.push(match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+            'ç' | 'ć' | 'č' | 'ĉ' | 'ċ' => 'c',
+            'ď' | 'đ' | 'ð' => 'd',
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+            'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+            'ĥ' | 'ħ' => 'h',
+            'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
+            'ĵ' => 'j',
+            'ķ' => 'k',
+            'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => 'l',
+            'ñ' | 'ń' | 'ņ' | 'ň' | 'ŋ' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
+            'ŕ' | 'ŗ' | 'ř' => 'r',
+            'ś' | 'ŝ' | 'ş' | 'š' => 's',
+            'ţ' | 'ť' | 'ŧ' => 't',
+            'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+            'ŵ' => 'w',
+            'ý' | 'ÿ' | 'ŷ' => 'y',
+            'ź' | 'ż' | 'ž' => 'z',
+            'ß' => 's',
+            'æ' => 'a',
+            'œ' => 'o',
+            'þ' => 't',
+            _ => c,
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod fold_name_tests {
+    use super::fold_name;
+
+    #[test]
+    fn precomposed_and_decomposed_accents_fold_alike() {
+        // "signé": precomposed (U+00E9), then decomposed (e, U+0301).
+        assert_eq!(fold_name("Sign\u{e9}"), "signe");
+        assert_eq!(fold_name("Sign\u{65}\u{301}"), "signe");
+        assert_eq!(fold_name("E\u{301}LODIE"), "elodie");
+        // Uppercase accented letters fold too, precomposed or not.
+        assert_eq!(fold_name("SIGN\u{c9} ÉLODIE Ç"), "signe elodie c");
+        assert_eq!(fold_name("Dévis ß"), "devis s");
+        // Characters outside the combining block stay.
+        assert_eq!(fold_name("a\u{2019}b"), "a\u{2019}b");
+    }
 }
 
 /// A piece of a message's text (`MessageView.segments`).
@@ -3308,6 +3705,13 @@ pub struct UiConfig {
     /// `ui.status_bar_text_size`: the text size of the status bar.
     #[serde(default)]
     pub status_bar_text_size: Option<u64>,
+    /// `ui.export_directory`: where the files the user asks to save are
+    /// written (attachments of the Files screen and of the Save menu, a mail
+    /// exported as .eml, text, Markdown or PDF), as written in the file —
+    /// `~/Downloads` by default, `~` means the home. `None` when absent, for
+    /// a client reading an older core: it keeps its own default.
+    #[serde(default)]
+    pub export_directory: Option<String>,
 }
 
 /// `[unsubscribe]` of `config.toml`, sent with `config_status`: the app
@@ -4650,5 +5054,67 @@ mod reason_tests {
         assert_eq!(e.message, "the database is being upgraded (version 9 to 13)");
         assert_eq!(e.reason(), Some("migration"));
         assert_eq!(e.code, error_code::MAINTENANCE);
+    }
+}
+
+#[cfg(test)]
+mod attachment_kind_tests {
+    use super::AttachmentKind;
+
+    /// The cases of the app's `AttachmentDisplayTests`, moved here with the
+    /// category (`fichiers.md`, section 4, "Une seule source pour la
+    /// catégorie"): the extension first, as the Finder does, then the MIME
+    /// type.
+    #[test]
+    fn the_category_comes_from_the_extension_then_the_mime_type() {
+        let of = AttachmentKind::of;
+        // By extension, whatever the MIME type (Office files often arrive
+        // as octet-stream).
+        assert_eq!(of("application/octet-stream", Some("budget.XLSX")), AttachmentKind::Spreadsheet);
+        assert_eq!(of("application/octet-stream", Some("slides.pptx")), AttachmentKind::Presentation);
+        assert_eq!(of("application/octet-stream", Some("script.sh")), AttachmentKind::Code);
+        assert_eq!(of("application/pdf", Some("devis.pdf")), AttachmentKind::Pdf);
+        assert_eq!(of("image/png", Some("logo.png")), AttachmentKind::Image);
+        assert_eq!(of("application/octet-stream", Some("invite.ics")), AttachmentKind::Calendar);
+        assert_eq!(of("application/octet-stream", Some("card.vcf")), AttachmentKind::Contact);
+        assert_eq!(of("application/octet-stream", Some("mail.eml")), AttachmentKind::Mail);
+        assert_eq!(of("application/octet-stream", Some("a.zip")), AttachmentKind::Archive);
+        assert_eq!(of("application/octet-stream", Some("notes.txt")), AttachmentKind::Text);
+        assert_eq!(of("application/octet-stream", Some("page.html")), AttachmentKind::Code);
+        // By MIME type when the name has no usable extension.
+        assert_eq!(of("application/pdf", Some("sans-extension")), AttachmentKind::Pdf);
+        assert_eq!(of("image/jpeg", None), AttachmentKind::Image);
+        assert_eq!(of("audio/mpeg", Some("a.mp3")), AttachmentKind::Audio);
+        assert_eq!(of("video/mp4", Some("v.mp4")), AttachmentKind::Video);
+        assert_eq!(of("text/calendar", Some("invite")), AttachmentKind::Calendar);
+        assert_eq!(of("text/vcard", None), AttachmentKind::Contact);
+        assert_eq!(of("message/rfc822", None), AttachmentKind::Mail);
+        assert_eq!(of("application/zip", Some("a")), AttachmentKind::Archive);
+        assert_eq!(of("text/plain", Some("notes")), AttachmentKind::Text);
+        assert_eq!(
+            of("application/vnd.openxmlformats-officedocument.wordprocessingml.document", Some("a.docx")),
+            AttachmentKind::Text
+        );
+        // Unknown: a plain file.
+        assert_eq!(of("application/octet-stream", Some("data.bin")), AttachmentKind::File);
+        assert_eq!(of("application/octet-stream", None), AttachmentKind::File);
+        // No '.' or a trailing one: no extension.
+        assert_eq!(of("application/pdf", Some("rapport.")), AttachmentKind::Pdf);
+        assert_eq!(of("image/png", Some(".png")), AttachmentKind::Image);
+    }
+
+    #[test]
+    fn kinds_serialize_lowercase() {
+        assert_eq!(serde_json::to_string(&AttachmentKind::Pdf).unwrap(), "\"pdf\"");
+        assert_eq!(serde_json::from_str::<AttachmentKind>("\"calendar\"").unwrap(), AttachmentKind::Calendar);
+        // An older core that omits the field: a plain file.
+        let v: serde_json::Value = serde_json::from_str("{}").unwrap();
+        #[derive(serde::Deserialize)]
+        struct WithKind {
+            #[serde(default)]
+            kind: AttachmentKind,
+        }
+        let w: WithKind = serde_json::from_value(v).unwrap();
+        assert_eq!(w.kind, AttachmentKind::File);
     }
 }

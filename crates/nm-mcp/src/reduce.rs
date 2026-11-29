@@ -502,7 +502,7 @@ mod tests {
         m.verification_code = Some("123456".into());
         m.link = "nicemailer://m/3f9a0c2b7e41".into();
         m.reply_to = vec![AddressView { addr: "other@b.example".into(), name: Some("Bob".into()) }];
-        m.attachments = vec![AttachmentView { id: 9, filename: Some("devis.pdf".into()), mime_type: "application/pdf".into(), size: 1200, readable: true }];
+        m.attachments = vec![AttachmentView { id: 9, filename: Some("devis.pdf".into()), mime_type: "application/pdf".into(), size: 1200, kind: nm_api::AttachmentKind::Pdf, readable: true }];
         let msg = conversation(&thread(vec![m]), false, 8_000, 40_000)["messages"][0].clone();
         assert_eq!(msg["authentication"], "fail");
         assert_eq!(msg["unread"], true);

@@ -18,9 +18,15 @@ import Foundation
 enum PickerMatch {
     /// Ranks, from the best match to the loosest one.
     enum Rank: Int, Comparable {
-        /// The label (or a search word) starts with the typed text:
-        /// `read` → "read", `de` → "De…".
+        /// The label starts with the typed text: `read` → "read", `de` →
+        /// "De…".
         case labelPrefix = 0
+        /// A hidden search word starts with the typed text: `cc` → "To…".
+        /// After the labels: the row one reads wins over a word one does
+        /// not see. A regression: `mo` took "Texte…" (its search word
+        /// "mots") before "Mon dernier mot", listed after it (`ui.md`,
+        /// "Dernier mot", 27 November 2026).
+        case keywordPrefix
         /// Each typed word starts a word of the label or a search word, in
         /// any order: `lus` → "non lus", `jointe sans` → "sans pièce jointe".
         case wordPrefix
@@ -49,7 +55,8 @@ enum PickerMatch {
         let labelWords = words(text)
         let allWords = labelWords + terms.flatMap(words)
 
-        if text.hasPrefix(q) || terms.contains(where: { $0.hasPrefix(q) }) { return .labelPrefix }
+        if text.hasPrefix(q) { return .labelPrefix }
+        if terms.contains(where: { $0.hasPrefix(q) }) { return .keywordPrefix }
         if typed.allSatisfy({ t in allWords.contains { $0.hasPrefix(t) } }) { return .wordPrefix }
         // Initials only for a single typed word of two letters or more: one
         // letter is already covered by the prefixes, and several words mean

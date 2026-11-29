@@ -414,15 +414,20 @@ extension AppModel {
     }
 
     /// `se`, `st`, `sm`: saves one message of each target thread (the
-    /// marked ones, or the one under the cursor) to `exportDirectory`, by
-    /// default ~/Downloads (chosen by the core): in the conversation shown,
+    /// marked ones, or the one under the cursor) to `saveDirectory`
+    /// (`ui.export_directory` of `config.toml`, ~/Downloads by default):
+    /// in the conversation shown,
     /// the one the reader is on (`current`, `exportMessage`), elsewhere the
     /// latest. One file: its path in the status bar; several: how many.
     /// `sT`, `sM` (`open`): then opens the files in front, 5 at most
     /// (`maxOpened`).
     func export(_ format: String, open: Bool = false, current: Int? = nil) {
         guard let client = core, !targetThreads.isEmpty else { return }
-        let dir = exportDirectory
+        // The core wants an absolute path: `~` of `ui.export_directory` is
+        // expanded here, and the folder is made when it does not exist yet
+        // (the core refuses a missing one).
+        let dir = exportDirectory.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+        if let dir { Self.ensureDirectory(dir) }
         let shown = openThread?.id
         Task {
             var paths: [String] = []
@@ -430,7 +435,7 @@ extension AppModel {
             for thread in await targetThreadViews(client: client) {
                 guard let m = Self.exportMessage(thread, current: thread.id == shown ? current : nil) else { continue }
                 var params: [String: Any] = ["message_id": m.id, "format": format]
-                if let dir { params["dir"] = dir }
+                if let dir { params["dir"] = dir.path }
                 do {
                     let r: ExportResult = try await client.call("export_message", params)
                     paths.append(r.path)
@@ -456,6 +461,7 @@ extension AppModel {
     func exportPDF(_ kind: MailPDF.Kind, open: Bool = false, current: Int? = nil) {
         guard let client = core, !targetThreads.isEmpty else { return }
         let dir = saveDirectory
+        Self.ensureDirectory(dir)
         let shown = openThread?.id
         Task {
             var paths: [String] = []
@@ -684,11 +690,21 @@ extension AppModel {
         return (data, file.mimeType)
     }
 
-    /// Where attachments are saved: `exportDirectory`, by default
-    /// ~/Downloads.
+    /// Where the saved files are written: `ui.export_directory` of
+    /// `config.toml` (`exportDirectory`, `~/Downloads` by default), with its
+    /// `~` expanded to the home; ~/Downloads when nothing says otherwise.
+    /// The Files screen, the Save menu of the mail list and the exports of a
+    /// mail all write there.
     var saveDirectory: URL {
-        exportDirectory.map { URL(fileURLWithPath: $0) }
+        exportDirectory.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
             ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+    }
+
+    /// Creates `dir` (and its parents) when it does not exist yet — a
+    /// configured `ui.export_directory` may point to a folder not made yet.
+    /// `nonisolated`: also called from the detached tasks of the saves.
+    nonisolated private static func ensureDirectory(_ dir: URL) {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 
     /// Asks the core for the file of attachment `id` and copies it to
@@ -701,6 +717,7 @@ extension AppModel {
         // thread; `.value` waits for its result.
         return try await Task.detached {
             let fm = FileManager.default
+            Self.ensureDirectory(dir)
             let dest = AttachmentDisplay.freeURL(in: dir, name: file.filename) { fm.fileExists(atPath: $0.path) }
             try fm.copyItem(at: URL(fileURLWithPath: file.path), to: dest)
             // The core's copy is read-only; the user's is not. The quarantine
@@ -754,6 +771,128 @@ extension AppModel {
                 flash = L("%lld attachments saved to %@", saved.count, place)
             }
         }
+    }
+
+    /// ↩ / ⌘↩ on the Files screen (`fichiers.md`, section 7): saves the
+    /// files of the given attachment ids to `saveDirectory` (Téléchargements),
+    /// never overwriting, then opens them when `open` says so — at most
+    /// `maxOpened`, as the menu `s` does. A file the core cannot give is said
+    /// and does not stop the others.
+    func saveAttachmentFiles(_ ids: [Int], open: Bool) {
+        guard let client = core, !ids.isEmpty else { return }
+        Task {
+            var saved: [URL] = []
+            var failed = 0
+            var firstError: Error?
+            // One after the other: names are chosen against the files
+            // already there ("devis (2).pdf"), so two copies cannot race.
+            for id in ids {
+                do { saved.append(try await copyAttachment(id, client: client)) } catch {
+                    failed += 1
+                    firstError = firstError ?? error
+                }
+            }
+            let place = FileManager.default.displayName(atPath: saveDirectory.path)
+            let opening = open && saved.count <= Self.maxOpened
+            if opening {
+                for url in saved { openFile(url) }
+            }
+            if saved.isEmpty, let firstError {
+                report(firstError)
+            } else if failed > 0 {
+                flash = L("%lld files saved to %@, %lld not available", saved.count, place, failed)
+            } else if saved.count == 1 {
+                flash = opening
+                    ? L("%@ saved to %@ and opened", saved[0].lastPathComponent, place)
+                    : L("%@ saved to %@", saved[0].lastPathComponent, place)
+            } else if opening {
+                flash = L("%lld files saved to %@ and opened", saved.count, place)
+            } else if open {
+                flash = L("%lld files saved to %@, not opened: more than %lld", saved.count, place, Self.maxOpened)
+            } else {
+                flash = L("%lld files saved to %@", saved.count, place)
+            }
+        }
+    }
+
+    /// `s` `z` on the Files screen (`fichiers.md`, section 7): the files of
+    /// `ids` as one zip archive in `saveDirectory` (Téléchargements), under
+    /// a name no file has yet ("Attachments (2).zip") — re-asking for an
+    /// archive already there never overwrites it, the same rule as a single
+    /// file. The core extracts each file (`get_attachment`, as ↩ does); the
+    /// app stages the copies in a temporary directory under unique names
+    /// (two selected files may share a name) and zips them with the system's
+    /// `zip` (`/usr/bin/zip`, `-j` to store the names alone). A file the core
+    /// cannot give is said and does not stop the others.
+    func saveAttachmentFilesZip(_ ids: [Int]) {
+        guard let client = core, !ids.isEmpty else { return }
+        Task {
+            let fm = FileManager.default
+            // Staging directory, removed whatever happens.
+            let staging = fm.temporaryDirectory.appendingPathComponent("nicemailer-zip-\(UUID().uuidString)")
+            try? fm.createDirectory(at: staging, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: staging) }
+            var staged: [URL] = []
+            var failed = 0
+            var firstError: Error?
+            // One after the other: the staged names are chosen against the
+            // ones already staged, so two copies cannot race.
+            for id in ids {
+                do {
+                    let file: AttachmentFileView = try await client.call("get_attachment", ["attachment_id": id])
+                    let dest = AttachmentDisplay.freeURL(in: staging, name: file.filename) { fm.fileExists(atPath: $0.path) }
+                    try await Task.detached {
+                        try fm.copyItem(at: URL(fileURLWithPath: file.path), to: dest)
+                    }.value
+                    staged.append(dest)
+                } catch {
+                    failed += 1
+                    firstError = firstError ?? error
+                }
+            }
+            let place = fm.displayName(atPath: saveDirectory.path)
+            guard !staged.isEmpty else {
+                report(firstError ?? CocoaError(.fileNoSuchFile))
+                return
+            }
+            do {
+                let dir = saveDirectory
+                let zip = try await Task.detached {
+                    try Self.zipDirectory(staging, files: staged, into: dir)
+                }.value
+                if failed > 0 {
+                    flash = L("%@ saved to %@ (%lld of %lld files, %lld not available)",
+                              zip.lastPathComponent, place, staged.count, ids.count, failed)
+                } else {
+                    flash = L("%@ saved to %@ (%lld files)", zip.lastPathComponent, place, staged.count)
+                }
+            } catch {
+                report(error)
+            }
+        }
+    }
+
+    /// Zips `files` (staged in `staging`, their names alone thanks to `-j`)
+    /// into `dir`, under "Attachments.zip", or "Attachments (2).zip"… when a
+    /// file has the name already: never overwrites. Returns the archive.
+    /// `nonisolated`: it runs in a detached task, off the main actor.
+    nonisolated private static func zipDirectory(_ staging: URL, files: [URL], into dir: URL) throws -> URL {
+        let fm = FileManager.default
+        ensureDirectory(dir)
+        let dest = AttachmentDisplay.freeURL(in: dir, name: L("Attachments") + ".zip") { fm.fileExists(atPath: $0.path) }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        // Run from the staging directory, so that `-j` stores the names only.
+        p.currentDirectoryURL = staging
+        p.arguments = ["-j", "-q", dest.path] + files.map(\.lastPathComponent)
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try p.run()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: L("zip failed (status %lld)", p.terminationStatus)])
+        }
+        return dest
     }
 
     /// Links of the open thread for `l`, each once (`Link.merge`). The

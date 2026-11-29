@@ -25,7 +25,7 @@ import SwiftUI
 /// Where a key is looked for (`raccourcis.md`, section 5). The raw value is
 /// the name of the table in `keymap.toml`.
 enum KeyContext: String, CaseIterable {
-    case everywhere, normal, mail, quarantine, screen, contacts, tags, groups, history
+    case everywhere, normal, mail, quarantine, screen, contacts, tags, groups, history, files
     case menuNavigation = "menu_navigation"
     case picker
     case contactFilter = "contact_filter"
@@ -79,6 +79,7 @@ enum KeyAction: String, CaseIterable {
     case gotoContacts = "goto.contacts"
     case gotoTags = "goto.tags"
     case gotoGroups = "goto.groups"
+    case gotoFiles = "goto.files"
     case gotoHistory = "goto.history"
     case listDown = "list.down"
     case listUp = "list.up"
@@ -157,6 +158,20 @@ enum KeyAction: String, CaseIterable {
     case screenHalfPageUp = "screen.half_page_up"
     case historyToggleRead = "history.toggle_read"
     case historyFilterSource = "history.filter_source"
+    case filesSave = "files.save"
+    case filesSaveOpen = "files.save_open"
+    case filesOpenMail = "files.open_mail"
+    case filesPreview = "files.preview"
+    case filesFilterName = "files.filter_name"
+    case filesMarkDown = "files.mark_down"
+    case filesMarkUp = "files.mark_up"
+    case filesSortDate = "files.sort_date"
+    case filesSortName = "files.sort_name"
+    case filesSortSender = "files.sort_sender"
+    case filesSortSize = "files.sort_size"
+    case filesSortKind = "files.sort_kind"
+    case filesSaveAll = "files.save_all"
+    case filesSaveZip = "files.save_zip"
     case contactsFilter = "contacts.filter"
     case contactsDecideAddress = "contacts.decide_address"
     case contactsDecideDomain = "contacts.decide_domain"
@@ -233,6 +248,7 @@ enum KeyAction: String, CaseIterable {
         case .gotoContacts: .contacts
         case .gotoTags: .tags
         case .gotoGroups: .groups
+        case .gotoFiles: .files
         case .gotoHistory: .history
         default: nil
         }
@@ -318,7 +334,21 @@ enum KeyAction: String, CaseIterable {
         case .gotoContacts: return L("Contacts")
         case .gotoTags: return L("Tags")
         case .gotoGroups: return L("Groups")
+        case .gotoFiles: return L("Files")
         case .gotoHistory: return L("History")
+        case .filesSave: return L("save to Downloads")
+        case .filesSaveOpen: return L("save and open")
+        case .filesOpenMail: return L("go to the mail")
+        case .filesPreview: return L("preview (Quick Look)")
+        case .filesFilterName: return L("filter on the file name")
+        case .filesMarkDown, .filesMarkUp: return L("mark and move")
+        case .filesSortDate: return L("Date")
+        case .filesSortName: return L("Name")
+        case .filesSortSender: return L("From / To")
+        case .filesSortSize: return L("Size")
+        case .filesSortKind: return L("Type")
+        case .filesSaveAll: return L("all the selected files")
+        case .filesSaveZip: return L("as a zip archive")
         case .listDown: return L("next mail")
         case .listUp: return L("previous mail")
         case .listMarkDown: return L("mark and move down")

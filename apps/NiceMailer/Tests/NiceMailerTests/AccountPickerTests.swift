@@ -114,7 +114,7 @@ struct AccountPickerTests {
 
     @Test func theSemicolonMenuOfAllListsRolesWithoutAccounts() {
         controller.goToAccount(nil)
-        let entries = controller.menuEntries(.goto).filter { ![L("Contacts"), L("History"), L("Tags"), L("Groups")].contains($0.label) }
+        let entries = controller.menuEntries(.goto).filter { ![L("Contacts"), L("History"), L("Tags"), L("Groups"), L("Files")].contains($0.label) }
         let labels = entries.map(\.label)
         // Inbox: 2 (perso) + 5 (archive); Archive: 2 + 2; Todo and Deleted
         // exist in one account only. The unread count is a separate detail,

@@ -327,6 +327,10 @@ struct UIConfig: Decodable {
     /// from an older core (nil: the defaults of `TextSize`).
     var textSize: Double? = nil
     var statusBarTextSize: Double? = nil
+    /// `ui.export_directory`: where the saved files are written, as written
+    /// in `config.toml` (`~/Downloads` by default; `~` is the home, expanded
+    /// by `saveDirectory`). Absent from an older core (nil: ~/Downloads).
+    var exportDirectory: String? = nil
 }
 
 /// A screening decision taken, changed or removed by a command: on an
@@ -543,18 +547,203 @@ struct UnsubscribeResult: Decodable {
 
 /// An attachment listed under a message. Its content is fetched on demand
 /// (`get_attachment`).
-struct AttachmentView: Decodable, Identifiable, Hashable {
+struct AttachmentView: Identifiable, Hashable {
     let id: Int
     /// Name given by the sender, if any.
     let filename: String?
     let mimeType: String
     /// Size in bytes.
     let size: Int
+    /// The category of the file, computed by the core at ingestion
+    /// (`AttachmentKind` in nm-api): the single source for the icon of the
+    /// tiles and the Type column and filter of the Files screen
+    /// (`fichiers.md`, section 4). `file` when an older core omits it.
+    var kind: AttachmentKind = .file
     /// Whether the core can read its text, for the AI to summarize it
     /// (text, HTML, PDF, DOCX, a mail attached). Swift note: an optional
     /// decodes as `nil` when the key is missing, as from an older core;
     /// a `var` with a default keeps it out of the memberwise initializer.
     var readable: Bool? = nil
+}
+
+/// Swift note: the `Decodable` conformance lives in an extension, so the
+/// memberwise initializer of the struct stays (the tests build views with
+/// it), while `init(from:)` reads the optional fields of an older core.
+extension AttachmentView: Decodable {
+    // The decoder converts snake_case keys (`convertFromSnakeCase`), so the
+    // coding keys are the property names themselves.
+    enum CodingKeys: String, CodingKey { case id, filename, mimeType, size, kind, readable }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        filename = try c.decodeIfPresent(String.self, forKey: .filename)
+        mimeType = try c.decode(String.self, forKey: .mimeType)
+        size = try c.decode(Int.self, forKey: .size)
+        kind = try c.decodeIfPresent(AttachmentKind.self, forKey: .kind) ?? .file
+        readable = try c.decodeIfPresent(Bool.self, forKey: .readable)
+    }
+}
+
+/// The category of an attachment (`AttachmentKind` in nm-api), computed by
+/// the core when the body arrives and stored in the `attachment` table
+/// (`fichiers.md`, section 4, "Une seule source pour la catégorie"). The app
+/// keeps only what a category looks like: its SF Symbol and its localized
+/// name.
+enum AttachmentKind: String, Decodable, CaseIterable, Hashable {
+    case image, pdf, text, spreadsheet, presentation, archive, audio, video, code, calendar, contact, mail, file
+
+    /// A category this app does not know (a newer core added one) reads as
+    /// `file`, as the core reads an unknown stored value
+    /// (`AttachmentKind::parse`): the synthesized decoding would throw, and
+    /// one unknown row would fail the whole page.
+    ///
+    /// Swift note: declaring `init(from:)` replaces the decoding Swift
+    /// writes for a `String` raw-value enum.
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = AttachmentKind(rawValue: raw) ?? .file
+    }
+
+    /// SF Symbol of the category, as the tiles of the reader drew it from
+    /// the MIME type and the name before the category moved to the core.
+    var symbol: String {
+        switch self {
+        case .image: "photo"
+        case .pdf: "doc.richtext"
+        case .text: "doc.text"
+        case .spreadsheet: "tablecells"
+        case .presentation: "rectangle.on.rectangle"
+        case .archive: "doc.zipper"
+        case .audio: "waveform"
+        case .video: "film"
+        case .code: "chevron.left.forwardslash.chevron.right"
+        case .calendar: "calendar"
+        case .contact: "person.crop.rectangle"
+        case .mail: "envelope"
+        case .file: "doc"
+        }
+    }
+
+    /// Localized name of the category, for the Type column of the Files
+    /// screen and the Type… selector.
+    var label: String {
+        switch self {
+        case .image: L("image")
+        case .pdf: L("PDF")
+        case .text: L("text")
+        case .spreadsheet: L("spreadsheet")
+        case .presentation: L("presentation")
+        case .archive: L("archive")
+        case .audio: L("audio")
+        case .video: L("video")
+        case .code: L("code")
+        case .calendar: L("calendar")
+        case .contact: L("contact")
+        case .mail: L("mail")
+        case .file: L("file")
+        }
+    }
+}
+
+/// Sort keys of the Files screen (`AttachmentSort` in nm-api,
+/// `fichiers.md`, section 5).
+enum AttachmentSort: String, CaseIterable {
+    case date, name, sender, size, kind
+}
+
+/// The direction of a file (`AttachmentDirection` in nm-api,
+/// `fichiers.md`, section 3): received, or sent by the user. The Received /
+/// Sent attributes of the Files screen keep one of them (section 2).
+enum AttachmentDirection: String, CaseIterable {
+    case received, sent
+
+    /// The chip, and the selector's row with a capital.
+    var label: String {
+        switch self {
+        case .received: L("received")
+        case .sent: L("sent")
+        }
+    }
+}
+
+/// One row of the Files screen (`AttachmentRow` in nm-api): with these
+/// fields, the line is displayed, `o` opens its mail and the reading column
+/// fills, without another request (`fichiers.md`, section 9).
+struct AttachmentRow: Decodable, Identifiable, Hashable {
+    let attachmentId: Int
+    let messageId: Int
+    let threadId: Int?
+    let folderId: Int
+    let accountId: Int
+    /// Reception date of the message, Unix seconds.
+    let date: Int
+    let filename: String?
+    let mimeType: String
+    let kind: AttachmentKind
+    let size: Int
+    let senderName: String?
+    let senderAddress: String?
+    /// The mail is the user's: a file they sent (`fichiers.md`, section 3).
+    /// Optional: a core before it does not send it.
+    let sent: Bool?
+    /// The first recipient of a sent mail (To before Cc), only then.
+    let recipientName: String?
+    let recipientAddress: String?
+    let subject: String
+    let linkKey: Int?
+
+    var id: Int { attachmentId }
+
+    /// The name shown: the sender's, or a neutral one with the extension
+    /// deduced from the MIME type, when it gave none (`fichiers.md`,
+    /// section 4).
+    var displayName: String {
+        let n = filename?.trimmingCharacters(in: .whitespaces) ?? ""
+        return n.isEmpty ? L("Unnamed attachment") + extensionSuffix : n
+    }
+
+    /// The extension deduced from the MIME type, for an unnamed file.
+    private var extensionSuffix: String {
+        switch mimeType {
+        case "application/pdf": ".pdf"
+        case "image/jpeg": ".jpg"
+        case "image/png": ".png"
+        case "image/gif": ".gif"
+        case "image/heic": ".heic"
+        case "text/plain": ".txt"
+        case "text/html": ".html"
+        case "text/calendar": ".ics"
+        case "text/vcard", "text/x-vcard": ".vcf"
+        case "message/rfc822": ".eml"
+        case "application/zip": ".zip"
+        default: ""
+        }
+    }
+
+    /// Whether the user sent the file.
+    var isSent: Bool { sent ?? false }
+
+    /// The From / To column (`fichiers.md`, section 4): for a file
+    /// received, the sender — the contact's name, else the address; for a
+    /// file the user sent, a grey arrow then its first recipient, named the
+    /// same way ("→ Helen Martin"), the arrow of the mail list ("→ Alice").
+    /// The arrow is kept apart (`arrow`) so the view greys it alone.
+    var displaySender: (arrow: Bool, name: String) {
+        if isSent { return (true, recipientName ?? recipientAddress ?? "") }
+        return (false, senderName ?? senderAddress ?? "")
+    }
+}
+
+/// Result of `list_attachments`: a page of rows, the cursor of the next one,
+/// and how many small images the scope holds hidden.
+struct AttachmentPage: Decodable {
+    let items: [AttachmentRow]
+    let nextCursor: String?
+    /// With the first page only: the next pages have the same count and
+    /// leave it out (`nil`), and the screen keeps the one it has.
+    let hiddenSmallImages: Int?
+    let asOf: Position
 }
 
 /// Result of `get_attachment`: the file extracted by the core. It belongs

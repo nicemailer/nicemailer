@@ -45,6 +45,17 @@ struct PickerMatchTests {
         #expect(PickerMatch.rank("sx", label: "sans drapeau") == nil)
     }
 
+    /// A label that starts with the typed text comes before a row reached
+    /// only by a hidden word: `mo` reaches "Mon dernier mot", not "Texte…"
+    /// by its word "mots", although Texte… is listed first.
+    @Test func aVisibleLabelBeatsAHiddenWord() {
+        #expect(PickerMatch.rank("mo", label: "Texte…", keywords: ["texte", "mots", "corps"]) == .keywordPrefix)
+        #expect(PickerMatch.rank("mo", label: "Mon dernier mot") == .labelPrefix)
+        let rows = [("Texte…", ["texte", "mots", "corps"]), ("Mon dernier mot", [String]())]
+        let ranked = PickerMatch.filter(rows, query: "mo", label: \.0, keywords: \.1)
+        #expect(ranked.map(\.0) == ["Mon dernier mot", "Texte…"])
+    }
+
     @Test func hiddenWordsFindARow() {
         #expect(first("cc", in: french) == "À…")
         #expect(first("dest", in: french) == "À…")

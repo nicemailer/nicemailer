@@ -16,8 +16,12 @@ How to write it:
 
 ### Added
 
+- New Files screen (`;F`): every attachment of the current list, received or sent, to save (one file with `↩`, all the selected ones or as a single zip with the `s` menu, whose first row says how many files it saves), preview or open its mail. Marked rows are highlighted with a background fill, as in the mail list; saving a file again never overwrites the copy already in Downloads ("devis (2).pdf").
 - **Accounts:** an account that cannot connect (a refused password, most often) is now said in red in the window's bar, until it connects again; a click there opens its settings to give the password again.
+- **Filters:** New With… attribute (`f`): the mails exchanged with a person, from them or to them. In French, `av` now reaches Avec… and `am` Avec ma réponse; in English, `wi` reaches With… and `wa` With attachments.
+- **Filters:** New My last word / Their last word attributes: the conversations whose latest mail you wrote (to follow up), or someone else did.
 - **Saving:** the PDF saved as "PDF with technical information" (`si`) now prints the mail's deep link (`nicemailer://m/…`, the one `l` copies) in its technical record, between the Message-ID and the date: the evidence names the mail as NiceMailer opens it.
+- **Settings:** New `ui.export_directory` in `config.toml` (`~/Downloads` by default, `~` is your home): where the app writes the files you save — the attachments of the Files screen and of the Save menu (`s`), and a mail exported as .eml, text, Markdown or PDF.
 
 ### Changed
 
@@ -27,6 +31,7 @@ How to write it:
 
 - **Accounts:** the "New password" field of an account's settings can be typed in again: it was drawn with no width.
 - **Reader:** An HTML mail built from a newsletter template (Mailchimp and the like) is no longer cut at the height of the window: the whole mail shows and scrolls.
+- **Status bar:** In a narrow window, the bar no longer cuts the name of the folder ("Qu…" in Quarantine): it first narrows its gaps, then shows Filter, Show and AI by their icon, with their name and key in the tooltip.
 
 ## 0.3.0 — 2026-11-26
 

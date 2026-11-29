@@ -46,6 +46,9 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             13 => to_14(&tx)?,
             14 => to_15(&tx)?,
             15 => to_16(&tx)?,
+            16 => to_17(&tx)?,
+            17 => to_18(&tx)?,
+            18 => to_19(&tx)?,
             _ => unreachable!("aucune migration depuis la version {version}"),
         }
         version += 1;
@@ -217,7 +220,7 @@ fn to_9(conn: &Connection) -> Result<()> {
          ALTER TABLE thread ADD COLUMN has_quarantine INTEGER NOT NULL DEFAULT 0 CHECK (has_quarantine IN (0,1));
          ALTER TABLE thread ADD COLUMN has_deleted INTEGER NOT NULL DEFAULT 0 CHECK (has_deleted IN (0,1));",
     )?;
-    conn.execute_batch(&crate::refresh_all_threads_sql(false))?;
+    conn.execute_batch(&crate::refresh_all_threads_sql(false, false))?;
     conn.execute_batch(
         "DROP TABLE thread_folder;
 
@@ -436,6 +439,96 @@ fn to_16(conn: &Connection) -> Result<()> {
          ALTER TABLE account ADD COLUMN login_pause_until INTEGER;
          ALTER TABLE account ADD COLUMN login_ok_at INTEGER;",
     )?;
+    Ok(())
+}
+
+/// Version 17: the Files screen (`specifications/fichiers.md`, section 9):
+/// `attachment.kind` (the category, from the MIME type and the name) and
+/// `attachment.name_norm` (the name without case or accents, for the `/`
+/// filter and the name sort), with the indexes the paginated query walks.
+///
+/// `kind` and `name_norm` are computed here in Rust because the accent
+/// folding is not a SQL function (`nm_api::fold_name`). The indexes are
+/// created after the values are written: one sort of the finished column
+/// rather than an index updated row by row.
+///
+/// The duplicates (`fichiers.md`, section 3) are not stored: whether a file
+/// is a repeat depends on what is listed (an older occurrence outside the
+/// perimeter does not hide it), so `list_attachments` decides it, through
+/// `idx_attachment_file` (`attachment_list.rs`, `first_occurrence_sql`).
+fn to_17(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE attachment ADD COLUMN kind TEXT NOT NULL DEFAULT 'file'
+             CHECK (kind IN ('image','pdf','text','spreadsheet','presentation','archive',
+                             'audio','video','code','calendar','contact','mail','file'));
+         ALTER TABLE attachment ADD COLUMN name_norm TEXT NOT NULL DEFAULT '';",
+    )?;
+    // The category and the normalized name of the rows already there.
+    let rows: Vec<(i64, Option<String>, String)> = conn
+        .prepare("SELECT id, filename, mime_type FROM attachment")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut update = conn.prepare("UPDATE attachment SET kind = ?2, name_norm = ?3 WHERE id = ?1")?;
+    for (id, filename, mime_type) in rows {
+        let kind = nm_api::AttachmentKind::of(&mime_type, filename.as_deref());
+        let norm = nm_api::fold_name(filename.as_deref().unwrap_or(""));
+        update.execute(params![id, kind.as_str(), norm])?;
+    }
+    // The size sort walks `idx_attachment_size` on the column itself
+    // (`attachment_list.rs`, `sort_sql`): no row without a size. Ingestion
+    // always writes it; only rows of very old cores may lack it.
+    conn.execute_batch(
+        "UPDATE attachment SET size = 0 WHERE size IS NULL;
+         CREATE INDEX idx_attachment_kind ON attachment (kind, id);
+         CREATE INDEX idx_attachment_size ON attachment (size, id);
+         CREATE INDEX idx_attachment_name ON attachment (name_norm, id);
+         CREATE INDEX idx_attachment_file ON attachment (size, mime_type, filename);",
+    )?;
+    Ok(())
+}
+
+/// Version 18: `attachment.name_norm` folded again. Until this version
+/// `nm_api::fold_name` kept two kinds of accents, which the `/` filter of
+/// the Files screen then could not find:
+/// - decomposed accents (Unicode NFD: `e` then U+0301, as the Finder of
+///   macOS writes file names): "signé" was found neither with `/signe` nor
+///   with `/signé`;
+/// - the accents of uppercase letters ("SIGNÉ" folded to "signé").
+///
+/// Every name is folded again in Rust (`fold_name` is not a SQL function),
+/// but only the rows whose folded name changes are written: 2,076 out of
+/// 164,740 on a real mailbox, so `idx_attachment_name` is barely touched.
+fn to_18(conn: &Connection) -> Result<()> {
+    let rows: Vec<(i64, Option<String>, String)> = conn
+        .prepare("SELECT id, filename, name_norm FROM attachment")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut update = conn.prepare("UPDATE attachment SET name_norm = ?2 WHERE id = ?1")?;
+    for (id, filename, old) in rows {
+        let norm = nm_api::fold_name(filename.as_deref().unwrap_or(""));
+        if norm != old {
+            update.execute(params![id, norm])?;
+        }
+    }
+    Ok(())
+}
+
+/// Version 19: the Last word attributes (`ui.md`, "Dernier mot").
+/// `own_address`, the mailbox's addresses — those of the archive accounts,
+/// which the database holds (`account.address`), written here; those of
+/// `accounts.toml`, which only the core reads, written at its start
+/// (`Store::set_own_addresses`) — and `thread.last_is_mine`, the user
+/// wrote the latest mail, computed for every thread in one set-based
+/// statement (`last_word_sql`). The core's start then adds the addresses
+/// of the file and computes the column again if they change it.
+fn to_19(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE own_address (addr TEXT PRIMARY KEY COLLATE NOCASE) STRICT, WITHOUT ROWID;
+         INSERT OR IGNORE INTO own_address (addr)
+             SELECT lower(trim(address)) FROM account WHERE address IS NOT NULL AND trim(address) <> '';
+         ALTER TABLE thread ADD COLUMN last_is_mine INTEGER NOT NULL DEFAULT 0 CHECK (last_is_mine IN (0,1));",
+    )?;
+    conn.execute_batch(&crate::last_word_sql())?;
     Ok(())
 }
 

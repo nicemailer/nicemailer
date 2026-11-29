@@ -16,11 +16,39 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use mail_parser::{MessageParser, MessagePart};
-use nm_api::AttachmentView;
+use nm_api::{AttachmentKind, AttachmentView};
 use rusqlite::OptionalExtension;
 
 use crate::raw::{Hash, RawStore, hex};
 use crate::{Result, Store, StoreError};
+
+/// Small images are hidden by the Files screen: an `image/*` under this many
+/// decoded bytes is a logo or a signature icon, not a photo (`fichiers.md`,
+/// section 3; the threshold is fixed, not a setting — section 13).
+pub const SMALL_IMAGE_BYTES: i64 = 20_480;
+
+/// The SQL condition of "an image shown in the HTML body (`cid:`)", on the
+/// attachment alias `a`: the same rule as `thread_attachments` below, so the
+/// Files screen and the tiles under a message never diverge (`fichiers.md`,
+/// section 3): an inline part whose `cid:` the sanitized HTML of its message
+/// shows. `instr` is the SQL `contains`, on the stored `html_sanitized`. The
+/// aliases of the attachment `a` and of its message `m` are parameters: the
+/// Files query tests it on the listed row and on the older occurrences of
+/// its file (`attachment_list.rs`). It names the message, not
+/// `a.message_id`, so that SQLite tests it once the message is joined,
+/// after the perimeter: it reads the message's HTML (`listed_sql`).
+pub(crate) fn in_body_sql(a: &str, m: &str) -> String {
+    format!(
+        "{a}.is_inline = 1 AND {a}.content_id IS NOT NULL AND EXISTS (SELECT 1 FROM message_body b WHERE b.message_id = {m}.id AND instr(b.html_sanitized, 'cid:' || {a}.content_id) > 0)"
+    )
+}
+
+/// The SQL condition of a small image (`fichiers.md`, section 3), with the
+/// threshold of `SMALL_IMAGE_BYTES` written in: one value, never two that
+/// could drift apart.
+pub(crate) fn small_image_sql() -> String {
+    format!("a.kind = 'image' AND a.size < {SMALL_IMAGE_BYTES}")
+}
 
 /// Directory of the extracted files, under the data directory.
 pub const ATTACHMENTS_DIR: &str = "attachments.noindex";
@@ -142,7 +170,7 @@ impl Store {
     pub(crate) fn thread_attachments(&self, thread_id: i64) -> Result<ThreadAttachments> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT a.message_id, a.id, a.filename, a.mime_type, coalesce(a.size, 0), a.content_id, a.is_inline,
-                    b.html_sanitized
+                    a.kind, b.html_sanitized
                FROM attachment a
                JOIN message m ON m.id = a.message_id
                LEFT JOIN message_body b ON b.message_id = m.id
@@ -152,7 +180,8 @@ impl Store {
         let rows = stmt.query_map([thread_id], |r| {
             let cid: Option<String> = r.get(5)?;
             let inline: bool = r.get(6)?;
-            let html: Option<String> = r.get(7)?;
+            let kind = AttachmentKind::parse(r.get::<_, String>(7)?.as_str());
+            let html: Option<String> = r.get(8)?;
             let in_body = inline
                 && matches!((&cid, &html), (Some(c), Some(h)) if h.contains(&format!("cid:{c}")));
             let (filename, mime_type): (Option<String>, String) = (r.get(2)?, r.get(3)?);
@@ -162,6 +191,7 @@ impl Store {
                 filename,
                 mime_type,
                 size: r.get(4)?,
+                kind,
                 readable,
             }))
         })?;
