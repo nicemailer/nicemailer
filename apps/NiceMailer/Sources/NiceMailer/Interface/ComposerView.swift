@@ -396,10 +396,29 @@ struct AIPanel: View {
     /// How tall the text may grow before it scrolls.
     var maxTextHeight: CGFloat = scaled(220)
 
+    /// Room between the panel's frame and its text, on every side: the
+    /// margin of the help panel (`HelpPanel`), 14 pt at a 12 pt text plus
+    /// what the theme adds to the panels (`layout.popup_padding`,
+    /// `Look.popupExtra`). An answer is read, often at length, like the
+    /// help, not scanned like the rows of a menu: it gets the same room.
+    /// A pure function of the text scale and the theme's extra, so that a
+    /// test can check it without a window.
+    static func inset(scale: CGFloat, extra: CGFloat) -> CGFloat { 14 * scale + extra }
+
+    /// Room between the title line and the answer, as between the help's
+    /// title and its columns (10 pt at a 12 pt text).
+    static func titleGap(scale: CGFloat) -> CGFloat { 10 * scale }
+
+    /// Extra room between the lines of a paragraph of the answer, so that
+    /// a long summary or a rewritten text reads as a paragraph, not as a
+    /// block (3 pt at a 12 pt text).
+    static func lineGap(scale: CGFloat) -> CGFloat { 3 * scale }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: scaled(4)) {
+        let scale = TextSize.shared.scale
+        VStack(alignment: .leading, spacing: Self.titleGap(scale: scale)) {
             HStack(spacing: scaled(8)) {
-                Text(run.title).foregroundStyle(Palette.accentText)
+                Text(run.title).foregroundStyle(Palette.accentText).uiTarget("ai-panel-title")
                 if case .running = run.phase {
                     ProgressView().controlSize(.small)
                 }
@@ -407,7 +426,10 @@ struct AIPanel: View {
                 Spacer(minLength: 0)
             }
             ScrollView {
-                content.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                content
+                    .lineSpacing(Self.lineGap(scale: scale))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
             }
             // At most about a third of a window: the text below stays in
             // sight, and a long answer scrolls.
@@ -415,8 +437,7 @@ struct AIPanel: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         .font(.interface(12))
-        .padding(.horizontal, 12)
-        .padding(.vertical, scaled(6))
+        .padding(Self.inset(scale: scale, extra: Look.popupExtra))
         .background(Palette.popup)
         .uiTarget("ai-panel")
     }
@@ -431,7 +452,7 @@ struct AIPanel: View {
             if unchanged {
                 Text(L("The AI changes nothing.")).foregroundStyle(Palette.muted)
             } else {
-                VStack(alignment: .leading, spacing: scaled(6)) {
+                VStack(alignment: .leading, spacing: scaled(10)) {
                     ForEach(Array(segments.enumerated()), id: \.offset) { _, s in
                         Text(Self.diff(s.diff))
                     }
@@ -446,9 +467,13 @@ struct AIPanel: View {
                         Text(subject).foregroundStyle(Look.ink(Palette.text, selected: i == run.choice))
                         Spacer(minLength: 0)
                     }
+                    // Room inside the highlight, as in an appointment's
+                    // card (`AIEventCard`): the text does not touch its edge.
+                    .padding(.vertical, scaled(4))
+                    .padding(.horizontal, scaled(8))
                     // The text Return takes, highlighted as the row of a
                     // picker (`AIRun.choice`): the first until ↑ ↓ move it.
-                    .background(i == run.choice ? Palette.cursor : Color.clear)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(i == run.choice ? Palette.cursor : Color.clear))
                 }
             }
         case .proposal(.events(let items)) where items.isEmpty:
@@ -464,7 +489,7 @@ struct AIPanel: View {
                 }
             }
         case .proposal(.contact(let c)):
-            VStack(alignment: .leading, spacing: scaled(4)) {
+            VStack(alignment: .leading, spacing: scaled(8)) {
                 AIContactCard(contact: c)
                 if let line = AI.droppedLine(c) {
                     Text(line).foregroundStyle(Palette.muted)
@@ -478,10 +503,10 @@ struct AIPanel: View {
             Text(L("AI: %lld suggestions · %@ on a row moves it there", items.count, model.keymap.mention(.mailOpen, in: Keymap.mailChain)))
                 .foregroundStyle(Palette.muted)
         case .proposal(.summary(let summary, let actions)):
-            VStack(alignment: .leading, spacing: scaled(4)) {
+            VStack(alignment: .leading, spacing: scaled(6)) {
                 Text(summary).foregroundStyle(Palette.text)
                 if !actions.isEmpty {
-                    Text(L("To do")).foregroundStyle(Palette.accentText).padding(.top, scaled(4))
+                    Text(L("To do")).foregroundStyle(Palette.accentText).padding(.top, scaled(8))
                     ForEach(Array(actions.enumerated()), id: \.offset) { _, a in
                         HStack(alignment: .firstTextBaseline, spacing: scaled(6)) {
                             Text("–").foregroundStyle(Palette.muted)
@@ -493,7 +518,7 @@ struct AIPanel: View {
                 }
             }
         case .proposal(.verdict(let risk, let reasons, let raised)):
-            VStack(alignment: .leading, spacing: scaled(2)) {
+            VStack(alignment: .leading, spacing: scaled(6)) {
                 // The colour says the risk at a glance: high in the error
                 // colour, medium in the unread one, low in the accent one.
                 Text(AI.riskLabel(risk))

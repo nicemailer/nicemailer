@@ -99,6 +99,9 @@ expect ai_title = Proofread
 expect ai_diff ~ [-merci -]{+Merci, +}
 expect ai_diff ~ [-vien jeudi-]{+viens jeudi.+}
 snap ai-proposal
+# The answer has room around it, as the help has: 14 pt from the frame
+# at a 12 pt text, plus the theme's extra (`AIPanel.inset`).
+expect ai_panel_inset = 14,14
 # A letter is not typed while the panel is open.
 key x
 expect compose_text ~ merci je vien jeudi|

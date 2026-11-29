@@ -1316,3 +1316,23 @@ struct AIAttachmentTests {
         #expect(files.map(\.message) == [10, 11])
     }
 }
+
+/// The room around the AI panel's answer (`AIPanel.inset`, `titleGap`,
+/// `lineGap`): the help's margins, scaled with the text, plus the theme's.
+struct AIPanelLayoutTests {
+    @Test func theAnswerHasTheHelpsMarginOnEverySide() {
+        // Geek (`popup_padding = 10`): no extra, 14 pt at a 12 pt text,
+        // twice as much at twice the size.
+        #expect(AIPanel.inset(scale: 1, extra: 0) == 14)
+        #expect(AIPanel.inset(scale: 2, extra: 0) == 28)
+        // Clean (`popup_padding = 18`): 8 more, not scaled, as in the help.
+        #expect(AIPanel.inset(scale: 1, extra: 8) == 22)
+    }
+
+    @Test func theTitleAndTheLinesOfTheAnswerAreSetApart() {
+        #expect(AIPanel.titleGap(scale: 1) == 10)
+        #expect(AIPanel.titleGap(scale: 1.5) == 15)
+        #expect(AIPanel.lineGap(scale: 1) == 3)
+        #expect(AIPanel.lineGap(scale: 2) == 6)
+    }
+}

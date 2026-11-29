@@ -19,6 +19,10 @@ How to write it:
 - **Accounts:** an account that cannot connect (a refused password, most often) is now said in red in the window's bar, until it connects again; a click there opens its settings to give the password again.
 - **Saving:** the PDF saved as "PDF with technical information" (`si`) now prints the mail's deep link (`nicemailer://m/…`, the one `l` copies) in its technical record, between the Message-ID and the date: the evidence names the mail as NiceMailer opens it.
 
+### Changed
+
+- **AI:** the panel of an AI answer (a summary, a proofreading, subjects, dates) has as much room around its text as the help, and more between its lines and paragraphs: an answer is easier to read.
+
 ### Fixed
 
 - **Accounts:** the "New password" field of an account's settings can be typed in again: it was drawn with no width.

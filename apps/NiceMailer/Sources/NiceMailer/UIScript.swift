@@ -1310,6 +1310,14 @@ private final class Runner {
                 }
             }(),
             "ai_title": m.aiRun?.title ?? "",
+            // Room between the AI panel's frame and its title, in points,
+            // as laid out: `left,top` (`AIPanel.inset`); empty without a
+            // panel. AppKit's y goes up: the top of a frame is its maxY.
+            "ai_panel_inset": {
+                guard m.aiRun != nil, let panel = UIScript.frames["ai-panel"],
+                      let title = UIScript.frames["ai-panel-title"] else { return "" }
+                return "\(Int((title.minX - panel.minX).rounded())),\(Int((panel.maxY - title.maxY).rounded()))"
+            }(),
             "ai_text": (m.aiRun?.text ?? "").replacingOccurrences(of: "\n", with: "\\n"),
             "ai_diff": {
                 guard case .proposal(.replace(let segments, _))? = m.aiRun?.phase else { return "" }
