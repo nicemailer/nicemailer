@@ -290,11 +290,11 @@ struct FilesScreenTests {
         // (section 7): the mail's save entries never show here.
         let entries = controller.menuEntries(.save)
         #expect(entries.map(\.key) == ["f", "z"])
-        // Each row says how many files it saves: in the label of the first
-        // ("The 2 selected files"), as the count on the right of the zip row.
+        // The first row says how many files it saves, in its label ("The 2
+        // selected files"); the zip row keeps its plain label, no count.
         #expect(entries[0].label == ThreadFilter.capitalizedFirst(L("the %lld selected files", 2)))
         #expect(entries[1].label == ThreadFilter.capitalizedFirst(L("as a zip archive")))
-        #expect(entries[1].detail == "2" && entries[1].detailStyle == .count)
+        #expect(entries[1].detail == nil)
         // On the mail list, the other way round: no files row there.
         press("esc") // closes the menu
         press("esc"); press("esc") // marks gone, back to the list

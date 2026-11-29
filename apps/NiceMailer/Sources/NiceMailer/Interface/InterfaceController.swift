@@ -1576,18 +1576,12 @@ final class InterfaceController {
                     return nil
                 }
                 var e = entry(row, action)
-                // On the Files screen, each row of the Save menu says how
-                // many files it saves: in the label of the first ("The 3
-                // selected files"), as the count on the right of the zip
-                // row (`fichiers.md`, section 7).
-                if screen == .files, prefix == .save {
-                    let n = filesTargets.count
-                    if action == .filesSaveAll {
-                        e.label = ThreadFilter.capitalizedFirst(L("the %lld selected files", n))
-                    } else if action == .filesSaveZip {
-                        e.detail = "\(n)"
-                        e.detailStyle = .count
-                    }
+                // On the Files screen, the first row of the Save menu says
+                // how many files it saves, in its label ("The 3 selected
+                // files"); the zip row keeps its plain label
+                // (`fichiers.md`, section 7).
+                if screen == .files, prefix == .save, action == .filesSaveAll {
+                    e.label = ThreadFilter.capitalizedFirst(L("the %lld selected files", filesTargets.count))
                 }
                 if let b = action.viewBlock {
                     e.gapBefore = block != nil && block != b
