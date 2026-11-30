@@ -2421,7 +2421,58 @@ pub struct ThreadView {
     /// Groups of that person, in display order, shown in the header.
     #[serde(default)]
     pub correspondent_groups: Vec<String>,
+    /// The conversations of the other accounts that this one continues, or
+    /// that continue it (`RelatedThread`; `ui.md`, "Conversation suivie
+    /// dans un autre compte"), earlier ones first. Empty in the usual case.
+    #[serde(default)]
+    pub related: Vec<RelatedThread>,
     pub as_of: Position,
+}
+
+/// Where a related conversation stands against the open one: it started
+/// before it (`Earlier`: the beginning of the exchange, in the old account)
+/// or after it (`Later`: its continuation).
+///
+/// Rust note: `rename_all = "snake_case"` writes the variants `"earlier"`
+/// and `"later"` in JSON, the form every other value of the contract has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelatedPosition {
+    Earlier,
+    Later,
+}
+
+/// A conversation of another account linked to the open one by the same
+/// rules as the threading (`modele de donnees.md`, `thread`): one of its
+/// messages has the `Message-ID` of a message of the open conversation, or
+/// one cited there, or cites one of them. Threading never joins two
+/// accounts ("Une conversation par compte"), so an exchange that moved from
+/// one account to another (a new address, an old mailbox kept as an mbox
+/// archive) is two conversations: this entry lets the reader go from one
+/// to the other (`docs/thread-display.md`, "Conversation continued in
+/// another account").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RelatedThread {
+    pub thread_id: i64,
+    pub account_id: i64,
+    /// The account's name (`account.config_key`), as the folder list shows it.
+    pub account_name: String,
+    pub subject: String,
+    #[serde(default)]
+    pub custom_subject: Option<String>,
+    /// Its messages, as the list counts them (`thread.message_count`:
+    /// without those in Deleted, Junk and Banned).
+    pub message_count: i64,
+    /// Reception dates of its first and latest messages, Unix seconds.
+    pub date_first: i64,
+    pub date_last: i64,
+    pub position: RelatedPosition,
+    /// The message to open, and the folder to show the conversation in:
+    /// its latest received message outside the bins, and outside Sent and
+    /// Drafts when it has another, as a deep link chooses
+    /// (`Store::locate_link`).
+    pub message_id: i64,
+    pub folder_id: i64,
 }
 
 /// One search result. Results are messages, not threads.

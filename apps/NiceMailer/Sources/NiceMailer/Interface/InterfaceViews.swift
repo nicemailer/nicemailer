@@ -1906,6 +1906,14 @@ struct ReaderColumn: View {
                 }
                 .onAppear { UIScript.readerTitleActions = actions.map(\.rawValue) }
                 .onChange(of: actions) { _, new in UIScript.readerTitleActions = new.map(\.rawValue) }
+                // The same exchange in another account, earlier or later
+                // (`RelatedThreads`): one line each, under the title. Not on
+                // the Files screen, whose reader shows one mail for its file.
+                if preview == nil, let related = thread.related, !related.isEmpty {
+                    RelatedThreadsBar(related: related, scrollerWidth: controller.readerScrollerWidth) { r in
+                        controller.openRelated(r)
+                    }
+                }
                 Look.separator.frame(height: 1)
                 Group {
                     if model.bodyFormat != "text" {

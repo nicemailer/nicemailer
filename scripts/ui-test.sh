@@ -125,6 +125,13 @@ PYEOF
         NICEMAILER_DATA_DIR="$dir" "$CLI" import-mbox "$APP/UITests/fixtures/$name.mbox" \
             --account fixture --address me@example.com >/dev/null 2>&1
     fi
+    # A scenario may need a second account (fixtures/<scenario>.old.mbox):
+    # imported into the archive account "old" (address me@old.example), as
+    # an old mailbox kept after moving to another one.
+    if [ "$single" = false ] && [ -f "$APP/UITests/fixtures/$name.old.mbox" ]; then
+        NICEMAILER_DATA_DIR="$dir" "$CLI" import-mbox "$APP/UITests/fixtures/$name.old.mbox" \
+            --account old --address me@old.example >/dev/null 2>&1
+    fi
     # `-AppleLanguages (en)`: English UI whatever the machine's language, so
     # that expected messages do not depend on it. A scenario may ask for
     # another language (fixtures/<scenario>.language: `fr`) and for the

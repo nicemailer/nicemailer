@@ -2063,12 +2063,14 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             // holds: the store shows the recipients of the mails they
             // sent (`present_thread`, `docs/thread-display.md`).
             let own = drafts::declared_addresses(core);
-            let ((subject, messages), labels, missing, custom_subject) = with_reader(core, move |s| {
+            let ((subject, messages), labels, missing, custom_subject, related) = with_reader(core, move |s| {
                 Ok((
                     s.get_thread(thread_id, &own)?,
                     s.thread_labels(thread_id, &own)?,
                     s.thread_bodies_missing(thread_id)?,
                     s.thread_title(thread_id)?,
+                    // The same exchange in another account (`related.rs`).
+                    s.related_threads(thread_id)?,
                 ))
             })
             .await?;
@@ -2082,6 +2084,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                 tags: labels.tags,
                 correspondent: labels.correspondent,
                 correspondent_groups: labels.groups,
+                related,
                 as_of,
             })
         }

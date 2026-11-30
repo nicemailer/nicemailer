@@ -1131,6 +1131,73 @@ struct InterfaceControllerTests {
         #expect(core.calls("locate_message").count == 1)
     }
 
+    // MARK: The same exchange in another account
+
+    /// A conversation of another account as the core names it in
+    /// `get_thread` (`RelatedThread`).
+    private static func related(_ position: String, account: String, thread: Int, message: Int, folder: Int) -> [String: Any] {
+        ["thread_id": thread, "account_id": 2, "account_name": account, "subject": "Subject \(thread)",
+         "custom_subject": NSNull(), "message_count": 9, "date_first": 1_773_140_000, "date_last": 1_784_800_000,
+         "position": position, "message_id": message, "folder_id": folder]
+    }
+
+    /// Thread 2 continues an exchange begun in "hey" (thread 5, in
+    /// Archive) and goes on in "bertes" (thread 6, in the Inbox).
+    private func answerRelated() {
+        core.handler = { method, params in
+            guard method == "get_thread", params["thread_id"] as? Int == 2 else { return Fixture.answer(method, params) }
+            var t = Fixture.threadView(2)
+            t["related"] = [Self.related("earlier", account: "hey", thread: 5, message: 50, folder: 3),
+                            Self.related("later", account: "bertes", thread: 6, message: 60, folder: 1)]
+            return t
+        }
+    }
+
+    /// A click on the line opens that conversation where it is filed, on
+    /// the message the core chose, as a deep link does, without asking the
+    /// core where it is: `get_thread` said so.
+    @Test func openingTheOtherAccountShowsItsConversationOnItsMessage() async {
+        answerRelated()
+        model.selectedThreadId = 2
+        #expect(await eventually { model.openThread?.related?.count == 2 })
+        controller.openRelated(model.openThread!.related![0])
+        #expect(model.selectedFolderId == 3)
+        #expect(model.selectedThreadId == 5)
+        #expect(await eventually { model.openThread?.id == 5 })
+        #expect(controller.readerState.current == 50)
+        #expect(core.calls("locate_message").isEmpty)
+    }
+
+    /// In the links panel, after the link to this mail: one row per other
+    /// part, found by its account's name; Return opens it and closes the
+    /// panel.
+    @Test func theOtherAccountsAreRowsOfTheLinksPanel() async {
+        answerRelated()
+        model.selectedThreadId = 2
+        #expect(await eventually { model.openThread?.related?.count == 2 })
+        press("l")
+        let rows = controller.pickerEntries(.links)
+        #expect(rows[0].label == L("Link to this mail"))
+        #expect(rows[1].label == L("Earlier in %@", "hey"))
+        #expect(rows[1].icon == "arrow.turn.left.up")
+        #expect(rows[2].label == L("Continued in %@", "bertes"))
+        #expect(rows[2].detail?.hasPrefix(L("%lld mails", 9)) == true)
+        type("bertes")
+        #expect(controller.pickerEntries(.links).first?.label == L("Continued in %@", "bertes"))
+        press("ret")
+        #expect(controller.overlay == .none)
+        #expect(model.selectedThreadId == 6)
+        #expect(model.selectedFolderId == 1)
+    }
+
+    /// The usual case: no other account, no row.
+    @Test func aThreadOfOneAccountHasNoRowOfAnotherAccount() async {
+        model.selectedThreadId = 2
+        #expect(await eventually { model.openThread?.id == 2 })
+        press("l")
+        #expect(!controller.pickerEntries(.links).contains { $0.icon == "arrow.turn.left.up" || $0.icon == "arrow.turn.down.right" })
+    }
+
     @Test func unreadCountsStandOutAndInformationStaysMuted() {
         // The account picker's unread counts stand out (its rows, read
         // without opening it: `@` does nothing with this single account).

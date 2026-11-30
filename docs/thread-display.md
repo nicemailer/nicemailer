@@ -88,6 +88,29 @@ The HTML view shows the mail as its sender laid it out, CSS included, each messa
 
 Bodies stored by an older parser are rewritten by the background reindex: the HTML ones read their raw message again, the others are only marked.
 
+## Conversation continued in another account
+
+The core never puts the mails of two accounts in one conversation (`modele de donnees.md`, "Une conversation par compte"). An exchange that moved from one account to another is therefore two conversations, one per account. The usual case is an old mailbox kept as an archive (`import-mbox.md`) while the replies now arrive in the new account. A correspondent who changes address is not one: the threading follows `References`, never the sender.
+
+The reader links the two parts, under the title, one line each:
+
+```
+↰ Earlier in hey · 9 mails · 10 Mar – 23 Jul
+↳ Continued in bertes · 2 mails · 21 Nov – 27 Nov
+```
+
+- A click on the line opens that conversation in its account and folder, on its latest message where it is filed (not a reply in Sent, nor a mail in Deleted), as a deep link does (`deep-links.md`). The tooltip names its subject.
+- In the links panel `l`, the same rows follow "Link to this mail". Return opens one, and typing the account's name finds it.
+- Not on the Files screen, whose reader shows the mail of a file.
+
+**Which conversations.** `get_thread` gives them in `related` (`RelatedThread`: the thread, its account, subject, count, first and last dates, `position` `earlier` or `later`, and the message and folder to open). They are found by the threading's own links, applied across accounts (`crates/nm-store/src/related.rs`). Let S be the `Message-ID`s of the conversation's messages and every identifier they cite. A conversation of another account is linked when one of its messages has an identifier of S as its `Message-ID`, or cites one. `earlier` means it began before this one.
+
+**Copies left out.** Most linked conversations are copies: the same mail received on two accounts, or a mailbox present both as an IMAP account and as an archive. On a real mailbox (298,000 conversations, 20 accounts), 211,000 conversations had a linked one, and for 198,000 of them every linked one held only mails the conversation already had. So a linked conversation is named only when it holds a mail this one does not. Of linked conversations that are copies of each other, only the largest is named. After that, 13,600 conversations had a line: 12,900 one, 710 two, 17 three.
+
+**Cost.** Computed when a thread is opened, never stored, so nothing has to be kept in step when mails arrive, move or go. Two index lookups per identifier of S (`idx_message_msgid` once per other account, `idx_message_reference_ref`), checked by a query plan test. On the mailbox above: 0.05 ms per thread on average, 2.6 ms at worst. A mailbox of one account costs one query. At most 2,000 identifiers are read (those of the latest messages first) and 10 conversations given.
+
+Tests: `crates/nm-store/tests/related.rs` (the case above with a new address, the same address change within one account, copies, copies of each other, the phantom parent, the message opened, the order), `related.rs` (`plan_tests`), `nm-mcp` (`reduce.rs`), `RelatedThreadsTests`, `InterfaceControllerTests` (a click, the rows of `l`), and `related.uiscript` (both sides, the click, Return in `l`).
+
 ## Limits
 
 - Messages are not deleted, unlike Outlook's cleanup: redundant content is only hidden.

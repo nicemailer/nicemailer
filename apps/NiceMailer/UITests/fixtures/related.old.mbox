@@ -1,0 +1,22 @@
+From x Tue Mar 10 10:56:43 2026
+From: Lucille <lucille@gmail.example>
+To: me@old.example
+Subject: La Palme - offre d'achat
+Date: Tue, 10 Mar 2026 10:56:43 +0000
+Message-ID: <palme-a@gmail.example>
+Content-Type: text/plain; charset=utf-8
+
+Voici l'offre d'achat pour La Palme.
+
+From x Thu Jul 23 14:25:09 2026
+From: Lucille <lucille@gmail.example>
+To: me@old.example
+Subject: Re: La Palme - offre d'achat
+Date: Thu, 23 Jul 2026 14:25:09 +0000
+Message-ID: <palme-b@gmail.example>
+In-Reply-To: <palme-a@gmail.example>
+References: <palme-a@gmail.example>
+Content-Type: text/plain; charset=utf-8
+
+Le notaire a reçu l'offre.
+

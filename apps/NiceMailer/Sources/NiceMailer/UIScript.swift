@@ -1177,6 +1177,9 @@ private final class Runner {
             "reader_subject": m.openThread?.subject ?? "",
             // The private title above the reader's subject, empty without one.
             "reader_private_title": m.openThread?.customSubject ?? "",
+            // The lines of the same exchange in other accounts
+            // (`RelatedThreads`), joined by " | "; empty without any.
+            "reader_related": (m.openThread?.related ?? []).map { RelatedThreads.line($0) }.joined(separator: " | "),
             // The reader shows the mail under the cursor (not one passed
             // over while moving fast, `AppModel.loadOpenThread`).
             "reader_is_selected": "\(m.openThread != nil && m.openThread?.id == m.selectedThreadId)",

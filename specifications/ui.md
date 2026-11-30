@@ -167,6 +167,17 @@ Ajouté en novembre 2026. Un mail au sujet peu explicite (« Re: suite », « Qu
 - `z` annule le titre donné ou retiré, comme un déplacement. Le titre suit la conversation quand de nouveaux mails y arrivent, jusqu'à ce que l'utilisateur le retire ; deux conversations qui fusionnent gardent celui de la plus ancienne, ou à défaut celui de l'autre.
 - L'agent MCP et l'IA le lisent (`private_title`, l'en-tête d'un mail reçu), avec la consigne de ne jamais l'écrire dans un mail ; l'IA ne le reçoit pas pour rédiger un brouillon. L'agent ne peut pas en donner un.
 
+### Conversation suivie dans un autre compte
+
+Ajouté en novembre 2026. Une conversation n'est faite que des mails d'un compte (`modele de donnees.md`, « Une conversation par compte »). Un échange qui passe d'un compte à un autre en fait donc deux : typiquement, une ancienne boîte gardée en archive (import mbox) et la nouvelle où arrivent désormais les réponses. Un correspondant qui change d'adresse n'en est pas la cause : le threading lit `References`, jamais l'expéditeur. Détail technique : `docs/thread-display.md`, « Conversation continued in another account ».
+
+- **Lecteur** : sous le titre, une ligne par conversation liée d'un autre compte : « ↰ Avant, dans hey · 9 mails · 10 mars – 23 juil. » pour le début de l'échange, « ↳ Suite dans bertes · 2 mails · 21 nov. – 27 nov. » pour sa suite. Un clic l'ouvre dans son compte et son dossier, sur son dernier mail, comme un lien profond ; l'infobulle donne son sujet.
+- **Panneau des liens `l`** : la même conversation, juste après « Lien vers ce mail » ; Entrée l'ouvre. Taper le nom du compte la trouve.
+- **Lien** : celui du threading, appliqué entre comptes. Un mail de l'autre compte a le `Message-ID` d'un mail de la conversation ou d'un mail qu'elle cite, ou cite l'un d'eux.
+- **Copies écartées** : une conversation de l'autre compte dont tous les mails sont déjà dans celle-ci n'apporte rien et n'est pas nommée (le même mail reçu sur deux comptes, une boîte présente deux fois). Sur une vraie boîte de 298 000 conversations et 20 comptes, 211 000 avaient une conversation liée, presque toutes des copies ; une fois les copies écartées, 13 600 gardent une ligne, 3 au plus. De deux conversations liées qui sont copies l'une de l'autre, une seule ligne : la plus grande.
+- Rien n'est stocké : le noyau calcule ces liens à l'ouverture (`get_thread`, 0,05 ms en moyenne, 2,6 ms au pire sur cette boîte). La liste garde ses deux lignes, une par compte.
+- L'agent MCP les reçoit dans `get_conversation` (`related`).
+
 ### Pièces jointes
 
 - Au pied de chaque mail déplié, une dalle par pièce jointe : l'icône de son type (SF Symbol, aux couleurs du thème : image, PDF, texte, tableur, présentation, archive, audio, vidéo, code, agenda, contact, mail, fichier), le nom coupé au milieu pour garder l'extension, la taille. 3 à 5 dalles par ligne selon la largeur du panneau. Un mail plié montre un trombone et le nombre de pièces jointes.

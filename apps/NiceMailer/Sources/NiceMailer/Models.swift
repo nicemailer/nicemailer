@@ -220,7 +220,7 @@ struct MessageView: Decodable, Identifiable, Hashable {
 }
 
 /// Where a message is (`locate_message`), to open a deep link.
-struct MessageLocation: Decodable {
+struct MessageLocation: Decodable, Equatable {
     let messageId: Int
     /// nil for a message not linked to a thread yet.
     let threadId: Int?
@@ -273,6 +273,38 @@ struct ThreadView: Decodable {
     var tags: [String]? = nil
     var correspondent: String? = nil
     var correspondentGroups: [String]? = nil
+    /// The same exchange in other accounts (`RelatedThread`), earlier ones
+    /// first; nil from a core that does not send it.
+    var related: [RelatedThread]? = nil
+}
+
+/// A conversation of another account that the open one continues, or that
+/// continues it (`nm_api::RelatedThread`; `docs/thread-display.md`,
+/// "Conversation continued in another account"). The threading never
+/// joins two accounts, so an exchange that moved from an old mailbox to a
+/// new one is two conversations; the reader names the other one above the
+/// messages, and a click opens it (`RelatedThreads`).
+struct RelatedThread: Decodable, Equatable {
+    /// Swift note: an enum with `String` raw values decodes from the JSON
+    /// text of the same name (`"earlier"`, `"later"`); any other text fails
+    /// the decoding of the thread, which the core never sends.
+    enum Position: String, Decodable {
+        case earlier, later
+    }
+
+    let threadId: Int
+    let accountId: Int
+    let accountName: String
+    let subject: String
+    var customSubject: String? = nil
+    let messageCount: Int
+    let dateFirst: Int
+    let dateLast: Int
+    let position: Position
+    /// The message to open, and the folder to show it in (its latest one
+    /// where the conversation is filed, as a deep link chooses).
+    let messageId: Int
+    let folderId: Int
 }
 
 extension ThreadView {

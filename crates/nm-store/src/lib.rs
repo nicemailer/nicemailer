@@ -73,6 +73,7 @@ pub mod raw;
 pub mod reception;
 pub mod record;
 pub mod reindex;
+pub mod related;
 pub mod remote_images;
 pub mod screening;
 pub mod unsubscribe;

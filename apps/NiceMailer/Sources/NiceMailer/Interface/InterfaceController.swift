@@ -1400,6 +1400,18 @@ final class InterfaceController {
         model.flash = L("Code %@ copied", code)
     }
 
+    /// Opens the same exchange in another account (`RelatedThreads`): a
+    /// click on its line under the reader's title, or Return on its row in
+    /// the links panel. The conversation is shown in its own account and
+    /// folder, on the message the core chose, as a deep link is
+    /// (`showDeepLinkedMail`); no round trip, the core gave the place with
+    /// the thread.
+    func openRelated(_ r: RelatedThread) {
+        model.lastError = nil
+        model.show(threadId: r.threadId, folderId: r.folderId)
+        showDeepLinkedMail(MessageLocation(messageId: r.messageId, threadId: r.threadId, folderId: r.folderId, accountId: r.accountId))
+    }
+
     /// A deep link was opened (`AppModel.openDeepLink`), or a line of the
     /// History screen: the mail is selected in its folder; the panels close
     /// and, in one column, the mail fills the window, as after Return; the
@@ -2117,6 +2129,15 @@ final class InterfaceController {
                     self?.copyMailLink(markdown: true)
                 }
             }
+            // Then the same exchange in another account (`RelatedThreads`):
+            // Return opens it, as a click on its line under the title. Its
+            // account's name finds the row.
+            let relatedRows = (model.openThread?.related ?? []).map { r in
+                Entry(key: "", label: RelatedThreads.title(r), detail: RelatedThreads.detail(r), detailStyle: .info,
+                      icon: RelatedThreads.symbol(r), keywords: [r.accountName, r.customSubject ?? r.subject]) { [weak self] in
+                    self?.openRelated(r)
+                }
+            }
             // Then the senders' numbers and cards, from the address book
             // (`ContactLinks`): who wrote, before what the mail offers.
             let contactRows = model.contactLinks.map { link in
@@ -2145,7 +2166,7 @@ final class InterfaceController {
             // Which link rows are bare (no text, not a number); each group
             // keeps the order `merge` gave it.
             let bare = links.map { $0.text == nil && !$0.isPhone }
-            let ordered = [codeRow, selfRow].compactMap { $0 } + contactRows + zip(linkRows, bare).filter { !$0.1 }.map(\.0) + fileRows
+            let ordered = [codeRow, selfRow].compactMap { $0 } + relatedRows + contactRows + zip(linkRows, bare).filter { !$0.1 }.map(\.0) + fileRows
                 + zip(linkRows, bare).filter { $0.1 }.map(\.0)
             // Numbered once ordered: the number is the row's place.
             all = ordered.enumerated().map { i, e in
