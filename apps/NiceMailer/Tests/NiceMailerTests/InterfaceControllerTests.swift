@@ -2037,6 +2037,19 @@ struct InterfaceControllerTests {
         #expect(core.calls("set_body_format").isEmpty)
     }
 
+    @Test func wordAndPowerPointFilesOfferTheImagesModeButNotSpreadsheets() async {
+        let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        let xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        attachedFiles(files: [["id": 63, "filename": "devis.docx", "mime_type": docx, "size": 40_000]])
+        await openFour()
+        #expect(model.imagesOffered)
+        press("i")
+        #expect(await eventually { model.bodyFormat == "images" })
+        attachedFiles(files: [["id": 64, "filename": "budget.xlsx", "mime_type": xlsx, "size": 40_000]])
+        await model.reloadOpenThread()
+        #expect(!model.imagesOffered)
+    }
+
     @Test func previewsAreNeverOfferedInJunk() async {
         attachedFiles(role: "junk")
         await openFour()

@@ -1,10 +1,12 @@
 # Previews of attachments (ui.md, "Pièces jointes"; docs/thread-display.md,
 # "Previews of attachments"): the images mode (`i`, `v i` or the word
 # `images` of the switch) shows, above the tiles, a preview of the attached
-# images and of the first page of the PDFs. fixtures/previews.mbox: a text
-# mail with a two-page PDF, a photo, a small logo and a text file; an HTML
-# mail with twelve PDFs. Imported mail is not authenticated: the images
-# mode applies to the conversation where it is asked.
+# images, of the first page of the PDFs and Word documents, and of the
+# first slide of the PowerPoint presentations. fixtures/previews.mbox: a
+# text mail with a two-page PDF, a photo, a small logo and a text file; an
+# HTML mail with twelve PDFs; a conversation; a mail with a Word document,
+# a presentation and a spreadsheet. Imported mail is not authenticated: the
+# images mode applies to the conversation where it is asked.
 key @
 type fixture
 key ret
@@ -65,6 +67,18 @@ expect html_previews_drawn = 1
 expect html_preview_sizes = 160x120
 snap previews-folded
 key i
+# Word and PowerPoint, drawn by Quick Look: the first page, the first slide
+# (16:9, 1600 px wide); no preview of the spreadsheet.
+key j
+expect selected_subject = Rapport et bilan
+expect images_offered = true
+key i
+expect body_format = images
+expect html_previews_drawn = 2
+expect html_preview_sizes ~ ,1600x900
+snap previews-office
+key i
+key k
 key k
 # In Junk, no preview is ever offered: the mail moved there has no images
 # mode, and `i` says why.

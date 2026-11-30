@@ -1,15 +1,18 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import os
+import QuickLookThumbnailing
 import UniformTypeIdentifiers
 
-// Previews of the attached images and PDFs, at the foot of each unfolded
-// mail in the images mode (`ui.md`, "Pièces jointes" and "Images
+// Previews of the attached images, PDFs and Word and PowerPoint documents,
+// at the foot of each unfolded mail in the images mode (`ui.md`, "Pièces jointes" and "Images
 // distantes"; `docs/thread-display.md`, "Previews of attachments").
 //
 // The images mode (`i`, `vi`, the word `images` of the switch) shows a
 // mail's remote images and, above its attachment tiles, a preview of its
-// attached images and of the first page of its PDFs. Everything stays on
+// attached images, of the first page of its PDFs and Word documents, and of
+// the first slide of its PowerPoint presentations. Everything stays on
 // the machine: the core extracts the file into its cache (`get_attachment`,
 // as for Quick Look), and the app draws a preview of it here. Nothing new
 // crosses the contract but the `small` flag of each attachment.
@@ -18,6 +21,11 @@ import UniformTypeIdentifiers
 // - an image is decoded straight at the size shown (ImageIO's thumbnail),
 //   so a 50-megapixel photo never sits whole in memory;
 // - a PDF is opened lazily and only its first page is drawn;
+// - a Word or PowerPoint document is drawn by macOS's own Quick Look
+//   generator (`QLThumbnailGenerator`), in a separate, sandboxed process:
+//   the app never parses an Office file itself. Only the first page or
+//   slide, a little smaller than a PDF page, and given up after
+//   `documentTimeout` (a damaged file can keep the generator busy forever);
 // - the result, a JPEG (or a PNG when the image has transparency) of at
 //   most `maxPixels` on its longest side, is kept in a memory cache: a mail
 //   opened again draws nothing again;
@@ -26,7 +34,8 @@ import UniformTypeIdentifiers
 //
 // Decoding a file sent by a stranger is a classic attack path: the files
 // are checked before they are decoded (an allowlist of formats, read from
-// the content and not from the name; pixel counts; the PDF signature), and
+// the content and not from the name; pixel counts; the PDF and Office
+// signatures; Office files drawn out of the app's process), and
 // no preview is ever drawn in Junk, Quarantine or Banned.
 //
 // - `AttachmentPreviews`: the rules, as pure functions (tested without a
@@ -55,11 +64,25 @@ enum AttachmentPreviews {
     /// file of a few kB can claim a size whose decoding would fill the
     /// memory (a "decompression bomb").
     static let maxSourcePixels = 200_000_000
+    /// Longest side of the preview of a Word page or a PowerPoint slide:
+    /// smaller than a PDF page, as the Quick Look generator lays the whole
+    /// document out before drawing (heavier than a PDF, whose pages are
+    /// already laid out), and its time grows with the size asked.
+    static let maxDocumentPixels = 1600
+    /// How long the Quick Look generator may take for one document, in
+    /// seconds. A damaged file (a Word file cut short, a presentation
+    /// missing a part) can keep it busy with no end: the tile stays, and
+    /// the next preview is not held up.
+    static let documentTimeout: TimeInterval = 3
 
     /// What a preview is made from.
     enum Kind: Equatable {
         case image
         case pdf
+        /// A Word document: its first page.
+        case word
+        /// A PowerPoint presentation: its first slide.
+        case slides
     }
 
     /// The image formats previewed: the common ones, decoded by ImageIO.
@@ -72,20 +95,39 @@ enum AttachmentPreviews {
     /// in a file (`CGImageSourceGetType`).
     static let imageIdentifiers: Set<String> = Set(imageTypes.map(\.identifier))
 
+    /// The Word and PowerPoint formats previewed: the current ones (Office
+    /// Open XML, `.docx` and `.pptx`) and the older binary ones (`.doc`,
+    /// `.ppt`), all drawn by the Office generator of macOS. Excel is left
+    /// out on purpose: a corner of a first sheet tells little about a
+    /// spreadsheet. Templates, slide shows and macro-enabled variants are
+    /// rarer in mail and are left out too.
+    ///
+    /// Swift note: `compactMap` drops the nils: `UTType(filenameExtension:)`
+    /// is optional, though macOS declares all four types.
+    static let wordTypes: [UTType] = ["docx", "doc"].compactMap { UTType(filenameExtension: $0) }
+    static let slidesTypes: [UTType] = ["pptx", "ppt"].compactMap { UTType(filenameExtension: $0) }
+
     /// What `a` is previewed as, from its MIME type and its name (the
     /// extension wins, as for the icon of the tiles:
     /// `AttachmentDisplay.contentType`); nil when it is neither a
-    /// previewed image nor a PDF.
+    /// previewed image, a PDF, nor a Word or PowerPoint document.
     static func kind(_ a: AttachmentView) -> Kind? {
-        let type = AttachmentDisplay.contentType(mimeType: a.mimeType, filename: a.filename)
+        kind(AttachmentDisplay.contentType(mimeType: a.mimeType, filename: a.filename))
+    }
+
+    /// What a file of type `type` is previewed as.
+    static func kind(_ type: UTType) -> Kind? {
         if type.conforms(to: .pdf) { return .pdf }
         // Swift note: `contains(where:)` takes a closure; `$0` is each
         // element of `imageTypes`.
         if imageTypes.contains(where: { type.conforms(to: $0) }) { return .image }
+        if wordTypes.contains(where: { type.conforms(to: $0) }) { return .word }
+        if slidesTypes.contains(where: { type.conforms(to: $0) }) { return .slides }
         return nil
     }
 
-    /// Whether `a` gets a preview: an image or a PDF, not a small image (a
+    /// Whether `a` gets a preview: an image, a PDF, a Word or PowerPoint
+    /// document, not a small image (a
     /// logo, a signature icon: the core's rule, `AttachmentView.small`),
     /// not empty and not too heavy. The images the HTML of the mail
     /// already shows (`cid:`) are not in the attachments at all (the core
@@ -139,8 +181,9 @@ enum AttachmentPreviews {
     /// then, beyond `maxPerMessage`, a line for the others. `esc` escapes
     /// the names for HTML.
     ///
-    /// A PDF reserves the room of an A4 page before its preview arrives
-    /// (`aspect-ratio: auto …`, replaced by the page's own proportions once
+    /// A PDF or a Word document reserves the room of an A4 page before its
+    /// preview arrives, a presentation the room of a 16:9 slide
+    /// (`aspect-ratio: auto …`, replaced by the real proportions once
     /// drawn), so the tiles below do not jump; an image takes its room when
     /// it arrives.
     static func html(_ files: [AttachmentView], more: Int, esc: (String) -> String) -> String {
@@ -148,7 +191,11 @@ enum AttachmentPreviews {
         var out = "<div class=\"pv\">"
         for a in files {
             let name = esc(AttachmentDisplay.name(a))
-            let cls = kind(a) == .pdf ? "pdf" : "img"
+            let cls = switch kind(a) {
+            case .pdf, .word: "pdf"
+            case .slides: "slide"
+            case .image, nil: "img"
+            }
             out += "<a href=\"nm://preview/\(a.id)\" title=\"\(name)\">"
                 + "<img class=\"\(cls)\" src=\"\(sourcePrefix)\(a.id)\" alt=\"\(name)\"></a>"
         }
@@ -160,7 +207,7 @@ enum AttachmentPreviews {
 
     /// The page's styles for the previews (`threadHTML`): each preview the
     /// width of the column at most, never taller than most of the window,
-    /// never stretched. A PDF page on white, as on paper.
+    /// never stretched. A page or a slide on white, as on paper.
     static let css = """
     .pv { margin: 12px 0; }
     .pv a { display: block; margin: 0 0 10px; width: fit-content; max-width: 100%; }
@@ -168,6 +215,8 @@ enum AttachmentPreviews {
               border: 1px solid #8884; }
     .pv img.pdf { background: #fff; max-height: none; width: min(100%, calc(85vh * 0.7071));
                   aspect-ratio: auto 0.7071; }
+    .pv img.slide { background: #fff; max-height: none; width: min(100%, calc(85vh * 1.7778));
+                    aspect-ratio: auto 1.7778; }
     """
 
     // MARK: - Drawing
@@ -181,10 +230,13 @@ enum AttachmentPreviews {
     /// Swift note: `nonisolated` lets this function of a type used on the
     /// main actor run elsewhere: `PreviewRenderer` calls it off the main
     /// thread.
+    /// Word and PowerPoint documents are drawn by `renderDocument`, which
+    /// waits for another process: nil here.
     nonisolated static func render(_ url: URL, kind: Kind, maxPixels: Int = maxPixels) -> (data: Data, mimeType: String)? {
         switch kind {
         case .image: renderImage(url, maxPixels: maxPixels)
         case .pdf: renderPDF(url, maxPixels: maxPixels)
+        case .word, .slides: nil
         }
     }
 
@@ -261,6 +313,85 @@ enum AttachmentPreviews {
         return encode(image)
     }
 
+    /// The signatures of the Office files: a ZIP archive (Office Open XML,
+    /// `.docx`, `.pptx`) or an OLE compound file (the older `.doc`, `.ppt`).
+    static let zipSignature = Data([0x50, 0x4B, 0x03, 0x04])
+    static let oleSignature = Data([0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])
+
+    /// Whether the file at `url` starts like an Office file: anything else
+    /// named ".docx" is not handed to the generator.
+    nonisolated static func hasOfficeSignature(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        let head = (try? handle.read(upToCount: 8)) ?? Data()
+        return head.starts(with: zipSignature) || head.starts(with: oleSignature)
+    }
+
+    /// The first page of a Word document or the first slide of a
+    /// PowerPoint presentation, at most `maxPixels` on its longest side, on
+    /// white; nil when the file is not an Office file, the generator has
+    /// nothing to draw, or takes more than `timeout` seconds.
+    ///
+    /// The drawing is done by Quick Look, the system's previews (as in the
+    /// Finder): its Office generator runs in a separate, sandboxed process,
+    /// so a malicious document never runs in the app. `type` is told to
+    /// Quick Look, which otherwise goes by the extension: a file sent
+    /// without one (a "devis" sent as a Word document) is still drawn.
+    ///
+    /// Swift note: `withCheckedContinuation` turns a callback API into an
+    /// `async` one: the function waits until `resume` is called, exactly
+    /// once. Two things may call it here (the generator's answer and the
+    /// timer), so a lock lets only the first through.
+    nonisolated static func renderDocument(_ url: URL, type: UTType, maxPixels: Int = maxDocumentPixels,
+                                           timeout: TimeInterval = documentTimeout) async -> (data: Data, mimeType: String)? {
+        guard hasOfficeSignature(url) else { return nil }
+        // `.thumbnail` only: never the file's icon (what Quick Look gives
+        // when it cannot draw the document), never a low-quality version.
+        let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: maxPixels, height: maxPixels),
+                                                   scale: 1, representationTypes: .thumbnail)
+        request.contentType = type
+        let generator = QLThumbnailGenerator.shared
+        // Swift note: `OSAllocatedUnfairLock` guards a value shared by
+        // threads; `withLock` gives the closure the only access to it.
+        let answered = OSAllocatedUnfairLock(initialState: false)
+        return await withCheckedContinuation { continuation in
+            // Swift note: `@Sendable` marks a closure safe to call from
+            // another thread, as the generator and the timer do.
+            let finish: @Sendable ((data: Data, mimeType: String)?) -> Void = { result in
+                let first = answered.withLock { done in
+                    defer { done = true }
+                    return !done
+                }
+                if first { continuation.resume(returning: result) }
+            }
+            generator.generateBestRepresentation(for: request) { representation, _ in
+                // Encoded here, on the generator's queue: off the main
+                // thread, and only bytes cross back.
+                guard let representation, representation.type == .thumbnail,
+                      let page = onWhite(representation.cgImage) else { return finish(nil) }
+                finish(encode(page))
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+                generator.cancel(request)
+                finish(nil)
+            }
+        }
+    }
+
+    /// `image` drawn on white, without transparency: a page or a slide is
+    /// shown as on paper, and is encoded as a light JPEG.
+    nonisolated static func onWhite(_ image: CGImage) -> CGImage? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        let rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(rect)
+        context.draw(image, in: rect)
+        return context.makeImage()
+    }
+
     /// `image` as a JPEG, light for photos and pages, or as a PNG when it
     /// has transparency (a JPEG would put it on black).
     nonisolated static func encode(_ image: CGImage) -> (data: Data, mimeType: String)? {
@@ -305,11 +436,38 @@ actor PreviewRenderer {
     /// UI scripts and the tests.
     private(set) var drawn = 0
 
-    /// The preview of the file at `path`, drawn once.
-    func preview(path: String, kind: AttachmentPreviews.Kind) -> (data: Data, mimeType: String)? {
-        let key = "\(kind == .pdf ? "pdf" : "img"):\(path)" as NSString
+    /// The last document asked of Quick Look: the next one waits for it.
+    private var documents: Task<Void, Never>?
+
+    /// The preview of the file at `path`, drawn once. `type` is the type of
+    /// the file, told to Quick Look for a Word or PowerPoint document.
+    func preview(path: String, kind: AttachmentPreviews.Kind,
+                 type: UTType? = nil) async -> (data: Data, mimeType: String)? {
+        let key = "\(kind):\(path)" as NSString
         if let hit = cache.object(forKey: key) { return (hit.data, hit.mimeType) }
-        guard let made = AttachmentPreviews.render(URL(fileURLWithPath: path), kind: kind) else { return nil }
+        let url = URL(fileURLWithPath: path)
+        let made: (data: Data, mimeType: String)?
+        switch kind {
+        case .image, .pdf:
+            // Drawn right here: the actor does nothing else meanwhile,
+            // which is the one-at-a-time queue.
+            made = AttachmentPreviews.render(url, kind: kind)
+        case .word, .slides:
+            // Drawn by another process: the actor is free while it waits
+            // (Swift note: an actor runs other calls during an `await`), so
+            // the documents are chained by hand, each task waiting for the
+            // one before. Ten presentations are drawn one after the other,
+            // not ten at once.
+            let fileType = type ?? (kind == .word ? .init(filenameExtension: "docx") : .init(filenameExtension: "pptx")) ?? .data
+            let previous = documents
+            let task = Task {
+                await previous?.value
+                return await AttachmentPreviews.renderDocument(url, type: fileType)
+            }
+            documents = Task { _ = await task.value }
+            made = await task.value
+        }
+        guard let made else { return nil }
         drawn += 1
         cache.setObject(CachedPreview(made.data, made.mimeType), forKey: key, cost: made.data.count)
         return made

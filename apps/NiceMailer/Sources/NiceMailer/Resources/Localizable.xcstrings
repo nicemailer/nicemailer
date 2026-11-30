@@ -112738,114 +112738,114 @@
         }
       }
     },
-    "Show the remote images and a preview of the attached images and PDFs (%@)": {
+    "Show the remote images and a preview of the attached images, PDFs, Word and PowerPoint files (%@)": {
       "localizations": {
         "da": {
           "stringUnit": {
             "state": "translated",
-            "value": "Vis eksterne billeder og en forhåndsvisning af vedhæftede billeder og PDF'er (%@)"
+            "value": "Vis eksterne billeder og en forhåndsvisning af vedhæftede billeder, PDF'er, Word- og PowerPoint-filer (%@)"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Externe Bilder und eine Vorschau der angehängten Bilder und PDFs anzeigen (%@)"
+            "value": "Externe Bilder und eine Vorschau der angehängten Bilder, PDFs, Word- und PowerPoint-Dateien anzeigen (%@)"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mostrar las imágenes remotas y una vista previa de las imágenes y PDF adjuntos (%@)"
+            "value": "Mostrar las imágenes remotas y una vista previa de las imágenes, PDF y archivos de Word y PowerPoint adjuntos (%@)"
           }
         },
         "fi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Näytä etäkuvat ja esikatselu liitetyistä kuvista ja PDF-tiedostoista (%@)"
+            "value": "Näytä etäkuvat ja esikatselu liitetyistä kuvista, PDF-, Word- ja PowerPoint-tiedostoista (%@)"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Afficher les images distantes et un aperçu des images et PDF joints (%@)"
+            "value": "Afficher les images distantes et un aperçu des images, PDF, fichiers Word et PowerPoint joints (%@)"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mostra le immagini remote e un'anteprima delle immagini e dei PDF allegati (%@)"
+            "value": "Mostra le immagini remote e un'anteprima di immagini, PDF e file Word e PowerPoint allegati (%@)"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "外部画像と、添付された画像・PDFのプレビューを表示（%@）"
+            "value": "外部画像と、添付された画像・PDF・Word・PowerPointファイルのプレビューを表示（%@）"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "원격 이미지와 첨부된 이미지·PDF 미리보기 표시 (%@)"
+            "value": "원격 이미지와 첨부된 이미지·PDF·Word·PowerPoint 파일 미리보기 표시 (%@)"
           }
         },
         "nb": {
           "stringUnit": {
             "state": "translated",
-            "value": "Vis eksterne bilder og en forhåndsvisning av vedlagte bilder og PDF-er (%@)"
+            "value": "Vis eksterne bilder og en forhåndsvisning av vedlagte bilder, PDF-er, Word- og PowerPoint-filer (%@)"
           }
         },
         "nl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Externe afbeeldingen en een voorbeeld van bijgevoegde afbeeldingen en pdf's tonen (%@)"
+            "value": "Externe afbeeldingen en een voorbeeld van bijgevoegde afbeeldingen, pdf's, Word- en PowerPoint-bestanden tonen (%@)"
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pokaż obrazki zdalne i podgląd załączonych obrazków i plików PDF (%@)"
+            "value": "Pokaż obrazki zdalne i podgląd załączonych obrazków, plików PDF, Word i PowerPoint (%@)"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mostrar as imagens remotas e uma prévia das imagens e PDFs anexados (%@)"
+            "value": "Mostrar as imagens remotas e uma prévia das imagens, PDFs e arquivos Word e PowerPoint anexados (%@)"
           }
         },
         "pt-PT": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mostrar as imagens remotas e uma pré-visualização das imagens e PDF anexados (%@)"
+            "value": "Mostrar as imagens remotas e uma pré-visualização das imagens, PDF e ficheiros Word e PowerPoint anexados (%@)"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Показать внешние изображения и превью вложенных изображений и PDF (%@)"
+            "value": "Показать внешние изображения и превью вложенных изображений, PDF, файлов Word и PowerPoint (%@)"
           }
         },
         "sv": {
           "stringUnit": {
             "state": "translated",
-            "value": "Visa fjärrbilder och en förhandsvisning av bifogade bilder och PDF:er (%@)"
+            "value": "Visa fjärrbilder och en förhandsvisning av bifogade bilder, PDF:er, Word- och PowerPoint-filer (%@)"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Показати зовнішні зображення та попередній перегляд вкладених зображень і PDF (%@)"
+            "value": "Показати зовнішні зображення та попередній перегляд вкладених зображень, PDF, файлів Word і PowerPoint (%@)"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "显示远程图像，以及附件中图像和 PDF 的预览（%@）"
+            "value": "显示远程图像，以及附件中图像、PDF、Word 和 PowerPoint 文件的预览（%@）"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "顯示遠端影像，以及附件中影像和 PDF 的預覽（%@）"
+            "value": "顯示遠端影像，以及附件中影像、PDF、Word 和 PowerPoint 檔案的預覽（%@）"
           }
         }
       }

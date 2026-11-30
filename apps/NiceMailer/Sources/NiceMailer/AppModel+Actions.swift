@@ -767,9 +767,9 @@ extension AppModel {
         guard let client = core,
               let file: AttachmentFileView = try? await client.call("get_attachment", ["attachment_id": id]),
               file.size <= AttachmentPreviews.maxBytes,
-              let kind = AttachmentPreviews.kind(AttachmentView(id: id, filename: file.filename,
-                                                                mimeType: file.mimeType, size: file.size)) else { return nil }
-        return await PreviewRenderer.shared.preview(path: file.path, kind: kind)
+              case let type = AttachmentDisplay.contentType(mimeType: file.mimeType, filename: file.filename),
+              let kind = AttachmentPreviews.kind(type) else { return nil }
+        return await PreviewRenderer.shared.preview(path: file.path, kind: kind, type: type)
     }
 
     func inlineImage(_ id: Int) async -> (data: Data, mimeType: String)? {

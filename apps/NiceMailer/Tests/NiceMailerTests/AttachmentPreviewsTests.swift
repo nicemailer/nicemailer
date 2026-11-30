@@ -5,9 +5,10 @@ import Testing
 import UniformTypeIdentifiers
 @testable import NiceMailer
 
-/// Previews of the attached images and PDFs (`AttachmentPreviews.swift`):
-/// the rules, the page's HTML, and the drawing, on files made here (images
-/// and PDFs drawn by CoreGraphics in a temporary directory).
+/// Previews of the attached images, PDFs and Word and PowerPoint documents
+/// (`AttachmentPreviews.swift`): the rules, the page's HTML, and the
+/// drawing, on files made here (images and PDFs drawn by CoreGraphics,
+/// documents written by `OfficeFixtures`, in a temporary directory).
 @MainActor
 struct AttachmentPreviewsTests {
     func file(_ name: String?, _ mime: String, size: Int = 100_000, id: Int = 1, small: Bool = false) -> AttachmentView {
@@ -39,9 +40,33 @@ struct AttachmentPreviewsTests {
         }
         // A drawing that is a document, rarer formats, and the rest: no.
         for (name, mime) in [("a.svg", "image/svg+xml"), ("a.psd", "image/vnd.adobe.photoshop"), ("a.zip", "application/zip"),
-                             ("a.txt", "text/plain"), ("a.docx", "application/octet-stream"), ("a.ico", "image/x-icon")] {
+                             ("a.txt", "text/plain"), ("a.ico", "image/x-icon")] {
             #expect(AttachmentPreviews.kind(file(name, mime)) == nil, "\(name)")
         }
+    }
+
+    @Test func wordAndPowerPointDocumentsArePreviewedButNotSpreadsheets() {
+        let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        let pptx = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        for (name, mime) in [("devis.docx", docx), ("devis.docx", "application/octet-stream"), ("devis.doc", "application/msword"),
+                             (nil, docx), (nil, "application/msword")] {
+            #expect(AttachmentPreviews.kind(file(name, mime)) == .word, "\(name ?? "-") \(mime)")
+        }
+        for (name, mime) in [("bilan.pptx", pptx), ("bilan.pptx", "application/octet-stream"),
+                             ("bilan.ppt", "application/vnd.ms-powerpoint"), (nil, pptx)] {
+            #expect(AttachmentPreviews.kind(file(name, mime)) == .slides, "\(name ?? "-") \(mime)")
+        }
+        // A corner of a first sheet tells little: no Excel, no Numbers; nor
+        // the other text formats.
+        for (name, mime) in [("a.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+                             ("a.xls", "application/vnd.ms-excel"), ("a.numbers", "application/octet-stream"),
+                             ("a.odt", "application/vnd.oasis.opendocument.text"), ("a.rtf", "application/rtf"),
+                             ("a.pages", "application/octet-stream"), ("a.key", "application/octet-stream")] {
+            #expect(AttachmentPreviews.kind(file(name, mime)) == nil, "\(name)")
+        }
+        #expect(AttachmentPreviews.previewable(file("devis.docx", docx)))
+        #expect(!AttachmentPreviews.previewable(file("devis.docx", docx, size: AttachmentPreviews.maxBytes + 1)))
+        #expect(AttachmentPreviews.offered(message([file("bilan.pptx", pptx)])))
     }
 
     @Test func smallEmptyAndHeavyFilesAreNotPreviewed() {
@@ -108,6 +133,12 @@ struct AttachmentPreviewsTests {
         #expect(html.contains(#"<a href="nm://preview/4" title="devis.pdf"><img class="pdf" src="nm-preview://file/4""#))
         #expect(html.contains(#"<img class="img" src="nm-preview://file/5" alt="&lt;b>.png">"#))
         #expect(html.contains(L("+ %lld other files below", 3)))
+        // A Word page reserves the room of a PDF page, a slide its own.
+        let documents = AttachmentPreviews.html([file("a.docx", "application/msword", id: 6),
+                                                 file("b.pptx", "application/vnd.ms-powerpoint", id: 7)], more: 0, esc: esc)
+        #expect(documents.contains(#"<img class="pdf" src="nm-preview://file/6""#))
+        #expect(documents.contains(#"<img class="slide" src="nm-preview://file/7""#))
+        #expect(AttachmentPreviews.css.contains(".pv img.slide"))
         #expect(!AttachmentPreviews.html([file("a.png", "image/png")], more: 0, esc: esc).contains("class=\"m\""))
         #expect(AttachmentPreviews.html([], more: 0, esc: esc).isEmpty)
     }
@@ -261,6 +292,82 @@ struct AttachmentPreviewsTests {
         let again = await renderer.preview(path: url.path, kind: .image)
         #expect(first != nil && first?.data == again?.data)
         #expect(await renderer.drawn == 1)
+    }
+
+    @Test func theFirstPageOfAWordDocumentIsDrawnByQuickLook() async throws {
+        let dir = try directory()
+        let url = dir.appendingPathComponent("devis.docx")
+        try OfficeFixtures.writeDocx(url, text: "Devis n°42\n\nLot 1 : maçonnerie\nLot 2 : charpente")
+        let type = try #require(UTType(filenameExtension: "docx"))
+        let preview = try #require(await AttachmentPreviews.renderDocument(url, type: type))
+        let d = try decoded(preview.data)
+        // A portrait page, as large as asked on its longest side, on white,
+        // as a JPEG.
+        #expect(preview.mimeType == "image/jpeg" && d.type == UTType.jpeg.identifier)
+        #expect(d.height == AttachmentPreviews.maxDocumentPixels && d.width < d.height)
+        #expect(d.center.r > 240 && d.center.g > 240 && d.center.b > 240)
+    }
+
+    @Test func theFirstSlideOfAPresentationIsDrawnByQuickLook() async throws {
+        let dir = try directory()
+        // Named without its extension, as a file sent without one: the
+        // type told to Quick Look is enough.
+        let url = dir.appendingPathComponent("bilan")
+        try OfficeFixtures.writePptx(url)
+        let type = try #require(UTType(filenameExtension: "pptx"))
+        let preview = try #require(await AttachmentPreviews.renderDocument(url, type: type))
+        let d = try decoded(preview.data)
+        // A 16:9 slide, its dark blue background (#1F4E79) at its centre.
+        #expect(d.width == AttachmentPreviews.maxDocumentPixels && abs(Double(d.width) / Double(d.height) - 16.0 / 9) < 0.02)
+        #expect(d.center.b > d.center.r + 60 && d.center.b < 160)
+    }
+
+    @Test func aFileThatIsNotAnOfficeFileIsNotHandedToQuickLook() async throws {
+        let dir = try directory()
+        let type = try #require(UTType(filenameExtension: "docx"))
+        let text = dir.appendingPathComponent("faux.docx")
+        try Data("Ceci n'est pas un document Word".utf8).write(to: text)
+        #expect(!AttachmentPreviews.hasOfficeSignature(text))
+        #expect(await AttachmentPreviews.renderDocument(text, type: type) == nil)
+        // A PDF named ".docx" neither.
+        let pdf = dir.appendingPathComponent("devis.docx")
+        try writePDF(pdf)
+        #expect(await AttachmentPreviews.renderDocument(pdf, type: type) == nil)
+    }
+
+    @Test func aDocumentQuickLookNeverFinishesIsGivenUp() async throws {
+        let dir = try directory()
+        let url = dir.appendingPathComponent("abime.pptx")
+        try OfficeFixtures.writePptx(url, complete: false)
+        let type = try #require(UTType(filenameExtension: "pptx"))
+        let start = Date()
+        #expect(await AttachmentPreviews.renderDocument(url, type: type, timeout: 1) == nil)
+        // Given up at the timeout (or earlier, if Quick Look says it
+        // cannot), never waited for.
+        #expect(Date().timeIntervalSince(start) < 3)
+        // A good document given no time at all: the timer answers first.
+        let word = dir.appendingPathComponent("devis.docx")
+        try OfficeFixtures.writeDocx(word, text: "Devis")
+        #expect(await AttachmentPreviews.renderDocument(word, type: try #require(UTType(filenameExtension: "docx")),
+                                                        timeout: 0) == nil)
+    }
+
+    @Test func documentsAreDrawnOneAfterTheOtherAndOnce() async throws {
+        let dir = try directory()
+        let word = dir.appendingPathComponent("devis.docx")
+        let slides = dir.appendingPathComponent("bilan.pptx")
+        try OfficeFixtures.writeDocx(word, text: "Devis")
+        try OfficeFixtures.writePptx(slides)
+        let renderer = PreviewRenderer()
+        // Swift note: `async let` starts both at once; the renderer chains
+        // them.
+        async let a = renderer.preview(path: word.path, kind: .word)
+        async let b = renderer.preview(path: slides.path, kind: .slides)
+        let (first, second) = await (a, b)
+        #expect(first != nil && second != nil)
+        let again = await renderer.preview(path: word.path, kind: .word)
+        #expect(again?.data == first?.data)
+        #expect(await renderer.drawn == 2)
     }
 
     /// A PNG with only its header: `width` × `height` declared, no pixel.

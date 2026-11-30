@@ -2100,7 +2100,7 @@ struct ReaderColumn: View {
         if model.imagesOffered {
             segments.append(FramedSegments.Segment(
                 id: "images", label: L("images"),
-                help: L("Show the remote images and a preview of the attached images and PDFs (%@)",
+                help: L("Show the remote images and a preview of the attached images, PDFs, Word and PowerPoint files (%@)",
                         controller.keyLabel(.viewToggleRemoteImages))))
         }
         return segments
