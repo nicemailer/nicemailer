@@ -9,6 +9,11 @@
 - Commit messages must be written in English (this overrides the global rule).
 - Never add attribution trailers to commit messages: no "Co-Authored-By", no "Claude-Session".
 
+## Personal data
+- Every piece of data in the repository is anonymized, always: code, comments, tests, fixtures (`.mbox`, `.eml`, SQL), UI scenarios, documentation, specifications, the changelog and commit messages. Use invented names, addresses (`example.org`, `example.com`, `.example` domains), phone numbers, postal addresses, companies and websites.
+- This includes a bug reproduced from a real mail: rewrite its content with invented data that keeps what triggers the bug (the characters, the structure, the layout), never paste the mail itself, nor the names, addresses, phrases or subjects it holds.
+- Never use the owner's name, their relatives', their correspondents' or any real person's, nor a real domain other than well-known providers named for their behaviour (Gmail, Outlook, HEY). The only exception is the copyright line of the README.
+
 ## Comment style
 
 This is the owner's first Rust, Swift and TypeScript project. Comments should be detailed enough to teach:
