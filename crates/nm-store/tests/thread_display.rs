@@ -234,6 +234,58 @@ fn a_hey_reply_hides_its_history_in_text_and_in_html() {
     assert!(t[0].body_html.as_deref().is_none_or(|h| !h.contains("data-nm-tail")));
 }
 
+/// nicemailer://m/58ad3199f83a: Outlook puts the signature (with its
+/// confidentiality notice, one paragraph) where the cursor is, and the
+/// sender typed "Bien à vous," under it, above the history. The signature
+/// and the closing are hidden in the text, and from the signature on in
+/// the HTML.
+const OUTLOOK_CLOSING_UNDER: &str = "From j Mon Oct 26 12:00:00 2026
+From: Jade <h@x.org>
+To: me@x.org
+Subject: RE: le dossier
+Message-ID: <30@x>
+Content-Type: multipart/alternative; boundary=\"O\"
+
+--O
+Content-Type: text/plain; charset=utf-8
+
+Bonjour Monsieur,
+
+Nous restons disponibles pour tout échange.
+
+Iris MONTCLAR
+Associée / Partner
+75008 PARIS
+AVIS : Ce message est strictement confidentiel et destiné exclusivement à l’usage du destinataire.
+
+
+
+Bien à vous,
+
+
+
+De : Paul Martin <me@x.org>
+Envoyé : lundi 26 octobre 2026 10:46
+À : Jade <h@x.org>
+Objet : Re: le dossier
+
+Bonjour,
+--O
+Content-Type: text/html; charset=utf-8
+
+<div><p>Bonjour Monsieur,</p><p>Nous restons disponibles pour tout échange.</p><p>Iris MONTCLAR<br>Associée / Partner<br>75008 PARIS</p><p>AVIS : Ce message est strictement confidentiel et destiné exclusivement à l’usage du destinataire.</p><p>Bien à vous,</p><div><p>De : Paul Martin &lt;me@x.org&gt;<br>Envoyé : lundi 26 octobre 2026 10:46<br>À : Jade &lt;h@x.org&gt;<br>Objet : Re: le dossier</p><p>Bonjour,</p></div></div>
+--O--
+";
+
+#[test]
+fn a_closing_under_an_outlook_signature_is_hidden_with_it() {
+    let t = thread_of(OUTLOOK_CLOSING_UNDER);
+    assert_eq!(kinds(&t[0]), vec![("text", false), ("boilerplate", true), ("quote_tail", true)]);
+    assert_eq!(t[0].segments[0].text, "Bonjour Monsieur,\n\nNous restons disponibles pour tout échange.");
+    let html = t[0].body_html.as_deref().unwrap();
+    assert!(html.contains("<p data-nm-tail>Iris MONTCLAR"), "{html}");
+}
+
 /// An entity followed by a curly quote in the reply's HTML ("&nbsp;» n’est",
 /// the `’` 10 bytes after the `&`): reading the entity once cut that
 /// character, and the whole conversation could not be opened (a thread of

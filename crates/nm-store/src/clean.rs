@@ -305,6 +305,15 @@ fn disclaimer(paragraph: &str) -> bool {
         && (l.contains("intended") || l.contains("recipient") || l.contains("destinataire") || l.contains("destiné"))
 }
 
+/// A closing written under the signature: a paragraph of at most three
+/// short lines ("Bien à vous,", "Best,\nAnna"). Outlook puts the signature
+/// where the cursor is, and some write their closing after it, between
+/// the signature and the quoted history (nicemailer://m/58ad3199f83a).
+fn closing(paragraph: &str) -> bool {
+    let lines: Vec<&str> = paragraph.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    !lines.is_empty() && lines.len() <= 3 && lines.iter().all(|l| l.chars().count() <= 40)
+}
+
 /// Cuts the text of a message into segments, in order. See the module
 /// documentation.
 pub fn split(text: &str) -> Vec<Segment> {
@@ -379,6 +388,10 @@ pub fn split(text: &str) -> Vec<Segment> {
         end = s;
     }
     // Mentions on their own line and confidentiality paragraphs at the end.
+    // A short closing under a confidentiality paragraph (`closing`) goes
+    // with it, once: the signature and its notice are then found even when
+    // the sender wrote "Bien à vous," below them.
+    let mut closing_taken = false;
     loop {
         let mut e = end;
         while e > 0 && body[e - 1].trim().is_empty() {
@@ -402,6 +415,24 @@ pub fn split(text: &str) -> Vec<Segment> {
             trailing.insert(0, Segment { kind: SegmentKind::Boilerplate, text: paragraph, depth: 0 });
             end = p;
             continue;
+        }
+        if !closing_taken && closing(&paragraph) {
+            // The paragraph above the closing, blank lines skipped.
+            let mut e2 = p;
+            while e2 > 0 && body[e2 - 1].trim().is_empty() {
+                e2 -= 1;
+            }
+            let mut p2 = e2;
+            while p2 > 0 && !body[p2 - 1].trim().is_empty() {
+                p2 -= 1;
+            }
+            if p2 > 0 && e2 > p2 && disclaimer(&join(&body[p2..e2])) {
+                // The notice and the closing, as written, in one segment.
+                trailing.insert(0, Segment { kind: SegmentKind::Boilerplate, text: join(&body[p2..e]), depth: 0 });
+                end = p2;
+                closing_taken = true;
+                continue;
+            }
         }
         break;
     }
@@ -1013,6 +1044,36 @@ mod tests {
             m2.iter().map(|s| s.kind).collect::<Vec<_>>(),
             vec![SegmentKind::Text, SegmentKind::Boilerplate, SegmentKind::QuoteTail]
         );
+    }
+
+    /// Outlook, nicemailer://m/58ad3199f83a: the signature and its notice
+    /// in one paragraph, then the closing typed under them, then the
+    /// history. The notice is found all the same, with the closing.
+    #[test]
+    fn a_closing_under_the_notice_goes_with_it() {
+        let text = "Bonjour Monsieur,\n\nNous restons disponibles.\n\nIris Montclar / Jade Lunel\n\n\
+Iris MONTCLAR\nAssociée / Partner\n75008 PARIS\nAVIS : Ce message est strictement confidentiel et destiné exclusivement au destinataire.\n\n\n\n\
+Bien à vous,\n\n\n\nDe : Paul Martin <a@x.org>\nEnvoyé : lundi 26 octobre 2026 10:46\nÀ : Jade <h@x.org>\nObjet : Re: le dossier\n\nBonjour,";
+        let s = split(text);
+        assert_eq!(s.iter().map(|s| s.kind).collect::<Vec<_>>(),
+                   vec![SegmentKind::Text, SegmentKind::Boilerplate, SegmentKind::QuoteTail]);
+        assert!(s[0].text.ends_with("Iris Montclar / Jade Lunel"), "{}", s[0].text);
+        assert!(s[1].text.starts_with("Iris MONTCLAR") && s[1].text.ends_with("Bien à vous,"), "{}", s[1].text);
+    }
+
+    /// Only a short closing, once, and only under a notice: a paragraph of
+    /// the sender's own after a notice, or a short line without one above
+    /// it, stays text.
+    #[test]
+    fn only_a_short_closing_under_a_notice_goes_with_it() {
+        let notice = "AVIS : Ce message est strictement confidentiel et destiné exclusivement au destinataire.";
+        let long = format!("Bonjour,\n\n{notice}\n\nJe reviens vers vous au sujet du devis que nous avons reçu hier soir.");
+        assert_eq!(split(&long).iter().map(|s| s.kind).collect::<Vec<_>>(), vec![SegmentKind::Text]);
+        let no_notice = split("Bonjour,\n\nVoici le devis.\n\nBien à vous,");
+        assert_eq!(no_notice.iter().map(|s| s.kind).collect::<Vec<_>>(), vec![SegmentKind::Text]);
+        let twice = split(&format!("Bonjour,\n\n{notice}\n\nMerci\n\nBien à vous,"));
+        assert_eq!(twice.iter().map(|s| s.kind).collect::<Vec<_>>(), vec![SegmentKind::Text]);
+        assert!(closing("Bien à vous,") && closing("Best,\nAnna") && !closing(""));
     }
 
     #[test]

@@ -1560,7 +1560,9 @@ fn mark_html_tail(m: &mut MessageView) {
     // ("Lucille") stays in the HTML, and the cut is at the history.
     let first_hidden = m.segments.iter().rposition(|s| !s.hidden).map_or(0, |v| v + 1);
     let anchor = m.segments[first_hidden.min(m.segments.len())..].iter().find_map(|s| match s.kind.as_str() {
-        "signature" => crate::clean::signature_anchor(&s.text),
+        // A signature, or a notice (with the signature block it often
+        // holds, as Outlook writes it): from its first words.
+        "signature" | "boilerplate" => crate::clean::signature_anchor(&s.text),
         "quote_tail" => crate::clean::tail_attribution(&s.text),
         _ => None,
     });

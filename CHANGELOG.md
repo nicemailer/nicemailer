@@ -32,6 +32,7 @@ How to write it:
 
 ### Fixed
 
+- **Reader:** The signature and confidentiality notice of a mail written in Outlook are now folded away when the sender wrote their closing ("Bien à vous,") under them, in the text view and in the HTML view.
 - **Reader:** A conversation the app cannot read now says so in the reader, with the error, instead of showing "No mail" as if it were empty; and a fault in folding quotes or signatures, or in finding links, no longer keeps a whole conversation from opening: it opens without that step.
 - **Accounts:** the "New password" field of an account's settings can be typed in again: it was drawn with no width.
 - **Writing:** A new mail whose sender you change to another account (`⌥⌘F`) now goes to that account's Drafts, here and on its server, instead of staying in the Drafts of the account it was started from.
