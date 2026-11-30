@@ -32,6 +32,7 @@ How to write it:
 
 - **Accounts:** the "New password" field of an account's settings can be typed in again: it was drawn with no width.
 - **Reader:** An HTML mail built from a newsletter template (Mailchimp and the like) is no longer cut at the height of the window: the whole mail shows and scrolls.
+- **Writing:** A new mail whose sender you change to another account (`⌥⌘F`) now goes to that account's Drafts, here and on its server, instead of staying in the Drafts of the account it was started from.
 - **Reader:** A mail written in Gmail from an older one now shows its whole text in the HTML view, not only its first line.
 - **Reader:** The quoted history of a reply sent from HEY is now folded away, in the text view and in the HTML view, as for other mail apps.
 - **Reader:** The signature of someone who writes once in a conversation is now folded away when they sign their other mails the same way, in the text view and in the HTML view.

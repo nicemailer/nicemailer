@@ -1362,6 +1362,33 @@ struct ComposeControllerTests {
         #expect(core.calls("close_draft").isEmpty)
     }
 
+    /// A new mail is in the account that sends it (the core moves it there
+    /// when its sender changes account, `docs/sending.md`): abandoned with
+    /// ⌘⎋, `z` writes it again from that account, not from the one it was
+    /// started in.
+    @Test func aNewMailAbandonedComesBackInTheAccountChosen() async {
+        core.handler = { method, params in
+            guard method == "create_draft" || method == "prepare_draft" else { return Fixture.answer(method, params) }
+            var d = Fixture.draft(replyTo: 10)
+            d["kind"] = "new"
+            d["reply_to"] = NSNull()
+            d["thread_id"] = NSNull()
+            d["after_send_target"] = NSNull()
+            return ["draft": Fixture.opened(method, d), "reused": false]
+        }
+        press("c")
+        #expect(await eventually { model.composer != nil && model.senders.count == 3 })
+        type("Bonjour")
+        press("alt-cmd-f")
+        press("2")
+        #expect(model.composer?.headers.sendAccountId == 2)
+        press("cmd-esc")
+        #expect(await eventually { model.composer == nil })
+        press("z")
+        #expect(await eventually { core.calls("prepare_draft").count == 2 })
+        #expect(core.calls("prepare_draft").last?["account"] as? Int == 2)
+    }
+
     /// Quarantine refuses the reply to the sender and the forward like the
     /// reply to all (`r`, `R`, `F` by default), not a new mail (`c`).
     @Test func quarantineRefusesTheRepliesAndTheForward() {

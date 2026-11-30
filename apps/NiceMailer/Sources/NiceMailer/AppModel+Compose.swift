@@ -551,8 +551,13 @@ extension AppModel {
             composer = nil
             let kind: DraftKind = c.draft.kind == "forward" ? .forward : c.draft.kind == "new" ? .new : .replyAll
             if c.draft.replyTo != nil || c.draft.forwardOf != nil || kind == .new {
+                // A new mail is in the account that sends it: the core
+                // moved it there when its sender changed account
+                // (`docs/sending.md`, "Where everything goes"); the draft
+                // the screen opened with still names the first one.
+                let account = kind == .new ? c.headers.sendAccountId : c.draft.accountId
                 let gone = DiscardedDraft(replyTo: c.draft.replyTo ?? c.draft.forwardOf, body: c.body, kind: kind,
-                                          format: c.format, account: c.draft.accountId)
+                                          format: c.format, account: account)
                 pushUndo(UndoStep(tokens: [], label: L("reply abandoned"), restoreDraft: gone))
             }
             flash = L("Reply abandoned · z to restore it")

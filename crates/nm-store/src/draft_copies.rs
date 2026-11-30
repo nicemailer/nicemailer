@@ -370,8 +370,15 @@ impl Store {
                     changes.messages.insert((m, thread));
                 }
             }
+            // Only for the account the draft is in now: a new mail moved to
+            // another account by a change of sender (`Store::edit_draft_changes`)
+            // has no copy there yet, whatever the old server answers.
             if let (Some(d), Some(rev)) = (p["draft_id"].as_i64(), p["revision"].as_i64()) {
-                tx.execute("UPDATE draft SET server_revision = ?2 WHERE id = ?1", params![d, rev])?;
+                tx.execute(
+                    "UPDATE draft SET server_revision = ?2
+                      WHERE id = ?1 AND account_id = (SELECT account_id FROM pending_action WHERE id = ?3)",
+                    params![d, rev, action_id],
+                )?;
             }
         }
         tx.execute("UPDATE pending_action SET state = 'done', last_error = NULL, date_modified = unixepoch() WHERE id = ?1", [action_id])?;

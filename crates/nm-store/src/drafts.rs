@@ -711,14 +711,51 @@ impl Store {
     /// Bcc); an address that is not one is refused (`InvalidParams`), and
     /// nothing is saved. Returns the revision.
     pub fn edit_draft(&mut self, id: i64, revision: i64, edit: &DraftEdit, source: Source) -> Result<i64> {
+        self.edit_draft_changes(id, revision, edit, source).map(|(rev, _)| rev)
+    }
+
+    /// [`Store::edit_draft`], with what changed outside the draft: only a
+    /// new mail moved to another account by a change of sender (below)
+    /// touches the folder Drafts and the server.
+    ///
+    /// **A new mail goes to the account that sends it** (`reponse.md`,
+    /// section 4 ter, "Où vont les choses"). A reply stays in the account
+    /// of the mail answered, for its conversation; a new mail answers
+    /// nothing, and the account it was started from (the view's, when `c`
+    /// was typed) was only a default. Left there, a mail sent from
+    /// `work` was listed, and copied to the server, in the Drafts of
+    /// `perso`. So the draft's `account_id` becomes the account chosen:
+    /// its row of Drafts and its copy on the old server go now
+    /// ([`crate::draft_copies::forget_copies`], an action `delete` there),
+    /// and the next closing writes it in the Drafts of the new account
+    /// (`message_id` NULL: it has no copy yet). Its `server_revision` is
+    /// cleared too: a draft without a row whose copy is "up to date" reads
+    /// as deleted on the phone, and would be dropped
+    /// (`draft_copies::gone_elsewhere`).
+    pub fn edit_draft_changes(&mut self, id: i64, revision: i64, edit: &DraftEdit, source: Source) -> Result<(i64, ChangeSet)> {
+        let mut changes = ChangeSet::default();
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let rev = editable(&tx, id, revision)?;
-        type Row = (String, String, String, i64, String, Option<String>, Option<i64>, String);
-        let (recipients, subject, body, account_id, from_addr, from_name, send_account, body_format): Row = tx.query_row(
-            "SELECT recipients, subject, body, account_id, from_addr, from_name, send_account_id, body_format FROM draft WHERE id = ?1",
+        type Row = (String, String, String, i64, String, Option<String>, Option<i64>, String, bool);
+        let (recipients, subject, body, mut account_id, from_addr, from_name, send_account, body_format, new_mail): Row = tx.query_row(
+            "SELECT recipients, subject, body, account_id, from_addr, from_name, send_account_id, body_format,
+                    reply_to_message_id IS NULL AND forward_of_message_id IS NULL
+               FROM draft WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
         )?;
+        let moved = match &edit.from {
+            Some((a, _)) if new_mail && *a != account_id => {
+                crate::draft_copies::forget_copies(&tx, id, source, &mut changes)?;
+                tx.execute(
+                    "UPDATE draft SET account_id = ?2, send_account_id = NULL, message_id = NULL, server_revision = NULL WHERE id = ?1",
+                    params![id, a],
+                )?;
+                account_id = *a;
+                true
+            }
+            _ => false,
+        };
         let new_recipients = if edit.to.is_some() || edit.cc.is_some() || edit.bcc.is_some() {
             let (to, cc, bcc) = recipients_of(&recipients);
             let to = edit.to.as_ref().unwrap_or(&to);
@@ -750,11 +787,11 @@ impl Store {
                     send_account_id = ?6, from_addr = ?7, from_name = ?8, body_format = ?9
               WHERE id = ?1 AND (recipients <> ?2 OR subject <> ?3 OR body <> ?4
                                  OR send_account_id IS NOT ?6 OR from_addr <> ?7 OR from_name IS NOT ?8
-                                 OR body_format <> ?9)",
-            params![id, new_recipients, new_subject, new_body, source.as_str(), new_send, new_from.addr, new_from.name, new_format],
+                                 OR body_format <> ?9 OR ?10)",
+            params![id, new_recipients, new_subject, new_body, source.as_str(), new_send, new_from.addr, new_from.name, new_format, moved],
         )?;
         tx.commit()?;
-        Ok(if n > 0 { rev + 1 } else { rev })
+        Ok((if n > 0 { rev + 1 } else { rev }, changes))
     }
 
     /// The addresses to suggest for `query` in a recipient line

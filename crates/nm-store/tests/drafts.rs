@@ -1364,6 +1364,51 @@ fn the_sender_of_a_draft_can_be_changed() {
     assert_eq!(e.int(&format!("SELECT count(*) FROM draft WHERE id = {} AND send_account_id IS NULL AND from_addr = '{ME}'", d.id)), 1);
 }
 
+/// A new mail answers nothing: when its sender changes account, the draft
+/// goes to that account (`reponse.md`, section 4 ter, "Où vont les
+/// choses"). Its row of Drafts and its copy on the old server go; the
+/// next closing writes it in the Drafts of the new account, queued for
+/// that server. A late answer of the old server's copy does not make it
+/// look copied (it would then be dropped as deleted on the phone).
+#[test]
+fn a_new_mail_moves_to_the_account_chosen_to_send_it() {
+    use nm_store::drafts::DraftEdit;
+    let mut e = env();
+    let work = second_account(&mut e, "work");
+    let n = e.s.create_new_draft(e.acc, &e.ids, Some("Bonjour."), Source::App).unwrap();
+    e.close(n.id);
+    let own = e.acc;
+    let nm_store::draft_copies::DraftWork::Append { action_id: first, .. } = e.s.draft_work_claim(own).unwrap()[0].clone() else { panic!() };
+    // The copy is on its way to the old server when the sender changes.
+    let to_work = DraftEdit { from: Some((work, Mailbox::new("me@work.example", None))), ..Default::default() };
+    let (rev, changes) = e.s.edit_draft_changes(n.id, n.revision, &to_work, Source::App).unwrap();
+    assert_eq!(rev, n.revision + 1);
+    assert!(changes.spooled.contains(&e.acc), "{changes:?}");
+    let v = e.s.get_draft(n.id).unwrap();
+    assert_eq!((v.account_id, v.send_account_id, v.from.addr.as_str()), (work, work, "me@work.example"));
+    assert_eq!(e.int(&format!("SELECT count(*) FROM draft WHERE id = {} AND send_account_id IS NULL AND message_id IS NULL", n.id)), 1);
+    assert_eq!(e.drafts_rows(), 0);
+    assert_eq!(e.queued("delete"), 1);
+    e.s.draft_appended(first, Some(5)).unwrap();
+    assert_eq!(e.int(&format!("SELECT count(*) FROM draft WHERE id = {} AND server_revision IS NULL", n.id)), 1);
+    assert_eq!(e.s.drafts_gone_elsewhere().unwrap().0, 0);
+    // Closed: a row of the Drafts of `work`, copied to its server.
+    assert_eq!(e.s.drafts_to_close().unwrap(), vec![n.id]);
+    e.close(n.id);
+    let folder_account = e.int(&format!(
+        "SELECT f.account_id FROM draft d JOIN message m ON m.id = d.message_id JOIN folder f ON f.id = m.folder_id WHERE d.id = {}",
+        n.id
+    ));
+    assert_eq!(folder_account, work);
+    assert!(matches!(e.s.draft_work_claim(work).unwrap()[..], [nm_store::draft_copies::DraftWork::Append { .. }]));
+    // A reply stays in the account of the mail answered.
+    let m = e.deliver("inbox", &alice("m1@a.example"));
+    let d = e.reply(m);
+    e.s.edit_draft(d.id, d.revision, &to_work, Source::App).unwrap();
+    let v = e.s.get_draft(d.id).unwrap();
+    assert_eq!((v.account_id, v.send_account_id), (e.acc, work));
+}
+
 // ---------------------------------------------------------------------------
 // The draft proposed before it is written (`reponse.md`, section 5): `r`,
 // `R`, `f` and `c` open the screen from a proposal computed on a reading

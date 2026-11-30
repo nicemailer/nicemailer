@@ -424,7 +424,16 @@ pub async fn update(core: &Arc<Core>, p: UpdateDraftParams, source: Source) -> R
         from,
         body_format: p.body_format,
     };
-    let revision = with_store(core, move |s| s.edit_draft(p.id, p.revision, &edit, source)).await?;
+    // A new mail whose sender changed account moves to that account: its
+    // row of Drafts and its copy on the old server go (`edit_draft_changes`).
+    let core2 = core.clone();
+    let revision = with_store(core, move |s| {
+        let (revision, changes) = s.edit_draft_changes(p.id, p.revision, &edit, source)?;
+        core2.events.lock().unwrap().emit(&changes);
+        sync::wake(&core2, &changes);
+        Ok(revision)
+    })
+    .await?;
     Ok(UpdateDraftResult { revision })
 }
 
