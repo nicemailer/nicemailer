@@ -937,7 +937,7 @@ impl Store {
                     -- (schema.sql, table address).
                     CASE WHEN a.body_format = 'html' AND a.remote_images = 1 THEN 'images' ELSE a.body_format END,
                     u.url, u.mailto, u.one_click, u.source, a.unsubscribed_at,
-                    coalesce(b.tracking_pixels, 0), m.link_key
+                    coalesce(b.tracking_pixels, 0), m.link_key, m.from_address_id
                FROM message m
                JOIN folder f ON f.id = m.folder_id
                LEFT JOIN message_body b ON b.message_id = m.id
@@ -946,9 +946,12 @@ impl Store {
               WHERE m.thread_id = ?1
               ORDER BY m.date_received, m.id",
         )?;
+        // The sender of each message (`address.id`), beside its view, to
+        // read that sender's mails elsewhere (`signatures_elsewhere`).
+        let mut senders: Vec<Option<i64>> = Vec::new();
         let mut messages = stmt
             .query_map([thread_id], |r| {
-                Ok(MessageView {
+                Ok((r.get::<_, Option<i64>>(24)?, MessageView {
                     id: r.get(0)?,
                     folder_id: r.get(1)?,
                     folder_role: role_of(r.get(2)?),
@@ -983,8 +986,12 @@ impl Store {
                     links: vec![],
                     verification_code: None,
                     link: nm_api::deep_link::url(r.get(0)?, r.get(23)?),
-                })
+                }))
             })?
+            .map(|row| row.map(|(sender, m)| {
+                senders.push(sender);
+                m
+            }))
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
         // Recipients of each message, in header order.
@@ -1040,8 +1047,41 @@ impl Store {
                 m.body_html = Some(crate::attachments::resolve_inline_images(html, images));
             }
         }
-        present_thread(&mut messages, &self.own_addresses(own)?);
+        let elsewhere = self.signatures_elsewhere(thread_id, &senders)?;
+        let elsewhere: Vec<(&str, &str)> = elsewhere.iter().map(|(a, t)| (a.as_str(), t.as_str())).collect();
+        present_thread(&mut messages, &self.own_addresses(own)?, &elsewhere);
         Ok((subject, messages))
+    }
+
+    /// Recent mails of the senders of a conversation, from outside it:
+    /// (sender address, text). Their closing lines tell a signature from
+    /// the sender's words when the sender writes once in the conversation
+    /// (`clean::clean_thread_with`, `docs/thread-display.md`).
+    ///
+    /// The latest `SIGNATURE_SAMPLES` mails with a body of each sender:
+    /// one may be a short answer without signature, or signed otherwise.
+    /// Read through the index on `from_address_id`; a sender of thousands
+    /// of mails (a newsletter) costs a sort of their rows, a few
+    /// milliseconds at most.
+    fn signatures_elsewhere(&self, thread_id: i64, senders: &[Option<i64>]) -> Result<Vec<(String, String)>> {
+        const SIGNATURE_SAMPLES: i64 = 3;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.from_addr, b.text_plain
+               FROM message m
+               JOIN message_body b ON b.message_id = m.id
+              WHERE m.from_address_id = ?1 AND m.thread_id IS NOT ?2
+                AND m.from_addr IS NOT NULL AND b.text_plain IS NOT NULL
+              ORDER BY m.date_received DESC
+              LIMIT ?3",
+        )?;
+        let distinct: BTreeSet<i64> = senders.iter().flatten().copied().collect();
+        let mut out = Vec::new();
+        for sender in distinct {
+            for row in stmt.query_map(params![sender, thread_id, SIGNATURE_SAMPLES], |r| Ok((r.get(0)?, r.get(1)?)))? {
+                out.push(row?);
+            }
+        }
+        Ok(out)
     }
 
     /// Full-text search, sorted by relevance. Each word typed is searched as
@@ -1394,10 +1434,13 @@ fn correspondent(mails: &[&ListMail], own: &BTreeSet<String>) -> Correspondent {
 /// segments of each message, messages folded by default, recipients only
 /// when they change — always for the user's own mails, whose recipients
 /// are the whole point (`own`, the addresses of the mailbox).
-fn present_thread(messages: &mut [MessageView], own: &BTreeSet<String>) {
+///
+/// `elsewhere`: recent mails of the same senders outside the conversation
+/// (`signatures_elsewhere`), for their signatures.
+fn present_thread(messages: &mut [MessageView], own: &BTreeSet<String>, elsewhere: &[(&str, &str)]) {
     let inputs: Vec<(Option<&str>, &str)> =
         messages.iter().map(|m| (m.from_addr.as_deref(), m.body_text.as_deref().unwrap_or(""))).collect();
-    let cleaned = crate::clean::clean_thread(&inputs);
+    let cleaned = crate::clean::clean_thread_with(&inputs, elsewhere);
     let last = messages.len().saturating_sub(1);
     // A mail alone in its conversation has no previous message to compare
     // with: its recipients are always shown (`ui.md`, "En-têtes allégés").
@@ -1418,6 +1461,7 @@ fn present_thread(messages: &mut [MessageView], own: &BTreeSet<String>) {
                 .collect();
             m.only_quotes = c.only_quotes;
             m.no_text = c.no_text;
+            mark_html_tail(m);
         }
         // Gmail's rule: the latest message and the unread ones are open; a
         // message that only quotes stays folded unless it is the latest.
@@ -1439,6 +1483,31 @@ fn present_thread(messages: &mut [MessageView], own: &BTreeSet<String>) {
                     Some(p) => *p != recipients,
                 });
         previous = Some(recipients);
+    }
+}
+
+/// Marks, in the HTML of `m`, what its text view hides at the end
+/// (`html_tail.rs`): a signature, a quoted history, from the first of them.
+/// The HTML view hides it then, even when the sender's app put no marker
+/// of its own on it (HEY's quotes, a signature pasted as a table). Nothing
+/// changes when its first words are not found as an element of its own.
+fn mark_html_tail(m: &mut MessageView) {
+    let Some(html) = m.body_html.as_deref() else { return };
+    // What the text view hides at the end: the segments after the last
+    // one it shows. The cut is at the first of them that can be found by
+    // its first words: a signature's (`signature_anchor`), or a quoted
+    // history's attribution. A signature too short to be found
+    // ("Lucille") stays in the HTML, and the cut is at the history.
+    let first_hidden = m.segments.iter().rposition(|s| !s.hidden).map_or(0, |v| v + 1);
+    let anchor = m.segments[first_hidden.min(m.segments.len())..].iter().find_map(|s| match s.kind.as_str() {
+        "signature" => crate::clean::signature_anchor(&s.text),
+        "quote_tail" => crate::clean::tail_attribution(&s.text),
+        _ => None,
+    });
+    let Some(anchor) = anchor else { return };
+    let visible: Vec<&str> = m.segments.iter().filter(|s| !s.hidden).map(|s| s.text.as_str()).collect();
+    if let Some(marked) = crate::html_tail::mark_tail(html, &anchor, &visible.join("\n")) {
+        m.body_html = Some(marked);
     }
 }
 

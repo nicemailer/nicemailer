@@ -1,0 +1,26 @@
+# A reply written in HEY quotes the mail it answers in a bare <blockquote>
+# under "On … wrote:", without any marker a mail app would recognize, and
+# leaves that mail's signature outside the quote. The core finds the
+# history from the text (clean.rs, fold_last_quote) and marks where it
+# begins in the HTML (html_tail.rs, data-nm-tail); the HTML reader hides it
+# from there (MailFrame.quoteHiding; docs/thread-display.md).
+# (fixtures/html-hey-quote.mbox and .config.toml: clean, in HTML.)
+expect theme = clean
+key @
+type fixture
+key ret
+key ;
+key a
+expect selected_subject = La Palme
+expect body_format = html
+# The reply, open as the latest message: what it says, without the history.
+expect html_text ~ Super bravo Lucille !
+expect html_text !~ wrote:
+expect html_text !~ promesse de vente
+expect html_text !~ a écrit
+snap html-hey-quote
+# T shows everything, the history too.
+key T
+expect show_all = true
+expect html_text ~ wrote:
+expect html_text ~ Voici la promesse de vente signée ce matin.

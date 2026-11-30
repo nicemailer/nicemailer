@@ -169,3 +169,145 @@ Personne en To ni en Cc.
     );
     assert!(!t[0].show_recipients);
 }
+
+/// A HEY reply (nicemailer://m/22444dae0bd7): the mail it answers is quoted
+/// in a bare `<blockquote>` under `<div>On … wrote:</div>`, that mail's
+/// signature left outside the quote, the older history under it. The text
+/// view hides everything from the attribution down; the HTML gets the
+/// core's marker on the attribution's `<div>` (`html_tail.rs`), so that the
+/// HTML view hides the same.
+const HEY: &str = "From p Thu Jul 23 18:00:00 2026
+From: Tremble <tremble@x.org>
+To: me@x.org
+Subject: La Palme
+Message-ID: <1@x>
+Content-Type: text/plain; charset=utf-8
+
+Coucou Lucille
+Bravo pour cette etape et merci beaucoup.
+
+Tremble
+Architecte
+12 rue des Tilleuls, Lyon 69003
+
+From me Thu Jul 23 19:00:00 2026
+From: me@x.org
+To: tremble@x.org
+Subject: Re: La Palme
+Message-ID: <2@x>
+In-Reply-To: <1@x>
+Content-Type: multipart/alternative; boundary=\"B\"
+
+--B
+Content-Type: text/plain; charset=utf-8
+
+Super bravo Lucille !
+Merci
+
+On July 23, 2026, \"Tremble\" <tremble@x.org> wrote:
+> Coucou Lucille
+> Bravo pour cette etape et merci beaucoup.
+
+Tremble
+Architecte
+12 rue des Tilleuls, Lyon 69003
+
+> Le jeu. 23 juil. 2026 a 16:25, Lucille <p@x.org> a ecrit :
+> > Voici la promesse de vente.
+--B
+Content-Type: text/html; charset=utf-8
+
+<div class=\"trix-content\"><div>Super bravo Lucille !<br>Merci<br><br></div><div>On July 23, 2026, \"Tremble\" &lt;tremble@x.org&gt; wrote:</div><blockquote>Coucou Lucille<br>Bravo pour cette etape et merci beaucoup.</blockquote><div><table><tr><td>Tremble<br>Architecte<br>12 rue des Tilleuls, Lyon 69003</td></tr></table></div><blockquote>Le jeu. 23 juil. 2026 a 16:25, Lucille &lt;p@x.org&gt; a ecrit :<blockquote>Voici la promesse de vente.</blockquote></blockquote></div>
+--B--
+";
+
+#[test]
+fn a_hey_reply_hides_its_history_in_text_and_in_html() {
+    let t = thread_of(HEY);
+    assert_eq!(t.len(), 2);
+    assert_eq!(kinds(&t[1]), vec![("text", false), ("quote_tail", true)]);
+    assert_eq!(t[1].segments[0].text, "Super bravo Lucille !\nMerci");
+    let html = t[1].body_html.as_deref().unwrap();
+    assert!(html.contains("<div data-nm-tail>On July 23, 2026"), "{html}");
+    assert_eq!(html.matches("data-nm-tail").count(), 1);
+    // The first mail has no history: its HTML is left as it is.
+    assert!(t[0].body_html.as_deref().is_none_or(|h| !h.contains("data-nm-tail")));
+}
+
+/// nicemailer://m/b00b99e7351c: Tremble writes once in the conversation,
+/// with the signature of all his mails (a logo, his offices). His mail in
+/// another conversation tells it is one: hidden in the text, and marked
+/// in the HTML, where it is a table without any marker.
+const SIGNED: &str = "From p Thu Jul 23 16:00:00 2026
+From: Lucille <p@x.org>
+To: me@x.org, tremble@x.org
+Subject: Promesse
+Message-ID: <10@x>
+Content-Type: text/plain; charset=utf-8
+
+Voici la promesse de vente signee ce matin.
+
+From tremble Thu Jul 23 17:00:00 2026
+From: Tremble <tremble@x.org>
+To: p@x.org
+Cc: me@x.org
+Subject: Re: Promesse
+Message-ID: <11@x>
+In-Reply-To: <10@x>
+Content-Type: multipart/alternative; boundary=\"S\"
+
+--S
+Content-Type: text/plain; charset=utf-8
+
+Coucou Lucille
+Bravo pour cette etape.
+
+
+
+[image: https://www.tremble.example] <https://www.tremble.example>
+
+Tremble
+Architecte
+
+12 rue des Tilleuls, Lyon 69003
+<https://maps.example/82>
+
+Merci de votre confiance.
+--S
+Content-Type: text/html; charset=utf-8
+
+<div>Coucou Lucille<br>Bravo pour cette etape.</div><br><table><tr><td><img alt=\"logo\" src=\"cid:logo\"></td><td><p>Tremble<br>Architecte</p><p><a href=\"https://maps.example/82\">12 rue des Tilleuls, Lyon 69003</a></p><p>Merci de votre confiance.</p></td></tr></table>
+--S--
+
+From tremble Mon Jun  1 10:00:00 2026
+From: Tremble <tremble@x.org>
+To: me@x.org
+Subject: Plans
+Message-ID: <20@x>
+Content-Type: text/plain; charset=utf-8
+
+Voici les plans.
+
+
+
+[image: photo] <https://www.tremble.example/>
+
+Tremble
+Architecte
+
+
+12 rue des Tilleuls, Lyon 69003
+<https://maps.example/82>
+
+Merci de votre confiance.
+";
+
+#[test]
+fn a_signature_known_from_other_conversations_is_hidden_in_text_and_html() {
+    let t = thread_of(SIGNED);
+    assert_eq!(t.len(), 2, "the conversation of the first message only");
+    assert_eq!(kinds(&t[1]), vec![("text", false), ("signature", true)]);
+    assert_eq!(t[1].segments[0].text, "Coucou Lucille\nBravo pour cette etape.");
+    let html = t[1].body_html.as_deref().unwrap();
+    assert!(html.contains("<br><table data-nm-tail>"), "{html}");
+}

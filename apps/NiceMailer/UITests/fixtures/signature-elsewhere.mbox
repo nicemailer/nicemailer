@@ -1,0 +1,74 @@
+From p Tue Nov 10 16:00:00 2026
+From: Lucille <lucille@example.org>
+To: me@example.com, tremble@example.org
+Subject: Promesse de vente
+Date: Tue, 10 Nov 2026 16:00:00 +0100
+Message-ID: <sigelse1@example.org>
+Content-Type: multipart/alternative; boundary="P"
+
+--P
+Content-Type: text/plain; charset=utf-8
+
+Voici la promesse de vente signée ce matin.
+--P
+Content-Type: text/html; charset=utf-8
+
+<div>Voici la promesse de vente signée ce matin.</div>
+--P--
+
+From tremble Tue Nov 10 17:00:00 2026
+From: Tremble <tremble@example.org>
+To: lucille@example.org
+Cc: me@example.com
+Subject: Re: Promesse de vente
+Date: Tue, 10 Nov 2026 17:00:00 +0100
+Message-ID: <sigelse2@example.org>
+In-Reply-To: <sigelse1@example.org>
+References: <sigelse1@example.org>
+Content-Type: multipart/alternative; boundary="S"
+
+--S
+Content-Type: text/plain; charset=utf-8
+
+Coucou Lucille
+Bravo pour cette étape et merci beaucoup.
+
+
+
+[image: https://www.tremble.example] <https://www.tremble.example>
+
+Tremble
+Architecte
+
+12 rue des Tilleuls, Lyon 69003
+<https://maps.example/82>
+
+Merci de votre confiance, nous travaillons pour vos désirs.
+--S
+Content-Type: text/html; charset=utf-8
+
+<div>Coucou Lucille<br>Bravo pour cette étape et merci beaucoup.</div><br><table><tr><td><p>Tremble<br>Architecte</p><p><a href="https://maps.example/82">12 rue des Tilleuls, Lyon 69003</a></p><p>Merci de votre confiance, nous travaillons pour vos désirs.</p></td></tr></table>
+--S--
+
+From tremble Mon Jun  1 10:00:00 2026
+From: Tremble <tremble@example.org>
+To: me@example.com
+Subject: Plans du rez-de-chaussée
+Date: Mon, 01 Jun 2026 10:00:00 +0200
+Message-ID: <sigelse3@example.org>
+Content-Type: text/plain; charset=utf-8
+
+Voici les plans.
+
+
+
+[image: photo] <https://www.tremble.example/>
+
+Tremble
+Architecte
+
+
+12 rue des Tilleuls, Lyon 69003
+<https://maps.example/82>
+
+Merci de votre confiance, nous travaillons pour vos désirs.

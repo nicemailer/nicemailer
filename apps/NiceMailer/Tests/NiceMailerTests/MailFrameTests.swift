@@ -86,6 +86,25 @@ struct MailFrameTests {
         #expect(shown?.contains("Ancien texte cité.") == true)
     }
 
+    /// The core's marker (`html_tail.rs`) on a HEY reply: the element that
+    /// opens the history is hidden, and everything after it, at its level
+    /// and at the level of each element that holds it; what comes before
+    /// stays. `T` shows it all.
+    @Test func theCoresTailMarkerHidesTheRestOfTheMessage() async throws {
+        let body = """
+        <div class="trix-content"><div>Super bravo !<br>Merci</div>\
+        <section><div data-nm-tail>On July 23, P wrote:</div><blockquote>Coucou</blockquote>\
+        <div><table><tr><td>Signature de P</td></tr></table></div></section>\
+        <blockquote>Le jeu. 23 juil., P a écrit :<blockquote>Plus ancien</blockquote></blockquote></div>
+        """
+        let page = "<html><body>" + MailFrame.wrap(body, base: MailFrame.baseStyle(hiding: MailFrame.quoteHiding))
+            + MailFrame.wrap(body, base: MailFrame.baseStyle(hiding: "")) + "</body></html>"
+        let view = try await load(page)
+        let js = "[...document.querySelectorAll('.nm-msg')].map(h => h.shadowRoot.querySelector('.nm-body').innerText.replace(/\\s+/g, ' ').trim()).join('|')"
+        let result = try await view.evaluateJavaScript(js) as? String
+        #expect(result == "Super bravo ! Merci|Super bravo ! Merci On July 23, P wrote: Coucou Signature de P Le jeu. 23 juil., P a écrit : Plus ancien")
+    }
+
     /// A mail written for a page of its own sets `body { height: 100% }`
     /// (Mailchimp templates, rewritten `.nm-body` by the core). The reader's
     /// page has no doctype: in quirks mode a percentage height whose parent

@@ -51,6 +51,7 @@ pub mod drafts;
 pub mod css;
 pub mod encoded_words;
 pub mod gc;
+pub mod html_tail;
 pub mod html_text;
 pub mod import;
 pub mod inspect;

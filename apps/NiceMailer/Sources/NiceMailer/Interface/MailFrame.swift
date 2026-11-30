@@ -65,8 +65,16 @@ enum MailFrame {
     /// The `:has(> …)` selector (WebKit since macOS 13) looks at direct
     /// children only, so that a `<div>` holding the sender's text and,
     /// deeper, a real quote with its attribution is not hidden whole.
+    ///
+    /// `data-nm-tail` is the core's own marker (`html_tail.rs`): the
+    /// element where the quoted history the text view hides begins, found
+    /// by its attribution line, for the apps that mark nothing (HEY's bare
+    /// `<blockquote>`). That element is hidden, then whatever follows it:
+    /// its next siblings (`~ *`), and the next siblings of each element
+    /// that holds it (`:has(…) ~ *`), up to the end of the message.
     static let quoteHiding = """
         blockquote.gmail_quote, .gmail_quote:has(> .gmail_attr), .gmail_signature,
+        [data-nm-tail], [data-nm-tail] ~ *, :has([data-nm-tail]) ~ *,
         .moz-cite-prefix, .moz-signature, blockquote[type=cite],
         #nm-divRplyFwdMsg, #nm-divRplyFwdMsg ~ *, hr:has(+ #nm-divRplyFwdMsg), #nm-appendonsend ~ * { display: none; }
         """
