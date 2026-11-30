@@ -4,6 +4,9 @@
 # mail, and `fixture`, the archive account, both sending with the fake
 # network); the choice is kept in the draft and the mail leaves from it.
 expect folder = Inbox
+# `r` answers the open mail: wait for the reader to show it, or under
+# the load of the whole run the key comes before it and does nothing.
+expect reader_subject != 
 key r
 expect composing = true
 expect compose_from_account = perso

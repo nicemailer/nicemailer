@@ -6,6 +6,8 @@
 # UI tests sends nothing anywhere (NICEMAILER_FAKE_NETWORK).
 expect folder = Inbox
 expect composing = false
+# `r` answers the open mail: wait for the reader to show it first.
+expect reader_subject != 
 key r
 expect composing = true
 expect mode = EDT
