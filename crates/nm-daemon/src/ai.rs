@@ -674,9 +674,9 @@ async fn mail_inputs(
     // accounts in the database (an archive account imported from an mbox
     // is in the database only).
     let declared = crate::drafts::declared_addresses(core);
-    let (messages, own) = with_reader(core, move |st| {
+    let (messages, own, title) = with_reader(core, move |st| {
         let (_, messages) = st.get_thread(thread_id, &declared)?;
-        Ok((messages, own_addresses(st, declared)?))
+        Ok((messages, own_addresses(st, declared)?, st.thread_title(thread_id)?))
     })
     .await?;
     let is_mine = |m: &MessageView| m.from_addr.as_deref().is_some_and(|a| own.contains(&a.to_lowercase()));
@@ -695,7 +695,9 @@ async fn mail_inputs(
     if message.body_text.is_none() {
         return Err(ai_error(AiError::BadInput(reason::AI_MAIL_DOWNLOADING.into())));
     }
-    let mail = mail_of(message, is_mine(message));
+    // The private title goes with the headers of the mail read (`ui.md`,
+    // "Titre privé d'une conversation"): what the user thinks it is about.
+    let mail = Mail { thread_title: title, ..mail_of(message, is_mine(message)) };
     let findings = findings(message);
     let mut sections = Vec::new();
     for input in &prompt.inputs {
@@ -871,7 +873,7 @@ async fn items(core: &Arc<Core>, threads: Vec<i64>) -> Result<Vec<nm_ai::message
             let addr = m.from_addr.clone().unwrap_or_default().to_lowercase();
             out.push(nm_ai::message::Item {
                 thread_id: t,
-                mail: mail_of(m, is_mine(m)),
+                mail: Mail { thread_title: st.thread_title(t)?, ..mail_of(m, is_mine(m)) },
                 auth: m.auth_result.clone(),
                 findings: findings(m),
                 sender: sender_history(st, &addr)?.into_iter().skip(1).collect(),
@@ -1059,6 +1061,8 @@ fn mail_of(m: &MessageView, mine: bool) -> Mail {
             nm_core::compose::rfc5322_date(at, local_offset(at))
         },
         subject: m.subject.clone(),
+        // Set by the callers that read a received mail, never for a draft.
+        thread_title: None,
         text,
         attachments: m.attachments.iter().map(|a| a.filename.clone().unwrap_or_else(|| a.mime_type.clone())).collect(),
         mine,

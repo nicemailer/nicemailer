@@ -136,6 +136,7 @@ fn refusal(m: &str) -> nm_api::Why {
         | method::SET_THREAD_SEEN
         | method::SET_THREAD_FLAGGED
         | method::TAG_THREAD
+        | method::RENAME_THREAD
         | method::UNDO => reason::AGENT_CANNOT_FILE.into(),
         method::UNSUBSCRIBE => reason::AGENT_CANNOT_UNSUBSCRIBE.into(),
         method::SET_PASSWORD => reason::AGENT_CANNOT_SET_PASSWORD.into(),

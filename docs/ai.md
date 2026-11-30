@@ -114,7 +114,7 @@ The prompts of one mail take `thread_id` (and `message_id` for a mail of it; abs
 | Input | What the model gets |
 | --- | --- |
 | `message.text` | What the sender wrote: interleaved quotes marked `> `, the quoted history at the end and the copies of earlier mails left out (`docs/thread-display.md`); 16,000 characters at most, `[…]` when cut |
-| `message.headers` | From, Reply-To when there is one, To, Cc, the date (at the mail's own offset of this Mac's time zone: a mail of June is in summer time), Subject, the files attached |
+| `message.headers` | From, Reply-To when there is one, To, Cc, the date (at the mail's own offset of this Mac's time zone: a mail of June is in summer time), Subject, the private title of the conversation when it has one (with the rule never to write it in a mail; never given to the inputs of a draft, [thread-titles.md](thread-titles.md)), the files attached |
 | `thread.text` | Every mail, oldest first, each as above and cut at 3,500 characters, the user's marked "(the user)"; beyond 16,000 in all, the oldest are left out and the section says how many |
 | `message.auth` | The authentication verdict, and what the core found: a failed authentication, a link whose text names another site than it opens (organizational domains compared, `nm_store::auth`), a link to a bare IP address |
 | `sender.history` | The decision on the address and on its domain, the mails received from it, whether the user wrote to it, person or robot |

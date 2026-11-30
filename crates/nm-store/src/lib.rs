@@ -83,6 +83,7 @@ pub mod setup;
 pub mod spool;
 mod sql_log;
 pub mod sync;
+pub mod thread_title;
 
 // `BTreeSet` is a sorted set without duplicates. It is used instead of
 // `HashSet` so that iteration order is deterministic (events are emitted in
@@ -132,7 +133,11 @@ pub use rusqlite;
 ///     decomposed (NFD, as macOS writes file names) or on uppercase letters.
 /// 19: the Last word attributes (`ui.md`, "Dernier mot"): `own_address`,
 ///     the mailbox's addresses, and `thread.last_is_mine`.
-pub const SCHEMA_VERSION: i64 = 19;
+/// 20: the private title of a thread (`ui.md`, "Titre privé d'une
+///     conversation"): `thread.custom_subject` and its folded copy
+///     `thread.custom_subject_norm`, with a partial index on the threads
+///     that have one.
+pub const SCHEMA_VERSION: i64 = 20;
 
 /// Full text of the schema, at the latest version. `include_str!` reads the
 /// file at compile time and embeds it in the binary as a `&'static str`; the

@@ -161,6 +161,7 @@ pub fn conversation_row(t: &ThreadSummary, folders: &[FolderView], accounts: &[A
     Obj::new()
         .num("id", t.id)
         .str("subject", &t.subject)
+        .opt("private_title", t.custom_subject.clone())
         .str("with", with)
         .str("date", iso(t.date_last_received))
         .num("messages", t.message_count)
@@ -186,6 +187,7 @@ pub fn search_hit(h: &SearchHit) -> Value {
         .val("thread_id", h.thread_id.map(Value::from).unwrap_or(Value::Null))
         .opt("folder", h.folder_role.as_ref().map(role_name))
         .str("subject", &h.subject)
+        .opt("private_title", h.custom_subject.clone())
         .str("from", person(h.from_name.as_deref(), h.from_addr.as_deref()))
         .str("date", iso(h.date_received))
         .str("excerpt", &h.highlight)
@@ -331,6 +333,7 @@ pub fn conversation(t: &ThreadView, quoted: bool, message_chars: usize, response
     Obj::new()
         .num("thread_id", t.id)
         .str("subject", &t.subject)
+        .opt("private_title", t.custom_subject.clone())
         .val("messages", Value::Array(messages))
         .flag("truncated", truncated)
         .done()
@@ -432,7 +435,7 @@ mod tests {
     }
 
     fn thread(messages: Vec<MessageView>) -> ThreadView {
-        ThreadView { id: 7, subject: "Devis".into(), messages, tags: vec![], correspondent: None, correspondent_groups: vec![], as_of: Position { epoch: "e".into(), seq: 0 } }
+        ThreadView { id: 7, subject: "Devis".into(), custom_subject: None, messages, tags: vec![], correspondent: None, correspondent_groups: vec![], as_of: Position { epoch: "e".into(), seq: 0 } }
     }
 
     #[test]

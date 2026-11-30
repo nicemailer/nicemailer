@@ -17,8 +17,9 @@ use rusqlite::{OptionalExtension, Row, params};
 use crate::{Result, Store, StoreError};
 
 /// A row of a list query: (thread id, subject, last received, last
-/// modified, message count, unread count, folder code, account).
-type ListRow = (i64, String, i64, i64, i64, i64, Option<String>, i64);
+/// modified, message count, unread count, folder code, account, private
+/// title).
+type ListRow = (i64, String, i64, i64, i64, i64, Option<String>, i64, Option<String>);
 
 /// The mails of a thread, oldest first, with the role of their folder: the
 /// details of a list row (`thread_summary`). Found through
@@ -487,7 +488,9 @@ impl Store {
 
     /// Runs a list query and reads its rows.
     fn list_rows(&self, sql: &str, values: Vec<Value>) -> Result<Vec<ListRow>> {
-        let map = |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?));
+        let map = |r: &Row| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
+        };
         Ok(self.conn.prepare_cached(sql)?.query_map(rusqlite::params_from_iter(values), map)?.collect::<std::result::Result<_, _>>()?)
     }
 
@@ -519,8 +522,10 @@ impl Store {
                 Some(x) => x,
                 None => self.own_folder(&row, &role_folders)?,
             };
-            let (thread_id, subject, received, modified, count, unread, _, _) = row;
-            items.push(self.thread_summary(thread_id, folder_id, role, subject, (received, modified), count, unread, &own)?);
+            let (thread_id, subject, received, modified, count, unread, _, _, custom) = row;
+            let mut summary = self.thread_summary(thread_id, folder_id, role, subject, (received, modified), count, unread, &own)?;
+            summary.custom_subject = custom;
+            items.push(summary);
         }
         let next_cursor = if has_more {
             items.last().map(|t| {
@@ -801,6 +806,8 @@ impl Store {
         Ok(ThreadSummary {
             id: thread_id,
             subject,
+            // Read with the row of the list (`ListRow`), set by the caller.
+            custom_subject: None,
             participants,
             correspondent,
             correspondent_kind,
@@ -1067,7 +1074,8 @@ impl Store {
         // tokens. `rank` is FTS5's relevance score (BM25), lower is better.
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT m.id, m.thread_id, m.folder_id, f.role, m.subject, m.from_name, m.from_addr,
-                    m.date_received, snippet(message_fts, -1, '[', ']', '…', 12)
+                    m.date_received, snippet(message_fts, -1, '[', ']', '…', 12),
+                    (SELECT custom_subject FROM thread WHERE id = m.thread_id)
                FROM message_fts
                JOIN message m ON m.id = message_fts.rowid
                JOIN folder f ON f.id = m.folder_id
@@ -1075,23 +1083,74 @@ impl Store {
               ORDER BY rank
               LIMIT ?2"
         ))?;
-        let hits = stmt
-            .query_map(rusqlite::params_from_iter(values), |r| {
-                Ok(SearchHit {
-                    message_id: r.get(0)?,
-                    thread_id: r.get(1)?,
-                    folder_id: r.get(2)?,
-                    folder_role: role_of(r.get(3)?),
-                    subject: r.get(4)?,
-                    from_name: r.get(5)?,
-                    from_addr: r.get(6)?,
-                    date_received: r.get(7)?,
-                    highlight: r.get(8)?,
-                })
-            })?
+        let found = stmt
+            .query_map(rusqlite::params_from_iter(values), search_hit)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        // The conversations whose private title holds every word (`ui.md`,
+        // "Titre privé d'une conversation") come first: the user typed the
+        // name they gave it. Each is its latest mail, the one the list
+        // opens on; its excerpt is the title. A mail the index found too
+        // is not given twice.
+        let mut hits = self.titled_hits(query, limit)?;
+        for h in found {
+            if hits.len() >= limit as usize {
+                break;
+            }
+            if !hits.iter().any(|t| t.message_id == h.message_id) {
+                hits.push(h);
+            }
+        }
+        Ok(hits)
+    }
+
+    /// The hits of `search` found by the private title of their thread: the
+    /// latest mail of each thread whose title holds every word typed,
+    /// latest first, `limit` at most.
+    fn titled_hits(&self, query: &str, limit: u32) -> Result<Vec<SearchHit>> {
+        let (wanted, _) = fts_words(query);
+        let mut values: Vec<Value> = vec![Value::Integer(i64::from(limit))];
+        let mut bind = |v: Value| {
+            values.push(v);
+            format!("?{}", values.len())
+        };
+        let Some(titled) = titled_threads(&wanted, true, &mut bind) else { return Ok(vec![]) };
+        // The latest mail of each thread, by `idx_message_thread`.
+        let sql = format!(
+            "SELECT m.id, m.thread_id, m.folder_id, f.role, m.subject, m.from_name, m.from_addr,
+                    m.date_received, t.custom_subject, t.custom_subject
+               FROM thread t
+               JOIN message m ON m.id = (SELECT id FROM message WHERE thread_id = t.id
+                                          ORDER BY date_received DESC, id DESC LIMIT 1)
+               JOIN folder f ON f.id = m.folder_id
+              WHERE t.id IN ({titled})
+              ORDER BY t.date_last_received DESC, t.id DESC
+              LIMIT ?1"
+        );
+        let hits = self
+            .conn
+            .prepare_cached(&sql)?
+            .query_map(rusqlite::params_from_iter(values), search_hit)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(hits)
     }
+}
+
+/// A row of the search queries: message id, thread, folder and its role,
+/// subject, sender name and address, date, excerpt, private title of the
+/// thread.
+fn search_hit(r: &Row) -> rusqlite::Result<SearchHit> {
+    Ok(SearchHit {
+        message_id: r.get(0)?,
+        thread_id: r.get(1)?,
+        folder_id: r.get(2)?,
+        folder_role: role_of(r.get(3)?),
+        subject: r.get(4)?,
+        from_name: r.get(5)?,
+        from_addr: r.get(6)?,
+        date_received: r.get(7)?,
+        highlight: r.get(8)?,
+        custom_subject: r.get(9)?,
+    })
 }
 
 /// The list query of a scope and its parameters: the threads of `scope`
@@ -1135,7 +1194,7 @@ fn list_query(
     };
     let mut sql = format!(
         "SELECT t.id, t.subject, t.date_last_received, t.date_last_modified, t.message_count, t.unread_count,
-                t.folder, t.account_id
+                t.folder, t.account_id, t.custom_subject
            FROM thread t{indexed} WHERE {}",
         scope.condition()
     );
@@ -1533,6 +1592,39 @@ impl<'a> Target<'a> {
 /// every wanted word, and no message holding an excluded word. Each part
 /// runs its full-text query once (not correlated), whatever the number of
 /// threads.
+/// The threads whose private title (`thread.custom_subject_norm`, `ui.md`,
+/// "Titre privé d'une conversation") holds every word of `words` (`all`)
+/// or one of them: a `SELECT id FROM thread` to put in a set.
+///
+/// The words are folded as the title is (`nm_api::fold_name`: no case, no
+/// accent, like the full-text index) and looked for anywhere in it with
+/// `LIKE`, `%` and `_` escaped. The partial index `idx_thread_custom_subject`
+/// holds only the threads that have a title, a few dozen: the set costs a
+/// walk of those, never of the table. `None` without words.
+pub(crate) fn titled_threads(words: &[String], all: bool, bind: &mut dyn FnMut(Value) -> String) -> Option<String> {
+    if words.is_empty() {
+        return None;
+    }
+    let likes: Vec<String> = words
+        .iter()
+        .map(|w| {
+            let folded = nm_api::fold_name(w).replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+            format!("custom_subject_norm LIKE {} ESCAPE '\\'", bind(Value::Text(format!("%{folded}%"))))
+        })
+        .collect();
+    let join = if all { " AND " } else { " OR " };
+    Some(format!(
+        "SELECT id FROM thread INDEXED BY idx_thread_custom_subject
+          WHERE custom_subject_norm IS NOT NULL AND ({})",
+        likes.join(join)
+    ))
+}
+
+/// A text criterion (`/`, Text…, Subject…) on the threads of a list: a
+/// thread is kept when one of its mails holds every wanted word (the
+/// full-text index), or when its private title does (`titled_threads`);
+/// it is left out when a mail or its title holds an excluded word. Every
+/// column filter covers the subject, so the title counts for the three.
 fn text_clause(query: &str, columns: &str, thread: &str, bind: &mut dyn FnMut(Value) -> String) -> String {
     let (wanted, excluded) = fts_words(query);
     let mut sql = String::new();
@@ -1551,7 +1643,13 @@ fn text_clause(query: &str, columns: &str, thread: &str, bind: &mut dyn FnMut(Va
         for w in wanted.iter().filter(|w| is_literal(w)) {
             set.push_str(&format!(" AND {}", literal_condition(w, columns, bind)));
         }
+        if let Some(titled) = titled_threads(&wanted, true, bind) {
+            set = format!("{set} UNION {titled}");
+        }
         sql.push_str(&format!(" AND {thread} IN ({set})"));
+    }
+    if let Some(titled) = titled_threads(&excluded, false, bind) {
+        sql.push_str(&format!(" AND {thread} NOT IN ({titled})"));
     }
     // Any excluded word leaves the thread out. The plain words are OR-ed in
     // one query; each literal one has its own, confirmed as written.

@@ -351,7 +351,18 @@ fn filter_sql(f: &ThreadFilter, tags: &crate::queries::TagIds, m: &str, bind: &m
                 for w in wanted.iter().filter(|w| is_literal(w)) {
                     set.push_str(&format!(" AND {}", literal_condition(w, columns, bind)));
                 }
-                sql.push_str(&member(true, &set));
+                // Or the private title of the mail's thread holds the words
+                // (`ui.md`, "Titre privé d'une conversation"): the Files
+                // screen keeps the perimeter of the list it comes from.
+                match crate::queries::titled_threads(&wanted, true, bind) {
+                    Some(titled) => sql.push_str(&format!(
+                        " AND ({m}.id IN ({set}) OR coalesce({m}.thread_id, 0) IN ({titled}))"
+                    )),
+                    None => sql.push_str(&member(true, &set)),
+                }
+            }
+            if let Some(titled) = crate::queries::titled_threads(&excluded, false, bind) {
+                sql.push_str(&format!(" AND coalesce({m}.thread_id, 0) NOT IN ({titled})"));
             }
             let (literal, plain): (Vec<&String>, Vec<&String>) = excluded.iter().partition(|w| is_literal(w));
             if !plain.is_empty() {
@@ -815,12 +826,15 @@ impl Store {
         // every column of every row of the perimeter before sorting, and
         // these two lookups on each of the user's mails cost more than the
         // sort. `MATERIALIZED` keeps SQLite from merging the page into the
-        // outer query, which would bring them back inside.
+        // outer query, which would bring them back inside. The private title
+        // of the thread (`ui.md`, "Titre privé d'une conversation") is read
+        // the same way: one primary-key lookup per row of the page.
         let sql = format!(
             "WITH page AS MATERIALIZED ({sql})
              SELECT page.*,
                     CASE WHEN page.sent THEN {} END,
-                    CASE WHEN page.sent THEN {} END
+                    CASE WHEN page.sent THEN {} END,
+                    (SELECT custom_subject FROM thread WHERE id = page.thread_id)
                FROM page ORDER BY page.sort_key {dir}, page.aid {dir}",
             first_recipient_sql("page.mid", "nullif(trim(ra.name), '')"),
             first_recipient_sql("page.mid", "ra.addr"),
@@ -850,6 +864,7 @@ impl Store {
                 recipient_name: r.get(16)?,
                 recipient_address: r.get(17)?,
                 subject: r.get(12)?,
+                custom_subject: r.get(18)?,
                 link_key: r.get(13)?,
             };
             Ok((row, key))

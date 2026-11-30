@@ -69,6 +69,7 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | `move_threads` | The same for several threads in one request. | — |
 | `set_thread_seen` | Marks one or several threads as read or unread. | — |
 | `set_thread_flagged` | Flags or unflags one or several threads. | — |
+| `rename_thread` | Gives a thread a private title, shown instead of its subject in the lists, or takes it away (no `title`, or an empty one): 200 characters at most, on one line (`thread_title_invalid`). Local to this Mac, never written in a mail nor sent to the server; returns an undo token ([thread-titles.md](thread-titles.md)). Not allowed to the MCP agent. | `nicemailer thread rename <thread_id> <title>`, `--clear` to take it away |
 | `tag_thread` | Adds or removes a tag on every message of one or several threads. Creates the tag if needed. | — |
 | `list_tags` | The tags of an account, or of every account, with their message counts. | — |
 | `rename_tag` | Renames a tag in every account that has it. Only the displayed name changes, the IMAP keyword stays. Refuses a name another tag of the account has. | — |
@@ -76,7 +77,7 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | `unsubscribe` | Unsubscribes from a mailing list: in one click when the core can, otherwise returns the page or `mailto:` to open. | — |
 | `list_history` | The audit log, newest first, paginated (`specifications/tracabilite.md`); `since` (Unix time) and `sources` (`["mcp"]`: what AI agents did) filter it. | — |
 | `list_history_groups` | The audit log as the History screen shows it, newest first and paginated: the consecutive lines of one action make one group, with a stable code for what was done (`kind`) and what it was done with (`value`). Mails marked as read only with `include_read`; `sources` (`["cli", "tui"]`) keeps the actions of who did them; `first_id` and `last_id` give the lines of one group. | — |
-| `undo` | Undoes a move or a decision, from the token it returned. | `nicemailer undo <token>` |
+| `undo` | Undoes a move, a decision or a private title, from the token it returned. | `nicemailer undo <token>` |
 
 ## Screening, senders, groups, contacts
 
@@ -223,7 +224,7 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `reserved_to_people` | — | only the app, the TUI and the CLI can do this |
 | `reserved_to_app` | `method` | {method} is reserved to NiceMailer.app, which installs the updates |
 | `agent_cannot_send` | — | AI agents cannot send mail yet: the draft is in Drafts, where the user can review and send it from NiceMailer |
-| `agent_cannot_file` | — | AI agents cannot file mail yet (move, mark, flag, tag): ask the user to do it in NiceMailer |
+| `agent_cannot_file` | — | AI agents cannot file mail yet (move, mark, flag, tag, give a private title): ask the user to do it in NiceMailer |
 | `agent_cannot_unsubscribe` | — | unsubscribing sends a request to an address the sender chose, which confirms the mail was read: only the user can do it, in NiceMailer |
 | `agent_cannot_set_password` | — | passwords are given in NiceMailer only |
 | `agent_not_allowed` | `method` | {method} is not available to AI agents |
@@ -290,6 +291,7 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `move_refused` | `target`, `from` | {target} is not a target from {from} |
 | `confirmation_required` | `addr`, `verdict` | confirmation required: probable spoofing of {addr} (verdict {verdict}) |
 | `tag_name_invalid` | — | a tag name has 1 to 64 characters |
+| `thread_title_invalid` | — | a private title has at most 200 characters, on one line |
 | `tag_exists` | `tag` | the tag {tag} exists already |
 | `group_name_invalid` | — | a group name has 1 to 64 characters |
 | `group_exists` | `group` | the group {group} exists already |

@@ -64,6 +64,11 @@ pub mod method {
     pub const SET_THREAD_SEEN: &str = "set_thread_seen";
     /// Flags or unflags one or several threads.
     pub const SET_THREAD_FLAGGED: &str = "set_thread_flagged";
+    /// Gives a thread a private title shown instead of its subject in the
+    /// lists, or takes it away (`ui.md`, "Titre privé d'une
+    /// conversation"); returns an undo token. Local to the Mac: never
+    /// written in a mail, never sent to the server.
+    pub const RENAME_THREAD: &str = "rename_thread";
     /// Starts the import of an mbox file into an archive account; the work
     /// continues in the background and reports through `ImportProgress` and
     /// `ImportFinished` events.
@@ -458,7 +463,7 @@ pub mod reason {
         /// An AI agent may not send mail yet.
         AGENT_CANNOT_SEND = "agent_cannot_send": "AI agents cannot send mail yet: the draft is in Drafts, where the user can review and send it from NiceMailer";
         /// An AI agent may not file mail yet.
-        AGENT_CANNOT_FILE = "agent_cannot_file": "AI agents cannot file mail yet (move, mark, flag, tag): ask the user to do it in NiceMailer";
+        AGENT_CANNOT_FILE = "agent_cannot_file": "AI agents cannot file mail yet (move, mark, flag, tag, give a private title): ask the user to do it in NiceMailer";
         /// An AI agent may not unsubscribe: it confirms the mail was read.
         AGENT_CANNOT_UNSUBSCRIBE = "agent_cannot_unsubscribe": "unsubscribing sends a request to an address the sender chose, which confirms the mail was read: only the user can do it, in NiceMailer";
         /// An AI agent may not give a password.
@@ -623,6 +628,8 @@ pub mod reason {
 
         /// A tag name empty or over 64 characters.
         TAG_NAME_INVALID = "tag_name_invalid": "a tag name has 1 to 64 characters";
+        /// A private title over 200 characters, or with a line break.
+        THREAD_TITLE_INVALID = "thread_title_invalid": "a private title has at most 200 characters, on one line";
         /// Another tag has that name.
         TAG_EXISTS = "tag_exists": "the tag {tag} exists already";
         /// A group name empty or over 64 characters.
@@ -1453,6 +1460,10 @@ pub struct AttachmentRow {
     pub recipient_address: Option<String>,
     /// The subject of the message that carries the file.
     pub subject: String,
+    /// The private title of its thread, shown instead of `subject` in the
+    /// Subject column (`ui.md`, "Titre privé d'une conversation").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_subject: Option<String>,
     /// The deep-link key of the message (`nicemailer://m/<key>`), when it
     /// has one.
     pub link_key: Option<i64>,
@@ -1825,6 +1836,36 @@ pub struct SetThreadFlaggedParams {
     pub flagged: bool,
 }
 
+/// Parameters of `rename_thread`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenameThreadParams {
+    pub thread_id: i64,
+    /// The private title. `None`, or a text empty once trimmed, takes the
+    /// title away: the lists show the subject again.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+/// Most characters of a private title (`ui.md`, "Titre privé d'une
+/// conversation"): a list line, not a note.
+pub const THREAD_TITLE_MAX_CHARS: usize = 200;
+
+/// The private title to store for the text the user typed: trimmed,
+/// `None` when nothing is left (the title is taken away), `Err` when it is
+/// longer than [`THREAD_TITLE_MAX_CHARS`] or holds a line break (a list
+/// line has one line; a pasted paragraph is refused rather than joined).
+///
+/// One definition for the core and its tests; the app applies the same
+/// rule before sending, to say why rather than wait for the refusal.
+pub fn thread_title(text: &str) -> Result<Option<String>, Why> {
+    let t = text.trim();
+    if t.chars().any(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')) || t.chars().count() > THREAD_TITLE_MAX_CHARS {
+        return Err(reason::THREAD_TITLE_INVALID.into());
+    }
+    Ok((!t.is_empty()).then(|| t.to_string()))
+}
+
 /// The threads of a command: `thread_id` or `thread_ids`, exactly one.
 /// `None` when both or neither are given.
 pub fn thread_list(one: Option<i64>, several: Option<Vec<i64>>) -> Option<Vec<i64>> {
@@ -1878,7 +1919,15 @@ pub struct FolderList {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThreadSummary {
     pub id: i64,
+    /// The subject of the thread's first mail, as it was written. Always
+    /// this one, even when the user gave the thread a private title.
     pub subject: String,
+    /// The private title the user gave the thread (`rename_thread`), shown
+    /// instead of `subject` in the lists; `None` without one. It is the
+    /// user's alone: a client never writes it in a mail (reply, forward,
+    /// evidence PDF), which take `subject` or the mail's own.
+    #[serde(default)]
+    pub custom_subject: Option<String>,
     /// Names of the senders of the thread's messages, from oldest to
     /// newest, without duplicates. Like the counters, without the mails of
     /// Deleted, Junk and Banned unless the thread has only such mails.
@@ -2356,6 +2405,10 @@ pub struct SegmentView {
 pub struct ThreadView {
     pub id: i64,
     pub subject: String,
+    /// The private title of the thread (`ThreadSummary::custom_subject`):
+    /// the reader shows it small above the subject, which stays the mail's.
+    #[serde(default)]
+    pub custom_subject: Option<String>,
     /// Every message of the thread, across all folders, sorted by date.
     pub messages: Vec<MessageView>,
     /// Names of the thread's tags, sorted: shown in the header (`ui.md`,
@@ -2379,6 +2432,10 @@ pub struct SearchHit {
     pub folder_id: i64,
     pub folder_role: Option<FolderRole>,
     pub subject: String,
+    /// The private title of the message's thread, if it has one: a hit may
+    /// have been found by it (`search`).
+    #[serde(default)]
+    pub custom_subject: Option<String>,
     pub from_name: Option<String>,
     pub from_addr: Option<String>,
     pub date_received: i64,

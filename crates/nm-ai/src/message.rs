@@ -240,6 +240,18 @@ pub struct Mail {
     pub attachments: Vec<String>,
     /// Written by the user (from one of their addresses).
     pub mine: bool,
+    /// The private title the user gave the conversation (`ui.md`, "Titre
+    /// privé d'une conversation"), when it has one and the prompt reads a
+    /// mail received: it says what the user thinks the mail is about. Never
+    /// set for a draft's inputs, whose answer becomes a mail
+    /// (`replied_mail` in the daemon): the title must never reach one.
+    pub thread_title: Option<String>,
+}
+
+/// The line that gives the model the private title, with what it must not
+/// do with it: the title is the user's alone, never written in a mail.
+fn thread_title_line(title: &str) -> String {
+    format!("Private title (given by the user to this conversation, never part of any mail: do not write it in one): {title}")
 }
 
 /// Size limits of the inputs, in characters (`ia.md`, section 5, "Entrées").
@@ -277,6 +289,9 @@ pub fn message_headers(m: &Mail) -> String {
     }
     lines.push(format!("Date: {}", m.date));
     lines.push(format!("Subject: {}", m.subject));
+    if let Some(t) = &m.thread_title {
+        lines.push(thread_title_line(t));
+    }
     lines.push(format!(
         "Attachments: {}",
         if m.attachments.is_empty() {
@@ -437,6 +452,9 @@ pub fn selection_items(items: &[Item]) -> String {
                 format!("Date: {}", i.mail.date),
                 format!("Authentication: {}", i.auth),
             ];
+            if let Some(t) = &i.mail.thread_title {
+                lines.insert(3, thread_title_line(t));
+            }
             lines.extend(
                 i.findings
                     .iter()
@@ -588,6 +606,19 @@ mod mail_tests {
             text: text.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_private_title_is_given_with_its_rule() {
+        let mut m = mail("Alice <a@x.fr>", "Hi");
+        assert!(!message_headers(&m).contains("Private title"));
+        m.thread_title = Some("Pay the invoice".into());
+        let h = message_headers(&m);
+        assert!(h.contains("Subject: Plan\nPrivate title (given by the user"), "{h}");
+        assert!(h.contains("never part of any mail: do not write it in one): Pay the invoice"), "{h}");
+        let item = Item { thread_id: 3, mail: m, auth: "pass".into(), findings: vec![], sender: vec![] };
+        let s = selection_items(&[item]);
+        assert!(s.contains("Subject: Plan\nPrivate title"), "{s}");
     }
 
     #[test]

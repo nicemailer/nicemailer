@@ -719,6 +719,12 @@ final class AppModel {
     var selectedFolder: FolderView? { folders.first { $0.id == selectedFolderId } }
     var selectedThread: ThreadSummary? { threads.first { $0.id == selectedThreadId } }
 
+    /// The open conversation with another private title (`renameThread`):
+    /// here, because only this file may set `openThread`.
+    func retitleOpenThread(_ id: Int, _ title: String?) {
+        if openThread?.id == id { openThread?.customSubject = title }
+    }
+
     /// Where requests go: the socket connection, or a fake in tests.
     private var client: (any CoreCalling)?
     /// The socket connection itself, for its event stream and to close it.

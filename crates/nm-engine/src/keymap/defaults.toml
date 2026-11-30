@@ -47,6 +47,7 @@ U = "mail.mark_seen"                          # mark as read
 I = "mail.toggle_flag"                          # flag
 t = "picker.tag"                              # add / remove a tag
 g = "picker.group"                            # add / remove a group
+"ctrl-r" = "mail.rename"                      # private title of the conversation
 s = "menu.save"                               # save
 "cmd-u" = "mail.unsubscribe"                  # unsubscribe from the list
 r = "compose.reply_all"                       # reply to all

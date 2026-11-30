@@ -1579,8 +1579,7 @@ private struct ThreadRow: View {
             // The subject takes the remaining width; tags follow it and are
             // cut first.
             HStack(spacing: layout.char) {
-                Text(thread.subject.isEmpty ? L("(no subject)") : thread.subject).layoutPriority(1)
-                    .foregroundStyle(Look.ink(Palette.text, selected: on))
+                ThreadSubjectText(thread: thread, on: on).layoutPriority(1)
                 ForEach(thread.tags, id: \.self) { Text("#\($0)").foregroundStyle(Look.ink(Palette.accentText, selected: on)) }
                 Spacer(minLength: 0)
             }
@@ -1692,6 +1691,11 @@ private struct DraftClickLayer: View {
 /// when the subject is not cut.
 struct ReaderTitleBar<Controls: View>: View {
     let subject: String
+    /// The private title of the conversation (`ui.md`, "Titre privé d'une
+    /// conversation"), small and muted above the subject, which stays the
+    /// mail's: the reader shows what was written. Nil without one, and
+    /// always in a reply.
+    var privateTitle: String? = nil
     /// The thread's tags and the groups of the person it is with, after
     /// the subject (`ui.md`, "Tags et groupes dans l'en-tête"); none while
     /// a reply is written.
@@ -1715,22 +1719,9 @@ struct ReaderTitleBar<Controls: View>: View {
     @ViewBuilder let controls: () -> Controls
 
     var body: some View {
-        Group {
-            if alwaysTwoLines {
-                twoLines
-            } else if subject.isEmpty && tags.isEmpty && groups.isEmpty {
-                // Nothing to show before the controls (a new mail, its
-                // subject not typed yet): the controls alone, on one line.
-                // Two lines would open on an empty one.
-                HStack(spacing: scaled(8)) {
-                    Spacer(minLength: 0)
-                    controls()
-                }
-                .frame(minHeight: scaled(26))
-                .onAppear { Self.report(lines: 1) }
-            } else {
-                subjectAndControls
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            privateTitleLine
+            titleLines
         }
         // Room above and below in clean, whose title has no line to set it
         // apart (`layout.reader_title_padding`, `Look.readerTitleInsets`);
@@ -1748,6 +1739,47 @@ struct ReaderTitleBar<Controls: View>: View {
         // title leaves the same room, outside its column.
         .padding(.trailing, scrollerWidth)
         .uiTarget("reader-title")
+    }
+
+    /// The private title, on a line of its own above the subject: the
+    /// pencil of the list rows, then the title, cut at the end when long.
+    @ViewBuilder
+    private var privateTitleLine: some View {
+        if let privateTitle {
+            HStack(spacing: scaled(4)) {
+                Image(systemName: "pencil")
+                    .font(.system(size: scaled(10), weight: .semibold))
+                    .accessibilityLabel(L("private title"))
+                Text(privateTitle).lineLimit(1).truncationMode(.tail)
+                    .textSelection(.enabled)
+                    .help(privateTitle)
+            }
+            .font(.interface(11))
+            .foregroundStyle(Palette.muted)
+            .padding(.top, scaled(4))
+            .uiTarget("reader-private-title")
+        }
+    }
+
+    /// The subject and the controls, as the room allows.
+    private var titleLines: some View {
+        Group {
+            if alwaysTwoLines {
+                twoLines
+            } else if subject.isEmpty && tags.isEmpty && groups.isEmpty {
+                // Nothing to show before the controls (a new mail, its
+                // subject not typed yet): the controls alone, on one line.
+                // Two lines would open on an empty one.
+                HStack(spacing: scaled(8)) {
+                    Spacer(minLength: 0)
+                    controls()
+                }
+                .frame(minHeight: scaled(26))
+                .onAppear { Self.report(lines: 1) }
+            } else {
+                subjectAndControls
+            }
+        }
     }
 
     /// The subject and the controls, on one line or on two.
@@ -1867,7 +1899,8 @@ struct ReaderColumn: View {
                 // The subject, then the controls of the mail; on two lines
                 // when the subject would not fit whole beside them
                 // (`ReaderTitleBar`).
-                ReaderTitleBar(subject: thread.subject, tags: thread.labels.tags, groups: thread.labels.groups,
+                ReaderTitleBar(subject: thread.subject, privateTitle: thread.customSubject,
+                               tags: thread.labels.tags, groups: thread.labels.groups,
                                maxWidth: Look.readerMaxWidth, scrollerWidth: controller.readerScrollerWidth) {
                     titleControls(actions, state)
                 }
@@ -3386,6 +3419,7 @@ struct PickerPopup: View {
         case .ai: controller.aiVariantsOf?.label ?? L("AI")
         case .rename(.tag, _, _): L("Rename the tag")
         case .rename(.group, _, _): L("Rename the group")
+        case .retitle: L("Private title")
         case .themes: L("Theme")
         }
     }
@@ -3399,6 +3433,8 @@ struct PickerPopup: View {
         case .ai: L("No AI prompt matches")
         case .themes: L("No theme")
         case .rename: controller.pickerQuery.trimmingCharacters(in: .whitespaces).isEmpty ? L("Type a name") : ""
+        // Nothing to do: the text typed is the title in effect.
+        case .retitle: L("Type a title")
         // The value panels: the input line shows the hint while nothing is
         // typed; text that gives no row (a date that is none) shows it
         // here instead.

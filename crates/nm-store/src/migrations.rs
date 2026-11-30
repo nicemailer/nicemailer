@@ -49,6 +49,7 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             16 => to_17(&tx)?,
             17 => to_18(&tx)?,
             18 => to_19(&tx)?,
+            19 => to_20(&tx)?,
             _ => unreachable!("aucune migration depuis la version {version}"),
         }
         version += 1;
@@ -529,6 +530,21 @@ fn to_19(conn: &Connection) -> Result<()> {
          ALTER TABLE thread ADD COLUMN last_is_mine INTEGER NOT NULL DEFAULT 0 CHECK (last_is_mine IN (0,1));",
     )?;
     conn.execute_batch(&crate::last_word_sql())?;
+    Ok(())
+}
+
+/// Version 20: the private title of a thread (`ui.md`, "Titre privé d'une
+/// conversation"). Two nullable columns added at the end of `thread`
+/// (`ALTER TABLE ADD COLUMN` writes no row: instant on any mailbox) and
+/// the partial index of the threads that have one, empty at this point.
+fn to_20(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE thread ADD COLUMN custom_subject TEXT;
+         ALTER TABLE thread ADD COLUMN custom_subject_norm TEXT
+             CHECK ((custom_subject IS NULL) = (custom_subject_norm IS NULL));
+         CREATE INDEX idx_thread_custom_subject ON thread (custom_subject_norm)
+             WHERE custom_subject_norm IS NOT NULL;",
+    )?;
     Ok(())
 }
 

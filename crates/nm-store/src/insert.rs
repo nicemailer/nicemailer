@@ -482,6 +482,16 @@ impl Inserter {
                 changes.messages.insert((id, Some(keep)));
             }
             tx.prepare_cached("UPDATE message SET thread_id = ?1 WHERE thread_id = ?2")?.execute(params![keep, other])?;
+            // The private title (`thread_title.rs`): the kept thread's, or
+            // the absorbed one's when the kept thread has none, so that a
+            // merge never loses the name the user gave. Two titles: the
+            // oldest thread's wins, the simple rule (a rare case).
+            tx.prepare_cached(
+                "UPDATE thread SET (custom_subject, custom_subject_norm) =
+                        (SELECT custom_subject, custom_subject_norm FROM thread WHERE id = ?2)
+                  WHERE id = ?1 AND custom_subject IS NULL",
+            )?
+            .execute(params![keep, other])?;
             tx.prepare_cached("DELETE FROM thread WHERE id = ?1")?.execute([other])?;
             self.threads.remove(&other);
         }

@@ -336,9 +336,13 @@ fn version_18_folds_again_the_decomposed_names() {
             ["PV sign\u{65}\u{301}.pdf", "pv sign\u{65}\u{301}.pdf"],
         )
         .unwrap();
-        // What version 19 added goes too: the database is version 17's.
+        // What versions 19 and 20 added goes too: the database is version
+        // 17's.
         conn.execute_batch(
-            "DROP TABLE own_address; ALTER TABLE thread DROP COLUMN last_is_mine; PRAGMA user_version = 17;",
+            "DROP TABLE own_address; ALTER TABLE thread DROP COLUMN last_is_mine;
+             DROP INDEX idx_thread_custom_subject;
+             ALTER TABLE thread DROP COLUMN custom_subject_norm; ALTER TABLE thread DROP COLUMN custom_subject;
+             PRAGMA user_version = 17;",
         )
         .unwrap();
     }

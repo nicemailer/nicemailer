@@ -986,7 +986,9 @@ private struct FilesRow: View {
                     .truncationMode(.tail)
             }
             if layout.shows(.subject) {
-                Text(row.subject)
+                // The private title of the conversation, if it has one, as
+                // the mail list names it.
+                Text(row.shownSubject)
                     .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
                     .frame(width: layout.width(of: .subject), alignment: .leading)
                     .lineLimit(1)

@@ -154,6 +154,19 @@ Ajouté en novembre 2026. Les sélecteurs `t` et `g` proposent chaque action sur
 
 Pour un seul mail, cela revient à : ses tags (ou les groupes de sa personne) à retirer, puis les autres à ajouter. Pour connaître les groupes des personnes de mails marqués, l'app les demande au noyau à l'ouverture de `g` (`thread_labels`, 1 000 conversations au plus) ; tant qu'il n'a pas répondu, ceux de l'en-tête valent pour le mail ouvert. Avant (novembre 2026), `t` sur un tag que tous les mails visés avaient le retirait, sans que rien ne l'annonce, et `g` ne faisait qu'ajouter.
 
+### Titre privé d'une conversation
+
+Ajouté en novembre 2026. Un mail au sujet peu explicite (« Re: suite », « Question ») contient une tâche ; avant de le ranger dans Todo, l'utilisateur lui donne un nom à lui (« Payer la facture de mars »), pour que sa liste de Todo se lise d'un coup d'œil. Détail technique : `docs/thread-titles.md`.
+
+- **`ctrl-r`** (`mail.rename`, contexte `mail` : la liste comme le lecteur) ouvre un panneau sur la conversation sous le curseur, avec son titre privé ou, à défaut, son sujet, tout sélectionné : la frappe le remplace, une flèche le garde pour le corriger. Entrée valide, Échap ne change rien. Une seule conversation à la fois : avec des mails marqués, la barre de statut demande de les démarquer. Permis en Quarantine : le titre ne change aucun mail.
+- Un texte vide, ou le sujet retapé, **retire le titre** : la liste remontre le sujet. 200 caractères au plus, sur une ligne : au-delà, le panneau le dit et Entrée ne fait rien.
+- **Seul le titre de la conversation change, jamais celui d'un mail.** Le titre reste privé : il n'est jamais écrit dans un mail (réponse, réponse à l'expéditeur, transfert : `Re:` et `Fwd:` portent l'objet du mail), ni dans le PDF de preuve (`s` `i`), ni envoyé au serveur (pas de mot-clé IMAP, rien dans le message de configuration) ; il n'est pas synchronisé entre Mac.
+- **Liste** : le titre remplace le sujet, précédé d'un petit crayon grisé, pour qu'on n'oublie pas que l'objet réel est autre (en le cherchant chez son correspondant, par exemple) ; l'infobulle donne l'objet du mail. Il en va de même dans la colonne Sujet de l'écran Files, la barre de statut après un déplacement et le lien Markdown d'un mail.
+- **Lecteur** : le sujet reste celui du mail ; le titre privé s'affiche en plus, petit et grisé, au-dessus, avec le même crayon.
+- **Recherche** : `/`, Texte… et Sujet… trouvent une conversation par les mots de son titre (sans casse ni accents), comme par ceux de ses mails ; un mot exclu présent dans le titre l'écarte.
+- `z` annule le titre donné ou retiré, comme un déplacement. Le titre suit la conversation quand de nouveaux mails y arrivent, jusqu'à ce que l'utilisateur le retire ; deux conversations qui fusionnent gardent celui de la plus ancienne, ou à défaut celui de l'autre.
+- L'agent MCP et l'IA le lisent (`private_title`, l'en-tête d'un mail reçu), avec la consigne de ne jamais l'écrire dans un mail ; l'IA ne le reçoit pas pour rédiger un brouillon. L'agent ne peut pas en donner un.
+
 ### Pièces jointes
 
 - Au pied de chaque mail déplié, une dalle par pièce jointe : l'icône de son type (SF Symbol, aux couleurs du thème : image, PDF, texte, tableur, présentation, archive, audio, vidéo, code, agenda, contact, mail, fichier), le nom coupé au milieu pour garder l'extension, la taille. 3 à 5 dalles par ligne selon la largeur du panneau. Un mail plié montre un trombone et le nombre de pièces jointes.

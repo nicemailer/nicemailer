@@ -112,8 +112,13 @@ enum Command {
         /// inbox, newsletter, paperwork, banned, or none to remove the decision.
         target: String,
     },
-    /// Undo a move or a decision, from the token it printed.
+    /// Undo a move, a decision or a private title, from the token it printed.
     Undo { token: String },
+    /// Act on a conversation.
+    Thread {
+        #[command(subcommand)]
+        action: ThreadAction,
+    },
     /// Stop or start the core of the app.
     Core {
         #[command(subcommand)]
@@ -617,6 +622,24 @@ fn plan_lines(r: &nm_api::TestAccountReport, chosen: &serde_json::Map<String, Va
     lines
 }
 
+/// `nicemailer thread …`: what the CLI does on one conversation.
+#[derive(Subcommand)]
+enum ThreadAction {
+    /// Give a conversation a private title, shown instead of its subject in
+    /// the lists of this Mac only. The subject of the mails does not change,
+    /// and the title is never written in a mail nor sent to the server.
+    #[command(group(clap::ArgGroup::new("what").required(true).args(["title", "clear"])))]
+    Rename {
+        /// The conversation (the id `nicemailer call list_threads` gives).
+        thread_id: i64,
+        /// The title: 200 characters at most, on one line.
+        title: Option<String>,
+        /// Take the title away: the lists show the subject again.
+        #[arg(long)]
+        clear: bool,
+    },
+}
+
 /// `nicemailer mailbox …` (`docs/migrations.md`, "Choosing a mailbox").
 /// Every action works on the data directory: the mailbox in use by
 /// default, another folder only when `--data-dir` names it. The folder is
@@ -912,6 +935,21 @@ fn run() -> anyhow::Result<()> {
             let mut client = Client::connect(&data_dir)?;
             let result = client.call(method::UNDO, json!({ "token": token }))?;
             print_workflow(&result);
+            Ok(())
+        }
+        Command::Thread { action: ThreadAction::Rename { thread_id, title, clear } } => {
+            let mut client = Client::connect(&data_dir)?;
+            // `--clear` sends no title: the core takes it away. The group
+            // above makes clap refuse both, or neither.
+            let title = if clear { None } else { title };
+            let result = client.call(method::RENAME_THREAD, json!({ "thread_id": thread_id, "title": title }))?;
+            match result["undo"].as_str() {
+                Some(t) => {
+                    println!("{}", if clear { "private title removed" } else { "private title set" });
+                    println!("undo: nicemailer undo {t}");
+                }
+                None => println!("no change"),
+            }
             Ok(())
         }
         Command::Core { action } => core_agent::run(&data_dir, action),

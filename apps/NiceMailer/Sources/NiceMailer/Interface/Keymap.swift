@@ -107,6 +107,7 @@ enum KeyAction: String, CaseIterable {
     case mailToggleFlag = "mail.toggle_flag"
     case pickerTag = "picker.tag"
     case pickerGroup = "picker.group"
+    case mailRename = "mail.rename"
     case menuSave = "menu.save"
     case mailUnsubscribe = "mail.unsubscribe"
     case composeReplyAll = "compose.reply_all"
@@ -374,6 +375,7 @@ enum KeyAction: String, CaseIterable {
         case .mailToggleFlag: return L("flag")
         case .pickerTag: return L("add / remove a tag")
         case .pickerGroup: return L("add / remove a group")
+        case .mailRename: return L("private title of the conversation")
         case .menuSave: return L("save")
         case .mailUnsubscribe: return L("unsubscribe from the list")
         case .composeReplyAll: return L("reply to all")

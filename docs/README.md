@@ -14,6 +14,7 @@ User and developer documentation, in English. It is written together with the co
 | [ingestion.md](ingestion.md) | How a message enters the database, from an mbox or IMAP: headers then body, threads, streaming writes of large messages, failures |
 | [geek-ui.md](geek-ui.md) | The geek theme of the app: layout, keys, menus and pickers |
 | [files-screen.md](files-screen.md) | The Files screen (`;F`): the attachments of the current list — perimeter, exclusions, columns, keys, save, preview, go to the mail |
+| [thread-titles.md](thread-titles.md) | Private titles of conversations (`ctrl-r`): shown in the lists, never in a mail; storage, search, undo |
 | [thread-display.md](thread-display.md) | Simplified display of a thread: hidden quotes, signatures and copies, folded messages, light headers, `T` and `S` |
 | [localization.md](localization.md) | The app in the user's language: the two locales (the app's language, the Mac's region and clock), dates by template, one key per sentence, plural forms, how to add a string, the tests |
 | [testing.md](testing.md) | How the core and the app are tested: Rust tests, Swift unit tests, scripted UI tests |

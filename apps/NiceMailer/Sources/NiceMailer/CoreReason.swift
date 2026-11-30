@@ -138,6 +138,7 @@ enum CoreReason {
         case "move_refused": L("This move is not offered from this folder")
         case "confirmation_required": L("The mail of %@ may be forged: confirm first", v("addr"))
         case "tag_name_invalid": L("A tag name has 1 to 64 characters")
+        case "thread_title_invalid": L("A private title has at most 200 characters, on one line")
         case "tag_exists": L("The tag %@ exists already", v("tag"))
         case "group_name_invalid": L("A group name has 1 to 64 characters")
         case "group_exists": L("The group %@ exists already", v("group"))

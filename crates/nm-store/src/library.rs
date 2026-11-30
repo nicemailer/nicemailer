@@ -629,6 +629,12 @@ impl Store {
                 detail["tag"].as_str().or(detail["addr"].as_str()).map(|t| format!(" {t}")).unwrap_or_default()
             }
             "import_mbox" => format!(" {} imported", detail["imported"]),
+            // The private title of the thread (`thread_title.rs`): the new
+            // one, quoted, or the subject given back.
+            "rename_thread" => match detail["after"].as_str() {
+                Some(t) => format!(" → “{t}”"),
+                None => " → (subject)".to_string(),
+            },
             _ => String::new(),
         };
         Ok(format!("{what}{change}"))

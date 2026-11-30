@@ -155,6 +155,7 @@ Ce tableau est l'inventaire des touches d'aujourd'hui. Il devient les valeurs pa
 | `I` | `mail.toggle_flag` | drapeau |
 | `t` | `picker.tag` | ajouter / retirer un tag |
 | `g` | `picker.group` | ajouter / retirer un groupe |
+| `ctrl-r` | `mail.rename` | titre privé de la conversation (`ui.md`, « Titre privé d'une conversation ») |
 | `s` | `menu.save` | menu d'enregistrement |
 | `cmd-u` | `mail.unsubscribe` | se désabonner de la liste |
 | `r` | `compose.reply_all` | répondre à tous |
@@ -180,7 +181,7 @@ Ce tableau est l'inventaire des touches d'aujourd'hui. Il devient les valeurs pa
 | `b` | `move.banned` |
 | `d` | `move.deleted` |
 
-Les actions refusées en Quarantine sont une propriété du catalogue, **pas des touches** : `mail.toggle_seen`, `mail.mark_seen`, `picker.tag`, `picker.group`, `compose.reply_all`, `compose.reply_sender`, `compose.forward` et `menu.save` y disent pourquoi elles ne font rien, quelle que soit leur touche. `menu.move` y rappelle les touches des cibles.
+Les actions refusées en Quarantine sont une propriété du catalogue, **pas des touches** : `mail.toggle_seen`, `mail.mark_seen`, `picker.tag`, `picker.group`, `compose.reply_all`, `compose.reply_sender`, `compose.forward` et `menu.save` y disent pourquoi elles ne font rien, quelle que soit leur touche. `menu.move` y rappelle les touches des cibles. `mail.rename` y reste permis : le titre privé ne change aucun mail.
 
 **`screen`**
 

@@ -226,6 +226,9 @@ pub const ACTIONS: &[Action] = &[
     a("mail.toggle_flag", Mail),
     a("picker.tag", Mail),
     a("picker.group", Mail),
+    // The private title of the conversation (`ui.md`, "Titre privé d'une
+    // conversation"): a name for the lists, never written in a mail.
+    a("mail.rename", Mail),
     // Scope Normal, not Mail: on the Files screen too, `s` opens the Save
     // menu, whose rows are then the files' own ones (`fichiers.md`,
     // section 7).

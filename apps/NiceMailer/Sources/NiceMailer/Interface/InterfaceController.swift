@@ -108,6 +108,11 @@ final class InterfaceController {
         /// group `name` (`id`: the group's), typed over the current one
         /// (`ui.md`, "Écrans Tags et Groupes").
         case rename(LabelKind, name: String, id: Int?)
+        /// `ctrl-r`: the private title of the conversation `threadId`
+        /// (`ui.md`, "Titre privé d'une conversation"), typed over the
+        /// title in effect or the subject. `subject` is the mail's, `title`
+        /// the private one in effect (nil without one).
+        case retitle(threadId: Int, subject: String, title: String?)
         /// `v` `t`: the themes, Return applies the one chosen, as the
         /// Appearance tab of the Preferences does (`themes.md`, section 9).
         case themes
@@ -1096,6 +1101,7 @@ final class InterfaceController {
         case .mailToggleFlag: model.toggleFlagTargets()
         case .pickerTag: openPicker(.tag)
         case .pickerGroup: openPicker(.group)
+        case .mailRename: openRetitle()
         case .menuSave: overlay = .menu(.save)
         case .mailUnsubscribe:
             // ⌘U by default (`ui.md`, "Désabonnement"): it cannot be undone,
@@ -1376,7 +1382,10 @@ final class InterfaceController {
     func copyMailLink(markdown: Bool) {
         guard let url = mailLinkURL else { return }
         let text = markdown
-            ? DeepLink.markdown(subject: model.openThread?.subject ?? "", url: url)
+            // The name the user gave it, if any: the link goes to a note of
+            // theirs, never into a mail (`ui.md`, "Titre privé d'une
+            // conversation").
+            ? DeepLink.markdown(subject: model.openThread.map { $0.customSubject ?? $0.subject } ?? "", url: url)
             : url.absoluteString
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
@@ -1846,7 +1855,7 @@ final class InterfaceController {
                     }
                 }
             }
-        case .accounts, .attributes, .ai, .rename:
+        case .accounts, .attributes, .ai, .rename, .retitle:
             break
         case .attributeValue, .search:
             valueSuggestions = []
@@ -2037,6 +2046,7 @@ final class InterfaceController {
         case .search: L("words: subject, sender, recipients or body")
         case .ai: L("type to filter, or a prompt's letters · %@ runs the first row", ok)
         case .rename: L("the new name · %@ renames · esc cancels", ok)
+        case .retitle: L("a title for your lists, never sent · empty: the subject again · %@ · esc cancels", ok)
         default: nil
         }
     }
@@ -2164,6 +2174,8 @@ final class InterfaceController {
             all = aiEntries()
         case .rename(let kind, let old, let id):
             return renameEntries(kind, old: old, id: id)
+        case .retitle(let id, let subject, let title):
+            return retitleEntries(id, subject: subject, title: title)
         case .themes:
             all = themeEntries
         }
@@ -3241,6 +3253,42 @@ final class InterfaceController {
                 await self?.reloadLabels(kind)
             }
         }]
+    }
+
+    /// `ctrl-r`: the panel of the private title of the conversation under
+    /// the cursor (`ui.md`, "Titre privé d'une conversation"), on the title
+    /// in effect or the subject, selected. One conversation at a time: a
+    /// title shared by marked mails would say nothing of each.
+    func openRetitle() {
+        guard model.marked.isEmpty else {
+            model.flash = L("A private title is for one conversation: unmark the mails first (esc)")
+            return
+        }
+        guard let t = model.selectedThread else { return }
+        pickerLine = LineEdit(ThreadTitle.initialText(current: t.customSubject, subject: t.subject), selected: true)
+        pickerIndex = 0
+        overlay = .picker(.retitle(threadId: t.id, subject: t.subject, title: t.customSubject))
+    }
+
+    /// The row of the title panel: what Return does with the text typed
+    /// (`ThreadTitle.plan`), or why it cannot. No row when nothing would
+    /// change. Not filtered by the text typed: it is the title.
+    private func retitleEntries(_ id: Int, subject: String, title: String?) -> [Entry] {
+        let plan = ThreadTitle.plan(typed: pickerQuery, current: title, subject: subject)
+        let run = { [weak self] in
+            Task { await self?.model.renameThread(id, plan: plan, subject: subject) }
+            return
+        }
+        switch plan {
+        case .unchanged:
+            return []
+        case .invalid:
+            return [Entry(key: " ", label: L("%@ characters at most, on one line", String(ThreadTitle.maxChars)), disabled: true) {}]
+        case .clear:
+            return [Entry(key: "↩", label: L("show the subject again: %@", Format.flashSubject(subject)), action: run)]
+        case .set(let t):
+            return [Entry(key: "↩", label: L("private title: %@", t), action: run)]
+        }
     }
 
     /// The Tags or Groups screen read again after a change, its cursor

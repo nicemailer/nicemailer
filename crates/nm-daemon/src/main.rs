@@ -2063,8 +2063,13 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             // holds: the store shows the recipients of the mails they
             // sent (`present_thread`, `docs/thread-display.md`).
             let own = drafts::declared_addresses(core);
-            let ((subject, messages), labels, missing) = with_reader(core, move |s| {
-                Ok((s.get_thread(thread_id, &own)?, s.thread_labels(thread_id, &own)?, s.thread_bodies_missing(thread_id)?))
+            let ((subject, messages), labels, missing, custom_subject) = with_reader(core, move |s| {
+                Ok((
+                    s.get_thread(thread_id, &own)?,
+                    s.thread_labels(thread_id, &own)?,
+                    s.thread_bodies_missing(thread_id)?,
+                    s.thread_title(thread_id)?,
+                ))
             })
             .await?;
             // Bodies not downloaded yet: the user is waiting for them.
@@ -2072,6 +2077,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             to_value(ThreadView {
                 id: p.thread_id,
                 subject,
+                custom_subject,
                 messages,
                 tags: labels.tags,
                 correspondent: labels.correspondent,
@@ -2155,6 +2161,13 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
         method::SET_SENDER_KIND => {
             let p: SetSenderKindParams = params(req.params)?;
             workflow(core, move |s| s.set_sender_kind(p.address_id, p.kind, source)).await
+        }
+        method::RENAME_THREAD => {
+            // The private title of a thread (`ui.md`, "Titre privé d'une
+            // conversation"): a local write, no spool action, nothing for
+            // the server; `workflow` sends its events and its undo token.
+            let p: nm_api::RenameThreadParams = params(req.params)?;
+            workflow(core, move |s| s.rename_thread(p.thread_id, p.title.as_deref(), source)).await
         }
         method::UNDO => {
             let p: UndoParams = params(req.params)?;

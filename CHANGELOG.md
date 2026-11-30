@@ -16,6 +16,7 @@ How to write it:
 
 ### Added
 
+- **Mail:** give a conversation a private title with `ctrl-r` ("Pay the March invoice" for a mail titled "Re: suite"): the lists show it, with a small pencil, and the reader shows it above the subject. It stays on this Mac: replies, forwards and the evidence PDF keep the subject of the mail. `/` finds a conversation by its title, `z` undoes it, and an empty title gives the subject back.
 - New Files screen (`;F`): every attachment of the current list, received or sent, to save (one file with `↩`, all the selected ones or as a single zip with the `s` menu, whose first row says how many files it saves), preview or open its mail. Marked rows are highlighted with a background fill, as in the mail list; saving a file again never overwrites the copy already in Downloads ("devis (2).pdf").
 - **Accounts:** an account that cannot connect (a refused password, most often) is now said in red in the window's bar, until it connects again; a click there opens its settings to give the password again.
 - **Filters:** New With… attribute (`f`): the mails exchanged with a person, from them or to them. In French, `av` now reaches Avec… and `am` Avec ma réponse; in English, `wi` reaches With… and `wa` With attachments.

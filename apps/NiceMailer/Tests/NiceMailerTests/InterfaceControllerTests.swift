@@ -688,6 +688,100 @@ struct InterfaceControllerTests {
         #expect(core.calls("set_group_member").map { $0["thread_id"] as? Int } == [1, 2])
     }
 
+    // MARK: Private title (`ui.md`, "Titre privé d'une conversation")
+
+    @Test func ctrlRGivesTheConversationAPrivateTitle() async {
+        let id = model.threads[0].id
+        let subject = model.threads[0].subject
+        press("ctrl-r")
+        let kind = InterfaceController.PickerKind.retitle(threadId: id, subject: subject, title: nil)
+        #expect(controller.overlay == .picker(kind))
+        // The panel opens on the subject, selected: typing replaces it, and
+        // with nothing typed there is nothing to do.
+        #expect(controller.pickerQuery == subject)
+        #expect(controller.pickerEntries(kind).isEmpty)
+        type("Payer")
+        #expect(controller.pickerQuery == "Payer")
+        #expect(controller.pickerEntries(kind).map(\.label) == [L("private title: %@", "Payer")])
+        let undo = model.undoStack.count
+        press("ret")
+        #expect(controller.overlay == .none)
+        #expect(await eventually { core.calls("rename_thread").count == 1 })
+        let call = core.calls("rename_thread")[0]
+        #expect(call["thread_id"] as? Int == id && call["title"] as? String == "Payer")
+        // Shown at once: the row, and the reader above the subject; the
+        // subject of the mail does not change.
+        #expect(model.threads[0].customSubject == "Payer")
+        #expect(model.threads[0].shownSubject == "Payer")
+        #expect(model.threads[0].subject == subject)
+        #expect(model.openThread?.customSubject == "Payer")
+        #expect(await eventually { model.flash == L("Private title: %@ · z: undo", "Payer") })
+        #expect(model.undoStack.count == undo + 1)
+        #expect(model.undoStack.last?.tokens == ["21:21"])
+    }
+
+    @Test func anEmptyTitleGivesTheSubjectBack() async {
+        let id = model.threads[0].id
+        let subject = model.threads[0].subject
+        model.retitleShown(id, "Payer")
+        press("ctrl-r")
+        let kind = InterfaceController.PickerKind.retitle(threadId: id, subject: subject, title: "Payer")
+        #expect(controller.overlay == .picker(kind))
+        // On the title in effect this time.
+        #expect(controller.pickerQuery == "Payer")
+        press("del")
+        #expect(controller.pickerEntries(kind).map(\.label) == [L("show the subject again: %@", subject)])
+        press("ret")
+        #expect(await eventually { core.calls("rename_thread").count == 1 })
+        // No title: the core takes it away.
+        #expect(core.calls("rename_thread")[0]["title"] == nil)
+        #expect(model.threads[0].customSubject == nil)
+        #expect(await eventually { model.flash == L("Subject shown again: %@ · z: undo", subject) })
+    }
+
+    @Test func aTitleTooLongIsRefusedInThePanel() {
+        let t = model.threads[0]
+        press("ctrl-r")
+        let kind = InterfaceController.PickerKind.retitle(threadId: t.id, subject: t.subject, title: nil)
+        controller.pickerQuery = String(repeating: "x", count: ThreadTitle.maxChars + 1)
+        let rows = controller.pickerEntries(kind)
+        #expect(rows.map(\.label) == [L("%@ characters at most, on one line", "200")])
+        #expect(rows.first?.disabled == true)
+        press("ret")
+        #expect(core.calls("rename_thread").isEmpty)
+    }
+
+    @Test func ctrlRIsForOneConversation() {
+        press("shift-down")
+        #expect(!model.marked.isEmpty)
+        press("ctrl-r")
+        #expect(controller.overlay == .none)
+        #expect(model.flash == L("A private title is for one conversation: unmark the mails first (esc)"))
+    }
+
+    @Test func zUndoesAPrivateTitle() async {
+        press("ctrl-r"); type("Payer"); press("ret")
+        #expect(await eventually { model.undoStack.last?.tokens == ["21:21"] })
+        press("z")
+        #expect(await eventually { core.calls("undo").count == 1 })
+        #expect(core.calls("undo")[0]["token"] as? String == "21:21")
+        // No mail was moved: the message does not count any.
+        let label = L("private title of “%@”", Format.flashSubject(model.threads[0].subject))
+        #expect(await eventually { model.flash == L("Undone: %@", label) })
+    }
+
+    @Test func aMoveNamesTheConversationByItsTitle() async {
+        model.retitleShown(model.threads[0].id, "Payer")
+        press("d")
+        #expect(model.flash?.contains("Payer") == true)
+    }
+
+    @Test func theMarkdownLinkUsesThePrivateTitle() async {
+        model.retitleShown(model.threads[0].id, "Payer")
+        controller.copyMailLink(markdown: true)
+        #expect(controller.pasteboard.string(forType: .string)?.hasPrefix("[Payer](") == true)
+    }
+
     // MARK: Tags and Groups screens: rename, delete (`ui.md`, "Écrans Tags et Groupes")
 
     @Test func theTagsScreenHasOneRowPerName() async {

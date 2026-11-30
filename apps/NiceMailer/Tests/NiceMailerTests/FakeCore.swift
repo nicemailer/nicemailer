@@ -408,6 +408,8 @@ enum Fixture {
                     "undo": "7:9"]
         case "set_sender_kind":
             return ["changed": 0, "moved": 0, "filed": 0, "decision": NSNull(), "undo": "11:11"]
+        case "rename_thread":
+            return ["changed": 0, "moved": 0, "filed": 0, "decision": NSNull(), "undo": "21:21"]
         case "set_group_member":
             return ["group_id": 1, "addr": "sender1@example.org", "changed": true]
         case "rename_tag", "rename_group":

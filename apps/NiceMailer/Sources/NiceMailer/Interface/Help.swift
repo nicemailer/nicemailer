@@ -100,6 +100,7 @@ enum Help {
                 line([.mailToggleFlag], L("flag")),
                 line([.pickerTag], L("add / remove a tag")),
                 line([.pickerGroup], L("add / remove a group")),
+                line([.mailRename], L("private title of the conversation")),
                 line([.menuSave], L("save"), suffix: "…"),
                 line([.undoLast], L("undo the last move or decision")),
                 line([.mailUnsubscribe], L("unsubscribe from the list")),

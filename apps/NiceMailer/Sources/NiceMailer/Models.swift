@@ -91,9 +91,25 @@ struct ThreadSummary: Decodable, Identifiable, Hashable {
     let dateLastModified: Int
     /// Names of the thread's tags.
     let tags: [String]
+    /// The private title the user gave the conversation (`rename_thread`,
+    /// `ui.md`, "Titre privé d'une conversation"), shown instead of
+    /// `subject` in the lists; nil without one. `subject` stays the mail's:
+    /// whatever writes a mail (a reply, a forward, the evidence PDF) never
+    /// reads this one.
+    ///
+    /// Swift note: a `var` with a default value is still decoded when the
+    /// key is there (a `let` with one would not be), and the memberwise
+    /// initializer takes it as an optional last argument: the tests that
+    /// build a row without it still compile.
+    var customSubject: String? = nil
 }
 
 extension ThreadSummary {
+    /// What a list shows as the subject: the private title, else the
+    /// subject of the mail. A pure computed property, so that every list,
+    /// flash and link reads the same rule.
+    var shownSubject: String { customSubject ?? subject }
+
     /// The name of the sender column (`ui.md`, "Liste"): the
     /// correspondent, else the latest participant (a conversation whose
     /// mails name nobody else).
@@ -113,7 +129,8 @@ extension ThreadSummary {
             correspondentKind: correspondentKind, lastIsMine: lastIsMine, snippet: snippet,
             dateLastReceived: dateLastReceived, messageCount: messageCount, unreadCount: unreadCount,
             isFlagged: isFlagged, hasAttachments: hasAttachments, returnedFrom: returnedFrom,
-            replyTarget: replyTarget, folderId: folderId, dateLastModified: dateLastModified, tags: tags)
+            replyTarget: replyTarget, folderId: folderId, dateLastModified: dateLastModified, tags: tags,
+            customSubject: customSubject)
     }
 }
 
@@ -239,7 +256,11 @@ struct SegmentView: Decodable, Hashable {
 /// A whole thread, all folders included.
 struct ThreadView: Decodable {
     let id: Int
+    /// The subject of the conversation's first mail: the reader's title.
     let subject: String
+    /// The private title (`ThreadSummary.customSubject`), shown small above
+    /// the subject in the reader, which keeps the mail's own.
+    var customSubject: String? = nil
     let messages: [MessageView]
     let asOf: Position
     /// Names of the thread's tags, and the groups of the person it is with
@@ -275,6 +296,8 @@ struct SearchHit: Decodable, Identifiable, Hashable {
     let folderId: Int
     let folderRole: String?
     let subject: String
+    /// The private title of the hit's conversation, when it has one.
+    var customSubject: String? = nil
     let fromName: String?
     let fromAddr: String?
     let dateReceived: Int
@@ -692,8 +715,15 @@ struct AttachmentRow: Decodable, Identifiable, Hashable {
     let recipientAddress: String?
     let subject: String
     let linkKey: Int?
+    /// The private title of the mail's conversation: the Subject column
+    /// shows it instead of `subject` (`ui.md`, "Titre privé d'une
+    /// conversation").
+    var customSubject: String? = nil
 
     var id: Int { attachmentId }
+
+    /// What the Subject column shows: the private title, else the mail's.
+    var shownSubject: String { customSubject ?? subject }
 
     /// The name shown: the sender's, or a neutral one with the extension
     /// deduced from the MIME type, when it gave none (`fichiers.md`,

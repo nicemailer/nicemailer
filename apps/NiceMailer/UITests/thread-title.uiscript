@@ -1,0 +1,57 @@
+# The private title of a conversation (`ui.md`, "Titre privé d'une
+# conversation"): ctrl-r opens its panel on the subject, Return gives the
+# title; the list shows it with its pencil, the reader keeps the subject of
+# the mail and shows the title small above it; `/` finds the conversation
+# by its title; `z` takes it away; an empty title gives the subject back.
+expect thread_count > 0
+expect selected_title =
+key ctrl-r
+expect overlay ~ retitle
+# On the subject, selected: typing replaces it.
+expect picker_selected = true
+type Payer la facture
+expect picker_first = private title: Payer la facture
+key ret
+expect overlay = none
+expect selected_title = Payer la facture
+expect selected_subject != Payer la facture
+expect reader_private_title = Payer la facture
+expect reader_subject != Payer la facture
+expect flash ~ Private title: Payer la facture
+snap thread-title-list
+# Found by `/`, its words in any order, without accents or case.
+key /
+type FACTURE payer
+key ret
+expect filters = anywhere: FACTURE payer
+expect thread_count = 1
+expect selected_title = Payer la facture
+key esc
+# The panel opens again on the title in effect.
+key ctrl-r
+expect picker_query = Payer la facture
+key esc
+expect overlay = none
+# `z`: the subject again.
+key z
+expect flash ~ Undone: private title of
+expect selected_title =
+expect reader_private_title =
+# Given again, then taken away by an empty title.
+key ctrl-r
+type Rappeler Alice
+key ret
+expect selected_title = Rappeler Alice
+key ctrl-r
+key del
+expect picker_first ~ show the subject again
+key ret
+expect selected_title =
+expect reader_private_title =
+expect flash ~ Subject shown again
+# Several mails marked: one conversation at a time.
+key J
+key ctrl-r
+expect overlay = none
+expect flash ~ A private title is for one conversation
+key esc

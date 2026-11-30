@@ -72,7 +72,8 @@ extension AppModel {
         // already on another mail, so "Moved to Archive" alone does not say
         // which one left. The core's answer may complete the message with
         // the decision on the sender (`Workflow.moveFlash`).
-        flash = Workflow.moveFlash(subjects: allowed.map(\.subject), folder: folderNames.name(role), decision: nil, filed: 0)
+        // As the list names it: its private title, if it has one.
+        flash = Workflow.moveFlash(subjects: allowed.map(\.shownSubject), folder: folderNames.name(role), decision: nil, filed: 0)
         // One request for every thread (`ui.md`, "Actions groupées"): one
         // transaction, one batch of events, one undo token. A thread whose
         // sender is suspected of spoofing is left by the core and asked
@@ -88,7 +89,7 @@ extension AppModel {
                 return
             }
             if let s = r.suspects.first, let t = allowed.first(where: { $0.id == s.threadId }), suspectMove == nil {
-                suspectMove = SuspectMove(threadId: t.id, folderId: t.folderId, target: role, subject: t.subject,
+                suspectMove = SuspectMove(threadId: t.id, folderId: t.folderId, target: role, subject: t.shownSubject,
                                           addr: s.addr, verdict: s.verdict)
             }
             let refused = !r.suspects.isEmpty || !r.refused.isEmpty
@@ -101,7 +102,7 @@ extension AppModel {
             if let s = suspectMove {
                 flash = L("Probable spoofing of %@: confirm or cancel", s.addr)
             } else if decision != nil || filed > 0 {
-                flash = Workflow.moveFlash(subjects: moved.map(\.subject), folder: folderNames.name(role), decision: decision, filed: filed)
+                flash = Workflow.moveFlash(subjects: moved.map(\.shownSubject), folder: folderNames.name(role), decision: decision, filed: filed)
             }
             if listFilter != nil || refused || mayStay { await reloadThreads(keepDepth: true) }
             // The question is about that mail: the cursor goes back to it.
@@ -260,6 +261,48 @@ extension AppModel {
         flash = kind == .tag ? L("Tag renamed: %@ → %@", old, new) : L("Group renamed: %@ → %@", old, new)
         await afterLabelChange(kind, id: id, old: old, new: new)
         return true
+    }
+
+    /// `ctrl-r`, once Return is pressed: gives the conversation `id` its
+    /// private title, or takes it away (`plan`, `ThreadTitle.plan`). Shown
+    /// at once in the list and the reader, then confirmed by the core's
+    /// events; on an error, the list is read again. `z` undoes it through
+    /// the core's token, like a move.
+    func renameThread(_ id: Int, plan: ThreadTitle.Plan, subject: String) async {
+        guard let client = core else { return }
+        let title: String?
+        switch plan {
+        case .set(let t): title = t
+        case .clear: title = nil
+        case .unchanged, .invalid: return
+        }
+        retitleShown(id, title)
+        do {
+            // No `title` key: the core takes the title away.
+            var params: [String: Any] = ["thread_id": id]
+            if let title { params["title"] = title }
+            let r: WorkflowResult = try await client.call("rename_thread", params)
+            if let token = r.undo {
+                pushUndo(UndoStep(tokens: [token], label: L("private title of “%@”", Format.flashSubject(subject)),
+                                  threads: [id], putsBack: false))
+            }
+            flash = ThreadTitle.flash(plan, subject: subject)
+        } catch {
+            report(error)
+            await reloadThreads(keepDepth: true)
+        }
+    }
+
+    /// The row of the list and the open conversation with another private
+    /// title, before the core's events confirm it.
+    func retitleShown(_ id: Int, _ title: String?) {
+        threads = threads.map { t in
+            guard t.id == id else { return t }
+            var copy = t
+            copy.customSubject = title
+            return copy
+        }
+        retitleOpenThread(id, title)
     }
 
     /// `d` on the Tags or Groups screen, once confirmed: deletes the tag

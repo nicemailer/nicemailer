@@ -54,6 +54,7 @@
     "mail.toggle_flag",
     "picker.tag",
     "picker.group",
+    "mail.rename",
     "menu.save",
     "mail.unsubscribe",
     "compose.reply_all",
@@ -572,6 +573,10 @@
       {
         "action": "picker.group",
         "key": "g"
+      },
+      {
+        "action": "mail.rename",
+        "key": "ctrl-r"
       },
       {
         "action": "menu.save",

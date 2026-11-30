@@ -495,7 +495,7 @@ impl Store {
         let rows: Vec<(i64, String, i64, String, String)> = tx
             .prepare(
                 "SELECT id, entity, entity_id, action, detail FROM audit_log
-                  WHERE id BETWEEN ?1 AND ?2 AND action IN ('move', 'screening', 'auth_policy', 'sender_kind')
+                  WHERE id BETWEEN ?1 AND ?2 AND action IN ('move', 'screening', 'auth_policy', 'sender_kind', 'rename_thread')
                   ORDER BY id DESC",
             )?
             .query_map(params![first, last], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
@@ -556,6 +556,11 @@ impl Store {
                         let before = detail["before"].as_str().and_then(nm_core::SenderKind::parse);
                         crate::senders::force_sender_kind(&tx, id, before, Some(row), source)?;
                     }
+                }
+                // The private title of a thread (`thread_title.rs`): back to
+                // the previous one, if nobody changed it since.
+                ("message", "rename_thread") => {
+                    crate::thread_title::undo_rename(&tx, row, id, &detail, source, &mut out.changes)?;
                 }
                 _ => {}
             }

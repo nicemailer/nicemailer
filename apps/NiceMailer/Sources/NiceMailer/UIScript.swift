@@ -945,6 +945,9 @@ private final class Runner {
             "thread_count": "\(m.threads.count)",
             "selected": index.map(String.init) ?? "-1",
             "selected_subject": sel?.subject ?? "",
+            // The private title of the selected row (`ctrl-r`, `ui.md`,
+            // "Titre privé d'une conversation"), empty without one.
+            "selected_title": sel?.customSubject ?? "",
             // The sender column of the selected row, as drawn: "→ Alice"
             // when the user wrote the latest mail (`ui.md`, "Liste").
             "selected_sender": sel.map(SenderColumn.plain) ?? "",
@@ -1172,6 +1175,8 @@ private final class Runner {
             }(),
             "pasteboard_lines": "\((controller.pasteboard.string(forType: .string) ?? "").split(separator: "\n", omittingEmptySubsequences: false).count)",
             "reader_subject": m.openThread?.subject ?? "",
+            // The private title above the reader's subject, empty without one.
+            "reader_private_title": m.openThread?.customSubject ?? "",
             // The reader shows the mail under the cursor (not one passed
             // over while moving fast, `AppModel.loadOpenThread`).
             "reader_is_selected": "\(m.openThread != nil && m.openThread?.id == m.selectedThreadId)",

@@ -33,7 +33,7 @@ PRAGMA temp_store = MEMORY;
 -- Une base existante est mise à jour par les migrations du noyau
 -- (crates/nm-store/src/migrations.rs) ; ce fichier crée directement la
 -- dernière version.
-PRAGMA user_version = 19;   -- migrations : comparer à la version attendue au démarrage
+PRAGMA user_version = 20;   -- migrations : comparer à la version attendue au démarrage
 
 -- ------------------------------------------------------------
 -- Comptes : état seulement. Les paramètres (adresse, serveurs, identifiants,
@@ -316,8 +316,26 @@ CREATE TABLE thread (
     -- Version 19 : l'utilisateur a écrit le dernier mail (ui.md, « Dernier
     -- mot ») : la flèche de la liste, testée pendant le parcours par les
     -- attributs Mon dernier mot / Leur dernier mot, comme has_person.
-    last_is_mine   INTEGER NOT NULL DEFAULT 0 CHECK (last_is_mine IN (0,1))
+    last_is_mine   INTEGER NOT NULL DEFAULT 0 CHECK (last_is_mine IN (0,1)),
+    -- Version 20 : le titre privé que l'utilisateur donne à la conversation
+    -- (ui.md, « Titre privé d'une conversation »), affiché à la place du
+    -- sujet dans les listes. NULL : pas de titre, la liste montre subject.
+    -- Local au Mac : jamais écrit dans un mail, jamais envoyé au serveur,
+    -- jamais synchronisé. subject reste celui du premier mail.
+    -- custom_subject_norm : le même, en minuscules et sans accents
+    -- (nm_api::fold_name), pour que la recherche et les filtres de texte le
+    -- trouvent comme l'index plein texte trouve les mots (« reunion » trouve
+    -- « Réunion »). Les deux sont NULL ensemble.
+    custom_subject      TEXT,
+    custom_subject_norm TEXT CHECK ((custom_subject IS NULL) = (custom_subject_norm IS NULL))
 ) STRICT;
+
+-- Version 20 : les conversations qui ont un titre privé, et seulement elles
+-- (index partiel, quelques dizaines de lignes) : la recherche et les filtres
+-- de texte lisent l'ensemble de celles dont le titre contient un mot sans
+-- parcourir toute la table.
+CREATE INDEX idx_thread_custom_subject ON thread (custom_subject_norm)
+    WHERE custom_subject_norm IS NOT NULL;
 
 -- Version 19 : les adresses de la boîte (celles de accounts.toml, écrites
 -- par le noyau à son démarrage et à chaque relecture du fichier, et celles
