@@ -54,6 +54,38 @@ struct MailFrameTests {
         #expect(result == "rgb(255, 0, 0)|rgb(0, 0, 0)|rgb(0, 0, 255)|normal|none|7px")
     }
 
+    /// What `MailFrame.quoteHiding` hides, on the three forms of one real
+    /// thread: a mail written in Gmail from an old one (its whole text in a
+    /// `gmail_quote` `<div>` without attribution, between empty quote
+    /// blockquotes), a Gmail reply (attribution and quoted text hidden),
+    /// and a reply from another app quoting a Gmail mail in a plain
+    /// `<blockquote>` (the Gmail blockquote inside it hidden).
+    @Test func gmailQuotesHideOnlyWhatIsQuoted() async throws {
+        let base = MailFrame.baseStyle(hiding: MailFrame.quoteHiding)
+        let written = """
+        <div dir="ltr"><div>Chères toutes,</div></div><div class="gmail_quote gmail_quote_container">\
+        <blockquote class="gmail_quote"></blockquote><br><blockquote class="gmail_quote"></blockquote>\
+        Vous m’avez donné mandat.<br><blockquote class="gmail_quote"></blockquote>Il se porte acquéreur.</div>
+        """
+        let reply = """
+        <div>Bravo.</div><div class="gmail_quote gmail_quote_container"><div dir="ltr" class="gmail_attr">\
+        Le mar. 10 mars, P a écrit :<br></div><blockquote class="gmail_quote"><div>Ancien texte cité.</div></blockquote></div>
+        """
+        let other = """
+        <div>Merci.</div><blockquote>Le jeu. 23 juil., P a écrit :<blockquote class="gmail_quote">\
+        <div>Autre texte cité.</div></blockquote></blockquote>
+        """
+        let page = "<html><body>" + [written, reply, other].map { MailFrame.wrap($0, base: base) }.joined() + "</body></html>"
+        let view = try await load(page)
+        let js = "[...document.querySelectorAll('.nm-msg')].map(h => h.shadowRoot.querySelector('.nm-body').innerText.replace(/\\s+/g, ' ').trim()).join('|')"
+        let result = try await view.evaluateJavaScript(js) as? String
+        #expect(result == "Chères toutes, Vous m’avez donné mandat. Il se porte acquéreur.|Bravo.|Merci. Le jeu. 23 juil., P a écrit :")
+        // Without the rules (`T`), everything shows.
+        let all = try await load("<html><body>" + MailFrame.wrap(reply, base: MailFrame.baseStyle(hiding: "")) + "</body></html>")
+        let shown = try await all.evaluateJavaScript("document.querySelector('.nm-msg').shadowRoot.querySelector('.nm-body').innerText") as? String
+        #expect(shown?.contains("Ancien texte cité.") == true)
+    }
+
     /// A mail written for a page of its own sets `body { height: 100% }`
     /// (Mailchimp templates, rewritten `.nm-body` by the core). The reader's
     /// page has no doctype: in quirks mode a percentage height whose parent

@@ -47,6 +47,30 @@ enum MailFrame {
         hasOwnDarkMode(body) ? .own : .paper
     }
 
+    /// The rules that hide quoted history and signatures, on the markers
+    /// the core's sanitizer keeps (`ingest.rs`, `sanitize_html`;
+    /// `docs/thread-display.md`, "Folding and headers"). `T` shows
+    /// everything: the reader then leaves them out (`threadHTML`).
+    ///
+    /// Gmail marks two things `gmail_quote`: the `<blockquote>` that holds
+    /// the quoted text, and the `<div>` around it, whose first child is the
+    /// attribution (`<div class="gmail_attr">Le … a écrit :</div>`). Only
+    /// that `<div>` with its attribution is hidden as a whole. A sender who
+    /// writes a new mail from an old one in Gmail (deleting the
+    /// attribution, keeping the quote's frame) types the whole text inside
+    /// a `gmail_quote` `<div>` without one: hiding every `.gmail_quote`
+    /// left only the first line of such a mail. Its `<blockquote>`s, if
+    /// any, still hide what was really quoted.
+    ///
+    /// The `:has(> …)` selector (WebKit since macOS 13) looks at direct
+    /// children only, so that a `<div>` holding the sender's text and,
+    /// deeper, a real quote with its attribution is not hidden whole.
+    static let quoteHiding = """
+        blockquote.gmail_quote, .gmail_quote:has(> .gmail_attr), .gmail_signature,
+        .moz-cite-prefix, .moz-signature, blockquote[type=cite],
+        #nm-divRplyFwdMsg, #nm-divRplyFwdMsg ~ *, hr:has(+ #nm-divRplyFwdMsg), #nm-appendonsend ~ * { display: none; }
+        """
+
     /// The styles of the reader inside each frame, before the mail's own
     /// (so that the mail's win where both apply).
     ///

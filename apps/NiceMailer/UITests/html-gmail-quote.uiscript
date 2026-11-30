@@ -1,0 +1,30 @@
+# A mail written in Gmail from an old one keeps the frame of the quote:
+# its whole text, after the first line, is inside a `gmail_quote` <div>
+# without attribution. The HTML reader hid every `gmail_quote` and showed
+# the first line alone; it now hides only a quote with its attribution
+# (MailFrame.quoteHiding; docs/thread-display.md, "Folding and headers").
+# The reply below quotes it the usual Gmail way: that quote stays hidden.
+# (fixtures/html-gmail-quote.mbox and .config.toml: clean, in HTML.)
+expect theme = clean
+key @
+type fixture
+key ret
+key ;
+key a
+expect selected_subject = Offre d'achat
+expect body_format = html
+# The reply, open as the latest message, without its quoted history.
+expect html_text ~ Bravo pour tout cela.
+expect html_text !~ Texte cité de la première lettre.
+expect html_text !~ a écrit
+# ctrl-k unfolds the first mail (and folds the reply): its whole text.
+key ctrl-k
+expect reader_current = 1
+expect html_text ~ Chères toutes, chers tous,
+expect html_text ~ Vous m'avez donné mandat pour vendre l'immeuble.
+expect html_text ~ Le locataire se porte acquéreur au prix demandé.
+snap html-gmail-quote
+# T shows everything (nothing folds), the reply's quote too.
+key T
+expect show_all = true
+expect html_text ~ Texte cité de la première lettre.

@@ -32,6 +32,7 @@ How to write it:
 
 - **Accounts:** the "New password" field of an account's settings can be typed in again: it was drawn with no width.
 - **Reader:** An HTML mail built from a newsletter template (Mailchimp and the like) is no longer cut at the height of the window: the whole mail shows and scrolls.
+- **Reader:** A mail written in Gmail from an older one now shows its whole text in the HTML view, not only its first line.
 - **Status bar:** In a narrow window, the bar no longer cuts the name of the folder ("Qu…" in Quarantine): it first narrows its gaps, then shows Filter, Show and AI by their icon, with their name and key in the tooltip.
 
 ## 0.3.0 — 2026-11-26

@@ -2112,11 +2112,8 @@ struct ReaderColumn: View {
             s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
                 .replacingOccurrences(of: ">", with: "&gt;")
         }
-        // Markers kept by the core's sanitizer (`ingest.rs`, `sanitize_html`).
-        let hideQuotes = state.showAll ? "" : """
-        .gmail_quote, .gmail_signature, .moz-cite-prefix, .moz-signature, blockquote[type=cite],
-        #nm-divRplyFwdMsg, #nm-divRplyFwdMsg ~ *, hr:has(+ #nm-divRplyFwdMsg), #nm-appendonsend ~ * { display: none; }
-        """
+        // Markers kept by the core's sanitizer (`MailFrame.quoteHiding`).
+        let hideQuotes = state.showAll ? "" : MailFrame.quoteHiding
         // The reader's styles inside each message's frame.
         let frameStyle = MailFrame.baseStyle(hiding: hideQuotes)
         // Mails made for a white page, in the dark theme: Dark Reader adapts
