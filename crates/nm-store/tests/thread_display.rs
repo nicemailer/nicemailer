@@ -234,6 +234,21 @@ fn a_hey_reply_hides_its_history_in_text_and_in_html() {
     assert!(t[0].body_html.as_deref().is_none_or(|h| !h.contains("data-nm-tail")));
 }
 
+/// An entity followed by a curly quote in the reply's HTML ("&nbsp;» n’est",
+/// the `’` 10 bytes after the `&`): reading the entity once cut that
+/// character, and the whole conversation could not be opened (a thread of
+/// 22 mails, November 2026). It opens, its history hidden as above.
+#[test]
+fn a_reply_with_an_entity_before_a_curly_quote_opens() {
+    let mbox = HEY
+        .replace("Super bravo Lucille !\n", "Le tableau « plan du rez-de-chaussée » n’est pas exact.\n")
+        .replace("<div>Super bravo Lucille !<br>", "<div>Le tableau «&nbsp;plan du rez-de-chaussée&nbsp;» n’est pas exact.<br>");
+    let t = thread_of(&mbox);
+    assert_eq!(t.len(), 2);
+    assert_eq!(t[1].segments[0].text, "Le tableau « plan du rez-de-chaussée » n’est pas exact.\nMerci");
+    assert!(t[1].body_html.as_deref().unwrap().contains("<div data-nm-tail>On July 23, 2026"));
+}
+
 /// nicemailer://m/b00b99e7351c: Tremble writes once in the conversation,
 /// with the signature of all his mails (a logo, his offices). His mail in
 /// another conversation tells it is one: hidden in the text, and marked

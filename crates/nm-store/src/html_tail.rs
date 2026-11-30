@@ -172,7 +172,16 @@ fn decode(text: &str) -> std::borrow::Cow<'_, str> {
     while let Some(p) = rest.find('&') {
         out.push_str(&rest[..p]);
         rest = &rest[p..];
-        let Some(semi) = rest[..rest.len().min(12)].find(';') else {
+        // The `;` that closes the entity, within its first 12 bytes. Looked
+        // for byte by byte: cutting the text at 12 bytes could fall inside
+        // a character of several bytes ("&nbsp;» n’est": the `’` takes
+        // bytes 10 to 12), and slicing a `str` there panics. `;` is ASCII,
+        // so its position is always a character boundary.
+        //
+        // Rust note: a `str` is UTF-8; `&s[a..b]` panics unless `a` and `b`
+        // fall between two characters, whereas `bytes()` reads the raw
+        // bytes, which can be counted freely.
+        let Some(semi) = rest.bytes().take(12).position(|b| b == b';') else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -250,5 +259,29 @@ mod tests {
     #[test]
     fn entities_are_decoded() {
         assert_eq!(decode("a&amp;b&lt;&#233;&#xE9;&nbsp;&unknown;&"), "a&b<éé\u{a0}&unknown;&");
+    }
+
+    /// An entity followed, within 12 bytes, by a character of several bytes:
+    /// the search for its `;` never cuts that character (a reply of
+    /// November 2026 whose whole conversation could not be opened).
+    #[test]
+    fn an_entity_before_a_character_of_several_bytes_is_decoded() {
+        assert_eq!(decode("«&nbsp;plan du rez-de-chaussée&nbsp;» n’est pas"), "«\u{a0}plan du rez-de-chaussée\u{a0}» n’est pas");
+        // An `&` that opens no entity, a curly quote and an emoji right after.
+        assert_eq!(decode("A & l’été"), "A & l’été");
+        assert_eq!(decode("&😀😀😀;"), "&😀😀😀;");
+        for cut in 0..14 {
+            let text = format!("&{}’’’’ fin", "x".repeat(cut));
+            assert_eq!(decode(&text), text, "{cut}");
+        }
+    }
+
+    /// The tail of a mail holding such text is still marked.
+    #[test]
+    fn a_tail_is_marked_after_an_entity_before_a_curly_quote() {
+        let html = "<div>Le tableau «&nbsp;plan du rez-de-chaussée&nbsp;» n’est pas exact.</div>\
+<div>On July 23, 2026, \"Tremble\" &lt;tremble@example.org&gt; wrote:</div><blockquote>Coucou</blockquote>";
+        let marked = mark_tail(html, ATTRIBUTION, "Le tableau « plan du rez-de-chaussée » n’est pas exact.").unwrap();
+        assert!(marked.contains("<div data-nm-tail>On July 23"), "{marked}");
     }
 }

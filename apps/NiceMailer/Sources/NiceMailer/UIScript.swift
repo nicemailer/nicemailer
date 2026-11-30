@@ -76,6 +76,10 @@ enum UIScript {
     /// the app's probe answers; and the status before it, given back by
     /// `maintenance off` without reconnecting.
     static var scriptedMaintenance: CoreMaintenance?
+    /// The error `get_thread` answers in the scenario (`fail get_thread
+    /// <message>`), nil once `fail off`: a conversation the core cannot
+    /// read, as a bug of the core once made one (`AppModel.threadFailure`).
+    static var failingThread: String?
     static var statusBeforeMaintenance: AppModel.Status?
     /// Lines of the reader's title line, 1 or 2 (`ReaderTitleBar`).
     static var titleLines = 0
@@ -429,6 +433,18 @@ private final class Runner {
                     Task { _ = await model.waitOutMaintenance(m, every: .milliseconds(100)) { UIScript.scriptedMaintenance } }
                 }
                 try? await Task.sleep(for: .milliseconds(300))
+            }
+        case "fail":
+            // `fail get_thread <message>`: the next loads of a conversation
+            // fail with this error, until `fail off`. Only `get_thread`:
+            // the core of a scenario reads every conversation it has.
+            let words = arg.split(separator: " ", maxSplits: 1).map(String.init)
+            switch words.first {
+            case "off": UIScript.failingThread = nil
+            case "get_thread": UIScript.failingThread = words.dropFirst().first ?? "internal error"
+            default:
+                fail(lineNumber, line, "fail: get_thread <message>, or off")
+                return
             }
         case "event":
             // `event SyncProgress {"account_id": 1, …}`: a transient event
@@ -1178,6 +1194,7 @@ private final class Runner {
             }(),
             "pasteboard_lines": "\((controller.pasteboard.string(forType: .string) ?? "").split(separator: "\n", omittingEmptySubsequences: false).count)",
             "reader_subject": m.openThread?.subject ?? "",
+            "reader_failure": m.threadFailure.map { $0.id == m.selectedThreadId ? $0.message : "" } ?? "",
             // The private title above the reader's subject, empty without one.
             "reader_private_title": m.openThread?.customSubject ?? "",
             // The lines of the same exchange in other accounts

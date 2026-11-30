@@ -89,6 +89,13 @@ final class AppModel {
     private(set) var nextCursor: String?
     /// Thread shown in the reading pane.
     private(set) var openThread: ThreadView?
+    /// The conversation the reader could not show, and why: `get_thread`
+    /// failed for it (a bug of the core, as a text cut inside a character
+    /// once did, `docs/thread-display.md`, "When a conversation cannot be
+    /// read"). The reader says so in place of the mail, rather than "No
+    /// mail", which looked like an empty conversation. Cleared when a load
+    /// of the conversation succeeds.
+    private(set) var threadFailure: (id: Int, message: String)?
     private(set) var searchResults: [SearchHit] = []
     /// Error shown in an alert; the view sets it back to nil when dismissed.
     var lastError: String?
@@ -1952,15 +1959,29 @@ final class AppModel {
     private func fetchOpenThread(markSeen: Bool) async {
         guard let client, let id = selectedThreadId else { openThread = nil; return }
         do {
+            // A scenario may play a core that cannot read the conversation
+            // (`UIScript` "fail").
+            if UIScript.isActive, let message = UIScript.failingThread {
+                throw CoreClient.RPCError(code: -32603, message: message)
+            }
             let view: ThreadView = try await client.call("get_thread", ["thread_id": id])
             guard id == selectedThreadId else { return }
             if remoteImagesOnce != id { remoteImagesOnce = nil }
+            threadFailure = nil
             openThread = view
             // The senders' cards, if the book may already be read: macOS's
             // question is only asked from `l` (`linksOpened`).
             Task { await loadSenderCards(asking: false) }
             if markSeen { scheduleSeen(id) }
-        } catch { report(error) }
+        } catch {
+            // Said in the reader, for this conversation (the status bar
+            // says it too, as any error, for a reader that is hidden).
+            // The core's own sentence for a core error: the title above it
+            // already says what failed.
+            let message = (error as? CoreClient.RPCError)?.message ?? error.localizedDescription
+            if id == selectedThreadId { threadFailure = (id, message) }
+            report(error)
+        }
     }
 
     /// A thread the user selected and kept on screen for `seenDelay` is

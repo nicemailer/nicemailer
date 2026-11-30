@@ -1026,14 +1026,23 @@ impl Store {
         // The links of `l`, read from the HTML: the text the core makes
         // from it has no address left (`links.rs`). One scan per body,
         // already in memory: computed here rather than stored.
+        //
+        // These steps, and those of `present_thread`, add to what the
+        // reader shows; it can do without each of them. Each is `guarded`:
+        // a bug in one (a text cut inside a character) leaves that one
+        // undone for that message, and the conversation still opens.
         for m in &mut messages {
-            m.links = crate::links::find(m.body_html.as_deref(), m.body_text.as_deref())
+            m.links = guarded("links", m.id, || crate::links::find(m.body_html.as_deref(), m.body_text.as_deref()))
+                .unwrap_or_default()
                 .into_iter()
                 .map(|l| nm_api::LinkView { url: l.url, text: l.text, target: l.target, other_texts: l.other_texts })
                 .collect();
             // Its verification code, read the same way: from the subject
             // and the bodies already in memory (`codes.rs`).
-            m.verification_code = crate::codes::find(&m.subject, m.body_text.as_deref(), m.body_html.as_deref());
+            m.verification_code = guarded("verification code", m.id, || {
+                crate::codes::find(&m.subject, m.body_text.as_deref(), m.body_html.as_deref())
+            })
+            .flatten();
         }
         // Embedded images get a source the reader can load (`nm-cid:`,
         // `attachments.rs`). Done here rather than stored: the attachment
@@ -1043,8 +1052,10 @@ impl Store {
             let mut images = attachments.inline.iter().filter(|i| i.message_id == m.id).peekable();
             if images.peek().is_some()
                 && let Some(html) = &m.body_html
+                && let Some(resolved) =
+                    guarded("embedded images", m.id, || crate::attachments::resolve_inline_images(html, images))
             {
-                m.body_html = Some(crate::attachments::resolve_inline_images(html, images));
+                m.body_html = Some(resolved);
             }
         }
         let elsewhere = self.signatures_elsewhere(thread_id, &senders)?;
@@ -1440,7 +1451,11 @@ fn correspondent(mails: &[&ListMail], own: &BTreeSet<String>) -> Correspondent {
 fn present_thread(messages: &mut [MessageView], own: &BTreeSet<String>, elsewhere: &[(&str, &str)]) {
     let inputs: Vec<(Option<&str>, &str)> =
         messages.iter().map(|m| (m.from_addr.as_deref(), m.body_text.as_deref().unwrap_or(""))).collect();
-    let cleaned = crate::clean::clean_thread_with(&inputs, elsewhere);
+    // Folding works on the whole conversation at once: when it fails,
+    // every message is shown whole, nothing folded (`unfolded`).
+    let first = messages.first().map_or(0, |m| m.id);
+    let cleaned = guarded("folding", first, || crate::clean::clean_thread_with(&inputs, elsewhere))
+        .unwrap_or_else(|| inputs.iter().map(|(_, text)| unfolded(text)).collect());
     let last = messages.len().saturating_sub(1);
     // A mail alone in its conversation has no previous message to compare
     // with: its recipients are always shown (`ui.md`, "En-têtes allégés").
@@ -1461,7 +1476,10 @@ fn present_thread(messages: &mut [MessageView], own: &BTreeSet<String>, elsewher
                 .collect();
             m.only_quotes = c.only_quotes;
             m.no_text = c.no_text;
-            mark_html_tail(m);
+            // On failure, the HTML is shown unmarked: its tail stays
+            // visible, as before the marker existed.
+            let id = m.id;
+            guarded("HTML tail", id, || mark_html_tail(m));
         }
         // Gmail's rule: the latest message and the unread ones are open; a
         // message that only quotes stays folded unless it is the latest.
@@ -1483,6 +1501,48 @@ fn present_thread(messages: &mut [MessageView], own: &BTreeSet<String>, elsewher
                     Some(p) => *p != recipients,
                 });
         previous = Some(recipients);
+    }
+}
+
+/// Runs `step`, one of the steps of presenting a thread that the reader
+/// can do without (its links, the folding, the marker of the HTML's
+/// tail…): its result, or `None` when it panics. A panic is a bug of the
+/// core, as a text cut inside a character of several bytes (`html_tail.rs`,
+/// November 2026): without this, it took the whole conversation with it,
+/// and the reader showed "no mail". Logged in `core.log`, with the message,
+/// so that the bug can be found and fixed.
+///
+/// Rust note: a panic unwinds the stack, like an exception;
+/// `catch_unwind` stops it there and turns it into an `Err`. It is for
+/// bugs only, never for expected errors (those are `Result`s).
+/// `AssertUnwindSafe` tells the compiler that what `step` borrows is not
+/// used in a broken state afterwards: a step that failed has its result
+/// thrown away, and a message it was changing keeps what it had.
+fn guarded<T>(what: &str, message_id: i64, step: impl FnOnce() -> T) -> Option<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)) {
+        Ok(value) => Some(value),
+        Err(_) => {
+            // The panic's own message and place are already in the log
+            // (Rust's panic hook prints them to the standard error, which
+            // the core sends to `core.log`).
+            eprintln!("get_thread: {what} failed for message {message_id}, shown without it");
+            None
+        }
+    }
+}
+
+/// A message shown whole, when the folding of its conversation failed: one
+/// segment of text, nothing hidden.
+fn unfolded(text: &str) -> crate::clean::CleanMessage {
+    use crate::clean::{CleanMessage, CleanSegment, Segment, SegmentKind};
+    CleanMessage {
+        segments: vec![CleanSegment {
+            segment: Segment { kind: SegmentKind::Text, text: text.to_string(), depth: 0 },
+            hidden: false,
+            in_thread: false,
+        }],
+        only_quotes: false,
+        no_text: text.trim().is_empty(),
     }
 }
 
@@ -2513,5 +2573,33 @@ mod plan_tests {
             check("mail date", &steps);
             assert!(steps.iter().any(|s| s.contains("date_received>?")), "{steps:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod guarded_tests {
+    use super::*;
+
+    /// A step that works gives its result; one that panics gives `None`,
+    /// and the code after it goes on.
+    #[test]
+    fn a_step_that_panics_is_left_undone() {
+        assert_eq!(guarded("ok", 1, || 42), Some(42));
+        let cut = "» n’est";
+        // The bug of November 2026: a `str` cut inside the `’`.
+        let failed: Option<usize> = guarded("cut", 2, || cut[..6].len());
+        assert_eq!(failed, None);
+    }
+
+    /// When the folding fails, each message is shown whole, as one segment
+    /// of text that nothing hides.
+    #[test]
+    fn a_message_whose_folding_failed_is_shown_whole() {
+        let m = unfolded("Bonjour,\n\n> cité\n\n-- \nSignature");
+        assert_eq!(m.segments.len(), 1);
+        assert_eq!(m.segments[0].segment.kind, crate::clean::SegmentKind::Text);
+        assert_eq!(m.segments[0].segment.text, "Bonjour,\n\n> cité\n\n-- \nSignature");
+        assert!(!m.segments[0].hidden && !m.only_quotes && !m.no_text);
+        assert!(unfolded(" \n").no_text);
     }
 }

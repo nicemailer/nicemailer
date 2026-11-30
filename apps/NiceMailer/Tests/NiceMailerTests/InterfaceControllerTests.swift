@@ -2050,6 +2050,28 @@ struct InterfaceControllerTests {
         #expect(!model.imagesOffered)
     }
 
+    /// A conversation the core cannot read (a bug of the core, a thread of
+    /// 22 mails in November 2026): the reader says so with the core's
+    /// error, rather than "No mail"; once it can be read again, the mail
+    /// is shown and the failure forgotten.
+    @Test func aConversationTheCoreCannotReadIsSaidInTheReader() async {
+        var broken = true
+        core.handler = { method, params in
+            if method == "get_thread", params["thread_id"] as? Int == 4, broken {
+                return CoreClient.RPCError(code: -32603, message: "internal error: task 330 panicked")
+            }
+            return Fixture.answer(method, params)
+        }
+        await openFour()
+        #expect(await eventually { model.threadFailure?.id == 4 })
+        #expect(model.threadFailure?.message.contains("task 330 panicked") == true)
+        #expect(model.openThread?.id != 4)
+        broken = false
+        await model.reloadOpenThread()
+        #expect(model.openThread?.id == 4)
+        #expect(model.threadFailure == nil)
+    }
+
     @Test func previewsAreNeverOfferedInJunk() async {
         attachedFiles(role: "junk")
         await openFour()

@@ -1938,6 +1938,17 @@ struct ReaderColumn: View {
                     }
                 }
             }
+        } else if let failure = model.threadFailure, failure.id == model.selectedThreadId {
+            // The core could not read this conversation: said here, with
+            // the core's error (selectable, to be copied into a bug
+            // report), rather than "No mail".
+            VStack(spacing: 8) {
+                Text(L("This conversation could not be opened")).foregroundStyle(Palette.error)
+                Text(failure.message).foregroundStyle(Palette.muted).textSelection(.enabled)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             Text(L("No mail")).foregroundStyle(Palette.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
