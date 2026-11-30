@@ -47,6 +47,10 @@ enum ReaderTitleAction: String, Identifiable, CaseIterable {
         var flagged: Bool?
         /// The mail has an HTML part.
         var hasHtml = false
+        /// The conversation has something for the images mode: remote
+        /// images, or attached images and PDFs to preview. A text mail with
+        /// a PDF gets the switch too, as `text | images`.
+        var imagesOffered = false
         /// In Quarantine, answering and forwarding are refused
         /// (`raccourcis.md`), so their buttons are hidden.
         var quarantine = false
@@ -66,7 +70,7 @@ enum ReaderTitleAction: String, Identifiable, CaseIterable {
             case .unsubscribe: return c.unsubscribeOffered ? action : nil
             case .replyAll, .replySender, .forward: return c.quarantine ? nil : action
             case .flag: return c.flagged != nil ? action : nil
-            case .textOrHtml: return c.hasHtml ? action : nil
+            case .textOrHtml: return c.hasHtml || c.imagesOffered ? action : nil
             }
         }
     }

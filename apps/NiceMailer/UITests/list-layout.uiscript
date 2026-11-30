@@ -29,7 +29,7 @@ key I
 # presentation, after the theme; four blocks, set apart by a gap.
 key v
 expect overlay ~ menu
-expect menu_rows ~ h Text / HTML | i Remote images || 1 One column
+expect menu_rows ~ h Text / HTML | i Images: remote, attached images and PDFs || 1 One column
 expect menu_rows ~ Three columns || t Theme… | l List: one line or three per mail | s Status bar
 expect menu_rows ~ bottom, top, hidden | r Reset columns width || c Sort by reception date | m Sort by modification date
 snap list-layout-menu

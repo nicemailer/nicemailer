@@ -222,6 +222,13 @@ struct ReaderTitleActionsTests {
                 == ["unsubscribed", "reply_all", "reply_sender", "forward", "flag"])
     }
 
+    @Test func aTextMailWithFilesToPreviewHasTheSwitch() {
+        // No HTML, but a PDF or a photo for the images mode: the switch
+        // shows (`text | images`).
+        let preview = ReaderTitleAction.Context(flagged: true, imagesOffered: true)
+        #expect(ReaderTitleAction.shown(configured: Self.all, preview).map(\.rawValue).last == "text_or_html")
+    }
+
     @Test func quarantineHidesReplyAndForwardButNotTheFlag() {
         var c = Self.full
         c.quarantine = true

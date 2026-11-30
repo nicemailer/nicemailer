@@ -648,6 +648,14 @@ final class InterfaceController {
                 model.saveAttachment(id, command ? .saveAndOpen : .save)
             }
             return true
+        case "preview":
+            // A preview of the images mode (`AttachmentPreviews`): the file
+            // in Quick Look, as space on the Files screen. Escape closes it
+            // (`mailEscape`).
+            if let id = parts.first.flatMap(Int.init) {
+                startQuickLook(QuickLookSelection(marked: [], current: id))
+            }
+            return true
         case "sender":
             if let id = parts.first.flatMap(Int.init),
                let address = model.openThread?.messages.first(where: { $0.id == id })?.fromAddr {
@@ -666,6 +674,26 @@ final class InterfaceController {
         }
         readerState = s
         return true
+    }
+
+    /// A word of the reader's `text | html | images` switch, clicked.
+    func chooseBodyFormat(_ format: String) {
+        if model.setBodyFormat(format), format == "images" { unfoldImageMessages() }
+    }
+
+    /// The images mode was just chosen (`i`, `vi`, a click on the word):
+    /// the messages that have something it shows (remote images, files to
+    /// preview) are unfolded. Only unfolded messages show their images, and
+    /// in a conversation those are often older, folded messages: the
+    /// screenshots of an exchange sit in its first mails. Without this, the
+    /// mode would be offered and then show nothing.
+    func unfoldImageMessages() {
+        guard let thread = model.openThread else { return }
+        var s = readerState
+        for m in thread.messages where RemoteImages.offered(m) || AttachmentPreviews.offered(m) {
+            s.folding[m.id] = true
+        }
+        if s != readerState { readerState = s }
     }
 
     /// A click on the sender's address in the reader (`ui.md`,
@@ -972,8 +1000,12 @@ final class InterfaceController {
     /// one step per press (`ui.md`). Not configurable: Escape always goes
     /// back.
     private func mailEscape() {
-        // A sorting under way stops first: it is the last thing started.
-        if model.aiSort != nil {
+        // Quick Look opened from a preview of the reader closes first: it
+        // is on top of everything.
+        if let ql = filesQuickLook, ql.isOpen {
+            closeFilesQuickLook()
+        } else if model.aiSort != nil {
+            // A sorting under way stops first: it is the last thing started.
             Task { await model.stopSort() }
         } else if reading {
             // Back to the list first, before Escape's other steps
@@ -1145,7 +1177,7 @@ final class InterfaceController {
         case .viewSortReceived: model.sort = "received"
         case .viewSortModified: model.sort = "modified"
         case .viewToggleHtml: model.toggleBodyFormat()
-        case .viewToggleRemoteImages: model.toggleRemoteImages()
+        case .viewToggleRemoteImages: if model.toggleRemoteImages() == "images" { unfoldImageMessages() }
         case .viewCycleStatusBar: cycleStatusBar()
         case .viewResetColumnsWidth: resetColumnsWidth()
         case .viewChooseTheme: openPicker(.themes)

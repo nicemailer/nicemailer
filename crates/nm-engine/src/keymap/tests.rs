@@ -50,6 +50,11 @@ fn the_defaults_are_those_of_the_app_until_now() {
     assert_eq!(at(Context::Mail, "d").as_deref(), Some("mail.archive"));
     assert_eq!(at(Context::Quarantine, "d").as_deref(), Some("move.deleted"));
     assert_eq!(at(Context::Quarantine, "j").as_deref(), Some("list.down"));
+    // `i`: the images mode of the mail shown (`ui.md`, "Pièces jointes"),
+    // except in Quarantine, where it moves to the Inbox (no images are
+    // shown there anyway).
+    assert_eq!(at(Context::Mail, "i").as_deref(), Some("view.toggle_remote_images"));
+    assert_eq!(at(Context::Quarantine, "i").as_deref(), Some("move.inbox"));
     assert_eq!(at(Context::Mail, "J").as_deref(), Some("list.mark_down"));
     assert_eq!(at(Context::Mail, "shift-j").as_deref(), Some("list.mark_down"));
     assert_eq!(at(Context::Mail, "ctrl-C").as_deref(), Some("sender.mails"));

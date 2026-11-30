@@ -40,7 +40,7 @@ struct InlineImagesTests {
     @Test func thePolicyLoadsOnlyTheAppsSchemesAndData() {
         let csp = ContentPolicy.header
         #expect(csp.contains("default-src 'none'"))
-        #expect(csp.contains("img-src nm-remote: nm-cid: data:"))
+        #expect(csp.contains("img-src nm-remote: nm-cid: nm-preview: data:"))
         #expect(!csp.contains("http"))
         #expect(!csp.contains("script-src"))
     }

@@ -1855,13 +1855,30 @@ struct InterfaceControllerTests {
         #expect(core.calls("set_body_format").last?["format"] as? String == "images")
         #expect(core.calls("set_body_format").last?["addr"] as? String == "sender3@example.org")
         #expect(model.remoteImagesOnce == nil)
-        // `vi` again: HTML without images; `vh` from images: text.
+        // `vi` again: back to the display before, text here; `vh` from
+        // images: text; from HTML, `vi` then `vi` comes back to HTML.
         press("v"); press("i")
-        #expect(await eventually { model.bodyFormat == "html" })
-        #expect(core.calls("set_body_format").last?["format"] as? String == "html")
+        #expect(await eventually { model.bodyFormat == "text" })
+        #expect(core.calls("set_body_format").last?["format"] as? String == "text")
         press("v"); press("i")
         #expect(await eventually { model.bodyFormat == "images" })
         press("v"); press("h")
+        #expect(await eventually { model.bodyFormat == "text" })
+        press("v"); press("h")
+        #expect(await eventually { model.bodyFormat == "html" })
+        press("v"); press("i")
+        #expect(await eventually { model.bodyFormat == "images" })
+        press("v"); press("i")
+        #expect(await eventually { model.bodyFormat == "html" })
+    }
+
+    @Test func iIsTheKeyOfTheImagesMode() async {
+        remoteImages()
+        await openThree()
+        press("i")
+        #expect(await eventually { model.bodyFormat == "images" })
+        #expect(core.calls("set_body_format").last?["format"] as? String == "images")
+        press("i")
         #expect(await eventually { model.bodyFormat == "text" })
     }
 
@@ -1877,7 +1894,7 @@ struct InterfaceControllerTests {
             model.flash == L("Images loaded for this conversation only: %@ is not authenticated", "sender3@example.org")
         })
         press("v"); press("i")
-        #expect(await eventually { model.bodyFormat == "html" })
+        #expect(await eventually { model.bodyFormat == "text" })
         #expect(model.remoteImagesOnce == nil)
     }
 
@@ -1904,7 +1921,152 @@ struct InterfaceControllerTests {
         #expect(await eventually { model.openThread?.id == 3 })
         #expect(!model.imagesOffered)
         press("v"); press("i")
-        #expect(core.calls("set_body_format").isEmpty && model.flash == L("This mail has no remote images"))
+        #expect(core.calls("set_body_format").isEmpty && model.flash == L("This mail has no images to show"))
+        // `i` alike, and the help leaves it out.
+        press("i")
+        #expect(core.calls("set_body_format").isEmpty)
+        #expect(!helpKeys(imagesOffered: model.imagesOffered).contains("i"))
+    }
+
+    /// The keys of the help's lines.
+    func helpKeys(imagesOffered: Bool) -> [String] {
+        Help.groups(controller.keymap, chain: controller.helpChain, imagesOffered: imagesOffered).flatMap(\.entries).map(\.key)
+    }
+
+    // MARK: Previews of attachments (images mode)
+
+    /// Thread 4: a text mail with a PDF, a photo and a zip (the fixture),
+    /// from a sender whose mail is `auth`, in `role`; `from_body_format`
+    /// follows `set_body_format`, as with the core.
+    func attachedFiles(auth: String = "unknown", role: String = "inbox", remembered: String? = nil,
+                       files: [[String: Any]] = Fixture.attachments) {
+        var format: Any = remembered ?? NSNull()
+        core.handler = { method, params in
+            switch method {
+            case "set_body_format":
+                format = params["format"] ?? NSNull()
+                return ["changed": 1]
+            case "get_thread" where params["thread_id"] as? Int == 4:
+                var thread = Fixture.threadView(4)
+                var m = (thread["messages"] as! [[String: Any]])[0]
+                m["auth_result"] = auth
+                m["folder_role"] = role
+                m["from_body_format"] = format
+                m["attachments"] = files
+                thread["messages"] = [m]
+                return thread
+            default:
+                return Fixture.answer(method, params)
+            }
+        }
+    }
+
+    func openFour() async {
+        press("j"); press("j"); press("j")
+        _ = await eventually { model.openThread?.id == 4 }
+        await model.reloadOpenThread()
+    }
+
+    @Test func aTextMailWithAPDFOffersTheImagesModeAndGoesBackToText() async {
+        attachedFiles()
+        await openFour()
+        #expect(model.latestReceived?.bodyHtml == nil)
+        #expect(model.imagesOffered && model.bodyFormat == "text")
+        #expect(helpKeys(imagesOffered: model.imagesOffered).contains("i"))
+        press("i")
+        #expect(await eventually { model.bodyFormat == "images" })
+        // Not authenticated: for this conversation only, as remote images.
+        #expect(core.calls("set_body_format").last?["format"] as? String == "images")
+        #expect(model.remoteImagesOnce == 4)
+        // Back to text, the mail having no HTML.
+        press("i")
+        #expect(await eventually { model.bodyFormat == "text" })
+        #expect(core.calls("set_body_format").last?["format"] as? String == "text")
+        // `vh` still has no HTML to show.
+        press("v"); press("h")
+        #expect(model.flash == L("This mail has no HTML version"))
+    }
+
+    @Test func choosingImagesUnfoldsTheMessagesThatHaveSome() async {
+        // A conversation whose screenshot is in an older, folded message,
+        // the latest one unfolded without files: `i` unfolds the first,
+        // otherwise the mode would show nothing.
+        core.handler = { method, params in
+            guard method == "get_thread", params["thread_id"] as? Int == 4 else { return Fixture.answer(method, params) }
+            var thread = Fixture.threadView(4)
+            var first = (thread["messages"] as! [[String: Any]])[0]
+            var second = first
+            first["id"] = 41
+            first["expanded"] = false
+            second["id"] = 42
+            second["attachments"] = [[String: Any]]()
+            thread["messages"] = [first, second]
+            return thread
+        }
+        await openFour()
+        #expect(model.imagesOffered)
+        #expect(controller.readerState.folding[41] == nil)
+        press("i")
+        #expect(await eventually { model.bodyFormat == "images" })
+        #expect(controller.readerState.folding[41] == true)
+        // The message without anything to show keeps its default.
+        #expect(controller.readerState.folding[42] == nil)
+        // A click on the word does the same.
+        press("i")
+        #expect(await eventually { model.bodyFormat == "text" })
+        controller.readerState.folding[41] = false
+        controller.chooseBodyFormat("images")
+        #expect(controller.readerState.folding[41] == true)
+    }
+
+    @Test func anAuthenticatedRememberedSenderShowsItsPreviewsByItself() async {
+        attachedFiles(auth: "pass", remembered: "images")
+        await openFour()
+        #expect(model.bodyFormat == "images")
+        attachedFiles(auth: "none", remembered: "images")
+        await model.reloadOpenThread()
+        #expect(model.bodyFormat == "text")
+    }
+
+    @Test func smallImagesAndOtherFilesOfferNoImagesMode() async {
+        attachedFiles(files: [["id": 61, "filename": "notes.txt", "mime_type": "text/plain", "size": 120],
+                              ["id": 62, "filename": "logo.png", "mime_type": "image/png", "size": 2_000, "small": true]])
+        await openFour()
+        #expect(!model.imagesOffered)
+        press("i")
+        #expect(core.calls("set_body_format").isEmpty)
+    }
+
+    @Test func previewsAreNeverOfferedInJunk() async {
+        attachedFiles(role: "junk")
+        await openFour()
+        #expect(!model.imagesOffered)
+        press("v"); press("i")
+        #expect(core.calls("set_body_format").isEmpty)
+        #expect(model.flash == L("Images are never loaded in Junk, Quarantine or Banned"))
+    }
+
+    @Test func aClickOnAPreviewOpensQuickLookAndEscapeClosesIt() async {
+        controller.showsQuickLookPanel = false
+        attachedFiles()
+        await openFour()
+        #expect(controller.readerLink(URL(string: "nm://preview/41")!))
+        #expect(controller.filesQuickLook?.selection.shown == 41)
+        #expect(controller.filesQuickLook?.isOpen == true)
+        press("esc")
+        #expect(controller.filesQuickLook == nil)
+    }
+
+    @Test func leavingTheImagesModeGoesBackToTheDisplayBefore() {
+        // Remembered for this conversation: back to it.
+        #expect(AppModel.formatAfterImages(before: (4, "text"), thread: 4, hasHtml: true) == "text")
+        #expect(AppModel.formatAfterImages(before: (4, "html"), thread: 4, hasHtml: true) == "html")
+        // Another conversation, or nothing remembered: HTML, or text
+        // without HTML.
+        #expect(AppModel.formatAfterImages(before: (3, "text"), thread: 4, hasHtml: true) == "html")
+        #expect(AppModel.formatAfterImages(before: nil, thread: 4, hasHtml: true) == "html")
+        #expect(AppModel.formatAfterImages(before: nil, thread: 4, hasHtml: false) == "text")
+        #expect(AppModel.formatAfterImages(before: (4, "html"), thread: 4, hasHtml: false) == "text")
     }
 
     @Test func textHtmlIsRefusedForATextOnlyMail() {

@@ -144,6 +144,7 @@ Ce tableau est l'inventaire des touches d'aujourd'hui. Il devient les valeurs pa
 | `T` | `reader.toggle_all` | citations, signatures, mails repliés |
 | `S` | `reader.skip_quoted` | aller au texte après la citation suivante |
 | `h` | `view.toggle_html` | texte / HTML du mail affiché (aussi `v` `h`) |
+| `i` | `view.toggle_remote_images` | mode `images` : images distantes et aperçus des images et PDF joints (aussi `v` `i` ; dans Quarantine, `i` reste `move.inbox`) |
 | `l` | `picker.links` | liens du mail |
 | `ctrl-c` | `sender.card_or_copy` | fiche Contacts, ou adresse copiée |
 | `ctrl-shift-c` | `sender.mails` | mails de l'expéditeur |

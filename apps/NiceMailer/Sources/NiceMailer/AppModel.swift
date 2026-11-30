@@ -125,6 +125,10 @@ final class AppModel {
     /// while it stays open, until another display is chosen. Forgotten when
     /// another conversation is opened; never stored.
     var remoteImagesOnce: Int?
+    /// The display of a conversation before the images mode was chosen for
+    /// it, so that `i` goes back to it (`toggleRemoteImages`): by thread
+    /// id, never stored.
+    @ObservationIgnored var formatBeforeImages: (thread: Int, format: String)?
     /// Where the app puts the files to attach, for the core to take them
     /// (`brouillons.md`, section 7): `incoming.noindex` of the data
     /// directory. Unit tests use a directory of their own.

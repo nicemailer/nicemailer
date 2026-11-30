@@ -52,6 +52,8 @@ enum UIScript {
     static var remoteImagesShown = 0
     /// Embedded images (`cid:`) served to the HTML reader.
     static var inlineImagesShown = 0
+    /// Previews of attachments the reader's page was given (`nm-preview:`).
+    static var previewsShown = 0
     /// Dark Reader in the HTML page (`DarkMode`): `on`, `off` (light
     /// theme), `absent` (not needed); and the requests it asked for.
     static var darkReader = ""
@@ -915,7 +917,7 @@ private final class Runner {
             // The lines of the help, `key label`, ` | ` between (while it
             // is open).
             "help_rows": c.overlay == .help
-                ? Help.groups(c.keymap, chain: c.helpChain, severalAccounts: c.hasSeveralAccounts).flatMap(\.entries).map { "\($0.key) \($0.label)" }.joined(separator: " | ") : "",
+                ? Help.groups(c.keymap, chain: c.helpChain, severalAccounts: c.hasSeveralAccounts, imagesOffered: m.imagesOffered).flatMap(\.entries).map { "\($0.key) \($0.label)" }.joined(separator: " | ") : "",
             // Why keymap.toml is refused, empty when it is applied.
             "keymap_problem": m.keymapProblem?.text ?? "",
             "theme": m.theme.current.name,
@@ -1109,6 +1111,7 @@ private final class Runner {
             "remote_allowed": "\(UIScript.remoteImagesAllowed)",
             "remote_shown": "\(UIScript.remoteImagesShown)",
             "inline_shown": "\(UIScript.inlineImagesShown)",
+            "previews_shown": "\(UIScript.previewsShown)",
             "remote_requests": "\(UIScript.remoteRequests)",
             // The content rule list of the HTML reader (`RemoteBlocker`):
             // `on` once compiled, `off` if WebKit refused it.
@@ -1392,6 +1395,11 @@ private final class Runner {
             "html_font_loaded": UIScript.html["font"] ?? "",
             "html_font_family": UIScript.html["family"] ?? "",
             "html_inline_drawn": UIScript.html["inline"] ?? "",
+            // Previews of attachments in the page (images mode): how many
+            // are drawn, their sizes in pixels, the line for the others.
+            "html_previews_drawn": UIScript.html["previews"] ?? "",
+            "html_preview_sizes": UIScript.html["previewSizes"] ?? "",
+            "html_preview_more": UIScript.html["previewMore"] ?? "",
             "html_author_font": UIScript.html["authorFont"] ?? "",
             "html_table_width": UIScript.html["tableWidth"] ?? "",
             "html_csp": UIScript.html["csp"] ?? "",

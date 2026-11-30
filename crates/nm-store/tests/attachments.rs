@@ -154,6 +154,16 @@ fn each_message_lists_its_files_but_not_the_images_of_its_html() {
 }
 
 #[test]
+fn a_small_image_is_flagged_for_the_reader() {
+    // The reader shows no preview of a small image (`ui.md`, "Pièces
+    // jointes"): the 8-byte PNG is one, the PDF is not an image.
+    let f = imported();
+    let devis = listed(&f.store, "Devis");
+    let small: Vec<_> = devis.iter().map(|a| (a.filename.as_deref().unwrap(), a.small)).collect();
+    assert_eq!(small, [("devis.pdf", false), ("photo.png", true)]);
+}
+
+#[test]
 fn the_images_of_the_html_get_a_source_the_reader_can_load() {
     let f = imported();
     let thread: i64 = f.store.conn().query_row("SELECT thread_id FROM message WHERE subject = 'Lettre'", [], |r| r.get(0)).unwrap();

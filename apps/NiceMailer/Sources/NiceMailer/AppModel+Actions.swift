@@ -367,22 +367,30 @@ extension AppModel {
     /// "Images distantes"). The choice remembered for the sender of its
     /// latest received message; without one, the theme's
     /// (`reader.body_format`, `themes.md`, section 6.6: text in geek, HTML
-    /// in clean and regular). A mail without HTML is text in every theme.
-    /// A remembered "images" only applies when that mail's images load by
-    /// themselves (`RemoteImages.automatic`: authenticated, in a folder
-    /// that allows them); otherwise the thread is shown as HTML, without
-    /// its images, unless the user asked for them (`remoteImagesOnce`).
+    /// in clean and regular). A mail without HTML is text in every theme,
+    /// unless it is shown in the images mode for the previews of its
+    /// attachments (`AttachmentPreviews`): the HTML reader then shows its
+    /// text, and the previews under it.
+    /// A remembered "images" only applies when that mail's images or
+    /// previews show by themselves (`RemoteImages.remembered`:
+    /// authenticated, in a folder that allows them); otherwise the thread
+    /// is shown without them, unless the user asked for them
+    /// (`remoteImagesOnce`).
     var bodyFormat: String {
-        guard let m = latestReceived, m.bodyHtml != nil else { return "text" }
+        guard let m = latestReceived else { return "text" }
         if let once = remoteImagesOnce, once == openThread?.id, imagesOffered { return "images" }
         let format = m.fromBodyFormat ?? theme.current.reader.bodyFormat
-        return format == "images" && !RemoteImages.automatic(m) ? "html" : format
+        if format == "images" && (RemoteImages.automatic(m) || AttachmentPreviews.automatic(m)) { return "images" }
+        guard m.bodyHtml != nil else { return "text" }
+        return format == "images" ? "html" : format
     }
 
-    /// Whether the open thread has remote images that may be loaded: the
-    /// "images" switch is shown only then.
+    /// Whether the open thread has something the images mode shows: remote
+    /// images that may be loaded, or attached images and PDFs to preview
+    /// (`ui.md`, "Pièces jointes"). The "images" switch and `i` act only
+    /// then.
     var imagesOffered: Bool {
-        openThread?.messages.contains(where: RemoteImages.offered) ?? false
+        openThread?.messages.contains { RemoteImages.offered($0) || AttachmentPreviews.offered($0) } ?? false
     }
 
     /// Tracking pixels removed from the mails of the open thread.
@@ -396,35 +404,62 @@ extension AppModel {
         setBodyFormat(bodyFormat == "text" ? "html" : "text")
     }
 
-    /// Switches the open thread between HTML with and without its remote
-    /// images (`vi`).
-    func toggleRemoteImages() {
-        setBodyFormat(bodyFormat == "images" ? "html" : "images")
+    /// Switches the open thread in and out of the images mode (`i`, `vi`):
+    /// out of it, back to the display it had before (text or HTML), as
+    /// `formatBeforeImages` remembers it; for a conversation opened in the
+    /// images mode, HTML, or text when the mail has no HTML. Returns the
+    /// display asked for, or nil when it was refused.
+    @discardableResult
+    func toggleRemoteImages() -> String? {
+        guard bodyFormat == "images" else {
+            return setBodyFormat("images") ? "images" : nil
+        }
+        let back = Self.formatAfterImages(before: formatBeforeImages, thread: openThread?.id,
+                                          hasHtml: latestReceived?.bodyHtml != nil)
+        return setBodyFormat(back) ? back : nil
+    }
+
+    /// The display to go back to when the images mode is left: the one
+    /// remembered before it for this conversation, else HTML, else text
+    /// for a mail without HTML.
+    static func formatAfterImages(before: (thread: Int, format: String)?, thread: Int?, hasHtml: Bool) -> String {
+        if let before, before.thread == thread, before.format != "images", before.format == "text" || hasHtml {
+            return before.format
+        }
+        return hasHtml ? "html" : "text"
     }
 
     /// Shows the open thread as `format` ("text", "html", "images") and
     /// remembers the choice for the sender of its latest received mail
-    /// (`vh`, `vi`, or a click on the switch of the reading pane).
+    /// (`vh`, `vi`, `i`, or a click on the switch of the reading pane).
     ///
     /// "images" is remembered even when that mail is not authenticated, but
     /// then it applies to this conversation only (`remoteImagesOnce`): the
-    /// next mails of the sender load their images by themselves only if
-    /// they are authenticated (`RemoteImages.automatic`).
-    func setBodyFormat(_ format: String) {
-        guard let client = core, let thread = openThread, let m = latestReceived, let addr = m.fromAddr else { return }
-        guard m.bodyHtml != nil else {
+    /// next mails of the sender show their images by themselves only if
+    /// they are authenticated (`RemoteImages.remembered`).
+    ///
+    /// Returns whether the choice was accepted (it is then applied once the
+    /// core has it): false when the mail has no HTML for "html", or nothing
+    /// for "images", or is in a folder where images are never shown.
+    @discardableResult
+    func setBodyFormat(_ format: String) -> Bool {
+        guard let client = core, let thread = openThread, let m = latestReceived, let addr = m.fromAddr else { return false }
+        if format == "html", m.bodyHtml == nil {
             flash = L("This mail has no HTML version")
-            return
+            return false
         }
         if format == "images" {
             guard !RemoteImages.blockedRoles.contains(m.folderRole ?? "") else {
                 flash = L("Images are never loaded in Junk, Quarantine or Banned")
-                return
+                return false
             }
             guard imagesOffered else {
-                flash = L("This mail has no remote images")
-                return
+                flash = L("This mail has no images to show")
+                return false
             }
+            // What `i` goes back to (`toggleRemoteImages`).
+            let current = bodyFormat
+            if current != "images" { formatBeforeImages = (thread.id, current) }
         }
         let once = format == "images" && m.authResult != "pass"
         Task {
@@ -437,6 +472,7 @@ extension AppModel {
                     : L("%@ shown as %@", addr, format)
             } catch { report(error) }
         }
+        return true
     }
 
     /// The target threads (marked, or the one under the cursor) as read by
@@ -722,6 +758,20 @@ extension AppModel {
     /// reader (`InlineImageLoader`): the part the core extracts, read from
     /// its file. Nil when the core cannot give it, or when it is not an
     /// image that can be shown (`InlineImages.showable`).
+    /// The preview of attachment `id` for the HTML reader
+    /// (`AttachmentPreviews`): the file extracted by the core
+    /// (`get_attachment`), drawn off the main thread by `PreviewRenderer`,
+    /// which keeps it. Nil when the file is not an image or a PDF that can
+    /// be previewed.
+    func attachmentPreview(_ id: Int) async -> (data: Data, mimeType: String)? {
+        guard let client = core,
+              let file: AttachmentFileView = try? await client.call("get_attachment", ["attachment_id": id]),
+              file.size <= AttachmentPreviews.maxBytes,
+              let kind = AttachmentPreviews.kind(AttachmentView(id: id, filename: file.filename,
+                                                                mimeType: file.mimeType, size: file.size)) else { return nil }
+        return await PreviewRenderer.shared.preview(path: file.path, kind: kind)
+    }
+
     func inlineImage(_ id: Int) async -> (data: Data, mimeType: String)? {
         guard let client = core,
               let file: AttachmentFileView = try? await client.call("get_attachment", ["attachment_id": id]),

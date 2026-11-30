@@ -50,6 +50,12 @@ pub(crate) fn small_image_sql() -> String {
     format!("a.kind = 'image' AND a.size < {SMALL_IMAGE_BYTES}")
 }
 
+/// Whether an attachment is a small image, the rule of `small_image_sql`
+/// for one row already read (`AttachmentView::small`).
+pub(crate) fn is_small_image(kind: AttachmentKind, size: i64) -> bool {
+    kind == AttachmentKind::Image && size < SMALL_IMAGE_BYTES
+}
+
 /// Directory of the extracted files, under the data directory.
 pub const ATTACHMENTS_DIR: &str = "attachments.noindex";
 
@@ -186,11 +192,13 @@ impl Store {
                 && matches!((&cid, &html), (Some(c), Some(h)) if h.contains(&format!("cid:{c}")));
             let (filename, mime_type): (Option<String>, String) = (r.get(2)?, r.get(3)?);
             let readable = crate::attachment_text::Kind::of(&mime_type, filename.as_deref()).is_some();
+            let size: i64 = r.get(4)?;
             Ok((r.get::<_, i64>(0)?, in_body.then_some(cid).flatten(), AttachmentView {
                 id: r.get(1)?,
                 filename,
                 mime_type,
-                size: r.get(4)?,
+                size,
+                small: is_small_image(kind, size),
                 kind,
                 readable,
             }))
@@ -378,6 +386,16 @@ Content-Transfer-Encoding: quoted-printable\r\n\r\ncaf=C3=A9\r\n\
         assert!(part_content(MULTIPART, "3").is_none());
         assert!(part_content(MULTIPART, "x").is_none());
         assert!(part_content(MULTIPART, "0").is_none());
+    }
+
+    #[test]
+    fn a_small_image_is_an_image_under_the_threshold() {
+        // The same rule as `small_image_sql`, on one row: an image under
+        // 20 kB; a PDF or a text of any size is never one.
+        assert!(is_small_image(AttachmentKind::Image, SMALL_IMAGE_BYTES - 1));
+        assert!(!is_small_image(AttachmentKind::Image, SMALL_IMAGE_BYTES));
+        assert!(!is_small_image(AttachmentKind::Pdf, 10));
+        assert!(!is_small_image(AttachmentKind::Text, 10));
     }
 
     #[test]

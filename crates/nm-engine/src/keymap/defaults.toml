@@ -35,6 +35,7 @@ space = "reader.open_or_page_down"            # open the mail (one column), else
 T = "reader.toggle_all"                       # show / hide quotes, signatures, folded mails
 S = "reader.skip_quoted"                      # skip to the text after the next quote
 h = "view.toggle_html"                        # text / HTML of the mail shown (also v h)
+i = "view.toggle_remote_images"               # images mode: remote images, previews of attachments (also v i)
 l = "picker.links"                            # links of the mail
 "ctrl-c" = "sender.card_or_copy"              # sender's card in Contacts, or copy the address
 "ctrl-shift-c" = "sender.mails"               # mails of the sender

@@ -2151,6 +2151,14 @@ pub struct AttachmentView {
     /// which reading it says.
     #[serde(default)]
     pub readable: bool,
+    /// Whether it is a small image: an image under 20 kB, a logo or a
+    /// signature icon rather than a photo (`fichiers.md`, section 3). The
+    /// Files screen hides them; the reader shows no preview of them
+    /// (`ui.md`, "Pièces jointes"). Computed by the core, so the app never
+    /// keeps a threshold of its own that could drift from the core's
+    /// (`SMALL_IMAGE_BYTES`). False when an older core does not send it.
+    #[serde(default)]
+    pub small: bool,
 }
 
 /// The category of an attachment, for the Files screen's Type column and

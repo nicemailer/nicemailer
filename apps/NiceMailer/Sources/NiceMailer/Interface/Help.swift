@@ -49,10 +49,12 @@ enum Help {
     /// change while the app runs.
     ///
     /// `severalAccounts` false (a single account) leaves out the account
-    /// picker, which then does nothing.
+    /// picker, which then does nothing. `imagesOffered` false (the open
+    /// mail has no remote images and nothing to preview) leaves out the
+    /// images mode's key, which then does nothing.
     static func groups(_ keymap: Keymap = .defaults,
                        chain: [KeyContext] = [.mail, .normal, .everywhere],
-                       severalAccounts: Bool = true) -> [HelpGroup] {
+                       severalAccounts: Bool = true, imagesOffered: Bool = true) -> [HelpGroup] {
         let compose: [KeyContext] = [.compose, .everywhere]
         // Swift note: a nested function, used as a shorthand below.
         func line(_ actions: [KeyAction], _ label: String, arrows: Arrows = .yes, suffix: String = "",
@@ -80,6 +82,7 @@ enum Help {
                 line([.readerPageUp], L("scroll the mail a page up")),
                 line([.readerToggleAll], L("show / hide quotes, signatures, folded mails")),
                 line([.readerSkipQuoted], L("skip to the text after the next quote")),
+                imagesOffered ? line([.viewToggleRemoteImages], L("images of the mail: remote, attached images and PDFs")) : nil,
                 line([.pickerLinks], L("links of the mail")),
                 line([.senderCardOrCopy], L("sender's card in Contacts, or copy address")),
             ]),

@@ -243,7 +243,8 @@ private struct WindowContent: View {
             }
         case .help:
             HelpPanel(groups: Help.groups(controller.keymap, chain: controller.helpChain,
-                                          severalAccounts: controller.hasSeveralAccounts))
+                                          severalAccounts: controller.hasSeveralAccounts,
+                                          imagesOffered: controller.model.imagesOffered))
         case .picker(let kind):
             // Swift note: a `GeometryReader` gives its content the size it
             // is offered, here the window's content: the links panel takes
@@ -1919,7 +1920,8 @@ struct ReaderColumn: View {
                     if model.bodyFormat != "text" {
                         let page = threadHTML(thread, state)
                         HTMLReader(html: page.html, allowedImages: page.images, inlineImages: page.inline,
-                                   darkMode: page.darkMode, zoom: TextSize.shared.scale, controller: controller)
+                                   previews: page.previews, darkMode: page.darkMode,
+                                   zoom: TextSize.shared.scale, controller: controller)
                     } else {
                         TextReader(blocks: blocks, threadId: thread.id, controller: controller)
                     }
@@ -1953,6 +1955,7 @@ struct ReaderColumn: View {
             unsubscribeOffered: offer != nil && offer?.senderUnsubscribedAt == nil,
             flagged: model.threads.first(where: { $0.id == model.openThread?.id })?.isFlagged,
             hasHtml: model.latestReceived?.bodyHtml != nil,
+            imagesOffered: model.imagesOffered,
             quarantine: model.currentRole == "quarantine")
     }
 
@@ -2054,13 +2057,15 @@ struct ReaderColumn: View {
                     .uiTarget("reader-flag")
                 }
             case .textOrHtml:
-                if model.latestReceived?.bodyHtml != nil {
-                    // The text | html | images switch (`ui.md`); also `vh`
-                    // and `vi`. Each word is clicked on its own; "images"
-                    // only when the thread has remote images. One frame, as
-                    // a segmented control (`FramedSegments`), the height of
+                if model.latestReceived?.bodyHtml != nil || model.imagesOffered {
+                    // The text | html | images switch (`ui.md`); also `vh`,
+                    // `vi` and `i`. Each word is clicked on its own; "html"
+                    // only when the mail has HTML, "images" only when the
+                    // thread has remote images or files to preview (a text
+                    // mail with a PDF: `text | images`). One frame, as a
+                    // segmented control (`FramedSegments`), the height of
                     // the buttons.
-                    FramedSegments(segments: formatSegments, current: model.bodyFormat) { model.setBodyFormat($0) }
+                    FramedSegments(segments: formatSegments, current: model.bodyFormat) { controller.chooseBodyFormat($0) }
                 }
             }
         }
@@ -2080,20 +2085,23 @@ struct ReaderColumn: View {
     }
 
     /// The words of the text | html | images switch, with their tooltips;
-    /// "images" only when the thread has remote images.
+    /// "html" only when the mail has HTML, "images" only when the thread
+    /// has remote images or attachments to preview.
     ///
     /// Swift note: a `@ViewBuilder` body only lists views; a value built
     /// step by step (`append`) is computed in a plain property like this one.
     private var formatSegments: [FramedSegments.Segment] {
         let vh = controller.keyLabel(.viewToggleHtml)
-        var segments = [
-            FramedSegments.Segment(id: "text", label: "text", help: L("Show the mail as text (%@)", vh)),
-            FramedSegments.Segment(id: "html", label: "html", help: L("Show the mail as the sender laid it out (%@)", vh)),
-        ]
+        var segments = [FramedSegments.Segment(id: "text", label: "text", help: L("Show the mail as text (%@)", vh))]
+        if model.latestReceived?.bodyHtml != nil {
+            segments.append(FramedSegments.Segment(id: "html", label: "html",
+                                                   help: L("Show the mail as the sender laid it out (%@)", vh)))
+        }
         if model.imagesOffered {
             segments.append(FramedSegments.Segment(
                 id: "images", label: L("images"),
-                help: L("Show the mail with its remote images (%@)", controller.keyLabel(.viewToggleRemoteImages))))
+                help: L("Show the remote images and a preview of the attached images and PDFs (%@)",
+                        controller.keyLabel(.viewToggleRemoteImages))))
         }
         return segments
     }
@@ -2109,13 +2117,14 @@ struct ReaderColumn: View {
     /// authentication, or asked for this conversation); the others keep a
     /// source the web view ignores. Returns the page, the original URLs it
     /// may load, for the scheme handler (`RemoteImageLoader.allowed`), and
-    /// the attachments its embedded images show (`InlineImageLoader`).
+    /// the attachments its embedded images show (`InlineImageLoader`), and
+    /// the attachments it previews (`AttachmentPreviews`, the images mode).
     ///
     /// The sender's layout is kept (table widths, padding, alignment,
     /// fonts named in `<font face>`: `ingest.rs`, `LAYOUT_ATTRIBUTES`), but
     /// not its colours: every mail is shown in the theme's colours.
     private func threadHTML(_ thread: ThreadView, _ state: ThreadDisplay.State)
-        -> (html: String, images: Set<String>, inline: Set<Int>, darkMode: Bool) {
+        -> (html: String, images: Set<String>, inline: Set<Int>, previews: Set<Int>, darkMode: Bool) {
         func esc(_ s: String) -> String {
             s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
                 .replacingOccurrences(of: ">", with: "&gt;")
@@ -2182,6 +2191,8 @@ struct ReaderColumn: View {
         .att.rows a img { width: 16px; height: 16px; margin: 0; flex: none; vertical-align: 0; }
         .att.rows a b { font-weight: normal; overflow-wrap: anywhere; }
         .att.rows a span { display: inline; margin-left: 6px; white-space: nowrap; }
+        /* Previews of the attached images and PDFs (images mode). */
+        \(AttachmentPreviews.css)
         summary img { width: 11px; height: 11px; vertical-align: -1px; }
         /* The address book's icon keeps its own proportions. */
         summary a.book img { width: auto; }
@@ -2196,6 +2207,7 @@ struct ReaderColumn: View {
         let conversation = thread.messages.count > 1
         var images = Set<String>()
         var inline = Set<Int>()
+        var previews = Set<Int>()
         for (i, m) in thread.messages.enumerated() {
             if i > 0 { html += "<hr>" }
             let unfolded = !conversation || state.showAll || (state.folding[m.id] ?? m.expanded)
@@ -2251,6 +2263,14 @@ struct ReaderColumn: View {
                     }
                 }
             }
+            // The images mode: a preview of the attached images and of the
+            // first page of the PDFs, above the tiles (`ui.md`, "Pièces
+            // jointes"), for an unfolded message whose previews apply.
+            if AttachmentPreviews.shows(m, mode: mode, unfolded: unfolded, once: once) {
+                let files = AttachmentPreviews.files(m)
+                previews.formUnion(files.shown.map(\.id))
+                html += AttachmentPreviews.html(files.shown, more: files.more, esc: esc)
+            }
             if !m.attachments.isEmpty {
                 // The tiles link to nm://attachment/<id>, caught by the
                 // web view's navigation delegate (`HTMLReader`).
@@ -2274,7 +2294,7 @@ struct ReaderColumn: View {
             }
             html += "</details>"
         }
-        return (html + "</body></html>", images, inline, darkMode)
+        return (html + "</body></html>", images, inline, previews, darkMode)
     }
 
 
@@ -2682,6 +2702,8 @@ private struct HTMLReader: NSViewRepresentable {
     let allowedImages: Set<String>
     /// Attachment ids of the embedded images the page shows (`nm-cid:`).
     let inlineImages: Set<Int>
+    /// Attachment ids of the previews the page shows (`nm-preview:`).
+    let previews: Set<Int>
     /// Whether the page runs Dark Reader (`DarkMode`).
     let darkMode: Bool
     /// The zoom of the page: the text size (`TextSize.scale`, 1 at 12 pt).
@@ -2707,6 +2729,7 @@ private struct HTMLReader: NSViewRepresentable {
         // A scheme handler can only be set before the web view is created.
         config.setURLSchemeHandler(context.coordinator.images, forURLScheme: RemoteImages.scheme)
         config.setURLSchemeHandler(context.coordinator.inline, forURLScheme: InlineImages.scheme)
+        config.setURLSchemeHandler(context.coordinator.previews, forURLScheme: AttachmentPreviews.scheme)
         // Nothing in the page's own storage outlives the page.
         config.websiteDataStore = .nonPersistent()
         let view = WKWebView(frame: .zero, configuration: config)
@@ -2721,7 +2744,8 @@ private struct HTMLReader: NSViewRepresentable {
         let c = context.coordinator
         // ⌘+ ⌘−: the same page, zoomed.
         if view.pageZoom != zoom { view.pageZoom = zoom }
-        guard c.html != html || c.images.allowed != allowedImages || c.inline.allowed != inlineImages else { return }
+        guard c.html != html || c.images.allowed != allowedImages || c.inline.allowed != inlineImages
+            || c.previews.allowed != previews else { return }
         // Scripts of the app apply from the next load on: set before it.
         let scripts = view.configuration.userContentController
         scripts.removeAllUserScripts()
@@ -2729,6 +2753,7 @@ private struct HTMLReader: NSViewRepresentable {
         c.html = html
         c.images.allowed = allowedImages
         c.inline.allowed = inlineImages
+        c.previews.allowed = previews
         // The page is loaded once the block list is in place (compiled
         // once, then immediate). A newer page asked meanwhile wins.
         Task { @MainActor in
@@ -2749,6 +2774,7 @@ private struct HTMLReader: NSViewRepresentable {
         // model alive; it lives as long as the web view.
         let model = controller.model
         c.inline.load = { [weak model] id in await model?.inlineImage(id) }
+        c.previews.load = { [weak model] id in await model?.attachmentPreview(id) }
         return c
     }
 
@@ -2760,6 +2786,10 @@ private struct HTMLReader: NSViewRepresentable {
         let images = MainActor.assumeIsolated { RemoteImageLoader() }
         /// The handler of `nm-cid:` sources (embedded images).
         let inline = MainActor.assumeIsolated { InlineImageLoader() }
+        /// The handler of `nm-preview:` sources (previews of attachments).
+        let previews = MainActor.assumeIsolated {
+            InlineImageLoader(attachmentId: AttachmentPreviews.attachmentId, served: { UIScript.previewsShown += 1 })
+        }
         /// Whether the block list was added to the web view.
         var blocking = false
 
@@ -2801,6 +2831,11 @@ private struct HTMLReader: NSViewRepresentable {
                 font: document.fonts.check('14px "NM Mono"'),
                 family: getComputedStyle(document.body).fontFamily,
                 inline: all('img[src^="nm-cid:"]').filter(i => i.complete && i.naturalWidth > 0).length,
+                // The previews of attachments drawn, and the width in
+                // pixels of each image the app made (images mode).
+                previews: all('img[src^="nm-preview:"]').filter(i => i.complete && i.naturalWidth > 0).length,
+                previewSizes: all('img[src^="nm-preview:"]').map(i => i.naturalWidth + 'x' + i.naturalHeight).join(','),
+                previewMore: all('.pv .m').map(e => e.innerText).join(','),
                 authorFont: (f => f ? getComputedStyle(f).fontFamily : '')(first('font[face]')),
                 tableWidth: (t => t ? t.offsetWidth : '')(first('table[width]')),
                 csp: !!document.querySelector('meta[http-equiv="Content-Security-Policy"]'),

@@ -131,7 +131,7 @@ enum Fixture {
     /// Files attached to the message of thread 6: a text file and a logo.
     static let otherAttachments: [[String: Any]] = [
         ["id": 61, "filename": "notes.txt", "mime_type": "text/plain", "size": 120, "readable": true],
-        ["id": 62, "filename": "logo.png", "mime_type": "image/png", "size": 2_000],
+        ["id": 62, "filename": "logo.png", "mime_type": "image/png", "size": 2_000, "small": true],
     ]
 
     /// A row of `list_attachments`, as the core gives it (`AttachmentRow`

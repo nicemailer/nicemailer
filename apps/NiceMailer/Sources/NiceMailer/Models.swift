@@ -619,6 +619,10 @@ struct AttachmentView: Identifiable, Hashable {
     /// decodes as `nil` when the key is missing, as from an older core;
     /// a `var` with a default keeps it out of the memberwise initializer.
     var readable: Bool? = nil
+    /// Whether it is a small image (a logo, a signature icon), as the core
+    /// says (`fichiers.md`, section 3): no preview in the images mode
+    /// (`AttachmentPreviews`). False from an older core.
+    var small: Bool = false
 }
 
 /// Swift note: the `Decodable` conformance lives in an extension, so the
@@ -627,7 +631,7 @@ struct AttachmentView: Identifiable, Hashable {
 extension AttachmentView: Decodable {
     // The decoder converts snake_case keys (`convertFromSnakeCase`), so the
     // coding keys are the property names themselves.
-    enum CodingKeys: String, CodingKey { case id, filename, mimeType, size, kind, readable }
+    enum CodingKeys: String, CodingKey { case id, filename, mimeType, size, kind, readable, small }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -637,6 +641,7 @@ extension AttachmentView: Decodable {
         size = try c.decode(Int.self, forKey: .size)
         kind = try c.decodeIfPresent(AttachmentKind.self, forKey: .kind) ?? .file
         readable = try c.decodeIfPresent(Bool.self, forKey: .readable)
+        small = try c.decodeIfPresent(Bool.self, forKey: .small) ?? false
     }
 }
 

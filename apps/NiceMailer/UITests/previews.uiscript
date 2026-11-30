@@ -1,0 +1,79 @@
+# Previews of attachments (ui.md, "Pièces jointes"; docs/thread-display.md,
+# "Previews of attachments"): the images mode (`i`, `v i` or the word
+# `images` of the switch) shows, above the tiles, a preview of the attached
+# images and of the first page of the PDFs. fixtures/previews.mbox: a text
+# mail with a two-page PDF, a photo, a small logo and a text file; an HTML
+# mail with twelve PDFs. Imported mail is not authenticated: the images
+# mode applies to the conversation where it is asked.
+key @
+type fixture
+key ret
+key ;
+key a
+expect selected_subject = Facture et photo
+# A text mail with files to preview: the switch offers `text | images`, and
+# the help lists `i`.
+expect images_offered = true
+expect body_format = text
+expect reader_actions ~ text_or_html
+key ?
+expect help_rows ~ i images of the mail: remote, attached images and PDFs
+key esc
+# `i`: the PDF's first page (A4, 2000 px high) and the photo (160 × 120,
+# not enlarged); not the small logo, not the text file.
+key i
+expect body_format = images
+expect html_previews_drawn = 2
+expect html_preview_sizes = 1413x2000,160x120
+expect html_text ~ Voici la facture de novembre
+expect previews_shown = 2
+snap previews
+# `i` again: back to the text, nothing previewed.
+key i
+expect body_format = text
+# The word of the switch does the same; the previews are drawn once (from
+# the cache), but served again to the new page.
+click format:images
+expect body_format = images
+expect html_previews_drawn = 2
+expect previews_shown = 4
+key i
+expect body_format = text
+# An HTML mail with twelve PDFs: ten previews, then a line for the others.
+key j
+expect selected_subject = Douze devis
+expect images_offered = true
+key v
+key i
+expect body_format = images
+expect html_previews_drawn = 10
+expect html_preview_more = + 2 other files below
+expect html_text ~ devis du lot
+snap previews-more
+# Back to the display before, text in this theme (geek).
+key v
+key i
+expect body_format = text
+# A conversation whose screenshot is in its first, folded mail: choosing
+# the images mode unfolds it, otherwise the mode would show nothing.
+key j
+expect selected_subject = Captures
+expect images_offered = true
+key i
+expect body_format = images
+expect html_previews_drawn = 1
+expect html_preview_sizes = 160x120
+snap previews-folded
+key i
+key k
+# In Junk, no preview is ever offered: the mail moved there has no images
+# mode, and `i` says why.
+key m
+key x
+key ;
+key x
+expect selected_subject = Douze devis
+expect images_offered = false
+key i
+expect body_format = text
+expect flash = Images are never loaded in Junk, Quarantine or Banned

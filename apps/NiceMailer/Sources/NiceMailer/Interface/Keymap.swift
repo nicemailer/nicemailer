@@ -405,7 +405,7 @@ enum KeyAction: String, CaseIterable {
         case .viewSortReceived: return L("sort by reception date")
         case .viewSortModified: return L("sort by modification date")
         case .viewToggleHtml: return L("text / HTML")
-        case .viewToggleRemoteImages: return L("remote images")
+        case .viewToggleRemoteImages: return L("images: remote, attached images and PDFs")
         case .viewCycleStatusBar: return L("status bar: bottom, top, hidden")
         case .viewResetColumnsWidth: return L("Reset columns width")
         case .viewToggleListLayout: return L("list: one line or three per mail")
