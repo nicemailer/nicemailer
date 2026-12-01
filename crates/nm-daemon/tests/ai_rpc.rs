@@ -1414,7 +1414,7 @@ fn claude_by_an_api_key_runs_through_the_core() {
     assert_eq!(m["models"][0], json!({"id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5"}));
     // A provider not asked: its models by default.
     let m = c.call("ai_models", json!({"provider": "mistral"})).unwrap();
-    assert_eq!((m["defaults"].clone(), m["models"][1]["id"].clone()), (json!(true), json!("mistral-medium-latest")));
+    assert_eq!((m["defaults"].clone(), m["models"][1]["id"].clone()), (json!(true), json!("mistral-large-4-0")));
 }
 
 /// Ollama through the real core, at the address of its settings (a fake
@@ -1478,7 +1478,7 @@ fn mistral_runs_through_the_core_with_its_key() {
     c.call("set_ai_key", json!({"provider": "mistral", "key": "example-mistral-key-0000"})).unwrap();
     let s = c.call("ai_status", json!({"check": true})).unwrap();
     assert_eq!((s["ready"].clone(), s["reason_code"].as_str()), (json!(false), Some("ai_model_unknown")), "{s}");
-    assert_eq!(s["reason_why"]["model"], "mistral-medium-latest");
+    assert_eq!(s["reason_why"]["model"], "mistral-large-4-0");
     assert_eq!(server.requests()[0].header("authorization"), Some("Bearer example-mistral-key-0000"));
     c.clear_events();
     let id = run(&mut c, &d, "proofread").unwrap()["run_id"].as_i64().unwrap();

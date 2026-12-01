@@ -636,11 +636,15 @@ impl AiProvider {
     pub fn default_models(self) -> AiModels {
         let (fast, default) = match self {
             AiProvider::Claude => ("claude-haiku-5-5", "claude-sonnet-5-5"),
-            AiProvider::Openai => ("gpt-5-mini", "gpt-5"),
-            AiProvider::Gemini => ("gemini-2.5-flash", "gemini-2.5-pro"),
-            // Mistral's `-latest` names follow its newest model of each
-            // size, so they do not go stale between two versions.
-            AiProvider::Mistral => ("mistral-small-latest", "mistral-medium-latest"),
+            // Checked against each provider's list of models on 1 December
+            // 2026: OpenAI shuts gpt-5 down on 11 December 2026, Google
+            // routes the 2.5 models elsewhere.
+            AiProvider::Openai => ("gpt-6-luna", "gpt-6.2-sol"),
+            AiProvider::Gemini => ("gemini-3.5-flash-lite", "gemini-4-hydrogen"),
+            // `mistral-small-latest` follows Mistral's newest small model;
+            // the medium one is deprecated, and the large one has no
+            // `-latest` name Mistral documents.
+            AiProvider::Mistral => ("mistral-small-latest", "mistral-large-4-0"),
             AiProvider::Ollama | AiProvider::OpenaiCompatible => return AiModels::default(),
         };
         AiModels { fast: Some(fast.into()), default: Some(default.into()) }

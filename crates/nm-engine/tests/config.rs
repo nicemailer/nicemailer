@@ -887,7 +887,7 @@ fn each_provider_has_its_route_address_and_models() {
     // The models of the other providers are theirs: Claude's are not used
     // for Mistral.
     let m = settings("[ai]\nprovider = \"mistral\"\n[ai.claude]\nmodels = { default = \"claude-opus-5-5\" }\n").unwrap().config.ai;
-    assert_eq!(m.model(AiLevel::Default), Some("mistral-medium-latest"));
+    assert_eq!(m.model(AiLevel::Default), Some("mistral-large-4-0"));
     assert_eq!(m.of(AiProvider::Claude).models.default.as_deref(), Some("claude-opus-5-5"));
     // A compatible server's name and address.
     let c = settings("[ai.openai-compatible]\nurl = \"http://localhost:1234/v1\"\nname = \"LM Studio\"\n").unwrap().config.ai;
