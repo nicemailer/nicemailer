@@ -1737,6 +1737,8 @@ private final class Runner {
             "ai_models": "\(s.models.fast ?? ""),\(s.models.default ?? "")",
             "ai_path": p?.path ?? "",
             "ai_url": p?.url ?? "",
+            "ai_key": p.map { $0.keySaved ? "saved \($0.keyHint ?? "")" : "none" } ?? "",
+            "ai_key_calls": (UIScript.setupCore?.aiKeyCalls ?? []).joined(separator: " | "),
             "ai_in_clear": "\(AISettings.inClear(p?.url ?? ""))",
             "ai_ready": "\(s.ready)",
             "ai_reason": AISettings.reasonText(s) ?? "",

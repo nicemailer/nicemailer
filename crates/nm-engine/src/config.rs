@@ -617,6 +617,13 @@ impl AiProvider {
         }
     }
 
+    /// Whether the provider takes an API key, kept in the Keychain: all
+    /// but Ollama (`ia.md`, section 3). An OpenAI-compatible server takes
+    /// one when it asks for it.
+    pub fn takes_key(self) -> bool {
+        self != AiProvider::Ollama
+    }
+
     /// Whether the provider is reached at an address the user gives.
     pub fn has_url(self) -> bool {
         matches!(self, AiProvider::Ollama | AiProvider::OpenaiCompatible)

@@ -14,6 +14,8 @@ struct AISettingsTests {
         var provider = "claude"
         var access: [String: String] = ["claude": "cli", "openai": "api", "gemini": "api", "mistral": "api"]
         var text: [String: String] = [:]
+        /// The keys saved, by provider: their last four characters.
+        var keys: [String: String] = [:]
         /// What `ai_status` with `check` answers.
         var check: [String: Any] = ["ready": true, "version": "2.1.325", "subscription": "Claude Pro"]
     }
@@ -30,6 +32,17 @@ struct AISettingsTests {
                 var s = AISettingsTests.status(state)
                 if params["check"] as? Bool == true { s.merge(state.check) { $1 } }
                 return s
+            case "set_ai_key":
+                let provider = params["provider"] as? String ?? ""
+                if let key = params["key"] as? String {
+                    if key.contains(" ") {
+                        return CoreClient.RPCError(code: -32602, message: "this is not an API key", data: ["reason": "ai_key_invalid", "detail": "x"])
+                    }
+                    state.keys[provider] = String(key.suffix(4))
+                } else {
+                    state.keys[provider] = nil
+                }
+                return AISettingsTests.status(state)
             case "config_set_ai":
                 for c in params["changes"] as? [[String: Any]] ?? [] {
                     let key = c["key"] as? String ?? ""
@@ -65,7 +78,7 @@ struct AISettingsTests {
                     "path": s.text["\(id).path"] ?? NSNull(), "url": s.text["\(id).url"] ?? (id == "ollama" ? "http://localhost:11434" : NSNull()),
                     "name": NSNull(), "context": NSNull(), "models": models,
                     "default_models": id == "claude" ? ["fast": "claude-haiku-5-5", "default": "claude-sonnet-5-5"] : ["fast": NSNull(), "default": NSNull()],
-                    "key_saved": false, "key_hint": NSNull()]
+                    "key_saved": s.keys[id] != nil, "key_hint": s.keys[id] ?? NSNull()]
         }
         let ready = s.enabled && s.provider == "claude"
         var out: [String: Any] = [
@@ -166,6 +179,54 @@ struct AISettingsTests {
         // Changing a setting forgets the result: it was about the other one.
         await settings.setText("path", "/opt/example/claude")
         #expect(settings.testResult == nil)
+    }
+
+    /// A key is sent to the core (`set_ai_key`), never kept by the app, then
+    /// tested; only its last four characters come back.
+    @Test func aKeyIsSentToTheCoreThenTested() async {
+        state.access["claude"] = "api"
+        await settings.load()
+        let claude = try! #require(settings.status?.active)
+        #expect(AISettings.takesKey(claude))
+        #expect(await settings.saveKey("sk-example-0000-a1b2"))
+        #expect(core.calls("set_ai_key").first?["provider"] as? String == "claude")
+        #expect(settings.status?.active?.keySaved == true)
+        #expect(AISettings.keyLine(try! #require(settings.status?.active)) == L("Key saved · …%@", "a1b2"))
+        // Tested at once: `ai_status` with `check` after the key.
+        #expect(core.calls.map(\.method).suffix(2) == ["set_ai_key", "ai_status"])
+        #expect(core.calls("ai_status").last?["check"] as? Bool == true)
+        // Removed.
+        await settings.removeKey()
+        #expect(core.calls("set_ai_key").last?["key"] is NSNull)
+        #expect(settings.status?.active?.keySaved == false)
+        #expect(settings.testResult == nil)
+    }
+
+    /// A key refused by the core is said, and the field keeps it to fix.
+    @Test func aKeyRefusedIsSaid() async {
+        state.access["claude"] = "api"
+        await settings.load()
+        #expect(!(await settings.saveKey("two words")))
+        #expect(settings.error == L("This is not an API key: it is empty, or holds a space"))
+        // Nothing typed: nothing sent.
+        #expect(!(await settings.saveKey("  ")))
+        #expect(core.calls("set_ai_key").count == 1)
+    }
+
+    @Test func whoTakesAKeyAndWhereToGetOne() {
+        func p(_ id: String, access: String?, hint: String? = nil) -> AIProviderInfo {
+            AIProviderInfo(id: id, accesses: [], access: access, available: true, path: nil, url: nil, name: nil, context: nil,
+                           models: AIModels(), defaultModels: AIModels(), keySaved: true, keyHint: hint)
+        }
+        #expect(!AISettings.takesKey(p("claude", access: "cli")))
+        #expect(AISettings.takesKey(p("mistral", access: "api")))
+        #expect(AISettings.takesKey(p("openai-compatible", access: nil)))
+        #expect(!AISettings.takesKey(p("ollama", access: nil)))
+        #expect(AISettings.keyLine(p("mistral", access: "api")) == L("Key saved"))
+        for id in ["claude", "openai", "gemini", "mistral"] {
+            #expect(AISettings.keysURL(p(id, access: "api")) != nil, "\(id)")
+        }
+        #expect(AISettings.keysURL(p("openai-compatible", access: nil)) == nil)
     }
 
     @Test func theTestOfAProviderThatAnswersButIsOffSaysReady() {

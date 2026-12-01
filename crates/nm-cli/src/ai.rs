@@ -34,6 +34,11 @@ pub enum AiAction {
         #[command(subcommand)]
         action: ModelAction,
     },
+    /// The API key of a provider, kept in the Keychain by the core.
+    Key {
+        #[command(subcommand)]
+        action: KeyAction,
+    },
     /// The prompts in use, built-in or yours.
     Prompts {
         #[command(subcommand)]
@@ -89,6 +94,24 @@ pub enum ProviderAction {
         /// openai-compatible: the name shown for the server; "" for none.
         #[arg(long)]
         name: Option<String>,
+    },
+}
+
+/// `nicemailer ai key …`.
+#[derive(Subcommand)]
+pub enum KeyAction {
+    /// Save the API key of a provider in the Keychain, read without echo
+    /// (or from a pipe), never as an argument: it would stay in the shell's
+    /// history and be visible to the other processes. The key is never
+    /// shown again, only its last four characters.
+    Set {
+        /// claude, openai, gemini, mistral or openai-compatible.
+        provider: String,
+    },
+    /// Remove the API key of a provider from the Keychain.
+    Remove {
+        /// claude, openai, gemini, mistral or openai-compatible.
+        provider: String,
     },
 }
 
@@ -177,6 +200,19 @@ pub fn run(data_dir: &Path, action: AiAction) -> anyhow::Result<()> {
             print!("{}", status_text(&s));
             Ok(())
         }
+        AiAction::Key { action: KeyAction::Set { provider } } => {
+            let key = crate::read_password(&format!("API key for {provider}: "))?;
+            let mut c = Client::connect(data_dir)?;
+            let s = c.call(method::SET_AI_KEY, json!({ "provider": provider, "key": key }))?;
+            println!("{}", key_text(&s, &provider));
+            Ok(())
+        }
+        AiAction::Key { action: KeyAction::Remove { provider } } => {
+            let mut c = Client::connect(data_dir)?;
+            let s = c.call(method::SET_AI_KEY, json!({ "provider": provider, "key": null }))?;
+            println!("{}", key_text(&s, &provider));
+            Ok(())
+        }
         AiAction::Model { action: ModelAction::Set { level, model, provider } } => {
             if !matches!(level.as_str(), "fast" | "default") {
                 bail!("the level is fast or default, not {level:?}");
@@ -225,6 +261,19 @@ pub fn run(data_dir: &Path, action: AiAction) -> anyhow::Result<()> {
         AiAction::Run { prompt, draft, variant, lang, apply, choice } => {
             run_prompt(data_dir, &prompt, draft, variant.as_deref(), &lang, apply, choice)
         }
+    }
+}
+
+/// What `ai key` prints once done: whether a key is saved for `provider`,
+/// and its last four characters.
+fn key_text(s: &Value, provider: &str) -> String {
+    let p = s["providers"].as_array().into_iter().flatten().find(|p| p["id"] == provider);
+    match p {
+        Some(p) if p["key_saved"] == true => match p["key_hint"].as_str() {
+            Some(h) => format!("The key of {provider} is saved (…{h})."),
+            None => format!("The key of {provider} is saved."),
+        },
+        _ => format!("{provider} has no key saved."),
     }
 }
 
@@ -504,6 +553,12 @@ mod tests {
              Not ready: no model is chosen for Ollama\nwarning: ai.ollama.url is http\n"
         );
         assert_eq!(empty_is_default(" ".into()), Value::Null);
+        let s = json!({"providers": [{"id": "openai", "key_saved": true, "key_hint": "a1b2"},
+                                     {"id": "mistral", "key_saved": true, "key_hint": null},
+                                     {"id": "gemini", "key_saved": false, "key_hint": null}]});
+        assert_eq!(key_text(&s, "openai"), "The key of openai is saved (…a1b2).");
+        assert_eq!(key_text(&s, "mistral"), "The key of mistral is saved.");
+        assert_eq!(key_text(&s, "gemini"), "gemini has no key saved.");
         assert_eq!(empty_is_default("qwen3:14b".into()), json!("qwen3:14b"));
         let l = json!([{"key": "r", "id": "rewrite", "label": "Rewrite", "source": "builtin", "available": true,
                          "variants": [{"key": "c", "label": "Shorter"}]},

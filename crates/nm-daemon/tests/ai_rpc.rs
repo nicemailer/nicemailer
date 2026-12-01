@@ -1292,3 +1292,51 @@ fn a_run_takes_the_model_of_its_level() {
     let id = run(&mut c, &d, "proofread").unwrap()["run_id"].as_i64().unwrap();
     assert_eq!(model_of(dir.path(), id), "qwen3:14b");
 }
+
+/// `set_ai_key` (`ia.md`, section 3, "Clés et adresses"): a key saved in
+/// the core's Keychain (here a throwaway file), never given back, only its
+/// last four characters; replaced, removed; refused to an agent, for a
+/// provider without a key, and when it is not one.
+#[test]
+fn an_api_key_is_saved_and_never_given_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = core(dir.path(), None, "");
+    let mut c = Client::connect_as(dir.path(), "app");
+    c.call("subscribe", json!({})).unwrap();
+    c.clear_events();
+
+    let s = c.call("set_ai_key", json!({"provider": "mistral", "key": "  example-mistral-key-0000-a1b2\n"})).unwrap();
+    c.event("AiStatusChanged", 10);
+    let mistral = s["providers"].as_array().unwrap().iter().find(|p| p["id"] == "mistral").unwrap().clone();
+    assert_eq!((mistral["key_saved"].clone(), mistral["key_hint"].clone()), (json!(true), json!("a1b2")));
+    assert!(!s.to_string().contains("example-mistral-key"), "the key is never given back: {s}");
+    // The others have none.
+    let openai = s["providers"].as_array().unwrap().iter().find(|p| p["id"] == "openai").unwrap().clone();
+    assert_eq!(openai["key_saved"], json!(false));
+    // Read again by ai_status.
+    let s = c.call("ai_status", json!({})).unwrap();
+    assert_eq!(s["providers"][3]["key_hint"], "a1b2");
+
+    // Replaced, then removed.
+    let s = c.call("set_ai_key", json!({"provider": "mistral", "key": "example-mistral-key-1111-c3d4"})).unwrap();
+    assert_eq!(s["providers"][3]["key_hint"], "c3d4");
+    let s = c.call("set_ai_key", json!({"provider": "mistral", "key": null})).unwrap();
+    assert_eq!((s["providers"][3]["key_saved"].clone(), s["providers"][3]["key_hint"].clone()), (json!(false), Value::Null));
+
+    // Refused: not a key, a provider without one, an unknown provider.
+    for (params, reason) in [
+        (json!({"provider": "openai", "key": "   "}), "ai_key_invalid"),
+        (json!({"provider": "openai", "key": "two words"}), "ai_key_invalid"),
+        (json!({"provider": "ollama", "key": "example-key-0000"}), "ai_provider_unknown"),
+        (json!({"provider": "chatgpt", "key": "example-key-0000"}), "ai_provider_unknown"),
+    ] {
+        let e = c.call("set_ai_key", params.clone()).unwrap_err();
+        assert_eq!(e["data"]["reason"], reason, "{params}: {e}");
+    }
+
+    // An agent cannot give a key.
+    let mut agent = Client::connect_as(dir.path(), "mcp");
+    let e = agent.call("set_ai_key", json!({"provider": "openai", "key": "example-openai-key-0000"})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "agent_cannot_set_ai_key", "{e}");
+    assert_eq!(c.call("ai_status", json!({})).unwrap()["providers"][1]["key_saved"], json!(false));
+}

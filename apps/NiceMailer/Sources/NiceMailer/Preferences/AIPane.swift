@@ -173,6 +173,36 @@ final class AISettings {
         await set([("\(p.id).\(key)", value.isEmpty ? nil : value)])
     }
 
+    /// Saves the API key of the provider in use in the Keychain, through
+    /// the core (`set_ai_key`): the app never keeps it, and never gets it
+    /// back. Then tests it, as the spec asks (`ui.md`, "Préférences").
+    /// Returns whether it was saved, for the field to forget what it holds.
+    @discardableResult
+    func saveKey(_ key: String) async -> Bool {
+        guard let p = status?.active, !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        do {
+            status = try await client.call("set_ai_key", ["provider": p.id, "key": key])
+            error = nil
+        } catch {
+            self.error = AccountSetup.message(error)
+            return false
+        }
+        await test()
+        return true
+    }
+
+    /// Removes the API key of the provider in use from the Keychain.
+    func removeKey() async {
+        guard let p = status?.active else { return }
+        testResult = nil
+        do {
+            status = try await client.call("set_ai_key", ["provider": p.id, "key": NSNull()])
+            error = nil
+        } catch {
+            self.error = AccountSetup.message(error)
+        }
+    }
+
     /// Asks the provider whether it answers, without sending anything of
     /// the user's (`ai_status` with `check`).
     func test() async {
@@ -276,6 +306,31 @@ final class AISettings {
         case "mistral": L("What you send goes to Mistral AI, under the terms of your API account.")
         default:
             isLocal(p.url ?? "") ? L("Mail stays on this Mac.") : L("Mail goes to the server at this address, under its own terms.")
+        }
+    }
+
+    /// Whether the provider in use, as set, is reached with an API key: the
+    /// key access of Claude, ChatGPT and Gemini, Mistral, and an
+    /// OpenAI-compatible server (which may ask for none).
+    nonisolated static func takesKey(_ p: AIProviderInfo) -> Bool {
+        p.id == "openai-compatible" || p.access == "api"
+    }
+
+    /// The line that says a key is saved: its last four characters when
+    /// the core gives them.
+    nonisolated static func keyLine(_ p: AIProviderInfo) -> String {
+        if let h = p.keyHint, !h.isEmpty { return L("Key saved · …%@", h) }
+        return L("Key saved")
+    }
+
+    /// The page where the provider gives keys.
+    nonisolated static func keysURL(_ p: AIProviderInfo) -> URL? {
+        switch p.id {
+        case "claude": URL(string: "https://console.anthropic.com/settings/keys")
+        case "openai": URL(string: "https://platform.openai.com/api-keys")
+        case "gemini": URL(string: "https://aistudio.google.com/apikey")
+        case "mistral": URL(string: "https://console.mistral.ai/api-keys")
+        default: nil
         }
     }
 
@@ -404,6 +459,9 @@ struct AIPane: View {
                 }
                 Button(L("Choose…")) { choosePath() }
             }
+            if AISettings.takesKey(p) {
+                KeyRows(provider: p, settings: settings)
+            }
             if p.id == "openai-compatible" {
                 CommittedField(label: L("Name"), prompt: L("OpenAI-compatible"), value: p.name ?? "", target: "prefs-ai-name") {
                     await settings.setText("name", $0)
@@ -483,6 +541,50 @@ struct AIPane: View {
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
             Task { await settings.setText("path", url.path) }
+        }
+    }
+}
+
+/// The API key of the provider in use: a secure field until one is saved,
+/// then only its last four characters, with Replace and Remove. The key
+/// typed is sent to the core on Return and forgotten by the field.
+private struct KeyRows: View {
+    let provider: AIProviderInfo
+    let settings: AISettings
+    @State private var key = ""
+    /// "Replace…" shows the field again over a saved key.
+    @State private var replacing = false
+
+    var body: some View {
+        if provider.keySaved && !replacing {
+            LabeledContent(L("API key")) {
+                HStack {
+                    Text(AISettings.keyLine(provider)).foregroundStyle(.secondary)
+                    Button(L("Replace…")) { replacing = true }
+                        .uiTarget("prefs-ai-key-replace")
+                    Button(L("Remove")) { Task { await settings.removeKey() } }
+                        .uiTarget("prefs-ai-key-remove")
+                }
+            }
+        } else {
+            // Swift note: `SecureField` shows dots and keeps the text out
+            // of the pasteboard history; the text lives in `@State` only
+            // until it is sent.
+            SecureField(provider.id == "openai-compatible" ? L("API key, if the server asks for one") : L("API key"),
+                        text: $key, prompt: Text(L("Paste the key, then press Return")))
+                .onSubmit {
+                    let k = key
+                    Task {
+                        if await settings.saveKey(k) {
+                            key = ""
+                            replacing = false
+                        }
+                    }
+                }
+                .uiTarget("prefs-ai-key")
+            if let url = AISettings.keysURL(provider) {
+                Link(L("Get a key"), destination: url)
+            }
         }
     }
 }

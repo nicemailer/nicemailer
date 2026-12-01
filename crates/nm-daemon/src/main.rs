@@ -2488,6 +2488,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
         method::CANCEL_SEND => to_value(drafts::cancel(core, params(req.params)?, source).await?),
         method::AI_STATUS => to_value(ai::status(core, params(req.params)?).await?),
         method::CONFIG_SET_AI => to_value(ai::config_set_ai(core, params(req.params)?).await?),
+        method::SET_AI_KEY => to_value(ai::set_ai_key(core, params(req.params)?, source).await?),
         method::AI_LIST_PROMPTS => to_value(ai::list_prompts(core, params(req.params)?)?),
         method::AI_RUN => to_value(ai::run(core, params(req.params)?, source).await?),
         method::AI_CANCEL => to_value(ai::cancel(core, params(req.params)?).await?),

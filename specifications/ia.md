@@ -652,7 +652,7 @@ L'interrupteur est global : un compte ne peut pas être exclu en v1. Le format l
 10. **Fournisseurs et réglages** (spécifié en décembre 2026), dans cet ordre, chaque étape livrable seule :
     1. **Configuration et niveaux** : nouvelles clés et lecture des anciennes (section 13), `level` dans les prompts, `ai_status` étendu, `config_set_ai`, `AiStatusChanged`, `nicemailer ai provider set` et `ai model set`. Avec la seule voie `claude-code`, rien ne change pour l'utilisateur. **Fait** (décembre 2026, ci-dessous).
     2. **Onglet IA des Préférences** (`ui.md`, « Préférences ») avec Claude par abonnement ; les autres fournisseurs y sont grisés tant que leur voie n'existe pas. **Fait** (décembre 2026, ci-dessous).
-    3. **Clés** : Keychain, `set_ai_key`, `nicemailer ai key set | remove`, `ai_status(check)` pour les API, `ai_models`.
+    3. **Clés** : Keychain, `set_ai_key`, `nicemailer ai key set | remove`, `ai_status(check)` pour les API, `ai_models`. **Fait** pour le Keychain, `set_ai_key`, le CLI et l'onglet (décembre 2026, ci-dessous) ; `ai_status(check)` pour les API et `ai_models` demandent un client HTTP par voie : ils viennent avec l'étape 4.
     4. **`anthropic-api`**, puis le client Chat Completions (**`openai-api`**, **`mistral-api`**, **`openai-compatible`**), **`gemini-api`** et **`ollama`** ; chacun vérifié contre le vrai service (une clé réelle, un Ollama local), puis testé sur des réponses enregistrées.
     5. **Phase 0 de `codex` et de `gemini-cli`** (section 3, « Voies par un CLI ») : options, annonce des outils, sortie structurée, erreurs, conditions d'utilisation, sur une version précise. Une voie qui échoue reste refusée (`ai_provider_unsupported`), et la phase 0 écrit pourquoi dans cette section.
     6. **`codex`** et **`gemini-cli`**, pour celles que la phase 0 a validées.
@@ -668,6 +668,7 @@ Chaque étape livre sa documentation dans `docs/` (`docs/ai.md`).
 - **L'avertissement d'une adresse en clair** est permanent sous le champ, sans acceptation à garder : plus simple, et rien à stocker.
 - **Les modèles** sont, dans l'onglet, des champs de texte (vide : celui du fournisseur par défaut) ; la liste lue chez le fournisseur (`ai_models`) viendra avec les clés (étape 10.3), en menu à côté du champ.
 - **Les modèles par défaut** de ChatGPT, Gemini et Mistral sont fixés dans `AiProvider::default_models` (`gpt-5-mini` et `gpt-5`, `gemini-2.5-flash` et `gemini-2.5-pro`, `mistral-small-latest` et `mistral-medium-latest`) : à vérifier contre chaque API à l'étape 10.4.
+- **Clés (étape 10.3)** : élément `ai:<fournisseur>` du Keychain, dont le commentaire garde les quatre derniers caractères (`{"hint": "a1b2"}`) : `ai_status` les lit sans lire la clé. Aucun pour une clé de moins de 12 caractères, où quatre en diraient trop. Refus typés : `ai_provider_unknown` (Ollama, nom inconnu), `ai_key_invalid` (vide, espace), `agent_cannot_set_ai_key`. Les espaces autour de la clé, souvent copiés avec elle, sont retirés. Dans l'onglet, enregistrer lance le test aussitôt ; tant que la voie n'existe pas, il dit qu'elle n'est pas disponible.
 - **Le lien vers la documentation des prompts** n'est pas dans l'onglet : la documentation n'est pas encore publiée hors du dépôt.
 
 

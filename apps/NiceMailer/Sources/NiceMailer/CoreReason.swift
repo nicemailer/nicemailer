@@ -34,6 +34,7 @@ enum CoreReason {
         "agent_cannot_file",
         "agent_cannot_unsubscribe",
         "agent_cannot_set_password",
+        "agent_cannot_set_ai_key",
         "agent_not_allowed",
         "compose_format_unknown",
         "draft_by_user",
@@ -155,6 +156,8 @@ enum CoreReason {
         case "ai_not_logged_in": L("Claude Code is not signed in: run claude in a terminal to sign in")
         case "ai_provider_unsafe": L("Claude Code announced tools: nothing was sent to it")
         case "ai_provider_unsupported": L("The AI provider %@ is not available yet", v("provider"))
+        case "ai_provider_unknown": L("%@ does not take an API key", v("provider"))
+        case "ai_key_invalid": L("This is not an API key: it is empty, or holds a space")
         case "ai_model_unknown": L("No model is chosen for %@: choose one in Settings > AI", v("provider"))
         case "ai_rate_limited": L("The usage limit of the Claude subscription is reached")
         case "ai_timeout": L("The AI did not answer in time")

@@ -268,6 +268,10 @@ pub mod method {
     /// providers), the rest of the file kept as it is (`ConfigSetAiParams`,
     /// `ia.md`, section 10). Answers `ai_status`.
     pub const CONFIG_SET_AI: &str = "config_set_ai";
+    /// Saves the API key of an AI provider in the Keychain, or removes it
+    /// (`SetAiKeyParams`, `ia.md`, section 3). The app and the CLI only.
+    /// Answers `ai_status`; the key is never given back.
+    pub const SET_AI_KEY: &str = "set_ai_key";
     /// The prompts of one screen's AI menu, in a folder.
     pub const AI_LIST_PROMPTS: &str = "ai_list_prompts";
     /// Starts a run; answers at once with its id, the rest comes by events
@@ -472,6 +476,8 @@ pub mod reason {
         AGENT_CANNOT_UNSUBSCRIBE = "agent_cannot_unsubscribe": "unsubscribing sends a request to an address the sender chose, which confirms the mail was read: only the user can do it, in NiceMailer";
         /// An AI agent may not give a password.
         AGENT_CANNOT_SET_PASSWORD = "agent_cannot_set_password": "passwords are given in NiceMailer only";
+        /// An agent tried to give an API key.
+        AGENT_CANNOT_SET_AI_KEY = "agent_cannot_set_ai_key": "API keys are given in NiceMailer only";
         /// Any other method an AI agent may not call.
         AGENT_NOT_ALLOWED = "agent_not_allowed": "{method} is not available to AI agents";
         /// An AI agent may not change a draft the user wrote.
@@ -674,6 +680,10 @@ pub mod reason {
         AI_PROVIDER_UNSUPPORTED = "ai_provider_unsupported": "{provider} is not available in this version of NiceMailer yet: choose another provider or access in Settings > AI (nicemailer ai provider set)";
         /// No model chosen for the level a prompt asks for (Ollama and
         /// OpenAI-compatible servers have no default).
+        /// A provider name that is not one, or one without a key (Ollama).
+        AI_PROVIDER_UNKNOWN = "ai_provider_unknown": "{provider} is not an AI provider that takes an API key";
+        /// Not an API key: empty, or with a space or a control character.
+        AI_KEY_INVALID = "ai_key_invalid": "this is not an API key: {detail}";
         AI_MODEL_UNKNOWN = "ai_model_unknown": "no model is chosen for {provider}: choose one in Settings > AI (nicemailer ai model set default <model>)";
         /// The usage limit of the subscription is reached.
         AI_RATE_LIMITED = "ai_rate_limited": "the usage limit of the Claude subscription is reached";
@@ -4908,6 +4918,24 @@ pub struct AiAccessView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigSetAiParams {
     pub changes: Vec<AiSettingChange>,
+}
+
+/// Params of `set_ai_key`.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SetAiKeyParams {
+    /// `claude`, `openai`, `gemini`, `mistral`, `openai-compatible`.
+    pub provider: String,
+    /// The key; `null` removes it.
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+/// Rust note: written by hand, so that printing the params never shows the
+/// key (as `SetPasswordParams`).
+impl std::fmt::Debug for SetAiKeyParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetAiKeyParams").field("provider", &self.provider).field("key", &self.key.as_ref().map(|_| "***")).finish()
+    }
 }
 
 /// One AI setting: its key under `[ai]` (`enabled`, `provider`,

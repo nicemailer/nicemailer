@@ -1479,7 +1479,9 @@ fn confirm(question: &str) -> anyhow::Result<bool> {
     Ok(matches!(line.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
-fn read_password(prompt: &str) -> anyhow::Result<String> {
+/// A secret read from the terminal without echo, or from a pipe: a
+/// password, or an API key (`ai key set`).
+pub(crate) fn read_password(prompt: &str) -> anyhow::Result<String> {
     use std::io::IsTerminal;
     let stdin = std::io::stdin();
     let mut line = String::new();

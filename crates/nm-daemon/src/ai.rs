@@ -360,7 +360,7 @@ fn status_warnings(s: &AiSettings, loaded: &Loaded) -> Vec<String> {
 }
 
 /// Each provider as the Preferences show it.
-fn provider_views(s: &AiSettings) -> Vec<AiProviderView> {
+fn provider_views(s: &AiSettings, hints: &HashMap<AiProvider, String>) -> Vec<AiProviderView> {
     AiProvider::ALL
         .into_iter()
         .map(|p| {
@@ -384,10 +384,8 @@ fn provider_views(s: &AiSettings) -> Vec<AiProviderView> {
                 context: ps.context,
                 models: AiModelsView { fast: ps.models.fast.clone(), default: ps.models.default.clone() },
                 default_models: AiModelsView { fast: d.fast, default: d.default },
-                // The keys come with the Keychain (`ia.md`, section 14,
-                // step 10.3).
-                key_saved: false,
-                key_hint: None,
+                key_saved: hints.contains_key(&p),
+                key_hint: hints.get(&p).filter(|h| !h.is_empty()).cloned(),
             }
         })
         .collect()
@@ -426,12 +424,83 @@ pub(crate) async fn config_set_ai(core: &Arc<Core>, p: nm_api::ConfigSetAiParams
     status(core, AiStatusParams::default()).await
 }
 
+/// The last four characters of the key of each provider that has one
+/// saved, read from the Keychain on a blocking thread, without any lock
+/// held. A Keychain that fails says nothing here: `ai_status` must answer,
+/// and a run says the error when it reads the key.
+async fn key_hints(core: &Arc<Core>) -> HashMap<AiProvider, String> {
+    let secrets = core.engine.lock().unwrap().secrets();
+    tokio::task::spawn_blocking(move || {
+        AiProvider::ALL
+            .into_iter()
+            .filter(|p| p.takes_key())
+            .filter_map(|p| match secrets.ai_key_hint(p.as_str()) {
+                Ok(Some(h)) => Some((p, h)),
+                Ok(None) => None,
+                Err(e) => {
+                    eprintln!("ai: the key of {}: {e}", p.as_str());
+                    None
+                }
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// `set_ai_key` (`ia.md`, section 3, "Clés et adresses"): saves the key of
+/// a provider in the Keychain, or removes it, for the app and the CLI only.
+/// The key is checked for its form only: whether the provider accepts it
+/// is for `ai_status(check)` to say. Answers `ai_status`, and
+/// `AiStatusChanged` tells the other clients.
+pub(crate) async fn set_ai_key(core: &Arc<Core>, p: nm_api::SetAiKeyParams, source: Source) -> Result<AiStatusResult, RpcError> {
+    crate::rights::human(source)?;
+    let provider = AiProvider::parse(&p.provider)
+        .filter(|p| p.takes_key())
+        .ok_or_else(|| RpcError::new(error_code::INVALID_PARAMS, reason::AI_PROVIDER_UNKNOWN.with("provider", p.provider.as_str())))?;
+    let key = match p.key {
+        None => None,
+        Some(k) => Some(nm_engine::config::SecretString::new(check_key(&k).map_err(|detail| {
+            RpcError::new(error_code::INVALID_PARAMS, reason::AI_KEY_INVALID.with("detail", detail))
+        })?)),
+    };
+    let secrets = core.engine.lock().unwrap().secrets();
+    let name = provider.as_str();
+    tokio::task::spawn_blocking(move || match &key {
+        Some(k) => secrets.set_ai_key(name, k),
+        None => secrets.remove_ai_key(name),
+    })
+    .await
+    .map_err(RpcError::internal)?
+    .map_err(|e| RpcError::new(error_code::SECRETS, reason::KEYCHAIN.with("system_text", e)))?;
+    core.events.lock().unwrap().push(Event::AiStatusChanged);
+    status(core, AiStatusParams::default()).await
+}
+
+/// The key as it is saved: without the spaces around it (a copy from a
+/// console often takes a line end), and refused when it is empty, holds a
+/// space or a control character, or is too long to be one.
+pub(crate) fn check_key(key: &str) -> Result<String, &'static str> {
+    let k = key.trim();
+    if k.is_empty() {
+        return Err("it is empty");
+    }
+    if k.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("it holds a space or a control character");
+    }
+    if k.len() > 2_000 {
+        return Err("it is too long");
+    }
+    Ok(k.to_string())
+}
+
 /// `ai_status` (`ia.md`, section 3, "État d'une voie"): without `check`,
 /// only what is known without the network; with it, the route is asked
 /// too, without anything of the user's.
 pub(crate) async fn status(core: &Arc<Core>, p: AiStatusParams) -> Result<AiStatusResult, RpcError> {
     let s = settings(core);
     let loaded = core.ai.catalog();
+    let hints = key_hints(core).await;
     let mut out = AiStatusResult {
         enabled: s.enabled,
         provider: s.provider.as_str().into(),
@@ -443,7 +512,7 @@ pub(crate) async fn status(core: &Arc<Core>, p: AiStatusParams) -> Result<AiStat
             default: s.model(AiLevel::Default).map(str::to_string),
         },
         warnings: status_warnings(&s, &loaded),
-        providers: provider_views(&s),
+        providers: provider_views(&s, &hints),
         prompts_dir: core.ai.prompts_dir.display().to_string(),
         prompt_problems: loaded.problems.iter().map(|p| p.to_string()).collect(),
         prompt_warnings: loaded.warnings.iter().map(|p| p.to_string()).collect(),

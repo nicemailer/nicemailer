@@ -147,6 +147,40 @@ pub trait Secrets: Send + Sync {
     /// Stores (or replaces) the OAuth2 entry of account `key`. Removed by
     /// [`Secrets::remove_imap`]: it is the same item.
     fn set_oauth(&self, key: &str, credential: &OauthCredential) -> Result<(), String>;
+
+    // The API keys of the AI providers (`ia.md`, section 3, "Clés et
+    // adresses"), one per provider, `ai:<provider>`. Rust note: a trait
+    // method with a body is a default: a store that keeps no key (a test
+    // double) need not write these.
+
+    /// The last four characters of the key of `provider`, read without
+    /// the key itself: `Some("")` for a key too short to show any, `None`
+    /// when no key is saved. Never asks the user anything.
+    fn ai_key_hint(&self, _provider: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    /// The key of `provider`. Same rule as [`Secrets::imap`]: only to call
+    /// the provider, never with a lock held.
+    fn ai_key(&self, _provider: &str) -> Result<Option<SecretString>, String> {
+        Ok(None)
+    }
+    /// Stores (or replaces) the key of `provider`.
+    fn set_ai_key(&self, _provider: &str, _key: &SecretString) -> Result<(), String> {
+        Err("this store keeps no API key".into())
+    }
+    /// Deletes the key of `provider`; nothing stored is not an error.
+    fn remove_ai_key(&self, _provider: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// What the item of an API key says of it, in its comment: its last four
+/// characters, so that the user recognizes it, but none of a key shorter
+/// than 12 characters (four would be too much of it). Not a secret: the
+/// providers show the same in their consoles.
+pub fn ai_key_hint_of(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    if chars.len() < 12 { String::new() } else { chars[chars.len() - 4..].iter().collect() }
 }
 
 /// Why the core will not authenticate an account.
@@ -309,7 +343,12 @@ pub fn oauth_credential(secrets: &dyn Secrets, key: &str, account: &AccountConfi
 /// Secrets in memory, for tests: the same behavior as the Keychain, without
 /// touching it.
 #[derive(Default)]
-pub struct MemorySecrets(Mutex<BTreeMap<String, Credential>>, Mutex<BTreeMap<String, Credential>>, Mutex<BTreeMap<String, OauthCredential>>);
+pub struct MemorySecrets(
+    Mutex<BTreeMap<String, Credential>>,
+    Mutex<BTreeMap<String, Credential>>,
+    Mutex<BTreeMap<String, OauthCredential>>,
+    Mutex<BTreeMap<String, SecretString>>,
+);
 
 impl Secrets for MemorySecrets {
     fn imap_binding(&self, key: &str) -> Result<Option<Binding>, String> {
@@ -350,6 +389,24 @@ impl Secrets for MemorySecrets {
 
     fn set_oauth(&self, key: &str, credential: &OauthCredential) -> Result<(), String> {
         self.2.lock().unwrap().insert(key.to_string(), credential.clone());
+        Ok(())
+    }
+
+    fn ai_key_hint(&self, provider: &str) -> Result<Option<String>, String> {
+        Ok(self.3.lock().unwrap().get(provider).map(|k| ai_key_hint_of(k.expose())))
+    }
+
+    fn ai_key(&self, provider: &str) -> Result<Option<SecretString>, String> {
+        Ok(self.3.lock().unwrap().get(provider).cloned())
+    }
+
+    fn set_ai_key(&self, provider: &str, key: &SecretString) -> Result<(), String> {
+        self.3.lock().unwrap().insert(provider.to_string(), key.clone());
+        Ok(())
+    }
+
+    fn remove_ai_key(&self, provider: &str) -> Result<(), String> {
+        self.3.lock().unwrap().remove(provider);
         Ok(())
     }
 }

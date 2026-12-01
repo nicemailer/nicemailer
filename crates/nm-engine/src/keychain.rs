@@ -157,6 +157,8 @@ fn describe(e: Error) -> String {
 enum Proto {
     Imap,
     Smtp,
+    /// The API key of an AI provider, `ai:<provider>` (`ia.md`, section 3).
+    Ai,
 }
 
 impl Proto {
@@ -164,6 +166,7 @@ impl Proto {
         match self {
             Proto::Imap => "imap",
             Proto::Smtp => "smtp",
+            Proto::Ai => "ai",
         }
     }
 
@@ -171,6 +174,7 @@ impl Proto {
         match self {
             Proto::Imap => "IMAP",
             Proto::Smtp => "SMTP",
+            Proto::Ai => "API key",
         }
     }
 }
@@ -279,5 +283,35 @@ impl Secrets for Keychain {
 
     fn set_oauth(&self, key: &str, credential: &OauthCredential) -> Result<(), String> {
         self.set_oauth(key, credential)
+    }
+
+    /// The hint is in the item's comment (`{"hint": "a1b2"}`), read with
+    /// the attributes only: `ai_status` asks for it each time the Settings
+    /// show, and the key itself is never read for that.
+    fn ai_key_hint(&self, provider: &str) -> Result<Option<String>, String> {
+        let Some(attrs) = self.find(Proto::Ai, provider, false)? else { return Ok(None) };
+        let hint = attrs
+            .get("icmt")
+            .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok())
+            .and_then(|v| v["hint"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        Ok(Some(hint))
+    }
+
+    fn ai_key(&self, provider: &str) -> Result<Option<SecretString>, String> {
+        let Some(attrs) = self.find(Proto::Ai, provider, true)? else { return Ok(None) };
+        let key = attrs.get("v_Data").ok_or("Keychain item without a key: save the key again")?;
+        Ok(Some(SecretString::new(key.clone())))
+    }
+
+    /// A generic password item, not synchronizable: the key stays on this
+    /// Mac, as the IMAP passwords (`ia.md`, section 3, "Clés et adresses").
+    fn set_ai_key(&self, provider: &str, key: &SecretString) -> Result<(), String> {
+        let comment = serde_json::json!({ "hint": crate::secrets::ai_key_hint_of(key.expose()) }).to_string();
+        self.add_item(Proto::Ai, provider, comment, CFData::from_buffer(key.expose().as_bytes()))
+    }
+
+    fn remove_ai_key(&self, provider: &str) -> Result<(), String> {
+        self.remove(Proto::Ai, provider)
     }
 }
