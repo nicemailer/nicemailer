@@ -14,35 +14,38 @@ How to write it:
 
 ## Unreleased
 
+## 0.3.1 — 2026-12-01
+
+NiceMailer now has a Files screen (`;F`) that gathers every attachment of your mail, to find, preview and save them, and it can become your Mac's mail app, so that `mailto:` links open a new mail in NiceMailer. The images mode also previews attached photos, PDFs and Office documents, and many fixes make long or unusual mails display in full, with their signatures and quoted history folded away.
+
 ### Added
 
+- **Files:** New Files screen (`;F`): every attachment of the current list, received or sent, to save (one file with `↩`, all the selected ones or as a single zip with the `s` menu, whose first row says how many files it saves), preview or open its mail. The Type… filter finds a file by its kind (PDF, text, image, spreadsheet…), even when it was sent without its proper type, as Word documents and photos often are. Marked rows are highlighted with a background fill, as in the mail list; saving a file again never overwrites the copy already in Downloads ("devis (2).pdf").
 - **Mail:** NiceMailer can now be your Mac's mail app: choose **Make NiceMailer the Default Mail App…** in the app's menu, and `mailto:` links clicked anywhere open a new mail in NiceMailer, with their recipients, subject and text. A link asking to attach a file is not followed, and the app says so. `mailto:` links in your mails, and unsubscribing by mail, now open a new mail in NiceMailer instead of Mail.
-- **Mail:** give a conversation a private title with `ctrl-r` ("Pay the March invoice" for a mail titled "Re: suite"): the lists show it, with a small pencil, and the reader shows it above the subject. It stays on this Mac: replies, forwards and the evidence PDF keep the subject of the mail. `/` finds a conversation by its title, `z` undoes it, and an empty title gives the subject back.
+- **Mail:** Give a conversation a private title with `ctrl-r` ("Pay the March invoice" for a mail titled "Re: suite"): the lists show it, with a small pencil, and the reader shows it above the subject. It stays on this Mac: replies, forwards and the evidence PDF keep the subject of the mail. `/` finds a conversation by its title, `z` undoes it, and an empty title gives the subject back.
 - **Reader:** `i` (or the word `images` at the top of the mail) now also shows a preview of the attached photos, of the first page of the attached PDFs and Word documents, and of the first slide of PowerPoint presentations, above the attachment tiles, even on a plain-text mail; a click on a preview saves the file to Downloads and opens it. The messages of a conversation that hold such files unfold. Logos and signature icons get none, and nothing is ever previewed in Junk, Quarantine or Banned. `i` again goes back to the display you had before.
-- **Reader:** an exchange that moved to another account (an old mailbox kept as an archive, then the new one) shows, under the title, a line to its other part: "Earlier in hey · 9 mails" or "Continued in bertes". A click, or Return on its row in `l`, opens it. Copies of the same mails in two accounts are not named.
-- New Files screen (`;F`): every attachment of the current list, received or sent, to save (one file with `↩`, all the selected ones or as a single zip with the `s` menu, whose first row says how many files it saves), preview or open its mail. Marked rows are highlighted with a background fill, as in the mail list; saving a file again never overwrites the copy already in Downloads ("devis (2).pdf").
-- **Accounts:** an account that cannot connect (a refused password, most often) is now said in red in the window's bar, until it connects again; a click there opens its settings to give the password again.
+- **Reader:** An exchange that moved to another account (an old mailbox kept as an archive, then the new one) shows, under the title, a line to its other part: "Earlier in hey · 9 mails" or "Continued in bertes". A click, or Return on its row in `l`, opens it. Copies of the same mails in two accounts are not named.
+- **Accounts:** An account that cannot connect (a refused password, most often) is now said in red in the window's bar, until it connects again; a click there opens its settings to give the password again.
 - **Filters:** New With… attribute (`f`): the mails exchanged with a person, from them or to them. In French, `av` now reaches Avec… and `am` Avec ma réponse; in English, `wi` reaches With… and `wa` With attachments.
 - **Filters:** New My last word / Their last word attributes: the conversations whose latest mail you wrote (to follow up), or someone else did.
-- **Saving:** the PDF saved as "PDF with technical information" (`si`) now prints the mail's deep link (`nicemailer://m/…`, the one `l` copies) in its technical record, between the Message-ID and the date: the evidence names the mail as NiceMailer opens it.
-- **Settings:** New `ui.export_directory` in `config.toml` (`~/Downloads` by default, `~` is your home): where the app writes the files you save — the attachments of the Files screen and of the Save menu (`s`), and a mail exported as .eml, text, Markdown or PDF.
+- **Saving:** New `ui.export_directory` in `config.toml` (`~/Downloads` by default, `~` is your home): where the app writes the files you save — the attachments of the Files screen and of the Save menu (`s`), and a mail exported as .eml, text, Markdown or PDF.
+- **Saving:** The PDF saved as "PDF with technical information" (`si`) now prints the mail's deep link (`nicemailer://m/…`, the one `l` copies) in its technical record, between the Message-ID and the date: the evidence names the mail as NiceMailer opens it.
 
 ### Changed
 
-- **AI:** the panel of an AI answer (a summary, a proofreading, subjects, dates) has as much room around its text as the help, and more between its lines and paragraphs: an answer is easier to read.
+- **AI:** The panel of an AI answer (a summary, a proofreading, subjects, dates) has as much room around its text as the help, and more between its lines and paragraphs: an answer is easier to read.
 
 ### Fixed
 
-- **Files:** The Type… filter now finds Word documents (`.docx`, `.doc`, `.odt`, `.pages`), photos, sounds and videos sent without their proper type: they were listed as plain files. HTML files are now texts, and more archives, presentations and code files are recognised. Files already received are sorted again when the app updates.
-- **Reader:** In the HTML view, a click on the address book icon next to the sender now shows their card (or copies the address), as in the text view; it did nothing.
-- **Reader:** The signature and confidentiality notice of a mail written in Outlook are now folded away when the sender wrote their closing ("Bien à vous,") under them, in the text view and in the HTML view.
 - **Reader:** A conversation the app cannot read now says so in the reader, with the error, instead of showing "No mail" as if it were empty; and a fault in folding quotes or signatures, or in finding links, no longer keeps a whole conversation from opening: it opens without that step.
-- **Accounts:** the "New password" field of an account's settings can be typed in again: it was drawn with no width.
-- **Writing:** A new mail whose sender you change to another account (`⌥⌘F`) now goes to that account's Drafts, here and on its server, instead of staying in the Drafts of the account it was started from.
 - **Reader:** A mail written in Gmail from an older one now shows its whole text in the HTML view, not only its first line.
-- **Reader:** The quoted history of a reply sent from HEY is now folded away, in the text view and in the HTML view, as for other mail apps.
-- **Reader:** The signature of someone who writes once in a conversation is now folded away when they sign their other mails the same way, in the text view and in the HTML view.
 - **Reader:** An HTML mail built from a newsletter template (Mailchimp and the like) is no longer cut at the height of the window: the whole mail shows and scrolls.
+- **Reader:** The quoted history of a reply sent from HEY is now folded away, in the text view and in the HTML view, as for other mail apps.
+- **Reader:** The signature and confidentiality notice of a mail written in Outlook are now folded away when the sender wrote their closing ("Bien à vous,") under them, in the text view and in the HTML view.
+- **Reader:** The signature of someone who writes once in a conversation is now folded away when they sign their other mails the same way, in the text view and in the HTML view.
+- **Reader:** In the HTML view, a click on the address book icon next to the sender now shows their card (or copies the address), as in the text view; it did nothing.
+- **Writing:** A new mail whose sender you change to another account (`⌥⌘F`) now goes to that account's Drafts, here and on its server, instead of staying in the Drafts of the account it was started from.
+- **Accounts:** The "New password" field of an account's settings can be typed in again: it was drawn with no width.
 - **Status bar:** In a narrow window, the bar no longer cuts the name of the folder ("Qu…" in Quarantine): it first narrows its gaps, then shows Filter, Show and AI by their icon, with their name and key in the tooltip.
 
 ## 0.3.0 — 2026-11-26
