@@ -809,24 +809,44 @@ fn the_example_prompts_load_beside_the_builtin_ones() {
     assert_eq!(l.catalog.prompts().len(), catalog::BUILTIN.len() + catalog::EXAMPLES.len());
 }
 
-/// The prompts folder is prepared once: created with the examples; a
-/// folder that exists is left as it is, an example changed or deleted
-/// there stays so.
+/// The examples are written once, whatever the folder: missing, empty
+/// (as an earlier version left it), or holding the user's files; a marker
+/// of the core's data says it was done, and an example changed or deleted
+/// afterwards stays so.
 #[test]
-fn the_examples_are_written_when_the_folder_is_created_only() {
+fn the_examples_are_written_once_whatever_the_folder() {
     let tmp = tempfile::tempdir().unwrap();
+    // Missing.
     let dir = tmp.path().join("prompts");
-    assert!(catalog::prepare_dir(&dir).unwrap(), "created");
+    let marker = tmp.path().join("data/ai.noindex/examples-written");
+    assert!(catalog::prepare_dir(&dir, &marker).unwrap(), "written");
     for (name, text) in catalog::EXAMPLES {
         assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), *text);
     }
     std::fs::write(dir.join("accept-request.toml"), "# mine").unwrap();
     std::fs::remove_file(dir.join("decline-request.toml")).unwrap();
-    assert!(!catalog::prepare_dir(&dir).unwrap(), "already there");
+    assert!(!catalog::prepare_dir(&dir, &marker).unwrap(), "done once");
     assert_eq!(std::fs::read_to_string(dir.join("accept-request.toml")).unwrap(), "# mine");
     assert!(!dir.join("decline-request.toml").exists(), "a deleted example stays deleted");
+
+    // Empty, as the button of an earlier version left it.
+    let empty = tmp.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    assert!(catalog::prepare_dir(&empty, &tmp.path().join("m2")).unwrap());
+    assert!(empty.join("accept-request.toml").is_file() && empty.join("decline-request.toml").is_file());
+
+    // With the user's files: the examples beside them, a file of the same
+    // name kept.
+    let mine = tmp.path().join("mine");
+    std::fs::create_dir(&mine).unwrap();
+    std::fs::write(mine.join("polite-no.toml"), "# my prompt").unwrap();
+    std::fs::write(mine.join("decline-request.toml"), "# my own decline").unwrap();
+    assert!(catalog::prepare_dir(&mine, &tmp.path().join("m3")).unwrap());
+    assert!(mine.join("accept-request.toml").is_file());
+    assert_eq!(std::fs::read_to_string(mine.join("decline-request.toml")).unwrap(), "# my own decline");
+    assert_eq!(std::fs::read_to_string(mine.join("polite-no.toml")).unwrap(), "# my prompt");
+
     // Written on purpose (`ai prompts examples`): what is missing only.
     let w = catalog::write_new(&dir, catalog::EXAMPLES).unwrap();
     assert_eq!(w.iter().map(|(_, written)| *written).collect::<Vec<_>>(), [false, true]);
-    assert_eq!(std::fs::read_to_string(dir.join("accept-request.toml")).unwrap(), "# mine");
 }

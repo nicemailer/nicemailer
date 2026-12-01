@@ -272,8 +272,8 @@ pub mod method {
     /// (`SetAiKeyParams`, `ia.md`, section 3). The app and the CLI only.
     /// Answers `ai_status`; the key is never given back.
     pub const SET_AI_KEY: &str = "set_ai_key";
-    /// The user's prompts folder, ready to open: created when missing, with
-    /// the example prompts in it then (`AiPromptsDirResult`, `ia.md`,
+    /// The user's prompts folder, ready to open: created when missing, the
+    /// example prompts written in it the first time (`AiPromptsDirResult`, `ia.md`,
     /// section 4).
     pub const AI_PROMPTS_DIR: &str = "ai_prompts_dir";
     /// The models a provider offers, read from it when it can be asked
@@ -4952,8 +4952,9 @@ pub struct ConfigSetAiParams {
 pub struct AiPromptsDirResult {
     /// The folder, next to `config.toml`.
     pub path: String,
-    /// Whether it was created now, the examples written in it.
-    pub created: bool,
+    /// Whether the example prompts were written in it now: the first time
+    /// it is prepared, whatever it held.
+    pub examples: bool,
 }
 
 /// Params of `ai_models`.

@@ -1493,8 +1493,9 @@ fn mistral_runs_through_the_core_with_its_key() {
     assert_eq!((provider.as_str(), billed), ("mistral-api", 1));
 }
 
-/// The example prompts (`ia.md`, section 4): `ai_prompts_dir` creates the
-/// user's prompts folder with them, the palette of a mail offers them at
+/// The example prompts (`ia.md`, section 4): `ai_prompts_dir` writes them
+/// in the user's prompts folder the first time, even one that exists empty
+/// (as an earlier version left it), the palette of a mail offers them at
 /// once, and accepting a request proposes replies to choose, the one chosen
 /// given back for the reply. A folder that exists is left as it is.
 #[test]
@@ -1508,8 +1509,10 @@ fn the_example_prompts_are_written_once_and_offered_on_a_mail() {
     };
     assert!(!mail_menu(&mut c).contains(&"accept-request".to_string()), "no example before the folder");
 
+    // The folder an earlier version created, empty.
+    std::fs::create_dir_all(dir.path().join("prompts")).unwrap();
     let r = c.call("ai_prompts_dir", json!({})).unwrap();
-    assert_eq!(r["created"], json!(true));
+    assert_eq!(r["examples"], json!(true));
     let folder = std::path::PathBuf::from(r["path"].as_str().unwrap());
     assert!(folder.join("accept-request.toml").is_file() && folder.join("decline-request.toml").is_file());
     let menu = mail_menu(&mut c);
@@ -1522,8 +1525,8 @@ fn the_example_prompts_are_written_once_and_offered_on_a_mail() {
     let a = c.call("ai_apply", json!({"run_id": id, "choice": 2})).unwrap();
     assert_eq!(a["text"], "Volontiers : je propose [jour et heure].");
 
-    // Once there, the folder is the user's: nothing written again.
+    // Once written, the examples are the user's: nothing written again.
     std::fs::remove_file(folder.join("decline-request.toml")).unwrap();
-    assert_eq!(c.call("ai_prompts_dir", json!({})).unwrap()["created"], json!(false));
+    assert_eq!(c.call("ai_prompts_dir", json!({})).unwrap()["examples"], json!(false));
     assert!(!folder.join("decline-request.toml").exists());
 }

@@ -279,11 +279,11 @@ final class AISettings {
     }
 
     /// Opens the user's prompts folder in the Finder. The core prepares it
-    /// first (`ai_prompts_dir`): created when missing, with the example
-    /// prompts in it (accept or decline what a mail asks for), for the user
-    /// to adopt them and write others.
+    /// first (`ai_prompts_dir`): created when missing, and given the example
+    /// prompts the first time (accept or decline what a mail asks for), for
+    /// the user to adopt them and write others.
     func openPromptsFolder() async {
-        struct Prepared: Decodable { var path: String; var created: Bool }
+        struct Prepared: Decodable { var path: String }
         do {
             let d: Prepared = try await client.call("ai_prompts_dir")
             if UIScript.isActive {

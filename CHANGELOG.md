@@ -16,7 +16,7 @@ How to write it:
 
 ### Added
 
-- **AI:** Two example prompts to accept or decline what a mail asks for (an interview, an application, an invitation, extra work, a favour, an offer of a supplier or a partner): they propose three replies to choose from, and are written in your prompts folder when Settings > AI opens it for the first time, commented, for you to adapt them and write your own.
+- **AI:** Two example prompts to accept or decline what a mail asks for (an interview, an application, an invitation, extra work, a favour, an offer of a supplier or a partner): they propose three replies to choose from, and are written once in your prompts folder, the first time Settings > AI opens it, commented, for you to adapt them and write your own.
 - **AI:** Settings has an AI tab: turn the AI on, choose the provider and the model used for each kind of work (fast, standard, powerful), save an API key (kept in the Keychain, never shown again), test the connection, and open your prompts folder. `nicemailer ai key set` saves a key from the terminal.
 - **AI:** Besides Claude by its Claude Code subscription, the AI can use an API key of Anthropic, OpenAI (ChatGPT), Google (Gemini) or Mistral, a model run by Ollama on your Mac or your network, or any server that speaks OpenAI's format (LM Studio, OpenRouter…); the Settings list the models each one offers. Claude by its subscription is the one available in this version; ChatGPT, Gemini, Mistral, Ollama and OpenAI-compatible servers are listed and come next.
 

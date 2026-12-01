@@ -41,8 +41,8 @@ use crate::prompt::{
 /// Rust note: `include_str!` reads the file at compile time and embeds its
 /// text as a `&'static str`; a missing file is a compile error, not a
 /// runtime one.
-/// Example prompts, written in the user's prompts folder when it is
-/// created (`prepare_dir`), never built in: accepting and declining what a
+/// Example prompts, written once in the user's prompts folder
+/// (`prepare_dir`), never built in: accepting and declining what a
 /// mail asks for (a meeting, an application, an invitation, extra work, a
 /// favour, an offer of a supplier or a partner). Commented key by key, for
 /// the user to adopt them and write others (`ia.md`, section 4).
@@ -73,15 +73,24 @@ pub fn write_new(dir: &Path, files: &[(&str, &str)]) -> std::io::Result<Vec<(Pat
     Ok(out)
 }
 
-/// The user's prompts folder, ready to open: created when missing, with
-/// the examples in it then. A folder that exists is left as it is: an
-/// example the user deleted or changed stays so. Returns whether the
-/// folder was created.
-pub fn prepare_dir(dir: &Path) -> std::io::Result<bool> {
-    if dir.is_dir() {
+/// The user's prompts folder, ready to open: created when missing, and
+/// given the examples **once**, the first time it is prepared, whether it
+/// was missing, empty or already held files of the user's (beside which
+/// they are added, never over one). `marker`, a file of the core's own
+/// data, records that it was done: an example the user deleted later stays
+/// deleted. A first rule, "when the folder is created", left out every
+/// folder an earlier version had created empty. Returns whether the
+/// examples were written now.
+pub fn prepare_dir(dir: &Path, marker: &Path) -> std::io::Result<bool> {
+    std::fs::create_dir_all(dir)?;
+    if marker.exists() {
         return Ok(false);
     }
     write_new(dir, EXAMPLES)?;
+    if let Some(parent) = marker.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(marker, "The example prompts were written in the prompts folder.\n")?;
     Ok(true)
 }
 

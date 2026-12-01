@@ -33,7 +33,7 @@ struct AISettingsTests {
                 if params["check"] as? Bool == true { s.merge(state.check) { $1 } }
                 return s
             case "ai_prompts_dir":
-                return ["path": "/tmp/nicemailer-test/prompts", "created": true]
+                return ["path": "/tmp/nicemailer-test/prompts", "examples": true]
             case "ai_models":
                 // Claude with a key is asked; the others give their models
                 // by default.
