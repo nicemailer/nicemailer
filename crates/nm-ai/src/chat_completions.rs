@@ -59,7 +59,7 @@ pub struct ChatCompletions {
 impl ChatCompletions {
     /// The body of `POST /chat/completions` for `req`; `with_format`: the
     /// schema in `response_format`.
-    pub fn body(&self, req: &AiRequest, with_format: bool) -> Value {
+    pub fn body(&self, req: &AiRequest, with_format: bool, with_effort: bool) -> Value {
         // OpenAI renamed the length of an answer for its newer models;
         // Mistral and the compatible servers keep the old name.
         let length_field = if self.flavor == Flavor::OpenAi { "max_completion_tokens" } else { "max_tokens" };
@@ -72,7 +72,15 @@ impl ChatCompletions {
             "stream": true,
             "stream_options": {"include_usage": true},
         });
-        body[length_field] = json!(req.max_output_tokens.unwrap_or(DEFAULT_MAX_TOKENS));
+        body[length_field] = json!(api::output_budget(req.max_output_tokens, DEFAULT_MAX_TOKENS));
+        // As little reasoning as the model allows (`reasoning_effort`):
+        // Mistral Large 4 always reasons, `high` by default, `low` at least;
+        // Mistral Small 4 takes `none`. For a correction of a few words,
+        // Large 4 reasoned 2,400 tokens at `high` (1 December 2026).
+        if self.flavor == Flavor::Mistral && with_effort {
+            let effort = if req.model.starts_with("mistral-small") { "none" } else { "low" };
+            body["reasoning_effort"] = json!(effort);
+        }
         if let (Some(schema), true) = (&req.schema, with_format) {
             body["response_format"] = json!({
                 "type": "json_schema",
@@ -98,9 +106,11 @@ impl ChatCompletions {
             let auth = this.auth();
             let headers: Vec<(&str, &str)> = auth.iter().map(|a| ("authorization", a.as_str())).collect();
             let mut with_format = req.schema.is_some();
+            let mut with_effort = true;
             loop {
                 let mut reader = StreamReader::new(req.schema.is_some());
-                let sent = api::post_lines(&agent, &url, &headers, &this.body(&req, with_format), cancel, |line| reader.line(line, send))?;
+                let body = this.body(&req, with_format, with_effort);
+                let sent = api::post_lines(&agent, &url, &headers, &body, cancel, |line| reader.line(line, send))?;
                 match sent {
                     Ok(()) => {
                         let mut outcome = reader.finish(this.billed)?;
@@ -111,6 +121,12 @@ impl ChatCompletions {
                     // field: once more without it.
                     Err(r) if with_format && this.flavor == Flavor::Compatible && r.status == 400 && r.body.contains("response_format") => {
                         with_format = false;
+                    }
+                    // A model that does not take the effort asked for (a
+                    // value it refuses, or no reasoning at all): once more
+                    // without it.
+                    Err(r) if with_effort && body.get("reasoning_effort").is_some() && r.status == 400 && r.body.contains("reasoning_effort") => {
+                        with_effort = false;
                     }
                     Err(r) => return Err(r.error(&this.name, &req.model)),
                 }
@@ -195,7 +211,18 @@ impl StreamReader {
             return Err(AiError::Failed(message));
         }
         for choice in v["choices"].as_array().into_iter().flatten() {
-            if let Some(t) = choice["delta"]["content"].as_str() {
+            // The content is text, or, for a model that reasons (Mistral
+            // Large 4), a list of parts: its reasoning (`thinking`), skipped,
+            // and its answer (`text`), kept. The first characters of the
+            // answer come in such a list, the rest as text: read as text
+            // only, the answer lost its start ("=\"1\">…</segment>").
+            let delta = &choice["delta"]["content"];
+            let texts: Vec<&str> = match delta {
+                Value::String(t) => vec![t.as_str()],
+                Value::Array(parts) => parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect(),
+                _ => Vec::new(),
+            };
+            for t in texts {
                 self.text.push_str(t);
                 if !self.structured && !t.is_empty() {
                     send(t.to_string());
@@ -249,19 +276,28 @@ mod tests {
 
     #[test]
     fn the_body_names_the_length_as_each_server_does() {
-        let b = client(Flavor::OpenAi).body(&req(None), true);
-        assert_eq!(b["max_completion_tokens"], 900);
+        let b = client(Flavor::OpenAi).body(&req(None), true, true);
+        assert_eq!(b["max_completion_tokens"], 8_900, "the answer's 900 and the room of the reasoning");
         assert!(b.get("max_tokens").is_none());
         assert_eq!(b["messages"][0], json!({"role": "system", "content": "TASK=x"}));
         assert_eq!(b["messages"][1], json!({"role": "user", "content": "Bonjour"}));
         assert_eq!((b["stream"].clone(), b["stream_options"]["include_usage"].clone()), (json!(true), json!(true)));
         assert!(b.get("tools").is_none() && b.get("response_format").is_none());
-        assert_eq!(client(Flavor::Mistral).body(&req(None), true)["max_tokens"], 900);
-        let s = client(Flavor::Compatible).body(&req(Some(json!({"type": "object", "properties": {}}))), true);
+        let m = client(Flavor::Mistral).body(&req(None), true, true);
+        assert_eq!(m["max_tokens"], 8_900);
+        // As little reasoning as Mistral allows: `low` for Large, `none`
+        // for Small, which can do without; nothing for the others.
+        assert_eq!(m["reasoning_effort"], "low");
+        let mut small = req(None);
+        small.model = "mistral-small-latest".into();
+        assert_eq!(client(Flavor::Mistral).body(&small, true, true)["reasoning_effort"], "none");
+        assert!(client(Flavor::Mistral).body(&small, true, false).get("reasoning_effort").is_none());
+        assert!(b.get("reasoning_effort").is_none());
+        let s = client(Flavor::Compatible).body(&req(Some(json!({"type": "object", "properties": {}}))), true, true);
         assert_eq!(s["response_format"]["type"], "json_schema");
         assert_eq!(s["response_format"]["json_schema"]["strict"], true);
         assert_eq!(s["response_format"]["json_schema"]["schema"]["additionalProperties"], false);
-        assert!(client(Flavor::Compatible).body(&req(Some(json!({}))), false).get("response_format").is_none());
+        assert!(client(Flavor::Compatible).body(&req(Some(json!({}))), false, true).get("response_format").is_none());
     }
 
     #[test]
@@ -306,6 +342,29 @@ mod tests {
         let o = o.unwrap();
         assert_eq!(sent, ["Bon", "jour."]);
         assert_eq!((o.text.as_str(), o.usage), ("Bonjour.", Usage { input_tokens: 42, output_tokens: 7 }));
+    }
+
+    /// Mistral Large 4's stream, as recorded on 1 December 2026: its
+    /// reasoning in parts `thinking`, then the first character of the
+    /// answer in a part `text`, then the rest as text.
+    #[test]
+    fn a_reasoning_model_gives_its_answer_in_parts_and_text() {
+        let (o, sent) = read(
+            &[
+                r#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}"#,
+                r#"data: {"choices":[{"index":0,"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"The user wants me"}],"closed":true}]},"finish_reason":null}]}"#,
+                r#"data: {"choices":[{"index":0,"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":" to proofread."}],"closed":true},{"type":"text","text":"<"}]},"finish_reason":null}]}"#,
+                r#"data: {"choices":[{"index":0,"delta":{"content":"segment n=\"1\">Ceci est un essai."},"finish_reason":null}]}"#,
+                r#"data: {"choices":[{"index":0,"delta":{"content":"</segment>"},"finish_reason":"stop"}]}"#,
+                r#"data: {"choices":[],"usage":{"prompt_tokens":258,"completion_tokens":2417,"completion_tokens_details":{"reasoning_tokens":2400}}}"#,
+                "data: [DONE]",
+            ],
+            false,
+        );
+        let o = o.unwrap();
+        assert_eq!(o.text, "<segment n=\"1\">Ceci est un essai.</segment>");
+        assert_eq!(sent.concat(), o.text, "the reasoning is never shown");
+        assert_eq!(o.usage.output_tokens, 2417);
     }
 
     #[test]

@@ -42,7 +42,7 @@ fn path_safe(model: &str) -> bool {
 
 impl GeminiApi {
     pub fn body(req: &AiRequest) -> Value {
-        let mut config = json!({"maxOutputTokens": req.max_output_tokens.unwrap_or(DEFAULT_MAX_TOKENS)});
+        let mut config = json!({"maxOutputTokens": api::output_budget(req.max_output_tokens, DEFAULT_MAX_TOKENS)});
         if let Some(schema) = &req.schema {
             config["responseMimeType"] = json!("application/json");
             config["responseJsonSchema"] = api::strict_schema(schema);

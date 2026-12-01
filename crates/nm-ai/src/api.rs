@@ -237,6 +237,23 @@ fn refusal(response: ureq::http::Response<ureq::Body>) -> Refusal {
     Refusal { status, retry_after, body }
 }
 
+/// Room for the model's reasoning, on top of the answer's length: the
+/// current models reason before they answer (Claude's adaptive thinking,
+/// Gemini's thoughts, Mistral Large 4, which always reasons), and the APIs
+/// count those tokens in the limit of the answer. Without this room, a
+/// summary limited to 1,200 tokens was cut by Mistral's reasoning before a
+/// word of it was written. A ceiling, not a cost: only the tokens written
+/// are billed.
+pub(crate) const REASONING_ROOM: u32 = 8_000;
+/// The largest limit asked for, within what every current model writes.
+pub(crate) const MAX_OUTPUT: u32 = 32_000;
+
+/// The limit of the tokens a call may write: the answer's (the prompt's,
+/// else `default`) and the room of the reasoning.
+pub(crate) fn output_budget(prompt_max: Option<u32>, default: u32) -> u32 {
+    (prompt_max.unwrap_or(default) + REASONING_ROOM).min(MAX_OUTPUT)
+}
+
 /// The `data:` of a Server-Sent Event line, if it is one.
 pub(crate) fn sse_data(line: &str) -> Option<&str> {
     line.strip_prefix("data:").map(str::trim_start)
@@ -310,6 +327,13 @@ mod tests {
         assert_eq!(r(529, r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#).error("claude", "m"), AiError::Overloaded("Overloaded".into()));
         assert_eq!(r(400, r#"{"message":"bad"}"#).error("x", "m"), AiError::Failed("bad".into()));
         assert_eq!(r(400, "").message(), "HTTP 400");
+    }
+
+    #[test]
+    fn the_budget_leaves_room_for_the_reasoning() {
+        assert_eq!(output_budget(Some(1_200), 16_000), 9_200);
+        assert_eq!(output_budget(None, 16_000), 24_000);
+        assert_eq!(output_budget(Some(30_000), 16_000), 32_000);
     }
 
     #[test]

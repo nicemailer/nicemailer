@@ -48,7 +48,7 @@ async fn openai_gets_its_key_as_a_bearer_and_streams() {
     assert_eq!(r.line, "POST /v1/chat/completions HTTP/1.1");
     assert_eq!(r.header("authorization"), Some("Bearer sk-example-0000"));
     assert!(!r.line.contains("sk-example"));
-    assert_eq!(r.json()["max_completion_tokens"], 800);
+    assert_eq!(r.json()["max_completion_tokens"], 8_800);
 }
 
 #[tokio::test]
@@ -70,7 +70,7 @@ async fn a_compatible_server_without_key_gets_no_authorization_and_a_second_try_
     assert!(sent.iter().all(|s| s.header("authorization").is_none()));
     assert!(sent[0].json().get("response_format").is_some());
     assert!(sent[1].json().get("response_format").is_none());
-    assert_eq!(sent[1].json()["max_tokens"], 800);
+    assert_eq!(sent[1].json()["max_tokens"], 8_800);
 }
 
 #[tokio::test]
@@ -111,7 +111,7 @@ async fn gemini_names_the_model_in_the_path_and_the_key_in_a_header() {
     assert_eq!(r.line, "POST /v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse HTTP/1.1");
     assert_eq!(r.header("x-goog-api-key"), Some("example-google-key-0000"));
     assert!(!r.line.contains("key="), "the key is never in the address");
-    assert_eq!(r.json()["generationConfig"]["maxOutputTokens"], 800);
+    assert_eq!(r.json()["generationConfig"]["maxOutputTokens"], 8_800);
     // A model whose name would change the address: refused, nothing sent.
     let server = FakeServer::start(vec![]);
     assert_eq!(gemini(&server).run(&req("x?key=1"), |_| {}).await.unwrap_err().code(), "ai_model_unknown");

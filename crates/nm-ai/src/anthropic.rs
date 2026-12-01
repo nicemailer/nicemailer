@@ -54,7 +54,7 @@ impl AnthropicApi {
     pub fn body(req: &AiRequest) -> Value {
         let mut body = json!({
             "model": req.model,
-            "max_tokens": req.max_output_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
+            "max_tokens": api::output_budget(req.max_output_tokens, DEFAULT_MAX_TOKENS),
             "system": req.system,
             "messages": [{"role": "user", "content": req.message}],
             "stream": true,
@@ -238,7 +238,7 @@ mod tests {
     fn the_body_asks_for_a_stream_and_the_schema_without_tools() {
         let b = AnthropicApi::body(&req(Some(json!({"type": "object", "properties": {}})), "claude-haiku-5-5"));
         assert_eq!(b["stream"], true);
-        assert_eq!(b["max_tokens"], 16_000);
+        assert_eq!(b["max_tokens"], 24_000, "16,000 for the answer, 8,000 for the thinking");
         assert_eq!(b["system"], "TASK=proofread\nFix.");
         assert_eq!(b["messages"], json!([{"role": "user", "content": "Bonjour"}]));
         assert_eq!(b["output_config"]["format"]["type"], "json_schema");

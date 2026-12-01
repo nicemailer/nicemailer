@@ -56,7 +56,7 @@ async fn a_run_sends_the_key_in_its_header_and_reads_the_stream() {
     assert_eq!(r.header("anthropic-version"), Some("2026-10-21"));
     assert!(!r.line.contains("sk-ant"), "the key is never in the address");
     let b = r.json();
-    assert_eq!((b["model"].clone(), b["max_tokens"].clone(), b["stream"].clone()), (json!("claude-haiku-5-5"), json!(4000), json!(true)));
+    assert_eq!((b["model"].clone(), b["max_tokens"].clone(), b["stream"].clone()), (json!("claude-haiku-5-5"), json!(12_000), json!(true)), "the prompt's 4,000 and the room of the thinking");
     assert_eq!(b["messages"][0]["content"], "<segment n=\"1\">Bonjuor</segment>");
     assert!(b.get("tools").is_none());
     assert!(!format!("{:?}", api(&server)).contains("sk-ant"), "the key never in a Debug print");
