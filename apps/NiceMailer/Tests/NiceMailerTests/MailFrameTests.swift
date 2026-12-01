@@ -129,12 +129,154 @@ struct MailFrameTests {
         #expect(result == "true|true|true|true")
     }
 
+    /// Pure geometry of `MailFrame.fit`: fluid mails stay in the theme's
+    /// column, wider mails expand centered into the pane, and mails wider than
+    /// the whole pane expand first and then shrink-to-fit.
+    @Test func frameFitGeometryCoversColumnExpansionAndShrinkToFit() {
+        // Fits inside clean's 560 px column: untouched.
+        #expect(MailFrame.fit(innerContentWidth: 480, columnWidth: 560, availableWidth: 876)
+            == MailFrame.Fit(width: nil, offsetX: 0, scale: 1))
+        #expect(MailFrame.fit(innerContentWidth: 560, columnWidth: 560, availableWidth: 876)
+            == MailFrame.Fit(width: nil, offsetX: 0, scale: 1))
+        // 640 px newsletter in clean's 560 px column on a wide pane: expands
+        // to 640 px, shifted 40 px left so it stays centered, unscaled.
+        #expect(MailFrame.fit(innerContentWidth: 640, columnWidth: 560, availableWidth: 876)
+            == MailFrame.Fit(width: 640, offsetX: -40, scale: 1))
+        // 800 px newsletter in clean's 560 px column on a 676 px available
+        // pane: expands to 676 px first, then scales down by 676 / 800.
+        let both = MailFrame.fit(innerContentWidth: 800, columnWidth: 560, availableWidth: 676)
+        #expect(both.width == 676)
+        #expect(both.offsetX == -58)
+        #expect(abs(both.scale - 676.0 / 800.0) < 0.0001)
+        // Unbounded theme (geek/regular, column == available): no width
+        // override needed, shrinks cleanly to fit.
+        let unbounded = MailFrame.fit(innerContentWidth: 800, columnWidth: 600, availableWidth: 600)
+        #expect(unbounded.width == nil && unbounded.offsetX == 0)
+        #expect(abs(unbounded.scale - 0.75) < 0.0001)
+        // White sheet padding (`.paper`, 8 px each side): included in frame
+        // width and reserved inside the available width when scaling.
+        let paperExpand = MailFrame.fit(innerContentWidth: 600, columnWidth: 560, availableWidth: 876, padX: 16)
+        #expect(paperExpand == MailFrame.Fit(width: 616, offsetX: -28, scale: 1))
+        let paperShrink = MailFrame.fit(innerContentWidth: 700, columnWidth: 500, availableWidth: 500, padX: 16)
+        #expect(abs(paperShrink.scale - 484.0 / 700.0) < 0.0001)
+        // Pathological width: clamped at `minScale`.
+        #expect(MailFrame.fit(innerContentWidth: 10_000, columnWidth: 560, availableWidth: 600).scale == MailFrame.minScale)
+        // Degenerate viewport: safe no-op.
+        #expect(MailFrame.fit(innerContentWidth: 640, columnWidth: 0, availableWidth: 0)
+            == MailFrame.Fit(width: nil, offsetX: 0, scale: 1))
+    }
+
+    /// Real WebKit check of `MailFrame.fitUserScript()`:
+    /// - a fluid HTML mail stays inside `clean`'s 560 px column;
+    /// - a 640 px newsletter expands centered on a 900 px pane with zero
+    ///   horizontal overflow and keeps `document.body` at 560 px;
+    /// - a 700 px newsletter on a 500 px pane shrinks to fit with trimmed
+    ///   frame height and no right-edge or bottom clipping;
+    /// - unfolding a folded `<details>` fits its wide frame on open.
+    @Test func wideHTMLMailExpandsCenteredAndShrinksWhenPaneIsNarrower() async throws {
+        let base = MailFrame.baseStyle(hiding: "")
+        let columnCSS = Look.readerColumnCSS(maxWidth: 560, vertical: 16)
+        let fluid = "<div dir=\"ltr\"><p>Un simple mail fluide qui tient dans la colonne du thème.</p></div>"
+        let wide640 = "<table width=\"640\" cellpadding=\"0\" cellspacing=\"0\" style=\"border-collapse:collapse\"><tr><td style=\"width:640px;height:200px;text-align:right\"><span class=\"probe-right\">Bord droit</span></td></tr></table>"
+        let pageWide = """
+        <html><head><style>\(columnCSS)</style></head><body>
+        <details open><summary>Fluid</summary>\(MailFrame.wrap(fluid, base: base))</details>
+        <details open><summary>Wide</summary>\(MailFrame.wrap(wide640, base: base))</details>
+        <details id="folded"><summary>Folded</summary>\(MailFrame.wrap(wide640, base: base))</details>
+        </body></html>
+        """
+        let view900 = try await load(pageWide, width: 900, height: 600, fit: true)
+        let probeWide = """
+        (() => {
+          const hosts = [...document.querySelectorAll('.nm-msg')];
+          const fluidR = hosts[0].getBoundingClientRect();
+          const wideR = hosts[1].getBoundingClientRect();
+          const rightEl = hosts[1].shadowRoot.querySelector('.probe-right').getBoundingClientRect();
+          const bodyR = document.body.getBoundingClientRect();
+          const bodyCS = getComputedStyle(document.body);
+          const bodyCol = Math.round(bodyR.width - parseFloat(bodyCS.paddingLeft) - parseFloat(bodyCS.paddingRight));
+          const docOverflow = document.documentElement.scrollWidth > document.documentElement.clientWidth + 1;
+          const wideOverflow = hosts[1].scrollWidth > hosts[1].clientWidth + 1;
+          return JSON.stringify({
+            fluidW: Math.round(fluidR.width),
+            wideW: Math.round(wideR.width),
+            wideLeft: Math.round(wideR.left),
+            wideRight: Math.round(900 - wideR.right),
+            rightInside: rightEl.right <= wideR.right + 1,
+            bodyCol,
+            docOverflow,
+            wideOverflow,
+            wideScaled: hosts[1].classList.contains('nm-scaled')
+          });
+        })()
+        """
+        let rawWide = try #require(try await view900.evaluateJavaScript(probeWide) as? String)
+        let wideObj = try #require(try JSONSerialization.jsonObject(with: Data(rawWide.utf8)) as? [String: Any])
+        #expect(wideObj["fluidW"] as? Int == 560)
+        #expect(wideObj["wideW"] as? Int == 640)
+        // Centered in 900 px: 130 px on the left and 130 px on the right.
+        #expect(wideObj["wideLeft"] as? Int == 130)
+        #expect(wideObj["wideRight"] as? Int == 130)
+        #expect(wideObj["rightInside"] as? Bool == true)
+        #expect(wideObj["bodyCol"] as? Int == 560)
+        #expect(wideObj["docOverflow"] as? Bool == false)
+        #expect(wideObj["wideOverflow"] as? Bool == false)
+        #expect(wideObj["wideScaled"] as? Bool == false)
+
+        // Unfolding the folded `<details>` fits its 640 px frame on open.
+        _ = try await view900.evaluateJavaScript("document.getElementById('folded').open = true")
+        try await Task.sleep(for: .milliseconds(50))
+        let unfoldedW = try await view900.evaluateJavaScript("Math.round(document.querySelectorAll('.nm-msg')[2].getBoundingClientRect().width)") as? Int
+        #expect(unfoldedW == 640)
+
+        // Now a 700 x 400 newsletter in a 500 px pane (available = 476 px):
+        // shrinks to fit without clipping right edge or bottom edge.
+        let wide700 = "<table width=\"700\" cellpadding=\"0\" cellspacing=\"0\" style=\"border-collapse:collapse\"><tr><td style=\"width:700px;height:400px;vertical-align:bottom;text-align:right\"><span class=\"probe-right probe-end\">Fin</span></td></tr></table>"
+        let pageNarrow = "<html><head><style>\(columnCSS)</style></head><body><details open><summary>Narrow</summary>\(MailFrame.wrap(wide700, base: base))</details></body></html>"
+        let view500 = try await load(pageNarrow, width: 500, height: 600, fit: true)
+        let probeNarrow = """
+        (() => {
+          const host = document.querySelector('.nm-msg');
+          const body = host.shadowRoot.querySelector('.nm-body');
+          const hostR = host.getBoundingClientRect();
+          const endR = host.shadowRoot.querySelector('.probe-end').getBoundingClientRect();
+          const m = getComputedStyle(body).transform.match(/^matrix\\(([^,]+)/);
+          const scale = m ? Number(m[1]) : 1;
+          return JSON.stringify({
+            hostW: Math.round(hostR.width),
+            hostH: Math.round(hostR.height),
+            scale: Math.round(scale * 100),
+            scaled: host.classList.contains('nm-scaled'),
+            rightInside: endR.right <= hostR.right + 1,
+            bottomInside: endR.bottom <= hostR.bottom + 1,
+            docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1
+          });
+        })()
+        """
+        let rawNarrow = try #require(try await view500.evaluateJavaScript(probeNarrow) as? String)
+        let narrowObj = try #require(try JSONSerialization.jsonObject(with: Data(rawNarrow.utf8)) as? [String: Any])
+        #expect(narrowObj["hostW"] as? Int == 476)
+        // 476 / 700 = 0.68 -> scaled height ~272 px (trimmed from 400 px).
+        #expect(narrowObj["scale"] as? Int == 68)
+        let hostH = try #require(narrowObj["hostH"] as? Int)
+        #expect(hostH >= 270 && hostH <= 280)
+        #expect(narrowObj["scaled"] as? Bool == true)
+        #expect(narrowObj["rightInside"] as? Bool == true)
+        #expect(narrowObj["bottomInside"] as? Bool == true)
+        #expect(narrowObj["docOverflow"] as? Bool == false)
+    }
+
     /// Loads `html` in a web view with JavaScript off, as the reader does.
-    private func load(_ html: String) async throws -> WKWebView {
+    /// `fit`: install `MailFrame.fitUserScript()` in its content world, as
+    /// `HTMLReader` does.
+    private func load(_ html: String, width: CGFloat = 600, height: CGFloat = 400, fit: Bool = false) async throws -> WKWebView {
         let config = WKWebViewConfiguration()
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         config.websiteDataStore = .nonPersistent()
-        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 400), configuration: config)
+        if fit {
+            config.userContentController.addUserScript(MailFrame.fitUserScript())
+        }
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: height), configuration: config)
         // Light: the colours compared are those of a light page.
         view.appearance = NSAppearance(named: .aqua)
         let waiter = FrameWaiter()

@@ -2882,9 +2882,14 @@ private struct HTMLReader: NSViewRepresentable {
         guard c.html != html || c.images.allowed != allowedImages || c.inline.allowed != inlineImages
             || c.previews.allowed != previews else { return }
         // Scripts of the app apply from the next load on: set before it.
+        // `MailFrame.fitUserScript()` always runs in its own content world so
+        // wide HTML mails expand into unused pane width and shrink-to-fit when
+        // narrower than the pane (`docs/thread-display.md`).
         let scripts = view.configuration.userContentController
         scripts.removeAllUserScripts()
+        scripts.addUserScript(MailFrame.fitUserScript())
         if darkMode, let script = DarkMode.userScript() { scripts.addUserScript(script) }
+        if UIScript.isActive { UIScript.remeasureHTML = nil }
         c.html = html
         c.images.allowed = allowedImages
         c.inline.allowed = inlineImages
@@ -2953,6 +2958,29 @@ private struct HTMLReader: NSViewRepresentable {
                 }
             }
             guard UIScript.isActive else { return }
+            Self.measureHTML(webView)
+            UIScript.remeasureHTML = { [weak webView] in
+                if let webView { Self.measureHTML(webView) }
+            }
+            // Dark Reader, in its own world: whether it is on, and the
+            // requests it asked for (refused).
+            webView.evaluateJavaScript(
+                "typeof DarkReader === 'undefined' ? 'absent' : (DarkReader.isEnabled() ? 'on' : 'off') + ' ' + window.__nmDarkFetches",
+                in: nil, in: DarkMode.world
+            ) { result in
+                let value = (try? result.get()) as? String ?? "absent"
+                MainActor.assumeIsolated {
+                    let parts = value.split(separator: " ")
+                    UIScript.darkReader = parts.first.map(String.init) ?? "absent"
+                    UIScript.darkReaderFetches = parts.count > 1 ? String(parts[1]) : ""
+                }
+            }
+        }
+
+        /// Queries the loaded HTML page in UI script mode (`UIScript.html`);
+        /// also called via `UIScript.remeasureHTML` after a live window resize.
+        @MainActor
+        private static func measureHTML(_ webView: WKWebView) {
             // The messages are in shadow roots (`MailFrame`): each query
             // looks in the page and in every frame.
             let js = """
@@ -3003,6 +3031,21 @@ private struct HTMLReader: NSViewRepresentable {
                 endInFrame: (e => e ? frames.find(r => r.contains(e)).host.getBoundingClientRect().bottom
                     >= e.getBoundingClientRect().bottom : '')(first('.probe-end')),
                 pageTaller: document.documentElement.scrollHeight > window.innerHeight,
+                // Frame fitting (`MailFrame.fitUserScript`): drawn width of the
+                // first open frame, scale applied to its body, whether any
+                // horizontal overflow remains, and whether `.probe-right` fits
+                // inside its frame without clipping.
+                frameWidth: frames[0] ? Math.round(frames[0].host.getBoundingClientRect().width) : '',
+                frameScale: (() => {
+                    const b = bodies[0];
+                    if (!b) return '';
+                    const m = getComputedStyle(b).transform.match(/^matrix\\(([^,]+)/);
+                    return m ? Number(m[1]).toFixed(2) : '1.00';
+                })(),
+                overflowX: (document.documentElement.scrollWidth > document.documentElement.clientWidth + 1
+                    || frames.some(r => r.host.scrollWidth > r.host.clientWidth + 1 && !r.host.classList.contains('nm-scaled'))) ? 1 : 0,
+                rightInFrame: (e => e ? (frames.find(r => r.contains(e)).host.getBoundingClientRect().right + 1
+                    >= e.getBoundingClientRect().right ? 1 : 0) : '')(first('.probe-right')),
             });
             })()
             """
@@ -3011,19 +3054,6 @@ private struct HTMLReader: NSViewRepresentable {
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
                 MainActor.assumeIsolated {
                     UIScript.html = obj.mapValues { "\($0)" }
-                }
-            }
-            // Dark Reader, in its own world: whether it is on, and the
-            // requests it asked for (refused).
-            webView.evaluateJavaScript(
-                "typeof DarkReader === 'undefined' ? 'absent' : (DarkReader.isEnabled() ? 'on' : 'off') + ' ' + window.__nmDarkFetches",
-                in: nil, in: DarkMode.world
-            ) { result in
-                let value = (try? result.get()) as? String ?? "absent"
-                MainActor.assumeIsolated {
-                    let parts = value.split(separator: " ")
-                    UIScript.darkReader = parts.first.map(String.init) ?? "absent"
-                    UIScript.darkReaderFetches = parts.count > 1 ? String(parts[1]) : ""
                 }
             }
         }

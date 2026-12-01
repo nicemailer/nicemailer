@@ -1,0 +1,5 @@
+# Settings of html-wide.uiscript: clean theme (reader_max_width = 560, mail in HTML).
+[ui]
+text_size = 12
+status_bar_text_size = 12
+theme = "clean"

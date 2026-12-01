@@ -269,10 +269,12 @@ enum Look {
     /// with a bound, a body at most that wide plus its padding, centered by
     /// its automatic side margins. `vertical`: its room above and below.
     ///
-    /// The page gives its column the same width as the text reader's: a
-    /// mail laid out wider (a newsletter of 600 px in clean's 560) scrolls
-    /// sideways in its frame (`MailFrame`, `overflow-x: auto`) rather than
-    /// widen the column.
+    /// The page gives its column the same width as the text reader's so
+    /// fluid HTML replies keep the theme's reading column aligned with the
+    /// title. A mail laid out wider (a 600 px newsletter in clean's 560)
+    /// expands its frame (`MailFrame.fitUserScript`) centered into the
+    /// reader's available width, and scales down to fit if the pane itself
+    /// is narrower.
     ///
     /// `zoom`: the web view's zoom (`HTMLReader`, the text size), by which
     /// it multiplies every CSS pixel. The column is given in points, as

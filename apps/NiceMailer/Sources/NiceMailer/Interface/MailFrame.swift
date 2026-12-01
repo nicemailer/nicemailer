@@ -1,4 +1,5 @@
 import Foundation
+import WebKit
 
 /// The frame of one HTML message in the reader's page
 /// (`docs/thread-display.md`, "HTML of the sender").
@@ -89,12 +90,18 @@ enum MailFrame {
     /// them with the text size (`HTMLReader`, `pageZoom`).
     static func baseStyle(hiding: String) -> String {
         """
-        :host { display: block; contain: layout paint; overflow-x: auto; overflow-y: hidden; }
+        :host { display: block; box-sizing: border-box; contain: layout paint; overflow-x: auto; overflow-y: hidden; }
         /* The frame is as tall as the mail, whatever height the mail gives
            its `html` or `:root` (rewritten `:host` by the core): see
            `bodyStyle`. `:host(.nm-msg)` is more specific than the mail's
            `:host`, so it wins even over the mail's `!important`. */
         :host(.nm-msg) { height: auto !important; max-height: none !important; }
+        /* When a mail wider than the reader pane is scaled down to fit
+           (`fitUserScript`), `.nm-body` is transformed visually while its
+           unscaled layout box stays wide and tall: `--nm-fit-height` trims
+           the frame to the scaled height and `overflow-x: hidden` avoids a
+           phantom horizontal scrollbar. */
+        :host(.nm-msg.nm-scaled) { height: var(--nm-fit-height, auto) !important; overflow-x: hidden !important; }
         :host(.paper) { color-scheme: light; background: #fff; color: #000; padding: 8px; }
         /* The page has no doctype ("quirks" mode, as mail apps): a table
            would not inherit the size and font of the text around it. */
@@ -134,4 +141,247 @@ enum MailFrame {
     /// `height: 100%`: for a table that is a minimum, which makes a short
     /// mail as tall as the window but never cuts a long one.
     static let bodyStyle = "height:auto!important;max-height:none!important"
+
+    /// How a message frame fits into the reader pane (`docs/thread-display.md`,
+    /// "Width of an HTML mail"):
+    ///
+    /// 1. When the mail fits inside the theme's column (`layout.reader_max_width`),
+    ///    the frame is left untouched (`width == nil`, `scale == 1`): plain-looking
+    ///    HTML replies keep the narrow reading column aligned with the subject.
+    /// 2. When the mail is wider than the column (for example a 600 px
+    ///    newsletter in `clean`'s 560 px column) and the reader pane has room,
+    ///    the frame widens up to the mail's width, centered in the pane
+    ///    (`offsetX < 0`, `scale == 1`).
+    /// 3. When the mail is wider than the whole reader pane (narrow window,
+    ///    three columns, or zoomed text), the frame expands to the available
+    ///    pane width and scales the mail down (`scale < 1`) so its right edge
+    ///    is never clipped and no horizontal scrollbar appears.
+    struct Fit: Equatable {
+        /// Target border-box width of the frame in CSS pixels, or `nil` to keep
+        /// the theme's column untouched.
+        let width: Double?
+        /// Horizontal margin shift relative to the column's left edge, in CSS
+        /// pixels (negative when widened beyond the column so the frame stays
+        /// centered in the pane).
+        let offsetX: Double
+        /// Uniform scale factor applied to `.nm-body` (`1` when unscaled, in
+        /// `[minScale, 1)` when shrunk to fit the pane).
+        let scale: Double
+    }
+
+    /// Floor on shrink-to-fit scaling so a pathological mail cannot shrink to
+    /// an invisible sliver.
+    static let minScale: Double = 0.25
+
+    /// Pure geometry of `fitUserScript`: computes the frame width, centering
+    /// shift and shrink-to-fit scale for a mail whose `.nm-body` needs
+    /// `innerContentWidth` CSS pixels inside a frame with `padX` horizontal
+    /// padding, a theme column `columnWidth` wide, and `availableWidth` of
+    /// usable pane width (viewport minus both side margins).
+    static func fit(innerContentWidth: Double, columnWidth: Double, availableWidth: Double, padX: Double = 0) -> Fit {
+        guard availableWidth > 0, columnWidth > 0 else {
+            return Fit(width: nil, offsetX: 0, scale: 1)
+        }
+        let needed = innerContentWidth + padX
+        if needed <= columnWidth + 1 {
+            return Fit(width: nil, offsetX: 0, scale: 1)
+        }
+        let targetWidth = min(needed, availableWidth)
+        let widened = targetWidth > columnWidth + 1
+        let width: Double? = widened ? targetWidth : nil
+        let offsetX = widened ? (columnWidth - targetWidth) / 2 : 0
+        if needed <= availableWidth + 1 {
+            return Fit(width: width, offsetX: offsetX, scale: 1)
+        }
+        let innerAvailable = max(1, availableWidth - padX)
+        let scale = max(minScale, min(1, innerAvailable / max(innerContentWidth, 1)))
+        return Fit(width: width, offsetX: offsetX, scale: scale)
+    }
+
+    /// Isolated content world where `fitUserScript` runs (same pattern as
+    /// `DarkMode.world`: the page's own JavaScript stays off while the app's
+    /// layout helper runs safely in its own world).
+    @MainActor static let world = WKContentWorld.world(name: "NiceMailer-FrameFit")
+
+    /// User script that fits every `.nm-msg` frame on load, on window or
+    /// column resize, on zoom change, on image load, and when a folded
+    /// `<details>` message is opened.
+    @MainActor static func fitUserScript() -> WKUserScript {
+        WKUserScript(source: fitScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world)
+    }
+
+    /// JavaScript implementation of `MailFrame.fit`, kept in lockstep with the
+    /// Swift pure function above. Uses `setTimeout(..., 0)` rather than
+    /// `requestAnimationFrame` because WebKit pauses animation frames in hidden
+    /// or off-screen windows (including UI test scenarios).
+    private static let fitScript = """
+        (() => {
+          const MIN_SCALE = \(minScale);
+          let fitting = false;
+
+          function metrics() {
+            const viewport = document.documentElement.clientWidth;
+            const cs = getComputedStyle(document.body);
+            const padL = parseFloat(cs.paddingLeft) || 0;
+            const padR = parseFloat(cs.paddingRight) || 0;
+            // The reader's page has no doctype (quirks mode): in quirks mode
+            // `document.body.clientWidth` reports the viewport width, not the
+            // body's laid-out box (`max-width`). `getBoundingClientRect().width`
+            // always returns the body's real box width.
+            const bodyW = document.body.getBoundingClientRect().width;
+            const column = bodyW - padL - padR;
+            const available = Math.max(0, viewport - padL - padR);
+            return { viewport, column, available };
+          }
+
+          function resetFrame(host, body) {
+            host.style.removeProperty('width');
+            host.style.removeProperty('max-width');
+            host.style.removeProperty('margin-left');
+            host.style.removeProperty('margin-right');
+            host.style.removeProperty('--nm-fit-height');
+            host.classList.remove('nm-scaled');
+            body.style.removeProperty('width');
+            body.style.removeProperty('max-width');
+            body.style.removeProperty('margin-left');
+            body.style.removeProperty('margin-right');
+            body.style.removeProperty('transform');
+            body.style.removeProperty('transform-origin');
+          }
+
+          function measureInnerWidth(host, body, padX) {
+            return Math.ceil(Math.max(body.scrollWidth, host.scrollWidth - padX));
+          }
+
+          function fitFrame(host, m) {
+            const root = host.shadowRoot;
+            if (!root) return;
+            const body = root.querySelector('.nm-body');
+            if (!body) return;
+            const details = host.closest('details');
+            if (details && !details.open) return;
+            if (m.available <= 0 || m.column <= 0) return;
+
+            resetFrame(host, body);
+            const hostCS = getComputedStyle(host);
+            const padX = (parseFloat(hostCS.paddingLeft) || 0) + (parseFloat(hostCS.paddingRight) || 0);
+            const padY = (parseFloat(hostCS.paddingTop) || 0) + (parseFloat(hostCS.paddingBottom) || 0);
+
+            let innerW = measureInnerWidth(host, body, padX);
+            let needed = innerW + padX;
+            if (needed <= m.column + 1) {
+              host.__nmFit = { viewport: m.viewport, column: m.column, naturalW: body.scrollWidth, naturalH: body.scrollHeight };
+              return;
+            }
+
+            // 1. Elastic expansion: widen centered in the pane up to the mail's
+            // intrinsic width, bounded by the available pane width.
+            const targetW = Math.min(needed, m.available);
+            if (targetW > m.column + 1) {
+              const offsetX = (m.column - targetW) / 2;
+              host.style.setProperty('width', targetW + 'px', 'important');
+              host.style.setProperty('max-width', 'none', 'important');
+              host.style.setProperty('margin-left', offsetX + 'px', 'important');
+              host.style.setProperty('margin-right', '0px', 'important');
+              // One extra pass in case widening uncovered right padding or
+              // table borders that still overflow slightly inside the pane.
+              const afterW = measureInnerWidth(host, body, padX);
+              if (afterW > innerW) {
+                innerW = afterW;
+                needed = innerW + padX;
+                const widened = Math.min(needed, m.available);
+                if (widened > targetW + 1) {
+                  const widenedOffset = (m.column - widened) / 2;
+                  host.style.setProperty('width', widened + 'px', 'important');
+                  host.style.setProperty('margin-left', widenedOffset + 'px', 'important');
+                }
+              }
+            }
+
+            // 2. Shrink-to-fit: if the mail is still wider than the available
+            // pane, lay `.nm-body` out at its intrinsic width and scale it down
+            // uniformly so the right edge fits cleanly without horizontal scroll.
+            if (needed > m.available + 1) {
+              const innerAvail = Math.max(1, m.available - padX);
+              const scale = Math.max(MIN_SCALE, Math.min(1, innerAvail / Math.max(innerW, 1)));
+              body.style.setProperty('width', innerW + 'px', 'important');
+              body.style.setProperty('max-width', 'none', 'important');
+              body.style.setProperty('margin-left', '0px', 'important');
+              body.style.setProperty('margin-right', '0px', 'important');
+              const bodyCS = getComputedStyle(body);
+              const marginY = (parseFloat(bodyCS.marginTop) || 0) + (parseFloat(bodyCS.marginBottom) || 0);
+              const naturalH = Math.max(body.scrollHeight, body.offsetHeight);
+              body.style.setProperty('transform', 'scale(' + scale + ')', 'important');
+              body.style.setProperty('transform-origin', 'top left', 'important');
+              host.style.setProperty('--nm-fit-height', Math.ceil(naturalH * scale + marginY + padY) + 'px', 'important');
+              host.classList.add('nm-scaled');
+              host.__nmFit = { viewport: m.viewport, column: m.column, naturalW: innerW, naturalH };
+              return;
+            }
+
+            host.__nmFit = { viewport: m.viewport, column: m.column, naturalW: body.scrollWidth, naturalH: body.scrollHeight };
+          }
+
+          function fitAll() {
+            if (fitting) return;
+            fitting = true;
+            try {
+              const m = metrics();
+              for (const host of document.querySelectorAll('.nm-msg')) {
+                fitFrame(host, m);
+              }
+            } finally {
+              fitting = false;
+            }
+          }
+
+          let timer = null;
+          function scheduleFit() {
+            if (timer !== null) clearTimeout(timer);
+            timer = setTimeout(() => { timer = null; fitAll(); }, 0);
+          }
+
+          fitAll();
+          window.addEventListener('resize', fitAll);
+          if (typeof ResizeObserver !== 'undefined') {
+            let lastViewport = document.documentElement.clientWidth;
+            const docRO = new ResizeObserver(() => {
+              const w = document.documentElement.clientWidth;
+              if (Math.abs(w - lastViewport) > 0.5) {
+                lastViewport = w;
+                scheduleFit();
+              }
+            });
+            docRO.observe(document.documentElement);
+
+            const bodyRO = new ResizeObserver(entries => {
+              if (fitting) return;
+              for (const entry of entries) {
+                const body = entry.target;
+                const root = body.getRootNode();
+                const host = root && root.host;
+                if (!host) continue;
+                const prev = host.__nmFit;
+                if (!prev || Math.abs(body.scrollWidth - prev.naturalW) > 1 || Math.abs(body.scrollHeight - prev.naturalH) > 1) {
+                  scheduleFit();
+                  return;
+                }
+              }
+            });
+            for (const host of document.querySelectorAll('.nm-msg')) {
+              const root = host.shadowRoot;
+              if (!root) continue;
+              const body = root.querySelector('.nm-body');
+              if (body) bodyRO.observe(body);
+              root.addEventListener('load', scheduleFit, true);
+            }
+          }
+          for (const d of document.querySelectorAll('details')) {
+            d.addEventListener('toggle', () => { if (d.open) fitAll(); });
+          }
+          if (document.fonts && document.fonts.ready) {
+            document.fonts.ready.then(scheduleFit);
+          }
+        })();
+        """
 }

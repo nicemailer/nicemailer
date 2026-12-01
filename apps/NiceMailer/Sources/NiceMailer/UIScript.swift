@@ -114,6 +114,10 @@ enum UIScript {
     /// Measures again where the text reader's links and tiles are, in the
     /// window (`TextReader`): before a click on one of them.
     static var remeasureReader: (() -> Void)?
+    /// Re-queries the HTML reader's layout (`HTMLReader.Coordinator`): used
+    /// after a live window resize or zoom to check frame fitting without
+    /// reloading the page.
+    static var remeasureHTML: (() -> Void)?
 
     private static var started = false
     /// The test window and its model, kept alive while the script runs.
@@ -928,7 +932,11 @@ private final class Runner {
         guard parts.count >= 2 else { fail(lineNumber, line, "bad expect"); return }
         let (field, op) = (parts[0], parts[1])
         let wanted = parts.count == 3 ? parts[2] : ""
-        let ok = await waitUntil(seconds: 5) { Self.compare(self.state()[field] ?? "<unknown field>", op, wanted) }
+        let liveHTML = ["html_frame_width", "html_frame_scale", "html_overflow_x", "html_right_in_frame"].contains(field)
+        let ok = await waitUntil(seconds: 5) {
+            if liveHTML { UIScript.remeasureHTML?() }
+            return Self.compare(self.state()[field] ?? "<unknown field>", op, wanted)
+        }
         if ok {
             log.append("ok   \(lineNumber): \(line)")
         } else {
@@ -1509,6 +1517,10 @@ private final class Runner {
             "html_styled_background": UIScript.html["styledBackground"] ?? "",
             "html_end_in_frame": UIScript.html["endInFrame"] ?? "",
             "html_page_taller": UIScript.html["pageTaller"] ?? "",
+            "html_frame_width": UIScript.html["frameWidth"] ?? "",
+            "html_frame_scale": UIScript.html["frameScale"] ?? "",
+            "html_overflow_x": UIScript.html["overflowX"] ?? "",
+            "html_right_in_frame": UIScript.html["rightInFrame"] ?? "",
             "html_offset": "\(c.htmlOffset)",
             // The folder workflow: steps `z` can undo, a suspect move
             // waiting for its confirmation (its sender), the question shown,
