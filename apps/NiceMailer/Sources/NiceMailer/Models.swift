@@ -353,6 +353,9 @@ struct CommandResult: Decodable {
 /// What the app reads of `config_status`: the settings of `[ui]` it
 /// applies itself (`WindowChrome`), and `[unsubscribe]`.
 struct ConfigStatusView: Decodable {
+    /// Why `config.toml` or `accounts.toml` is refused, when it is
+    /// (`configuration.md`, section 4). Absent or `nil` when applied.
+    var error: KeymapProblem? = nil
     let ui: UIConfig?
     /// Absent from an older core (nil: closed).
     var unsubscribe: UnsubscribeConfig? = nil

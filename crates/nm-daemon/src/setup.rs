@@ -26,7 +26,7 @@ use nm_api::reason;
 use nm_api::{
     AcceptCorrespondentsParams, AcceptCorrespondentsResult, ActivateAccountParams, ActivateAccountResult, AddAccountParams, AddAccountResult, ArchiveCount,
     CountArchiveParams, DiscoverAccountParams, DiscoveryReport, PrepareActivationParams, RemoveAccountParams, RenameAccountParams, RpcError,
-    SetFolderRolesParams, SmtpTestReport, TestAccountParams, TestAccountReport, TestSmtpParams, error_code,
+    SetFolderRolesParams, SmtpTestReport, TestAccountParams, TestAccountReport, TestSmtpParams, UpdateAccountParams, UpdateAccountResult, error_code,
 };
 use nm_core::{FolderRole, Source};
 use nm_engine::config_write::{self, NewAccount, NewServer};
@@ -713,10 +713,11 @@ pub async fn rename_account(core: &Arc<Core>, p: RenameAccountParams, source: So
     config_write::check_key(&p.to).map_err(invalid)?;
     let (path, secrets) = {
         let engine = core.engine.lock().unwrap();
-        if !engine.config().accounts.contains_key(&p.from) {
+        let cfg = engine.config();
+        if !cfg.accounts.contains_key(&p.from) && !cfg.inactive_accounts.contains_key(&p.from) {
             return Err(RpcError::new(error_code::NOT_FOUND, reason::ACCOUNT_UNKNOWN.with("account", p.from.as_str())));
         }
-        if engine.config().accounts.contains_key(&p.to) {
+        if cfg.accounts.contains_key(&p.to) || cfg.inactive_accounts.contains_key(&p.to) {
             return Err(refused(reason::ACCOUNT_EXISTS.with("account", p.to.as_str())));
         }
         (engine.accounts_path(), engine.secrets())
@@ -744,6 +745,68 @@ pub async fn rename_account(core: &Arc<Core>, p: RenameAccountParams, source: So
     .map_err(|e| RpcError::new(error_code::SECRETS, reason::KEYCHAIN.with("system_text", e)))?;
     let (from, to) = (p.from.clone(), p.to.clone());
     write_file(core, move |t| config_write::rename_account(t, &from, &to), &path).await
+}
+
+/// `update_account`: updates an account's display name, key and/or active
+/// state in `accounts.toml` (`docs/accounts.md`). Deactivating comments out
+/// its `[accounts.<key>.imap]` and `[accounts.<key>.smtp]` sections and stops
+/// its worker; activating uncomments them and restarts synchronization.
+pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: Source) -> Result<UpdateAccountResult, RpcError> {
+    human(source)?;
+    let rename_to = p.new_key.as_deref().map(str::trim).filter(|k| !k.is_empty() && *k != p.account).map(String::from);
+    if let Some(ref to) = rename_to {
+        config_write::check_key(to).map_err(invalid)?;
+    }
+    let (path, secrets, was_active) = {
+        let engine = core.engine.lock().unwrap();
+        let cfg = engine.config();
+        let active_now = cfg.accounts.contains_key(&p.account);
+        if !active_now && !cfg.inactive_accounts.contains_key(&p.account) {
+            return Err(RpcError::new(error_code::NOT_FOUND, reason::ACCOUNT_UNKNOWN.with("account", p.account.as_str())));
+        }
+        if let Some(ref to) = rename_to
+            && (cfg.accounts.contains_key(to) || cfg.inactive_accounts.contains_key(to))
+        {
+            return Err(refused(reason::ACCOUNT_EXISTS.with("account", to.as_str())));
+        }
+        (engine.accounts_path(), engine.secrets(), active_now)
+    };
+
+    // Validate the file edit before touching the database or Keychain so a
+    // failure (for example activating an account with no commented IMAP
+    // section) leaves nothing half-changed.
+    let current_text = std::fs::read_to_string(&path).unwrap_or_default();
+    config_write::update_account(&current_text, &p.account, p.display_name.as_deref(), rename_to.as_deref(), p.active).map_err(invalid)?;
+
+    let final_active = p.active.unwrap_or(was_active);
+    if (rename_to.is_some() || (was_active && !final_active))
+        && let Some(syncer) = core.syncer.get()
+    {
+        syncer.stop_and_join(&p.account, Duration::from_secs(5));
+    }
+    if let Some(ref to) = rename_to {
+        let (from, to2) = (p.account.clone(), to.clone());
+        with_store(core, move |st| st.rename_account(&from, &to2, source)).await?;
+        let (from, to2) = (p.account.clone(), to.clone());
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            if let Some(c) = secrets.imap(&from)? {
+                secrets.set_imap(&to2, &c)?;
+                secrets.remove_imap(&from)?;
+            }
+            if let Some(c) = secrets.smtp(&from)? {
+                secrets.set_smtp(&to2, &c)?;
+                secrets.remove_smtp(&from)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| RpcError::internal(e))?
+        .map_err(|e| RpcError::new(error_code::SECRETS, reason::KEYCHAIN.with("system_text", e)))?;
+    }
+
+    let (key, display_name, new_key, active) = (p.account.clone(), p.display_name.clone(), rename_to.clone(), p.active);
+    write_file(core, move |t| config_write::update_account(t, &key, display_name.as_deref(), new_key.as_deref(), active), &path).await?;
+    Ok(UpdateAccountResult { key: rename_to.unwrap_or(p.account), active: final_active })
 }
 
 /// `remove_account`: the worker stopped and waited for, the file, the

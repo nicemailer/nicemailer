@@ -16,7 +16,7 @@ How to write it:
 
 ### Added
 
-- **Accounts:** On an active account's page in Settings, a **Correspondents** section now lets you accept into the Inbox the people you have written to in Sent at any time (in case the option was unchecked during account setup or activation), without changing existing decisions. Also available as `nicemailer account correspondents <key>`.
+- **Accounts:** In Settings, each account's page is now organized into four sections: read-only address, editable settings saved directly to `accounts.toml` (name shown in "From", account key, and an Active / Inactive toggle that comments out or uncomments the account's IMAP and SMTP sections), a password section collapsed behind a **Change password** button until clicked, and **Correspondents** to accept people you have written to in Sent at any time (without changing existing decisions). A colored indicator in the accounts sidebar shows at a glance which accounts are active, inactive, or failing to connect, and a banner at the top of Settings (and in the window bar) explains when `config.toml` or `accounts.toml` is refused. Also available from the CLI as `nicemailer account set <key>` and `nicemailer account correspondents <key>`.
 - **Layout:** In the three-column mail view (`v3`), drag the separator beside the folder list to resize the folder column; its width is remembered across launches, and `v r` resets it along with the mail list.
 - **Help:** **Help > NiceMailer Help** opens the online documentation in your default browser (in French when the app runs in French, in English otherwise).
 

@@ -86,11 +86,16 @@ pub struct Config {
     pub unsubscribe: UnsubscribeSettings,
     pub oauth: OauthSettings,
     pub folder_names: FolderNames,
-    /// IMAP accounts, by key (`[accounts.<key>]` of `accounts.toml`).
+    /// Active IMAP accounts, by key (`[accounts.<key>]` of `accounts.toml`).
     ///
     /// Rust note: a `BTreeMap` is a map sorted by key, so accounts are
     /// always listed in the same order, whatever their order in the file.
     pub accounts: BTreeMap<String, AccountConfig>,
+    /// Inactive accounts in `accounts.toml`: `[accounts.<key>]` is present,
+    /// while its `[accounts.<key>.imap]` (and `.smtp`) sections are commented
+    /// out. Kept here so the app still knows their address and display name
+    /// and can reactivate them without losing their server settings.
+    pub inactive_accounts: BTreeMap<String, InactiveAccountConfig>,
 }
 
 impl Default for Config {
@@ -112,6 +117,7 @@ impl Default for Config {
             oauth: OauthSettings::default(),
             folder_names: FolderNames::default(),
             accounts: BTreeMap::new(),
+            inactive_accounts: BTreeMap::new(),
         }
     }
 }
@@ -595,6 +601,38 @@ pub struct AccountConfig {
     pub import: ImportSettings,
 }
 
+/// An inactive `[accounts.<key>]` table in `accounts.toml`, whose
+/// `[accounts.<key>.imap]` (and `.smtp`) sections are commented out.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct InactiveAccountConfig {
+    pub email: String,
+    pub display_name: Option<String>,
+    pub auth: AuthMethod,
+    pub read_only: bool,
+}
+
+enum ParsedAccount {
+    Active(AccountConfig),
+    Inactive(InactiveAccountConfig),
+}
+
+/// Whether `text` (`accounts.toml`) contains a commented-out
+/// `[accounts.<key>.imap]` section header. Distinguishes an intentionally
+/// deactivated account (IMAP/SMTP commented out) from a hand-edited account
+/// that forgot its `[accounts.<key>.imap]` table.
+pub fn has_commented_imap(text: &str, key: &str) -> bool {
+    let header = format!("[accounts.{key}.imap]");
+    text.lines().any(|line| {
+        let t = line.trim_start();
+        let Some(rest) = t.strip_prefix('#') else { return false };
+        let after = rest.trim_start();
+        match after.strip_prefix(&header) {
+            Some(tail) => tail.trim_start().is_empty() || tail.trim_start().starts_with('#'),
+            None => false,
+        }
+    })
+}
+
 /// `auth`: how the core proves who it is to the servers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -741,7 +779,9 @@ pub fn parse(config_text: &str, accounts_text: &str) -> Result<Parsed, Problem> 
 
     let doc = document(accounts_text, ACCOUNTS_FILE)?;
     let mut r = Reader { text: accounts_text, file: ACCOUNTS_FILE, warnings: Vec::new() };
-    config.accounts = r.accounts_file(doc.as_table(), &config.sync, &config.import)?;
+    let (accounts, inactive_accounts) = r.accounts_file(doc.as_table(), &config.sync, &config.import)?;
+    config.accounts = accounts;
+    config.inactive_accounts = inactive_accounts;
     warnings.append(&mut r.warnings);
     Ok(Parsed { config, warnings })
 }
@@ -1191,7 +1231,25 @@ impl<'t> Reader<'t> {
             });
         }
         self.finish(s);
-        Ok(Config { version, core, sync, config_sync, events, import, raw, ui, audit, compose, ai, mcp, unsubscribe, oauth, folder_names, accounts: BTreeMap::new() })
+        Ok(Config {
+            version,
+            core,
+            sync,
+            config_sync,
+            events,
+            import,
+            raw,
+            ui,
+            audit,
+            compose,
+            ai,
+            mcp,
+            unsubscribe,
+            oauth,
+            folder_names,
+            accounts: BTreeMap::new(),
+            inactive_accounts: BTreeMap::new(),
+        })
     }
 
     /// `[folder_names]`: one optional name per role, starting from the
@@ -1251,11 +1309,18 @@ impl<'t> Reader<'t> {
     }
 
     /// `accounts.toml`: its `version` and its `[accounts.<key>]` tables,
-    /// each starting from the general `sync` and `import`.
-    fn accounts_file(&mut self, root: &dyn TableLike, sync: &SyncSettings, import: &ImportSettings) -> R<BTreeMap<String, AccountConfig>> {
+    /// each starting from the general `sync` and `import`. Accounts whose
+    /// `[accounts.<key>.imap]` section is commented out go into the second map.
+    fn accounts_file(
+        &mut self,
+        root: &dyn TableLike,
+        sync: &SyncSettings,
+        import: &ImportSettings,
+    ) -> R<(BTreeMap<String, AccountConfig>, BTreeMap<String, InactiveAccountConfig>)> {
         let mut s = Section { table: root, path: String::new(), line: None, read: Vec::new() };
         self.version(&mut s)?;
         let mut accounts = BTreeMap::new();
+        let mut inactive = BTreeMap::new();
         if let Some(all) = self.table(&mut s, "accounts")? {
             // Every key of `[accounts]` is an account: none is "unknown".
             let keys: Vec<&str> = all.table.iter().filter(|(_, i)| !i.is_none()).map(|(k, _)| k).collect();
@@ -1273,8 +1338,14 @@ impl<'t> Reader<'t> {
                 };
                 let line = all.table.get_key_value(key).and_then(|(k, _)| k.span()).or_else(|| item?.span());
                 let section = Section { table, path: all.key(key), line: self.line(line), read: Vec::new() };
-                let account = self.account(section, sync, import)?;
-                accounts.insert(key.to_string(), account);
+                match self.account(key, section, sync, import)? {
+                    ParsedAccount::Active(a) => {
+                        accounts.insert(key.to_string(), a);
+                    }
+                    ParsedAccount::Inactive(a) => {
+                        inactive.insert(key.to_string(), a);
+                    }
+                }
             }
             // `all` is not passed to `finish`: every key of `[accounts]`
             // was read above as an account, none can be unknown.
@@ -1282,7 +1353,7 @@ impl<'t> Reader<'t> {
         // Anything else at the root (a `[sync]` put here by mistake) is
         // reported as unknown, which says it has no effect.
         self.finish(s);
-        Ok(accounts)
+        Ok((accounts, inactive))
     }
 
     /// `[sync]`, or an account's override starting from `base`.
@@ -1307,7 +1378,7 @@ impl<'t> Reader<'t> {
         Ok(i)
     }
 
-    fn account(&mut self, mut s: Section, sync: &SyncSettings, import: &ImportSettings) -> R<AccountConfig> {
+    fn account(&mut self, key: &str, mut s: Section, sync: &SyncSettings, import: &ImportSettings) -> R<ParsedAccount> {
         let email = self.email(&mut s, "email")?.ok_or_else(|| self.missing(&s, "email"))?;
         let display_name = self.string(&mut s, "display_name")?;
         let auth = match self.choice(&mut s, "auth", &["password", "oauth2"])? {
@@ -1318,7 +1389,8 @@ impl<'t> Reader<'t> {
         let read_only = self.bool(&mut s, "read_only", false)?;
         let authserv_id = self.string(&mut s, "authserv_id")?;
         let imap = match self.table(&mut s, "imap")? {
-            Some(t) => self.server(t, &email, Protocol::Imap)?,
+            Some(t) => Some(self.server(t, &email, Protocol::Imap)?),
+            None if has_commented_imap(self.text, key) => None,
             None => return Err(self.missing(&s, "imap")),
         };
         let smtp = match self.table(&mut s, "smtp")? {
@@ -1340,7 +1412,23 @@ impl<'t> Reader<'t> {
             None => import.clone(),
         };
         self.finish(s);
-        Ok(AccountConfig { email, display_name, auth, config_sync, read_only, authserv_id, imap, smtp, save_sent, identities, sync, import })
+        match imap {
+            Some(imap) => Ok(ParsedAccount::Active(AccountConfig {
+                email,
+                display_name,
+                auth,
+                config_sync,
+                read_only,
+                authserv_id,
+                imap,
+                smtp,
+                save_sent,
+                identities,
+                sync,
+                import,
+            })),
+            None => Ok(ParsedAccount::Inactive(InactiveAccountConfig { email, display_name, auth, read_only })),
+        }
     }
 
     fn server(&mut self, mut s: Section, email: &str, protocol: Protocol) -> R<ServerConfig> {

@@ -56,12 +56,18 @@ struct AccountsPane: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidebar
-                .frame(width: 230)
-            Divider()
-            detail
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(spacing: 0) {
+            if let problem = model.configProblem {
+                ConfigErrorBanner(problem: problem)
+                Divider()
+            }
+            HStack(spacing: 0) {
+                sidebar
+                    .frame(width: 230)
+                Divider()
+                detail
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .task {
             // Swift note: `[weak s]` keeps the closure from owning the
@@ -195,18 +201,59 @@ struct AccountsPane: View {
     }
 }
 
-/// One account of the list: its name or address, and what is wrong.
+/// Shown at the top of the Accounts pane when the core refused `config.toml`
+/// or `accounts.toml` (`configuration.md`, section 4): explains why accounts
+/// from `accounts.toml` are not loaded or editable until the file is fixed.
+private struct ConfigErrorBanner: View {
+    let problem: KeymapProblem
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("Configuration refused: accounts from accounts.toml cannot be loaded or edited."))
+                    .font(.callout.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(problem.text)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Paint the window background underneath the red tint so the banner
+        // stays opaque and high-contrast in both Dark Mode and Light Mode.
+        .background {
+            Color(nsColor: .windowBackgroundColor)
+                .overlay(Color.red.opacity(0.14))
+        }
+        .uiTarget("prefs-config-error")
+    }
+}
+
+/// One account of the list: a status indicator (active, error or inactive),
+/// its address and its key or state.
 private struct AccountRow: View {
     let account: AccountInfo
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(account.email ?? account.key)
-                .lineLimit(1)
-            Text(AccountRow.subtitle(account))
-                .font(.caption)
-                .foregroundStyle(account.shownError != nil ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-                .lineLimit(1)
+        HStack(spacing: 8) {
+            AccountStatusDot(account: account)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(account.email ?? account.key)
+                    .foregroundStyle(account.enabled ? .primary : .secondary)
+                    .lineLimit(1)
+                Text(AccountRow.subtitle(account))
+                    .font(.caption)
+                    .foregroundStyle(account.shownError != nil ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                    .lineLimit(1)
+            }
         }
         .padding(.vertical, 2)
     }
@@ -218,22 +265,85 @@ private struct AccountRow: View {
     /// What is special about the account, if anything.
     static func state(_ a: AccountInfo) -> String? {
         if a.kind == "archive" { return L("Archive (mbox import)") }
-        if !a.enabled { return L("Disabled: no longer in accounts.toml") }
+        if !a.enabled { return a.isInConfig ? L("Inactive") : L("Disabled: no longer in accounts.toml") }
         if a.error != nil { return L("Cannot connect") }
         if a.isReadOnly { return L("Only looked at") }
         return nil
     }
 }
 
-/// An account of the list, selected: what the core says of it, and a field
-/// to give it a new password. Changing the rest (key, servers, removal) is
-/// still done with the CLI (`docs/accounts.md`). An account only looked at
-/// can be organized from here.
+/// Visual status indicator in the accounts list: filled green when active,
+/// filled red when active with a connection error, hollow grey when inactive.
+private struct AccountStatusDot: View {
+    let account: AccountInfo
+
+    var body: some View {
+        Group {
+            if !account.enabled {
+                Circle()
+                    .strokeBorder(Color.secondary.opacity(0.6), lineWidth: 1.5)
+            } else if account.shownError != nil {
+                Circle()
+                    .fill(Color.red)
+            } else {
+                Circle()
+                    .fill(Color.green)
+            }
+        }
+        .frame(width: 8, height: 8)
+        .accessibilityLabel(label)
+        .help(label)
+        .uiTarget("prefs-account-status-\(account.key)")
+    }
+
+    private var label: String {
+        if !account.enabled { return L("Inactive") }
+        if account.shownError != nil { return L("Cannot connect") }
+        return L("Active")
+    }
+}
+
+/// Native macOS radio button (`NSButton(radioButtonWithTitle:)`), giving real
+/// Aqua/Dark Mode radio chrome and an exact `.uiTarget` per option.
+private struct RadioButton: NSViewRepresentable {
+    let title: String
+    let selected: Bool
+    let action: () -> Void
+
+    func makeNSView(context: Context) -> NSButton {
+        let button = NSButton(radioButtonWithTitle: title, target: context.coordinator, action: #selector(Coordinator.clicked))
+        button.state = selected ? .on : .off
+        return button
+    }
+
+    func updateNSView(_ button: NSButton, context: Context) {
+        context.coordinator.action = action
+        if button.title != title { button.title = title }
+        let target: NSControl.StateValue = selected ? .on : .off
+        if button.state != target { button.state = target }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(action: action) }
+
+    final class Coordinator: NSObject {
+        var action: () -> Void
+        init(action: @escaping () -> Void) { self.action = action }
+        @objc func clicked() { action() }
+    }
+}
+
+/// An account of the list, selected: organized into four blocks:
+/// 1. Address (read-only) and any connection error;
+/// 2. Editable account settings in `accounts.toml` (From name, key, active/inactive);
+/// 3. Password (collapsed behind "Change password") or Microsoft sign-in;
+/// 4. Correspondents (or "Only looked at" / Organize plan for read-only accounts).
 private struct AccountDetail: View {
     let account: AccountInfo
     /// The organizing asked for, if any.
     let activation: AccountActivation?
     let organize: () -> Void
+    /// Editable name, key and active state in `accounts.toml`.
+    @State private var settingsEdit: AccountSettingsEdit
     /// A new password for the account, made once for this view.
     @State private var passwordEdit: AccountPassword
     /// A new sign-in for an OAuth2 account, made once for this view.
@@ -246,6 +356,9 @@ private struct AccountDetail: View {
         self.account = account
         self.activation = activation
         self.organize = organize
+        let settings = AccountSettingsEdit(client: client, account: account)
+        settings.onSaved = reload
+        _settingsEdit = State(initialValue: settings)
         let edit = AccountPassword(client: client, key: account.key, email: account.email ?? account.key)
         edit.onSaved = reload
         _passwordEdit = State(initialValue: edit)
@@ -269,20 +382,22 @@ private struct AccountDetail: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
+                // Block 1: read-only address (and any connection error).
                 Section {
                     LabeledContent(L("Address"), value: account.email ?? "—")
-                    LabeledContent(L("Name shown in “From”"), value: account.displayName ?? "—")
-                    LabeledContent(L("Key in accounts.toml"), value: account.key)
-                    LabeledContent(L("State"), value: AccountRow.state(account) ?? L("Active"))
                     if let e = account.shownError {
                         Text(e).foregroundStyle(.red).textSelection(.enabled)
                     }
                 }
+                // Block 2: editable display name, key in accounts.toml, and state.
+                AccountSettingsSection(account: account, edit: settingsEdit)
+                // Block 3: password (behind "Change password") or Microsoft sign-in.
                 switch account.signIn {
                 case .password: PasswordSection(edit: passwordEdit)
                 case .microsoft: MicrosoftSignInSection(edit: oauthEdit)
                 case .none: EmptyView()
                 }
+                // Block 4: correspondents (or Organize plan for read-only accounts).
                 if let act = activation, act.plan != nil {
                     ActivationSections(activation: act)
                 } else if account.isReadOnly && account.enabled {
@@ -306,11 +421,18 @@ private struct AccountDetail: View {
             }
         }
         .onAppear {
+            if account.isInConfig { UIScript.preferencesSettingsShown(settingsEdit) }
             if takesPassword { UIScript.preferencesPasswordShown(passwordEdit) }
             if canAcceptCorrespondents { UIScript.preferencesCorrespondentsShown(correspondentsEdit) }
         }
-        .onChange(of: canAcceptCorrespondents) { _, can in
-            if can { UIScript.preferencesCorrespondentsShown(correspondentsEdit) }
+        .onChange(of: account) { _, updated in
+            settingsEdit.sync(from: updated)
+            passwordEdit.key = updated.key
+            oauthEdit.key = updated.key
+            correspondentsEdit.key = updated.key
+            if updated.isInConfig { UIScript.preferencesSettingsShown(settingsEdit) }
+            if updated.signIn == .password { UIScript.preferencesPasswordShown(passwordEdit) }
+            if !updated.isReadOnly && updated.enabled { UIScript.preferencesCorrespondentsShown(correspondentsEdit) }
         }
     }
 
@@ -384,37 +506,102 @@ private struct MicrosoftSignInSection: View {
     }
 }
 
-/// A new password for the account selected (`AccountPassword`).
+/// Block 2: account settings stored in `accounts.toml` (From name, key, and
+/// active/inactive radio button). Archives and accounts deleted from
+/// `accounts.toml` are shown read-only.
+private struct AccountSettingsSection: View {
+    let account: AccountInfo
+    @Bindable var edit: AccountSettingsEdit
+
+    var body: some View {
+        Section {
+            if account.isInConfig {
+                TextField(L("Name shown in “From”"), text: $edit.displayName)
+                    .onSubmit { Task { await edit.save() } }
+                    .uiTarget("prefs-edit-name")
+                TextField(L("Account name in the accounts list"), text: $edit.key)
+                    .onSubmit { Task { await edit.save() } }
+                    .uiTarget("prefs-edit-key")
+                LabeledContent(L("State")) {
+                    HStack(spacing: 16) {
+                        RadioButton(title: L("Active"), selected: edit.isActive) { edit.isActive = true }
+                            .fixedSize()
+                            .uiTarget("prefs-state-active")
+                        RadioButton(title: L("Inactive"), selected: !edit.isActive) { edit.isActive = false }
+                            .fixedSize()
+                            .uiTarget("prefs-state-inactive")
+                    }
+                }
+                HStack(spacing: 10) {
+                    Button(L("Save")) { Task { await edit.save() } }
+                        .disabled(!edit.hasChanges || edit.busy != nil)
+                        .uiTarget("prefs-save-account")
+                    if let busy = edit.busy {
+                        ProgressView().controlSize(.small)
+                        Text(busy).font(.callout).foregroundStyle(.secondary)
+                    } else if let e = edit.error {
+                        Text(e).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                    } else if let saved = edit.saved {
+                        Text(saved).font(.callout).foregroundStyle(.green)
+                    }
+                    Spacer()
+                }
+            } else {
+                LabeledContent(L("Name shown in “From”"), value: account.displayName ?? "—")
+                LabeledContent(L("Account name in the accounts list"), value: account.key)
+                LabeledContent(L("State"), value: AccountRow.state(account) ?? L("Active"))
+            }
+        } footer: {
+            if account.isInConfig {
+                Text(L("Saved in accounts.toml. Setting an account inactive comments out its IMAP and SMTP sections and stops synchronization; its mail stays readable."))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
+/// Block 3: password for an existing IMAP account (`AccountPassword`).
+/// Collapsed to a single "Change password" button until clicked, then reveals
+/// the password input field and Save button.
 private struct PasswordSection: View {
     @Bindable var edit: AccountPassword
 
     var body: some View {
         Section {
-            HStack {
-                // A grouped form lays out a field with a label as a row of
-                // its own: the label on the left, the field on the right in
-                // the room left. Inside this `HStack`, beside the button,
-                // that room was none: the field was drawn zero points wide
-                // and could not be clicked. The label is hidden (VoiceOver
-                // still reads it) and the field takes the width, with the
-                // same words as its placeholder (`prompt`).
-                SecureField(L("New password"), text: $edit.password, prompt: Text(L("New password")))
-                    .labelsHidden()
-                    .frame(maxWidth: .infinity)
-                    .onSubmit { Task { await edit.save() } }
-                    .uiTarget("prefs-new-password")
-                Button(L("Save")) { Task { await edit.save() } }
-                    .disabled(edit.password.isEmpty || edit.busy != nil)
-                    .uiTarget("prefs-save-password")
+            if edit.editing {
+                HStack {
+                    // A grouped form lays out a field with a label as a row of
+                    // its own: the label on the left, the field on the right in
+                    // the room left. Inside this `HStack`, beside the button,
+                    // that room was none: the field was drawn zero points wide
+                    // and could not be clicked. The label is hidden (VoiceOver
+                    // still reads it) and the field takes the width, with the
+                    // same words as its placeholder (`prompt`).
+                    SecureField(L("New password"), text: $edit.password, prompt: Text(L("New password")))
+                        .labelsHidden()
+                        .frame(maxWidth: .infinity)
+                        .onSubmit { Task { await edit.save() } }
+                        .uiTarget("prefs-new-password")
+                    Button(L("Save")) { Task { await edit.save() } }
+                        .disabled(edit.password.isEmpty || edit.busy != nil)
+                        .uiTarget("prefs-save-password")
+                }
+                if let busy = edit.busy {
+                    Text(busy).font(.callout).foregroundStyle(.secondary)
+                } else if let e = edit.error {
+                    Text(e).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                }
+                if let p = edit.appPassword { AppPasswordHint(provider: p) }
+            } else {
+                Button(L("Change password")) { edit.startEditing() }
+                    .uiTarget("prefs-change-password")
+                if let saved = edit.saved {
+                    Text(saved).font(.callout).foregroundStyle(.green)
+                }
             }
-            if let busy = edit.busy {
-                Text(busy).font(.callout).foregroundStyle(.secondary)
-            } else if let e = edit.error {
-                Text(e).font(.callout).foregroundStyle(.red).textSelection(.enabled)
-            } else if let saved = edit.saved {
-                Text(saved).font(.callout).foregroundStyle(.green)
-            }
-            if let p = edit.appPassword { AppPasswordHint(provider: p) }
         } header: {
             Text(L("Password"))
         } footer: {

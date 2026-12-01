@@ -188,6 +188,7 @@ impl Engine {
             .accounts
             .values()
             .flat_map(|a| std::iter::once(a.email.to_lowercase()).chain(a.identities.iter().map(|i| i.email.to_lowercase())))
+            .chain(self.config.inactive_accounts.values().map(|a| a.email.to_lowercase()))
             .collect();
         store.remove_own_from_groups(&own, Source::ConfigSync)?;
         Ok(events)
@@ -303,29 +304,39 @@ impl Engine {
     }
 
     /// The `list_accounts` view of the rows of the database: their address
-    /// and name come from the file, their error from the engine.
+    /// and name come from the file (active or inactive), their error from the engine.
     pub fn account_views(&self, rows: Vec<AccountRow>) -> Vec<AccountView> {
+        let auth_str = |auth: config::AuthMethod| {
+            match auth {
+                config::AuthMethod::Password => "password",
+                config::AuthMethod::Oauth2 => "oauth2",
+            }
+            .to_string()
+        };
         rows.into_iter()
             .map(|row| {
-                let account = (row.kind == "imap" && !row.disabled)
+                let active = (row.kind == "imap" && !row.disabled)
                     .then(|| self.config.accounts.get(&row.config_key))
+                    .flatten();
+                let inactive = (row.kind == "imap" && row.disabled)
+                    .then(|| self.config.inactive_accounts.get(&row.config_key))
                     .flatten();
                 AccountView {
                     id: row.id,
-                    email: account.map(|a| a.email.clone()).or(row.address),
-                    display_name: account.and_then(|a| a.display_name.clone()),
+                    email: active
+                        .map(|a| a.email.clone())
+                        .or_else(|| inactive.map(|a| a.email.clone()))
+                        .or(row.address),
+                    display_name: active
+                        .and_then(|a| a.display_name.clone())
+                        .or_else(|| inactive.and_then(|a| a.display_name.clone())),
                     enabled: !row.disabled,
                     error: self.account_error(row.id).map(|w| w.message()),
                     why: self.account_error(row.id).map(|w| w.data()),
                     position: row.position,
-                    read_only: account.is_some_and(|a| a.read_only),
-                    auth: account.map(|a| {
-                        match a.auth {
-                            config::AuthMethod::Password => "password",
-                            config::AuthMethod::Oauth2 => "oauth2",
-                        }
-                        .to_string()
-                    }),
+                    read_only: active.is_some_and(|a| a.read_only),
+                    auth: active.map(|a| auth_str(a.auth)).or_else(|| inactive.map(|a| auth_str(a.auth))),
+                    in_config: active.is_some() || inactive.is_some(),
                     key: row.config_key,
                     kind: row.kind,
                 }

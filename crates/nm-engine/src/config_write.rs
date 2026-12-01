@@ -147,7 +147,8 @@ fn server_table(s: &NewServer, email: &str) -> Table {
 }
 
 /// The file with the account `from` renamed `to`, its tables where they
-/// were.
+/// were. Also renames any commented-out `# [accounts.<from>.imap]` /
+/// `# [accounts.<from>.smtp]` headers if the account is currently inactive.
 pub fn rename_account(text: &str, from: &str, to: &str) -> Result<String, String> {
     check_key(to)?;
     let mut doc = doc(text)?;
@@ -159,7 +160,224 @@ pub fn rename_account(text: &str, from: &str, to: &str) -> Result<String, String
     // The tables keep their `position`: they are written back where they
     // were, under the new name.
     accounts.insert(to, item);
+    let renamed = rename_commented_servers(&doc.to_string(), from, to);
+    config::parse_accounts(&renamed).map_err(|p| format!("the file would be invalid: {p}"))?;
+    Ok(renamed)
+}
+
+/// Sets or removes `display_name` on `[accounts.<key>]` in `accounts.toml`,
+/// preserving comments and order. An empty or whitespace-only string removes
+/// the key.
+pub fn set_display_name(text: &str, key: &str, display_name: Option<&str>) -> Result<String, String> {
+    let mut doc = doc(text)?;
+    let accounts = accounts(&mut doc)?;
+    let account = accounts
+        .get_mut(key)
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| format!("{FILE} has no account {key}"))?;
+    let trimmed = display_name.map(str::trim).filter(|s| !s.is_empty());
+    match trimmed {
+        Some(name) => {
+            let mut new = toml_edit::Value::from(name);
+            if let Some(old) = account.get("display_name").and_then(Item::as_value) {
+                *new.decor_mut() = old.decor().clone();
+            }
+            account.insert("display_name", Item::Value(new));
+        }
+        None => {
+            account.remove("display_name");
+        }
+    }
     finish(doc)
+}
+
+/// Toggles an account between active and inactive in `accounts.toml` by
+/// commenting out (`active == false`) or uncommenting (`active == true`) its
+/// `[accounts.<key>.imap]` and `[accounts.<key>.smtp]` sections.
+///
+/// Commenting prefixes every non-blank line from the section header through
+/// the section's last non-comment line with `# `, leaving blank separator
+/// lines and comments belonging to the next table untouched. Uncommenting
+/// strips one leading `# ` (or `#`) from the commented header and its block,
+/// making deactivate -> reactivate a lossless round-trip.
+pub fn set_account_active(text: &str, key: &str, active: bool) -> Result<String, String> {
+    let parsed = config::parse("", text).map_err(|p| format!("{FILE} cannot be read: {p}"))?;
+    if !parsed.config.accounts.contains_key(key) && !parsed.config.inactive_accounts.contains_key(key) {
+        return Err(format!("{FILE} has no account {key}"));
+    }
+    let already_active = parsed.config.accounts.contains_key(key);
+    if already_active == active {
+        return Ok(text.to_string());
+    }
+    let out = if active { uncomment_servers(text, key) } else { comment_servers(text, key) };
+    let after = config::parse("", &out).map_err(|p| format!("the file would be invalid: {p}"))?;
+    if active && !after.config.accounts.contains_key(key) {
+        return Err(format!("{FILE} has no commented [accounts.{key}.imap] section to activate"));
+    }
+    if !active && !after.config.inactive_accounts.contains_key(key) {
+        return Err(format!("could not deactivate {key} in {FILE}"));
+    }
+    Ok(out)
+}
+
+/// Applies any combination of display-name change, key rename and active-state
+/// toggle to `accounts.toml` in one atomic transformation.
+pub fn update_account(
+    text: &str,
+    key: &str,
+    display_name: Option<&str>,
+    new_key: Option<&str>,
+    active: Option<bool>,
+) -> Result<String, String> {
+    let mut current = text.to_string();
+    let mut cur_key = key.to_string();
+    if let Some(name) = display_name {
+        current = set_display_name(&current, &cur_key, Some(name))?;
+    }
+    if let Some(to) = new_key
+        && to != cur_key
+    {
+        current = rename_account(&current, &cur_key, to)?;
+        cur_key = to.to_string();
+    }
+    if let Some(want_active) = active {
+        current = set_account_active(&current, &cur_key, want_active)?;
+    }
+    Ok(current)
+}
+
+/// Matches a TOML section header `[name]` (or `[[name]]`), ignoring leading
+/// whitespace and trailing inline `# ...` comments.
+fn table_header(line: &str) -> Option<&str> {
+    let t = line.trim_start();
+    if !t.starts_with('[') {
+        return None;
+    }
+    let body = t.split('#').next().unwrap_or("").trim();
+    body.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")).or_else(|| body.strip_prefix('[').and_then(|s| s.strip_suffix(']')))
+}
+
+fn is_server_header(header: &str, key: &str) -> bool {
+    header == format!("accounts.{key}.imap") || header == format!("accounts.{key}.smtp")
+}
+
+/// Splits `text` into lines keeping each line's original line ending (`\n` or `\r\n`).
+fn split_lines_keep_ending(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    text.split_inclusive('\n').collect()
+}
+
+/// Comments out `[accounts.<key>.imap]` and `[accounts.<key>.smtp]` sections.
+fn comment_servers(text: &str, key: &str) -> String {
+    let lines = split_lines_keep_ending(text);
+    let mut comment = vec![false; lines.len()];
+    let mut i = 0;
+    while i < lines.len() {
+        if let Some(h) = table_header(lines[i])
+            && is_server_header(h, key)
+        {
+            // Find the end of this TOML table (next `[...]` header or EOF),
+            // and stop at its last non-blank, non-comment line so any
+            // comment block above the following table stays untouched.
+            let mut end = i + 1;
+            while end < lines.len() && table_header(lines[end]).is_none() {
+                end += 1;
+            }
+            let mut last = i;
+            for (idx, line) in lines.iter().enumerate().take(end).skip(i + 1) {
+                let t = line.trim();
+                if !t.is_empty() && !t.starts_with('#') {
+                    last = idx;
+                }
+            }
+            for idx in i..=last {
+                if !lines[idx].trim().is_empty() {
+                    comment[idx] = true;
+                }
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    let mut out = String::with_capacity(text.len() + 64);
+    for (idx, line) in lines.iter().enumerate() {
+        if comment[idx] {
+            out.push_str("# ");
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// Strips one `# ` (or `#`) prefix from a commented line, preserving its line ending.
+fn strip_comment_once(line: &str) -> Option<String> {
+    let leading_ws = line.len() - line.trim_start_matches([' ', '\t']).len();
+    let rest = &line[leading_ws..];
+    let after_hash = rest.strip_prefix('#')?;
+    let after_space = after_hash.strip_prefix(' ').unwrap_or(after_hash);
+    let mut out = String::with_capacity(line.len());
+    out.push_str(&line[..leading_ws]);
+    out.push_str(after_space);
+    Some(out)
+}
+
+/// Uncomments `# [accounts.<key>.imap]` and `# [accounts.<key>.smtp]` sections.
+fn uncomment_servers(text: &str, key: &str) -> String {
+    let lines = split_lines_keep_ending(text);
+    let mut out = String::with_capacity(text.len());
+    let mut in_block = false;
+    for line in lines {
+        if let Some(uncommented) = strip_comment_once(line) {
+            if let Some(h) = table_header(&uncommented) {
+                if is_server_header(h, key) {
+                    in_block = true;
+                    out.push_str(&uncommented);
+                    continue;
+                } else {
+                    in_block = false;
+                }
+            } else if in_block {
+                out.push_str(&uncommented);
+                continue;
+            }
+        } else if !line.trim().is_empty() {
+            in_block = false;
+        } else {
+            // Blank line ends a commented server section.
+            in_block = false;
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// Rewrites commented `# [accounts.<from>.imap]` / `# [accounts.<from>.smtp]`
+/// headers to `<to>` when renaming an inactive account.
+fn rename_commented_servers(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let from_imap = format!("[accounts.{from}.imap]");
+    let to_imap = format!("[accounts.{to}.imap]");
+    let from_smtp = format!("[accounts.{from}.smtp]");
+    let to_smtp = format!("[accounts.{to}.smtp]");
+    for line in split_lines_keep_ending(text) {
+        if let Some(uncommented) = strip_comment_once(line)
+            && let Some(h) = table_header(&uncommented)
+        {
+            if h == format!("accounts.{from}.imap") {
+                out.push_str(&line.replacen(&from_imap, &to_imap, 1));
+                continue;
+            }
+            if h == format!("accounts.{from}.smtp") {
+                out.push_str(&line.replacen(&from_smtp, &to_smtp, 1));
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+    out
 }
 
 /// The file without the account `key`.
@@ -755,5 +973,105 @@ port = 993\nsecurity = \"tls\"\n";
         assert_eq!(created.len(), 6, "and the four themes: {created:?}");
         assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
         assert!(!dir.path().join("dotfiles").exists());
+    }
+
+    #[test]
+    fn setting_display_name_edits_only_that_key_and_clears_when_empty() {
+        let out = set_display_name(TEXT, "perso", Some("Pierre Dupont")).unwrap();
+        assert_eq!(config::parse_accounts(&out).unwrap()["perso"].display_name.as_deref(), Some("Pierre Dupont"));
+        assert!(out.contains("# My accounts, in Git.\nversion = 1\n"));
+        // Updating preserves inline comments on display_name.
+        let with_comment = out.replace("display_name = \"Pierre Dupont\"", "display_name = \"Pierre Dupont\" # shown in From");
+        let renamed = set_display_name(&with_comment, "perso", Some("Pierre D.")).unwrap();
+        assert!(renamed.contains("display_name = \"Pierre D.\" # shown in From"), "{renamed}");
+        // Blank name removes the key.
+        let cleared = set_display_name(&renamed, "perso", Some("   ")).unwrap();
+        assert!(!cleared.contains("display_name"), "{cleared}");
+        assert_eq!(config::parse_accounts(&cleared).unwrap()["perso"].display_name, None);
+        assert!(set_display_name(TEXT, "nobody", Some("X")).is_err());
+    }
+
+    #[test]
+    fn deactivating_comments_out_imap_and_smtp_and_reactivating_restores_them() {
+        let mut bob = new("bob");
+        bob.smtp = Some(NewServer {
+            host: "smtp.example.org".into(),
+            port: 465,
+            security: Security::Tls,
+            username: "bob@example.org".into(),
+            ca_file: None,
+        });
+        let with_bob = add_account(TEXT, &bob).unwrap();
+        let before = format!("{with_bob}\n# Trailing comment.\n");
+
+        // Deactivate `perso` (middle of file, followed by `# Work.`): `# Work.` stays uncommented.
+        let deactivated = set_account_active(&before, "perso", false).unwrap();
+        assert!(deactivated.contains("[accounts.perso]\nemail = \"me@example.fr\"\n"), "{deactivated}");
+        assert!(deactivated.contains("# [accounts.perso.imap]\n# host = \"imap.example.fr\"\n"), "{deactivated}");
+        assert!(deactivated.contains("\n# Work.\n[accounts.pro]\n"), "comment above next table stays untouched:\n{deactivated}");
+        let parsed = config::parse("", &deactivated).unwrap().config;
+        assert!(!parsed.accounts.contains_key("perso"));
+        assert_eq!(parsed.inactive_accounts["perso"].email, "me@example.fr");
+        assert!(parsed.accounts.contains_key("pro"));
+        assert!(parsed.accounts.contains_key("bob"));
+
+        // Reactivate `perso`: exact round-trip back to the original file.
+        let reactivated = set_account_active(&deactivated, "perso", true).unwrap();
+        assert_eq!(reactivated, before);
+
+        // Deactivate `bob` (has both IMAP and SMTP, followed by `# Trailing comment.`):
+        let bob_off = set_account_active(&before, "bob", false).unwrap();
+        assert!(bob_off.contains("# [accounts.bob.imap]\n"), "{bob_off}");
+        assert!(bob_off.contains("# [accounts.bob.smtp]\n"), "{bob_off}");
+        assert!(bob_off.ends_with("\n# Trailing comment.\n"), "trailing comment stays untouched:\n{bob_off}");
+        let parsed_bob = config::parse("", &bob_off).unwrap().config;
+        assert!(!parsed_bob.accounts.contains_key("bob"));
+        assert_eq!(parsed_bob.inactive_accounts["bob"].display_name.as_deref(), Some("Bob"));
+
+        // Reactivate `bob`: exact round-trip including both IMAP and SMTP.
+        let bob_on = set_account_active(&bob_off, "bob", true).unwrap();
+        assert_eq!(bob_on, before);
+
+        // Idempotent when already in the requested state.
+        assert_eq!(set_account_active(&before, "bob", true).unwrap(), before);
+        assert_eq!(set_account_active(&bob_off, "bob", false).unwrap(), bob_off);
+        assert!(set_account_active(&before, "nobody", false).is_err());
+    }
+
+    #[test]
+    fn renaming_an_inactive_account_rewrites_its_commented_server_headers() {
+        let mut bob = new("bob");
+        bob.smtp = Some(NewServer {
+            host: "smtp.example.org".into(),
+            port: 465,
+            security: Security::Tls,
+            username: "bob@example.org".into(),
+            ca_file: None,
+        });
+        let text = add_account(TEXT, &bob).unwrap();
+        let off = set_account_active(&text, "bob", false).unwrap();
+        let renamed = rename_account(&off, "bob", "robert").unwrap();
+        assert!(renamed.contains("[accounts.robert]\n"), "{renamed}");
+        assert!(renamed.contains("# [accounts.robert.imap]\n"), "{renamed}");
+        assert!(renamed.contains("# [accounts.robert.smtp]\n"), "{renamed}");
+        assert!(!renamed.contains("accounts.bob"), "{renamed}");
+        let on = set_account_active(&renamed, "robert", true).unwrap();
+        let parsed = config::parse_accounts(&on).unwrap();
+        assert_eq!(parsed["robert"].email, "bob@example.org");
+        assert_eq!(parsed["robert"].smtp.as_ref().unwrap().host, "smtp.example.org");
+    }
+
+    #[test]
+    fn update_account_combines_name_rename_and_active_toggle() {
+        let out = update_account(TEXT, "perso", Some("Me Personal"), Some("home"), Some(false)).unwrap();
+        let parsed = config::parse("", &out).unwrap().config;
+        assert!(!parsed.accounts.contains_key("perso") && !parsed.accounts.contains_key("home"));
+        assert_eq!(parsed.inactive_accounts["home"].display_name.as_deref(), Some("Me Personal"));
+        assert!(out.contains("# [accounts.home.imap]\n"), "{out}");
+
+        let back = update_account(&out, "home", Some("Me Home"), Some("perso"), Some(true)).unwrap();
+        let parsed_back = config::parse("", &back).unwrap().config;
+        assert_eq!(parsed_back.accounts["perso"].display_name.as_deref(), Some("Me Home"));
+        assert!(parsed_back.inactive_accounts.is_empty());
     }
 }

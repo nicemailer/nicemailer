@@ -91,6 +91,7 @@ pub(crate) const PEOPLE_ONLY: &[&str] = &[
     method::ACTIVATE_ACCOUNT,
     method::ACCEPT_CORRESPONDENTS,
     method::RENAME_ACCOUNT,
+    method::UPDATE_ACCOUNT,
     method::REMOVE_ACCOUNT,
     method::PREPARE_DRAFT,
     method::SEND_DRAFT,

@@ -52,6 +52,7 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
         case "prepare_activation": answer = try prepare(params)
         case "activate_account": answer = try activate(params)
         case "accept_correspondents": answer = acceptCorrespondents(params)
+        case "update_account": answer = try updateAccount(params)
         // Never the real core's: it would write the scenario's Keychain.
         case "set_password": answer = ["changed": 0]
         // The OAuth2 flow of `…@outlook.test`: answered here, the
@@ -80,6 +81,30 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
         let key = p["account"] as? String ?? ""
         let first = lock.withLock { correspondentsAccepted.insert(key).inserted }
         return ["correspondents": first ? 12 : 0, "total": 12]
+    }
+
+    private func updateAccount(_ p: [String: Any]) throws -> [String: Any] {
+        let key = p["account"] as? String ?? ""
+        return try lock.withLock {
+            guard let i = added.firstIndex(where: { $0["key"] as? String == key }) else {
+                throw CoreClient.RPCError(code: 1001, message: "unknown account \(key)",
+                                          data: ["reason": "account_unknown", "account": key])
+            }
+            var newKey = key
+            if let to = (p["new_key"] as? String)?.trimmingCharacters(in: .whitespaces), !to.isEmpty, to != key {
+                added[i]["key"] = to
+                newKey = to
+            }
+            if let name = p["display_name"] as? String {
+                let trimmed = name.trimmingCharacters(in: .whitespaces)
+                added[i]["display_name"] = trimmed.isEmpty ? NSNull() : trimmed
+            }
+            if let active = p["active"] as? Bool {
+                added[i]["enabled"] = active
+            }
+            let active = added[i]["enabled"] as? Bool ?? true
+            return ["key": newKey, "active": active]
+        }
     }
 
     private func record(_ method: String, _ p: [String: Any]) {
@@ -239,6 +264,7 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
                 "display_name": p["display_name"] ?? NSNull(), "enabled": true, "error": NSNull(), "position": 1000 + id,
                 "read_only": p["read_only"] as? Bool ?? false,
                 "auth": p["oauth"] != nil ? "oauth2" : "password",
+                "in_config": true,
             ])
             return id
         }
@@ -299,7 +325,7 @@ private struct AccountInfoListJSON: Decodable {
             let a = try AccountInfo(from: decoder)
             json = ["id": a.id, "key": a.key, "kind": a.kind, "email": a.email ?? NSNull(), "display_name": a.displayName ?? NSNull(),
                     "enabled": a.enabled, "error": a.error ?? NSNull(), "position": a.position, "read_only": a.isReadOnly,
-                    "auth": a.auth ?? NSNull()]
+                    "auth": a.auth ?? NSNull(), "in_config": a.isInConfig]
         }
     }
 }

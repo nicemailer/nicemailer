@@ -221,6 +221,15 @@ enum UIScript {
         preferencesActivation = a
     }
 
+    /// The account settings editor of the selected account, while shown.
+    static private(set) weak var preferencesSettings: AccountSettingsEdit?
+
+    /// Called by the page of an editable account (`accounts.toml`).
+    static func preferencesSettingsShown(_ s: AccountSettingsEdit) {
+        guard isActive else { return }
+        preferencesSettings = s
+    }
+
     /// The new password of the account selected, while its page is shown.
     static private(set) weak var preferencesPassword: AccountPassword?
 
@@ -1046,7 +1055,8 @@ private final class Runner {
             // is open).
             "help_rows": c.overlay == .help
                 ? Help.groups(c.keymap, chain: c.helpChain, severalAccounts: c.hasSeveralAccounts, imagesOffered: m.imagesOffered).flatMap(\.entries).map { "\($0.key) \($0.label)" }.joined(separator: " | ") : "",
-            // Why keymap.toml is refused, empty when it is applied.
+            // Why config.toml / accounts.toml or keymap.toml is refused, empty when applied.
+            "config_problem": m.configProblem?.text ?? "",
             "keymap_problem": m.keymapProblem?.text ?? "",
             "theme": m.theme.current.name,
             "theme_chain": m.theme.current.chain.joined(separator: ","),
@@ -1727,6 +1737,7 @@ private final class Runner {
         guard let list = UIScript.preferencesList, let s = UIScript.preferencesSetup else { return [:] }
         let names: [AccountSetup.Section: String] = [.imap: "imap", .smtpPassword: "smtp-password", .smtp: "smtp", .server: "server", .importScreen: "import"]
         let act = UIScript.preferencesActivation
+        let settings = UIScript.preferencesSettings
         let pw = UIScript.preferencesPassword
         let corr = UIScript.preferencesCorrespondents
         // A plan as one line: `role=folder` for each role, `+` before a
@@ -1747,8 +1758,13 @@ private final class Runner {
                   let field = r.delegate as? NSView else { return "" }
             return UIScript.frames.first { $0.key.hasPrefix("prefs-") && $0.value.contains(field.convert(field.bounds, to: nil).center) }?.key ?? "?"
         }()
+        let accountStates = list.items.map { a in
+            let st = !a.enabled ? "inactive" : (a.shownError != nil ? "error" : "active")
+            return "\(a.key):\(st)"
+        }.joined(separator: ",")
         let accounts: [String: String] = [
             "prefs_accounts": list.items.map(\.key).joined(separator: ","),
+            "prefs_account_states": accountStates,
             "prefs_selection": selection,
             "prefs_error": list.error ?? "",
             "prefs_focus": focused,
@@ -1780,6 +1796,7 @@ private final class Runner {
             "setup_app_password": s.appPassword?.rawValue ?? "",
             "setup_app_password_guide": s.appPassword?.guide().absoluteString ?? "",
             "password_account": pw?.key ?? "",
+            "password_editing": "\(pw?.editing == true)",
             "password_set": "\(pw?.password.isEmpty == false)",
             "password_app": pw?.appPassword?.rawValue ?? "",
             "password_error": pw?.error ?? "",
@@ -1787,6 +1804,11 @@ private final class Runner {
             // The width of the field as laid out: 0 when a grouped form
             // gave it no room, which no click can reach.
             "password_field_width": "\(Int((UIScript.frames["prefs-new-password"]?.width ?? 0).rounded()))",
+            "account_edit_name": settings?.displayName ?? "",
+            "account_edit_key": settings?.key ?? "",
+            "account_edit_active": "\(settings?.isActive == true)",
+            "account_edit_saved": settings?.saved ?? "",
+            "account_edit_error": settings?.error ?? "",
             "correspondents_account": corr?.key ?? "",
             "correspondents_done": corr?.done ?? "",
             "correspondents_error": corr?.error ?? "",

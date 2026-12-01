@@ -208,6 +208,12 @@ final class AppModel {
     /// Swift note: `@ObservationIgnored` keeps a property out of what
     /// SwiftUI observes; a task is no state the interface shows.
     @ObservationIgnored var syncPrune: Task<Void, Never>?
+    /// Why `config.toml` or `accounts.toml` is refused, while it is: the
+    /// previous settings stay (or defaults without accounts at startup), and
+    /// both the status bar and Preferences say so until the file is fixed
+    /// (`configuration.md`, section 4).
+    var configProblem: KeymapProblem?
+
     /// Why `keymap.toml` is refused, while it is: the previous keys stay,
     /// and the status bar says so until the file is fixed.
     var keymapProblem: KeymapProblem?
@@ -1027,6 +1033,7 @@ final class AppModel {
     func loadUISettings() async {
         guard let client else { return }
         if let status: ConfigStatusView = try? await client.call("config_status", [:]) {
+            configProblem = status.error
             if let ui = status.ui {
                 // Written, `ui.title_bar` wins over the theme's.
                 configTitleBar = ui.titleBar
@@ -1302,6 +1309,21 @@ final class AppModel {
         case "ConfigError" where e.params["file"]?.string == "keymap.toml":
             // The keys stay those in effect: only the message changes.
             Task { await loadKeymap() }
+            return
+        case "ConfigError":
+            // `config.toml` or `accounts.toml` refused (`configuration.md`,
+            // section 4): keep the error right away so both the status bar
+            // and Preferences explain why settings/accounts did not load,
+            // until a valid save sends `ConfigChanged`.
+            if let message = e.params["message"]?.string {
+                configProblem = KeymapProblem(
+                    file: e.params["file"]?.string,
+                    line: e.params["line"]?.int,
+                    key: e.params["key"]?.string,
+                    message: message
+                )
+            }
+            accountsRevision += 1
             return
         case "AccountChanged", "AccountError":
             // An account added, moved, enabled, refused by its server: the

@@ -362,6 +362,12 @@ struct StatusBarView: View {
             .buttonStyle(.plain)
             .help(L("Open the settings of this account"))
             .uiTarget("status-account-alert")
+        } else if let problem = model.configProblem {
+            // `config.toml` or `accounts.toml` refused (`configuration.md`,
+            // section 4): the previous settings stay (or defaults at start)
+            // until the file is fixed.
+            Text(L("Configuration refused: %@", problem.text))
+                .foregroundStyle(Palette.error).lineLimit(1).truncationMode(.middle)
         } else if let problem = model.keymapProblem {
             // `keymap.toml` refused: the previous keys stay, and this
             // stays until the file is fixed (`raccourcis.md`, 3).

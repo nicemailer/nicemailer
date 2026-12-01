@@ -180,24 +180,35 @@ expect setup_error ~ Gmail asks for an app password
 expect prefs_focus = prefs-password
 snap preferences-app-password
 
-# A new password for an account already set (after a new app password,
-# say): saved by the core, the field emptied. `set_password` is answered
-# by the scripted core: nothing reaches the Keychain.
+# Account detail (four blocks): address, editable settings (From name, key,
+# active/inactive), collapsed password ("Change password" reveals input + Save),
+# and correspondents. `set_password` and `update_account` are answered by the
+# scripted core: nothing reaches the Keychain or `accounts.toml`.
 click prefs:account-look
 expect prefs_selection = look
+expect prefs_account_states ~ look:active
+expect account_edit_name = Pierre Dupont
+expect account_edit_key = look
+expect account_edit_active = true
 expect password_account = look
 expect password_app =
+expect password_editing = false
+snap preferences-account-blocks
+# Clicking "Change password" reveals the password input field and Save button.
+click prefs:change-password
+expect password_editing = true
 # The field has the width of the row: a grouped form once gave it none,
 # beside the button, and no click could reach it.
 expect password_field_width > 200
 click prefs:new-password
 type new-secret
 expect password_set = true
+snap preferences-new-password
 key ret
 expect password_saved ~ Password saved
 expect password_set = false
+expect password_editing = false
 expect setup_calls ~ set_password account=look password=set
-snap preferences-new-password
 # Once active, the account's page offers accepting Sent correspondents later
 # (in case the option was unchecked during setup or activation).
 expect correspondents_account = look
@@ -207,6 +218,20 @@ expect correspondents_done = 12 correspondents now arrive straight in the Inbox.
 snap preferences-correspondents
 click prefs:accept-correspondents
 expect correspondents_done = All 12 correspondents already have a decision.
+# Deactivating the account via Block 2 radio button updates the sidebar
+# indicator and hides sync-only blocks; reactivating restores them.
+click prefs:state-inactive
+expect account_edit_active = false
+click prefs:save-account
+expect setup_calls ~ update_account account=look active=false
+expect account_edit_saved = Account settings saved.
+expect prefs_account_states ~ look:inactive
+snap preferences-account-inactive
+click prefs:state-active
+expect account_edit_active = true
+click prefs:save-account
+expect setup_calls ~ update_account account=look active=true
+expect prefs_account_states ~ look:active
 
 # Closed: the keys go back to the main window.
 preferences close
@@ -278,3 +303,14 @@ preferences close
 # and lists it without an error.
 event AccountChanged {"account_id": 1}
 expect account_alert =
+
+# A refused config.toml or accounts.toml: banner at the top of Preferences
+# explaining why accounts cannot be loaded or edited, cleared on ConfigChanged.
+preferences
+expect config_problem =
+event ConfigError {"file": "config.toml", "line": 20, "key": "ai.provider", "message": "must be one of: claude-code, anthropic-api"}
+expect config_problem = config.toml, line 20: ai.provider: must be one of: claude-code, anthropic-api
+snap preferences-config-error
+event ConfigChanged {"keys": []}
+expect config_problem =
+preferences close

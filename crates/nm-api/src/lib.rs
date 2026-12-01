@@ -215,6 +215,10 @@ pub mod method {
     pub const ACCEPT_CORRESPONDENTS: &str = "accept_correspondents";
     /// Renames the key of an account, keeping its data.
     pub const RENAME_ACCOUNT: &str = "rename_account";
+    /// Updates an account's display name, key and/or active state in
+    /// `accounts.toml` (deactivating comments out its IMAP and SMTP sections;
+    /// reactivating uncomments them).
+    pub const UPDATE_ACCOUNT: &str = "update_account";
     /// Deletes an account, its data and its password.
     pub const REMOVE_ACCOUNT: &str = "remove_account";
     /// Runs the garbage collector of the raw store now.
@@ -3441,6 +3445,11 @@ pub struct AccountView {
     /// second. `None` for an archive, or an account no longer in the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<String>,
+    /// Whether the account has a table in `accounts.toml` (active, or inactive
+    /// with its IMAP and SMTP sections commented out): such an account can be
+    /// edited (display name, key, active state) via `update_account`.
+    #[serde(default)]
+    pub in_config: bool,
 }
 
 /// Params of `set_password`. The password is never logged nor stored
@@ -4627,6 +4636,34 @@ pub struct AcceptCorrespondentsResult {
     /// Distinct recipients found in the account's Sent folder, excluding the
     /// account's own addresses.
     pub total: u64,
+}
+
+/// Params of `update_account`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateAccountParams {
+    /// Current key of the account in `accounts.toml`.
+    pub account: String,
+    /// New display name shown in "From": `Some("")` removes `display_name`,
+    /// `None` leaves it unchanged.
+    #[serde(default)]
+    pub display_name: Option<String>,
+    /// New key in `accounts.toml`; `None` or equal to `account` leaves it unchanged.
+    #[serde(default)]
+    pub new_key: Option<String>,
+    /// `Some(true)` activates the account (uncomments IMAP and SMTP sections),
+    /// `Some(false)` deactivates it (comments out IMAP and SMTP sections),
+    /// `None` leaves the state unchanged.
+    #[serde(default)]
+    pub active: Option<bool>,
+}
+
+/// What `update_account` left in place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateAccountResult {
+    /// Account key after the update (equals `new_key` if renamed).
+    pub key: String,
+    /// Resulting active state (`true` if active in `accounts.toml`, `false` if inactive).
+    pub active: bool,
 }
 
 /// Params of `discover_account`.

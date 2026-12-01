@@ -953,3 +953,148 @@ struct AccountCorrespondentsTests {
         #expect(errCorr.error?.contains("connection reset") == true)
     }
 }
+
+/// Changing an existing account's password (`AccountPassword`, `docs/accounts.md`):
+/// collapsed behind "Change password" until clicked, then saves and collapses again.
+@MainActor
+struct AccountPasswordTests {
+    @Test func collapsedUntilClickedThenSavesAndCollapsesAgain() async {
+        let core = FakeCore { method, params in
+            method == "set_password" ? [String: Any]() : Fixture.answer(method, params)
+        }
+        var reloaded = false
+        let edit = AccountPassword(client: core, key: "perso", email: "me@example.org")
+        edit.onSaved = { reloaded = true }
+        #expect(!edit.editing)
+
+        edit.startEditing()
+        #expect(edit.editing && edit.error == nil && edit.saved == nil)
+
+        // Empty password is refused without calling the core.
+        await edit.save()
+        #expect(edit.error == L("Enter the new password.") && edit.editing)
+        #expect(core.calls("set_password").isEmpty)
+
+        edit.password = "new-secret"
+        await edit.save()
+        #expect(core.calls("set_password").first?["account"] as? String == "perso")
+        #expect(core.calls("set_password").first?["password"] as? String == "new-secret")
+        #expect(!edit.editing && edit.password.isEmpty)
+        #expect(edit.saved == L("Password saved: NiceMailer connects with it now."))
+        #expect(reloaded)
+
+        // Clicking Change password again clears the previous confirmation.
+        edit.startEditing()
+        #expect(edit.editing && edit.saved == nil)
+    }
+}
+
+/// Editing an account's display name, key in `accounts.toml`, and active state
+/// (`AccountSettingsEdit`, `docs/accounts.md`).
+@MainActor
+struct AccountSettingsEditTests {
+    static func info(key: String = "perso", name: String? = "Pierre", enabled: Bool = true) -> AccountInfo {
+        AccountInfo(id: 1, key: key, kind: "imap", email: "pierre@example.org",
+                    displayName: name, enabled: enabled, error: nil, position: 0, inConfig: true)
+    }
+
+    @Test func sendsOnlyChangedFieldsAndUpdatesBaseline() async {
+        let core = FakeCore { method, params in
+            if method == "update_account" {
+                let key = (params["new_key"] as? String) ?? (params["account"] as? String) ?? "perso"
+                let active = (params["active"] as? Bool) ?? true
+                return ["key": key, "active": active]
+            }
+            return Fixture.answer(method, params)
+        }
+        var reloaded = false
+        let edit = AccountSettingsEdit(client: core, account: Self.info())
+        edit.onSaved = { reloaded = true }
+        #expect(!edit.hasChanges)
+
+        // Empty key is refused before calling the core.
+        edit.key = "   "
+        #expect(edit.hasChanges)
+        await edit.save()
+        #expect(edit.error == L("Enter a key for the account."))
+        #expect(core.calls("update_account").isEmpty)
+
+        // Edit display name, key, and active state together.
+        edit.displayName = "Pierre Dupont"
+        edit.key = "home"
+        edit.isActive = false
+        await edit.save()
+        let call = core.calls("update_account").first
+        #expect(call?["account"] as? String == "perso")
+        #expect(call?["display_name"] as? String == "Pierre Dupont")
+        #expect(call?["new_key"] as? String == "home")
+        #expect(call?["active"] as? Bool == false)
+        #expect(!edit.hasChanges && edit.saved == L("Account settings saved.") && edit.error == nil)
+        #expect(edit.originalKey == "home" && !edit.originalActive && reloaded)
+
+        // Subsequent save with only active toggled sends only `account` and `active`.
+        edit.isActive = true
+        await edit.save()
+        let second = core.calls("update_account").last
+        #expect(second?["account"] as? String == "home")
+        #expect(second?["active"] as? Bool == true)
+        #expect(second?["display_name"] == nil && second?["new_key"] == nil)
+    }
+
+    @Test func syncRefreshesOnlyWhenNoUnsavedEdits() {
+        let edit = AccountSettingsEdit(client: FakeCore { m, p in Fixture.answer(m, p) }, account: Self.info())
+        edit.sync(from: Self.info(key: "work", name: "Work", enabled: false))
+        #expect(edit.key == "work" && edit.displayName == "Work" && !edit.isActive)
+
+        // Unsaved local edit is preserved across a background reload.
+        edit.displayName = "Draft"
+        edit.sync(from: Self.info(key: "other", name: "Other", enabled: true))
+        #expect(edit.displayName == "Draft" && edit.key == "work")
+    }
+}
+
+/// Refused `config.toml` or `accounts.toml` surfaced by `config_status` and
+/// `ConfigError` (`configuration.md`, section 4), so Preferences can show a
+/// banner explaining why accounts were not loaded.
+@MainActor
+struct ConfigProblemTests {
+    final class Box: @unchecked Sendable {
+        var error: [String: Any]? = [
+            "file": "config.toml",
+            "line": 20,
+            "key": "ai.provider",
+            "message": "must be one of: claude-code, anthropic-api",
+        ]
+    }
+
+    @Test func configStatusErrorAndEventsUpdateAndClearConfigProblem() async {
+        let box = Box()
+        let core = FakeCore { method, params in
+            if method == "config_status" {
+                var status: [String: Any] = ["ui": [String: Any](), "folder_names": [String: String]()]
+                if let e = box.error { status["error"] = e }
+                return status
+            }
+            return Fixture.answer(method, params)
+        }
+        let model = AppModel()
+        await model.attach(core)
+        #expect(model.configProblem?.file == "config.toml")
+        #expect(model.configProblem?.line == 20)
+        #expect(model.configProblem?.text == "config.toml, \(L("line %lld", 20)): ai.provider: must be one of: claude-code, anthropic-api")
+
+        // Fixing the file clears `configProblem` on `ConfigChanged`.
+        box.error = nil
+        model.handle(CoreClient.Event(method: "ConfigChanged", epoch: "e_test", seq: 1, params: [:]))
+        #expect(await eventually { model.configProblem == nil })
+
+        // A later `ConfigError` populates `configProblem` immediately from the event.
+        model.handle(CoreClient.Event(method: "ConfigError", epoch: "e_test", seq: 2, params: [
+            "file": .string("accounts.toml"),
+            "line": .int(7),
+            "key": .string("accounts.perso.imap"),
+            "message": .string("missing required key"),
+        ]))
+        #expect(model.configProblem?.text == "accounts.toml, \(L("line %lld", 7)): accounts.perso.imap: missing required key")
+    }
+}

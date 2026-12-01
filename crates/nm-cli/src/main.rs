@@ -466,6 +466,23 @@ enum AccountAction {
     /// Rename the key of an account in accounts.toml, keeping its mail, its
     /// history and its password.
     Rename { from: String, to: String },
+    /// Update an account's display name, key and/or active state in accounts.toml.
+    Set {
+        /// Current account key in accounts.toml.
+        key: String,
+        /// Name shown in "From" (empty string to clear).
+        #[arg(long)]
+        name: Option<String>,
+        /// Rename the account key in accounts.toml.
+        #[arg(long)]
+        rename: Option<String>,
+        /// Activate the account (uncomment its IMAP and SMTP sections).
+        #[arg(long, conflicts_with = "inactive")]
+        active: bool,
+        /// Deactivate the account (comment out its IMAP and SMTP sections).
+        #[arg(long, conflicts_with = "active")]
+        inactive: bool,
+    },
     /// Delete an account: its mail in NiceMailer, its password, its table
     /// of accounts.toml. The mail on the server is not touched.
     Remove {
@@ -1264,6 +1281,30 @@ fn run() -> anyhow::Result<()> {
             let mut client = Client::connect(&data_dir)?;
             client.call(method::RENAME_ACCOUNT, json!({ "from": from, "to": to }))?;
             println!("Account {from} is now {to}.");
+            Ok(())
+        }
+        Command::Account { action: AccountAction::Set { key, name, rename, active, inactive } } => {
+            let state = if active {
+                Some(true)
+            } else if inactive {
+                Some(false)
+            } else {
+                None
+            };
+            if name.is_none() && rename.is_none() && state.is_none() {
+                bail!("nothing to change: pass --name, --rename, --active or --inactive");
+            }
+            let mut client = Client::connect(&data_dir)?;
+            let res: nm_api::UpdateAccountResult = serde_json::from_value(client.call(
+                method::UPDATE_ACCOUNT,
+                json!({
+                    "account": key,
+                    "display_name": name,
+                    "new_key": rename,
+                    "active": state,
+                }),
+            )?)?;
+            println!("Account {} updated ({}).", res.key, if res.active { "active" } else { "inactive" });
             Ok(())
         }
         Command::Account { action: AccountAction::Remove { key, yes } } => {

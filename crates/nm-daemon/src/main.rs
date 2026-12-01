@@ -2459,6 +2459,10 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             setup::rename_account(core, p, source).await?;
             to_value(CommandResult { changed: 0 })
         }
+        method::UPDATE_ACCOUNT => {
+            let p: nm_api::UpdateAccountParams = params(req.params)?;
+            to_value(setup::update_account(core, p, source).await?)
+        }
         method::REMOVE_ACCOUNT => {
             let p: nm_api::RemoveAccountParams = params(req.params)?;
             setup::remove_account(core, p, source).await?;
