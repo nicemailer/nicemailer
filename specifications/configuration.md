@@ -228,9 +228,13 @@ Les paramètres sont définis dans les spécifications qui les utilisent. Ce tab
 | `audit.retention_days` | Durée de conservation du journal | 365 | `tracabilite.md` |
 | `oauth.microsoft_client_id` | Identifiant de l'application Microsoft, à la place de celui compilé dans le noyau ; vide : celui du noyau | vide | `oauth2.md` |
 | `ai.enabled` | Autoriser l'envoi de mails au fournisseur d'IA, pour tous les comptes | faux | `ia.md` |
-| `ai.provider` | Fournisseur : `claude-code` (abonnement, binaire local) ou `anthropic-api` (clé dans le Keychain) | `claude-code` | `ia.md` |
-| `ai.model` | Modèle par défaut, qu'un prompt peut remplacer | `claude-sonnet-5-5` | `ia.md` |
-| `ai.claude_path` | Chemin du binaire `claude` ; vide : recherché | vide | `ia.md` |
+| `ai.provider` | Fournisseur actif : `claude`, `openai`, `gemini`, `mistral`, `ollama`, `openai-compatible` | `claude` | `ia.md` |
+| `ai.<fournisseur>.access` | `claude`, `openai`, `gemini` : `cli` (abonnement) ou `api` (clé dans le Keychain) | `cli` pour `claude`, `api` sinon | `ia.md` |
+| `ai.<fournisseur>.path` | Accès `cli` : chemin du binaire ; vide : recherché | vide | `ia.md` |
+| `ai.<fournisseur>.models.fast`, `.models.default` | Modèle de chaque niveau | Selon le fournisseur | `ia.md` |
+| `ai.ollama.url` | Adresse du serveur Ollama | `http://localhost:11434` | `ia.md` |
+| `ai.ollama.context` | Contexte maximal demandé à Ollama, en tokens | 32768 | `ia.md` |
+| `ai.openai-compatible.url`, `.name` | Adresse et nom affiché d'un serveur compatible OpenAI | vide | `ia.md` |
 | `ai.timeout_secs` | Délai maximal d'une exécution | 120 | `ia.md` |
 | `ai.max_parallel` | Exécutions simultanées | 2 | `ia.md` |
 | `ai.batch_size` | Conversations par appel pour un lot | 20 | `ia.md` |

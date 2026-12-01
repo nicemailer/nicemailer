@@ -52,6 +52,23 @@ Ajouté en novembre 2026. Le menu de l'app « Réglages… » (⌘,) ouvre les P
 - **Sur le serveur** : une fois les serveurs trouvés, et avant que rien ne soit écrit, une section dit toujours ce que le compte va changer sur le serveur : les dossiers qui seront créés, puis le dossier de chaque rôle du workflow, modifiable (`dossiers.md`, « A la création du compte IMAP dans niceMailer »). L'écran d'import vient entre la phrase et les dossiers. Un même dossier choisi pour deux rôles est refusé. Un interrupteur, désactivé par défaut, permet de **seulement regarder pour l'instant** : le compte est ajouté en lecture seule, sans dossier créé ni mail déplacé, marqué lu ou envoyé (`dossiers.md`, « Regarder avant d'organiser »).
 - **Organiser un compte seulement regardé** : sa page l'explique et propose « Organiser… », qui montre la même section (sans l'interrupteur) et l'écran d'import, puis applique le tout.
 
+**Onglet IA** (spécifié en décembre 2026 ; règles dans `ia.md`, section 3). Un seul formulaire, de haut en bas :
+
+- **Utiliser l'IA** : l'interrupteur `ai.enabled`, désactivé par défaut, avec une phrase dessous : « Rien n'est envoyé sans votre geste : chaque appel part d'une commande que vous lancez. » Le reste de l'onglet reste modifiable quand il est désactivé, pour préparer le fournisseur et le tester avant de l'activer.
+- **Fournisseur** : un menu, Claude, ChatGPT, Gemini, Mistral, Ollama, Compatible OpenAI (ou le nom donné). Changer de fournisseur garde les réglages et la clé des autres, et vaut pour la prochaine exécution.
+- **Accès**, pour Claude, ChatGPT et Gemini : un contrôle segmenté « Abonnement » / « Clé API ». Une voie par abonnement qui n'est pas validée (`ia.md`, section 3, « Voies par un CLI ») est grisée, avec sa raison en aide.
+- **Connexion**, selon le fournisseur et l'accès :
+  - *Abonnement* : le chemin du CLI, vide par défaut, le chemin trouvé par la recherche en texte d'exemple, et « Choisir… » ; dessous, l'état (version, compte) ou ce qu'il faut faire (« Lancez `claude` dans un terminal pour vous connecter »).
+  - *Clé API* : un champ sécurisé. Une fois enregistrée, la clé n'est plus affichée : la ligne dit « Clé enregistrée · …a1b2 », avec « Remplacer… » et « Supprimer ». Un lien « Obtenir une clé » ouvre la page du fournisseur dans le navigateur. Enregistrer une clé lance aussitôt le test.
+  - *Ollama* : l'adresse, `http://localhost:11434` par défaut. *Compatible OpenAI* : le nom, l'adresse, et la clé facultative.
+  - Une adresse `http` qui n'est pas locale affiche en permanence sous le champ : « Les mails partiront en clair sur le réseau. »
+- **Modèles** : deux menus, **Rapide** (`fast`) et **Standard** (`default`), remplis par la liste du fournisseur (`ai_models`) et terminés par « Autre… », qui ouvre un champ libre ; la liste se recharge quand la clé, l'adresse ou l'accès change. Liste injoignable : le champ libre, et la raison.
+- **Tester** : interroge le fournisseur sans rien envoyer de l'utilisateur (`ai_status(check)`) ; une ligne dit le résultat, « Prêt · Claude Pro, Claude Code 2.1.325 », ou l'erreur et ce qu'il faut faire.
+- **Données** : une phrase neutre propre au fournisseur sur ce qu'il fait des contenus envoyés, avec un lien vers ses conditions ; rien pour Ollama local (« Les mails restent sur cette machine »). Le texte de chaque phrase est vérifié contre les conditions du fournisseur à chaque version.
+- **Prompts** : « Ouvrir le dossier des prompts », qui crée le dossier s'il manque et l'ouvre dans le Finder, et un lien vers la documentation des prompts.
+
+Chaque changement est appliqué tout de suite (`config_set_ai`, `set_ai_key`), sans bouton « Enregistrer », comme dans les réglages du Mac. L'onglet suit `AiStatusChanged` : une modification de `config.toml` à la main s'y voit aussitôt.
+
 ### Thème geek : choix retenus
 
 - Police à chasse fixe **iA Writer Mono V**, livrée avec l'app (licence SIL OFL), pour l'interface comme pour le corps des mails.
