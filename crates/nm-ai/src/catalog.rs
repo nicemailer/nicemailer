@@ -31,7 +31,7 @@ use sha2::{Digest, Sha256};
 use toml_edit::{Item, TableLike};
 
 use crate::prompt::{
-    Input, Labels, Lang, On, Output, Prompt, Scope, Screen, Source, Then, Unmarked, Variant,
+    Input, Labels, Lang, Level, On, Output, Prompt, Scope, Screen, Source, Then, Unmarked, Variant,
 };
 
 /// The built-in prompts: file name and text, compiled into the binary. Their
@@ -692,6 +692,15 @@ fn parse(file: &str, text: &str, source: Source, warnings: &mut Vec<Problem>) ->
         }
     };
 
+    let level = match r.get(root, "level") {
+        None => Level::Default,
+        Some(item) => match r.str(item, "level")?.trim() {
+            "fast" => Level::Fast,
+            "default" => Level::Default,
+            _ => return Err(r.problem(Some(item), "level", "must be one of: fast, default")),
+        },
+    };
+
     let model = match r.get(root, "model") {
         None => None,
         Some(item) => {
@@ -909,6 +918,7 @@ fn parse(file: &str, text: &str, source: Source, warnings: &mut Vec<Problem>) ->
         output,
         then,
         lang,
+        level,
         model,
         max_output_tokens,
         variants,
@@ -1026,6 +1036,11 @@ fn hash(p: &Prompt) -> [u8; 32] {
     field("output", p.output.as_str());
     field("then", &format!("{:?}", p.then));
     field("lang", &format!("{:?}", p.lang));
+    // The level only when it is not the default, so that the hashes of
+    // the prompts written before the levels do not change.
+    if p.level != Level::Default {
+        field("level", p.level.as_str());
+    }
     field("model", p.model.as_deref().unwrap_or(""));
     field("max_output_tokens", &format!("{:?}", p.max_output_tokens));
     let folders: BTreeSet<&str> = p.folders.iter().flatten().map(|f| f.as_str()).collect();

@@ -1,0 +1,62 @@
+# The AI tab of the Preferences (ui.md, "Préférences"; docs/ai.md,
+# "Settings"): the switch, the providers this version runs, the model of
+# each level, the path of the claude binary, Test, and the prompts folder.
+# Every change goes through the core (config_set_ai), which writes this
+# scenario's config.toml. The path of claude is set to a file that does not
+# exist before Test, so that no claude binary of this Mac is ever started.
+
+preferences ai
+expect prefs_tab = ai
+expect ai_enabled = false
+expect ai_provider = claude
+expect ai_access = cli
+expect ai_route = claude-code
+expect ai_models = claude-haiku-5-5,claude-sonnet-5-5
+expect ai_privacy ~ Anthropic
+snap preferences-ai
+
+# The switch.
+click prefs:ai-enabled
+expect ai_enabled = true
+expect ai_error =
+
+# A provider this version does not run yet cannot be chosen; nor the API
+# key of Claude.
+click prefs:ai-provider-ollama
+click prefs:ai-access-api
+expect ai_provider = claude
+expect ai_access = cli
+
+# The model of a level: Return sends it, empty goes back to the default.
+click prefs:ai-model-fast
+key cmd-right
+key shift-cmd-left
+type claude-opus-5-5
+key ret
+expect ai_models = claude-opus-5-5,claude-sonnet-5-5
+click prefs:ai-model-fast
+key cmd-right
+key shift-cmd-left
+key del
+key ret
+expect ai_models = claude-haiku-5-5,claude-sonnet-5-5
+
+# A claude binary that is not there: said under Test, and by Test.
+click prefs:ai-path
+type /opt/example/claude
+key ret
+expect ai_path = /opt/example/claude
+expect ai_ready = false
+expect ai_reason ~ Claude Code is not installed
+click prefs:ai-test
+expect ai_test ~ failed: Claude Code is not installed
+snap preferences-ai-missing
+
+# The prompts folder, next to config.toml (no Finder in a scenario).
+click prefs:ai-prompts
+expect ai_prompts_opened ~ /prompts
+
+# Off again: nothing else changed.
+click prefs:ai-enabled
+expect ai_enabled = false
+expect ai_path = /opt/example/claude

@@ -674,6 +674,26 @@ fn the_hash_follows_behaviour_not_form() {
         hash(&minimal("mine", "x", "model = \"claude-haiku-5-5\"")),
         h
     );
+    // The level too; `default`, the level when the key is left out, keeps
+    // the hash of the prompts written before the levels.
+    assert_ne!(hash(&minimal("mine", "x", "level = \"fast\"")), h);
+    assert_eq!(hash(&minimal("mine", "x", "level = \"default\"")), h);
+}
+
+/// `level` (`ia.md`, section 3, "Modèle"): the level of model, not a model,
+/// so that a prompt works with any provider.
+#[test]
+fn a_prompt_asks_for_a_level_of_model() {
+    use nm_ai::prompt::Level;
+    let level = |extra: &str| user(&[("p.toml", &minimal("mine", "x", extra))]).catalog.get("mine").unwrap().level;
+    assert_eq!(level(""), Level::Default);
+    assert_eq!(level("level = \"fast\""), Level::Fast);
+    let p = problem_of(&minimal("mine", "x", "level = \"quick\""));
+    assert_eq!(p.key.as_deref(), Some("level"), "{p}");
+    // Sorting the Quarantine asks for a quick model, whatever the provider.
+    let builtin = catalog::load(&[]);
+    let triage = builtin.catalog.get("triage-quarantine").unwrap();
+    assert_eq!((triage.level, triage.model.as_deref()), (Level::Fast, None));
 }
 
 #[test]
@@ -720,7 +740,10 @@ fn the_example_of_the_docs_loads() {
         .iter()
         .collect();
     let doc = std::fs::read_to_string(doc).unwrap();
-    let start = doc.find("```toml\n").expect("a TOML example") + "```toml\n".len();
+    // The first TOML block of that section: the page has others before it
+    // (the settings of "Choosing the provider").
+    let section = doc.find("### Writing your own").expect("the section \"Writing your own\"");
+    let start = section + doc[section..].find("```toml\n").expect("a TOML example") + "```toml\n".len();
     let end = start + doc[start..].find("```").unwrap();
     let l = user(&[("polite-no.toml", &doc[start..end])]);
     assert_eq!(l.problems, vec![]);

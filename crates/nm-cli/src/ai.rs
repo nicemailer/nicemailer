@@ -24,6 +24,16 @@ pub enum AiAction {
         #[arg(long)]
         check: bool,
     },
+    /// Choose the AI provider in use, and how it is reached.
+    Provider {
+        #[command(subcommand)]
+        action: ProviderAction,
+    },
+    /// Choose the model of each level, for a provider.
+    Model {
+        #[command(subcommand)]
+        action: ModelAction,
+    },
     /// The prompts in use, built-in or yours.
     Prompts {
         #[command(subcommand)]
@@ -52,6 +62,50 @@ pub enum AiAction {
         /// take, from 1.
         #[arg(long)]
         choice: Option<usize>,
+    },
+}
+
+/// `nicemailer ai provider …`.
+#[derive(Subcommand)]
+pub enum ProviderAction {
+    /// Make a provider the one in use: claude, openai (ChatGPT), gemini,
+    /// mistral, ollama or openai-compatible. Its settings are kept, and so
+    /// are the other providers'. Written in config.toml.
+    Set {
+        /// claude, openai, gemini, mistral, ollama or openai-compatible.
+        provider: String,
+        /// claude, openai, gemini: cli (your subscription, through the
+        /// provider's own command-line tool) or api (an API key).
+        #[arg(long)]
+        access: Option<String>,
+        /// With --access cli: the path of the provider's binary; "" to
+        /// search it again.
+        #[arg(long)]
+        path: Option<String>,
+        /// ollama, openai-compatible: the server's address; "" for the
+        /// default.
+        #[arg(long)]
+        url: Option<String>,
+        /// openai-compatible: the name shown for the server; "" for none.
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+/// `nicemailer ai model …`.
+#[derive(Subcommand)]
+pub enum ModelAction {
+    /// Give a level its model: fast (quick and cheap, to sort the
+    /// Quarantine) or default. `nicemailer ai status` shows the models.
+    Set {
+        /// fast or default.
+        level: String,
+        /// The model's id (claude-sonnet-5-5, qwen3:14b…); "" for the
+        /// provider's default.
+        model: String,
+        /// The provider; by default, the one in use.
+        #[arg(long)]
+        provider: Option<String>,
     },
 }
 
@@ -111,6 +165,32 @@ pub fn run(data_dir: &Path, action: AiAction) -> anyhow::Result<()> {
             print!("{}", status_text(&s));
             Ok(())
         }
+        AiAction::Provider { action: ProviderAction::Set { provider, access, path, url, name } } => {
+            let mut changes = vec![json!({"key": "provider", "value": provider})];
+            for (key, value) in [("access", access), ("path", path), ("url", url), ("name", name)] {
+                if let Some(v) = value {
+                    changes.push(json!({"key": format!("{provider}.{key}"), "value": empty_is_default(v)}));
+                }
+            }
+            let mut c = Client::connect(data_dir)?;
+            let s = c.call(method::CONFIG_SET_AI, json!({ "changes": changes }))?;
+            print!("{}", status_text(&s));
+            Ok(())
+        }
+        AiAction::Model { action: ModelAction::Set { level, model, provider } } => {
+            if !matches!(level.as_str(), "fast" | "default") {
+                bail!("the level is fast or default, not {level:?}");
+            }
+            let mut c = Client::connect(data_dir)?;
+            let provider = match provider {
+                Some(p) => p,
+                None => c.call(method::AI_STATUS, json!({}))?["provider"].as_str().unwrap_or_default().to_string(),
+            };
+            let change = json!({"key": format!("{provider}.models.{level}"), "value": empty_is_default(model)});
+            let s = c.call(method::CONFIG_SET_AI, json!({ "changes": [change] }))?;
+            print!("{}", status_text(&s));
+            Ok(())
+        }
         AiAction::Prompts { action: PromptsAction::List { screen, folder, lang, new_mail } } => {
             let mut c = Client::connect(data_dir)?;
             // Without --new-mail, every prompt (`reply` absent).
@@ -148,10 +228,27 @@ pub fn run(data_dir: &Path, action: AiAction) -> anyhow::Result<()> {
     }
 }
 
+/// `""` given for a setting means "back to the default": `null` for
+/// `config_set_ai`, which then removes the key from the file.
+fn empty_is_default(v: String) -> Value {
+    if v.trim().is_empty() { Value::Null } else { Value::String(v) }
+}
+
+/// What `ai status` prints: the switch, the provider and its access, the
+/// models, whether a run can start, then the warnings and the problems of
+/// the prompt files.
 fn status_text(s: &Value) -> String {
     let mut out = String::new();
     let on = if s["enabled"] == true { "on" } else { "off" };
-    out.push_str(&format!("AI: {on}, provider {}, model {}\n", s["provider"].as_str().unwrap_or(""), s["model"].as_str().unwrap_or("")));
+    let provider = s["provider"].as_str().unwrap_or("");
+    let access = match s["access"].as_str() {
+        Some("cli") => ", by your subscription",
+        Some("api") => ", by an API key",
+        _ => "",
+    };
+    out.push_str(&format!("AI: {on}, provider {provider}{access} ({})\n", s["route"].as_str().unwrap_or("")));
+    let model = |level: &str| s["models"][level].as_str().unwrap_or("none chosen").to_string();
+    out.push_str(&format!("Models: fast {}, default {}\n", model("fast"), model("default")));
     if let Some(v) = s["version"].as_str() {
         let sub = s["subscription"].as_str().unwrap_or("no subscription named");
         out.push_str(&format!("claude {v}, {sub}\n"));
@@ -160,6 +257,9 @@ fn status_text(s: &Value) -> String {
         (true, _) => out.push_str("Ready.\n"),
         (false, Some(r)) => out.push_str(&format!("Not ready: {r}\n")),
         (false, None) => out.push_str("Not ready.\n"),
+    }
+    for w in s["warnings"].as_array().into_iter().flatten() {
+        out.push_str(&format!("warning: {}\n", w.as_str().unwrap_or("")));
     }
     for p in s["prompt_problems"].as_array().into_iter().flatten() {
         out.push_str(&format!("prompt refused: {}\n", p.as_str().unwrap_or("")));
@@ -386,12 +486,25 @@ mod tests {
 
     #[test]
     fn status_and_prompts_read_well() {
-        let s = json!({"enabled": true, "provider": "claude-code", "model": "claude-sonnet-5-5", "ready": true,
-                       "version": "2.1.325", "subscription": "Claude Pro", "prompt_problems": ["p.toml, line 3: x"], "prompt_warnings": []});
+        let s = json!({"enabled": true, "provider": "claude", "access": "cli", "route": "claude-code", "model": "claude-sonnet-5-5",
+                       "models": {"fast": "claude-haiku-5-5", "default": "claude-sonnet-5-5"}, "ready": true,
+                       "version": "2.1.325", "subscription": "Claude Pro", "warnings": [],
+                       "prompt_problems": ["p.toml, line 3: x"], "prompt_warnings": []});
         assert_eq!(
             status_text(&s),
-            "AI: on, provider claude-code, model claude-sonnet-5-5\nclaude 2.1.325, Claude Pro\nReady.\nprompt refused: p.toml, line 3: x\n"
+            "AI: on, provider claude, by your subscription (claude-code)\nModels: fast claude-haiku-5-5, default claude-sonnet-5-5\n\
+             claude 2.1.325, Claude Pro\nReady.\nprompt refused: p.toml, line 3: x\n"
         );
+        // Ollama without a model, at an address in clear text.
+        let s = json!({"enabled": true, "provider": "ollama", "route": "ollama", "models": {"fast": null, "default": null},
+                       "ready": false, "reason": "no model is chosen for Ollama", "warnings": ["ai.ollama.url is http"]});
+        assert_eq!(
+            status_text(&s),
+            "AI: on, provider ollama (ollama)\nModels: fast none chosen, default none chosen\n\
+             Not ready: no model is chosen for Ollama\nwarning: ai.ollama.url is http\n"
+        );
+        assert_eq!(empty_is_default(" ".into()), Value::Null);
+        assert_eq!(empty_is_default("qwen3:14b".into()), json!("qwen3:14b"));
         let l = json!([{"key": "r", "id": "rewrite", "label": "Rewrite", "source": "builtin", "available": true,
                          "variants": [{"key": "c", "label": "Shorter"}]},
                         {"key": "w", "id": "write-from-notes", "label": "Write", "source": "builtin", "available": false, "variants": []}]);

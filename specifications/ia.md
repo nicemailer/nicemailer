@@ -650,14 +650,26 @@ L'interrupteur est global : un compte ne peut pas être exclu en v1. Le format l
 8. **Jalon 4, le reste** : reformuler, traduire le brouillon, objets (faits) ; rédiger à partir de notes et résumé de pièce jointe, avec l'extraction du texte des PDF et DOCX (faits, novembre 2026) ; reste la documentation des prompts de l'utilisateur au-delà de `docs/ai.md`.
 9. **Plus tard** : affichage du coût, exclusion par compte, prompts exposés au client MCP.
 10. **Fournisseurs et réglages** (spécifié en décembre 2026), dans cet ordre, chaque étape livrable seule :
-    1. **Configuration et niveaux** : nouvelles clés et lecture des anciennes (section 13), `level` dans les prompts, `ai_status` étendu, `config_set_ai`, `AiStatusChanged`, `nicemailer ai provider set` et `ai model set`. Avec la seule voie `claude-code`, rien ne change pour l'utilisateur.
-    2. **Onglet IA des Préférences** (`ui.md`, « Préférences ») avec Claude par abonnement ; les autres fournisseurs y sont grisés tant que leur voie n'existe pas.
+    1. **Configuration et niveaux** : nouvelles clés et lecture des anciennes (section 13), `level` dans les prompts, `ai_status` étendu, `config_set_ai`, `AiStatusChanged`, `nicemailer ai provider set` et `ai model set`. Avec la seule voie `claude-code`, rien ne change pour l'utilisateur. **Fait** (décembre 2026, ci-dessous).
+    2. **Onglet IA des Préférences** (`ui.md`, « Préférences ») avec Claude par abonnement ; les autres fournisseurs y sont grisés tant que leur voie n'existe pas. **Fait** (décembre 2026, ci-dessous).
     3. **Clés** : Keychain, `set_ai_key`, `nicemailer ai key set | remove`, `ai_status(check)` pour les API, `ai_models`.
     4. **`anthropic-api`**, puis le client Chat Completions (**`openai-api`**, **`mistral-api`**, **`openai-compatible`**), **`gemini-api`** et **`ollama`** ; chacun vérifié contre le vrai service (une clé réelle, un Ollama local), puis testé sur des réponses enregistrées.
     5. **Phase 0 de `codex` et de `gemini-cli`** (section 3, « Voies par un CLI ») : options, annonce des outils, sortie structurée, erreurs, conditions d'utilisation, sur une version précise. Une voie qui échoue reste refusée (`ai_provider_unsupported`), et la phase 0 écrit pourquoi dans cette section.
     6. **`codex`** et **`gemini-cli`**, pour celles que la phase 0 a validées.
 
 Chaque étape livre sa documentation dans `docs/` (`docs/ai.md`).
+
+### Réalisé (décembre 2026) : étapes 10.1 et 10.2
+
+`docs/ai.md`, « Choosing the provider » et « Settings ». Précisions et écarts :
+
+- **`ai_status` donne aussi `reason_code` et `reason_why`** (la raison et ses valeurs) : l'app dit la raison dans la langue de l'utilisateur, plutôt que la phrase anglaise du noyau.
+- **Une voie que cette version n'exécute pas** est refusée par `ai_status` et `ai_run` avec `ai_provider_unsupported`, avant toute ligne d'historique ; l'onglet la grise. `route_available` (`nm-daemon/src/ai.rs`) dit lesquelles tournent : `claude-code` seule pour l'instant.
+- **L'avertissement d'une adresse en clair** est permanent sous le champ, sans acceptation à garder : plus simple, et rien à stocker.
+- **Les modèles** sont, dans l'onglet, des champs de texte (vide : celui du fournisseur par défaut) ; la liste lue chez le fournisseur (`ai_models`) viendra avec les clés (étape 10.3), en menu à côté du champ.
+- **Les modèles par défaut** de ChatGPT, Gemini et Mistral sont fixés dans `AiProvider::default_models` (`gpt-5-mini` et `gpt-5`, `gemini-2.5-flash` et `gemini-2.5-pro`, `mistral-small-latest` et `mistral-medium-latest`) : à vérifier contre chaque API à l'étape 10.4.
+- **Le lien vers la documentation des prompts** n'est pas dans l'onglet : la documentation n'est pas encore publiée hors du dépôt.
+
 
 ## 15. Tests exigés
 

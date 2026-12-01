@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **AI:** Settings has an AI tab: turn the AI on, choose the provider and the model used for each kind of work, test the connection, and open your prompts folder. Claude by its subscription is the one available in this version; ChatGPT, Gemini, Mistral, Ollama and OpenAI-compatible servers are listed and come next.
+
 ### Fixed
 
 - **Reader:** A notice a company sends you twice, word for word but for a name or a date (the same bank statement for each of your companies), is no longer taken for a signature: the reader shows it in full, where only its first line was left.

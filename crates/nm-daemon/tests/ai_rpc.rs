@@ -4,7 +4,7 @@
 //! during a run, cancelling, and a `claude` binary that announces tools.
 //!
 //! The provider is the fake one (`NICEMAILER_FAKE_AI`, a table of answers
-//! by task), or a fake `claude` binary (`ai.claude_path`, a shell script)
+//! by task), or a fake `claude` binary (`ai.claude.path`, a shell script)
 //! when the test is about the process.
 
 mod common;
@@ -375,7 +375,7 @@ sleep 60
     std::fs::write(&path, script).unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    format!("claude_path = \"{}\"\n", path.display())
+    format!("[ai.claude]\npath = \"{}\"\n", path.display())
 }
 
 #[test]
@@ -1187,4 +1187,108 @@ fn a_passage_of_a_formatted_reply_is_given_back_for_the_editor() {
     assert_eq!(a["text"], "arrive");
     assert!(a["draft"].is_null());
     assert_eq!(row(dir.path(), id).1.as_deref(), Some("accepted"));
+}
+
+/// The model of a run, from the database.
+fn model_of(dir: &Path, run_id: i64) -> String {
+    let db = nm_store::rusqlite::Connection::open_with_flags(dir.join("nicemailer.db"), nm_store::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    db.query_row("SELECT model FROM ai_run WHERE id = ?1", [run_id], |r| r.get(0)).unwrap()
+}
+
+/// `config_set_ai` and `ai_status` (`ia.md`, sections 3 and 10): the
+/// provider and its models chosen through the contract, written in
+/// `config.toml`, announced by `AiStatusChanged`; a route this version does
+/// not run is offered greyed out and refused before anything is sent.
+#[test]
+fn the_provider_and_its_models_are_chosen_through_the_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = core(dir.path(), None, "");
+    let mut c = Client::connect_as(dir.path(), "app");
+    // A draft to run on, and the events subscribed (`reply` does both).
+    let d = reply(dir.path(), &mut c, "Bonjour.\n");
+
+    let s = c.call("ai_status", json!({})).unwrap();
+    assert_eq!((s["provider"].as_str(), s["access"].as_str(), s["route"].as_str()), (Some("claude"), Some("cli"), Some("claude-code")));
+    assert_eq!(s["models"], json!({"fast": "claude-haiku-5-5", "default": "claude-sonnet-5-5"}));
+    let ids: Vec<&str> = s["providers"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["claude", "openai", "gemini", "mistral", "ollama", "openai-compatible"]);
+    let claude = &s["providers"][0];
+    assert_eq!(claude["accesses"][0], json!({"access": "cli", "route": "claude-code", "available": true}));
+    assert_eq!(claude["accesses"][1], json!({"access": "api", "route": "anthropic-api", "available": false}));
+    assert_eq!((claude["key_saved"].clone(), claude["key_hint"].clone()), (json!(false), Value::Null));
+    assert!(s["prompts_dir"].as_str().unwrap().ends_with("prompts"));
+
+    // Ollama, with a model: written in the file, announced.
+    c.clear_events();
+    let s = c
+        .call(
+            "config_set_ai",
+            json!({"changes": [{"key": "provider", "value": "ollama"}, {"key": "ollama.models.default", "value": "qwen3:14b"}]}),
+        )
+        .unwrap();
+    c.event("AiStatusChanged", 10);
+    assert_eq!((s["provider"].as_str(), s["route"].as_str(), s["model"].as_str()), (Some("ollama"), Some("ollama"), Some("qwen3:14b")));
+    assert_eq!(s["models"], json!({"fast": "qwen3:14b", "default": "qwen3:14b"}), "fast left out takes default");
+    // This version does not run Ollama yet: said, and refused before
+    // anything is written.
+    assert_eq!((s["ready"].clone(), s["reason_code"].as_str()), (json!(false), Some("ai_provider_unsupported")));
+    let file = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(file.contains("provider = \"ollama\"") && file.contains("models = { default = \"qwen3:14b\" }"), "{file}");
+    let e = run(&mut c, &d, "proofread").unwrap_err();
+    assert_eq!(e["data"]["code"], "ai_provider_unsupported", "{e}");
+    assert_eq!(runs(dir.path()), 0);
+
+    // An address in clear text to another machine: allowed, and said.
+    let s = c.call("config_set_ai", json!({"changes": [{"key": "ollama.url", "value": "http://nas.example:11434"}]})).unwrap();
+    assert!(s["warnings"][0].as_str().unwrap().contains("clear text"), "{s}");
+    let s = c.call("config_set_ai", json!({"changes": [{"key": "ollama.url", "value": null}]})).unwrap();
+    assert_eq!(s["warnings"], json!([]));
+
+    // What cannot be written is refused, and the file left as it was.
+    let before = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    for change in [
+        json!({"key": "claude.key", "value": "sk-example"}),
+        json!({"key": "provider", "value": "chatgpt"}),
+        json!({"key": "ollama.url", "value": "ftp://nas.example"}),
+        json!({"key": "enabled", "value": [true]}),
+    ] {
+        let e = c.call("config_set_ai", json!({"changes": [change.clone()]})).unwrap_err();
+        assert_eq!(e["data"]["reason"], "config_not_written", "{change}: {e}");
+    }
+    assert_eq!(std::fs::read_to_string(dir.path().join("config.toml")).unwrap(), before);
+
+    // Back to Claude: the default provider leaves the file, Ollama keeps
+    // its model for next time.
+    let s = c.call("config_set_ai", json!({"changes": [{"key": "provider", "value": "claude"}]})).unwrap();
+    assert_eq!(s["route"], "claude-code");
+    assert_eq!(s["providers"][4]["models"]["default"], "qwen3:14b");
+    assert!(!std::fs::read_to_string(dir.path().join("config.toml")).unwrap().contains("provider ="));
+
+    // A change made by hand is announced too.
+    c.clear_events();
+    std::fs::write(dir.path().join("config.toml"), "[ai]\nenabled = true\nprovider = \"mistral\"\n").unwrap();
+    c.event("AiStatusChanged", 10);
+    assert_eq!(c.call("ai_status", json!({})).unwrap()["route"], "mistral-api");
+}
+
+/// The model of a run is the one the provider gives to the prompt's level
+/// (`ia.md`, section 3, "Modèle"); without one, the run is refused before
+/// anything is sent.
+#[test]
+fn a_run_takes_the_model_of_its_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let answers = json!({"proofread": "<segment n=\"1\">Bonjour.</segment>"});
+    let _core = core(dir.path(), Some(answers), "provider = \"ollama\"\n");
+    let mut c = Client::connect_as(dir.path(), "app");
+    let d = reply(dir.path(), &mut c, "Bonjour.\n");
+    let e = run(&mut c, &d, "proofread").unwrap_err();
+    assert_eq!(e["data"]["code"], "ai_model_unknown", "{e}");
+    assert_eq!(runs(dir.path()), 0);
+    let s = c.call("ai_status", json!({})).unwrap();
+    assert_eq!((s["ready"].clone(), s["reason_code"].as_str()), (json!(false), Some("ai_model_unknown")));
+    assert_eq!(s["reason_why"], json!({"reason": "ai_model_unknown", "provider": "Ollama"}));
+
+    c.call("config_set_ai", json!({"changes": [{"key": "ollama.models.default", "value": "qwen3:14b"}]})).unwrap();
+    let id = run(&mut c, &d, "proofread").unwrap()["run_id"].as_i64().unwrap();
+    assert_eq!(model_of(dir.path(), id), "qwen3:14b");
 }

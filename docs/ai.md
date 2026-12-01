@@ -2,11 +2,13 @@
 
 NiceMailer can ask a language model to help with mail: proofread a draft, summarize a conversation, suggest where a mail of the Quarantine should go. The rules are in `specifications/ia.md` (in French). This page describes what is built so far and how it is tested.
 
-**Status (November 2026):** the core runs the prompts of the compose screen, those of several conversations (sorting the Quarantine) (proofread, rewrite, translate, subjects) and those of a mail or a conversation (summary, translation, quick replies, security check, dates, contact card) through the contract, with the user's own `claude` binary. The CLI (`nicemailer ai`) and the app (⌃I in a reply) run the first ones. The core also sorts several conversations in batches, and the app shows the targets on the rows of the Quarantine; writing a mail from notes and summarizing an attachment (PDF, DOCX, text, HTML, a mail attached) run too. The API-key provider comes next.
+**Status (November 2026):** the core runs the prompts of the compose screen, those of several conversations (sorting the Quarantine) (proofread, rewrite, translate, subjects) and those of a mail or a conversation (summary, translation, quick replies, security check, dates, contact card) through the contract, with the user's own `claude` binary. The CLI (`nicemailer ai`) and the app (⌃I in a reply) run the first ones. The core also sorts several conversations in batches, and the app shows the targets on the rows of the Quarantine; writing a mail from notes and summarizing an attachment (PDF, DOCX, text, HTML, a mail attached) run too.
+
+**Status (December 2026):** the user chooses a provider among six (Claude, ChatGPT, Gemini, Mistral, Ollama, an OpenAI-compatible server) and the model of each level, in the AI tab of the Settings or with `nicemailer ai provider set` and `ai model set` ("Choosing the provider", below). This version runs one route: Claude by the subscription (`claude-code`); the others are offered greyed out, and refused with `ai_provider_unsupported`. API keys come next (`ia.md`, section 14, step 10).
 
 ## Providers
 
-`nm_ai::Provider` is the provider the configuration chose (`ai.provider`). Each one takes an `AiRequest` (system prompt, message, model, optional JSON Schema) and returns an `AiOutcome` (text, structured answer, tokens, cost) or an `AiError`, whose `code()` is the error code of the contract (`ai_not_logged_in`, `ai_provider_unsafe`…). Text answers come in fragments, given to a callback as they arrive. To cancel a call, drop its future.
+`nm_ai::Provider` is the route of the provider the configuration chose ("Choosing the provider", below). Each one takes an `AiRequest` (system prompt, message, model, optional JSON Schema) and returns an `AiOutcome` (text, structured answer, tokens, cost) or an `AiError`, whose `code()` is the error code of the contract (`ai_not_logged_in`, `ai_provider_unsafe`…). Text answers come in fragments, given to a callback as they arrive. To cancel a call, drop its future.
 
 | Provider | What it is |
 | --- | --- |
@@ -15,7 +17,7 @@ NiceMailer can ask a language model to help with mail: proofread a draft, summar
 
 ### The `claude` binary
 
-The binary is `ai.claude_path`, or the first executable found in `~/.local/bin/claude`, `~/.claude/local/claude`, `/opt/homebrew/bin/claude`, `/usr/local/bin/claude`. The core runs under launchd, without the shell's `PATH`, so the search is explicit (`claude_code::find_binary`).
+The binary is `ai.claude.path`, or the first executable found in `~/.local/bin/claude`, `~/.claude/local/claude`, `/opt/homebrew/bin/claude`, `/usr/local/bin/claude`. The core runs under launchd, without the shell's `PATH`, so the search is explicit (`claude_code::find_binary`).
 
 Each call is one process, started in its own process group, in an empty work directory, with options that leave it no tool, no MCP server, no settings, no hooks and no memory (`claude_code::args`; the list and the reason for each option are in `ia.md`, section 3, "L'appel"). The content of a mail is never a command-line argument, since arguments are visible to every process of the Mac.
 
@@ -33,6 +35,38 @@ The process only announces itself after a first message, hence the probe. The ch
 **Ending a call.** Whatever the way out (answer, error, timeout, cancel), the process group gets `SIGKILL`, grandchildren included. The group is killed before the process is reaped: the group id is the process's pid, which could name another process once reaped.
 
 `ClaudeCode::status` gives the version of Claude Code and the subscription ("Claude Pro") from the `initialize` control request alone, without calling the model.
+
+## Choosing the provider
+
+The user chooses a **provider** (`ai.provider`: `claude`, `openai` shown as ChatGPT, `gemini`, `mistral`, `ollama`, `openai-compatible`) and, for Claude, ChatGPT and Gemini, an **access** (`ai.<provider>.access`): `cli`, the user's subscription through the provider's own command-line tool, or `api`, an API key. The pair is a **route** (`AiRoute` in `nm-engine/src/config.rs`): `claude-code`, `anthropic-api`, `codex`, `openai-api`, `gemini-cli`, `gemini-api`, `mistral-api`, `ollama`, `openai-compatible`. The layers below know only the route, and the history records it (`ai_run.provider`). One provider is in use at a time; the tables of the others are kept, so coming back to one asks nothing again. A provider that fails is never replaced by another: the mail would go where the user did not send it.
+
+```toml
+[ai]
+enabled = true
+provider = "ollama"
+
+[ai.claude]
+access = "cli"                  # or "api"; the key is in the Keychain, never here
+path = "~/.local/bin/claude"    # searched when left out
+models = { fast = "claude-haiku-5-5", default = "claude-sonnet-5-5" }
+
+[ai.ollama]
+url = "http://localhost:11434"
+context = 32768
+models = { default = "qwen3:14b" }
+```
+
+**Levels, not models.** A prompt asks for a level (`level = "fast"` or `"default"`, `nm_ai::prompt::Level`), and each provider maps each level to one of its models (`AiSettings::model`): the prompts stay the same whatever the provider. `fast` left out takes the model of `default`. Claude, ChatGPT, Gemini and Mistral have default models (`AiProvider::default_models`, reviewed at each version); Ollama and OpenAI-compatible servers have none, since their models are what the user installed: until `default` is chosen, `ai_status` says `ai_model_unknown` and `ai_run` refuses before writing anything. The old key `model` of a prompt, an Anthropic id, still wins with Claude; with another provider it is ignored, and `ai_status` warns about it. The built-in sort of the Quarantine asks for `fast`.
+
+**Keys of before.** `ai.provider = "claude-code"` or `"anthropic-api"`, `ai.model` and `ai.claude_path` are still read, each with a warning that gives its new form; a new key written as well wins. The first change made through `config_set_ai` writes the new form and removes the old keys (`config_write::set_ai`).
+
+**What the file refuses.** An API key in `config.toml` (`ai.<provider>.key`) refuses the whole file, rather than leaving it in a repository with a warning; an address that is not `http` or `https`, or that holds a user name or password; a model id with a space. An `http` address to another machine is accepted, and said (`ai_url_in_clear`): the mail goes in clear text over the network.
+
+**Through the contract.** `config_set_ai` writes the keys asked for, and only the AI keys (`config_write::ai_keys`): a value equal to its default removes the key. It answers `ai_status`, which gives the provider in use, its access, route and models, whether a run can start (`reason`, `reason_code`, and `reason_why` for the app to say it in the user's language), the warnings, and every provider with its settings and whether this version runs each of its accesses (`route_available` in `nm-daemon/src/ai.rs`). `AiStatusChanged` follows any change of an `ai.` key, made by a client or by hand in the file.
+
+## Settings
+
+The AI tab of the Settings (⌘,, `Preferences/AIPane.swift`) shows the switch `ai.enabled`, the providers (those this version does not run are greyed out), the access of the provider in use, its program (access `cli`, with "Choose…"), its address and name (Ollama, OpenAI-compatible, with a warning under an address in clear text), the model of each level (empty: the provider's default), **Test**, a sentence on what the provider does with the mail with a link to its terms, and a button that opens the prompts folder (created when missing). Every change is sent at once, a text field on Return or when it is left (`AISettings`), through `config_set_ai`: the app never writes `config.toml`. **Test** calls `ai_status` with `check`, which asks the provider without sending anything of the user's. The tab reads `ai_status` again at each `AiStatusChanged`.
 
 ## Prompts
 
@@ -272,7 +306,9 @@ The rules are pure functions (`AI.swift`: the key answers, the hint, the cursor,
 ## From the terminal
 
 ```sh
-nicemailer ai status [--check]          # on or off, provider, model, ready; --check: claude's version and subscription
+nicemailer ai status [--check]          # on or off, provider, access, models, ready; --check: claude's version and subscription
+nicemailer ai provider set <provider> [--access cli|api] [--path …] [--url …] [--name …]   # "" for the default
+nicemailer ai model set <fast|default> <model> [--provider …]                           # "" for the default
 nicemailer ai prompts list [--screen compose|compose-selection|mail|selection|attachment] [--folder quarantine] [--lang fr]
 nicemailer ai prompts export [<id>…] [--dir …]   # copies of built-in prompts to start from; never overwrites
 nicemailer ai prompts check [<dir>]     # your prompt files checked without the core; status 1 if one is refused
@@ -292,7 +328,11 @@ Tried on 14 November 2026 with Claude Code 2.1.325, Claude Pro, `claude-haiku-5-
 | `cargo test -p nm-ai` (unit, `src/`) | The safety check (every way an announcement can fail), the reading of the stream, the fake provider |
 | `tests/fixtures.rs` | The recordings of the real binary (`tests/fixtures/claude-code/`, described in their README) show what they claim, and name no user or machine |
 | `tests/claude_code.rs` | The provider against a fake `claude`, a shell script that replays the recordings turn by turn and keeps what it read: the order probe, interrupt, message; a process announcing tools gets the probe only; not signed in is found before the content is sent; the safety options are passed; a timeout and a cancel kill the process group, grandchildren included; a missing binary |
-| `tests/catalog.rs` | Every built-in prompt loads without problem or warning, has English and French labels, and builds a system prompt for each variant; the menus of the spec; replacing, adding and disabling; a file refused alone; each rule refused with its line; keys shared across a screen; the hash, unchanged by comments, labels and key order, changed by the text, inputs or model |
+| `tests/catalog.rs` | Every built-in prompt loads without problem or warning, has English and French labels, and builds a system prompt for each variant; the menus of the spec; replacing, adding and disabling; a file refused alone; each rule refused with its line; keys shared across a screen; the hash, unchanged by comments, labels and key order, changed by the text, inputs, level or model; `level` read and refused when unknown |
+| `nm-engine` (`tests/config.rs`, `config_write.rs`) | The `[ai]` table and the tables of the providers: defaults, routes, addresses, models by level, an API key refusing the file, the keys of before read with their warning; `set_ai` keeps the rest of the file, removes a value back to its default, refuses any other key and an invalid value, and replaces the keys of before |
+| `nm-daemon` (`tests/ai_rpc.rs`) | `config_set_ai` and `ai_status` through the real core: the providers listed with their accesses, a route this version does not run refused before anything is written, an address in clear text warned about, `AiStatusChanged` after a change by a client and by hand; a run takes the model of its level, and is refused without one |
+| `AISettingsTests` (Swift) | The AI tab against a fake core: what it reads, what it writes (once per value, empty for the default), a refused change, Test, the address in clear text, the sentence on the data, the reasons said in the user's language |
+| `preferences-ai.uiscript` | The AI tab in the app (`UITests/README.md`) |
 | `nm-ai` (unit, `diff.rs`) | The word diff: order removed-then-added, both texts rebuilt, spacing alone not a change, no glued words, huge texts replaced whole |
 | `nm-core` (unit, `segments.rs`) | Replies, answers between quoted lines, signatures, forwards in English and French, Windows line ends; unchanged segments give the body back byte for byte, also on 3,000 random bodies made of every kind of line, none of whose segments holds a quoted line, a signature or a forwarded mail |
 | `nm-ai` (unit, `message.rs`) | The segments sent and read back; the tags hidden from the streamed text however the answer is cut, from 1 byte to whole; a `<` of the text kept; text outside the segments not shown |

@@ -207,6 +207,15 @@ enum UIScript {
         preferencesSetup = setup
     }
 
+    /// The model of the AI tab, once it appeared.
+    static private(set) weak var preferencesAI: AISettings?
+
+    /// Called by `AIPane` when it appears.
+    static func preferencesAIOpened(_ s: AISettings) {
+        guard isActive else { return }
+        preferencesAI = s
+    }
+
     /// The organizing of an account only looked at, once asked for.
     static private(set) weak var preferencesActivation: AccountActivation?
 
@@ -537,10 +546,18 @@ private final class Runner {
             UIScript.refusesDefaultMailApp = arg == "refuse"
             await model.makeDefaultMailApp()
         case "preferences":
-            // `preferences` opens them, `preferences close` closes them.
+            // `preferences` opens them, `preferences close` closes them,
+            // `preferences ai` opens them on the AI tab (or goes to it).
             if arg == "close" {
                 UIScript.closePreferences()
+            } else if arg == "ai" {
+                model.preferencesTab = .ai
+                UIScript.openPreferences()
+                if !(await waitUntil(seconds: 5, { UIScript.preferencesAI?.loaded == true })) {
+                    fail(lineNumber, line, "the Preferences did not load the AI settings")
+                }
             } else {
+                model.preferencesTab = .accounts
                 UIScript.openPreferences()
                 if !(await waitUntil(seconds: 5, { UIScript.preferencesList?.loaded == true })) {
                     fail(lineNumber, line, "the Preferences did not load their accounts")
@@ -900,8 +917,38 @@ private final class Runner {
         default:
             id = "\(parts[0])-\(parts[1])"
         }
-        guard await waitUntil(seconds: 3, { UIScript.frames[id] != nil }), let f = UIScript.frames[id] else { return nil }
+        guard await waitUntil(seconds: 3, { UIScript.frames[id] != nil }), var f = UIScript.frames[id] else { return nil }
+        if id.hasPrefix("prefs-"), await revealPreferencesTarget(id) { f = UIScript.frames[id] ?? f }
         return CGPoint(x: f.midX, y: f.midY)
+    }
+
+    /// A target of the Preferences laid out out of view (a long form, the
+    /// AI tab): scrolled into view as a user would, before it is clicked.
+    /// SwiftUI lays a form out in an `NSScrollView`; the target's frame is
+    /// in window coordinates, which `scrollToVisible` takes once converted
+    /// to the document's. Returns whether it scrolled.
+    func revealPreferencesTarget(_ id: String) async -> Bool {
+        guard let w = UIScript.preferencesWindow, let content = w.contentView, let f = UIScript.frames[id] else { return false }
+        let center = CGPoint(x: f.midX, y: f.midY)
+        // Every view of the window, depth first: a nested function may call
+        // itself, as here on each subview.
+        func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+        let scrolls = all(content).compactMap { $0 as? NSScrollView }.filter { $0.documentView != nil }
+        // The scroll view the target is in: its column, whatever its height.
+        guard let scroll = scrolls.first(where: { s in
+            let r = s.convert(s.bounds, to: nil)
+            return center.x >= r.minX && center.x <= r.maxX
+        }) else { return false }
+        let visible = scroll.convert(scroll.bounds, to: nil).insetBy(dx: 0, dy: 24)
+        if visible.contains(center) { return false }
+        guard let doc = scroll.documentView else { return false }
+        doc.scrollToVisible(doc.convert(f, from: nil).insetBy(dx: 0, dy: -60))
+        // The new frame comes with the next layout (`uiTarget`'s onChange).
+        _ = await waitUntil(seconds: 1) {
+            guard let now = UIScript.frames[id] else { return false }
+            return visible.contains(CGPoint(x: now.midX, y: now.midY))
+        }
+        return true
     }
 
     func snapEditor(_ name: String) async {
@@ -1644,7 +1691,7 @@ private final class Runner {
             "editor_messages": (m.editor as? EditorBridge).map { $0.received.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",") } ?? "",
             "editor_in_window": "\(controller.editorView.window != nil)",
         ]
-        return main.merging(preferencesState()) { $1 }
+        return main.merging(preferencesState()) { $1 }.merging(aiPreferencesState()) { $1 }
     }
 
     /// `title_controls_order`: the controls of the title line shown, from
@@ -1672,6 +1719,34 @@ private final class Runner {
     private static let titleControlName = ["folder_name": "folder", "show_all": "show_all", "pixels": "pixels",
         "unsubscribed": "unsubscribed", "reply_all": "reply_all", "reply_sender": "reply_sender",
         "forward": "forward", "unsubscribe": "unsubscribe", "flag": "flag", "text_or_html": "format"]
+
+    /// The AI tab's state (`UITests/README.md`): empty until it appeared.
+    func aiPreferencesState() -> [String: String] {
+        guard let ai = UIScript.preferencesAI, let s = ai.status else { return [:] }
+        let p = s.active
+        let test: String = switch ai.testResult {
+        case .ready(let t): "ready: \(t)"
+        case .failed(let t): "failed: \(t)"
+        case nil: ""
+        }
+        return [
+            "ai_enabled": "\(s.enabled)",
+            "ai_provider": s.provider,
+            "ai_access": s.access ?? "",
+            "ai_route": s.route,
+            "ai_models": "\(s.models.fast ?? ""),\(s.models.default ?? "")",
+            "ai_path": p?.path ?? "",
+            "ai_url": p?.url ?? "",
+            "ai_in_clear": "\(AISettings.inClear(p?.url ?? ""))",
+            "ai_ready": "\(s.ready)",
+            "ai_reason": AISettings.reasonText(s) ?? "",
+            "ai_test": test,
+            "ai_privacy": p.map(AISettings.privacy) ?? "",
+            "ai_error": ai.error ?? "",
+            "ai_prompts_opened": ai.openedPromptsFolder ?? "",
+            "prefs_tab": model.preferencesTab == .ai ? "ai" : "accounts",
+        ]
+    }
 
     /// The Preferences' fields (`UITests/README.md`): empty while closed.
     func preferencesState() -> [String: String] {

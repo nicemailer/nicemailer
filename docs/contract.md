@@ -160,7 +160,8 @@ A dedicated command prints readable output, asks for confirmation when needed an
 
 | Method | What it does | CLI |
 | --- | --- | --- |
-| `ai_status` | Whether the AI is on, the provider and model, whether a run can start, the problems of the prompt files. | `nicemailer ai status [--check]`: `--check` also asks the `claude` binary its version and subscription (`ai.md`). |
+| `ai_status` | Whether the AI is on; the provider in use, its access, its route and the model of each level; whether a run can start, or the reason and its code; warnings (an address in clear text, a prompt's `model` ignored); every provider with its settings, whether this version runs each of its accesses, and whether a key is saved (never the key); the prompts folder and the problems of the prompt files. | `nicemailer ai status [--check]`: `--check` also asks the `claude` binary its version and subscription (`ai.md`). |
+| `config_set_ai` | Writes AI settings in `config.toml`: `enabled`, `provider`, and for a provider `access`, `path`, `url`, `name`, `context`, `models.fast`, `models.default` (`null`: back to the default, the key removed). The rest of the file is kept as it is, comments included; the keys of before December 2026 are replaced by their new form. Refuses any other key, a value the file would refuse, and a `config.toml` refused as it is (`config_not_written`). Answers `ai_status`; `AiStatusChanged` follows. | `nicemailer ai provider set <provider> [--access cli\|api] [--path <binary>] [--url <address>] [--name <name>]`, `nicemailer ai model set <fast\|default> <model> [--provider <provider>]` |
 | `ai_list_prompts` | The prompts of one screen's AI menu, in a folder. For the compose screen, `reply: false` leaves out the prompts of a reply (translate it into the language of the mail received); the app passes it for a new mail or a forward. | `nicemailer ai prompts list [--screen compose] [--folder <role>] [--lang en] [--new-mail]` |
 | `ai_run` | Starts a run. Answers at once with its id. The text arrives through `AiDelta`, `AiDone` and `AiFailed` events. | `nicemailer ai run <prompt> --draft <id> [--variant <key>] [--lang en] [--apply] [--choice <n>]` streams the proposal as it comes. |
 | `ai_get_run` | The state and the proposal of a run. | Used by `ai run` once the run is done. |
@@ -303,11 +304,12 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `folder_missing` | `path` | no folder {path} |
 | `file_unreadable` | `path`, `system_text` | {path}: {system_text} |
 | `database_not_empty` | — | the database already holds mail |
-| `ai_disabled` | — | the AI assistance is off: set ai.enabled = true in config.toml |
-| `ai_provider_missing` | — | the claude binary was not found; install Claude Code or set ai.claude_path |
+| `ai_disabled` | — | the AI assistance is off: turn it on in Settings > AI, or set ai.enabled = true in config.toml |
+| `ai_provider_missing` | — | the claude binary was not found; install Claude Code or give its path in Settings > AI (ai.claude.path) |
 | `ai_not_logged_in` | — | Claude Code is not signed in; run `claude` in a terminal to sign in |
 | `ai_provider_unsafe` | `tools`, `mcp_servers` | the claude binary announced tools ({tools}) and MCP servers ({mcp_servers}); nothing was sent to it |
-| `ai_provider_unsupported` | `provider` | the {provider} provider is not available yet: set ai.provider = "claude-code" in config.toml |
+| `ai_provider_unsupported` | `provider` | {provider} is not available in this version of NiceMailer yet: choose another provider or access in Settings > AI (nicemailer ai provider set) |
+| `ai_model_unknown` | `provider` | no model is chosen for {provider}: choose one in Settings > AI (nicemailer ai model set default <model>) |
 | `ai_rate_limited` | — | the usage limit of the Claude subscription is reached |
 | `ai_timeout` | — | the AI did not answer in time |
 | `ai_invalid_output` | `detail` | the AI's answer could not be read: {detail} |

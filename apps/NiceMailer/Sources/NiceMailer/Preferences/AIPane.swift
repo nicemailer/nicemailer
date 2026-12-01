@@ -1,0 +1,536 @@
+import AppKit
+import SwiftUI
+
+// The AI tab of the Preferences (`specifications/ui.md`, "Préférences";
+// `specifications/ia.md`, section 3): the switch, the provider, its access
+// and connection, the model of each level, a test, what the provider does
+// with the mail, and the prompts folder.
+//
+// Everything goes through the core: `ai_status` reads, `config_set_ai`
+// writes `config.toml` (the app never writes the file itself), and
+// `AiStatusChanged` says when to read again, a change made by hand in the
+// file included.
+
+// MARK: - What the core says
+
+/// `ai_status`, as the tab reads it.
+struct AIStatus: Decodable, Equatable {
+    var enabled: Bool
+    var provider: String
+    var access: String?
+    var route: String
+    var models: AIModels
+    var ready: Bool
+    var reason: String?
+    var reasonCode: String?
+    var reasonWhy: TextMap?
+    var version: String?
+    var subscription: String?
+    var providers: [AIProviderInfo]
+    var promptsDir: String
+
+    /// The provider in use, as listed.
+    var active: AIProviderInfo? { providers.first { $0.id == provider } }
+}
+
+/// The model of each level (`ia.md`, section 3, "Modèle"). Swift note:
+/// `default` is a keyword; written in backquotes it can name a property.
+struct AIModels: Decodable, Equatable {
+    var fast: String?
+    var `default`: String?
+}
+
+/// An access of a provider: `cli` (the subscription) or `api` (a key), and
+/// whether this version runs it.
+struct AIAccessInfo: Decodable, Equatable {
+    var access: String
+    var route: String
+    var available: Bool
+}
+
+/// One provider of `ai_status`, with its settings.
+struct AIProviderInfo: Decodable, Equatable, Identifiable {
+    var id: String
+    var accesses: [AIAccessInfo]
+    var access: String?
+    var available: Bool
+    var path: String?
+    var url: String?
+    var name: String?
+    var context: Int?
+    var models: AIModels
+    var defaultModels: AIModels
+    var keySaved: Bool
+    var keyHint: String?
+}
+
+/// A JSON object whose values are read as text: the `why` of a reason,
+/// whose values may be strings, numbers or lists (`CoreReason`).
+struct TextMap: Decodable, Equatable {
+    var values: [String: String]
+
+    init(_ values: [String: String]) { self.values = values }
+
+    /// Swift note: a type decodes itself by hand when the JSON does not
+    /// fit plain properties; here each value is tried as each kind in turn.
+    init(from decoder: Decoder) throws {
+        struct Key: CodingKey {
+            var stringValue: String
+            var intValue: Int? { nil }
+            init(stringValue: String) { self.stringValue = stringValue }
+            init?(intValue: Int) { nil }
+        }
+        let c = try decoder.container(keyedBy: Key.self)
+        var out: [String: String] = [:]
+        for k in c.allKeys {
+            if let s = try? c.decode(String.self, forKey: k) { out[k.stringValue] = s }
+            else if let n = try? c.decode(Int.self, forKey: k) { out[k.stringValue] = String(n) }
+            else if let b = try? c.decode(Bool.self, forKey: k) { out[k.stringValue] = String(b) }
+            else if let l = try? c.decode([String].self, forKey: k) { out[k.stringValue] = l.joined(separator: ", ") }
+        }
+        values = out
+    }
+}
+
+// MARK: - The model of the tab
+
+/// The AI settings as the tab shows them, and the changes it asks the core
+/// for. Each change is applied at once, as in the Mac's own settings: there
+/// is no "Save" button.
+@Observable
+@MainActor
+final class AISettings {
+    private(set) var status: AIStatus?
+    /// Why the last change was refused, in the user's language.
+    private(set) var error: String?
+    /// The result of "Test", until the provider or its access changes.
+    private(set) var testResult: TestResult?
+    private(set) var testing = false
+    /// The prompts folder opened, in UI script mode (no Finder there).
+    private(set) var openedPromptsFolder: String?
+
+    enum TestResult: Equatable {
+        case ready(String)
+        case failed(String)
+    }
+
+    private let client: any CoreCalling
+
+    init(client: any CoreCalling) {
+        self.client = client
+    }
+
+    var loaded: Bool { status != nil }
+
+    func load() async {
+        do {
+            status = try await client.call("ai_status")
+        } catch {
+            self.error = AccountSetup.message(error)
+        }
+    }
+
+    /// Writes settings: each a key under `[ai]` and its value, `nil` for
+    /// the default (the key is then removed from the file).
+    func set(_ changes: [(key: String, value: Any?)]) async {
+        // Swift note: `NSNull()` is how a JSON `null` is written in the
+        // dictionaries sent to the core.
+        let list: [[String: Any]] = changes.map { ["key": $0.key, "value": $0.value ?? NSNull()] }
+        do {
+            status = try await client.call("config_set_ai", ["changes": list])
+            error = nil
+        } catch {
+            self.error = AccountSetup.message(error)
+        }
+    }
+
+    func setEnabled(_ on: Bool) async {
+        await set([("enabled", on)])
+    }
+
+    /// Makes `provider` the one in use; its settings, and the others', are
+    /// kept. A provider this version does not run is not chosen.
+    func choose(provider: AIProviderInfo) async {
+        guard Self.isAvailable(provider), provider.id != status?.provider else { return }
+        testResult = nil
+        await set([("provider", provider.id)])
+    }
+
+    /// The access of the provider in use: `cli` or `api`.
+    func choose(access: AIAccessInfo) async {
+        guard access.available, let p = status?.active, p.access != access.access else { return }
+        testResult = nil
+        await set([("\(p.id).access", access.access)])
+    }
+
+    /// A text setting of the provider in use (`path`, `url`, `name`,
+    /// `models.fast`, `models.default`): empty goes back to the default.
+    func setText(_ key: String, _ text: String) async {
+        guard let p = status?.active else { return }
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value != (Self.text(of: key, in: p) ?? "") else { return }
+        testResult = nil
+        await set([("\(p.id).\(key)", value.isEmpty ? nil : value)])
+    }
+
+    /// Asks the provider whether it answers, without sending anything of
+    /// the user's (`ai_status` with `check`).
+    func test() async {
+        testing = true
+        defer { testing = false }
+        do {
+            let s: AIStatus = try await client.call("ai_status", ["check": true])
+            status = s
+            testResult = Self.testResult(s)
+        } catch {
+            testResult = .failed(AccountSetup.message(error))
+        }
+    }
+
+    /// Opens the user's prompts folder in the Finder, created when missing
+    /// (the core does not create it: `ia.md`, section 4).
+    func openPromptsFolder() {
+        guard let dir = status?.promptsDir, !dir.isEmpty else { return }
+        let url = URL(fileURLWithPath: dir, isDirectory: true)
+        if UIScript.isActive {
+            // A scenario never brings the Finder to the front.
+            openedPromptsFolder = dir
+            return
+        }
+        do {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(url)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    // MARK: Pure functions, tested apart
+
+    /// The value of a text setting of `p`, as written in the file.
+    nonisolated static func text(of key: String, in p: AIProviderInfo) -> String? {
+        switch key {
+        case "path": p.path
+        case "url": p.url
+        case "name": p.name
+        case "models.fast": p.models.fast
+        case "models.default": p.models.default
+        default: nil
+        }
+    }
+
+    /// Whether this version runs the provider by at least one access.
+    nonisolated static func isAvailable(_ p: AIProviderInfo) -> Bool {
+        p.accesses.isEmpty ? p.available : p.accesses.contains(where: \.available)
+    }
+
+    /// The provider's name as the user knows it: OpenAI is "ChatGPT"; an
+    /// OpenAI-compatible server has the name the user gave it.
+    nonisolated static func name(_ p: AIProviderInfo) -> String {
+        switch p.id {
+        case "claude": "Claude"
+        case "openai": "ChatGPT"
+        case "gemini": "Gemini"
+        case "mistral": "Mistral"
+        case "ollama": "Ollama"
+        default: p.name ?? L("OpenAI-compatible")
+        }
+    }
+
+    /// Whether `url` sends mail in clear text to another machine: `http`
+    /// to a host that is not this Mac. The core says the same
+    /// (`nm_engine::config::ai_url_in_clear`); the tab says it under the
+    /// field as soon as the address is there.
+    nonisolated static func inClear(_ url: String) -> Bool {
+        let lower = url.trimmingCharacters(in: .whitespaces).lowercased()
+        guard lower.hasPrefix("http://") else { return false }
+        return !isLocal(lower)
+    }
+
+    /// Whether `url` names this Mac: `localhost`, `127.x.x.x`, `::1`.
+    nonisolated static func isLocal(_ url: String) -> Bool {
+        var rest = url.lowercased()
+        for scheme in ["http://", "https://"] where rest.hasPrefix(scheme) {
+            rest.removeFirst(scheme.count)
+        }
+        let authority = rest.split(whereSeparator: { "/?#".contains($0) }).first.map(String.init) ?? ""
+        let host: String
+        if authority.hasPrefix("[") {
+            host = String(authority.dropFirst().prefix { $0 != "]" })
+        } else {
+            host = String(authority.prefix { $0 != ":" })
+        }
+        if host == "localhost" || host == "::1" { return true }
+        let parts = host.split(separator: ".")
+        return parts.count == 4 && parts[0] == "127" && parts.allSatisfy { UInt8($0) != nil }
+    }
+
+    /// What the provider does with what is sent, in one neutral sentence
+    /// (`ui.md`, "Préférences", "Données"). Checked against the providers'
+    /// terms at each version.
+    nonisolated static func privacy(_ p: AIProviderInfo) -> String {
+        switch p.id {
+        case "claude": L("What you send goes to Anthropic, under the terms of your Claude plan or of your API account.")
+        case "openai": L("What you send goes to OpenAI, under the terms of your ChatGPT plan or of your API account.")
+        case "gemini": L("What you send goes to Google. With a free API key or a personal Google account, Google may use it to improve its products.")
+        case "mistral": L("What you send goes to Mistral AI, under the terms of your API account.")
+        default:
+            isLocal(p.url ?? "") ? L("Mail stays on this Mac.") : L("Mail goes to the server at this address, under its own terms.")
+        }
+    }
+
+    /// The page of the provider's terms, for the link under the sentence.
+    nonisolated static func termsURL(_ p: AIProviderInfo) -> URL? {
+        switch p.id {
+        case "claude": URL(string: "https://www.anthropic.com/legal/privacy")
+        case "openai": URL(string: "https://openai.com/policies/")
+        case "gemini": URL(string: "https://ai.google.dev/gemini-api/terms")
+        case "mistral": URL(string: "https://mistral.ai/terms")
+        default: nil
+        }
+    }
+
+    /// Why a run cannot start, in the user's language: the sentence of the
+    /// reason, else the core's English text.
+    nonisolated static func reasonText(_ s: AIStatus) -> String? {
+        guard !s.ready else { return nil }
+        return CoreReason.text(why: s.reasonWhy?.values, message: s.reason)
+    }
+
+    /// The line "Test" shows.
+    nonisolated static func testResult(_ s: AIStatus) -> TestResult {
+        // Ready but off: the provider answers, the switch is what stops.
+        if s.ready || s.reasonCode == "ai_disabled" {
+            let about = [s.version.map { "\(s.route) \($0)" }, s.subscription].compactMap { $0 }
+            return .ready(about.isEmpty ? L("Ready") : L("Ready · %@", about.joined(separator: ", ")))
+        }
+        return .failed(reasonText(s) ?? L("Not ready"))
+    }
+}
+
+// MARK: - The view
+
+/// The tab. Built like the accounts' pages: a grouped form of the Mac's
+/// standard controls.
+struct AIPane: View {
+    @Environment(AppModel.self) private var model
+    @State private var settings: AISettings
+
+    init(client: any CoreCalling) {
+        _settings = State(initialValue: AISettings(client: client))
+    }
+
+    var body: some View {
+        Form {
+            if let s = settings.status {
+                switchSection(s)
+                providerSection(s)
+                if let p = s.active {
+                    connectionSection(s, p)
+                    modelsSection(p)
+                    testSection(s)
+                    dataSection(p)
+                }
+                promptsSection
+            } else if let e = settings.error {
+                Text(e).foregroundStyle(.red).textSelection(.enabled)
+            } else {
+                Text(L("Connecting to the core…")).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .task {
+            await settings.load()
+            UIScript.preferencesAIOpened(settings)
+        }
+        // A setting changed elsewhere (the CLI, config.toml by hand): read
+        // again.
+        .onChange(of: model.aiSettingsRevision) { Task { await settings.load() } }
+    }
+
+    private func switchSection(_ s: AIStatus) -> some View {
+        Section {
+            // Swift note: `Binding(get:set:)` makes a two-way link from two
+            // closures: the toggle reads the core's state and writes
+            // through the core, never a copy of its own.
+            Toggle(L("Use AI"), isOn: Binding(get: { s.enabled }, set: { on in Task { await settings.setEnabled(on) } }))
+                .toggleStyle(.checkbox)
+                .uiTarget("prefs-ai-enabled")
+            Text(L("Nothing is sent without your action: each call starts from a command you run."))
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let e = settings.error {
+                Text(e).foregroundStyle(.red).textSelection(.enabled)
+            }
+        }
+    }
+
+    private func providerSection(_ s: AIStatus) -> some View {
+        Section(L("Provider")) {
+            ForEach(s.providers) { p in
+                let available = AISettings.isAvailable(p)
+                RadioRow(selected: p.id == s.provider, enabled: available) {
+                    Text(verbatim: AISettings.name(p))
+                    if !available {
+                        Text(L("Not available in this version yet")).foregroundStyle(.secondary)
+                    }
+                } action: {
+                    Task { await settings.choose(provider: p) }
+                }
+                .uiTarget("prefs-ai-provider-\(p.id)")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func connectionSection(_ s: AIStatus, _ p: AIProviderInfo) -> some View {
+        Section(L("Connection")) {
+            if p.accesses.count > 1 {
+                ForEach(p.accesses, id: \.access) { a in
+                    RadioRow(selected: a.access == p.access, enabled: a.available) {
+                        Text(a.access == "cli" ? L("Subscription, through its command-line tool") : L("API key"))
+                        if !a.available {
+                            Text(L("Not available in this version yet")).foregroundStyle(.secondary)
+                        }
+                    } action: {
+                        Task { await settings.choose(access: a) }
+                    }
+                    .uiTarget("prefs-ai-access-\(a.access)")
+                }
+            }
+            if p.access == "cli" {
+                CommittedField(label: L("Program"), prompt: L("Found automatically"), value: p.path ?? "", target: "prefs-ai-path") {
+                    await settings.setText("path", $0)
+                }
+                Button(L("Choose…")) { choosePath() }
+            }
+            if p.id == "openai-compatible" {
+                CommittedField(label: L("Name"), prompt: L("OpenAI-compatible"), value: p.name ?? "", target: "prefs-ai-name") {
+                    await settings.setText("name", $0)
+                }
+            }
+            if p.id == "ollama" || p.id == "openai-compatible" {
+                CommittedField(label: L("Address"), prompt: p.id == "ollama" ? "http://localhost:11434" : "http://localhost:1234/v1",
+                               value: p.url ?? "", target: "prefs-ai-url") {
+                    await settings.setText("url", $0)
+                }
+                if AISettings.inClear(p.url ?? "") {
+                    Label(L("Mail will go over the network in clear text."), systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                }
+            }
+        }
+    }
+
+    private func modelsSection(_ p: AIProviderInfo) -> some View {
+        Section {
+            CommittedField(label: L("Fast"), prompt: p.defaultModels.fast ?? p.models.default ?? L("The standard model"),
+                           value: p.models.fast ?? "", target: "prefs-ai-model-fast") {
+                await settings.setText("models.fast", $0)
+            }
+            CommittedField(label: L("Standard"), prompt: p.defaultModels.default ?? L("Required"),
+                           value: p.models.default ?? "", target: "prefs-ai-model-default") {
+                await settings.setText("models.default", $0)
+            }
+        } header: {
+            Text(L("Models"))
+        } footer: {
+            Text(L("Fast sorts the Quarantine; Standard does the rest. Left empty, the provider’s default."))
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private func testSection(_ s: AIStatus) -> some View {
+        Section {
+            HStack {
+                Button(L("Test")) { Task { await settings.test() } }
+                    .disabled(settings.testing)
+                    .uiTarget("prefs-ai-test")
+                if settings.testing { ProgressView().controlSize(.small) }
+                switch settings.testResult {
+                case .ready(let t): Label(t, systemImage: "checkmark.circle").foregroundStyle(.green)
+                case .failed(let t): Label(t, systemImage: "xmark.circle").foregroundStyle(.red)
+                case nil:
+                    if let r = AISettings.reasonText(s), s.reasonCode != "ai_disabled" {
+                        Text(r).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private func dataSection(_ p: AIProviderInfo) -> some View {
+        Section(L("Your data")) {
+            Text(AISettings.privacy(p)).fixedSize(horizontal: false, vertical: true)
+            if let url = AISettings.termsURL(p) {
+                Link(L("Read the provider’s terms"), destination: url)
+            }
+        }
+    }
+
+    private var promptsSection: some View {
+        Section(L("Prompts")) {
+            Button(L("Open the Prompts Folder")) { settings.openPromptsFolder() }
+                .uiTarget("prefs-ai-prompts")
+        }
+    }
+
+    /// The binary of the CLI, chosen in an open panel.
+    private func choosePath() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await settings.setText("path", url.path) }
+        }
+    }
+}
+
+/// One choice of a list, drawn as a radio button: each row is its own
+/// view, so a UI script can click it (a standard radio group is one view).
+private struct RadioRow<Label: View>: View {
+    let selected: Bool
+    let enabled: Bool
+    @ViewBuilder let label: () -> Label
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                label()
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// A text field whose value is sent when Return is pressed or the field is
+/// left, not at each key: the core writes `config.toml` at each change.
+private struct CommittedField: View {
+    let label: String
+    let prompt: String
+    let value: String
+    let target: String
+    let commit: (String) async -> Void
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField(label, text: $text, prompt: Text(verbatim: prompt))
+            .focused($focused)
+            .onSubmit { Task { await commit(text) } }
+            // Left without Return: sent too.
+            .onChange(of: focused) { _, now in if !now { Task { await commit(text) } } }
+            // The core's value, at first and when it changes elsewhere.
+            .onAppear { text = value }
+            .onChange(of: value) { _, v in text = v }
+            .uiTarget(target)
+    }
+}

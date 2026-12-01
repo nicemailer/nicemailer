@@ -58,11 +58,11 @@ use nm_ai::{AiError, AiRequest, Provider};
 use nm_api::reason;
 use nm_api::{
     AiActionView, AiApplyParams, AiAddressView, AiApplyResult, AiContactView, AiEventView, AiFile, AiPhoneView, AiDiffPiece, AiDismissSuggestionParams, AiSuggestionView, AiSuggestionsParams, AiListPromptsParams, AiPromptView, AiProposal, AiRunIdParams, AiRunParams,
-    AiRunResult, AiRunView, AiSegmentChange, AiStatusParams, AiStatusResult, AiVariantView, CommandResult, DraftView,
+    AiAccessView, AiModelsView, AiProviderView, AiRunResult, AiRunView, AiSegmentChange, AiStatusParams, AiStatusResult, AiVariantView, CommandResult, DraftView,
     Event, MessageView, RpcError, error_code,
 };
 use nm_core::{FolderRole, Source};
-use nm_engine::config::{AiProviderKind, AiSettings};
+use nm_engine::config::{AiLevel, AiProvider, AiRoute, AiSettings};
 use nm_store::ai_runs::{Decision, NewRun, NewSuggestion, RunDone, RunEnd};
 use nm_store::attachment_text::{Kind as FileKind, Unreadable};
 use nm_store::drafts::DraftEdit;
@@ -286,46 +286,193 @@ fn provider(core: &Core, s: &AiSettings) -> Result<Provider, AiError> {
         let fake = table.into_iter().fold(nm_ai::fake::Fake::new(), |f, (task, answer)| f.answer(&task, answer));
         return Ok(Provider::Fake(fake));
     }
-    match s.provider {
-        AiProviderKind::ClaudeCode => {
+    match s.route() {
+        AiRoute::ClaudeCode => {
             let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-            let binary = nm_ai::claude_code::find_binary(s.claude_path.as_deref(), &home).ok_or(AiError::ProviderMissing)?;
+            let binary = nm_ai::claude_code::find_binary(s.active().path.as_deref(), &home).ok_or(AiError::ProviderMissing)?;
             Ok(Provider::ClaudeCode(nm_ai::claude_code::ClaudeCode {
                 binary,
                 workdir: core.ai.workdir.clone(),
                 timeout: Duration::from_secs(s.timeout_secs),
             }))
         }
-        AiProviderKind::AnthropicApi => Err(AiError::BadInput(reason::AI_PROVIDER_UNSUPPORTED.with("provider", "anthropic-api"))),
+        route => Err(AiError::Unsupported { route: route.as_str().into() }),
     }
 }
 
-/// `ai_status`.
+/// Whether this version runs `route` (`ia.md`, section 14, step 10): the
+/// others are offered in the settings, greyed out, and refused by `ai_run`
+/// with `ai_provider_unsupported`.
+pub(crate) fn route_available(route: AiRoute) -> bool {
+    matches!(route, AiRoute::ClaudeCode)
+}
+
+/// The name of a provider as the app shows it, for the messages: "ChatGPT"
+/// for OpenAI, the name given to an OpenAI-compatible server.
+fn provider_name(s: &AiSettings, p: AiProvider) -> String {
+    match p {
+        AiProvider::Claude => "Claude".into(),
+        AiProvider::Openai => "ChatGPT".into(),
+        AiProvider::Gemini => "Gemini".into(),
+        AiProvider::Mistral => "Mistral".into(),
+        AiProvider::Ollama => "Ollama".into(),
+        AiProvider::OpenaiCompatible => s.of(p).name.clone().unwrap_or_else(|| "OpenAI-compatible".into()),
+    }
+}
+
+/// The model a run of `prompt` asks for (`ia.md`, section 3, "Modèle"):
+/// the model the provider in use gives to the prompt's level. The old key
+/// `model` of a prompt, an Anthropic id, wins with Claude only.
+fn model_for(prompt: &Prompt, s: &AiSettings) -> Result<String, AiError> {
+    if s.provider == AiProvider::Claude {
+        if let Some(m) = &prompt.model {
+            return Ok(m.clone());
+        }
+    }
+    let level = match prompt.level {
+        nm_ai::prompt::Level::Fast => AiLevel::Fast,
+        nm_ai::prompt::Level::Default => AiLevel::Default,
+    };
+    s.model(level).map(str::to_string).ok_or_else(|| AiError::NoModel { provider: provider_name(s, s.provider) })
+}
+
+/// What does not stop a run but deserves a word (`ia.md`, section 3, "État
+/// d'une voie"): an address in clear text to another machine, and the
+/// prompts whose `model` the provider in use ignores.
+fn status_warnings(s: &AiSettings, loaded: &Loaded) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(url) = s.active().url.as_deref().filter(|u| nm_engine::config::ai_url_in_clear(u)) {
+        out.push(format!(
+            "ai.{}.url ({url}) is http to another machine: mail goes over the network in clear text",
+            s.provider.as_str()
+        ));
+    }
+    if s.provider != AiProvider::Claude {
+        for p in loaded.catalog.prompts().iter().filter(|p| p.model.is_some()) {
+            out.push(format!(
+                "prompt {}: model is only read with Claude, ignored with {}; use level = \"fast\" or \"default\"",
+                p.id,
+                provider_name(s, s.provider)
+            ));
+        }
+    }
+    out
+}
+
+/// Each provider as the Preferences show it.
+fn provider_views(s: &AiSettings) -> Vec<AiProviderView> {
+    AiProvider::ALL
+        .into_iter()
+        .map(|p| {
+            let ps = s.of(p);
+            let d = p.default_models();
+            AiProviderView {
+                id: p.as_str().into(),
+                accesses: p
+                    .accesses()
+                    .iter()
+                    .map(|&a| {
+                        let route = AiRoute::of(p, Some(a));
+                        AiAccessView { access: a.as_str().into(), route: route.as_str().into(), available: route_available(route) }
+                    })
+                    .collect(),
+                access: ps.access.map(|a| a.as_str().into()),
+                available: route_available(AiRoute::of(p, ps.access)),
+                path: ps.path.as_ref().map(|p| p.display().to_string()),
+                url: ps.url.clone(),
+                name: ps.name.clone(),
+                context: ps.context,
+                models: AiModelsView { fast: ps.models.fast.clone(), default: ps.models.default.clone() },
+                default_models: AiModelsView { fast: d.fast, default: d.default },
+                // The keys come with the Keychain (`ia.md`, section 14,
+                // step 10.3).
+                key_saved: false,
+                key_hint: None,
+            }
+        })
+        .collect()
+}
+
+/// `config_set_ai` (`ia.md`, section 10): writes the AI settings asked for
+/// in `config.toml`, the rest of the file kept as it is, then applies the
+/// file at once, as `config_set_theme` does (the watch would too, a moment
+/// later). Answers `ai_status` as it now is.
+pub(crate) async fn config_set_ai(core: &Arc<Core>, p: nm_api::ConfigSetAiParams) -> Result<AiStatusResult, RpcError> {
+    use nm_engine::config_write::{AiChange, AiValue};
+    let not_written = |detail: String| RpcError::new(error_code::INVALID_PARAMS, reason::CONFIG_NOT_WRITTEN.with("detail", detail));
+    let mut changes = Vec::with_capacity(p.changes.len());
+    for c in p.changes {
+        let value = match c.value {
+            serde_json::Value::Null => None,
+            serde_json::Value::Bool(b) => Some(AiValue::Bool(b)),
+            serde_json::Value::Number(n) => Some(AiValue::Int(
+                n.as_i64().ok_or_else(|| not_written(format!("ai.{}: a whole number is expected", c.key)))?,
+            )),
+            serde_json::Value::String(s) => Some(AiValue::Str(s)),
+            _ => return Err(not_written(format!("ai.{}: a boolean, a number or a string is expected", c.key))),
+        };
+        changes.push(AiChange { key: c.key, value });
+    }
+    let path = core.engine.lock().unwrap().path().to_path_buf();
+    let core2 = core.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        nm_engine::config_write::update(&path, |text| nm_engine::config_write::set_ai(text, &changes))?;
+        crate::reload_config(&core2);
+        Ok(())
+    })
+    .await
+    .map_err(RpcError::internal)?
+    .map_err(not_written)?;
+    status(core, AiStatusParams::default()).await
+}
+
+/// `ai_status` (`ia.md`, section 3, "État d'une voie"): without `check`,
+/// only what is known without the network; with it, the route is asked
+/// too, without anything of the user's.
 pub(crate) async fn status(core: &Arc<Core>, p: AiStatusParams) -> Result<AiStatusResult, RpcError> {
     let s = settings(core);
     let loaded = core.ai.catalog();
     let mut out = AiStatusResult {
         enabled: s.enabled,
         provider: s.provider.as_str().into(),
-        model: s.model.clone(),
+        access: s.active().access.map(|a| a.as_str().into()),
+        route: s.route().as_str().into(),
+        model: s.model(AiLevel::Default).unwrap_or_default().into(),
+        models: AiModelsView {
+            fast: s.model(AiLevel::Fast).map(str::to_string),
+            default: s.model(AiLevel::Default).map(str::to_string),
+        },
+        warnings: status_warnings(&s, &loaded),
+        providers: provider_views(&s),
+        prompts_dir: core.ai.prompts_dir.display().to_string(),
         prompt_problems: loaded.problems.iter().map(|p| p.to_string()).collect(),
         prompt_warnings: loaded.warnings.iter().map(|p| p.to_string()).collect(),
         ..Default::default()
     };
+    let fail = |out: &mut AiStatusResult, e: AiError| {
+        out.reason = Some(e.to_string());
+        out.reason_code = Some(e.code().into());
+        out.reason_why = Some(e.why().data());
+    };
     match provider(core, &s) {
-        Err(e) => out.reason = Some(e.to_string()),
+        Err(e) => fail(&mut out, e),
+        Ok(_) if s.model(AiLevel::Default).is_none() => {
+            fail(&mut out, AiError::NoModel { provider: provider_name(&s, s.provider) })
+        }
         Ok(Provider::ClaudeCode(c)) if p.check => match c.status().await {
             Ok(st) => {
                 out.version = Some(st.version);
                 out.subscription = st.subscription;
                 out.ready = s.enabled;
             }
-            Err(e) => out.reason = Some(e.to_string()),
+            Err(e) => fail(&mut out, e),
         },
         Ok(_) => out.ready = s.enabled,
     }
     if !s.enabled && out.reason.is_none() {
-        out.reason = Some("the AI assistance is off: set ai.enabled = true in config.toml".into());
+        out.reason = Some(reason::AI_DISABLED.english.to_string());
+        out.reason_code = Some("ai_disabled".into());
+        out.reason_why = Some(nm_api::Why::from(reason::AI_DISABLED).data());
     }
     Ok(out)
 }
@@ -427,7 +574,7 @@ pub(crate) async fn run(core: &Arc<Core>, p: AiRunParams, source: Source) -> Res
     let request = AiRequest {
         system,
         message,
-        model: prompt.model.clone().unwrap_or_else(|| s.model.clone()),
+        model: model_for(&prompt, &s).map_err(ai_error)?,
         schema: prompt.output.schema(&[]),
         max_output_tokens: prompt.max_output_tokens,
     };
@@ -804,7 +951,7 @@ async fn run_selection(
     }
     let targets = role.move_targets();
     let provider = provider(core, s).map_err(ai_error)?;
-    let model = prompt.model.clone().unwrap_or_else(|| s.model.clone());
+    let model = model_for(&prompt, s).map_err(ai_error)?;
     let ids = threads.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ");
     let input = format!("{system}\n\n[conversations, sent in batches of {}: {ids}]", s.batch_size);
     let target_json = serde_json::json!({ "threads": threads, "folder": role.as_str() }).to_string();

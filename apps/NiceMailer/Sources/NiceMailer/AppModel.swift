@@ -261,6 +261,12 @@ final class AppModel {
     /// (`AccountChanged`, `AccountError`, `ConfigChanged`): the account list
     /// of the Preferences reads it again.
     private(set) var accountsRevision = 0
+    /// Goes up each time the core announces that an AI setting or key
+    /// changed (`AiStatusChanged`): the AI tab of the Preferences reads
+    /// `ai_status` again.
+    private(set) var aiSettingsRevision = 0
+    /// The tab the Preferences show.
+    var preferencesTab: PreferencesTab = .accounts
     /// The accounts that cannot connect, said in the top bar of the window
     /// (`AppModel+Accounts.swift`).
     var accountAlerts: [AccountAlert] = []
@@ -1264,6 +1270,7 @@ final class AppModel {
             // a change of the settings, the keys or the theme, which have
             // no list to reload: they are read again.
             Task { await aiResync() }
+            aiSettingsRevision += 1
             Task {
                 await loadUISettings()
                 await loadKeymap()
@@ -1290,6 +1297,9 @@ final class AppModel {
             return
         case "KeymapChanged":
             Task { await loadKeymap() }
+            return
+        case "AiStatusChanged":
+            aiSettingsRevision += 1
             return
         case "ThemeChanged":
             Task { await loadTheme() }

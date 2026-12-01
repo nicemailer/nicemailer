@@ -9,7 +9,7 @@ input = ["selection.items", "targets"]
 output = "targets"
 folders = ["quarantine"]
 unmarked = "folder"
-model = "claude-haiku-5-5"
+level = "fast"                 # the model of the provider for quick work
 
 system = """
 You help the user sort mail from unknown senders. For each conversation, suggest one target among the

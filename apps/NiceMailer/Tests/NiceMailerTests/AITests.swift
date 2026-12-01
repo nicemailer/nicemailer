@@ -333,7 +333,7 @@ struct AIRulesTests {
     /// message; the provider's own text is cited.
     @Test func errorsAreSaidInTheAppsLanguage() {
         #expect(AI.errorFlash(CoreClient.RPCError(code: AIError.disabled, message: "x", data: ["reason": "ai_disabled"]))
-            == L("The AI is off: set ai.enabled = true in config.toml"))
+            == L("The AI is off: turn it on in Settings > AI"))
         #expect(AI.errorFlash(CoreClient.RPCError(code: ComposeError.revisionConflict, message: "x", data: ["reason": "ai_draft_changed"]))
             == L("The reply changed since the AI read it: run it again"))
         #expect(AI.errorFlash(CoreClient.RPCError(code: AIError.ai, message: "x", data: ["reason": "ai_not_logged_in", "code": "ai_not_logged_in"]))
@@ -965,7 +965,7 @@ final class AIControllerTests {
         ai.enabled = false
         await reply()
         press("ctrl-i")
-        _ = await eventually { self.model.flash == L("The AI is off: set ai.enabled = true in config.toml") }
+        _ = await eventually { self.model.flash == L("The AI is off: turn it on in Settings > AI") }
         #expect(!paletteOpen)
         #expect(core.calls("ai_list_prompts").isEmpty)
     }

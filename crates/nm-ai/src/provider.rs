@@ -62,8 +62,16 @@ pub struct AiOutcome {
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum AiError {
     /// No `claude` binary where we looked.
-    #[error("the claude binary was not found; install Claude Code or set ai.claude_path")]
+    #[error("the claude binary was not found; install Claude Code or give its path in Settings > AI (ai.claude.path)")]
     ProviderMissing,
+    /// A route this version does not run yet, or whose CLI did not pass
+    /// its phase 0 (`ia.md`, section 3, "Voies par un CLI").
+    #[error("{route} is not available in this version of NiceMailer yet")]
+    Unsupported { route: String },
+    /// No model chosen for the level asked for: Ollama and OpenAI-compatible
+    /// servers have none by default.
+    #[error("no model is chosen for {provider}")]
+    NoModel { provider: String },
     /// Claude Code is installed but not signed in.
     #[error("Claude Code is not signed in; run `claude` in a terminal to sign in")]
     NotLoggedIn,
@@ -104,6 +112,8 @@ impl AiError {
     pub fn code(&self) -> &'static str {
         match self {
             AiError::ProviderMissing => "ai_provider_missing",
+            AiError::Unsupported { .. } => "ai_provider_unsupported",
+            AiError::NoModel { .. } => "ai_model_unknown",
             AiError::NotLoggedIn => "ai_not_logged_in",
             AiError::ProviderUnsafe { .. } => "ai_provider_unsafe",
             AiError::RateLimited { .. } => "ai_rate_limited",
@@ -121,6 +131,8 @@ impl AiError {
         use nm_api::reason as r;
         match self {
             AiError::ProviderMissing => r::AI_PROVIDER_MISSING.into(),
+            AiError::Unsupported { route } => r::AI_PROVIDER_UNSUPPORTED.with("provider", route.as_str()),
+            AiError::NoModel { provider } => r::AI_MODEL_UNKNOWN.with("provider", provider.as_str()),
             AiError::NotLoggedIn => r::AI_NOT_LOGGED_IN.into(),
             AiError::ProviderUnsafe { tools, mcp_servers } => {
                 r::AI_PROVIDER_UNSAFE.with("tools", tools.clone()).with("mcp_servers", mcp_servers.clone())
