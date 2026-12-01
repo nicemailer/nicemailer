@@ -4,6 +4,9 @@
 # the line, ⌫ taking the last address back, a pasted list, the Bcc button and ⌥⌘B, the
 # subject, a click on a line; kept in the draft (Escape, then `r`), sent.
 expect folder = Inbox
+# The mail under the cursor open in the reader before `r`: sent sooner,
+# under load, `r` finds no mail to answer.
+expect reader_is_selected = true
 key r
 expect composing = true
 expect compose_focus = body

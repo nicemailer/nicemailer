@@ -5,6 +5,9 @@
 # A forward proposed shows the files of the mail before they are copied,
 # and keeps them once written.
 expect folder = Inbox
+# The mail under the cursor open in the reader before `r`: sent sooner,
+# under load, `r` finds no mail to answer.
+expect reader_is_selected = true
 key r
 expect composing = true
 expect compose_written = false
