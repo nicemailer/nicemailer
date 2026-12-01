@@ -18,6 +18,8 @@ The app applies a change of the file at once (`config_status` gives it, `ConfigC
 
 The keys of the app are commands in this window only. In the Preferences, the open and save panels and any other window, they go to that window: a letter typed in a field is text (`Interface/KeyRouting.swift`).
 
+In the menu bar, **Help > NiceMailer Help** opens the online documentation in the default browser (`OnlineHelp`): `https://nicemailer.org/fr/docs/` when the interface is in French, `https://nicemailer.org/docs/` otherwise.
+
 ## Accounts and the unified view "all"
 
 With several accounts, the app opens on **all**, the unified view: each folder (Inbox, Archive, Todo…) gathers the folders of the same role in every account, with their unread counts added up, and lists their mails together, newest first. Choose another view with `@` (or a click on the account in the status bar or on the title of the folder column): **all** comes first, then each account. Each row shows its unread count at the right end, as in the `;` menu. Changing view keeps the folder role (Archive to Archive), or falls back to the Inbox. With a single account there is nothing to choose: the account block leaves the status bar, `@` and a click on the title of the folder column do nothing, and the help leaves the key out.

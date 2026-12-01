@@ -17,6 +17,7 @@ How to write it:
 ### Added
 
 - **Layout:** In the three-column mail view (`v3`), drag the separator beside the folder list to resize the folder column; its width is remembered across launches, and `v r` resets it along with the mail list.
+- **Help:** **Help > NiceMailer Help** opens the online documentation in your default browser (in French when the app runs in French, in English otherwise).
 
 ### Fixed
 

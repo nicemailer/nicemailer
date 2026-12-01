@@ -151,8 +151,9 @@ enum UIScript {
         guard let path, !started else { return }
         started = true
         // Opening a file would launch an app on the user's screen: only
-        // record its name.
+        // record its name. Same for Help > NiceMailer Help (`OnlineHelp`).
         model.openFile = { openedFile = $0.isFileURL ? $0.lastPathComponent : $0.absoluteString }
+        OnlineHelp.open = { openedFile = $0.absoluteString }
         // Confirming a call would drive the user's notifications and call
         // through their iPhone: the URL is opened (recorded, above) and the
         // confirmation only recorded.
@@ -569,6 +570,16 @@ private final class Runner {
                 return
             }
             item.action()
+        case "menuitem":
+            // `menuitem <title>`: invokes an item of `NSApp.mainMenu` by its
+            // exact title (e.g. `menuitem NiceMailer Help`), without opening
+            // the menu visually. Waits for SwiftUI to build the menu bar.
+            var fired = false
+            _ = await waitUntil(seconds: 5) {
+                fired = Self.performMenuItem(titled: arg, in: NSApp.mainMenu)
+                return fired
+            }
+            if !fired { fail(lineNumber, line, "menu item not found: \(arg)") }
         case "hover":
             guard let point = await locate(arg) else {
                 fail(lineNumber, line, "target not found")
@@ -866,6 +877,21 @@ private final class Runner {
             try? await Task.sleep(for: .milliseconds(100))
         }
         return nil
+    }
+
+    /// Finds the first menu item titled `title` in `menu` (updating lazy
+    /// SwiftUI submenus on the way) and invokes its action.
+    private static func performMenuItem(titled title: String, in menu: NSMenu?) -> Bool {
+        guard let menu else { return false }
+        menu.update()
+        for (i, item) in menu.items.enumerated() {
+            if item.title == title, item.submenu == nil {
+                menu.performActionForItem(at: i)
+                return true
+            }
+            if performMenuItem(titled: title, in: item.submenu) { return true }
+        }
+        return false
     }
 
     /// Frame of a target already located (`locate`), by the same id.

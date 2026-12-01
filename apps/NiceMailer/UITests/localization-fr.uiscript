@@ -36,3 +36,6 @@ expect choice = Supprimer le tag Urgent (retiré de 1 mail) ?
 snap plural
 key esc
 expect choice =
+# Aide > Aide NiceMailer opens the French documentation in the default browser.
+menuitem Aide NiceMailer
+expect opened_file = https://nicemailer.org/fr/docs/

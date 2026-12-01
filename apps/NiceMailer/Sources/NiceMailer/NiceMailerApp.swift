@@ -126,6 +126,12 @@ struct NiceMailerApp: App {
                 Button(L("Actual Size")) { model.changeTextSize(.reset) }
                     .keyboardShortcut(model.keymap.shortcut(.textReset))
             }
+            // Replaces macOS's default Help Viewer item (no Apple Help Book)
+            // with the online documentation in the user's default browser
+            // (`OnlineHelp`: French for French interfaces, English otherwise).
+            CommandGroup(replacing: .help) {
+                Button(L("NiceMailer Help")) { OnlineHelp.openDocumentation() }
+            }
         }
         // The Preferences (`PreferencesView`): SwiftUI adds "Settings…"
         // (⌘,) to the app menu, named as the system names it ("Réglages…"
