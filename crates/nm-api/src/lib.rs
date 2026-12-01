@@ -4906,6 +4906,11 @@ pub struct AiProviderView {
     pub access: Option<String>,
     /// Whether this version runs the route of the access chosen.
     pub available: bool,
+    /// Whether it could be used as it is set, were it chosen: its route
+    /// runs, its key is saved (or its binary found, its address given), a
+    /// model is chosen. What the Settings mark in the list of providers.
+    #[serde(default)]
+    pub configured: bool,
     /// Access `cli`: the binary written in the file, absent when searched.
     pub path: Option<String>,
     /// Ollama, OpenAI-compatible: the server's address.

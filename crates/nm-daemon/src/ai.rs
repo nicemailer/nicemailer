@@ -293,24 +293,31 @@ fn fake_provider() -> Option<Result<Provider, AiError>> {
 /// this version does not run, a `claude` binary not found, no key saved, no
 /// model chosen. `hints` are the providers with a key saved.
 fn route_problem(s: &AiSettings, hints: &HashMap<AiProvider, String>) -> Option<AiError> {
-    let route = s.route();
+    provider_problem(s, s.provider, hints)
+}
+
+/// The same for any provider, as if it were chosen: what makes it
+/// "configured" in the list of the Settings.
+fn provider_problem(s: &AiSettings, provider: AiProvider, hints: &HashMap<AiProvider, String>) -> Option<AiError> {
+    let ps = s.of(provider);
+    let route = AiRoute::of(provider, ps.access);
     if !route_available(route) {
         return Some(AiError::Unsupported { route: route.as_str().into() });
     }
     if route == AiRoute::ClaudeCode {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        if nm_ai::claude_code::find_binary(s.active().path.as_deref(), &home).is_none() {
+        if nm_ai::claude_code::find_binary(ps.path.as_deref(), &home).is_none() {
             return Some(AiError::ProviderMissing);
         }
     }
-    if !route.is_cli() && s.provider.takes_key() && s.provider != AiProvider::OpenaiCompatible && !hints.contains_key(&s.provider) {
-        return Some(AiError::KeyMissing { provider: provider_name(s, s.provider) });
+    if !route.is_cli() && provider.takes_key() && provider != AiProvider::OpenaiCompatible && !hints.contains_key(&provider) {
+        return Some(AiError::KeyMissing { provider: provider_name(s, provider) });
     }
-    if s.provider == AiProvider::OpenaiCompatible && s.active().url.is_none() {
+    if provider == AiProvider::OpenaiCompatible && ps.url.is_none() {
         return Some(AiError::Unreachable("no address is given for the server: set it in Settings > AI".into()));
     }
-    if s.model(AiLevel::Default).is_none() {
-        return Some(AiError::NoModel { provider: provider_name(s, s.provider) });
+    if ps.models.default.is_none() {
+        return Some(AiError::NoModel { provider: provider_name(s, provider) });
     }
     None
 }
@@ -478,6 +485,7 @@ fn provider_views(s: &AiSettings, hints: &HashMap<AiProvider, String>) -> Vec<Ai
                     .collect(),
                 access: ps.access.map(|a| a.as_str().into()),
                 available: route_available(AiRoute::of(p, ps.access)),
+                configured: provider_problem(s, p, hints).is_none(),
                 path: ps.path.as_ref().map(|p| p.display().to_string()),
                 url: ps.url.clone(),
                 name: ps.name.clone(),

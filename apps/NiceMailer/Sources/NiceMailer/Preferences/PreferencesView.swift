@@ -26,18 +26,23 @@ struct PreferencesView: View {
         Group {
             if let core = model.accountsCore {
                 TabView(selection: $m.preferencesTab) {
-                    // A new connection (the core restarted) makes new
-                    // panes: the old ones would keep calling a closed
-                    // socket.
+                    // The window's title follows the tab shown.
                     AccountsPane(client: core)
-                        .id(ObjectIdentifier(core))
+                        .navigationTitle(L("Accounts"))
                         .tabItem { Label(L("Accounts"), systemImage: "person.crop.circle") }
                         .tag(PreferencesTab.accounts)
+                    // The icon of the AI block of the status bar.
                     AIPane(client: core)
-                        .id(ObjectIdentifier(core))
+                        .navigationTitle(L("AI"))
                         .tabItem { Label(L("AI"), systemImage: "sparkles") }
                         .tag(PreferencesTab.ai)
                 }
+                // A new connection (the core restarted) makes new panes:
+                // the old ones would keep calling a closed socket. The
+                // identity is the whole `TabView`'s: given to each pane, the
+                // same identity made the two tabs one for SwiftUI, which
+                // showed the first one's title and icon on both.
+                .id(ObjectIdentifier(core))
             } else {
                 Text(L("Connecting to the core…"))
                     .foregroundStyle(.secondary)

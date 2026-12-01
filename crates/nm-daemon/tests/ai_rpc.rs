@@ -1317,7 +1317,11 @@ fn an_api_key_is_saved_and_never_given_back() {
     c.call("subscribe", json!({})).unwrap();
     c.clear_events();
 
+    // Not configured without its key; Ollama not without a model chosen.
+    let before = c.call("ai_status", json!({})).unwrap();
+    assert_eq!((before["providers"][3]["configured"].clone(), before["providers"][4]["configured"].clone()), (json!(false), json!(false)));
     let s = c.call("set_ai_key", json!({"provider": "mistral", "key": "  example-mistral-key-0000-a1b2\n"})).unwrap();
+    assert_eq!(s["providers"][3]["configured"], json!(true), "Mistral configured once its key is saved");
     c.event("AiStatusChanged", 10);
     let mistral = s["providers"].as_array().unwrap().iter().find(|p| p["id"] == "mistral").unwrap().clone();
     assert_eq!((mistral["key_saved"].clone(), mistral["key_hint"].clone()), (json!(true), json!("a1b2")));

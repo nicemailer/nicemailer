@@ -13,9 +13,16 @@ expect ai_access = cli
 expect ai_route = claude-code
 expect ai_models = claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5
 expect ai_privacy ~ Anthropic
+# Claude: by its subscription or by a key, a choice; its subscription can
+# be tested as it is.
+expect ai_access_rows = cli,api
+expect ai_test_shown = true
 # Without a key, Claude cannot be asked its models: those by default, in
 # the menus next to the fields.
 expect ai_model_choices = defaults: claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5
+# The menu of providers says which are configured: none of the providers
+# by key has one here, and Ollama has no model chosen.
+expect ai_provider_choices ~ openai:not,gemini:not,mistral:not,ollama:not,openai-compatible:not
 snap preferences-ai
 
 # The switch.
@@ -25,7 +32,7 @@ expect ai_error =
 
 # Ollama: no key, an address; on this Mac, the mail stays here; on another
 # machine in http, the tab says the mail goes in clear text.
-click prefs:ai-provider-ollama
+select prefs:ai-provider Ollama
 expect ai_provider = ollama
 expect ai_url = http://localhost:11434
 expect ai_privacy = Mail stays on this Mac.
@@ -40,15 +47,15 @@ expect ai_in_clear = true
 expect ai_privacy ~ the server at this address
 snap preferences-ai-ollama
 
-# ChatGPT: by a key, which is missing; its subscription waits for a later
-# version and cannot be chosen.
-click prefs:ai-provider-openai
+# ChatGPT: by a key only (its subscription cannot be run safely): no
+# choice of access, the key's field alone, and no Test until a key is
+# typed.
+select prefs:ai-provider ChatGPT
 expect ai_provider = openai
 expect ai_access = api
-expect ai_reason ~ No API key is saved for ChatGPT
-click prefs:ai-access-cli
-expect ai_access = api
-click prefs:ai-provider-claude
+expect ai_access_rows =
+expect ai_test_shown = false
+select prefs:ai-provider Claude
 expect ai_provider = claude
 
 # Claude by an API key: no key saved, which is said; then back to the

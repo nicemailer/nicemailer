@@ -85,7 +85,8 @@ struct AISettingsTests {
                     "path": s.text["\(id).path"] ?? NSNull(), "url": s.text["\(id).url"] ?? (id == "ollama" ? "http://localhost:11434" : NSNull()),
                     "name": NSNull(), "context": NSNull(), "models": models,
                     "default_models": id == "claude" ? ["fast": "claude-haiku-5-5", "default": "claude-sonnet-5-5", "high": "claude-opus-5-5"] : ["fast": NSNull(), "default": NSNull(), "high": NSNull()],
-                    "key_saved": s.keys[id] != nil, "key_hint": s.keys[id] ?? NSNull()]
+                    "key_saved": s.keys[id] != nil, "key_hint": s.keys[id] ?? NSNull(),
+                    "configured": id == "claude" || s.keys[id] != nil]
         }
         let ready = s.enabled && s.provider == "claude"
         var out: [String: Any] = [
@@ -255,6 +256,54 @@ struct AISettingsTests {
         await settings.setText("models.high", "claude-fable-5-2")
         #expect(written().last == "claude.models.high=claude-fable-5-2")
         #expect(settings.status?.active?.models.high == "claude-fable-5-2")
+    }
+
+    /// The menu of providers marks those configured.
+    @Test func theMenuOfProvidersSaysWhichAreConfigured() async {
+        await settings.load()
+        let ps = try! #require(settings.status?.providers)
+        #expect(AISettings.choiceLabel(ps[0]) == "Claude — " + L("configured"))
+        #expect(AISettings.choiceSymbol(ps[0]) == "checkmark.circle.fill")
+        #expect(AISettings.choiceLabel(ps[1]) == "ChatGPT — " + L("not configured"))
+        #expect(AISettings.choiceSymbol(ps[1]) == "circle.dashed")
+        // Its key saved (by the CLI, say), Mistral is, at the next reading.
+        state.keys["mistral"] = "0000"
+        await settings.load()
+        #expect(settings.status?.providers[3].configured == true)
+        #expect(AISettings.choiceSymbol(try! #require(settings.status?.providers[3])) == "checkmark.circle.fill")
+    }
+
+    /// "Test" saves the key typed first; without one, it tests as it is.
+    @Test func testSavesTheKeyTypedFirst() async {
+        state.access["claude"] = "api"
+        await settings.load()
+        settings.draftKey = "sk-example-0000-a1b2"
+        await settings.testOrSaveKey()
+        #expect(core.calls("set_ai_key").count == 1)
+        #expect(settings.draftKey.isEmpty && settings.testResult != nil)
+        await settings.testOrSaveKey()
+        #expect(core.calls("set_ai_key").count == 1, "nothing typed: tested, not saved again")
+    }
+
+    @Test func testShowsOnceThereIsSomethingToTest() {
+        func p(_ id: String, access: String?, saved: Bool, accesses: [AIAccessInfo] = []) -> AIProviderInfo {
+            AIProviderInfo(id: id, accesses: accesses, access: access, available: true, path: nil, url: nil, name: nil, context: nil,
+                           models: AIModels(), defaultModels: AIModels(), keySaved: saved, keyHint: nil)
+        }
+        #expect(!AISettings.showsTest(p("mistral", access: "api", saved: false), draftKey: " "))
+        #expect(AISettings.showsTest(p("mistral", access: "api", saved: false), draftKey: "k"))
+        #expect(AISettings.showsTest(p("mistral", access: "api", saved: true), draftKey: ""))
+        #expect(AISettings.showsTest(p("claude", access: "cli", saved: false), draftKey: ""))
+        #expect(AISettings.showsTest(p("ollama", access: nil, saved: false), draftKey: ""))
+        #expect(AISettings.showsTest(p("openai-compatible", access: nil, saved: false), draftKey: ""))
+        // The accesses offered: those this version runs, a choice only when
+        // there are two, or when the settings name one no longer offered.
+        let cli = AIAccessInfo(access: "cli", route: "codex", available: false)
+        let api = AIAccessInfo(access: "api", route: "openai-api", available: true)
+        #expect(AISettings.accessRows(p("openai", access: "api", saved: false, accesses: [cli, api])).isEmpty)
+        #expect(AISettings.accessRows(p("openai", access: "cli", saved: false, accesses: [cli, api])).map(\.access) == ["api"])
+        let claudeCli = AIAccessInfo(access: "cli", route: "claude-code", available: true)
+        #expect(AISettings.accessRows(p("claude", access: "cli", saved: false, accesses: [claudeCli, api])).count == 2)
     }
 
     @Test func theTestOfAProviderThatAnswersButIsOffSaysReady() {

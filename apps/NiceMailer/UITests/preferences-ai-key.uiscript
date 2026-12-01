@@ -11,24 +11,28 @@ expect ai_access = api
 expect ai_key = none
 snap preferences-ai-key
 
-# Saved on Return, then tested at once (Mistral is not run by this version:
-# the test says so).
+# No Test while there is nothing to test; it shows as soon as a key is
+# typed, and saves it before testing it.
+expect ai_test_shown = false
 click prefs:ai-key
 type example-mistral-key-0000-a1b2
-key ret
+expect ai_test_shown = true
+snap preferences-ai-key-typed
+click prefs:ai-test
 expect ai_key = saved a1b2
 expect ai_key_calls = provider=mistral key=set
-expect ai_test ~ failed
+expect ai_test_shown = true
 snap preferences-ai-key-saved
 
-# Replaced: the field again, the new key's last characters.
+# Replaced: the field again; Return saves too.
 click prefs:ai-key-replace
 click prefs:ai-key
 type example-mistral-key-1111-c3d4
 key ret
 expect ai_key = saved c3d4
 
-# Removed: the field again.
+# Removed: the field again, and no Test.
 click prefs:ai-key-remove
 expect ai_key = none
+expect ai_test_shown = false
 expect ai_key_calls = provider=mistral key=set | provider=mistral key=set | provider=mistral key=removed

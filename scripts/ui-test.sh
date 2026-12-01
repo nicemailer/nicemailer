@@ -99,6 +99,15 @@ PYEOF
     else
         unset NICEMAILER_FAKE_AI
     fi
+    # A keychain of the scenario's own, never the login keychain of the
+    # Mac: a password or an API key saved there (`ai:openai`…) must neither
+    # change what a scenario sees nor be used by it. Created unlocked, with
+    # no timeout; `security create-keychain` does not add it to the user's
+    # search list. Every process of the scenario (core, CLI, app) uses it.
+    export NICEMAILER_KEYCHAIN="$dir/test.keychain-db"
+    /usr/bin/security create-keychain -p test "$NICEMAILER_KEYCHAIN" >/dev/null
+    /usr/bin/security unlock-keychain -p test "$NICEMAILER_KEYCHAIN" >/dev/null
+    /usr/bin/security set-keychain-settings "$NICEMAILER_KEYCHAIN" >/dev/null
     # No request leaves the machine (one-click unsubscribe).
     NICEMAILER_DATA_DIR="$dir" NICEMAILER_CONFIG="$dir/config.toml" NICEMAILER_FAKE_NETWORK=1 "$CORE" 2>"$dir/core.log" &
     # Mailboxes for "Change Mailbox…" (mailbox.uiscript): one of an earlier

@@ -63,6 +63,11 @@ struct AIProviderInfo: Decodable, Equatable, Identifiable {
     var defaultModels: AIModels
     var keySaved: Bool
     var keyHint: String?
+    /// Whether it could be used as it is set, were it chosen (its key
+    /// saved, its binary found, a model chosen): the mark of the list.
+    /// Swift note: optional, so that an answer of an older core, without
+    /// the field, still decodes.
+    var configured: Bool?
 }
 
 /// `ai_models`: the models a provider offers, or its models by default
@@ -121,6 +126,12 @@ final class AISettings {
     /// The models of the provider in use, for the menus next to the model
     /// fields; `nil` until read, and when they cannot be.
     private(set) var models: AIModelList?
+    /// The API key being typed, not saved yet: the field and "Test" share
+    /// it, so that "Test" saves it first. Never written anywhere but to the
+    /// core, by `saveKey`.
+    var draftKey = ""
+    /// "Replace…" shows the field again over a saved key.
+    var replacingKey = false
     /// The prompts folder opened, in UI script mode (no Finder there).
     private(set) var openedPromptsFolder: String?
 
@@ -184,6 +195,9 @@ final class AISettings {
     func choose(provider: AIProviderInfo) async {
         guard Self.isAvailable(provider), provider.id != status?.provider else { return }
         testResult = nil
+        // A key typed for the other provider is not this one's.
+        draftKey = ""
+        replacingKey = false
         models = nil
         await set([("provider", provider.id)])
         await loadModels()
@@ -224,6 +238,17 @@ final class AISettings {
         await test()
         await loadModels()
         return true
+    }
+
+    /// "Test", and Return in the key's field: the key typed is saved first
+    /// (which tests it); without one, the provider is tested as it is set.
+    func testOrSaveKey() async {
+        if draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            await test()
+        } else if await saveKey(draftKey) {
+            draftKey = ""
+            replacingKey = false
+        }
     }
 
     /// Removes the API key of the provider in use from the Keychain.
@@ -284,6 +309,37 @@ final class AISettings {
         case "models.high": p.models.high
         default: nil
         }
+    }
+
+    /// Whether "Test" is shown: once there is something to test. A provider
+    /// reached by a key needs one, saved or typed; the others (a CLI,
+    /// Ollama, a compatible server, whose key is optional) are always
+    /// tested as they are set.
+    nonisolated static func showsTest(_ p: AIProviderInfo, draftKey: String) -> Bool {
+        guard takesKey(p), p.id != "openai-compatible" else { return true }
+        return p.keySaved || !draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// The accesses offered as a choice: those this version runs. A single
+    /// one is no choice and shows no row, unless the settings name an
+    /// access no longer offered, which must stay changeable.
+    nonisolated static func accessRows(_ p: AIProviderInfo) -> [AIAccessInfo] {
+        let offered = p.accesses.filter(\.available)
+        let chosenOffered = offered.contains { $0.access == p.access }
+        return offered.count > 1 || (!chosenOffered && !offered.isEmpty) ? offered : []
+    }
+
+    /// A row of the menu of providers: its name and whether it is
+    /// configured.
+    nonisolated static func choiceLabel(_ p: AIProviderInfo) -> String {
+        let state = p.configured == true ? L("configured") : L("not configured")
+        return "\(name(p)) — \(state)"
+    }
+
+    /// The mark before a row of the menu: filled when the provider is
+    /// configured.
+    nonisolated static func choiceSymbol(_ p: AIProviderInfo) -> String {
+        p.configured == true ? "checkmark.circle.fill" : "circle.dashed"
     }
 
     /// Whether this version runs the provider by at least one access.
@@ -422,9 +478,13 @@ struct AIPane: View {
                 switchSection(s)
                 providerSection(s)
                 if let p = s.active {
+                    // In the order of the setting up: the provider, its key,
+                    // the test, then the models.
                     connectionSection(s, p)
+                    if AISettings.showsTest(p, draftKey: settings.draftKey) {
+                        testSection(s)
+                    }
                     modelsSection(p)
-                    testSection(s)
                     dataSection(p)
                 }
                 promptsSection
@@ -461,38 +521,40 @@ struct AIPane: View {
         }
     }
 
+    /// The provider in use, chosen in one pop-up menu whose rows say
+    /// whether each provider is configured; then why only one is in use.
     private func providerSection(_ s: AIStatus) -> some View {
-        Section(L("Provider")) {
-            ForEach(s.providers) { p in
-                let available = AISettings.isAvailable(p)
-                RadioRow(selected: p.id == s.provider, enabled: available) {
-                    Text(verbatim: AISettings.name(p))
-                    if !available {
-                        Text(L("Not available in this version yet")).foregroundStyle(.secondary)
-                    }
-                } action: {
-                    Task { await settings.choose(provider: p) }
+        Section {
+            // Swift note: the binding reads the core's provider and asks the
+            // core to change it; the menu never holds a value of its own.
+            Picker(L("Provider"), selection: Binding(get: { s.provider }, set: { id in
+                if let p = s.providers.first(where: { $0.id == id }) { Task { await settings.choose(provider: p) } }
+            })) {
+                ForEach(s.providers) { p in
+                    Label(AISettings.choiceLabel(p), systemImage: AISettings.choiceSymbol(p))
+                        .tag(p.id)
                 }
-                .uiTarget("prefs-ai-provider-\(p.id)")
             }
+            .pickerStyle(.menu)
+            .uiPicker("prefs-ai-provider", titles: s.providers.map(AISettings.choiceLabel)) { i in
+                Task { await settings.choose(provider: s.providers[i]) }
+            }
+            Text(L("You can set up several providers, each with its own key: they are all kept, but only the one chosen here is used."))
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     @ViewBuilder
     private func connectionSection(_ s: AIStatus, _ p: AIProviderInfo) -> some View {
         Section(L("Connection")) {
-            if p.accesses.count > 1 {
-                ForEach(p.accesses, id: \.access) { a in
-                    RadioRow(selected: a.access == p.access, enabled: a.available) {
-                        Text(a.access == "cli" ? L("Subscription, through its command-line tool") : L("API key"))
-                        if !a.available {
-                            Text(L("Not available in this version yet")).foregroundStyle(.secondary)
-                        }
-                    } action: {
-                        Task { await settings.choose(access: a) }
-                    }
-                    .uiTarget("prefs-ai-access-\(a.access)")
+            ForEach(AISettings.accessRows(p), id: \.access) { a in
+                RadioRow(selected: a.access == p.access, enabled: true) {
+                    Text(a.access == "cli" ? L("Subscription, through its command-line tool") : L("API key"))
+                } action: {
+                    Task { await settings.choose(access: a) }
                 }
+                .uiTarget("prefs-ai-access-\(a.access)")
             }
             if p.access == "cli" {
                 CommittedField(label: L("Program"), prompt: L("Found automatically"), value: p.path ?? "", target: "prefs-ai-path") {
@@ -546,7 +608,7 @@ struct AIPane: View {
     private func testSection(_ s: AIStatus) -> some View {
         Section {
             HStack {
-                Button(L("Test")) { Task { await settings.test() } }
+                Button(L("Test")) { Task { await settings.testOrSaveKey() } }
                     .disabled(settings.testing)
                     .uiTarget("prefs-ai-test")
                 if settings.testing { ProgressView().controlSize(.small) }
@@ -554,7 +616,10 @@ struct AIPane: View {
                 case .ready(let t): Label(t, systemImage: "checkmark.circle").foregroundStyle(.green)
                 case .failed(let t): Label(t, systemImage: "xmark.circle").foregroundStyle(.red)
                 case nil:
-                    if let r = AISettings.reasonText(s), s.reasonCode != "ai_disabled" {
+                    // While a key is being typed, why it is not ready is
+                    // what the test will tell.
+                    if let r = AISettings.reasonText(s), s.reasonCode != "ai_disabled",
+                       settings.draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Text(r).foregroundStyle(.secondary)
                     }
                 }
@@ -595,38 +660,35 @@ struct AIPane: View {
 /// typed is sent to the core on Return and forgotten by the field.
 private struct KeyRows: View {
     let provider: AIProviderInfo
-    let settings: AISettings
-    @State private var key = ""
-    /// "Replace…" shows the field again over a saved key.
-    @State private var replacing = false
+    // Swift note: `@Bindable` gives bindings (`$settings.draftKey`) to the
+    // properties of an `@Observable` object the view did not create.
+    @Bindable var settings: AISettings
 
     var body: some View {
-        if provider.keySaved && !replacing {
+        if provider.keySaved && !settings.replacingKey {
             LabeledContent(L("API key")) {
                 HStack {
                     Text(AISettings.keyLine(provider)).foregroundStyle(.secondary)
-                    Button(L("Replace…")) { replacing = true }
+                    Button(L("Replace…")) { settings.replacingKey = true }
                         .uiTarget("prefs-ai-key-replace")
                     Button(L("Remove")) { Task { await settings.removeKey() } }
                         .uiTarget("prefs-ai-key-remove")
                 }
             }
         } else {
-            // Swift note: `SecureField` shows dots and keeps the text out
-            // of the pasteboard history; the text lives in `@State` only
-            // until it is sent.
-            SecureField(provider.id == "openai-compatible" ? L("API key, if the server asks for one") : L("API key"),
-                        text: $key, prompt: Text(L("Paste the key, then press Return")))
-                .onSubmit {
-                    let k = key
-                    Task {
-                        if await settings.saveKey(k) {
-                            key = ""
-                            replacing = false
-                        }
-                    }
-                }
-                .uiTarget("prefs-ai-key")
+            LabeledContent(provider.id == "openai-compatible" ? L("API key, if the server asks for one") : L("API key")) {
+                // Swift note: `SecureField` shows dots and keeps the text out
+                // of the pasteboard history. The bordered style makes it
+                // look like a field to type in, which the plain field of a
+                // grouped form, aligned to the right without a frame, did
+                // not.
+                SecureField("", text: $settings.draftKey, prompt: Text(L("Paste the key, then press Return")))
+                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
+                    .frame(minWidth: 300)
+                    .onSubmit { Task { await settings.testOrSaveKey() } }
+                    .uiTarget("prefs-ai-key")
+            }
             if let url = AISettings.keysURL(provider) {
                 Link(L("Get a key"), destination: url)
             }
