@@ -697,7 +697,8 @@ fn parse(file: &str, text: &str, source: Source, warnings: &mut Vec<Problem>) ->
         Some(item) => match r.str(item, "level")?.trim() {
             "fast" => Level::Fast,
             "default" => Level::Default,
-            _ => return Err(r.problem(Some(item), "level", "must be one of: fast, default")),
+            "high" => Level::High,
+            _ => return Err(r.problem(Some(item), "level", "must be one of: fast, default, high")),
         },
     };
 

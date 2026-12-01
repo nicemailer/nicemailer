@@ -68,7 +68,7 @@ provider = "ollama"
 [ai.claude]
 access = "cli"                  # or "api"; the key is in the Keychain, never here
 path = "~/.local/bin/claude"    # searched when left out
-models = { fast = "claude-haiku-5-5", default = "claude-sonnet-5-5" }
+models = { fast = "claude-haiku-5-5", default = "claude-sonnet-5-5", high = "claude-opus-5-5" }
 
 [ai.ollama]
 url = "http://localhost:11434"
@@ -76,7 +76,7 @@ context = 32768
 models = { default = "qwen3:14b" }
 ```
 
-**Levels, not models.** A prompt asks for a level (`level = "fast"` or `"default"`, `nm_ai::prompt::Level`), and each provider maps each level to one of its models (`AiSettings::model`): the prompts stay the same whatever the provider. `fast` left out takes the model of `default`. Claude, ChatGPT, Gemini and Mistral have default models (`AiProvider::default_models`, reviewed at each version); Ollama and OpenAI-compatible servers have none, since their models are what the user installed: until `default` is chosen, `ai_status` says `ai_model_unknown` and `ai_run` refuses before writing anything. The old key `model` of a prompt, an Anthropic id, still wins with Claude; with another provider it is ignored, and `ai_status` warns about it. The built-in sort of the Quarantine asks for `fast`.
+**Levels, not models.** A prompt asks for a level (`level = "fast"`, `"default"` or `"high"`, `nm_ai::prompt::Level`), and each provider maps each level to one of its models (`AiSettings::model`): the prompts stay the same whatever the provider. `fast` and `high` left out take the model of `default`. `high` is the most capable model (Claude Opus 5.5, `gpt-6.2-astra`, `gemini-4-neon`; for Mistral, Large 4 as the standard level, Mistral having nothing above it); no built-in prompt asks for it yet: a prompt of the user's can. Claude, ChatGPT, Gemini and Mistral have default models (`AiProvider::default_models`, reviewed at each version); Ollama and OpenAI-compatible servers have none, since their models are what the user installed: until `default` is chosen, `ai_status` says `ai_model_unknown` and `ai_run` refuses before writing anything. The old key `model` of a prompt, an Anthropic id, still wins with Claude; with another provider it is ignored, and `ai_status` warns about it. The built-in sort of the Quarantine asks for `fast`.
 
 **Keys of before.** `ai.provider = "claude-code"` or `"anthropic-api"`, `ai.model` and `ai.claude_path` are still read, each with a warning that gives its new form; a new key written as well wins. The first change made through `config_set_ai` writes the new form and removes the old keys (`config_write::set_ai`).
 
@@ -90,7 +90,7 @@ The key of a provider is a generic password of the Keychain, service `NiceMailer
 
 ## Settings
 
-The AI tab of the Settings (⌘,, `Preferences/AIPane.swift`) shows the switch `ai.enabled`, the providers (those this version does not run are greyed out), the access of the provider in use, its program (access `cli`, with "Choose…"), its address and name (Ollama, OpenAI-compatible, with a warning under an address in clear text), the API key when the provider is reached with one (a secure field sent on Return then tested at once; once saved, only its last four characters, with Replace and Remove, and a link to the page where the provider gives keys), the model of each level (empty: the provider's default), **Test**, a sentence on what the provider does with the mail with a link to its terms, and a button that opens the prompts folder (created when missing). Every change is sent at once, a text field on Return or when it is left (`AISettings`), through `config_set_ai`: the app never writes `config.toml`. **Test** calls `ai_status` with `check`, which asks the provider without sending anything of the user's. The tab reads `ai_status` again at each `AiStatusChanged`.
+The AI tab of the Settings (⌘,, `Preferences/AIPane.swift`) shows the switch `ai.enabled`, the providers (those this version does not run are greyed out), the access of the provider in use, its program (access `cli`, with "Choose…"), its address and name (Ollama, OpenAI-compatible, with a warning under an address in clear text), the API key when the provider is reached with one (a secure field sent on Return then tested at once; once saved, only its last four characters, with Replace and Remove, and a link to the page where the provider gives keys), the model of each level, fast, standard and powerful (empty: the provider's default), **Test**, a sentence on what the provider does with the mail with a link to its terms, and a button that opens the prompts folder (created when missing). Every change is sent at once, a text field on Return or when it is left (`AISettings`), through `config_set_ai`: the app never writes `config.toml`. **Test** calls `ai_status` with `check`, which asks the provider without sending anything of the user's. The tab reads `ai_status` again at each `AiStatusChanged`.
 
 ## Prompts
 

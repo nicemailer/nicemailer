@@ -797,6 +797,7 @@ fn the_ai_is_off_unless_asked_and_its_settings_are_checked() {
     assert_eq!(d.route(), AiRoute::ClaudeCode, "Claude by the subscription, as before the other providers");
     assert_eq!(d.model(AiLevel::Default), Some("claude-sonnet-5-5"));
     assert_eq!(d.model(AiLevel::Fast), Some("claude-haiku-5-5"));
+    assert_eq!(d.model(AiLevel::High), Some("claude-opus-5-5"));
     assert_eq!(d.active().path, None);
     assert_eq!((d.timeout_secs, d.max_parallel, d.batch_size, d.max_folder_items, d.history_days), (120, 2, 20, 500, 30));
 
@@ -884,6 +885,14 @@ fn each_provider_has_its_route_address_and_models() {
     assert_eq!(o.active().url.as_deref(), Some("http://nas.local:11434"));
     assert_eq!(o.active().context, Some(8192));
     assert_eq!((o.model(AiLevel::Fast), o.model(AiLevel::Default)), (Some("qwen3:14b"), Some("qwen3:14b")));
+    // `high` left out takes `default` too; written, it is its own.
+    assert_eq!(o.model(AiLevel::High), Some("qwen3:14b"));
+    let h = settings("[ai]\nprovider = \"ollama\"\n[ai.ollama]\nmodels = { default = \"qwen3:14b\", high = \"qwen3:32b\" }\n").unwrap().config.ai;
+    assert_eq!(h.model(AiLevel::High), Some("qwen3:32b"));
+    // The most capable model of each provider by default.
+    let high = |p: &str| settings(&format!("[ai]\nprovider = \"{p}\"\n")).unwrap().config.ai.model(AiLevel::High).map(str::to_string);
+    assert_eq!(high("gemini").as_deref(), Some("gemini-4-neon"));
+    assert_eq!(high("openai").as_deref(), Some("gpt-6.2-astra"));
     // The models of the other providers are theirs: Claude's are not used
     // for Mistral.
     let m = settings("[ai]\nprovider = \"mistral\"\n[ai.claude]\nmodels = { default = \"claude-opus-5-5\" }\n").unwrap().config.ai;

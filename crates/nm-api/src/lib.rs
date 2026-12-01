@@ -4889,6 +4889,9 @@ pub struct AiStatusResult {
 pub struct AiModelsView {
     pub fast: Option<String>,
     pub default: Option<String>,
+    /// The most capable model, for the prompts that ask for it.
+    #[serde(default)]
+    pub high: Option<String>,
 }
 
 /// A provider in `ai_status`: what the Preferences show for it.

@@ -688,6 +688,7 @@ fn a_prompt_asks_for_a_level_of_model() {
     let level = |extra: &str| user(&[("p.toml", &minimal("mine", "x", extra))]).catalog.get("mine").unwrap().level;
     assert_eq!(level(""), Level::Default);
     assert_eq!(level("level = \"fast\""), Level::Fast);
+    assert_eq!(level("level = \"high\""), Level::High);
     let p = problem_of(&minimal("mine", "x", "level = \"quick\""));
     assert_eq!(p.key.as_deref(), Some("level"), "{p}");
     // Sorting the Quarantine asks for a quick model, whatever the provider.

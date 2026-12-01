@@ -126,9 +126,9 @@ pub enum KeyAction {
 #[derive(Subcommand)]
 pub enum ModelAction {
     /// Give a level its model: fast (quick and cheap, to sort the
-    /// Quarantine) or default. `nicemailer ai status` shows the models.
+    /// Quarantine), default, or high (the most capable). `nicemailer ai status` shows the models.
     Set {
-        /// fast or default.
+        /// fast, default or high.
         level: String,
         /// The model's id (claude-sonnet-5-5, qwen3:14b…); "" for the
         /// provider's default.
@@ -229,8 +229,8 @@ pub fn run(data_dir: &Path, action: AiAction) -> anyhow::Result<()> {
             Ok(())
         }
         AiAction::Model { action: ModelAction::Set { level, model, provider } } => {
-            if !matches!(level.as_str(), "fast" | "default") {
-                bail!("the level is fast or default, not {level:?}");
+            if !matches!(level.as_str(), "fast" | "default" | "high") {
+                bail!("the level is fast, default or high, not {level:?}");
             }
             let mut c = Client::connect(data_dir)?;
             let provider = match provider {
@@ -289,7 +289,7 @@ fn models_text(m: &Value, status: &Value, provider: &str) -> String {
     }
     for model in m["models"].as_array().into_iter().flatten() {
         let id = model["id"].as_str().unwrap_or("");
-        let levels: Vec<&str> = ["fast", "default"].into_iter().filter(|l| chosen[*l].as_str() == Some(id)).collect();
+        let levels: Vec<&str> = ["fast", "default", "high"].into_iter().filter(|l| chosen[*l].as_str() == Some(id)).collect();
         let name = model["name"].as_str().map(|n| format!("  {n}")).unwrap_or_default();
         let mark = if levels.is_empty() { String::new() } else { format!("  ← {}", levels.join(", ")) };
         out.push_str(&format!("{id}{name}{mark}\n"));
@@ -330,7 +330,7 @@ fn status_text(s: &Value) -> String {
     };
     out.push_str(&format!("AI: {on}, provider {provider}{access} ({})\n", s["route"].as_str().unwrap_or("")));
     let model = |level: &str| s["models"][level].as_str().unwrap_or("none chosen").to_string();
-    out.push_str(&format!("Models: fast {}, default {}\n", model("fast"), model("default")));
+    out.push_str(&format!("Models: fast {}, default {}, high {}\n", model("fast"), model("default"), model("high")));
     if let Some(v) = s["version"].as_str() {
         let sub = s["subscription"].as_str().unwrap_or("no subscription named");
         out.push_str(&format!("claude {v}, {sub}\n"));
@@ -569,20 +569,20 @@ mod tests {
     #[test]
     fn status_and_prompts_read_well() {
         let s = json!({"enabled": true, "provider": "claude", "access": "cli", "route": "claude-code", "model": "claude-sonnet-5-5",
-                       "models": {"fast": "claude-haiku-5-5", "default": "claude-sonnet-5-5"}, "ready": true,
+                       "models": {"fast": "claude-haiku-5-5", "default": "claude-sonnet-5-5", "high": "claude-opus-5-5"}, "ready": true,
                        "version": "2.1.325", "subscription": "Claude Pro", "warnings": [],
                        "prompt_problems": ["p.toml, line 3: x"], "prompt_warnings": []});
         assert_eq!(
             status_text(&s),
-            "AI: on, provider claude, by your subscription (claude-code)\nModels: fast claude-haiku-5-5, default claude-sonnet-5-5\n\
+            "AI: on, provider claude, by your subscription (claude-code)\nModels: fast claude-haiku-5-5, default claude-sonnet-5-5, high claude-opus-5-5\n\
              claude 2.1.325, Claude Pro\nReady.\nprompt refused: p.toml, line 3: x\n"
         );
         // Ollama without a model, at an address in clear text.
-        let s = json!({"enabled": true, "provider": "ollama", "route": "ollama", "models": {"fast": null, "default": null},
+        let s = json!({"enabled": true, "provider": "ollama", "route": "ollama", "models": {"fast": null, "default": null, "high": null},
                        "ready": false, "reason": "no model is chosen for Ollama", "warnings": ["ai.ollama.url is http"]});
         assert_eq!(
             status_text(&s),
-            "AI: on, provider ollama (ollama)\nModels: fast none chosen, default none chosen\n\
+            "AI: on, provider ollama (ollama)\nModels: fast none chosen, default none chosen, high none chosen\n\
              Not ready: no model is chosen for Ollama\nwarning: ai.ollama.url is http\n"
         );
         assert_eq!(empty_is_default(" ".into()), Value::Null);

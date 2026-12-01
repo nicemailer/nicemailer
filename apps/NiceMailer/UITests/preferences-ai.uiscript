@@ -11,11 +11,11 @@ expect ai_enabled = false
 expect ai_provider = claude
 expect ai_access = cli
 expect ai_route = claude-code
-expect ai_models = claude-haiku-5-5,claude-sonnet-5-5
+expect ai_models = claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5
 expect ai_privacy ~ Anthropic
 # Without a key, Claude cannot be asked its models: those by default, in
 # the menus next to the fields.
-expect ai_model_choices = defaults: claude-haiku-5-5,claude-sonnet-5-5
+expect ai_model_choices = defaults: claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5
 snap preferences-ai
 
 # The switch.
@@ -67,13 +67,13 @@ key cmd-right
 key shift-cmd-left
 type claude-opus-5-5
 key ret
-expect ai_models = claude-opus-5-5,claude-sonnet-5-5
+expect ai_models = claude-opus-5-5,claude-sonnet-5-5,claude-opus-5-5
 click prefs:ai-model-fast
 key cmd-right
 key shift-cmd-left
 key del
 key ret
-expect ai_models = claude-haiku-5-5,claude-sonnet-5-5
+expect ai_models = claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5
 
 # A claude binary that is not there: said under Test, and by Test.
 click prefs:ai-path

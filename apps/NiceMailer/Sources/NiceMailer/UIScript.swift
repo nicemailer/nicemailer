@@ -1734,7 +1734,7 @@ private final class Runner {
             "ai_provider": s.provider,
             "ai_access": s.access ?? "",
             "ai_route": s.route,
-            "ai_models": "\(s.models.fast ?? ""),\(s.models.default ?? "")",
+            "ai_models": "\(s.models.fast ?? ""),\(s.models.default ?? ""),\(s.models.high ?? "")",
             "ai_path": p?.path ?? "",
             "ai_url": p?.url ?? "",
             "ai_key": p.map { $0.keySaved ? "saved \($0.keyHint ?? "")" : "none" } ?? "",

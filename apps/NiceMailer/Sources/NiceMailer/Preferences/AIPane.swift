@@ -38,6 +38,7 @@ struct AIStatus: Decodable, Equatable {
 struct AIModels: Decodable, Equatable {
     var fast: String?
     var `default`: String?
+    var high: String?
 }
 
 /// An access of a provider: `cli` (the subscription) or `api` (a key), and
@@ -280,6 +281,7 @@ final class AISettings {
         case "name": p.name
         case "models.fast": p.models.fast
         case "models.default": p.models.default
+        case "models.high": p.models.high
         default: nil
         }
     }
@@ -529,10 +531,14 @@ struct AIPane: View {
                            value: p.models.default ?? "", target: "prefs-ai-model-default", choices: settings.models?.models ?? []) {
                 await settings.setText("models.default", $0)
             }
+            CommittedField(label: L("Powerful"), prompt: p.defaultModels.high ?? p.models.default ?? L("The standard model"),
+                           value: p.models.high ?? "", target: "prefs-ai-model-high", choices: settings.models?.models ?? []) {
+                await settings.setText("models.high", $0)
+            }
         } header: {
             Text(L("Models"))
         } footer: {
-            Text(L("Fast sorts the Quarantine; Standard does the rest. Left empty, the provider’s default."))
+            Text(L("Fast sorts the Quarantine; Powerful serves the prompts that ask for it; Standard does the rest. Left empty, the provider’s default."))
                 .font(.callout).foregroundStyle(.secondary)
         }
     }

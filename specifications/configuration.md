@@ -231,7 +231,7 @@ Les paramètres sont définis dans les spécifications qui les utilisent. Ce tab
 | `ai.provider` | Fournisseur actif : `claude`, `openai`, `gemini`, `mistral`, `ollama`, `openai-compatible` | `claude` | `ia.md` |
 | `ai.<fournisseur>.access` | `claude`, `openai`, `gemini` : `cli` (abonnement) ou `api` (clé dans le Keychain) | `cli` pour `claude`, `api` sinon | `ia.md` |
 | `ai.<fournisseur>.path` | Accès `cli` : chemin du binaire ; vide : recherché | vide | `ia.md` |
-| `ai.<fournisseur>.models.fast`, `.models.default` | Modèle de chaque niveau | Selon le fournisseur | `ia.md` |
+| `ai.<fournisseur>.models.fast`, `.models.default`, `.models.high` | Modèle de chaque niveau (rapide, standard, puissant) | Selon le fournisseur | `ia.md` |
 | `ai.ollama.url` | Adresse du serveur Ollama | `http://localhost:11434` | `ia.md` |
 | `ai.ollama.context` | Contexte maximal demandé à Ollama, en tokens | 32768 | `ia.md` |
 | `ai.openai-compatible.url`, `.name` | Adresse et nom affiché d'un serveur compatible OpenAI | vide | `ia.md` |

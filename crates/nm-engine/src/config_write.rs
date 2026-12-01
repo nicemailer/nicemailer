@@ -267,6 +267,7 @@ pub fn ai_keys() -> Vec<(String, Option<String>)> {
         }
         keys.push((format!("{name}.models.fast"), s.models.fast.as_deref().map(quoted)));
         keys.push((format!("{name}.models.default"), s.models.default.as_deref().map(quoted)));
+        keys.push((format!("{name}.models.high"), s.models.high.as_deref().map(quoted)));
     }
     keys
 }

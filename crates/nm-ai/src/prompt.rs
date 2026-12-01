@@ -491,6 +491,8 @@ pub enum Level {
     Fast,
     #[default]
     Default,
+    /// The most capable model, for the prompts that need it.
+    High,
 }
 
 impl Level {
@@ -498,6 +500,7 @@ impl Level {
         match self {
             Level::Fast => "fast",
             Level::Default => "default",
+            Level::High => "high",
         }
     }
 }

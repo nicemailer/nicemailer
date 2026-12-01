@@ -292,7 +292,7 @@ They are all in `config.toml`; `nicemailer config defaults` prints them all. Ran
 | `ai.provider` | `claude` | `claude`, `openai`, `gemini`, `mistral`, `ollama`, `openai-compatible` | the provider in use ([ai.md](ai.md), "Choosing the provider"); the keys of before (`claude-code`, `anthropic-api`) are read with a warning |
 | `ai.<provider>.access` | `cli` for `claude`, `api` for the others | `cli`, `api` (`mistral`: `api` only) | Claude, ChatGPT, Gemini, Mistral: the subscription through the provider's CLI, or an API key |
 | `ai.<provider>.path` | searched | absolute or `~/` | access `cli`: the provider's binary (`ai.claude_path` before, read with a warning) |
-| `ai.<provider>.models.fast`, `.models.default` | by provider; none for `ollama`, `openai-compatible` | a model id, no space | the model of each level; `fast` left out takes `default` (`ai.model` before, read as `ai.claude.models.default`) |
+| `ai.<provider>.models.fast`, `.models.default`, `.models.high` | by provider; none for `ollama`, `openai-compatible` | a model id, no space | the model of each level; `fast` and `high` left out take `default` (`ai.model` before, read as `ai.claude.models.default`) |
 | `ai.ollama.url`, `ai.openai-compatible.url` | `http://localhost:11434` for Ollama | `http://` or `https://`, no user or password | the server; `http` to another machine is said |
 | `ai.ollama.context` | 32768 | 2048 to 1048576 | the largest context asked of Ollama, in tokens |
 | `ai.openai-compatible.name` | none | | the name the app shows for the server |

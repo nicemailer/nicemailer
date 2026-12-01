@@ -187,9 +187,9 @@ Les détails de chaque API (noms exacts des champs, événements du flux, usage 
 
 ### Modèle
 
-Un prompt ne nomme pas un modèle, mais un **niveau** : `fast` (rapide et peu cher, pour le tri de la Quarantine) ou `default`. Chaque fournisseur associe un modèle à chaque niveau (`ai.<fournisseur>.models.fast` et `.default`), si bien que les prompts restent les mêmes quel que soit le fournisseur.
+Un prompt ne nomme pas un modèle, mais un **niveau** : `fast` (rapide et peu cher, pour le tri de la Quarantine), `default`, ou `high` (le plus capable, pour les prompts qui le demandent). Chaque fournisseur associe un modèle à chaque niveau (`ai.<fournisseur>.models.fast`, `.default` et `.high`), si bien que les prompts restent les mêmes quel que soit le fournisseur.
 
-- **Valeurs par défaut** : pour Claude, `claude-haiku-5-5` et `claude-sonnet-5-5` ; pour ChatGPT, Gemini et Mistral, des modèles fixés dans le code (`nm-ai`) et revus à chaque version de NiceMailer ; pour Ollama et Compatible OpenAI, aucun, puisque les modèles dépendent de ce que l'utilisateur a installé : tant que `default` est vide, le fournisseur n'est pas prêt (`ai_status`). `fast` vide prend `default`.
+- **Valeurs par défaut** : pour Claude, `claude-haiku-5-5`, `claude-sonnet-5-5` et `claude-opus-5-5` ; pour Gemini, `gemini-4-neon` en `high` ; pour ChatGPT, Gemini et Mistral, des modèles fixés dans le code (`nm-ai`) et revus à chaque version de NiceMailer ; pour Ollama et Compatible OpenAI, aucun, puisque les modèles dépendent de ce que l'utilisateur a installé : tant que `default` est vide, le fournisseur n'est pas prêt (`ai_status`). `fast` et `high` vides prennent `default`.
 - **Le choix dans les réglages** se fait dans la liste que donne le fournisseur (`ai_models`), avec un champ libre en repli : modèle pas encore listé, liste injoignable, accès par CLI (un CLI ne liste pas ses modèles : le champ propose ceux de la voie API du même fournisseur, quand une clé est enregistrée, sinon les valeurs par défaut).
 - **La clé `model` des prompts**, qui nommait un identifiant d'Anthropic, reste lue pour ne pas casser les prompts existants : honorée quand le fournisseur est Claude, ignorée sinon, avec un avertissement au chargement (`prompt_problems` : « `model` n'est lu qu'avec Claude : utilisez `level` »). Le prompt intégré `triage-quarantine` passe de `model = "claude-haiku-5-5"` à `level = "fast"`.
 
@@ -252,7 +252,7 @@ typos only. Do not change the wording, tone, meaning, names, numbers or line bre
 | `input` | Entrées envoyées, dans l'ordre (section 5) |
 | `output` | Sortie attendue et son application (section 6) |
 | `lang` | Langue de la réponse (section 7) : `content` (celle du texte traité), `app` (celle de l'app), `variant` (la variante choisie la dit, pour les traductions), `replied` (celle du mail auquel le brouillon répond : portée `draft` et entrée `draft.replied` obligatoires ; le prompt n'est alors proposé que dans une réponse, `ai_list_prompts` avec `reply: false` le retire, et `ai_run` le refuse sur un nouveau mail ou un transfert, `ai_reply_needed`). Par défaut : `content` pour la portée `draft`, `app` ailleurs |
-| `level` | Niveau du modèle : `fast` ou `default` (par défaut). Le modèle est celui que le fournisseur actif associe à ce niveau (section 3, « Modèle ») |
+| `level` | Niveau du modèle : `fast`, `default` (par défaut) ou `high`. Le modèle est celui que le fournisseur actif associe à ce niveau (section 3, « Modèle ») |
 | `model` | Ancienne clé, lue pour compatibilité : un identifiant d'Anthropic, honoré seulement avec Claude (section 3, « Modèle ») |
 | `max_output_tokens` | Facultatif, entre 1 et 64 000 |
 | `variants` | Facultatif : un sous-menu, une table par variante (`key`, `label`, `instruction`), par exemple les styles de reformulation ou les langues de traduction. L'instruction de la variante choisie remplace `{{variant}}` dans `system` |
@@ -589,7 +589,7 @@ L'onglet **IA** des Préférences (⌘,) choisit le fournisseur, sa connexion et
 | --- | --- |
 | `nicemailer ai status [--check]` | Activation, fournisseur, accès, voie, modèles, état, avertissements ; `--check` interroge la voie active (section 3, « État d'une voie ») |
 | `nicemailer ai provider set <fournisseur> [--access cli\|api] [--path …] [--url …] [--name …]` | Choisit le fournisseur actif et, au besoin, son accès, le chemin de son CLI, son adresse, son nom (`config_set_ai`) |
-| `nicemailer ai model set <fast\|default> <modèle> [--provider …]` | Associe un modèle à un niveau, pour le fournisseur actif ou celui donné |
+| `nicemailer ai model set <fast\|default\|high> <modèle> [--provider …]` | Associe un modèle à un niveau, pour le fournisseur actif ou celui donné |
 | `nicemailer ai models [<fournisseur>]` | Les modèles proposés par le fournisseur (`ai_models`) ; celui de chaque niveau marqué |
 | `nicemailer ai key set <fournisseur>` | Lit la clé API sur l'entrée standard (jamais en argument : elle resterait dans l'historique du shell et serait visible des autres processus) et l'enregistre ; puis lance le même test qu'`ai status --check` si c'est le fournisseur actif |
 | `nicemailer ai key remove <fournisseur>` | Supprime la clé du Keychain |
@@ -611,7 +611,7 @@ Réalisé (novembre 2026, `docs/ai.md`, « From the terminal ») : `ai status [-
 | `ai.provider` | Fournisseur actif : `claude`, `openai`, `gemini`, `mistral`, `ollama`, `openai-compatible` (section 3) | `claude` |
 | `ai.<fournisseur>.access` | `claude`, `openai`, `gemini` : `cli` (abonnement) ou `api` (clé) | `cli` pour `claude`, `api` pour les autres |
 | `ai.<fournisseur>.path` | Accès `cli` : chemin du binaire ; vide : recherche (section 3) | vide |
-| `ai.<fournisseur>.models.fast`, `.models.default` | Modèle de chaque niveau (section 3, « Modèle ») ; `fast` vide : celui de `default` | Selon le fournisseur ; vide pour `ollama` et `openai-compatible` |
+| `ai.<fournisseur>.models.fast`, `.models.default`, `.models.high` | Modèle de chaque niveau (section 3, « Modèle ») ; `fast` et `high` vides : celui de `default` | Selon le fournisseur ; vide pour `ollama` et `openai-compatible` |
 | `ai.ollama.url` | Adresse du serveur Ollama | `http://localhost:11434` |
 | `ai.ollama.context` | Contexte maximal demandé à Ollama, en tokens (section 3, « Voies par une API ») | 32768 |
 | `ai.openai-compatible.url` | Adresse de base du serveur (avec `/v1`) | vide |

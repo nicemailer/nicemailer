@@ -97,7 +97,8 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
             let raw: AnyJSON = try await real.call("ai_status", [:])
             let providers = (raw.value as? [String: Any])?["providers"] as? [[String: Any]] ?? []
             let defaults = providers.first { $0["id"] as? String == params["provider"] as? String }?["defaultModels"] as? [String: Any] ?? [:]
-            let ids = ["fast", "default"].compactMap { defaults[$0] as? String }
+            // Each model once: a provider may give two levels the same one.
+            let ids = ["fast", "default", "high"].compactMap { defaults[$0] as? String }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
             answer = ["models": ids.map { ["id": $0, "name": NSNull()] }, "defaults": true]
         default:
             return try await real.call(method, params)

@@ -80,18 +80,18 @@ struct AISettingsTests {
             case "mistral": [["access": "api", "route": "mistral-api", "available": false]]
             default: []
             }
-            let models: [String: Any] = ["fast": s.text["\(id).models.fast"] ?? NSNull(), "default": s.text["\(id).models.default"] ?? NSNull()]
+            let models: [String: Any] = ["high": s.text["\(id).models.high"] ?? NSNull(), "fast": s.text["\(id).models.fast"] ?? NSNull(), "default": s.text["\(id).models.default"] ?? NSNull()]
             return ["id": id, "accesses": accesses, "access": s.access[id] ?? NSNull(), "available": id == "claude" && s.access["claude"] == "cli",
                     "path": s.text["\(id).path"] ?? NSNull(), "url": s.text["\(id).url"] ?? (id == "ollama" ? "http://localhost:11434" : NSNull()),
                     "name": NSNull(), "context": NSNull(), "models": models,
-                    "default_models": id == "claude" ? ["fast": "claude-haiku-5-5", "default": "claude-sonnet-5-5"] : ["fast": NSNull(), "default": NSNull()],
+                    "default_models": id == "claude" ? ["fast": "claude-haiku-5-5", "default": "claude-sonnet-5-5", "high": "claude-opus-5-5"] : ["fast": NSNull(), "default": NSNull(), "high": NSNull()],
                     "key_saved": s.keys[id] != nil, "key_hint": s.keys[id] ?? NSNull()]
         }
         let ready = s.enabled && s.provider == "claude"
         var out: [String: Any] = [
             "enabled": s.enabled, "provider": s.provider, "access": s.access[s.provider] ?? NSNull(),
             "route": s.provider == "claude" ? "claude-code" : s.provider, "model": "claude-sonnet-5-5",
-            "models": ["fast": "claude-haiku-5-5", "default": "claude-sonnet-5-5"], "ready": ready,
+            "models": ["fast": "claude-haiku-5-5", "default": "claude-sonnet-5-5", "high": "claude-opus-5-5"], "ready": ready,
             "warnings": [String](), "providers": ids.map(provider), "prompts_dir": "/tmp/nicemailer-test/prompts",
             "prompt_problems": [String](), "prompt_warnings": [String](),
         ]
@@ -122,7 +122,8 @@ struct AISettingsTests {
         let s = try! #require(settings.status)
         #expect(!s.enabled)
         #expect(s.route == "claude-code")
-        #expect(s.models == AIModels(fast: "claude-haiku-5-5", default: "claude-sonnet-5-5"))
+        #expect(s.models == AIModels(fast: "claude-haiku-5-5", default: "claude-sonnet-5-5", high: "claude-opus-5-5"))
+        #expect(s.active?.defaultModels.high == "claude-opus-5-5")
         #expect(s.providers.map(\.id) == ["claude", "openai", "gemini", "mistral", "ollama", "openai-compatible"])
         #expect(s.active?.defaultModels.default == "claude-sonnet-5-5")
         // Off: said in the user's language, from its reason.
@@ -250,6 +251,10 @@ struct AISettingsTests {
         // Chosen from the menu: written as typed.
         await settings.setText("models.default", "claude-opus-5-5")
         #expect(written().last == "claude.models.default=claude-opus-5-5")
+        // The third level, as the two others.
+        await settings.setText("models.high", "claude-fable-5-2")
+        #expect(written().last == "claude.models.high=claude-fable-5-2")
+        #expect(settings.status?.active?.models.high == "claude-fable-5-2")
     }
 
     @Test func theTestOfAProviderThatAnswersButIsOffSaysReady() {

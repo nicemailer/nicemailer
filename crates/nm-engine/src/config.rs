@@ -554,6 +554,7 @@ impl AiSettings {
         match level {
             AiLevel::Fast => m.fast.as_deref().or(m.default.as_deref()),
             AiLevel::Default => m.default.as_deref(),
+            AiLevel::High => m.high.as_deref().or(m.default.as_deref()),
         }
     }
 }
@@ -629,25 +630,26 @@ impl AiProvider {
         matches!(self, AiProvider::Ollama | AiProvider::OpenaiCompatible)
     }
 
-    /// The models of the levels `fast` and `default` when the file names
-    /// none. Fixed here and reviewed at each version of NiceMailer
+    /// The models of the levels `fast`, `default` and `high` when the file
+    /// names none. Fixed here and reviewed at each version of NiceMailer
     /// (`ia.md`, section 3, "Modèle"); none for Ollama and OpenAI-compatible
     /// servers, whose models are what the user installed.
     pub fn default_models(self) -> AiModels {
-        let (fast, default) = match self {
-            AiProvider::Claude => ("claude-haiku-5-5", "claude-sonnet-5-5"),
+        let (fast, default, high) = match self {
+            AiProvider::Claude => ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"),
             // Checked against each provider's list of models on 1 December
             // 2026: OpenAI shuts gpt-5 down on 11 December 2026, Google
             // routes the 2.5 models elsewhere.
-            AiProvider::Openai => ("gpt-6-luna", "gpt-6.2-sol"),
-            AiProvider::Gemini => ("gemini-3.5-flash-lite", "gemini-4-hydrogen"),
+            AiProvider::Openai => ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra"),
+            AiProvider::Gemini => ("gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-4-neon"),
             // `mistral-small-latest` follows Mistral's newest small model;
             // the medium one is deprecated, and the large one has no
-            // `-latest` name Mistral documents.
-            AiProvider::Mistral => ("mistral-small-latest", "mistral-large-4-0"),
+            // `-latest` name Mistral documents. Nothing above Large 4: the
+            // standard level is already the most capable.
+            AiProvider::Mistral => ("mistral-small-latest", "mistral-large-4-0", "mistral-large-4-0"),
             AiProvider::Ollama | AiProvider::OpenaiCompatible => return AiModels::default(),
         };
-        AiModels { fast: Some(fast.into()), default: Some(default.into()) }
+        AiModels { fast: Some(fast.into()), default: Some(default.into()), high: Some(high.into()) }
     }
 }
 
@@ -736,6 +738,8 @@ pub enum AiLevel {
     /// Quick and cheap: sorting the Quarantine.
     Fast,
     Default,
+    /// The most capable model, for the prompts that need it.
+    High,
 }
 
 impl AiLevel {
@@ -743,13 +747,17 @@ impl AiLevel {
         match self {
             AiLevel::Fast => "fast",
             AiLevel::Default => "default",
+            AiLevel::High => "high",
         }
     }
+
+    pub const ALL: [AiLevel; 3] = [AiLevel::Fast, AiLevel::Default, AiLevel::High];
 
     pub fn parse(s: &str) -> Option<AiLevel> {
         match s {
             "fast" => Some(AiLevel::Fast),
             "default" => Some(AiLevel::Default),
+            "high" => Some(AiLevel::High),
             _ => None,
         }
     }
@@ -851,6 +859,8 @@ pub struct AiModels {
     pub fast: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high: Option<String>,
 }
 
 /// Where Ollama listens when it is installed on the Mac.
@@ -1453,7 +1463,7 @@ impl<'t> Reader<'t> {
             out.context = Some(self.int(&mut t, "context", OLLAMA_CONTEXT, 2_048..=1_048_576)?);
         }
         if let Some(mut m) = self.table(&mut t, "models")? {
-            for level in [AiLevel::Fast, AiLevel::Default] {
+            for level in AiLevel::ALL {
                 let key = level.as_str();
                 let item = m.table.get(key);
                 if let Some(v) = self.string(&mut m, key)? {
@@ -1467,6 +1477,7 @@ impl<'t> Reader<'t> {
                     match level {
                         AiLevel::Fast => out.models.fast = Some(v),
                         AiLevel::Default => out.models.default = Some(v),
+                        AiLevel::High => out.models.high = Some(v),
                     }
                 }
             }
@@ -2301,9 +2312,10 @@ max_folder_items = {ai_max_folder_items}
 # of runs; the rest (prompt, date, cost) is kept. 1 to 3650.
 history_days = {ai_history_days}
 
-# Each provider maps the two levels of model the prompts ask for to one
-# of its models: fast (quick and cheap, to sort the Quarantine) and
-# default. fast left out takes the model of default.
+# Each provider maps the three levels of model the prompts ask for to one
+# of its models: fast (quick and cheap, to sort the Quarantine), default,
+# and high (the most capable, for the prompts that ask for it). fast and
+# high left out take the model of default.
 [ai.claude]
 # "cli": your Claude subscription, through the claude binary of Claude
 # Code (NiceMailer keeps no credential). "api": an Anthropic API key.
@@ -2311,14 +2323,14 @@ access = "{ai_claude_access}"
 # path: the claude binary, an absolute path or one starting with ~/. Left
 # out, it is searched in ~/.local/bin, ~/.claude/local, /opt/homebrew/bin
 # and /usr/local/bin, in that order.
-models = {{ fast = "{ai_claude_fast}", default = "{ai_claude_default}" }}
+models = {{ fast = "{ai_claude_fast}", default = "{ai_claude_default}", high = "{ai_claude_high}" }}
 
 [ai.openai]
 # "api": an OpenAI API key. "cli": your ChatGPT subscription through the
 # codex binary (not available yet).
 access = "{ai_openai_access}"
 # path: the codex binary; left out, it is searched.
-models = {{ fast = "{ai_openai_fast}", default = "{ai_openai_default}" }}
+models = {{ fast = "{ai_openai_fast}", default = "{ai_openai_default}", high = "{ai_openai_high}" }}
 
 [ai.gemini]
 # "api": a Google AI Studio key. "cli": your Google account through the
@@ -2326,12 +2338,12 @@ models = {{ fast = "{ai_openai_fast}", default = "{ai_openai_default}" }}
 # tools, see specifications/ia.md, section 3).
 access = "{ai_gemini_access}"
 # path: the agy binary; left out, it is searched.
-models = {{ fast = "{ai_gemini_fast}", default = "{ai_gemini_default}" }}
+models = {{ fast = "{ai_gemini_fast}", default = "{ai_gemini_default}", high = "{ai_gemini_high}" }}
 
 [ai.mistral]
 # "api", a Mistral API key: the only access for now.
 access = "{ai_mistral_access}"
-models = {{ fast = "{ai_mistral_fast}", default = "{ai_mistral_default}" }}
+models = {{ fast = "{ai_mistral_fast}", default = "{ai_mistral_default}", high = "{ai_mistral_high}" }}
 
 [ai.ollama]
 # The address of Ollama. An http address to another machine sends mail in
@@ -2411,12 +2423,16 @@ in_banned = {unsubscribe_in_banned}
         ai_mistral_access = d.ai.providers.mistral.access.map(AiAccess::as_str).unwrap_or_default(),
         ai_claude_fast = d.ai.providers.claude.models.fast.as_deref().unwrap_or_default(),
         ai_claude_default = d.ai.providers.claude.models.default.as_deref().unwrap_or_default(),
+        ai_claude_high = d.ai.providers.claude.models.high.as_deref().unwrap_or_default(),
         ai_openai_fast = d.ai.providers.openai.models.fast.as_deref().unwrap_or_default(),
         ai_openai_default = d.ai.providers.openai.models.default.as_deref().unwrap_or_default(),
+        ai_openai_high = d.ai.providers.openai.models.high.as_deref().unwrap_or_default(),
         ai_gemini_fast = d.ai.providers.gemini.models.fast.as_deref().unwrap_or_default(),
         ai_gemini_default = d.ai.providers.gemini.models.default.as_deref().unwrap_or_default(),
+        ai_gemini_high = d.ai.providers.gemini.models.high.as_deref().unwrap_or_default(),
         ai_mistral_fast = d.ai.providers.mistral.models.fast.as_deref().unwrap_or_default(),
         ai_mistral_default = d.ai.providers.mistral.models.default.as_deref().unwrap_or_default(),
+        ai_mistral_high = d.ai.providers.mistral.models.high.as_deref().unwrap_or_default(),
         ai_ollama_url = d.ai.providers.ollama.url.as_deref().unwrap_or_default(),
         ai_ollama_context = d.ai.providers.ollama.context.unwrap_or_default(),
         ai_timeout_secs = d.ai.timeout_secs,

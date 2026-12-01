@@ -114776,118 +114776,6 @@
         }
       }
     },
-    "Fast sorts the Quarantine; Standard does the rest. Left empty, the provider’s default.": {
-      "localizations": {
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Rapide trie la Quarantine ; Standard fait le reste. Vide : celui du fournisseur par défaut."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Schnell sortiert die Quarantäne, Standard erledigt den Rest. Leer: das Standardmodell des Anbieters."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Rápido ordena la Cuarentena; Estándar hace el resto. Vacío: el predeterminado del proveedor."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Veloce smista la Quarantena; Standard fa il resto. Vuoto: quello predefinito del fornitore."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "高速は検疫の振り分けに、標準はそれ以外に使います。空欄の場合はプロバイダの既定のモデルです。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "빠름은 격리함 분류에, 표준은 나머지에 쓰입니다. 비워 두면 제공자의 기본값입니다."
-          }
-        },
-        "nb": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Rask sorterer karantenen, Standard gjør resten. Tom: leverandørens standard."
-          }
-        },
-        "nl": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Snel sorteert de quarantaine, Standaard doet de rest. Leeg: de standaard van de aanbieder."
-          }
-        },
-        "pl": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Szybki sortuje Kwarantannę, Standardowy robi resztę. Puste: domyślny model dostawcy."
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Rápido organiza a Quarentena; Padrão faz o resto. Vazio: o padrão do provedor."
-          }
-        },
-        "pt-PT": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Rápido organiza a Quarentena; Padrão faz o resto. Vazio: o predefinido do fornecedor."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Быстрая сортирует карантин, стандартная делает остальное. Пусто — модель поставщика по умолчанию."
-          }
-        },
-        "sv": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Snabb sorterar karantänen, Standard gör resten. Tomt: leverantörens standard."
-          }
-        },
-        "uk": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Швидка сортує карантин, стандартна робить решту. Порожньо — модель постачальника за замовчуванням."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "快速用于整理隔离区；标准用于其余操作。留空则使用服务商的默认模型。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "快速用於整理隔離區；標準用於其餘操作。留空則使用服務商的預設模型。"
-          }
-        },
-        "da": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hurtig sorterer karantænen, Standard klarer resten. Tom: udbyderens standard."
-          }
-        },
-        "fi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nopea lajittelee karanteenin, Vakio hoitaa muun. Tyhjänä palveluntarjoajan oletus."
-          }
-        }
-      }
-    },
     "Found automatically": {
       "localizations": {
         "fr": {
@@ -119700,6 +119588,230 @@
           "stringUnit": {
             "state": "translated",
             "value": "Lähettämäsi sisältö menee Googlelle. Ilmaisella API-avaimella Google voi Euroopan talousalueen, Sveitsin ja Ison-Britannian ulkopuolella käyttää sitä tuotteidensa parantamiseen, ja ihmiset voivat lukea sitä."
+          }
+        }
+      }
+    },
+    "Powerful": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Puissant"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leistungsstark"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Potente"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Potente"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高性能"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "고성능"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kraftig"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Krachtig"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wydajny"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Poderoso"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Potente"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Мощная"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kraftfull"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Потужна"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "强大"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "強大"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kraftig"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tehokas"
+          }
+        }
+      }
+    },
+    "Fast sorts the Quarantine; Powerful serves the prompts that ask for it; Standard does the rest. Left empty, the provider’s default.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rapide trie la Quarantine ; Puissant sert les prompts qui le demandent ; Standard fait le reste. Vide : celui du fournisseur par défaut."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schnell sortiert die Quarantäne, Leistungsstark dient den Prompts, die es verlangen, Standard erledigt den Rest. Leer: das Standardmodell des Anbieters."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rápido ordena la Cuarentena; Potente atiende los prompts que lo piden; Estándar hace el resto. Vacío: el predeterminado del proveedor."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Veloce smista la Quarantena; Potente serve i prompt che lo richiedono; Standard fa il resto. Vuoto: quello predefinito del fornitore."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高速は検疫の振り分けに、高性能はそれを求めるプロンプトに、標準はそれ以外に使います。空欄の場合はプロバイダの既定のモデルです。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "빠름은 격리함 분류에, 고성능은 이를 요청하는 프롬프트에, 표준은 나머지에 쓰입니다. 비워 두면 제공자의 기본값입니다."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rask sorterer karantenen, Kraftig brukes av ledetekstene som ber om den, Standard gjør resten. Tom: leverandørens standard."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Snel sorteert de quarantaine, Krachtig dient de prompts die erom vragen, Standaard doet de rest. Leeg: de standaard van de aanbieder."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Szybki sortuje Kwarantannę, Wydajny obsługuje prompty, które go wymagają, Standardowy robi resztę. Puste: domyślny model dostawcy."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rápido organiza a Quarentena; Poderoso atende os prompts que o pedem; Padrão faz o resto. Vazio: o padrão do provedor."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rápido organiza a Quarentena; Potente serve os prompts que o pedem; Padrão faz o resto. Vazio: o predefinido do fornecedor."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Быстрая сортирует карантин, мощная служит промптам, которые её требуют, стандартная делает остальное. Пусто — модель поставщика по умолчанию."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Snabb sorterar karantänen, Kraftfull används av promptar som kräver den, Standard gör resten. Tomt: leverantörens standard."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Швидка сортує карантин, потужна обслуговує промпти, що її вимагають, стандартна робить решту. Порожньо — модель постачальника за замовчуванням."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速用于整理隔离区；强大用于需要它的提示词；标准用于其余操作。留空则使用服务商的默认模型。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速用於整理隔離區；強大用於需要它的提示詞；標準用於其餘操作。留空則使用服務商的預設模型。"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hurtig sorterer karantænen, Kraftig bruges af de prompts, der beder om den, Standard klarer resten. Tom: udbyderens standard."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nopea lajittelee karanteenin, Tehokas palvelee sitä pyytäviä kehotteita, Vakio hoitaa muun. Tyhjänä palveluntarjoajan oletus."
           }
         }
       }

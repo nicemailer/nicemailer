@@ -431,6 +431,7 @@ fn model_for(prompt: &Prompt, s: &AiSettings) -> Result<String, AiError> {
     let level = match prompt.level {
         nm_ai::prompt::Level::Fast => AiLevel::Fast,
         nm_ai::prompt::Level::Default => AiLevel::Default,
+        nm_ai::prompt::Level::High => AiLevel::High,
     };
     s.model(level).map(str::to_string).ok_or_else(|| AiError::NoModel { provider: provider_name(s, s.provider) })
 }
@@ -481,8 +482,8 @@ fn provider_views(s: &AiSettings, hints: &HashMap<AiProvider, String>) -> Vec<Ai
                 url: ps.url.clone(),
                 name: ps.name.clone(),
                 context: ps.context,
-                models: AiModelsView { fast: ps.models.fast.clone(), default: ps.models.default.clone() },
-                default_models: AiModelsView { fast: d.fast, default: d.default },
+                models: AiModelsView { fast: ps.models.fast.clone(), default: ps.models.default.clone(), high: ps.models.high.clone() },
+                default_models: AiModelsView { fast: d.fast, default: d.default, high: d.high },
                 key_saved: hints.contains_key(&p),
                 key_hint: hints.get(&p).filter(|h| !h.is_empty()).cloned(),
             }
@@ -623,7 +624,7 @@ async fn check(core: &Core, s: &AiSettings) -> Result<(Option<String>, Option<St
 
 /// The models chosen must be among those the provider offers.
 fn check_models(s: &AiSettings, models: &[nm_ai::ModelInfo]) -> Result<(), AiError> {
-    for level in [AiLevel::Default, AiLevel::Fast] {
+    for level in AiLevel::ALL {
         if let Some(m) = s.model(level) {
             if !models.iter().any(|x| x.id == m) {
                 return Err(AiError::ModelUnknown { model: m.to_string() });
@@ -643,7 +644,8 @@ pub(crate) async fn models(core: &Arc<Core>, p: nm_api::AiModelsParams) -> Resul
         .ok_or_else(|| RpcError::new(error_code::INVALID_PARAMS, reason::AI_PROVIDER_UNKNOWN.with("provider", p.provider.as_str())))?;
     let defaults = || {
         let d = provider.default_models();
-        let ids: Vec<String> = [d.fast, d.default].into_iter().flatten().collect();
+        let mut ids: Vec<String> = [d.fast, d.default, d.high].into_iter().flatten().collect();
+        ids.dedup();
         nm_api::AiModelsResult { models: ids.into_iter().map(|id| nm_api::AiModelView { id, name: None }).collect(), defaults: true }
     };
     // Asked to the provider when it can be: an API whose key is saved,
@@ -691,6 +693,7 @@ pub(crate) async fn status(core: &Arc<Core>, p: AiStatusParams) -> Result<AiStat
         models: AiModelsView {
             fast: s.model(AiLevel::Fast).map(str::to_string),
             default: s.model(AiLevel::Default).map(str::to_string),
+            high: s.model(AiLevel::High).map(str::to_string),
         },
         warnings: status_warnings(&s, &loaded),
         providers: provider_views(&s, &hints),

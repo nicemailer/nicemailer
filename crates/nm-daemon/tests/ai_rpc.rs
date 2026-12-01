@@ -1212,7 +1212,7 @@ fn the_provider_and_its_models_are_chosen_through_the_contract() {
 
     let s = c.call("ai_status", json!({})).unwrap();
     assert_eq!((s["provider"].as_str(), s["access"].as_str(), s["route"].as_str()), (Some("claude"), Some("cli"), Some("claude-code")));
-    assert_eq!(s["models"], json!({"fast": "claude-haiku-5-5", "default": "claude-sonnet-5-5"}));
+    assert_eq!(s["models"], json!({"fast": "claude-haiku-5-5", "default": "claude-sonnet-5-5", "high": "claude-opus-5-5"}));
     let ids: Vec<&str> = s["providers"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["claude", "openai", "gemini", "mistral", "ollama", "openai-compatible"]);
     let claude = &s["providers"][0];
@@ -1231,7 +1231,7 @@ fn the_provider_and_its_models_are_chosen_through_the_contract() {
         .unwrap();
     c.event("AiStatusChanged", 10);
     assert_eq!((s["provider"].as_str(), s["route"].as_str(), s["model"].as_str()), (Some("ollama"), Some("ollama"), Some("qwen3:14b")));
-    assert_eq!(s["models"], json!({"fast": "qwen3:14b", "default": "qwen3:14b"}), "fast left out takes default");
+    assert_eq!(s["models"], json!({"fast": "qwen3:14b", "default": "qwen3:14b", "high": "qwen3:14b"}), "fast and high left out take default");
     // Ollama needs no key: ready, as far as can be known without asking it.
     assert_eq!((s["ready"].clone(), s["reason"].clone()), (json!(true), Value::Null));
     let file = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
@@ -1361,7 +1361,7 @@ fn an_api_key_is_saved_and_never_given_back() {
 #[test]
 fn claude_by_an_api_key_runs_through_the_core() {
     use support::{Answer, FakeServer};
-    let models = r#"{"data":[{"id":"claude-sonnet-5-5","display_name":"Claude Sonnet 5.5"},{"id":"claude-haiku-5-5","display_name":"Claude Haiku 5.5"}],"has_more":false}"#;
+    let models = r#"{"data":[{"id":"claude-sonnet-5-5","display_name":"Claude Sonnet 5.5"},{"id":"claude-haiku-5-5","display_name":"Claude Haiku 5.5"},{"id":"claude-opus-5-5","display_name":"Claude Opus 5.5"}],"has_more":false}"#;
     let server = FakeServer::start(vec![
         Answer::json(200, models),
         Answer::sse(&[
