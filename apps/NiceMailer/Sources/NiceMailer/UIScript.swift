@@ -230,6 +230,16 @@ enum UIScript {
         preferencesPassword = p
     }
 
+    /// The correspondents helper of the active account selected, while shown.
+    static private(set) weak var preferencesCorrespondents: AccountCorrespondents?
+
+    /// Called by the page of an active account that offers accepting Sent
+    /// correspondents.
+    static func preferencesCorrespondentsShown(_ c: AccountCorrespondents) {
+        guard isActive else { return }
+        preferencesCorrespondents = c
+    }
+
     /// Opens the Preferences as the app menu's "Settings…" would, on the
     /// script's model, with the creation methods answered by
     /// `UIScriptSetupCore`: no mail server, no DNS, nothing written.
@@ -1718,6 +1728,7 @@ private final class Runner {
         let names: [AccountSetup.Section: String] = [.imap: "imap", .smtpPassword: "smtp-password", .smtp: "smtp", .server: "server", .importScreen: "import"]
         let act = UIScript.preferencesActivation
         let pw = UIScript.preferencesPassword
+        let corr = UIScript.preferencesCorrespondents
         // A plan as one line: `role=folder` for each role, `+` before a
         // folder to create.
         func roles(_ p: ServerPlan?) -> String {
@@ -1776,6 +1787,9 @@ private final class Runner {
             // The width of the field as laid out: 0 when a grouped form
             // gave it no room, which no click can reach.
             "password_field_width": "\(Int((UIScript.frames["prefs-new-password"]?.width ?? 0).rounded()))",
+            "correspondents_account": corr?.key ?? "",
+            "correspondents_done": corr?.done ?? "",
+            "correspondents_error": corr?.error ?? "",
         ]
         return accounts
     }

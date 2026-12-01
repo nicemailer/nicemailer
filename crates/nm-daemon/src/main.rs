@@ -2450,6 +2450,10 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             let p: nm_api::ActivateAccountParams = params(req.params)?;
             to_value(setup::activate_account(core, p, source).await?)
         }
+        method::ACCEPT_CORRESPONDENTS => {
+            let p: nm_api::AcceptCorrespondentsParams = params(req.params)?;
+            to_value(setup::accept_correspondents(core, p, source).await?)
+        }
         method::RENAME_ACCOUNT => {
             let p: nm_api::RenameAccountParams = params(req.params)?;
             setup::rename_account(core, p, source).await?;

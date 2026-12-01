@@ -187,6 +187,8 @@ A section that appears is scrolled into view, and the cursor goes to the field a
 
 **Organizing an account only looked at.** Its page says what looking means and has **Organize…**: the same "On the server" (without the choice to look only), with the import screen when the Inbox is above the thresholds, read by `prepare_activation`; **Organize** applies it (`activate_account`), **Cancel** goes back. Once done, the page says what happens next and the list no longer says "Only looked at".
 
+**Accepting Sent correspondents later.** Once an account is active (and for archive accounts), its page has a **Correspondents** section with **Accept people I have written to** (`accept_correspondents`, also available as `nicemailer account correspondents <key>`). If the correspondents option was unchecked during setup or activation, clicking it reads the recipients of `Sent` and gives `inbox` to every address that has no decision yet (existing decisions and removed decisions are never changed).
+
 Only the app, the TUI and the CLI may call these methods (error `1007`): an agent cannot add an account.
 
 ## Trying NiceMailer on a mailbox in production

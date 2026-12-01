@@ -24,9 +24,9 @@ use std::time::Duration;
 
 use nm_api::reason;
 use nm_api::{
-    ActivateAccountParams, ActivateAccountResult, PrepareActivationParams, AddAccountParams, AddAccountResult, ArchiveCount, CountArchiveParams, DiscoverAccountParams, DiscoveryReport,
-    RemoveAccountParams, RenameAccountParams, RpcError, SetFolderRolesParams, SmtpTestReport, TestAccountParams,
-    TestAccountReport, TestSmtpParams, error_code,
+    AcceptCorrespondentsParams, AcceptCorrespondentsResult, ActivateAccountParams, ActivateAccountResult, AddAccountParams, AddAccountResult, ArchiveCount,
+    CountArchiveParams, DiscoverAccountParams, DiscoveryReport, PrepareActivationParams, RemoveAccountParams, RenameAccountParams, RpcError,
+    SetFolderRolesParams, SmtpTestReport, TestAccountParams, TestAccountReport, TestSmtpParams, error_code,
 };
 use nm_core::{FolderRole, Source};
 use nm_engine::config_write::{self, NewAccount, NewServer};
@@ -581,6 +581,128 @@ pub async fn activate_account(core: &Arc<Core>, p: ActivateAccountParams, source
         correspondents,
         archive_queued: p.archive_read_before.is_some() || p.archive_unread_before.is_some(),
     })
+}
+
+/// `accept_correspondents`: accepts every recipient of the account's Sent
+/// folder that has no screening decision yet (`import-initial.md`, section 4).
+///
+/// Lets the user run the correspondents step after adding or activating an
+/// account (for example when they unchecked it during setup, or after writing
+/// to more people):
+/// - for an active IMAP account, opens a read-only IMAP session (`EXAMINE`)
+///   with the account's saved credential (password or OAuth2) to read all
+///   Sent recipients even if the initial sync has not finished downloading
+///   Sent locally yet, and merges in any Sent recipients already in SQLite;
+/// - for an archive account (`kind = 'archive'`, no IMAP server), reads the
+///   Sent recipients straight from SQLite.
+///
+/// Existing decisions and tombstones (removed decisions) are never modified
+/// (`Store::add_correspondents`).
+pub async fn accept_correspondents(core: &Arc<Core>, p: AcceptCorrespondentsParams, source: Source) -> Result<AcceptCorrespondentsResult, RpcError> {
+    human(source)?;
+    let (secrets, imap_account, imap_id) = {
+        let engine = core.engine.lock().unwrap();
+        let acc = engine.config().accounts.get(&p.account).cloned();
+        let id = engine.account_id(&p.account);
+        (engine.secrets(), acc, id)
+    };
+
+    // Case 1: an IMAP account from `accounts.toml`.
+    if let Some(account) = imap_account {
+        let Some(id) = imap_id else {
+            return Err(RpcError::new(error_code::NOT_FOUND, reason::ACCOUNT_UNKNOWN.with("account", p.account.as_str())));
+        };
+        let own = own_of(&account);
+        let sent_path = with_store(core, move |st| st.sent_folder_path(id)).await?;
+        let spec = nm_engine::probe::imap_spec(&account);
+        let user = account.imap.username.as_str();
+
+        // Rust note: inner `async fn` ties the lifetime of `cred` to the
+        // returned future (closures cannot express that borrow relationship).
+        async fn fetch_sent(
+            spec: &nm_proto::imap::ServerSpec,
+            user: &str,
+            cred: nm_engine::probe::Cred<'_>,
+            sent_path: Option<&str>,
+            own: &[String],
+        ) -> Result<Vec<String>, nm_proto::imap::ImapError> {
+            let mut s = setup::open(spec, user, cred).await?;
+            // Read-only session: never mutates the server.
+            s.forbid_writes();
+            let path = match sent_path {
+                Some(p) => Some(p.to_string()),
+                None => {
+                    let namespace = s.namespace().await.ok().and_then(|n| n.personal.into_iter().next());
+                    let entries = s.list().await?;
+                    nm_engine::folders::propose_roles(&entries, namespace.as_ref())
+                        .into_iter()
+                        .zip(&entries)
+                        .find(|(r, _)| matches!(r, Some(("sent", _))))
+                        .map(|(_, e)| e.name.name.clone())
+                }
+            };
+            let recipients = match path {
+                Some(ref p) => setup::sent_recipients(&mut s, p, own).await?,
+                None => Vec::new(),
+            };
+            s.logout().await;
+            Ok(recipients)
+        }
+
+        let imap_recipients = if account.auth == nm_engine::config::AuthMethod::Oauth2 {
+            let token_error = |e: nm_engine::oauth2::TokenError| {
+                let code = if e.is_temporary() { error_code::SERVER } else { error_code::ACCOUNT_NOT_READY };
+                RpcError::new(code, e.why())
+            };
+            let token = core.oauth.access_token(&p.account, &account, secrets.as_ref()).await.map_err(token_error)?;
+            match fetch_sent(&spec, user, nm_engine::probe::Cred::Token(&token), sent_path.as_deref(), &own).await {
+                Err(nm_proto::imap::ImapError::AuthFailed(_)) => {
+                    let token = core.oauth.access_token_forced(&p.account, &account, secrets.as_ref()).await.map_err(token_error)?;
+                    fetch_sent(&spec, user, nm_engine::probe::Cred::Token(&token), sent_path.as_deref(), &own)
+                        .await
+                        .map_err(imap_failure)?
+                }
+                r => r.map_err(imap_failure)?,
+            }
+        } else {
+            let key = p.account.clone();
+            let acc = account.clone();
+            let password = tokio::task::spawn_blocking(move || nm_engine::secrets::imap_password(secrets.as_ref(), &key, &acc))
+                .await
+                .map_err(|e| RpcError::internal(e))?
+                .map_err(|r| RpcError::new(error_code::ACCOUNT_NOT_READY, r.why(&p.account, &account)))?;
+            fetch_sent(&spec, user, nm_engine::probe::Cred::Password(password.expose()), sent_path.as_deref(), &own)
+                .await
+                .map_err(imap_failure)?
+        };
+
+        return with_store(core, move |st| {
+            let mut all: BTreeSet<String> = imap_recipients.into_iter().collect();
+            for addr in st.sent_recipients_of(id, &own)? {
+                all.insert(addr);
+            }
+            let list: Vec<String> = all.into_iter().collect();
+            let total = list.len() as u64;
+            let correspondents = st.add_correspondents(&list, &own)?;
+            Ok(AcceptCorrespondentsResult { correspondents, total })
+        })
+        .await;
+    }
+
+    // Case 2: an archive account (mbox import, stored locally with no server).
+    let key = p.account.clone();
+    let res = with_store(core, move |st| {
+        let Some((id, address)) = st.enabled_archive_account(&key)? else {
+            return Ok(None);
+        };
+        let own: Vec<String> = address.into_iter().map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty()).collect();
+        let list = st.sent_recipients_of(id, &own)?;
+        let total = list.len() as u64;
+        let correspondents = st.add_correspondents(&list, &own)?;
+        Ok(Some(AcceptCorrespondentsResult { correspondents, total }))
+    })
+    .await?;
+    res.ok_or_else(|| RpcError::new(error_code::NOT_FOUND, reason::ACCOUNT_UNKNOWN.with("account", p.account.as_str())))
 }
 
 /// `rename_account`: the database, the Keychain, then the file: the file

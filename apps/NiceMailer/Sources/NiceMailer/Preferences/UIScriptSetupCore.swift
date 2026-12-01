@@ -29,6 +29,9 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
     private let real: any CoreCalling
     private let lock = NSLock()
     private var added: [[String: Any]] = []
+    /// Accounts whose correspondents were already accepted in this session
+    /// (first call accepts 12, later calls report 0 new of 12).
+    private var correspondentsAccepted: Set<String> = []
     /// Every creation method answered here, in order: `method key=value…`,
     /// passwords reduced to whether they were given.
     private var recorded: [String] = []
@@ -48,6 +51,7 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
         case "add_account": answer = add(params)
         case "prepare_activation": answer = try prepare(params)
         case "activate_account": answer = try activate(params)
+        case "accept_correspondents": answer = acceptCorrespondents(params)
         // Never the real core's: it would write the scenario's Keychain.
         case "set_password": answer = ["changed": 0]
         // The OAuth2 flow of `…@outlook.test`: answered here, the
@@ -70,6 +74,12 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
         record(method, params)
         let data = try JSONSerialization.data(withJSONObject: answer, options: .fragmentsAllowed)
         return try CoreClient.decoder.decode(R.self, from: data)
+    }
+
+    private func acceptCorrespondents(_ p: [String: Any]) -> [String: Any] {
+        let key = p["account"] as? String ?? ""
+        let first = lock.withLock { correspondentsAccepted.insert(key).inserted }
+        return ["correspondents": first ? 12 : 0, "total": 12]
     }
 
     private func record(_ method: String, _ p: [String: Any]) {

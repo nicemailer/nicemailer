@@ -900,3 +900,56 @@ struct AccountOAuthTests {
         #expect(o.done == nil)
     }
 }
+
+/// Accepting Sent correspondents on demand for an active account
+/// (`AccountCorrespondents`, `docs/accounts.md`).
+@MainActor
+struct AccountCorrespondentsTests {
+    @Test func summaryNamesNewlyAcceptedAlreadyDecidedOrNone() {
+        #expect(AccountCorrespondents.summary(.init(correspondents: 1, total: 1))
+            == L("%lld correspondents now arrive straight in the Inbox.", 1))
+        #expect(AccountCorrespondents.summary(.init(correspondents: 17, total: 40))
+            == L("%lld correspondents now arrive straight in the Inbox.", 17))
+        #expect(AccountCorrespondents.summary(.init(correspondents: 0, total: 1))
+            == L("All %lld correspondents already have a decision.", 1))
+        #expect(AccountCorrespondents.summary(.init(correspondents: 0, total: 25))
+            == L("All %lld correspondents already have a decision.", 25))
+        #expect(AccountCorrespondents.summary(.init(correspondents: 0, total: 0))
+            == L("No correspondents found in Sent."))
+    }
+
+    @Test func runCallsAcceptCorrespondentsAndReportsResultOrError() async {
+        var callCount = 0
+        let core = FakeCore { method, params in
+            if method == "accept_correspondents" {
+                callCount += 1
+                return callCount == 1 ? ["correspondents": 12, "total": 12] : ["correspondents": 0, "total": 12]
+            }
+            return Fixture.answer(method, params)
+        }
+        var doneCount = 0
+        let corr = AccountCorrespondents(client: core, key: "perso")
+        corr.onDone = { doneCount += 1 }
+        await corr.run()
+        #expect(core.calls("accept_correspondents").first?["account"] as? String == "perso")
+        #expect(corr.done == L("%lld correspondents now arrive straight in the Inbox.", 12))
+        #expect(corr.error == nil && corr.busy == nil && doneCount == 1)
+
+        // Second run: every correspondent already has a decision.
+        await corr.run()
+        #expect(corr.done == L("All %lld correspondents already have a decision.", 12))
+        #expect(corr.error == nil && doneCount == 2)
+
+        // Failure surfaces the core's localized error and clears `done`.
+        let failing = FakeCore { method, params in
+            if method == "accept_correspondents" {
+                return CoreClient.RPCError(code: 1009, message: "imap failed", data: ["reason": "imap_failed", "server_text": "connection reset"])
+            }
+            return Fixture.answer(method, params)
+        }
+        let errCorr = AccountCorrespondents(client: failing, key: "perso")
+        await errCorr.run()
+        #expect(errCorr.done == nil && errCorr.busy == nil)
+        #expect(errCorr.error?.contains("connection reset") == true)
+    }
+}

@@ -448,6 +448,12 @@ enum AccountAction {
         #[arg(long)]
         yes: bool,
     },
+    /// Accept into the Inbox the people you have written to in this account's
+    /// Sent folder who do not have a decision yet.
+    Correspondents {
+        /// Account key in accounts.toml (or archive account key).
+        key: String,
+    },
     /// Change the workflow role of folders, e.g. `todo=Todo archive=Archives`.
     Roles {
         key: String,
@@ -1229,6 +1235,19 @@ fn run() -> anyhow::Result<()> {
             }
             println!("Account {key} is no longer read-only; {} correspondents accepted.", res.correspondents);
             println!("Follow the archiving with: nicemailer sync status {key}");
+            Ok(())
+        }
+        Command::Account { action: AccountAction::Correspondents { key } } => {
+            let mut client = Client::connect(&data_dir)?;
+            let res: nm_api::AcceptCorrespondentsResult =
+                serde_json::from_value(client.call(method::ACCEPT_CORRESPONDENTS, json!({ "account": key }))?)?;
+            if res.correspondents > 0 {
+                println!("{} correspondents from {key} now arrive straight in the Inbox ({} in Sent).", res.correspondents, res.total);
+            } else if res.total > 0 {
+                println!("All {} correspondents from {key} already have a decision.", res.total);
+            } else {
+                println!("No correspondents found in Sent for {key}.");
+            }
             Ok(())
         }
         Command::Account { action: AccountAction::Roles { key, roles, create_missing } } => {

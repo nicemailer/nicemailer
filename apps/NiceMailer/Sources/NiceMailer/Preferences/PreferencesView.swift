@@ -238,6 +238,8 @@ private struct AccountDetail: View {
     @State private var passwordEdit: AccountPassword
     /// A new sign-in for an OAuth2 account, made once for this view.
     @State private var oauthEdit: AccountOAuth
+    /// Accepts Sent correspondents on demand after setup / activation.
+    @State private var correspondentsEdit: AccountCorrespondents
 
     init(account: AccountInfo, activation: AccountActivation?, organize: @escaping () -> Void,
          client: any CoreCalling, reload: @escaping () async -> Void) {
@@ -250,12 +252,19 @@ private struct AccountDetail: View {
         let oauth = AccountOAuth(client: client, key: account.key)
         oauth.onDone = reload
         _oauthEdit = State(initialValue: oauth)
+        let corr = AccountCorrespondents(client: client, key: account.key)
+        _correspondentsEdit = State(initialValue: corr)
     }
 
     /// An archive has no server, and an account no longer in accounts.toml
     /// has nothing to connect to: no password to give. An OAuth2 account has
     /// none either: it signs in again in the browser.
     private var takesPassword: Bool { account.signIn == .password }
+
+    /// An active (non-read-only, enabled) account can run the Sent
+    /// correspondents step at any time from its page. Read-only accounts
+    /// offer it inside their "Organize…" activation screen instead.
+    private var canAcceptCorrespondents: Bool { !account.isReadOnly && account.enabled }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -286,6 +295,8 @@ private struct AccountDetail: View {
                     } header: {
                         Text(L("Only looked at"))
                     }
+                } else if canAcceptCorrespondents {
+                    CorrespondentsSection(edit: correspondentsEdit)
                 }
             }
             .formStyle(.grouped)
@@ -294,7 +305,13 @@ private struct AccountDetail: View {
                 footer
             }
         }
-        .onAppear { if takesPassword { UIScript.preferencesPasswordShown(passwordEdit) } }
+        .onAppear {
+            if takesPassword { UIScript.preferencesPasswordShown(passwordEdit) }
+            if canAcceptCorrespondents { UIScript.preferencesCorrespondentsShown(correspondentsEdit) }
+        }
+        .onChange(of: canAcceptCorrespondents) { _, can in
+            if can { UIScript.preferencesCorrespondentsShown(correspondentsEdit) }
+        }
     }
 
     private var footer: some View {
@@ -404,6 +421,40 @@ private struct PasswordSection: View {
             // A footer of a grouped form aligns a text of several lines on
             // the trailing edge: brought back to the leading one.
             Text(L("Kept in the macOS Keychain. Give the new one here after changing the password of the mailbox, or after creating a new app password."))
+                .font(.caption).foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// Accepts the people the user has written to in Sent (`AccountCorrespondents`),
+/// offered on an active account's page so the option can be run later if
+/// unchecked during setup or activation.
+private struct CorrespondentsSection: View {
+    @Bindable var edit: AccountCorrespondents
+
+    var body: some View {
+        Section {
+            Button(L("Accept people I have written to")) { Task { await edit.run() } }
+                .disabled(edit.busy != nil)
+                .uiTarget("prefs-accept-correspondents")
+            if let busy = edit.busy {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(busy).foregroundStyle(.secondary)
+                }
+                .font(.callout)
+            } else if let e = edit.error {
+                Text(e).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+            } else if let done = edit.done {
+                Text(done).font(.callout).foregroundStyle(.green)
+            }
+        } header: {
+            Text(L("Correspondents"))
+        } footer: {
+            Text(L("The people you have written to in Sent arrive straight in the Inbox. Existing decisions are not changed."))
                 .font(.caption).foregroundStyle(.secondary)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)

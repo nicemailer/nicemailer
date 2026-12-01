@@ -1183,3 +1183,61 @@ final class AccountOAuth {
         }
     }
 }
+
+// MARK: - Accepting correspondents of an active account
+
+/// Response of `accept_correspondents` (`nm_api::AcceptCorrespondentsResult`).
+struct AcceptCorrespondentsResult: Decodable, Sendable, Equatable {
+    /// Correspondents that newly got the decision `inbox`.
+    let correspondents: Int
+    /// Distinct recipients found in Sent, excluding the account's own addresses.
+    let total: Int
+}
+
+/// Runs `accept_correspondents` for an already active account from its page
+/// in Preferences (`docs/accounts.md`): lets the user accept the people they
+/// have written to if they skipped the option during setup or activation, or
+/// want to run it again later without touching existing decisions.
+@Observable
+@MainActor
+final class AccountCorrespondents {
+    let key: String
+    private(set) var busy: String?
+    private(set) var error: String?
+    private(set) var done: String?
+
+    private let client: any CoreCalling
+    var onDone: (() async -> Void)?
+
+    init(client: any CoreCalling, key: String) {
+        self.client = client
+        self.key = key
+    }
+
+    func run() async {
+        guard busy == nil else { return }
+        error = nil
+        done = nil
+        busy = L("Reading Sent mails…")
+        defer { busy = nil }
+        do {
+            let r: AcceptCorrespondentsResult = try await client.call("accept_correspondents", ["account": key])
+            done = Self.summary(r)
+            await onDone?()
+        } catch {
+            self.error = AccountSetup.message(error)
+        }
+    }
+
+    /// User-facing summary of `AcceptCorrespondentsResult`; pure function,
+    /// tested on its own (`AccountCorrespondentsTests`).
+    static func summary(_ r: AcceptCorrespondentsResult) -> String {
+        if r.correspondents > 0 {
+            return L("%lld correspondents now arrive straight in the Inbox.", r.correspondents)
+        }
+        if r.total > 0 {
+            return L("All %lld correspondents already have a decision.", r.total)
+        }
+        return L("No correspondents found in Sent.")
+    }
+}

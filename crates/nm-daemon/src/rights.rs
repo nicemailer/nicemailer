@@ -89,6 +89,7 @@ pub(crate) const PEOPLE_ONLY: &[&str] = &[
     method::SET_FOLDER_ROLES,
     method::PREPARE_ACTIVATION,
     method::ACTIVATE_ACCOUNT,
+    method::ACCEPT_CORRESPONDENTS,
     method::RENAME_ACCOUNT,
     method::REMOVE_ACCOUNT,
     method::PREPARE_DRAFT,

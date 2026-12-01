@@ -119,6 +119,7 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | `set_folder_roles` | Changes the workflow role of folders of an account. | `nicemailer account roles <key> todo=Todo archive=Archives [--create-missing]` |
 | `prepare_activation` | What organizing an account only looked at (`read_only`) would do: the report of `test_account`, with the password of the Keychain; nothing written. | First step of `nicemailer account activate <key>` (`accounts.md`, "Looking first") |
 | `activate_account` | Organizes an account only looked at, as if created then: folders, roles, the screening boundary set again, correspondents, archiving, then `read_only` removed from `accounts.toml`. | Last step of `nicemailer account activate <key> [--role ROLE=FOLDER] [--no-archive] [--no-correspondents] [--yes]` |
+| `accept_correspondents` | Accepts into the Inbox every recipient of the account's Sent folder without a decision yet (existing decisions and removed decisions are never changed). Works for active IMAP accounts (password or OAuth2) and archive accounts. | `nicemailer account correspondents <key>` |
 | `rename_account` | Renames the key of an account, keeping its data. | `nicemailer account rename <from> <to>` |
 | `remove_account` | Deletes an account, its data in NiceMailer and its password. The mail on the server is not touched. | `nicemailer account remove <key> [--yes]` |
 | `set_account_order` | Changes the display order of the accounts. | `nicemailer account order <key>…`: the keys named come first. |

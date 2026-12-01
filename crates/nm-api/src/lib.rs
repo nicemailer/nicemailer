@@ -209,6 +209,10 @@ pub mod method {
     /// folders, roles, boundary, correspondents, archiving
     /// (`docs/accounts.md`, "Looking first").
     pub const ACTIVATE_ACCOUNT: &str = "activate_account";
+    /// Accepts the recipients of an account's Sent folder without a decision
+    /// yet into the Inbox (`import-initial.md`, section 4): lets the user run
+    /// the correspondents step later if they skipped it at setup or activation.
+    pub const ACCEPT_CORRESPONDENTS: &str = "accept_correspondents";
     /// Renames the key of an account, keeping its data.
     pub const RENAME_ACCOUNT: &str = "rename_account";
     /// Deletes an account, its data and its password.
@@ -4605,6 +4609,24 @@ pub struct AddAccountResult {
     pub correspondents: u64,
     /// The server-side archiving is queued; `sync status` follows it.
     pub archive_queued: bool,
+}
+
+/// Params of `accept_correspondents`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcceptCorrespondentsParams {
+    /// Key of the account in `accounts.toml` (or archive account key).
+    pub account: String,
+}
+
+/// What `accept_correspondents` did (`import-initial.md`, section 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptCorrespondentsResult {
+    /// Correspondents that newly got the decision `inbox` (addresses without
+    /// a prior decision or tombstone).
+    pub correspondents: u64,
+    /// Distinct recipients found in the account's Sent folder, excluding the
+    /// account's own addresses.
+    pub total: u64,
 }
 
 /// Params of `discover_account`.

@@ -198,6 +198,15 @@ expect password_saved ~ Password saved
 expect password_set = false
 expect setup_calls ~ set_password account=look password=set
 snap preferences-new-password
+# Once active, the account's page offers accepting Sent correspondents later
+# (in case the option was unchecked during setup or activation).
+expect correspondents_account = look
+click prefs:accept-correspondents
+expect setup_calls ~ accept_correspondents account=look
+expect correspondents_done = 12 correspondents now arrive straight in the Inbox.
+snap preferences-correspondents
+click prefs:accept-correspondents
+expect correspondents_done = All 12 correspondents already have a decision.
 
 # Closed: the keys go back to the main window.
 preferences close

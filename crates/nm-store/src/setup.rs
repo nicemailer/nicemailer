@@ -157,6 +157,48 @@ impl Store {
         Ok(n)
     }
 
+    /// Path of the folder assigned the `sent` role for `account_id`, if any.
+    pub fn sent_folder_path(&self, account_id: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT path FROM folder WHERE account_id = ?1 AND role = 'sent' LIMIT 1", [account_id], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// An enabled archive account (`kind = 'archive'`) by its key: returns
+    /// `(id, address)` if found and enabled, `None` otherwise.
+    pub fn enabled_archive_account(&self, key: &str) -> Result<Option<(i64, Option<String>)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, address FROM account WHERE config_key = ?1 AND kind = 'archive' AND disabled_at IS NULL",
+                [key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Distinct recipients (`To`, `Cc`, `Bcc`) of messages stored locally in
+    /// the account's `Sent` folder, lowercase, excluding `own`
+    /// (`import-initial.md`, section 4). Used for archive accounts (no IMAP
+    /// server) and merged with IMAP `Sent` recipients for active accounts.
+    pub fn sent_recipients_of(&self, account_id: i64, own: &[String]) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT a.addr FROM message m
+               JOIN folder f ON f.id = m.folder_id
+               JOIN message_address ma ON ma.message_id = m.id AND ma.role IN ('to', 'cc', 'bcc')
+               JOIN address a ON a.id = ma.address_id
+              WHERE m.account_id = ?1 AND f.role = 'sent'
+              ORDER BY a.addr",
+        )?;
+        let rows: Vec<String> = stmt.query_map([account_id], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|a| a.trim().to_lowercase())
+            .filter(|a| a.contains('@') && !own.contains(a))
+            .collect())
+    }
+
     /// Queues the server-side archiving of the initial import: one action
     /// on the account, without message (`import-initial.md`, section 6).
     pub fn queue_initial_archive(&mut self, account_id: i64, c: &ArchiveCriteria, source: Source) -> Result<i64> {

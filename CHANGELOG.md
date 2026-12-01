@@ -16,6 +16,7 @@ How to write it:
 
 ### Added
 
+- **Accounts:** On an active account's page in Settings, a **Correspondents** section now lets you accept into the Inbox the people you have written to in Sent at any time (in case the option was unchecked during account setup or activation), without changing existing decisions. Also available as `nicemailer account correspondents <key>`.
 - **Layout:** In the three-column mail view (`v3`), drag the separator beside the folder list to resize the folder column; its width is remembered across launches, and `v r` resets it along with the mail list.
 - **Help:** **Help > NiceMailer Help** opens the online documentation in your default browser (in French when the app runs in French, in English otherwise).
 
