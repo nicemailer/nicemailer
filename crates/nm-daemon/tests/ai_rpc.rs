@@ -1492,3 +1492,38 @@ fn mistral_runs_through_the_core_with_its_key() {
     let (provider, billed): (String, i64) = db.query_row("SELECT provider, billed FROM ai_run WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
     assert_eq!((provider.as_str(), billed), ("mistral-api", 1));
 }
+
+/// The example prompts (`ia.md`, section 4): `ai_prompts_dir` creates the
+/// user's prompts folder with them, the palette of a mail offers them at
+/// once, and accepting a request proposes replies to choose, the one chosen
+/// given back for the reply. A folder that exists is left as it is.
+#[test]
+fn the_example_prompts_are_written_once_and_offered_on_a_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let answers = json!({"accept-request": "{\"choices\": [\"Bonjour Alice, avec plaisir pour jeudi.\", \"Merci Alice, je viendrai volontiers.\", \"Volontiers : je propose [jour et heure].\"]}"});
+    let (_core, mut c, visit, _) = mail_core(dir.path(), answers);
+    let mail_menu = |c: &mut Client| -> Vec<String> {
+        let l = c.call("ai_list_prompts", json!({"screen": "mail", "folder": "inbox", "lang": "fr"})).unwrap();
+        l.as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap().to_string()).collect()
+    };
+    assert!(!mail_menu(&mut c).contains(&"accept-request".to_string()), "no example before the folder");
+
+    let r = c.call("ai_prompts_dir", json!({})).unwrap();
+    assert_eq!(r["created"], json!(true));
+    let folder = std::path::PathBuf::from(r["path"].as_str().unwrap());
+    assert!(folder.join("accept-request.toml").is_file() && folder.join("decline-request.toml").is_file());
+    let menu = mail_menu(&mut c);
+    assert!(menu.contains(&"accept-request".to_string()) && menu.contains(&"decline-request".to_string()), "{menu:?}");
+
+    let (id, p) = run_mail(&mut c, "accept-request", visit, None);
+    assert_eq!((p["kind"].as_str(), p["then"].as_str()), (Some("choices"), Some("reply")));
+    // The third proposal (choices count from 0), its placeholder for the
+    // user to fill in.
+    let a = c.call("ai_apply", json!({"run_id": id, "choice": 2})).unwrap();
+    assert_eq!(a["text"], "Volontiers : je propose [jour et heure].");
+
+    // Once there, the folder is the user's: nothing written again.
+    std::fs::remove_file(folder.join("decline-request.toml")).unwrap();
+    assert_eq!(c.call("ai_prompts_dir", json!({})).unwrap()["created"], json!(false));
+    assert!(!folder.join("decline-request.toml").exists());
+}

@@ -278,21 +278,22 @@ final class AISettings {
         }
     }
 
-    /// Opens the user's prompts folder in the Finder, created when missing
-    /// (the core does not create it: `ia.md`, section 4).
-    func openPromptsFolder() {
-        guard let dir = status?.promptsDir, !dir.isEmpty else { return }
-        let url = URL(fileURLWithPath: dir, isDirectory: true)
-        if UIScript.isActive {
-            // A scenario never brings the Finder to the front.
-            openedPromptsFolder = dir
-            return
-        }
+    /// Opens the user's prompts folder in the Finder. The core prepares it
+    /// first (`ai_prompts_dir`): created when missing, with the example
+    /// prompts in it (accept or decline what a mail asks for), for the user
+    /// to adopt them and write others.
+    func openPromptsFolder() async {
+        struct Prepared: Decodable { var path: String; var created: Bool }
         do {
-            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-            NSWorkspace.shared.open(url)
+            let d: Prepared = try await client.call("ai_prompts_dir")
+            if UIScript.isActive {
+                // A scenario never brings the Finder to the front.
+                openedPromptsFolder = d.path
+                return
+            }
+            NSWorkspace.shared.open(URL(fileURLWithPath: d.path, isDirectory: true))
         } catch {
-            self.error = error.localizedDescription
+            self.error = AccountSetup.message(error)
         }
     }
 
@@ -638,7 +639,7 @@ struct AIPane: View {
 
     private var promptsSection: some View {
         Section(L("Prompts")) {
-            Button(L("Open the Prompts Folder")) { settings.openPromptsFolder() }
+            Button(L("Open the Prompts Folder")) { Task { await settings.openPromptsFolder() } }
                 .uiTarget("prefs-ai-prompts")
         }
     }

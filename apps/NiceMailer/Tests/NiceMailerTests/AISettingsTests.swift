@@ -32,6 +32,8 @@ struct AISettingsTests {
                 var s = AISettingsTests.status(state)
                 if params["check"] as? Bool == true { s.merge(state.check) { $1 } }
                 return s
+            case "ai_prompts_dir":
+                return ["path": "/tmp/nicemailer-test/prompts", "created": true]
             case "ai_models":
                 // Claude with a key is asked; the others give their models
                 // by default.
@@ -304,6 +306,14 @@ struct AISettingsTests {
         #expect(AISettings.accessRows(p("openai", access: "cli", saved: false, accesses: [cli, api])).map(\.access) == ["api"])
         let claudeCli = AIAccessInfo(access: "cli", route: "claude-code", available: true)
         #expect(AISettings.accessRows(p("claude", access: "cli", saved: false, accesses: [claudeCli, api])).count == 2)
+    }
+
+    /// The prompts folder is prepared by the core (created with the
+    /// examples), then opened; in a scenario, never in the Finder.
+    @Test func thePromptsFolderIsPreparedByTheCore() async {
+        await settings.load()
+        await settings.openPromptsFolder()
+        #expect(core.calls("ai_prompts_dir").count == 1)
     }
 
     @Test func theTestOfAProviderThatAnswersButIsOffSaysReady() {

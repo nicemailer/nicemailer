@@ -272,6 +272,10 @@ pub mod method {
     /// (`SetAiKeyParams`, `ia.md`, section 3). The app and the CLI only.
     /// Answers `ai_status`; the key is never given back.
     pub const SET_AI_KEY: &str = "set_ai_key";
+    /// The user's prompts folder, ready to open: created when missing, with
+    /// the example prompts in it then (`AiPromptsDirResult`, `ia.md`,
+    /// section 4).
+    pub const AI_PROMPTS_DIR: &str = "ai_prompts_dir";
     /// The models a provider offers, read from it when it can be asked
     /// (`AiModelsParams`, `ia.md`, section 10).
     pub const AI_MODELS: &str = "ai_models";
@@ -4941,6 +4945,15 @@ pub struct AiAccessView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigSetAiParams {
     pub changes: Vec<AiSettingChange>,
+}
+
+/// Result of `ai_prompts_dir`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AiPromptsDirResult {
+    /// The folder, next to `config.toml`.
+    pub path: String,
+    /// Whether it was created now, the examples written in it.
+    pub created: bool,
 }
 
 /// Params of `ai_models`.

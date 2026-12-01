@@ -41,6 +41,50 @@ use crate::prompt::{
 /// Rust note: `include_str!` reads the file at compile time and embeds its
 /// text as a `&'static str`; a missing file is a compile error, not a
 /// runtime one.
+/// Example prompts, written in the user's prompts folder when it is
+/// created (`prepare_dir`), never built in: accepting and declining what a
+/// mail asks for (a meeting, an application, an invitation, extra work, a
+/// favour, an offer of a supplier or a partner). Commented key by key, for
+/// the user to adopt them and write others (`ia.md`, section 4).
+pub const EXAMPLES: &[(&str, &str)] = &[
+    ("accept-request.toml", include_str!("../prompts/examples/accept-request.toml")),
+    ("decline-request.toml", include_str!("../prompts/examples/decline-request.toml")),
+];
+
+/// Writes `files` (name, text) in `dir`, created if missing; a file there
+/// already is kept, never overwritten, even one written between the check
+/// and the write (`create_new`). Returns each path, and whether it was
+/// written.
+pub fn write_new(dir: &Path, files: &[(&str, &str)]) -> std::io::Result<Vec<(PathBuf, bool)>> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    let mut out = Vec::new();
+    for (name, text) in files {
+        let path = dir.join(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                f.write_all(text.as_bytes())?;
+                out.push((path, true));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => out.push((path, false)),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
+/// The user's prompts folder, ready to open: created when missing, with
+/// the examples in it then. A folder that exists is left as it is: an
+/// example the user deleted or changed stays so. Returns whether the
+/// folder was created.
+pub fn prepare_dir(dir: &Path) -> std::io::Result<bool> {
+    if dir.is_dir() {
+        return Ok(false);
+    }
+    write_new(dir, EXAMPLES)?;
+    Ok(true)
+}
+
 pub const BUILTIN: &[(&str, &str)] = &[
     // A passage selected in a reply: its other wordings (synonyms for a
     // word) first, ⌘I then Return; they are not offered without a

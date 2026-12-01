@@ -2490,6 +2490,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
         method::CONFIG_SET_AI => to_value(ai::config_set_ai(core, params(req.params)?).await?),
         method::SET_AI_KEY => to_value(ai::set_ai_key(core, params(req.params)?, source).await?),
         method::AI_MODELS => to_value(ai::models(core, params(req.params)?).await?),
+        method::AI_PROMPTS_DIR => to_value(ai::prompts_dir(core).await?),
         method::AI_LIST_PROMPTS => to_value(ai::list_prompts(core, params(req.params)?)?),
         method::AI_RUN => to_value(ai::run(core, params(req.params)?, source).await?),
         method::AI_CANCEL => to_value(ai::cancel(core, params(req.params)?).await?),

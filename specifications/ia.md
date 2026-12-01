@@ -218,6 +218,8 @@ Le résultat est `ready` ou un des codes d'erreur ci-dessus, avec son message.
 
 Le dossier n'est pas créé au démarrage : `nicemailer ai prompts export [<id>…]` y écrit une copie des prompts intégrés, comme point de départ.
 
+**Deux prompts d'exemple** (décembre 2026) sont écrits dans le dossier **quand il est créé**, par « Ouvrir le dossier des prompts » des Réglages (`ai_prompts_dir`, le noyau crée le dossier) ou par `nicemailer ai prompts examples` : `accept-request.toml` et `decline-request.toml` (`crates/nm-ai/prompts/examples/`), qui acceptent ou refusent ce que demande un mail : une demande d'entretien, une candidature, une invitation, un travail en plus, un service ou une recommandation, un démarchage de fournisseur ou de partenariat. Portée `thread`, sortie `choices` puis `reply` : trois réponses au choix (pour accepter : courte, chaleureuse, qui nomme la suite ; pour refuser : nette, qui laisse la porte ouverte, qui oriente ailleurs), sans rien inventer, un repère entre crochets (`[jour et heure]`) là où l'utilisateur doit décider. Ce ne sont pas des prompts intégrés : ce sont des fichiers de l'utilisateur, actifs aussitôt (lettres `a` et `n`), commentés clé par clé pour qu'il se les approprie et en écrive d'autres. Un dossier qui existe n'est jamais retouché : un exemple modifié ou supprimé le reste.
+
 Le noyau surveille le dossier (FSEvents) et recharge les prompts sans redémarrage, comme la configuration (`configuration.md`, section 4) : un fichier invalide est refusé seul (les autres prompts restent valables, contrairement à `config.toml` : un prompt n'a pas d'effet sur les autres), avec l'événement `ConfigError {file, line, message}`. Clé inconnue : avertissement.
 
 Chaque prompt chargé a un **hash** de son contenu normalisé, enregistré avec chaque exécution (section 9) : on sait quelle version a produit quel résultat.
@@ -595,6 +597,7 @@ L'onglet **IA** des Préférences (⌘,) choisit le fournisseur, sa connexion et
 | `nicemailer ai key remove <fournisseur>` | Supprime la clé du Keychain |
 | `nicemailer ai prompts list [--scope …]` | Les prompts chargés, leur source (intégré, utilisateur, remplacé) et leur touche |
 | `nicemailer ai prompts export [<id>…]` | Écrit les prompts intégrés dans le dossier des prompts de l'utilisateur, sans écraser un fichier existant |
+| `nicemailer ai prompts examples [--dir …]` | Écrit les deux prompts d'exemple dans le dossier des prompts, sans écraser un fichier existant |
 | `nicemailer ai prompts check` | Valide les fichiers de l'utilisateur, sans rien appliquer |
 | `nicemailer ai run <prompt> [--variant …] --draft <id> \| --message <id> \| --thread <id>… [--apply]` | Exécute et affiche le résultat au fil de l'eau ; `--apply` applique la proposition (brouillon seulement) |
 | `nicemailer ai history [--prompt …] [--limit …]` | Les dernières exécutions : prompt, version, décision, durée, coût |

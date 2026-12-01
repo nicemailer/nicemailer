@@ -120,7 +120,9 @@ Proofread, rewrite and translate work on the passage selected when there is one,
 
 ### Writing your own
 
-Copy a built-in prompt to start from (`nicemailer ai prompts export <id>`, coming with the CLI), or write a file:
+**Two examples to start from.** When the prompts folder is created, by "Open the Prompts Folder" in the Settings (`ai_prompts_dir`) or by `nicemailer ai prompts examples`, NiceMailer writes two example prompts in it (`crates/nm-ai/prompts/examples/`, `catalog::EXAMPLES`): `accept-request.toml` and `decline-request.toml`, which accept or decline what a mail asks for (a meeting or a job interview, an application, an invitation, extra work, a favour or a recommendation, an offer of a supplier or a partnership). They work at once on a mail (`a`, then "accept" or "decline"): three replies to choose from, the one chosen opening the reply, with a placeholder in brackets (`[day and time]`) where the user must decide. Commented key by key, they are there to be changed and copied into other prompts. They are written only when the folder is created: an example changed or deleted stays so; `nicemailer ai prompts examples` writes those missing, never over a file.
+
+Copy a built-in prompt to start from (`nicemailer ai prompts export <id>`), or write a file:
 
 ```toml
 version = 1
@@ -335,6 +337,7 @@ nicemailer ai provider set <provider> [--access cli|api] [--path …] [--url …
 nicemailer ai model set <fast|default> <model> [--provider …]                           # "" for the default
 nicemailer ai prompts list [--screen compose|compose-selection|mail|selection|attachment] [--folder quarantine] [--lang fr]
 nicemailer ai prompts export [<id>…] [--dir …]   # copies of built-in prompts to start from; never overwrites
+nicemailer ai prompts examples [--dir …]          # the two example prompts (accept, decline a request); never overwrites
 nicemailer ai prompts check [<dir>]     # your prompt files checked without the core; status 1 if one is refused
 nicemailer ai run <prompt> --draft <id> [--variant k] [--lang fr] [--apply] [--choice N]
 ```

@@ -93,9 +93,11 @@ click prefs:ai-test
 expect ai_test ~ failed: Claude Code is not installed
 snap preferences-ai-missing
 
-# The prompts folder, next to config.toml (no Finder in a scenario).
+# The prompts folder, next to config.toml, created by the core with the
+# example prompts (no Finder in a scenario).
 click prefs:ai-prompts
 expect ai_prompts_opened ~ /prompts
+expect ai_prompts_files = accept-request.toml,decline-request.toml
 
 # Off again: nothing else changed.
 click prefs:ai-enabled

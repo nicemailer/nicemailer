@@ -642,6 +642,20 @@ fn check_models(s: &AiSettings, models: &[nm_ai::ModelInfo]) -> Result<(), AiErr
     Ok(())
 }
 
+/// `ai_prompts_dir` (`ia.md`, section 4): the user's prompts folder,
+/// created with the example prompts when it is missing, for the Settings to
+/// open it. The examples then load as the user's prompts at the next use
+/// (the folder is read again when its files change).
+pub(crate) async fn prompts_dir(core: &Arc<Core>) -> Result<nm_api::AiPromptsDirResult, RpcError> {
+    let dir = core.ai.prompts_dir.clone();
+    let path = dir.display().to_string();
+    let created = tokio::task::spawn_blocking(move || nm_ai::catalog::prepare_dir(&dir))
+        .await
+        .map_err(RpcError::internal)?
+        .map_err(|e| RpcError::new(error_code::INVALID_PARAMS, reason::FILE_UNREADABLE.with("path", path.as_str()).with("system_text", e.to_string())))?;
+    Ok(nm_api::AiPromptsDirResult { path, created })
+}
+
 /// `ai_models` (`ia.md`, section 10): the models a provider offers, read
 /// from it when it can be asked (an API whose key is saved), else its
 /// models by default, marked as such. A CLI does not list its models: the

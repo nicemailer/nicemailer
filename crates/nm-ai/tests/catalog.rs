@@ -779,3 +779,54 @@ fn lang_replied_needs_a_draft_that_reads_the_mail_replied_to() {
     assert!(system.contains("language of the mail replied to"), "{system}");
     assert!(!system.contains("Answer in French"), "{system}");
 }
+
+/// The example prompts (`catalog::EXAMPLES`), written in a new prompts
+/// folder for the user to adopt: each loads as a prompt of the user's,
+/// with no problem nor warning, beside the built-in ones without a clash of
+/// letters, in the palette of a mail of every folder, and builds its
+/// system prompt (`ia.md`, section 4).
+#[test]
+fn the_example_prompts_load_beside_the_builtin_ones() {
+    let l = user(catalog::EXAMPLES);
+    assert_eq!(l.problems, vec![]);
+    assert_eq!(l.warnings, vec![]);
+    for (name, _) in catalog::EXAMPLES {
+        let id = name.trim_end_matches(".toml");
+        let p = l.catalog.get(id).unwrap_or_else(|| panic!("{id} not loaded"));
+        assert!(matches!(p.source, Source::User(_)), "{id} is the user's");
+        assert_eq!(p.output, Output::Choices);
+        assert_eq!(p.then, Some(nm_ai::prompt::Then::Reply), "{id}: the choice opens a reply");
+        assert_eq!(p.label.get("fr").is_empty(), false);
+        for folder in [FolderRole::Inbox, FolderRole::Quarantine, FolderRole::Archive] {
+            let menu: Vec<&str> = l.catalog.menu(Screen::Mail, Some(folder)).iter().map(|p| p.id.as_str()).collect();
+            assert!(menu.contains(&id), "{id} in the palette of a mail of {folder:?}: {menu:?}");
+        }
+        let system = p.system(None, "fr").unwrap();
+        assert!(system.starts_with(&format!("TASK={id}")) && system.contains("placeholder"), "{system}");
+    }
+    // Every built-in prompt is still there: the examples add, they replace
+    // none.
+    assert_eq!(l.catalog.prompts().len(), catalog::BUILTIN.len() + catalog::EXAMPLES.len());
+}
+
+/// The prompts folder is prepared once: created with the examples; a
+/// folder that exists is left as it is, an example changed or deleted
+/// there stays so.
+#[test]
+fn the_examples_are_written_when_the_folder_is_created_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("prompts");
+    assert!(catalog::prepare_dir(&dir).unwrap(), "created");
+    for (name, text) in catalog::EXAMPLES {
+        assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), *text);
+    }
+    std::fs::write(dir.join("accept-request.toml"), "# mine").unwrap();
+    std::fs::remove_file(dir.join("decline-request.toml")).unwrap();
+    assert!(!catalog::prepare_dir(&dir).unwrap(), "already there");
+    assert_eq!(std::fs::read_to_string(dir.join("accept-request.toml")).unwrap(), "# mine");
+    assert!(!dir.join("decline-request.toml").exists(), "a deleted example stays deleted");
+    // Written on purpose (`ai prompts examples`): what is missing only.
+    let w = catalog::write_new(&dir, catalog::EXAMPLES).unwrap();
+    assert_eq!(w.iter().map(|(_, written)| *written).collect::<Vec<_>>(), [false, true]);
+    assert_eq!(std::fs::read_to_string(dir.join("accept-request.toml")).unwrap(), "# mine");
+}

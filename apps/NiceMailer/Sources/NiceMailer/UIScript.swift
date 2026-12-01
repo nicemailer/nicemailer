@@ -1816,6 +1816,10 @@ private final class Runner {
             "ai_privacy": p.map(AISettings.privacy) ?? "",
             "ai_error": ai.error ?? "",
             "ai_prompts_opened": ai.openedPromptsFolder ?? "",
+            // The files of that folder, sorted: the examples the core wrote.
+            "ai_prompts_files": ai.openedPromptsFolder.map { dir in
+                ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix(".toml") }.sorted().joined(separator: ",")
+            } ?? "",
             "prefs_tab": model.preferencesTab == .ai ? "ai" : "accounts",
         ]
     }

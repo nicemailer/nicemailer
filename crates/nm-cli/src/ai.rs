@@ -172,6 +172,15 @@ pub enum PromptsAction {
         #[arg(long)]
         dir: Option<PathBuf>,
     },
+    /// Write the example prompts in your prompts folder (accept or decline
+    /// what a mail asks for), commented key by key, to adopt them and make
+    /// others. An existing file is never overwritten.
+    Examples {
+        /// The folder to write to; by default the prompts folder next to
+        /// config.toml.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
     /// Check your prompt files without the core: each problem with its file
     /// and line. Exits with status 1 if a file is refused.
     Check {
@@ -254,6 +263,13 @@ pub fn run(data_dir: &Path, action: AiAction) -> anyhow::Result<()> {
             let dir = dir.unwrap_or_else(prompts_dir);
             for line in export(&dir, &ids)? {
                 println!("{line}");
+            }
+            Ok(())
+        }
+        AiAction::Prompts { action: PromptsAction::Examples { dir } } => {
+            let dir = dir.unwrap_or_else(prompts_dir);
+            for (path, written) in nm_ai::catalog::write_new(&dir, nm_ai::catalog::EXAMPLES).with_context(|| format!("{}", dir.display()))? {
+                println!("{}: {}", path.display(), if written { "written" } else { "already there, kept" });
             }
             Ok(())
         }
