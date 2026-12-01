@@ -330,6 +330,13 @@ final class InterfaceController {
             defaults.set(newValue, forKey: listLayout.fractionKey)
         }
     }
+    /// Width of the folder column in the three-column mail view (`v` `3`),
+    /// in points (`MailSplit`): kept in points rather than as a window
+    /// fraction so widening the window gives the extra room to the list and
+    /// the reader, and remembered across launches.
+    var folderWidth: CGFloat = MailSplit.defaultFolderWidth {
+        didSet { defaults.set(Double(folderWidth), forKey: MailSplit.folderWidthKey) }
+    }
     /// Set while the layout of a theme is applied (`applyThemeLayout`): its
     /// values are not remembered as the user's choice.
     @ObservationIgnored private var applyingTheme = false
@@ -797,6 +804,7 @@ final class InterfaceController {
             if let f = defaults.object(forKey: layout.fractionKey) as? Double { fractions[layout] = f }
         }
         listFractions = fractions
+        if let w = defaults.object(forKey: MailSplit.folderWidthKey) as? Double, w > 0 { folderWidth = CGFloat(w) }
         if let f = defaults.object(forKey: FilesSplit.fractionKey) as? Double { filesListFraction = f }
         // Swift note: `didSet` does not run for assignments made in `init`,
         // so the model is told here about the remembered layout.
@@ -1702,22 +1710,29 @@ final class InterfaceController {
 
     /// `v` `r` (`view.reset_columns_width`): the list column back to its
     /// standard width for the presentation shown (`ListLayout.standardFraction`),
-    /// whatever width the separator was dragged to. On the Files screen,
-    /// the Files list's own width (`FilesSplit.standardFraction`).
+    /// and in three columns the folder column back to its default width
+    /// (`MailSplit.defaultFolderWidth`), whatever width either separator was
+    /// dragged to. On the Files screen, the Files list's own width
+    /// (`FilesSplit.standardFraction`).
     private func resetColumnsWidth() {
         if screen == .files {
             filesListFraction = FilesSplit.standardFraction
         } else {
             listFraction = listLayout.standardFraction
+            if columns == 3 {
+                folderWidth = MailSplit.defaultFolderWidth
+            }
         }
     }
 
-    /// The list of the screen shown has its standard width: `v` `r` would
-    /// change nothing.
+    /// The columns of the screen shown have their standard widths: `v` `r`
+    /// would change nothing.
     var columnsWidthIsStandard: Bool {
-        screen == .files
-            ? filesListFraction == FilesSplit.standardFraction
-            : listFraction == listLayout.standardFraction
+        if screen == .files {
+            return filesListFraction == FilesSplit.standardFraction
+        }
+        return listFraction == listLayout.standardFraction
+            && (columns != 3 || folderWidth == MailSplit.defaultFolderWidth)
     }
 
     /// A folder of the current view: a real folder of the account, or in

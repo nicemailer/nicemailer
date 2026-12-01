@@ -1058,17 +1058,126 @@ private struct ToolbarButton: ViewModifier {
 
 // MARK: - Columns
 
+/// How the width of the mail window is shared between the folder column
+/// (in three columns), the mail list and the reading pane (`ui.md`, `v1`
+/// `v2` `v3`): pure functions, tested on their own (`ListLayoutTests`).
+///
+/// The folder column is stored in points rather than as a window fraction:
+/// widening the window on a large display should give the extra room to
+/// the mail list and the reader, not stretch the sidebar. On display it is
+/// clamped so that a narrower window always keeps room for the list and
+/// the reader, without losing the wider width remembered for larger windows.
+enum MailSplit {
+    /// Where the folder column width is remembered (`AppDefaults.store`),
+    /// next to `geek.listFraction`.
+    static let folderWidthKey = "geek.folderWidth"
+    /// Default width of the folder column in points, and the width `v` `r`
+    /// (`view.reset_columns_width`) puts back in three columns.
+    static let defaultFolderWidth: CGFloat = 190
+    /// Narrowest folder column: keeps the key, the start of the folder name
+    /// and the unread badge legible without colliding.
+    static let folderMinimum: CGFloat = 120
+    /// Widest folder column: room for long folder or group names even at
+    /// large text sizes, without letting the sidebar take over a wide window.
+    static let folderMaximum: CGFloat = 450
+    /// Narrowest mail list beside the reader.
+    static let listMinimum: CGFloat = 220
+    /// Narrowest reading pane beside the mail list.
+    static let readerMinimum: CGFloat = 260
+    /// Width of each 1-point column separator (`Look.separator`).
+    static let separatorWidth: CGFloat = 1
+
+    /// Maximum width the folder column can take in a window `total` points
+    /// wide while leaving the list and the reader their minimums (plus the
+    /// two separators). Never smaller than `folderMinimum` so the range
+    /// stays valid even in a very narrow window.
+    static func maxFolderWidth(total: CGFloat) -> CGFloat {
+        let room = total - listMinimum - readerMinimum - 2 * separatorWidth
+        return max(folderMinimum, min(folderMaximum, room))
+    }
+
+    /// Displayed width of the folder column in a window `total` points wide.
+    static func folderWidth(total: CGFloat, stored: CGFloat) -> CGFloat {
+        let upper = maxFolderWidth(total: total)
+        return max(folderMinimum, min(upper, stored))
+    }
+
+    /// Width stored when the user drags the folder separator to `x` (from
+    /// the left edge of the columns): the width it would draw, so a drag
+    /// past a limit stores the limit, not a value that would jump when the
+    /// window gets wider (same rule as `FilesSplit.fraction(dragTo:total:)`).
+    static func draggedFolderWidth(to x: CGFloat, total: CGFloat) -> CGFloat {
+        guard total > 0 else { return defaultFolderWidth }
+        return folderWidth(total: total, stored: x)
+    }
+
+    /// Width of the mail list in `rest` points (the window minus the folder
+    /// column when shown).
+    static func listWidth(columns: Int, rest: CGFloat, fraction: Double) -> CGFloat {
+        guard columns > 1 else { return rest }
+        return max(listMinimum, min(rest - readerMinimum, rest * CGFloat(fraction)))
+    }
+
+    /// List fraction stored when the user drags the separator between the
+    /// mail list and the reader to `x` (from the left edge of the columns).
+    static func draggedListFraction(to x: CGFloat, folderWidth: CGFloat, rest: CGFloat) -> Double {
+        Double(max(0.15, min(0.7, (x - folderWidth) / max(rest, 1))))
+    }
+}
+
+/// A 1-point column separator with a wider invisible hit zone, resize
+/// cursor on hover, and drag gesture in the named coordinate space of its
+/// parent columns (`MailColumns`).
+///
+/// Swift note: tracking `hovering` in `@State` and popping the cursor in
+/// `.onDisappear` keeps `NSCursor.push` / `pop` balanced even when the
+/// separator vanishes mid-hover (for example switching from three columns
+/// to two with `v` `2`).
+private struct SplitDivider: View {
+    let target: String
+    let space: String
+    let onDrag: (CGFloat) -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Look.separator.frame(width: MailSplit.separatorWidth)
+            // A wider invisible zone makes the 1-point line easy to grab;
+            // `zIndex(1)` keeps both halves of the 7-point handle above the
+            // adjacent columns so the next column does not cover the right half.
+            .overlay(
+                Color.clear.frame(width: 7).contentShape(Rectangle())
+                    .onHover { inside in
+                        guard inside != hovering else { return }
+                        hovering = inside
+                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                    }
+                    .uiTarget(target)
+            )
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named(space)).onChanged { g in
+                onDrag(g.location.x)
+            })
+            .onDisappear {
+                if hovering {
+                    hovering = false
+                    NSCursor.pop()
+                }
+            }
+            .zIndex(1)
+    }
+}
+
 /// 1, 2 or 3 columns (`ui.md`, `v1` `v2` `v3`), separated by 1-pixel lines;
-/// the separator before the mail can be dragged.
+/// both the folder separator (3 columns) and the list separator can be dragged.
 private struct MailColumns: View {
     @Environment(AppModel.self) private var model
     let controller: InterfaceController
 
     var body: some View {
         GeometryReader { geo in
-            let folderWidth: CGFloat = controller.columns == 3 ? 190 : 0
+            let folderWidth: CGFloat = controller.columns == 3
+                ? MailSplit.folderWidth(total: geo.size.width, stored: controller.folderWidth) : 0
             let rest = geo.size.width - folderWidth
-            let listWidth = controller.columns == 1 ? rest : max(220, min(rest - 260, rest * controller.listFraction))
+            let listWidth = MailSplit.listWidth(columns: controller.columns, rest: rest, fraction: controller.listFraction)
             HStack(spacing: 0) {
                 if controller.columns == 1, controller.reading, model.selectedThreadId != nil || model.composer != nil {
                     // One column, Return pressed: the mail takes the whole
@@ -1078,7 +1187,7 @@ private struct MailColumns: View {
                     // comes back rather than an empty reader.
                     ReaderColumn(controller: controller)
                 } else {
-                    columns(folderWidth: folderWidth, rest: rest, listWidth: listWidth)
+                    columns(total: geo.size.width, folderWidth: folderWidth, rest: rest, listWidth: listWidth)
                 }
             }
         }
@@ -1087,21 +1196,18 @@ private struct MailColumns: View {
 
     /// The usual layout: folders (3 columns), list, and mail (2 or 3).
     @ViewBuilder
-    private func columns(folderWidth: CGFloat, rest: CGFloat, listWidth: CGFloat) -> some View {
+    private func columns(total: CGFloat, folderWidth: CGFloat, rest: CGFloat, listWidth: CGFloat) -> some View {
         if controller.columns == 3 {
-            FolderColumn(controller: controller).frame(width: folderWidth)
-            Look.separator.frame(width: 1)
+            FolderColumn(controller: controller).frame(width: folderWidth).clipped()
+            SplitDivider(target: "split-folders", space: "columns") { x in
+                controller.folderWidth = MailSplit.draggedFolderWidth(to: x, total: total)
+            }
         }
         ThreadColumn(controller: controller).frame(width: listWidth).clipped()
         if controller.columns > 1 {
-            Look.separator.frame(width: 1)
-                // A wider invisible zone makes the line easy to grab.
-                .overlay(Color.clear.frame(width: 7).contentShape(Rectangle()).onHover { inside in
-                    if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-                })
-                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("columns")).onChanged { g in
-                    controller.listFraction = Double(max(0.15, min(0.7, (g.location.x - folderWidth) / max(rest, 1))))
-                })
+            SplitDivider(target: "split-list", space: "columns") { x in
+                controller.listFraction = MailSplit.draggedListFraction(to: x, folderWidth: folderWidth, rest: rest)
+            }
             ReaderColumn(controller: controller)
         }
     }
@@ -1117,6 +1223,7 @@ private struct FolderColumn: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 Text(model.scopeName)
+                    .lineLimit(1)
                     .foregroundStyle(Palette.muted)
                     .padding(.top, scaled(4)).padding(.bottom, scaled(2)).padding(.horizontal, Look.sidebarTextInset)
                     .contentShape(Rectangle())
@@ -1133,7 +1240,9 @@ private struct FolderColumn: View {
                         // first, or after the count when the theme puts the
                         // keys on the right (`layout.menu_keys`).
                         if !Look.menuKeysRight {
-                            Text(controller.gotoKeyLabel(f)).foregroundStyle(onSelection ? Palette.selectionText : Palette.muted)
+                            Text(controller.gotoKeyLabel(f))
+                                .foregroundStyle(onSelection ? Palette.selectionText : Palette.muted)
+                                .fixedSize()
                         }
                         Group {
                             if f.virtual != nil {
@@ -1150,14 +1259,18 @@ private struct FolderColumn: View {
                             // the right, a bare number when the key is first.
                             if KeyMenu.detailAsBadge(keysRight: Look.menuKeysRight, muted: false) {
                                 UnreadBadge(count: "\(f.unread)", onAccent: onSelection)
+                                    .fixedSize()
                                     .uiTarget("folder-badge-\(id)")
                             } else {
-                                Text("\(f.unread)").foregroundStyle(onSelection ? Palette.selectionText : Palette.unread)
+                                Text("\(f.unread)")
+                                    .foregroundStyle(onSelection ? Palette.selectionText : Palette.unread)
+                                    .fixedSize()
                             }
                         }
                         if Look.menuKeysRight {
                             Text(controller.gotoKeyLabel(f))
                                 .foregroundStyle(onSelection ? Palette.selectionText.opacity(0.8) : Palette.muted)
+                                .fixedSize()
                                 .uiTarget("folder-key-\(id)")
                                 // More room after a count, as in the menu `;`.
                                 .padding(.leading, f.unread > 0 ? scaled(KeyMenu.keyGapAfterBadge) : 0)
@@ -1205,6 +1318,7 @@ private struct ColumnGroups: View {
         let (rows, hidden) = controller.columnGroups
         if !rows.isEmpty {
             Text(L("Groups"))
+                .lineLimit(1)
                 .foregroundStyle(Palette.muted)
                 .padding(.top, scaled(14)).padding(.bottom, scaled(2)).padding(.horizontal, Look.sidebarTextInset)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1243,6 +1357,7 @@ private struct ColumnGroups: View {
             }
             if hidden > 0 {
                 Text(L("%lld more…", hidden))
+                    .lineLimit(1)
                     .foregroundStyle(Palette.muted)
                     .padding(.horizontal, Look.sidebarTextInset)
                     .frame(maxWidth: .infinity, minHeight: scaled(20), alignment: .leading)

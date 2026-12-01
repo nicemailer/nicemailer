@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **Layout:** In the three-column mail view (`v3`), drag the separator beside the folder list to resize the folder column; its width is remembered across launches, and `v r` resets it along with the mail list.
+
 ## 0.3.1 — 2026-12-01
 
 NiceMailer now has a Files screen (`;F`) that gathers every attachment of your mail, to find, preview and save them, and it can become your Mac's mail app, so that `mailto:` links open a new mail in NiceMailer. The images mode also previews attached photos, PDFs and Office documents, and many fixes make long or unusual mails display in full, with their signatures and quoted history folded away.
