@@ -50,6 +50,7 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             17 => to_18(&tx)?,
             18 => to_19(&tx)?,
             19 => to_20(&tx)?,
+            20 => to_21(&tx)?,
             _ => unreachable!("aucune migration depuis la version {version}"),
         }
         version += 1;
@@ -545,6 +546,29 @@ fn to_20(conn: &Connection) -> Result<()> {
          CREATE INDEX idx_thread_custom_subject ON thread (custom_subject_norm)
              WHERE custom_subject_norm IS NOT NULL;",
     )?;
+    Ok(())
+}
+
+/// Version 21: `attachment.kind` computed again. Until this version
+/// `AttachmentKind::of` knew no extension for word-processor documents,
+/// images, sounds and videos: such a file sent as
+/// `application/octet-stream` (often a `.docx`) was a plain "file", and the
+/// Files screen's Type… filter did not find it; an HTML file was code by
+/// its extension but text by its MIME type. Only the rows whose category
+/// changes are written, as in version 18, so `idx_attachment_kind` is
+/// barely touched.
+fn to_21(conn: &Connection) -> Result<()> {
+    let rows: Vec<(i64, Option<String>, String, String)> = conn
+        .prepare("SELECT id, filename, mime_type, kind FROM attachment")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut update = conn.prepare("UPDATE attachment SET kind = ?2 WHERE id = ?1")?;
+    for (id, filename, mime_type, old) in rows {
+        let kind = nm_api::AttachmentKind::of(&mime_type, filename.as_deref()).as_str();
+        if kind != old {
+            update.execute(params![id, kind])?;
+        }
+    }
     Ok(())
 }
 

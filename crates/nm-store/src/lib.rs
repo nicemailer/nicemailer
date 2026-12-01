@@ -139,7 +139,10 @@ pub use rusqlite;
 ///     conversation"): `thread.custom_subject` and its folded copy
 ///     `thread.custom_subject_norm`, with a partial index on the threads
 ///     that have one.
-pub const SCHEMA_VERSION: i64 = 20;
+/// 21: `attachment.kind` computed again: every category now has its
+///     extensions (a `.docx` sent as `application/octet-stream` was a plain
+///     file), and an HTML file is a text by its name as by its type.
+pub const SCHEMA_VERSION: i64 = 21;
 
 /// Full text of the schema, at the latest version. `include_str!` reads the
 /// file at compile time and embeds it in the binary as a `&'static str`; the

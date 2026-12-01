@@ -2214,16 +2214,32 @@ impl AttachmentKind {
             .filter(|(_, e)| !e.is_empty())
             .map(|(_, e)| e.to_lowercase())
             .unwrap_or_default();
+        // Every category has its extensions: a file sent as
+        // `application/octet-stream` (Office files, photos from some phones)
+        // is then still found by the Type… filter (`docs/files-screen.md`
+        // lists them). A change here needs a schema version that computes
+        // the stored column again, as version 21 does (`migrations.rs`).
         match ext.as_str() {
             "pdf" => return AttachmentKind::Pdf,
             "ics" => return AttachmentKind::Calendar,
             "vcf" => return AttachmentKind::Contact,
             "eml" => return AttachmentKind::Mail,
-            "xls" | "xlsx" | "numbers" | "csv" | "ods" => return AttachmentKind::Spreadsheet,
-            "ppt" | "pptx" | "key" | "odp" => return AttachmentKind::Presentation,
-            "zip" | "gz" | "tgz" | "7z" | "rar" | "tar" | "dmg" => return AttachmentKind::Archive,
-            "swift" | "rs" | "py" | "js" | "json" | "xml" | "sh" | "html" => return AttachmentKind::Code,
-            "txt" | "md" | "rtf" => return AttachmentKind::Text,
+            "jpg" | "jpeg" | "png" | "gif" | "heic" | "heif" | "webp" | "tif" | "tiff" | "bmp" | "svg" | "ico" => {
+                return AttachmentKind::Image;
+            }
+            // A word-processor document is a text, as its MIME type says
+            // below; an HTML file too: attached to a mail, it is a page to
+            // read (a receipt, a saved article), not source code.
+            "txt" | "md" | "rtf" | "doc" | "docx" | "docm" | "odt" | "pages" | "html" | "htm" => {
+                return AttachmentKind::Text;
+            }
+            "xls" | "xlsx" | "xlsm" | "numbers" | "csv" | "tsv" | "ods" => return AttachmentKind::Spreadsheet,
+            "ppt" | "pptx" | "pptm" | "pps" | "ppsx" | "key" | "odp" => return AttachmentKind::Presentation,
+            "zip" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "7z" | "rar" | "tar" | "sit" | "dmg" => return AttachmentKind::Archive,
+            "mp3" | "m4a" | "aac" | "wav" | "aif" | "aiff" | "flac" | "ogg" | "opus" => return AttachmentKind::Audio,
+            "mp4" | "m4v" | "mov" | "avi" | "mkv" | "webm" => return AttachmentKind::Video,
+            "swift" | "rs" | "py" | "js" | "ts" | "json" | "xml" | "yaml" | "yml" | "toml" | "sh" | "css" | "c"
+            | "h" | "cpp" | "java" | "go" | "rb" | "php" | "sql" => return AttachmentKind::Code,
             _ => {}
         }
         match mime.as_str() {
@@ -2231,13 +2247,25 @@ impl AttachmentKind {
             "text/calendar" => AttachmentKind::Calendar,
             "text/vcard" | "text/x-vcard" => AttachmentKind::Contact,
             "message/rfc822" => AttachmentKind::Mail,
-            "application/zip" | "application/gzip" | "application/x-7z-compressed" => AttachmentKind::Archive,
+            "application/zip" | "application/x-zip-compressed" | "application/gzip" | "application/x-gzip"
+            | "application/x-bzip2" | "application/x-xz" | "application/zstd" | "application/x-tar"
+            | "application/x-7z-compressed" | "application/vnd.rar" | "application/x-rar-compressed" => {
+                AttachmentKind::Archive
+            }
+            // The same files as the extensions of `Code` above: checked
+            // before `text/*`, which would make `text/xml` a text.
+            "application/json" | "application/xml" | "text/xml" | "application/javascript" | "text/javascript"
+            | "text/css" | "application/x-sh" | "application/sql" => AttachmentKind::Code,
             _ => {
                 if mime.contains("spreadsheet") || mime.contains("excel") {
                     AttachmentKind::Spreadsheet
                 } else if mime.contains("presentation") || mime.contains("powerpoint") {
                     AttachmentKind::Presentation
-                } else if mime.contains("wordprocessing") || mime.contains("msword") || mime.contains("opendocument.text") {
+                } else if mime.contains("wordprocessing")
+                    || mime.contains("msword")
+                    || mime.contains("ms-word")
+                    || mime.contains("opendocument.text")
+                {
                     AttachmentKind::Text
                 } else if let Some(top) = mime.split('/').next() {
                     match top {
@@ -5196,7 +5224,10 @@ mod attachment_kind_tests {
         assert_eq!(of("application/octet-stream", Some("mail.eml")), AttachmentKind::Mail);
         assert_eq!(of("application/octet-stream", Some("a.zip")), AttachmentKind::Archive);
         assert_eq!(of("application/octet-stream", Some("notes.txt")), AttachmentKind::Text);
-        assert_eq!(of("application/octet-stream", Some("page.html")), AttachmentKind::Code);
+        // A page attached to a mail is read, not run: a text, by its
+        // extension as by its MIME type.
+        assert_eq!(of("application/octet-stream", Some("page.html")), AttachmentKind::Text);
+        assert_eq!(of("text/html", None), AttachmentKind::Text);
         // By MIME type when the name has no usable extension.
         assert_eq!(of("application/pdf", Some("sans-extension")), AttachmentKind::Pdf);
         assert_eq!(of("image/jpeg", None), AttachmentKind::Image);
@@ -5217,6 +5248,57 @@ mod attachment_kind_tests {
         // No '.' or a trailing one: no extension.
         assert_eq!(of("application/pdf", Some("rapport.")), AttachmentKind::Pdf);
         assert_eq!(of("image/png", Some(".png")), AttachmentKind::Image);
+    }
+
+    /// Every category has extensions: a file sent as
+    /// `application/octet-stream` still gets its category, as a `.docx`
+    /// did not (the Type… filter of the Files screen did not find it).
+    #[test]
+    fn every_category_is_found_by_its_extension_alone() {
+        let of = |name| AttachmentKind::of("application/octet-stream", Some(name));
+        for name in ["rapport.docx", "lettre.DOC", "note.odt", "compte-rendu.pages", "a.docm", "page.htm"] {
+            assert_eq!(of(name), AttachmentKind::Text, "{name}");
+        }
+        for name in ["photo.JPG", "photo.jpeg", "capture.png", "anim.gif", "iphone.heic", "a.heif", "a.webp",
+                     "scan.tif", "scan.tiff", "a.bmp", "logo.svg", "favicon.ico"] {
+            assert_eq!(of(name), AttachmentKind::Image, "{name}");
+        }
+        for name in ["message.mp3", "memo.m4a", "a.aac", "a.wav", "a.aif", "a.aiff", "a.flac", "a.ogg", "a.opus"] {
+            assert_eq!(of(name), AttachmentKind::Audio, "{name}");
+        }
+        for name in ["film.mp4", "a.m4v", "a.mov", "a.avi", "a.mkv", "a.webm"] {
+            assert_eq!(of(name), AttachmentKind::Video, "{name}");
+        }
+        for name in ["a.bz2", "a.xz", "a.zst", "a.tgz", "a.rar", "a.7z", "a.tar", "a.dmg"] {
+            assert_eq!(of(name), AttachmentKind::Archive, "{name}");
+        }
+        for name in ["a.ts", "a.css", "a.yaml", "a.yml", "a.toml", "a.c", "a.h", "a.cpp", "a.java", "a.go",
+                     "a.rb", "a.php", "a.sql", "a.json", "a.xml"] {
+            assert_eq!(of(name), AttachmentKind::Code, "{name}");
+        }
+        assert_eq!(of("a.xlsm"), AttachmentKind::Spreadsheet);
+        assert_eq!(of("a.tsv"), AttachmentKind::Spreadsheet);
+        assert_eq!(of("a.pptm"), AttachmentKind::Presentation);
+        assert_eq!(of("diaporama.pps"), AttachmentKind::Presentation);
+        assert_eq!(of("a.ppsx"), AttachmentKind::Presentation);
+        assert_eq!(of("vieux.sit"), AttachmentKind::Archive);
+    }
+
+    /// A file named without extension gets the same category from its MIME
+    /// type as from its extension.
+    #[test]
+    fn the_mime_type_gives_the_category_the_extension_would() {
+        let of = |mime| AttachmentKind::of(mime, Some("sans-extension"));
+        assert_eq!(of("application/msword"), AttachmentKind::Text);
+        assert_eq!(of("application/vnd.ms-word.document.macroEnabled.12"), AttachmentKind::Text);
+        assert_eq!(of("application/vnd.oasis.opendocument.text"), AttachmentKind::Text);
+        for mime in ["application/json", "application/xml", "text/xml", "text/javascript", "text/css"] {
+            assert_eq!(of(mime), AttachmentKind::Code, "{mime}");
+        }
+        for mime in ["application/vnd.rar", "application/x-rar-compressed", "application/x-tar", "application/x-bzip2",
+                     "application/x-xz", "application/zstd", "application/x-gzip", "application/x-zip-compressed"] {
+            assert_eq!(of(mime), AttachmentKind::Archive, "{mime}");
+        }
     }
 
     #[test]

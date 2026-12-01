@@ -24,7 +24,25 @@ A mail whose body has not been downloaded yet has no known attachments; its file
 
 ## Columns and sort
 
-Date, Name (cut in the middle, extension kept, as the tiles; without a name, "Unnamed" plus the extension deduced from the MIME type), From / To (for a file received, the sender: the contact's name, else the address; for a file you sent, a muted `→` then its first recipient, To before Cc, named the same way: "→ Helen Martin", the arrow of the mail list), Subject, Size (right-aligned, system format: "1.2 MB"), Type (the tile's icon and the localized category: image, PDF, text, spreadsheet, presentation, archive, audio, video, code, calendar, contact, mail, file). The category is computed by the core (`AttachmentKind`), so the Type… filter applies in the paginated query.
+Date, Name (cut in the middle, extension kept, as the tiles; without a name, "Unnamed" plus the extension deduced from the MIME type), From / To (for a file received, the sender: the contact's name, else the address; for a file you sent, a muted `→` then its first recipient, To before Cc, named the same way: "→ Helen Martin", the arrow of the mail list), Subject, Size (right-aligned, system format: "1.2 MB"), Type (the tile's icon and the localized category: image, PDF, text, spreadsheet, presentation, archive, audio, video, code, calendar, contact, mail, file). The category is computed by the core (`AttachmentKind::of`), so the Type… filter applies in the paginated query: by the extension first, then by the MIME type, so that a file sent as `application/octet-stream` keeps its category. Every category has its extensions:
+
+| Category | Extensions | Else, MIME type |
+|---|---|---|
+| image | jpg, jpeg, png, gif, heic, heif, webp, tif, tiff, bmp, svg, ico | `image/*` |
+| PDF | pdf | `application/pdf` |
+| text | txt, md, rtf, doc, docx, docm, odt, pages, html, htm | `text/*`, Word and OpenDocument text types |
+| spreadsheet | xls, xlsx, xlsm, numbers, csv, tsv, ods | types naming a spreadsheet or Excel |
+| presentation | ppt, pptx, pptm, pps, ppsx, key, odp | types naming a presentation or PowerPoint |
+| archive | zip, gz, tgz, bz2, xz, zst, 7z, rar, tar, sit, dmg | zip, gzip, bzip2, xz, zstd, tar, 7z, rar |
+| audio | mp3, m4a, aac, wav, aif, aiff, flac, ogg, opus | `audio/*` |
+| video | mp4, m4v, mov, avi, mkv, webm | `video/*` |
+| code | swift, rs, py, js, ts, json, xml, yaml, yml, toml, sh, css, c, h, cpp, java, go, rb, php, sql | JSON, XML, JavaScript, CSS, shell, SQL |
+| calendar | ics | `text/calendar` |
+| contact | vcf | `text/vcard`, `text/x-vcard` |
+| mail | eml | `message/rfc822` |
+| file | anything else | anything else |
+
+An HTML file is a text: attached to a mail, it is a page to read (a receipt, a saved article), not source code.
 
 Default sort: by date, newest first. Click a column header to sort by it, click again to reverse (an arrow in the header shows the column and direction); on the keyboard, the sort block of the `v` (Show) menu lists Date, Name, From / To, Size, Type instead of "by received / by modified" — choosing the current sort reverses it. The From / To sort is on the name shown, without the arrow: a file sent to Helen sorts with the files received from her. The sort is per window and lasts until the app is relaunched. Ties: by attachment id, in the direction of the sort, so the order is stable between pages (a tie broken by date would make the core sort a whole group of equal keys, every PDF of the Type sort, instead of walking an index and stopping after a page). In a narrow window, the Subject narrows first and is hidden below 40 points, then From / To, then the Name — never below 12 characters; Date, Size and Type keep their width. The columns always fit in the list: beside the reader (`v2`, `v3`), the list keeps at least the width they need (340 points plus its margins), even if the reader gets narrower.
 

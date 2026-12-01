@@ -314,6 +314,44 @@ fn a_successful_migration_keeps_its_backup_until_the_next_one() {
     assert_eq!(version, SCHEMA_VERSION);
 }
 
+/// Version 21 computes the categories again: a `.docx` sent as
+/// `application/octet-stream` was a plain file, which the Type… filter of
+/// the Files screen did not find; an HTML file was code. A category that
+/// stays is not written again.
+#[test]
+fn version_21_computes_the_categories_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v20.db");
+    version_1(&path);
+    drop(Store::open(&path).unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        // As version 20 left them.
+        conn.execute_batch(
+            "INSERT INTO attachment (id, message_id, part_id, filename, mime_type, size, kind, name_norm) VALUES
+                 (1, 1, '2', 'rapport.docx', 'application/octet-stream', 10, 'file', 'rapport.docx'),
+                 (2, 1, '3', 'photo.heic', 'application/octet-stream', 20, 'file', 'photo.heic'),
+                 (3, 1, '4', 'recu.html', 'text/html', 30, 'code', 'recu.html'),
+                 (4, 1, '5', 'devis.pdf', 'application/pdf', 40, 'pdf', 'devis.pdf'),
+                 (5, 1, '6', 'data.bin', 'application/octet-stream', 50, 'file', 'data.bin');
+             PRAGMA user_version = 20;",
+        )
+        .unwrap();
+    }
+    drop(Store::open(&path).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    let kinds: Vec<String> = conn
+        .prepare("SELECT kind FROM attachment ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(kinds, ["text", "image", "text", "pdf", "file"]);
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+}
+
 /// Version 18 folds again the names of files whose accents are decomposed
 /// (NFD): version 17 had stored them with the combining accent, which the
 /// `/` filter of the Files screen could not find.

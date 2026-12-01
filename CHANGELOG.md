@@ -32,6 +32,7 @@ How to write it:
 
 ### Fixed
 
+- **Files:** The Type… filter now finds Word documents (`.docx`, `.doc`, `.odt`, `.pages`), photos, sounds and videos sent without their proper type: they were listed as plain files. HTML files are now texts, and more archives, presentations and code files are recognised. Files already received are sorted again when the app updates.
 - **Reader:** In the HTML view, a click on the address book icon next to the sender now shows their card (or copies the address), as in the text view; it did nothing.
 - **Reader:** The signature and confidentiality notice of a mail written in Outlook are now folded away when the sender wrote their closing ("Bien à vous,") under them, in the text view and in the HTML view.
 - **Reader:** A conversation the app cannot read now says so in the reader, with the error, instead of showing "No mail" as if it were empty; and a fault in folding quotes or signatures, or in finding links, no longer keeps a whole conversation from opening: it opens without that step.
