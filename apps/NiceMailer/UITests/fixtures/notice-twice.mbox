@@ -1,0 +1,64 @@
+From support Tue Dec  1 08:00:00 2026
+From: Banque Exemple <support@banque.example>
+To: me@example.com
+Subject: Votre relevé de novembre est disponible (ATELIER DUPUIS)
+Date: Tue, 01 Dec 2026 08:00:00 +0100
+Message-ID: <notice1@banque.example>
+Content-Type: multipart/alternative; boundary="N1"
+
+--N1
+Content-Type: text/plain; charset=utf-8
+
+ATELIER DUPUIS
+
+Votre relevé de novembre est disponible
+
+Bonjour Jean,
+
+Le relevé de votre compte pour novembre est prêt à être téléchargé.
+
+Télécharger le relevé (PDF)
+
+Merci,
+L'équipe Banque Exemple
+
+Banque Exemple SA,
+12 rue des Lilas, 75010 Paris
+--N1
+Content-Type: text/html; charset=utf-8
+
+<table><tr><td><div title="ATELIER DUPUIS">ATELIER DUPUIS</div></td></tr></table><table width="100%"><tr><td><h1>Votre relevé de novembre est disponible</h1></td></tr><tr><td><p>Bonjour Jean,<br><br>Le relevé de votre compte pour novembre est prêt à être téléchargé.</p></td></tr><tr><td><a href="https://banque.example/releve">Télécharger le relevé (PDF)</a></td></tr><tr><td><p>Merci,<br>L'équipe Banque Exemple</p></td></tr></table><table><tr><td>Banque Exemple SA,</td></tr><tr><td>12 rue des Lilas, 75010 Paris</td></tr></table>
+--N1--
+
+From support Tue Dec  1 08:05:00 2026
+From: Banque Exemple <support@banque.example>
+To: me@example.com
+Subject: Votre relevé de novembre est disponible (SCI LES TILLEULS)
+Date: Tue, 01 Dec 2026 08:05:00 +0100
+Message-ID: <notice2@banque.example>
+Content-Type: multipart/alternative; boundary="N2"
+
+--N2
+Content-Type: text/plain; charset=utf-8
+
+SCI LES TILLEULS
+
+Votre relevé de novembre est disponible
+
+Bonjour Jean,
+
+Le relevé de votre compte pour novembre est prêt à être téléchargé.
+
+Télécharger le relevé (PDF)
+
+Merci,
+L'équipe Banque Exemple
+
+Banque Exemple SA,
+12 rue des Lilas, 75010 Paris
+--N2
+Content-Type: text/html; charset=utf-8
+
+<table><tr><td><div title="SCI LES TILLEULS">SCI LES TILLEULS</div></td></tr></table><table width="100%"><tr><td><h1>Votre relevé de novembre est disponible</h1></td></tr><tr><td><p>Bonjour Jean,<br><br>Le relevé de votre compte pour novembre est prêt à être téléchargé.</p></td></tr><tr><td><a href="https://banque.example/releve">Télécharger le relevé (PDF)</a></td></tr><tr><td><p>Merci,<br>L'équipe Banque Exemple</p></td></tr></table><table><tr><td>Banque Exemple SA,</td></tr><tr><td>12 rue des Lilas, 75010 Paris</td></tr></table>
+--N2--
+
