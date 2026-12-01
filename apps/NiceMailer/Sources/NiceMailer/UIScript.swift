@@ -337,7 +337,8 @@ extension View {
 /// Targets: `thread:N` (N-th row of the list), `picker:N`,
 /// `screen:N`, `folder:NAME` (folder of the current view), `attachment:N` (N-th attachment tile of the text reader), `reader-link:N` (N-th header or
 /// "···" line of the reader), `reader-book:N` (N-th address book icon of the
-/// text reader).
+/// text reader), `preview:N` (N-th preview of the images mode, in the HTML
+/// reader).
 @MainActor
 private final class Runner {
     let model: AppModel
@@ -797,6 +798,40 @@ private final class Runner {
     /// The tracking areas the scripted pointer is inside (`hover`).
     private var hoverInside: Set<ObjectIdentifier> = []
 
+    /// Center of the N-th preview of the images mode (`preview:N`), in
+    /// window coordinates. The previews are drawn by the HTML reader, a web
+    /// view, where SwiftUI's frames do not reach: the page gives the
+    /// element's box, in CSS pixels from the view's top left corner, which
+    /// the page's zoom turns into points. The preview is scrolled into view
+    /// first. Waits for it to be laid out, as `locate` waits for a row.
+    func previewPoint(_ index: Int) async -> CGPoint? {
+        let js = """
+        (() => {
+          const a = document.querySelectorAll('.pv a')[\(index)];
+          if (!a) return '';
+          // Below the window (a page is 85% of its height): brought into
+          // view first, as a user would scroll to it.
+          a.scrollIntoView({block: 'start'});
+          const r = a.getBoundingClientRect();
+          return (r.left + r.width / 2) + ',' + (r.top + Math.min(r.height / 2, 40));
+        })()
+        """
+        for _ in 0..<30 {
+            if let web = controller.readerWeb, web.window != nil,
+               let text = try? await web.evaluateJavaScript(js) as? String {
+                let xy = text.split(separator: ",").compactMap { Double($0) }
+                if xy.count == 2 {
+                    // Swift note: `convert(_:to: nil)` gives window
+                    // coordinates; a web view is flipped (y grows down),
+                    // as the page's own coordinates.
+                    return web.convert(NSPoint(x: xy[0] * web.pageZoom, y: xy[1] * web.pageZoom), to: nil)
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return nil
+    }
+
     /// Frame of a target already located (`locate`), by the same id.
     func frame(_ target: String) -> CGRect? {
         let parts = target.split(separator: ":", maxSplits: 1).map(String.init)
@@ -811,6 +846,7 @@ private final class Runner {
         if ["attachment", "reader-link", "reader-sender", "reader-book"].contains(parts[0]) {
             UIScript.remeasureReader?()
         }
+        if parts[0] == "preview", let i = Int(parts[1]) { return await previewPoint(i) }
         let id: String
         switch parts[0] {
         case "thread":

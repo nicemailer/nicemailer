@@ -177,7 +177,7 @@ enum AttachmentPreviews {
     }
 
     /// The previews of one message for the HTML reader: each file a link
-    /// (`nm://preview/<id>`, a click opens Quick Look) around its image,
+    /// (`nm://preview/<id>`, a click saves the file and opens it) around its image,
     /// then, beyond `maxPerMessage`, a line for the others. `esc` escapes
     /// the names for HTML.
     ///

@@ -17,7 +17,7 @@ How to write it:
 ### Added
 
 - **Mail:** give a conversation a private title with `ctrl-r` ("Pay the March invoice" for a mail titled "Re: suite"): the lists show it, with a small pencil, and the reader shows it above the subject. It stays on this Mac: replies, forwards and the evidence PDF keep the subject of the mail. `/` finds a conversation by its title, `z` undoes it, and an empty title gives the subject back.
-- **Reader:** `i` (or the word `images` at the top of the mail) now also shows a preview of the attached photos, of the first page of the attached PDFs and Word documents, and of the first slide of PowerPoint presentations, above the attachment tiles, even on a plain-text mail; a click on a preview opens it in Quick Look. The messages of a conversation that hold such files unfold. Logos and signature icons get none, and nothing is ever previewed in Junk, Quarantine or Banned. `i` again goes back to the display you had before.
+- **Reader:** `i` (or the word `images` at the top of the mail) now also shows a preview of the attached photos, of the first page of the attached PDFs and Word documents, and of the first slide of PowerPoint presentations, above the attachment tiles, even on a plain-text mail; a click on a preview saves the file to Downloads and opens it. The messages of a conversation that hold such files unfold. Logos and signature icons get none, and nothing is ever previewed in Junk, Quarantine or Banned. `i` again goes back to the display you had before.
 - **Reader:** an exchange that moved to another account (an old mailbox kept as an archive, then the new one) shows, under the title, a line to its other part: "Earlier in hey · 9 mails" or "Continued in bertes". A click, or Return on its row in `l`, opens it. Copies of the same mails in two accounts are not named.
 - New Files screen (`;F`): every attachment of the current list, received or sent, to save (one file with `↩`, all the selected ones or as a single zip with the `s` menu, whose first row says how many files it saves), preview or open its mail. Marked rows are highlighted with a background fill, as in the mail list; saving a file again never overwrites the copy already in Downloads ("devis (2).pdf").
 - **Accounts:** an account that cannot connect (a refused password, most often) is now said in red in the window's bar, until it connects again; a click there opens its settings to give the password again.
@@ -32,6 +32,7 @@ How to write it:
 
 ### Fixed
 
+- **Reader:** In the HTML view, a click on the address book icon next to the sender now shows their card (or copies the address), as in the text view; it did nothing.
 - **Reader:** The signature and confidentiality notice of a mail written in Outlook are now folded away when the sender wrote their closing ("Bien à vous,") under them, in the text view and in the HTML view.
 - **Reader:** A conversation the app cannot read now says so in the reader, with the error, instead of showing "No mail" as if it were empty; and a fault in folding quotes or signatures, or in finding links, no longer keeps a whole conversation from opening: it opens without that step.
 - **Accounts:** the "New password" field of an account's settings can be typed in again: it was drawn with no width.

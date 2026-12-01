@@ -2081,14 +2081,22 @@ struct InterfaceControllerTests {
         #expect(model.flash == L("Images are never loaded in Junk, Quarantine or Banned"))
     }
 
-    @Test func aClickOnAPreviewOpensQuickLookAndEscapeClosesIt() async {
-        controller.showsQuickLookPanel = false
+    @Test func aClickOnAPreviewSavesTheFileAndOpensIt() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nicemailer-preview-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        model.exportDirectory = dir.path
+        // Records what would be opened (no app is launched by the tests).
+        var opened: [URL] = []
+        model.openFile = { opened.append($0) }
         attachedFiles()
         await openFour()
-        #expect(controller.readerLink(URL(string: "nm://preview/41")!))
-        #expect(controller.filesQuickLook?.selection.shown == 41)
-        #expect(controller.filesQuickLook?.isOpen == true)
-        press("esc")
+        // No ⌘ needed: a click on a preview asks for the whole document.
+        #expect(controller.readerLink(URL(string: "nm://preview/41")!, command: false))
+        let saved = dir.appendingPathComponent("devis.pdf")
+        #expect(await eventually { opened.count == 1 })
+        // The copy in Downloads is opened, not the core's own file.
+        #expect(opened.first?.path == saved.path)
+        #expect(FileManager.default.fileExists(atPath: saved.path))
         #expect(controller.filesQuickLook == nil)
     }
 

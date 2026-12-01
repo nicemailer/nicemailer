@@ -2905,16 +2905,13 @@ private struct HTMLReader: NSViewRepresentable {
         }
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-            // An attachment tile: saved, and opened too with ⌘.
-            if let url = action.request.url, url.scheme == "nm", url.host == "attachment",
-               let id = Int(url.lastPathComponent) {
-                let open = action.modifierFlags.contains(.command)
-                MainActor.assumeIsolated { controller?.model.saveAttachment(id, open ? .saveAndOpen : .save) }
-                decisionHandler(.cancel)
-                return
-            }
-            // The sender's address: copied, or the list filtered on it.
-            if let url = action.request.url, url.scheme == "nm", url.host == "sender" {
+            // The app's own links (`nm:`): an attachment tile (saved, and
+            // opened too with ⌘), a preview (saved and opened), the sender's
+            // address (copied, or the list filtered on it), the address
+            // book's icon. All go to the controller, as the text reader's
+            // do; none ever reaches `openLink`, which would hand the system
+            // a URL no app opens: the click would do nothing.
+            if let url = action.request.url, url.scheme == "nm" {
                 let command = action.modifierFlags.contains(.command)
                 MainActor.assumeIsolated { _ = controller?.readerLink(url, command: command) }
                 decisionHandler(.cancel)

@@ -77,6 +77,14 @@ expect body_format = images
 expect html_previews_drawn = 2
 expect html_preview_sizes ~ ,1600x900
 snap previews-office
+# A click on a preview saves the file to Downloads and opens it (recorded:
+# nothing is opened in UI script mode); the link never reaches the system,
+# which would open nothing.
+click preview:0
+expect opened_file = rapport.docx
+expect flash ~ rapport.docx saved to
+click preview:1
+expect opened_file = bilan.pptx
 key i
 key k
 key k

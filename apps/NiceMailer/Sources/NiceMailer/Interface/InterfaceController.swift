@@ -650,10 +650,11 @@ final class InterfaceController {
             return true
         case "preview":
             // A preview of the images mode (`AttachmentPreviews`): the file
-            // in Quick Look, as space on the Files screen. Escape closes it
-            // (`mailEscape`).
+            // is saved to Downloads and opened in its app (Preview, Word,
+            // Keynote…), as a ⌘-click on its tile. The preview already shows
+            // the first page: a click on it asks for the whole document.
             if let id = parts.first.flatMap(Int.init) {
-                startQuickLook(QuickLookSelection(marked: [], current: id))
+                model.saveAttachment(id, .saveAndOpen)
             }
             return true
         case "sender":
@@ -1000,11 +1001,7 @@ final class InterfaceController {
     /// one step per press (`ui.md`). Not configurable: Escape always goes
     /// back.
     private func mailEscape() {
-        // Quick Look opened from a preview of the reader closes first: it
-        // is on top of everything.
-        if let ql = filesQuickLook, ql.isOpen {
-            closeFilesQuickLook()
-        } else if model.aiSort != nil {
+        if model.aiSort != nil {
             // A sorting under way stops first: it is the last thing started.
             Task { await model.stopSort() }
         } else if reading {
