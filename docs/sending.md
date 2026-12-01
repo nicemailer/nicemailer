@@ -103,6 +103,22 @@ A new mail (`kind: new`) is sent from the main address of the account the app na
 
 Escape with a text that is not an address in a recipient line keeps the draft open, to be corrected. Quarantine refuses `R` and `F`, as it refuses `r`.
 
+## The default mail app
+
+NiceMailer can be the Mac's mail app: the one `mailto:` links open, in every app (a web page, a PDF, a note). Its bundle declares the `mailto` scheme next to `nicemailer` (`scripts/make-bundle.sh`), which lists it among the mail apps macOS offers; the choice is the user's:
+
+- in the app's menu, **Make NiceMailer the Default Mail App…** (`DefaultMailApp`): macOS asks to confirm, in a dialog of its own, then the status bar says what was chosen ("NiceMailer is now the default mail app", "…already…", "The default mail app was not changed"). The app can never choose by itself. Under `swift run`, a bare executable macOS cannot register, the item says only the installed app can;
+- or in Mail's settings, General › Default email reader.
+
+**A `mailto:` link** (`MailtoLink`, RFC 6068), received from macOS (`onOpenURL`), clicked in a mail, or the address of an unsubscribe by mail, opens a new mail **in this app**: never handed to the system, which would open another app, or come back here. The new mail is the one `c` starts (from the account of the view), proposed by the core with the link's text (`prepare_draft` with `body`), then its To, Cc and Bcc read by the core as if typed (`parse_addresses`: what is not an address stays in its line, to be corrected, and the status bar says so) and its subject. The keys go to the text when the mail has a recipient, else to the To line. An unsubscribe says "Unsubscribe mail ready: send it to unsubscribe".
+
+- **Only the recipients, the subject and the text are taken.** Every other field is left out, and named in the status bar ("Left out of the link: attach"): above all `attach=`, which some mail apps follow, so that a web page could attach a file of the Mac (`~/.ssh/id_ed25519`) to a mail sent without looking; `from`, `in-reply-to` and the like too: the account that sends is the app's choice, never a link's.
+- A line break in the subject or an address list is made a space (no header written by a link); the text keeps its lines (CRLF made LF). A "+" stays a "+" (not a space, unlike a web form): `alice+devis@example.org`. Broken escapes are kept as written. The text is cut at 100,000 characters, a subject or an address list at 2,000: a link is written by anyone.
+- **One mail at a time**: a link received while a mail is being written does not replace it; the status bar asks to finish or close it first.
+- **Received before the core answered** (the link launched the app): kept, and opened once connected, as a deep link.
+
+Tests: `MailtoParsingTests` (addresses, fields, `to=`, case, "+", "=", `attach=` and other fields left out, one line per header, broken escapes, lengths), `MailtoFlowTests` (a new mail filled in, shown on the mail screen; an address that is not one; the keys; a link clicked in a mail written here; one at a time; before the core), `DefaultMailAppTests` (accepted, already, refused, outside the bundle: macOS stood in for), `UnsubscribeTests` (an unsubscribe by mail written here) and `UITests/mailto.uiscript` (`url` and `defaultmail`, the Mac's own setting never read nor changed).
+
 ## What the core prepares
 
 `create_draft` builds the reply from the mail answered (`nm_core::compose`, pure functions):

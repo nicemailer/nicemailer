@@ -804,6 +804,7 @@ final class InterfaceController {
         // Swift note: `[weak self]` keeps the model from holding the
         // controller alive (the controller already holds the model).
         model.onDeepLinkOpened = { [weak self] place in self?.showDeepLinkedMail(place) }
+        model.onMailStarted = { [weak self] in self?.showStartedMail() }
         // The Files screen reloads its page in the same cases as the mail
         // list (`fichiers.md`, section 9, "Événements").
         model.onListRefreshed = { [weak self] in
@@ -1461,6 +1462,15 @@ final class InterfaceController {
         // Already open and laid out (the link of a message of the thread on
         // screen): nothing lays out anew if the state did not change.
         if model.openThread?.id == thread { scrollToMessage(place.messageId) }
+    }
+
+    /// The new mail of a `mailto:` link is open: it is shown where `c`
+    /// shows one, the mail screen, whatever screen or panel was open (the
+    /// link may come from another app while the Files screen is shown).
+    func showStartedMail() {
+        overlay = .none
+        screen = .mail
+        if columns == 1 { reading = true }
     }
 
     /// The link `l` copies (`DeepLink`): the one of the message the reader

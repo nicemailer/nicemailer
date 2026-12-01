@@ -85,6 +85,20 @@ La citation fait partie du texte éditable : l'utilisateur peut la raccourcir ou
 - **Échap avec un texte qui n'est pas une adresse** dans une ligne de destinataires laisse le brouillon ouvert, pour corriger plutôt que perdre.
 - `z` après `⌘⎋` recrée un transfert ou un nouveau mail avec son texte, comme une réponse.
 
+## 4 quater. App de mail par défaut et liens `mailto:` (ajouté en décembre 2026)
+
+NiceMailer peut être l'app de mail du Mac : celle qu'ouvrent les liens `mailto:` de toutes les apps (une page web, un PDF, une note). Le bundle déclare le schéma `mailto`, ce qui fait apparaître NiceMailer parmi les apps de mail que propose macOS. Le choix reste celui de l'utilisateur :
+
+- **Menu de l'app** : « Faire de NiceMailer l'app de mail par défaut… ». macOS demande confirmation dans sa propre fenêtre ; la barre d'état dit ensuite ce qui a été choisi (« est maintenant », « est déjà », « n'a pas changé »). L'app ne choisit jamais seule.
+- Ou les réglages de Mail : Général › Lecteur de courrier par défaut.
+
+**Un lien `mailto:`** (RFC 6068), reçu de macOS, cliqué dans un mail ou donné par un désabonnement par mail, ouvre un **nouveau mail dans NiceMailer**, jamais confié au système (qui ouvrirait une autre app, ou reviendrait ici). C'est le nouveau mail de `c` (même compte), avec le texte du lien, ses destinataires À, Cc et Cci lus comme s'ils étaient tapés (ce qui n'est pas une adresse reste dans sa ligne, à corriger) et son objet. Les touches vont au texte s'il y a un destinataire, sinon à la ligne À.
+
+- **Seuls les destinataires, l'objet et le texte sont repris.** Tout autre champ est ignoré et nommé dans la barre d'état (« Ignoré dans le lien : attach ») : surtout `attach=`, que certains clients suivent, et qui permettrait à une page web de joindre un fichier du Mac à un mail envoyé sans regarder ; `from`, `in-reply-to` et les autres aussi : le compte d'envoi est choisi par l'app, jamais par un lien.
+- Un saut de ligne dans l'objet ou les adresses devient une espace (un lien n'écrit pas d'en-tête) ; le texte garde ses lignes. Un « + » reste un « + ». Le texte est coupé à 100 000 caractères, l'objet et les adresses à 2 000.
+- **Un seul mail à la fois** : un lien reçu pendant l'écriture d'un mail ne le remplace pas ; la barre d'état demande de le terminer ou de le fermer d'abord.
+- **Reçu avant que le noyau réponde** (le lien a lancé l'app) : ouvert une fois connecté, comme un lien profond.
+
 ## 4 ter. Le compte d'envoi (ajouté en novembre 2026)
 
 **Tout mail peut partir de n'importe quel compte actif**, c'est-à-dire d'un compte qui peut envoyer : déclaré dans `accounts.toml`, avec `[smtp]`, pas en lecture seule (avec `NICEMAILER_FAKE_NETWORK`, aussi les comptes que le fichier ne déclare pas). Le choix porte sur une adresse : l'adresse principale d'un compte ou l'une de ses identités.

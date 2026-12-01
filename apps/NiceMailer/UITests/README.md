@@ -43,6 +43,8 @@ One command per line; `#` starts a comment.
 | `agents ACTION` | an item of the app menu "AI Agents" (`AgentSetup`, [docs/mcp.md](../../../docs/mcp.md)), as a click on it runs it: `claude-desktop` (Connect to Claude Desktop), `claude-code` and `config` (copied to the private pasteboard), `repair` (what each launch does). The helper is `target/release/nicemailer-mcp` (`NICEMAILER_MCP`, set by `scripts/ui-test.sh`), and Claude Desktop's configuration a file of the scenario's data directory, never the user's |
 | `files A, B` | the files the open panel of ⇧⌘A answers next, by name, from `fixtures/files` (the panel itself is never shown) |
 | `clipfiles A, B` | file URLs of `fixtures/files` on the private pasteboard, as the Finder's ⌘C puts them |
+| `url URL` | a URL given by macOS (`onOpenURL`), as a link clicked in another app: `mailto:…` (a new mail) or a deep link |
+| `defaultmail [refuse]` | the app menu's "Make NiceMailer the Default Mail App…" (`DefaultMailApp`), accepted, or refused as in macOS's dialog. macOS is stood in for: the Mac's own setting is never read nor changed (state `default_mail_app`) |
 | `clipboard TEXT` | puts TEXT (`\n` for a line break) on the pasteboard ⌘V reads: a private one, never the user's clipboard |
 | `hover TARGET` | the pointer over a target: each tracking area of the window is told it was entered or left, as the window server would (the real pointer never moves), so that SwiftUI's `onHover` follows |
 | `click TARGET [cmd] [shift] [right]` | a click on a row, with modifiers; `right`: near its right edge rather than in its middle (a checkbox of a settings row) |
@@ -64,6 +66,7 @@ State fields (see `Runner.state()` in `Sources/NiceMailer/UIScript.swift`): `scr
 
 | File | Covers |
 | --- | --- |
+| `mailto.uiscript` | `mailto:` links: from another app (a new mail with its recipients, Cc, Bcc, subject and text; `attach=` left out and said; an address that is not one left in its line), a link clicked in a mail, while a mail is being written, and the menu item making NiceMailer the default mail app (accepted, already, refused) |
 | `agents.uiscript` | the menu "AI Agents": no entry repaired at launch when there is none, Claude Desktop connected (the entry written, the status bar says to restart it), connected again (already), the command for Claude Code and the block for another client copied |
 | `aiformatted.uiscript` | the AI in a formatted reply (`fixtures/aiformatted.config.toml`, `fixtures/aiformatted.ai.json`): a word in bold gets its other wordings, the one chosen stays in bold, ⌘Z gives it back; proofreading the whole text rewrites the blocks as HTML, bold kept and quotation untouched, ⌘Z undoes |
 | `ai.uiscript` | the AI in a reply (`fixtures/ai.config.toml`, `fixtures/ai.ai.json`): ⌘I opens the menu (not typed), writing from the notes proposes a whole mail, refused; proofreading proposes its differences, a letter is not typed meanwhile, Return applies them (quotation untouched, cursor after the words), ⌘Z undoes; a variant from the submenu refused with Escape; a subject chosen by its number; `a` with a mail shown: a summary that takes the keys until closed, a quick reply starting the reply; `a` `s` on the list alone suggesting a folder; the Quarantine sorted, the rows showing their target, Return moving one there |

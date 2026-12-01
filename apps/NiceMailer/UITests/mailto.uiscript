@@ -1,0 +1,51 @@
+# `mailto:` links (docs/sending.md, "The default mail app"): a link clicked
+# in another app reaches the app through macOS (`url`, as `onOpenURL`
+# receives it) and opens a new mail filled in; and the item of the app's
+# menu that makes NiceMailer the default mail app (`defaultmail`), against
+# a stand-in for macOS: the Mac's own setting is never read nor changed.
+expect folder = Inbox
+expect composing = false
+# From another app: recipients, Cc, Bcc, subject and text; `attach=` is
+# left out (a web page could attach a file of the Mac) and said.
+url mailto:alice@example.org?cc=carol@example.org&bcc=dan@example.org&subject=Devis%20toiture&body=Bonjour%2C%0D%0A%0D%0AVoici%20ma%20demande.&attach=%2Fetc%2Fhosts
+expect composing = true
+expect mode = EDT
+expect compose_to = alice@example.org
+expect compose_cc = carol@example.org
+expect compose_bcc = dan@example.org
+expect compose_bcc_shown = true
+expect compose_subject = Devis toiture
+expect compose_text ~ Bonjour,\n\nVoici ma demande.
+expect compose_attachments = 
+expect flash = Left out of the link: attach
+# A recipient given: the keys go to the text.
+expect compose_focus = body
+snap mailto-open
+# One mail is written at a time: a second link does not replace it.
+url mailto:bob@example.org
+expect flash = Finish or close the mail being written, then click the link again
+expect compose_to = alice@example.org
+# Abandoned (⌘⎋): nothing left.
+key cmd-esc
+expect composing = false
+# An address that is not one stays in its line, to be corrected; with no
+# recipient, the keys stay in the To line.
+url mailto:Bob?subject=Hello
+expect composing = true
+expect compose_to =
+expect compose_focus = to
+expect compose_line ~ Bob
+expect flash = Not an address: Bob
+expect compose_subject = Hello
+key cmd-esc
+expect composing = false
+# The menu item: refused in macOS's dialog, then accepted, then already.
+expect default_mail_app = com.apple.mail
+defaultmail refuse
+expect flash = The default mail app was not changed
+expect default_mail_app = com.apple.mail
+defaultmail
+expect flash = NiceMailer is now the default mail app
+expect default_mail_app = eu.nicemailer.NiceMailer
+defaultmail
+expect flash = NiceMailer is already the default mail app

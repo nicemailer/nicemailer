@@ -2470,7 +2470,16 @@ private struct TextReader: NSViewRepresentable {
         /// in the mail) open normally.
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             guard let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)) else { return false }
-            return MainActor.assumeIsolated { controller?.readerLink(url) ?? false }
+            return MainActor.assumeIsolated {
+                if controller?.readerLink(url) == true { return true }
+                // A link of the mail: opened as the HTML reader opens one
+                // (`AppModel.openLink`), a `mailto:` in a new mail here,
+                // not handed by the text view to the system, which would
+                // open Mail.
+                guard let model = controller?.model else { return false }
+                model.openLink(url)
+                return true
+            }
         }
     }
 

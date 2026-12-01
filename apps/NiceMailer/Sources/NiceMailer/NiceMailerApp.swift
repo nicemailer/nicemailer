@@ -38,10 +38,12 @@ struct NiceMailerApp: App {
             .frame(minWidth: 700, minHeight: 420)
             // A deep link `nicemailer://m/<id>` (`DeepLink`), clicked in a
             // note: macOS gives it to the app (its bundle declares the
-            // scheme, `make bundle`), which opens the mail.
+            // scheme, `make bundle`), which opens the mail. A `mailto:`
+            // link, when NiceMailer is the default mail app
+            // (`DefaultMailApp`): a new mail (`MailtoLink`).
             .onOpenURL { url in
                 NSApp.activate(ignoringOtherApps: true)
-                model.openDeepLink(url)
+                model.openURL(url)
             }
             // Swift note: by default a `WindowGroup` opens a new window for
             // each URL it receives; this sends every URL to the window
@@ -91,6 +93,9 @@ struct NiceMailerApp: App {
                 Button(L("Change Mailbox…")) {
                     if let url = MailboxChooser.choose() { Task { await model.changeMailbox(to: url) } }
                 }
+                // The app `mailto:` links open (`DefaultMailApp`): macOS
+                // asks the user to confirm.
+                Button(L("Make NiceMailer the Default Mail App…")) { Task { await model.makeDefaultMailApp() } }
                 // AI agents reading the mailbox through `nicemailer-mcp`
                 // (`AgentSetup`, `docs/mcp.md`); disabled without the
                 // helper (`swift run`).

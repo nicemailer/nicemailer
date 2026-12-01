@@ -1634,6 +1634,12 @@ final class AppModel {
     /// is, so that the interface follows: the geek theme closes its panels
     /// and shows that very message of the conversation, unfolded.
     @ObservationIgnored var onDeepLinkOpened: ((MessageLocation) -> Void)?
+    /// A `mailto:` link received before the core answered: opened once
+    /// connected (`openMailto`).
+    var pendingMailto: MailtoLink?
+    /// Called once the new mail of a `mailto:` link is open, so that the
+    /// interface shows it: the mail screen, the reply over the list.
+    @ObservationIgnored var onMailStarted: (() -> Void)?
 
     /// Leaves a tag, group or contact list for the folder (or unified view)
     /// shown before.
@@ -2111,6 +2117,16 @@ final class AppModel {
 
     // MARK: - Deep links
 
+    /// A URL macOS gives the app (`onOpenURL`): a `mailto:` link starts a
+    /// new mail, anything else is read as a deep link.
+    func openURL(_ url: URL) {
+        if url.scheme?.lowercased() == MailtoLink.scheme {
+            openMailto(url)
+        } else {
+            openDeepLink(url)
+        }
+    }
+
     /// Opens the mail of a deep link `nicemailer://m/<key>` (`DeepLink`,
     /// `docs/deep-links.md`): asks the core where the message is, by its
     /// key (or its id, for an old link), then shows its thread in its
@@ -2158,6 +2174,10 @@ final class AppModel {
     }
 
     private func openPendingDeepLink() {
+        if let link = pendingMailto {
+            pendingMailto = nil
+            Task { await startMail(from: link) }
+        }
         guard let url = pendingDeepLink else { return }
         pendingDeepLink = nil
         openDeepLink(url)

@@ -218,6 +218,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
       <key>CFBundleURLName</key><string>eu.nicemailer.message</string>
       <key>CFBundleURLSchemes</key><array><string>nicemailer</string></array>
     </dict>
+    <dict>
+      <key>CFBundleURLName</key><string>eu.nicemailer.mailto</string>
+      <key>CFBundleURLSchemes</key><array><string>mailto</string></array>
+    </dict>
   </array>
 </dict>
 </plist>

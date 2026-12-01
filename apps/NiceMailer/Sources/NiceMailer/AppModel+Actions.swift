@@ -666,7 +666,8 @@ extension AppModel {
 
     /// Unsubscribes from the list of the latest received message (`ui.md`,
     /// "Désabonnement"): the core does it with one click, or gives the page
-    /// or address to open, which `openFile` opens (browser, Mail). A failed
+    /// or address to open: a page in the browser (`openFile`), an address in
+    /// a new mail of this app, ready to send (`startMail`). A failed
     /// one-click attempt falls back to the page.
     func unsubscribe() {
         guard let client = core, let m = latestReceived, unsubscribeOffer != nil else {
@@ -684,23 +685,36 @@ extension AppModel {
                     return
                 }
                 guard let s = r.open, let url = URL(string: s) else { return }
+                // A `mailto:` opens a new mail here, ready to send; a page,
+                // in the browser.
+                if let link = MailtoLink.parse(url) {
+                    await startMail(from: link, saying: L("Unsubscribe mail ready: send it to unsubscribe"))
+                    return
+                }
                 openFile(url)
                 if let error = r.error {
                     flash = L("One-click unsubscribe failed (%@): page opened", error)
                 } else {
-                    flash = r.method == "mail" ? L("Unsubscribe mail opened") : L("Unsubscribe page opened")
+                    flash = L("Unsubscribe page opened")
                 }
             } catch { report(error) }
         }
     }
 
-    /// Opens a link of a mail with the system: a web page in the browser,
-    /// a `mailto:` in the mail app, a `tel:` number with the phone (FaceTime
+    /// Opens a link of a mail: a `mailto:` in a new mail of this app; with
+    /// the system, a web page in the browser, a `tel:` number with the phone (FaceTime
     /// through the iPhone). With `ui.auto_confirm_calls`, the confirmation
     /// macOS shows before calling is pressed by the app (`CallConfirmation`;
     /// `docs/geek-ui.md`, "Calling a number"), and the status bar says how
     /// it went.
     func openLink(_ url: URL) {
+        // A `mailto:` is written here (`openMailto`): handed to the system,
+        // it would open another mail app, or come back to this one once it
+        // is the default.
+        if url.scheme?.lowercased() == MailtoLink.scheme {
+            openMailto(url)
+            return
+        }
         guard url.scheme?.lowercased() == "tel", autoConfirmCalls else {
             openFile(url)
             return

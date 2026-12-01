@@ -66,6 +66,12 @@ enum UIScript {
     /// mode nothing is opened, so as not to launch Preview or Word on the
     /// user's screen.
     static var openedFile = ""
+    /// The app `mailto:` links open, as the scenario's stand-in for macOS
+    /// says (`DefaultMailApp`): the Mac's own setting is never read nor
+    /// changed. `defaultmail refuse` makes the next request refused, as by
+    /// the user in macOS's dialog.
+    static var defaultMailApp = "com.apple.mail"
+    static var refusesDefaultMailApp = false
     /// The `tel:` URLs whose call the app would have confirmed
     /// (`CallConfirmation`): in UI script mode no notification is touched
     /// and no call is placed.
@@ -150,6 +156,15 @@ enum UIScript {
             open()
             confirmedCalls.append(url.absoluteString)
             return .confirmed
+        }
+        // Making NiceMailer the default mail app would change the Mac's
+        // setting: a stand-in answers instead (`defaultmail`).
+        DefaultMailApp.available = { true }
+        DefaultMailApp.ownIdentifier = { "eu.nicemailer.NiceMailer" }
+        DefaultMailApp.current = { UIScript.defaultMailApp }
+        DefaultMailApp.set = {
+            if UIScript.refusesDefaultMailApp { throw CocoaError(.userCancelled) }
+            UIScript.defaultMailApp = "eu.nicemailer.NiceMailer"
         }
         // ⇧⌘A would show the open panel: the scenario names the files
         // (`files`), taken from `UITests/fixtures/files`.
@@ -326,6 +341,8 @@ extension View {
 /// | `key K` | one key: a character, or `esc` `ret` `del` `up` `down` `space` `shift-space` `shift-up` `shift-down` `cmd-ret` `shift-cmd-ret`, or `ctrl-X` / `cmd-X` |
 /// | `type TEXT` | each character of TEXT as a key |
 /// | `agents ACTION` | an item of the menu "AI Agents": `claude-desktop`, `claude-code`, `config`, or `repair` (the launch) |
+/// | `url URL` | a URL given by macOS, as a link clicked in another app (`mailto:…`, a deep link) |
+/// | `defaultmail [refuse]` | the menu item "Make NiceMailer the Default Mail App…", accepted or refused |
 /// | `clipboard TEXT` | puts TEXT (`\n` for a line break) on the pasteboard ⌘V reads |
 /// | `click TARGET [cmd] [shift]` | a mouse click on a row |
 /// | `dblclick TARGET` | two clicks |
@@ -504,6 +521,21 @@ private final class Runner {
             case "repair": await model.repairClaudeDesktop()
             default: fail(lineNumber, line, "unknown agents action")
             }
+        case "url":
+            // `url mailto:…`: a URL given by macOS (`onOpenURL`), as a link
+            // clicked in another app when NiceMailer is the default mail
+            // app; a deep link too.
+            guard let url = URL(string: arg) else {
+                fail(lineNumber, line, "not a URL")
+                return
+            }
+            model.openURL(url)
+        case "defaultmail":
+            // The item "Make NiceMailer the Default Mail App…" of the app's
+            // menu; `defaultmail refuse`: the user says no in macOS's
+            // dialog (`DefaultMailApp`, stood in for).
+            UIScript.refusesDefaultMailApp = arg == "refuse"
+            await model.makeDefaultMailApp()
         case "preferences":
             // `preferences` opens them, `preferences close` closes them.
             if arg == "close" {
@@ -1246,6 +1278,7 @@ private final class Runner {
             "unsubscribe_text": m.unsubscribeOffer?.senderUnsubscribedAt.map { UnsubscribeDisplay.done($0) } ?? "",
             "reader_attachments": "\(UIScript.readerAttachments)",
             "opened_file": UIScript.openedFile,
+            "default_mail_app": UIScript.defaultMailApp,
             "confirmed_calls": UIScript.confirmedCalls.joined(separator: ","),
             "auto_confirm_calls": "\(m.autoConfirmCalls)",
             "unsubscribe_in_banned": "\(m.unsubscribeInBanned)",
