@@ -117464,118 +117464,6 @@
         }
       }
     },
-    "What you send goes to Google. With a free API key or a personal Google account, Google may use it to improve its products.": {
-      "localizations": {
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ce que vous envoyez part chez Google. Avec une clé API gratuite ou un compte Google personnel, Google peut s’en servir pour améliorer ses produits."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Was du sendest, geht an Google. Mit einem kostenlosen API-Schlüssel oder einem privaten Google-Konto kann Google es zur Verbesserung seiner Produkte nutzen."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Lo que envías va a Google. Con una clave de API gratuita o una cuenta personal de Google, Google puede usarlo para mejorar sus productos."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ciò che invii va a Google. Con una chiave API gratuita o un account Google personale, Google può usarlo per migliorare i suoi prodotti."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "送信した内容は Google に送られます。無料の API キーや個人の Google アカウントでは、Google が製品の改善に利用することがあります。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "보낸 내용은 Google로 전송됩니다. 무료 API 키나 개인 Google 계정을 쓰면 Google이 제품 개선에 사용할 수 있습니다."
-          }
-        },
-        "nb": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Det du sender, går til Google. Med en gratis API-nøkkel eller en personlig Google-konto kan Google bruke det til å forbedre produktene sine."
-          }
-        },
-        "nl": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Wat je verstuurt, gaat naar Google. Met een gratis API-sleutel of een persoonlijk Google-account kan Google het gebruiken om zijn producten te verbeteren."
-          }
-        },
-        "pl": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "To, co wysyłasz, trafia do Google. Przy bezpłatnym kluczu API lub osobistym koncie Google firma może tego używać do ulepszania swoich produktów."
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "O que você envia vai para o Google. Com uma chave de API gratuita ou uma conta pessoal do Google, o Google pode usá-lo para melhorar seus produtos."
-          }
-        },
-        "pt-PT": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "O que envia vai para a Google. Com uma chave de API gratuita ou uma conta Google pessoal, a Google pode usá-lo para melhorar os seus produtos."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Отправленное уходит в Google. При бесплатном ключе API или личном аккаунте Google компания может использовать его для улучшения своих продуктов."
-          }
-        },
-        "sv": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Det du skickar går till Google. Med en gratis API-nyckel eller ett personligt Google-konto kan Google använda det för att förbättra sina produkter."
-          }
-        },
-        "uk": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Надіслане потрапляє до Google. З безкоштовним ключем API або особистим обліковим записом Google компанія може використовувати його для покращення своїх продуктів."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "你发送的内容会交给 Google。使用免费 API 密钥或个人 Google 账户时，Google 可能会用它来改进其产品。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "你傳送的內容會交給 Google。使用免費 API 金鑰或個人 Google 帳號時，Google 可能會用它來改進其產品。"
-          }
-        },
-        "da": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Det, du sender, går til Google. Med en gratis API-nøgle eller en personlig Google-konto kan Google bruge det til at forbedre sine produkter."
-          }
-        },
-        "fi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Lähettämäsi sisältö menee Googlelle. Ilmaisella API-avaimella tai henkilökohtaisella Google-tilillä Google voi käyttää sitä tuotteidensa parantamiseen."
-          }
-        }
-      }
-    },
     "What you send goes to Mistral AI, under the terms of your API account.": {
       "localizations": {
         "fr": {
@@ -119700,6 +119588,118 @@
           "stringUnit": {
             "state": "translated",
             "value": "Teksti on liian pitkä mallille: mitään ei lähetetty"
+          }
+        }
+      }
+    },
+    "What you send goes to Google. With a free API key, outside the European Economic Area, Switzerland and the UK, Google may use it to improve its products, and people may read it.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ce que vous envoyez part chez Google. Avec une clé API gratuite, hors de l’Espace économique européen, de la Suisse et du Royaume-Uni, Google peut s’en servir pour améliorer ses produits, et des personnes peuvent le lire."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Was du sendest, geht an Google. Mit einem kostenlosen API-Schlüssel kann Google es außerhalb des Europäischen Wirtschaftsraums, der Schweiz und des Vereinigten Königreichs zur Verbesserung seiner Produkte nutzen, und Menschen können es lesen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo que envías va a Google. Con una clave de API gratuita, fuera del Espacio Económico Europeo, Suiza y el Reino Unido, Google puede usarlo para mejorar sus productos, y hay personas que pueden leerlo."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ciò che invii va a Google. Con una chiave API gratuita, al di fuori dello Spazio economico europeo, della Svizzera e del Regno Unito, Google può usarlo per migliorare i suoi prodotti e delle persone possono leggerlo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "送信した内容は Google に送られます。無料の API キーでは、欧州経済領域・スイス・英国以外の地域で、Google が製品の改善に利用し、人が読むことがあります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보낸 내용은 Google로 전송됩니다. 무료 API 키를 쓰면 유럽 경제 지역, 스위스, 영국 외 지역에서 Google이 제품 개선에 사용하고 사람이 읽을 수 있습니다."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Det du sender, går til Google. Med en gratis API-nøkkel kan Google, utenfor EØS, Sveits og Storbritannia, bruke det til å forbedre produktene sine, og mennesker kan lese det."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wat je verstuurt, gaat naar Google. Met een gratis API-sleutel kan Google het buiten de Europese Economische Ruimte, Zwitserland en het VK gebruiken om zijn producten te verbeteren, en kunnen mensen het lezen."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To, co wysyłasz, trafia do Google. Przy bezpłatnym kluczu API, poza Europejskim Obszarem Gospodarczym, Szwajcarią i Wielką Brytanią, Google może tego używać do ulepszania swoich produktów, a ludzie mogą to czytać."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O que você envia vai para o Google. Com uma chave de API gratuita, fora do Espaço Econômico Europeu, da Suíça e do Reino Unido, o Google pode usá-lo para melhorar seus produtos, e pessoas podem lê-lo."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O que envia vai para a Google. Com uma chave de API gratuita, fora do Espaço Económico Europeu, da Suíça e do Reino Unido, a Google pode usá-lo para melhorar os seus produtos, e pessoas podem lê-lo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отправленное уходит в Google. При бесплатном ключе API за пределами Европейской экономической зоны, Швейцарии и Великобритании Google может использовать его для улучшения своих продуктов, и его могут читать люди."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Det du skickar går till Google. Med en gratis API-nyckel kan Google, utanför EES, Schweiz och Storbritannien, använda det för att förbättra sina produkter, och människor kan läsa det."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Надіслане потрапляє до Google. З безкоштовним ключем API за межами Європейської економічної зони, Швейцарії та Великої Британії Google може використовувати його для покращення своїх продуктів, і його можуть читати люди."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你发送的内容会交给 Google。使用免费 API 密钥时，在欧洲经济区、瑞士和英国以外，Google 可能会用它来改进其产品，也可能有人阅读。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你傳送的內容會交給 Google。使用免費 API 金鑰時，在歐洲經濟區、瑞士和英國以外，Google 可能會用它來改進其產品，也可能有人閱讀。"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Det, du sender, går til Google. Med en gratis API-nøgle kan Google uden for EØS, Schweiz og Storbritannien bruge det til at forbedre sine produkter, og mennesker kan læse det."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lähettämäsi sisältö menee Googlelle. Ilmaisella API-avaimella Google voi Euroopan talousalueen, Sveitsin ja Ison-Britannian ulkopuolella käyttää sitä tuotteidensa parantamiseen, ja ihmiset voivat lukea sitä."
           }
         }
       }

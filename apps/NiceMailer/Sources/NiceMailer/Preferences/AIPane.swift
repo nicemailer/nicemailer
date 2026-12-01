@@ -337,7 +337,11 @@ final class AISettings {
         switch p.id {
         case "claude": L("What you send goes to Anthropic, under the terms of your Claude plan or of your API account.")
         case "openai": L("What you send goes to OpenAI, under the terms of your ChatGPT plan or of your API account.")
-        case "gemini": L("What you send goes to Google. With a free API key or a personal Google account, Google may use it to improve its products.")
+        // Google's terms of 23 March 2026, "Unpaid Services": content used to
+        // improve its products, read by reviewers; not in the European
+        // Economic Area, Switzerland and the United Kingdom, where the terms
+        // of the paid services apply to all.
+        case "gemini": L("What you send goes to Google. With a free API key, outside the European Economic Area, Switzerland and the UK, Google may use it to improve its products, and people may read it.")
         case "mistral": L("What you send goes to Mistral AI, under the terms of your API account.")
         default:
             isLocal(p.url ?? "") ? L("Mail stays on this Mac.") : L("Mail goes to the server at this address, under its own terms.")
@@ -374,7 +378,7 @@ final class AISettings {
         switch p.id {
         case "claude": URL(string: "https://www.anthropic.com/legal/privacy")
         case "openai": URL(string: "https://openai.com/policies/")
-        case "gemini": URL(string: "https://ai.google.dev/gemini-api/terms")
+        case "gemini": URL(string: "https://aistudio.google.com/docs/terms")
         case "mistral": URL(string: "https://mistral.ai/terms")
         default: nil
         }
