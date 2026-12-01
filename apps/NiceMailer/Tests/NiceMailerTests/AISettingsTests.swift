@@ -32,6 +32,13 @@ struct AISettingsTests {
                 var s = AISettingsTests.status(state)
                 if params["check"] as? Bool == true { s.merge(state.check) { $1 } }
                 return s
+            case "ai_models":
+                // Claude with a key is asked; the others give their models
+                // by default.
+                if params["provider"] as? String == "claude", state.keys["claude"] != nil {
+                    return ["models": [["id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5"], ["id": "claude-opus-5-5", "name": NSNull()]], "defaults": false]
+                }
+                return ["models": [["id": "default-model", "name": NSNull()]], "defaults": true]
             case "set_ai_key":
                 let provider = params["provider"] as? String ?? ""
                 if let key = params["key"] as? String {
@@ -192,8 +199,9 @@ struct AISettingsTests {
         #expect(core.calls("set_ai_key").first?["provider"] as? String == "claude")
         #expect(settings.status?.active?.keySaved == true)
         #expect(AISettings.keyLine(try! #require(settings.status?.active)) == L("Key saved · …%@", "a1b2"))
-        // Tested at once: `ai_status` with `check` after the key.
-        #expect(core.calls.map(\.method).suffix(2) == ["set_ai_key", "ai_status"])
+        // Tested at once: `ai_status` with `check` after the key, then the
+        // models, which the key may now list.
+        #expect(core.calls.map(\.method).suffix(3) == ["set_ai_key", "ai_status", "ai_models"])
         #expect(core.calls("ai_status").last?["check"] as? Bool == true)
         // Removed.
         await settings.removeKey()
@@ -227,6 +235,21 @@ struct AISettingsTests {
             #expect(AISettings.keysURL(p(id, access: "api")) != nil, "\(id)")
         }
         #expect(AISettings.keysURL(p("openai-compatible", access: nil)) == nil)
+    }
+
+    /// The menus of the model fields: the provider's list, read again when
+    /// its key arrives.
+    @Test func theModelsAreReadFromTheProviderOnceItHasAKey() async {
+        state.access["claude"] = "api"
+        await settings.load()
+        #expect(settings.models == AIModelList(models: [.init(id: "default-model", name: nil)], defaults: true))
+        await settings.saveKey("sk-example-0000-a1b2")
+        #expect(settings.models?.defaults == false)
+        #expect(settings.models?.models.map(\.id) == ["claude-sonnet-5-5", "claude-opus-5-5"])
+        #expect(core.calls("ai_models").allSatisfy { $0["provider"] as? String == "claude" })
+        // Chosen from the menu: written as typed.
+        await settings.setText("models.default", "claude-opus-5-5")
+        #expect(written().last == "claude.models.default=claude-opus-5-5")
     }
 
     @Test func theTestOfAProviderThatAnswersButIsOffSaysReady() {

@@ -76682,118 +76682,6 @@
         }
       }
     },
-    "The usage limit of the Claude subscription is reached": {
-      "localizations": {
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La limite d’usage de l’abonnement Claude est atteinte"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Nutzungslimit des Claude-Abos ist erreicht"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se alcanzó el límite de uso de la suscripción de Claude"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Il limite di utilizzo dell'abbonamento Claude è stato raggiunto"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "O limite de uso da assinatura do Claude foi atingido"
-          }
-        },
-        "pt-PT": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "O limite de utilização da subscrição do Claude foi atingido"
-          }
-        },
-        "nl": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "De gebruikslimiet van het Claude-abonnement is bereikt"
-          }
-        },
-        "sv": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Användningsgränsen för Claude-abonnemanget är nådd"
-          }
-        },
-        "da": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Forbrugsgrænsen for Claude-abonnementet er nået"
-          }
-        },
-        "nb": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bruksgrensen for Claude-abonnementet er nådd"
-          }
-        },
-        "fi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Claude-tilauksen käyttöraja on täynnä"
-          }
-        },
-        "pl": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Osiągnięto limit użycia subskrypcji Claude"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Достигнут лимит использования подписки Claude"
-          }
-        },
-        "uk": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Досягнуто ліміту використання підписки Claude"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Claudeのサブスクリプションの利用上限に達しました"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已达到 Claude 订阅的使用上限"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已達到 Claude 訂閱的使用上限"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Claude 구독의 사용 한도에 도달함"
-          }
-        }
-      }
-    },
     "The AI did not answer in time": {
       "localizations": {
         "fr": {
@@ -119028,6 +118916,790 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tämä ei ole API-avain: se on tyhjä tai sisältää välilyönnin"
+          }
+        }
+      }
+    },
+    "The usage limit of the AI provider is reached": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La limite d’usage du fournisseur d’IA est atteinte"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Nutzungslimit des KI-Anbieters ist erreicht"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se alcanzó el límite de uso del proveedor de IA"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "È stato raggiunto il limite di utilizzo del fornitore di IA"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AIプロバイダの利用上限に達しました"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 제공자의 사용 한도에 도달함"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bruksgrensen hos KI-leverandøren er nådd"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De gebruikslimiet van de AI-aanbieder is bereikt"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Osiągnięto limit użycia dostawcy AI"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O limite de uso do provedor de IA foi atingido"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Foi atingido o limite de utilização do fornecedor de IA"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Достигнут лимит использования поставщика ИИ"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Användningsgränsen hos AI-leverantören är nådd"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Досягнуто ліміту використання постачальника ШІ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已达到 AI 服务商的使用上限"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已達到 AI 服務商的使用上限"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Brugsgrænsen hos AI-udbyderen er nået"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tekoälypalvelun käyttöraja on täynnä"
+          }
+        }
+      }
+    },
+    "No API key is saved for %@: give one in Settings > AI": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aucune clé API n’est enregistrée pour %@ : indiquez-en une dans Réglages > IA"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für %@ ist kein API-Schlüssel gesichert: Gib einen unter Einstellungen > KI an"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay ninguna clave de API guardada para %@: indica una en Ajustes > IA"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessuna chiave API salvata per %@: indicane una in Impostazioni > IA"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@のAPIキーが保存されていません：設定 > AI で入力してください"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@의 API 키가 저장되지 않음: 설정 > AI에서 입력하십시오"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ingen API-nøkkel er lagret for %@: oppgi en i Innstillinger > KI"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Er is geen API-sleutel bewaard voor %@: geef er een op in Instellingen > AI"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nie zapisano klucza API dla %@: podaj go w Ustawienia > AI"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nenhuma chave de API salva para %@: informe uma em Ajustes > IA"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não há nenhuma chave de API guardada para %@: indique uma em Definições > IA"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для %@ не сохранён ключ API: укажите его в Настройки > ИИ"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ingen API-nyckel är sparad för %@: ange en i Inställningar > AI"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для %@ не збережено ключ API: вкажіть його в Параметри > ШІ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未为 %@ 存储 API 密钥：请在“设置 > AI”中填写"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未為 %@ 儲存 API 金鑰：請在「設定 > AI」中填寫"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der er ikke gemt nogen API-nøgle til %@: angiv en i Indstillinger > AI"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Palvelulle %@ ei ole tallennettu API-avainta: anna se kohdassa Asetukset > Tekoäly"
+          }
+        }
+      }
+    },
+    "%@ refused the API key: check it, or give another one in Settings > AI": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ a refusé la clé API : vérifiez-la, ou indiquez-en une autre dans Réglages > IA"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ hat den API-Schlüssel abgelehnt: Prüfe ihn oder gib unter Einstellungen > KI einen anderen an"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ rechazó la clave de API: compruébala o indica otra en Ajustes > IA"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ ha rifiutato la chiave API: controllala o indicane un’altra in Impostazioni > IA"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@がAPIキーを拒否しました：確認するか、設定 > AI で別のキーを入力してください"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@이(가) API 키를 거부함: 확인하거나 설정 > AI에서 다른 키를 입력하십시오"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ avviste API-nøkkelen: kontroller den, eller oppgi en annen i Innstillinger > KI"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ heeft de API-sleutel geweigerd: controleer hem of geef een andere op in Instellingen > AI"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ odrzucił klucz API: sprawdź go lub podaj inny w Ustawienia > AI"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ recusou a chave de API: verifique-a ou informe outra em Ajustes > IA"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ recusou a chave de API: verifique-a ou indique outra em Definições > IA"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ отклонил ключ API: проверьте его или укажите другой в Настройки > ИИ"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ avvisade API-nyckeln: kontrollera den eller ange en annan i Inställningar > AI"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ відхилив ключ API: перевірте його або вкажіть інший у Параметри > ШІ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 拒绝了 API 密钥：请检查，或在“设置 > AI”中填写另一个"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 拒絕了 API 金鑰：請檢查，或在「設定 > AI」中填寫另一個"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ afviste API-nøglen: kontrollér den, eller angiv en anden i Indstillinger > AI"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ hylkäsi API-avaimen: tarkista se tai anna toinen kohdassa Asetukset > Tekoäly"
+          }
+        }
+      }
+    },
+    "The AI provider is overloaded or failing: try again later": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le fournisseur d’IA est surchargé ou en panne : réessayez plus tard"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der KI-Anbieter ist überlastet oder gestört: Versuche es später erneut"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El proveedor de IA está sobrecargado o fallando: inténtalo más tarde"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il fornitore di IA è sovraccarico o non funziona: riprova più tardi"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AIプロバイダが混雑しているか障害中です：あとでもう一度お試しください"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 제공자가 과부하 상태이거나 장애 중임: 나중에 다시 시도하십시오"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "KI-leverandøren er overbelastet eller har feil: prøv igjen senere"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De AI-aanbieder is overbelast of werkt niet: probeer het later opnieuw"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dostawca AI jest przeciążony lub ma awarię: spróbuj ponownie później"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O provedor de IA está sobrecarregado ou com falha: tente novamente mais tarde"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O fornecedor de IA está sobrecarregado ou com falhas: tente novamente mais tarde"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поставщик ИИ перегружен или неисправен: повторите попытку позже"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI-leverantören är överbelastad eller har fel: försök igen senare"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Постачальник ШІ перевантажений або несправний: спробуйте пізніше"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 服务商过载或出现故障：请稍后再试"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 服務商過載或發生故障：請稍後再試"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI-udbyderen er overbelastet eller har fejl: prøv igen senere"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tekoälypalvelu on ylikuormittunut tai vikatilassa: yritä myöhemmin uudelleen"
+          }
+        }
+      }
+    },
+    "The AI provider cannot be reached: %@": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le fournisseur d’IA est injoignable : %@"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der KI-Anbieter ist nicht erreichbar: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se puede contactar con el proveedor de IA: %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il fornitore di IA non è raggiungibile: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AIプロバイダに接続できません：%@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 제공자에 연결할 수 없음: %@"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Får ikke kontakt med KI-leverandøren: %@"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De AI-aanbieder is niet bereikbaar: %@"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nie można połączyć się z dostawcą AI: %@"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não é possível acessar o provedor de IA: %@"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não é possível contactar o fornecedor de IA: %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поставщик ИИ недоступен: %@"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI-leverantören går inte att nå: %@"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Постачальник ШІ недоступний: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接 AI 服务商：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法連線 AI 服務商：%@"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI-udbyderen kan ikke nås: %@"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tekoälypalveluun ei saada yhteyttä: %@"
+          }
+        }
+      }
+    },
+    "The AI provider has no model %@: choose another one in Settings > AI": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le fournisseur d’IA n’a pas de modèle %@ : choisissez-en un autre dans Réglages > IA"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der KI-Anbieter hat kein Modell %@: Wähle unter Einstellungen > KI ein anderes"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El proveedor de IA no tiene el modelo %@: elige otro en Ajustes > IA"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il fornitore di IA non ha il modello %@: scegline un altro in Impostazioni > IA"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AIプロバイダにモデル %@ はありません：設定 > AI で別のモデルを選んでください"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 제공자에 %@ 모델이 없음: 설정 > AI에서 다른 모델을 선택하십시오"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "KI-leverandøren har ingen modell %@: velg en annen i Innstillinger > KI"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De AI-aanbieder heeft geen model %@: kies een ander in Instellingen > AI"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dostawca AI nie ma modelu %@: wybierz inny w Ustawienia > AI"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O provedor de IA não tem o modelo %@: escolha outro em Ajustes > IA"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O fornecedor de IA não tem o modelo %@: escolha outro em Definições > IA"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У поставщика ИИ нет модели %@: выберите другую в Настройки > ИИ"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI-leverantören har ingen modell %@: välj en annan i Inställningar > AI"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У постачальника ШІ немає моделі %@: виберіть іншу в Параметри > ШІ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 服务商没有模型 %@：请在“设置 > AI”中选择其他模型"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 服務商沒有模型 %@：請在「設定 > AI」中選擇其他模型"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI-udbyderen har ingen model %@: vælg en anden i Indstillinger > AI"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tekoälypalvelulla ei ole mallia %@: valitse toinen kohdassa Asetukset > Tekoäly"
+          }
+        }
+      }
+    },
+    "The text is too long for the model: nothing was sent": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le texte est trop long pour le modèle : rien n’a été envoyé"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Text ist für das Modell zu lang: Es wurde nichts gesendet"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El texto es demasiado largo para el modelo: no se envió nada"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il testo è troppo lungo per il modello: non è stato inviato nulla"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テキストがモデルには長すぎます：何も送信されていません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "텍스트가 모델에 비해 너무 김: 아무것도 전송되지 않음"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teksten er for lang for modellen: ingenting ble sendt"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De tekst is te lang voor het model: er is niets verstuurd"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tekst jest za długi dla modelu: nic nie zostało wysłane"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O texto é longo demais para o modelo: nada foi enviado"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O texto é demasiado longo para o modelo: nada foi enviado"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Текст слишком длинный для модели: ничего не отправлено"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Texten är för lång för modellen: inget skickades"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Текст задовгий для моделі: нічого не надіслано"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文本对该模型来说过长：未发送任何内容"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文字對該模型來說過長：未傳送任何內容"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teksten er for lang til modellen: intet blev sendt"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teksti on liian pitkä mallille: mitään ei lähetetty"
           }
         }
       }

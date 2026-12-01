@@ -13,6 +13,9 @@ expect ai_access = cli
 expect ai_route = claude-code
 expect ai_models = claude-haiku-5-5,claude-sonnet-5-5
 expect ai_privacy ~ Anthropic
+# Without a key, Claude cannot be asked its models: those by default, in
+# the menus next to the fields.
+expect ai_model_choices = defaults: claude-haiku-5-5,claude-sonnet-5-5
 snap preferences-ai
 
 # The switch.
@@ -20,12 +23,19 @@ click prefs:ai-enabled
 expect ai_enabled = true
 expect ai_error =
 
-# A provider this version does not run yet cannot be chosen; nor the API
-# key of Claude.
+# A provider this version does not run yet cannot be chosen.
 click prefs:ai-provider-ollama
-click prefs:ai-access-api
 expect ai_provider = claude
+
+# Claude by an API key: no key saved, which is said; then back to the
+# subscription.
+click prefs:ai-access-api
+expect ai_access = api
+expect ai_route = anthropic-api
+expect ai_reason ~ No API key is saved for Claude
+click prefs:ai-access-cli
 expect ai_access = cli
+expect ai_route = claude-code
 
 # The model of a level: Return sends it, empty goes back to the default.
 click prefs:ai-model-fast

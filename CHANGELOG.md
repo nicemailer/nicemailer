@@ -16,7 +16,8 @@ How to write it:
 
 ### Added
 
-- **AI:** Settings has an AI tab: turn the AI on, choose the provider and the model used for each kind of work, save an API key (kept in the Keychain, never shown again), test the connection, and open your prompts folder. `nicemailer ai key set` saves a key from the terminal. Claude by its subscription is the one available in this version; ChatGPT, Gemini, Mistral, Ollama and OpenAI-compatible servers are listed and come next.
+- **AI:** Settings has an AI tab: turn the AI on, choose the provider and the model used for each kind of work, save an API key (kept in the Keychain, never shown again), test the connection, and open your prompts folder. `nicemailer ai key set` saves a key from the terminal.
+- **AI:** Claude can be used with an Anthropic API key instead of the Claude Code subscription; the Settings list the models your key gives access to. Claude by its subscription is the one available in this version; ChatGPT, Gemini, Mistral, Ollama and OpenAI-compatible servers are listed and come next.
 
 ### Fixed
 

@@ -4,7 +4,7 @@ NiceMailer can ask a language model to help with mail: proofread a draft, summar
 
 **Status (November 2026):** the core runs the prompts of the compose screen, those of several conversations (sorting the Quarantine) (proofread, rewrite, translate, subjects) and those of a mail or a conversation (summary, translation, quick replies, security check, dates, contact card) through the contract, with the user's own `claude` binary. The CLI (`nicemailer ai`) and the app (⌃I in a reply) run the first ones. The core also sorts several conversations in batches, and the app shows the targets on the rows of the Quarantine; writing a mail from notes and summarizing an attachment (PDF, DOCX, text, HTML, a mail attached) run too.
 
-**Status (December 2026):** the user chooses a provider among six (Claude, ChatGPT, Gemini, Mistral, Ollama, an OpenAI-compatible server) and the model of each level, in the AI tab of the Settings or with `nicemailer ai provider set` and `ai model set` ("Choosing the provider", below). This version runs one route: Claude by the subscription (`claude-code`); the others are offered greyed out, and refused with `ai_provider_unsupported`. API keys are saved in the Keychain ("API keys", below); the routes that use them come next (`ia.md`, section 14, step 10).
+**Status (December 2026):** the user chooses a provider among six (Claude, ChatGPT, Gemini, Mistral, Ollama, an OpenAI-compatible server) and the model of each level, in the AI tab of the Settings or with `nicemailer ai provider set` and `ai model set` ("Choosing the provider", below). This version runs two routes: Claude by the subscription (`claude-code`) and Claude by an Anthropic API key (`anthropic-api`, "Routes over HTTP", below); the others are offered greyed out, and refused with `ai_provider_unsupported`. API keys are saved in the Keychain ("API keys", below).
 
 ## Providers
 
@@ -13,6 +13,7 @@ NiceMailer can ask a language model to help with mail: proofread a draft, summar
 | Provider | What it is |
 | --- | --- |
 | `claude-code` (`nm_ai::claude_code`) | The user's `claude` binary (Claude Code), signed in with their Claude subscription. NiceMailer stores no credential |
+| `anthropic-api` (`nm_ai::anthropic`) | The Messages API of Anthropic, with the user's API key, billed per use ("Routes over HTTP") |
 | `fake` (`nm_ai::fake`) | Answers from a table, keyed by the `TASK=<id>` first line of the system prompt. For the tests of the layers above |
 
 ### The `claude` binary
@@ -35,6 +36,14 @@ The process only announces itself after a first message, hence the probe. The ch
 **Ending a call.** Whatever the way out (answer, error, timeout, cancel), the process group gets `SIGKILL`, grandchildren included. The group is killed before the process is reaped: the group id is the process's pid, which could name another process once reaped.
 
 `ClaudeCode::status` gives the version of Claude Code and the subscription ("Claude Pro") from the `initialize` control request alone, without calling the model.
+
+## Routes over HTTP
+
+`nm_ai::api` is what the routes reached over HTTP share. A call runs on a blocking thread (`ureq`, the workspace's HTTP client, already used by `nm-proto` and OAuth2) and its text fragments come to the async side through a channel (`run_blocking`). Cancelling drops the future, which sets a flag the reading loop checks at each line: the connection is closed at the next line, and a read stuck between two lines ends at the agent's timeout (`ai.timeout_secs` and 5 s). No redirect is followed, so a key never goes to another host; the key is in a header only, never in an address nor in an error, and `ApiKey` hides it from every `Debug` print. HTTP errors become the codes of the contract (`Refusal::error`): 401 and 403 `ai_key_rejected`, 404 `ai_model_unknown`, 429 `ai_rate_limited` with the time of `retry-after`, 5xx and 529 `ai_overloaded`, anything else `ai_failed` with the provider's own message; no answer at all is `ai_unreachable`. The schema of a structured answer is sent closed and without the constraints of numbers, lengths and list sizes, which the strict modes of the APIs refuse (`strict_schema`): the core checks the answer against the prompt's own rules anyway.
+
+**`anthropic-api`** (`nm_ai::anthropic`): `POST /v1/messages`, header `x-api-key` and `anthropic-version: 2026-10-21`, `stream: true`, the system prompt and one user message, no tool, `max_tokens` of the prompt or 16,000. A structured answer is asked with `output_config.format` (`json_schema`) and read whole at the end; a text answer is given as its `text_delta`s come. Thinking blocks, which current models stream with empty text, and any block that is not text are skipped. The tokens are those of `message_start` (cached ones included) and `message_delta`; the API gives no price, so `cost_usd` stays empty and `billed` is true. A `refusal` stop is `ai_failed`; a structured answer cut at `max_tokens` is `ai_invalid_output`. For the models that accept it (Claude Fable 5.2 and 5.1, Opus 5.5 and 5, Sonnet 5.5), the request asks for the server-side fallback (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`): a summary of a phishing mail declined on a safety ground is handed to another model rather than failing. **Test** lists the models (`GET /v1/models`), which proves the key and must hold the models chosen; `ai_models` gives the same list to the menus of the Settings. The answers of the tests are written from the API's documentation; a run against the real service, with a real key, is still to be made.
+
+`NICEMAILER_AI_BASE_URL` points every API route to another address: the tests of the core use it for their fake server (`nm-ai/tests/support`).
 
 ## Choosing the provider
 
@@ -337,7 +346,9 @@ Tried on 14 November 2026 with Claude Code 2.1.325, Claude Pro, `claude-haiku-5-
 | `nm-daemon` (`tests/ai_rpc.rs`) | `config_set_ai` and `ai_status` through the real core: the providers listed with their accesses, a route this version does not run refused before anything is written, an address in clear text warned about, `AiStatusChanged` after a change by a client and by hand; a run takes the model of its level, and is refused without one |
 | `AISettingsTests` (Swift) | The AI tab against a fake core: what it reads, what it writes (once per value, empty for the default), a refused change, Test, the address in clear text, the sentence on the data, the reasons said in the user's language; a key sent then tested, refused, removed |
 | `preferences-ai.uiscript`, `preferences-ai-key.uiscript` | The AI tab in the app, and its API key (`UITests/README.md`) |
+| `nm-ai` (`api.rs`, `anthropic.rs`, `tests/anthropic.rs`) | The schema made strict, the HTTP errors as codes, a fenced JSON read; against a local fake server: the key in its header and never in the address nor in a `Debug` print, the body (stream, schema, no tool), the text as it comes, a structured answer whole, each refusal of the API, no server, a stream too slow timed out, a cancel closing the connection, the models listed |
 | `nm-engine` (`tests/keychain.rs`) | An API key on a throwaway Keychain file: saved per provider, read back, its hint read without it, replaced, removed, shown in Keychain Access by its label and hint, never its value |
+| `nm-daemon` (`tests/ai_rpc.rs`, `claude_by_an_api_key_runs_through_the_core`) | `anthropic-api` through the real core and a fake server: refused without a key before anything is sent, tested by the models once a key is saved, a run streamed and recorded as billed, `ai_models` read from the provider or by default |
 | `nm-daemon` (`tests/ai_rpc.rs`, `an_api_key_is_saved_and_never_given_back`) | `set_ai_key` through the real core: the key never in an answer, its hint, replaced, removed; refused when not a key, for Ollama, for an unknown provider, and to an agent |
 | `nm-ai` (unit, `diff.rs`) | The word diff: order removed-then-added, both texts rebuilt, spacing alone not a change, no glued words, huge texts replaced whole |
 | `nm-core` (unit, `segments.rs`) | Replies, answers between quoted lines, signatures, forwards in English and French, Windows line ends; unchanged segments give the body back byte for byte, also on 3,000 random bodies made of every kind of line, none of whose segments holds a quoted line, a signature or a forwarded mail |

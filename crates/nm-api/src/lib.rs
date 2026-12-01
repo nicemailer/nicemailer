@@ -272,6 +272,9 @@ pub mod method {
     /// (`SetAiKeyParams`, `ia.md`, section 3). The app and the CLI only.
     /// Answers `ai_status`; the key is never given back.
     pub const SET_AI_KEY: &str = "set_ai_key";
+    /// The models a provider offers, read from it when it can be asked
+    /// (`AiModelsParams`, `ia.md`, section 10).
+    pub const AI_MODELS: &str = "ai_models";
     /// The prompts of one screen's AI menu, in a folder.
     pub const AI_LIST_PROMPTS: &str = "ai_list_prompts";
     /// Starts a run; answers at once with its id, the rest comes by events
@@ -686,7 +689,19 @@ pub mod reason {
         AI_KEY_INVALID = "ai_key_invalid": "this is not an API key: {detail}";
         AI_MODEL_UNKNOWN = "ai_model_unknown": "no model is chosen for {provider}: choose one in Settings > AI (nicemailer ai model set default <model>)";
         /// The usage limit of the subscription is reached.
-        AI_RATE_LIMITED = "ai_rate_limited": "the usage limit of the Claude subscription is reached";
+        AI_RATE_LIMITED = "ai_rate_limited": "the usage limit of the AI provider is reached";
+        /// No API key saved for the provider in use.
+        AI_KEY_MISSING = "ai_key_missing": "no API key is saved for {provider}: give one in Settings > AI (nicemailer ai key set)";
+        /// The provider refused the key.
+        AI_KEY_REJECTED = "ai_key_rejected": "{provider} refused the API key: check it, or give another one in Settings > AI";
+        /// The provider is overloaded or failing.
+        AI_OVERLOADED = "ai_overloaded": "the AI provider is overloaded or failing, try again later: {provider_text}";
+        /// The provider's server cannot be reached.
+        AI_UNREACHABLE = "ai_unreachable": "the AI provider cannot be reached: {system_text}";
+        /// The provider has no such model (or Ollama has not installed it).
+        AI_MODEL_NOT_FOUND = "ai_model_not_found": "the AI provider has no model {model}: choose another one in Settings > AI";
+        /// The text is longer than the context allowed; nothing was sent.
+        AI_INPUT_TOO_LONG = "ai_input_too_long": "the text is too long for the model (about {tokens} tokens, {limit} at most): nothing was sent";
         /// No answer in time.
         AI_TIMEOUT = "ai_timeout": "the AI did not answer in time";
         /// The answer could not be read.
@@ -4918,6 +4933,30 @@ pub struct AiAccessView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigSetAiParams {
     pub changes: Vec<AiSettingChange>,
+}
+
+/// Params of `ai_models`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiModelsParams {
+    /// `claude`, `openai`, `gemini`, `mistral`, `ollama`, `openai-compatible`.
+    pub provider: String,
+}
+
+/// Result of `ai_models`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AiModelsResult {
+    pub models: Vec<AiModelView>,
+    /// `true`: the provider could not be asked (no key, a CLI, a route not
+    /// run yet): these are its models by default.
+    pub defaults: bool,
+}
+
+/// A model of `ai_models`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AiModelView {
+    pub id: String,
+    /// The name it shows, when the provider gives one.
+    pub name: Option<String>,
 }
 
 /// Params of `set_ai_key`.

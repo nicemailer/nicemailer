@@ -34,6 +34,13 @@ pub enum AiAction {
         #[command(subcommand)]
         action: ModelAction,
     },
+    /// The models a provider offers, asked to it when it can be (an API
+    /// whose key is saved); the one of each level marked.
+    Models {
+        /// claude, openai, gemini, mistral, ollama or openai-compatible; by
+        /// default, the one in use.
+        provider: Option<String>,
+    },
     /// The API key of a provider, kept in the Keychain by the core.
     Key {
         #[command(subcommand)]
@@ -200,6 +207,14 @@ pub fn run(data_dir: &Path, action: AiAction) -> anyhow::Result<()> {
             print!("{}", status_text(&s));
             Ok(())
         }
+        AiAction::Models { provider } => {
+            let mut c = Client::connect(data_dir)?;
+            let status = c.call(method::AI_STATUS, json!({}))?;
+            let provider = provider.unwrap_or_else(|| status["provider"].as_str().unwrap_or_default().to_string());
+            let models = c.call(method::AI_MODELS, json!({ "provider": provider }))?;
+            print!("{}", models_text(&models, &status, &provider));
+            Ok(())
+        }
         AiAction::Key { action: KeyAction::Set { provider } } => {
             let key = crate::read_password(&format!("API key for {provider}: "))?;
             let mut c = Client::connect(data_dir)?;
@@ -262,6 +277,24 @@ pub fn run(data_dir: &Path, action: AiAction) -> anyhow::Result<()> {
             run_prompt(data_dir, &prompt, draft, variant.as_deref(), &lang, apply, choice)
         }
     }
+}
+
+/// What `ai models` prints: one model per line, its name, and the level it
+/// is chosen for.
+fn models_text(m: &Value, status: &Value, provider: &str) -> String {
+    let chosen = status["providers"].as_array().into_iter().flatten().find(|p| p["id"] == provider).map(|p| p["models"].clone()).unwrap_or_default();
+    let mut out = String::new();
+    if m["defaults"] == true {
+        out.push_str(&format!("{provider} could not be asked: its models by default.\n"));
+    }
+    for model in m["models"].as_array().into_iter().flatten() {
+        let id = model["id"].as_str().unwrap_or("");
+        let levels: Vec<&str> = ["fast", "default"].into_iter().filter(|l| chosen[*l].as_str() == Some(id)).collect();
+        let name = model["name"].as_str().map(|n| format!("  {n}")).unwrap_or_default();
+        let mark = if levels.is_empty() { String::new() } else { format!("  ← {}", levels.join(", ")) };
+        out.push_str(&format!("{id}{name}{mark}\n"));
+    }
+    out
 }
 
 /// What `ai key` prints once done: whether a key is saved for `provider`,
@@ -559,6 +592,10 @@ mod tests {
         assert_eq!(key_text(&s, "openai"), "The key of openai is saved (…a1b2).");
         assert_eq!(key_text(&s, "mistral"), "The key of mistral is saved.");
         assert_eq!(key_text(&s, "gemini"), "gemini has no key saved.");
+        let status = json!({"providers": [{"id": "claude", "models": {"fast": "claude-haiku-5-5", "default": "claude-sonnet-5-5"}}]});
+        let m = json!({"defaults": false, "models": [{"id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5"}, {"id": "claude-haiku-5-5", "name": null}, {"id": "claude-opus-5-5", "name": null}]});
+        assert_eq!(models_text(&m, &status, "claude"), "claude-sonnet-5-5  Claude Sonnet 5.5  ← default\nclaude-haiku-5-5  ← fast\nclaude-opus-5-5\n");
+        assert!(models_text(&json!({"defaults": true, "models": []}), &status, "mistral").starts_with("mistral could not be asked"));
         assert_eq!(empty_is_default("qwen3:14b".into()), json!("qwen3:14b"));
         let l = json!([{"key": "r", "id": "rewrite", "label": "Rewrite", "source": "builtin", "available": true,
                          "variants": [{"key": "c", "label": "Shorter"}]},

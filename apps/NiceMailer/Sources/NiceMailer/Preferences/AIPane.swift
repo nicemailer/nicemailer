@@ -64,6 +64,17 @@ struct AIProviderInfo: Decodable, Equatable, Identifiable {
     var keyHint: String?
 }
 
+/// `ai_models`: the models a provider offers, or its models by default
+/// when it could not be asked (`defaults`).
+struct AIModelList: Decodable, Equatable {
+    struct Model: Decodable, Equatable, Hashable {
+        var id: String
+        var name: String?
+    }
+    var models: [Model]
+    var defaults: Bool
+}
+
 /// A JSON object whose values are read as text: the `why` of a reason,
 /// whose values may be strings, numbers or lists (`CoreReason`).
 struct TextMap: Decodable, Equatable {
@@ -106,6 +117,9 @@ final class AISettings {
     /// The result of "Test", until the provider or its access changes.
     private(set) var testResult: TestResult?
     private(set) var testing = false
+    /// The models of the provider in use, for the menus next to the model
+    /// fields; `nil` until read, and when they cannot be.
+    private(set) var models: AIModelList?
     /// The prompts folder opened, in UI script mode (no Finder there).
     private(set) var openedPromptsFolder: String?
 
@@ -127,6 +141,22 @@ final class AISettings {
             status = try await client.call("ai_status")
         } catch {
             self.error = AccountSetup.message(error)
+        }
+        await loadModels()
+    }
+
+    /// The models of the provider in use (`ai_models`), asked to it when it
+    /// can be: read again when the provider, its access or its key changes.
+    /// A provider that cannot be reached leaves the menu empty: the field
+    /// still takes any model.
+    func loadModels() async {
+        guard let p = status?.provider else { return }
+        do {
+            let list: AIModelList = try await client.call("ai_models", ["provider": p])
+            // The answer of another provider, chosen meanwhile, is dropped.
+            if status?.provider == p { models = list }
+        } catch {
+            models = nil
         }
     }
 
@@ -153,7 +183,9 @@ final class AISettings {
     func choose(provider: AIProviderInfo) async {
         guard Self.isAvailable(provider), provider.id != status?.provider else { return }
         testResult = nil
+        models = nil
         await set([("provider", provider.id)])
+        await loadModels()
     }
 
     /// The access of the provider in use: `cli` or `api`.
@@ -161,6 +193,7 @@ final class AISettings {
         guard access.available, let p = status?.active, p.access != access.access else { return }
         testResult = nil
         await set([("\(p.id).access", access.access)])
+        await loadModels()
     }
 
     /// A text setting of the provider in use (`path`, `url`, `name`,
@@ -188,6 +221,7 @@ final class AISettings {
             return false
         }
         await test()
+        await loadModels()
         return true
     }
 
@@ -201,6 +235,7 @@ final class AISettings {
         } catch {
             self.error = AccountSetup.message(error)
         }
+        await loadModels()
     }
 
     /// Asks the provider whether it answers, without sending anything of
@@ -483,11 +518,11 @@ struct AIPane: View {
     private func modelsSection(_ p: AIProviderInfo) -> some View {
         Section {
             CommittedField(label: L("Fast"), prompt: p.defaultModels.fast ?? p.models.default ?? L("The standard model"),
-                           value: p.models.fast ?? "", target: "prefs-ai-model-fast") {
+                           value: p.models.fast ?? "", target: "prefs-ai-model-fast", choices: settings.models?.models ?? []) {
                 await settings.setText("models.fast", $0)
             }
             CommittedField(label: L("Standard"), prompt: p.defaultModels.default ?? L("Required"),
-                           value: p.models.default ?? "", target: "prefs-ai-model-default") {
+                           value: p.models.default ?? "", target: "prefs-ai-model-default", choices: settings.models?.models ?? []) {
                 await settings.setText("models.default", $0)
             }
         } header: {
@@ -620,11 +655,42 @@ private struct CommittedField: View {
     let prompt: String
     let value: String
     let target: String
+    /// The models a menu next to the field offers (`ai_models`); none: no
+    /// menu. The field still takes a model not listed.
+    var choices: [AIModelList.Model] = []
     let commit: (String) async -> Void
     @State private var text = ""
     @FocusState private var focused: Bool
 
     var body: some View {
+        if choices.isEmpty {
+            field
+        } else {
+            LabeledContent(label) {
+                HStack(spacing: 4) {
+                    field.labelsHidden()
+                    // Swift note: a `Menu` with the borderless style is the
+                    // small pop-down arrow of a combo box.
+                    Menu {
+                        ForEach(choices, id: \.self) { m in
+                            Button(m.name.map { "\($0) (\(m.id))" } ?? m.id) {
+                                text = m.id
+                                Task { await commit(m.id) }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .accessibilityLabel(L("Models"))
+                }
+            }
+        }
+    }
+
+    private var field: some View {
         TextField(label, text: $text, prompt: Text(verbatim: prompt))
             .focused($focused)
             .onSubmit { Task { await commit(text) } }

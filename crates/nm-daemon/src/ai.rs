@@ -273,28 +273,79 @@ fn available(p: &Prompt) -> bool {
     }
 }
 
-/// The provider chosen by the settings. `NICEMAILER_FAKE_AI` names a JSON
-/// file `{"<task>": "<answer>"}` served by the fake provider instead: for
-/// the tests of the core and the scripted tests of the app, which must not
-/// depend on a network, an account or a model.
-fn provider(core: &Core, s: &AiSettings) -> Result<Provider, AiError> {
-    if let Some(path) = std::env::var_os("NICEMAILER_FAKE_AI") {
+/// The fake provider, when `NICEMAILER_FAKE_AI` names a JSON file
+/// `{"<task>": "<answer>"}`: for the tests of the core and the scripted
+/// tests of the app, which must not depend on a network, an account or a
+/// model.
+fn fake_provider() -> Option<Result<Provider, AiError>> {
+    let path = std::env::var_os("NICEMAILER_FAKE_AI")?;
+    Some((|| {
         let text = std::fs::read_to_string(&path)
             .map_err(|e| AiError::Failed(format!("fake AI answers {}: {e}", Path::new(&path).display())))?;
         let table: HashMap<String, String> =
             serde_json::from_str(&text).map_err(|e| AiError::Failed(format!("fake AI answers: {e}")))?;
-        let fake = table.into_iter().fold(nm_ai::fake::Fake::new(), |f, (task, answer)| f.answer(&task, answer));
-        return Ok(Provider::Fake(fake));
+        Ok(Provider::Fake(table.into_iter().fold(nm_ai::fake::Fake::new(), |f, (task, answer)| f.answer(&task, answer))))
+    })())
+}
+
+/// What stops a run of the route in use, known without the network and
+/// without reading any key (`ia.md`, section 3, "État d'une voie"): a route
+/// this version does not run, a `claude` binary not found, no key saved, no
+/// model chosen. `hints` are the providers with a key saved.
+fn route_problem(s: &AiSettings, hints: &HashMap<AiProvider, String>) -> Option<AiError> {
+    let route = s.route();
+    if !route_available(route) {
+        return Some(AiError::Unsupported { route: route.as_str().into() });
     }
+    if route == AiRoute::ClaudeCode {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        if nm_ai::claude_code::find_binary(s.active().path.as_deref(), &home).is_none() {
+            return Some(AiError::ProviderMissing);
+        }
+    }
+    if !route.is_cli() && s.provider.takes_key() && s.provider != AiProvider::OpenaiCompatible && !hints.contains_key(&s.provider) {
+        return Some(AiError::KeyMissing { provider: provider_name(s, s.provider) });
+    }
+    if s.model(AiLevel::Default).is_none() {
+        return Some(AiError::NoModel { provider: provider_name(s, s.provider) });
+    }
+    None
+}
+
+/// The base address of an API, which a test of the core points to a fake
+/// server (`NICEMAILER_AI_BASE_URL`); the provider's own otherwise.
+fn base_url(default: &str) -> String {
+    std::env::var("NICEMAILER_AI_BASE_URL").unwrap_or_else(|_| default.to_string())
+}
+
+/// The API key of `provider`, read from the Keychain on a blocking thread,
+/// without any lock held, only to call the provider.
+async fn read_key(core: &Core, provider: AiProvider, name: String) -> Result<nm_ai::ApiKey, AiError> {
+    let secrets = core.engine.lock().unwrap().secrets();
+    let id = provider.as_str();
+    let key = tokio::task::spawn_blocking(move || secrets.ai_key(id))
+        .await
+        .map_err(|e| AiError::Failed(e.to_string()))?
+        .map_err(|e| AiError::Failed(format!("Keychain: {e}")))?;
+    key.map(|k| nm_ai::ApiKey::new(k.expose())).ok_or(AiError::KeyMissing { provider: name })
+}
+
+/// The provider of the route in use, ready to call: its binary found, its
+/// key read. The fake one in the tests.
+async fn provider(core: &Core, s: &AiSettings) -> Result<Provider, AiError> {
+    if let Some(fake) = fake_provider() {
+        return fake;
+    }
+    let timeout = Duration::from_secs(s.timeout_secs);
     match s.route() {
         AiRoute::ClaudeCode => {
             let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
             let binary = nm_ai::claude_code::find_binary(s.active().path.as_deref(), &home).ok_or(AiError::ProviderMissing)?;
-            Ok(Provider::ClaudeCode(nm_ai::claude_code::ClaudeCode {
-                binary,
-                workdir: core.ai.workdir.clone(),
-                timeout: Duration::from_secs(s.timeout_secs),
-            }))
+            Ok(Provider::ClaudeCode(nm_ai::claude_code::ClaudeCode { binary, workdir: core.ai.workdir.clone(), timeout }))
+        }
+        AiRoute::AnthropicApi => {
+            let key = read_key(core, AiProvider::Claude, provider_name(s, AiProvider::Claude)).await?;
+            Ok(Provider::AnthropicApi(nm_ai::anthropic::AnthropicApi { key, base_url: base_url(nm_ai::anthropic::BASE_URL), timeout }))
         }
         route => Err(AiError::Unsupported { route: route.as_str().into() }),
     }
@@ -304,7 +355,7 @@ fn provider(core: &Core, s: &AiSettings) -> Result<Provider, AiError> {
 /// others are offered in the settings, greyed out, and refused by `ai_run`
 /// with `ai_provider_unsupported`.
 pub(crate) fn route_available(route: AiRoute) -> bool {
-    matches!(route, AiRoute::ClaudeCode)
+    matches!(route, AiRoute::ClaudeCode | AiRoute::AnthropicApi)
 }
 
 /// The name of a provider as the app shows it, for the messages: "ChatGPT"
@@ -494,6 +545,65 @@ pub(crate) fn check_key(key: &str) -> Result<String, &'static str> {
     Ok(k.to_string())
 }
 
+/// The test of the route in use, without anything of the user's and
+/// without a paid call (`ia.md`, section 3, "État d'une voie"): the version
+/// and subscription of the `claude` binary; for an API, its list of models,
+/// which proves the key, and in which the models chosen must be.
+async fn check(core: &Core, s: &AiSettings) -> Result<(Option<String>, Option<String>), AiError> {
+    match provider(core, s).await? {
+        Provider::ClaudeCode(c) => c.status().await.map(|st| (Some(st.version), st.subscription)),
+        Provider::AnthropicApi(a) => {
+            let models = a.models().await?;
+            check_models(s, &models)?;
+            Ok((None, None))
+        }
+        Provider::Fake(_) => Ok((None, None)),
+    }
+}
+
+/// The models chosen must be among those the provider offers.
+fn check_models(s: &AiSettings, models: &[nm_ai::ModelInfo]) -> Result<(), AiError> {
+    for level in [AiLevel::Default, AiLevel::Fast] {
+        if let Some(m) = s.model(level) {
+            if !models.iter().any(|x| x.id == m) {
+                return Err(AiError::ModelUnknown { model: m.to_string() });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `ai_models` (`ia.md`, section 10): the models a provider offers, read
+/// from it when it can be asked (an API whose key is saved), else its
+/// models by default, marked as such. A CLI does not list its models: the
+/// list of its API stands in when a key is saved.
+pub(crate) async fn models(core: &Arc<Core>, p: nm_api::AiModelsParams) -> Result<nm_api::AiModelsResult, RpcError> {
+    let s = settings(core);
+    let provider = AiProvider::parse(&p.provider)
+        .ok_or_else(|| RpcError::new(error_code::INVALID_PARAMS, reason::AI_PROVIDER_UNKNOWN.with("provider", p.provider.as_str())))?;
+    let defaults = || {
+        let d = provider.default_models();
+        let ids: Vec<String> = [d.fast, d.default].into_iter().flatten().collect();
+        nm_api::AiModelsResult { models: ids.into_iter().map(|id| nm_api::AiModelView { id, name: None }).collect(), defaults: true }
+    };
+    let hints = key_hints(core).await;
+    let listed = match provider {
+        AiProvider::Claude if hints.contains_key(&provider) => {
+            let key = read_key(core, provider, provider_name(&s, provider)).await.map_err(ai_error)?;
+            let api = nm_ai::anthropic::AnthropicApi { key, base_url: base_url(nm_ai::anthropic::BASE_URL), timeout: Duration::from_secs(s.timeout_secs) };
+            Some(api.models().await.map_err(ai_error)?)
+        }
+        _ => None,
+    };
+    Ok(match listed {
+        Some(models) => nm_api::AiModelsResult {
+            models: models.into_iter().map(|m| nm_api::AiModelView { id: m.id, name: m.name }).collect(),
+            defaults: false,
+        },
+        None => defaults(),
+    })
+}
+
 /// `ai_status` (`ia.md`, section 3, "État d'une voie"): without `check`,
 /// only what is known without the network; with it, the route is asked
 /// too, without anything of the user's.
@@ -523,20 +633,22 @@ pub(crate) async fn status(core: &Arc<Core>, p: AiStatusParams) -> Result<AiStat
         out.reason_code = Some(e.code().into());
         out.reason_why = Some(e.why().data());
     };
-    match provider(core, &s) {
-        Err(e) => fail(&mut out, e),
-        Ok(_) if s.model(AiLevel::Default).is_none() => {
-            fail(&mut out, AiError::NoModel { provider: provider_name(&s, s.provider) })
-        }
-        Ok(Provider::ClaudeCode(c)) if p.check => match c.status().await {
-            Ok(st) => {
-                out.version = Some(st.version);
-                out.subscription = st.subscription;
+    let problem = if fake_provider().is_some() {
+        s.model(AiLevel::Default).is_none().then(|| AiError::NoModel { provider: provider_name(&s, s.provider) })
+    } else {
+        route_problem(&s, &hints)
+    };
+    match problem {
+        Some(e) => fail(&mut out, e),
+        None if p.check => match check(core, &s).await {
+            Ok((version, subscription)) => {
+                out.version = version;
+                out.subscription = subscription;
                 out.ready = s.enabled;
             }
             Err(e) => fail(&mut out, e),
         },
-        Ok(_) => out.ready = s.enabled,
+        None => out.ready = s.enabled,
     }
     if !s.enabled && out.reason.is_none() {
         out.reason = Some(reason::AI_DISABLED.english.to_string());
@@ -647,7 +759,7 @@ pub(crate) async fn run(core: &Arc<Core>, p: AiRunParams, source: Source) -> Res
         schema: prompt.output.schema(&[]),
         max_output_tokens: prompt.max_output_tokens,
     };
-    let provider = provider(core, &s).map_err(ai_error)?;
+    let provider = provider(core, &s).await.map_err(ai_error)?;
 
     let input = match &deferred {
         None => format!("{}\n\n{}", request.system, request.message),
@@ -1019,7 +1131,7 @@ async fn run_selection(
         return Err(ai_error(AiError::BadInput(if whole_folder { reason::AI_FOLDER_EMPTY } else { reason::AI_MARK_TO_SORT }.into())));
     }
     let targets = role.move_targets();
-    let provider = provider(core, s).map_err(ai_error)?;
+    let provider = provider(core, s).await.map_err(ai_error)?;
     let model = model_for(&prompt, s).map_err(ai_error)?;
     let ids = threads.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ");
     let input = format!("{system}\n\n[conversations, sent in batches of {}: {ids}]", s.batch_size);

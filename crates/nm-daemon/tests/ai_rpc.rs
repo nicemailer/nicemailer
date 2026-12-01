@@ -8,6 +8,9 @@
 //! when the test is about the process.
 
 mod common;
+/// The fake HTTP server of the providers' tests (`nm-ai/tests/support`).
+#[path = "../../nm-ai/tests/support/mod.rs"]
+mod support;
 
 use std::path::Path;
 
@@ -1214,7 +1217,7 @@ fn the_provider_and_its_models_are_chosen_through_the_contract() {
     assert_eq!(ids, ["claude", "openai", "gemini", "mistral", "ollama", "openai-compatible"]);
     let claude = &s["providers"][0];
     assert_eq!(claude["accesses"][0], json!({"access": "cli", "route": "claude-code", "available": true}));
-    assert_eq!(claude["accesses"][1], json!({"access": "api", "route": "anthropic-api", "available": false}));
+    assert_eq!(claude["accesses"][1], json!({"access": "api", "route": "anthropic-api", "available": true}));
     assert_eq!((claude["key_saved"].clone(), claude["key_hint"].clone()), (json!(false), Value::Null));
     assert!(s["prompts_dir"].as_str().unwrap().ends_with("prompts"));
 
@@ -1339,4 +1342,68 @@ fn an_api_key_is_saved_and_never_given_back() {
     let e = agent.call("set_ai_key", json!({"provider": "openai", "key": "example-openai-key-0000"})).unwrap_err();
     assert_eq!(e["data"]["reason"], "agent_cannot_set_ai_key", "{e}");
     assert_eq!(c.call("ai_status", json!({})).unwrap()["providers"][1]["key_saved"], json!(false));
+}
+
+/// The route `anthropic-api` through the real core, against a fake server
+/// (`NICEMAILER_AI_BASE_URL`): without a key, refused before anything is
+/// written; with one, tested by the list of models, which must hold the
+/// models chosen, then a run streamed, recorded as billed; `ai_models` reads
+/// the same list.
+#[test]
+fn claude_by_an_api_key_runs_through_the_core() {
+    use support::{Answer, FakeServer};
+    let models = r#"{"data":[{"id":"claude-sonnet-5-5","display_name":"Claude Sonnet 5.5"},{"id":"claude-haiku-5-5","display_name":"Claude Haiku 5.5"}],"has_more":false}"#;
+    let server = FakeServer::start(vec![
+        Answer::json(200, models),
+        Answer::sse(&[
+            r#"data: {"type":"message_start","message":{"usage":{"input_tokens":50}}}"#,
+            r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+            r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"<segment n=\"1\">Bonjour.</segment>"}}"#,
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":12}}"#,
+            r#"data: {"type":"message_stop"}"#,
+        ]),
+        Answer::json(200, models),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config.toml"), "[ai]\nenabled = true\n[ai.claude]\naccess = \"api\"\n").unwrap();
+    let _core = start_with(dir.path(), &[("NICEMAILER_FAKE_NETWORK", "1"), ("NICEMAILER_AI_BASE_URL", server.url.as_str())]);
+    let mut c = Client::connect_as(dir.path(), "app");
+    let d = reply(dir.path(), &mut c, "Bonjuor.\n");
+
+    // No key: said, and nothing is sent nor written.
+    let s = c.call("ai_status", json!({})).unwrap();
+    assert_eq!((s["route"].as_str(), s["reason_code"].as_str()), (Some("anthropic-api"), Some("ai_key_missing")));
+    let e = run(&mut c, &d, "proofread").unwrap_err();
+    assert_eq!(e["data"]["code"], "ai_key_missing", "{e}");
+    assert_eq!(runs(dir.path()), 0);
+    assert!(server.requests().is_empty());
+
+    // A key: the test lists the models, which hold those chosen.
+    c.call("set_ai_key", json!({"provider": "claude", "key": "sk-ant-example-0000-wxyz"})).unwrap();
+    let s = c.call("ai_status", json!({"check": true})).unwrap();
+    assert_eq!(s["ready"], json!(true), "{s}");
+    assert_eq!(server.requests()[0].header("x-api-key"), Some("sk-ant-example-0000-wxyz"));
+
+    // A run: streamed, recorded with its route, billed.
+    c.clear_events();
+    let id = run(&mut c, &d, "proofread").unwrap()["run_id"].as_i64().unwrap();
+    let done = c.event("AiDone", 10);
+    assert_eq!(done["run_id"].as_i64(), Some(id));
+    let db = nm_store::rusqlite::Connection::open_with_flags(dir.path().join("nicemailer.db"), nm_store::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let (provider, model, billed, tokens): (String, String, i64, i64) = db
+        .query_row("SELECT provider, model, billed, output_tokens FROM ai_run WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap();
+    assert_eq!((provider.as_str(), model.as_str(), billed, tokens), ("anthropic-api", "claude-sonnet-5-5", 1, 12));
+    let sent = server.requests()[1].json();
+    assert!(sent["messages"][0]["content"].as_str().unwrap().contains("Bonjuor."));
+    let p = c.call("ai_get_run", json!({"run_id": id})).unwrap();
+    assert!(p.to_string().contains("Bonjour."), "{p}");
+
+    // The models of the provider, read from it.
+    let m = c.call("ai_models", json!({"provider": "claude"})).unwrap();
+    assert_eq!(m["defaults"], json!(false));
+    assert_eq!(m["models"][0], json!({"id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5"}));
+    // A provider not asked: its models by default.
+    let m = c.call("ai_models", json!({"provider": "mistral"})).unwrap();
+    assert_eq!((m["defaults"].clone(), m["models"][1]["id"].clone()), (json!(true), json!("mistral-medium-latest")));
 }

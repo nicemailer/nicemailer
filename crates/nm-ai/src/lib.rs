@@ -17,9 +17,12 @@
 //! - [`message`]: the user message sent to the model (the segments of the
 //!   draft so far).
 //!
-//! The API-key provider and the other inputs of a mail come next.
+//! - [`anthropic`]: Claude through the Messages API, with an API key, on
+//!   [`api`], what the providers reached over HTTP share.
 
 pub mod answer;
+pub mod anthropic;
+pub(crate) mod api;
 pub mod catalog;
 pub mod claude_code;
 pub mod diff;
@@ -31,6 +34,7 @@ pub mod provider;
 pub mod stream;
 pub mod vcard;
 
+pub use api::{ApiKey, ModelInfo};
 pub use provider::{AiError, AiOutcome, AiRequest, Usage};
 
 /// The provider in use, chosen by `ai.provider`.
@@ -42,6 +46,7 @@ pub use provider::{AiError, AiOutcome, AiRequest, Usage};
 #[derive(Debug, Clone)]
 pub enum Provider {
     ClaudeCode(claude_code::ClaudeCode),
+    AnthropicApi(anthropic::AnthropicApi),
     Fake(fake::Fake),
 }
 
@@ -50,6 +55,7 @@ impl Provider {
     pub fn name(&self) -> &'static str {
         match self {
             Provider::ClaudeCode(_) => "claude-code",
+            Provider::AnthropicApi(_) => "anthropic-api",
             Provider::Fake(_) => "fake",
         }
     }
@@ -63,6 +69,7 @@ impl Provider {
     ) -> Result<AiOutcome, AiError> {
         match self {
             Provider::ClaudeCode(p) => p.run(req, on_delta).await,
+            Provider::AnthropicApi(p) => p.run(req, on_delta).await,
             Provider::Fake(p) => p.run(req, on_delta).await,
         }
     }

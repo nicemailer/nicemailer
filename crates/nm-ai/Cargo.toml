@@ -14,6 +14,9 @@ sha2.workspace = true
 toml_edit.workspace = true
 thiserror.workspace = true
 libc.workspace = true
+# The providers reached over HTTP (`api.rs`): the workspace's one HTTP
+# client, blocking, run off the async runtime.
+ureq.workspace = true
 # "process" on top of the workspace's features: the claude-code provider
 # runs the `claude` binary as a child process.
 tokio = { workspace = true, features = ["process"] }
