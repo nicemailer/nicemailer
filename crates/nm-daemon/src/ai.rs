@@ -347,7 +347,7 @@ async fn provider(core: &Core, s: &AiSettings) -> Result<Provider, AiError> {
             let timeout = Duration::from_secs(s.timeout_secs);
             Ok(Provider::ClaudeCode(nm_ai::claude_code::ClaudeCode { binary, workdir: core.ai.workdir.clone(), timeout }))
         }
-        AiRoute::Codex | AiRoute::GeminiCli => Err(AiError::Unsupported { route: route.as_str().into() }),
+        AiRoute::Codex | AiRoute::Antigravity => Err(AiError::Unsupported { route: route.as_str().into() }),
         _ => api_client(core, s, s.provider).await,
     }
 }
@@ -400,9 +400,10 @@ async fn api_client(core: &Core, s: &AiSettings, provider: AiProvider) -> Result
 /// others are offered in the settings, greyed out, and refused by `ai_run`
 /// with `ai_provider_unsupported`.
 pub(crate) fn route_available(route: AiRoute) -> bool {
-    // The CLIs of ChatGPT and Gemini wait for their phase 0 (`ia.md`,
-    // section 3, "Voies par un CLI").
-    !matches!(route, AiRoute::Codex | AiRoute::GeminiCli)
+    // The CLIs of ChatGPT (Codex) and Gemini (Antigravity) failed their
+    // phase 0: neither can be run without tools (`ia.md`, section 3, "Voies
+    // par un CLI").
+    !matches!(route, AiRoute::Codex | AiRoute::Antigravity)
 }
 
 /// The name of a provider as the app shows it, for the messages: "ChatGPT"

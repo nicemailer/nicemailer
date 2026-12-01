@@ -676,7 +676,8 @@ pub enum AiRoute {
     AnthropicApi,
     Codex,
     OpenaiApi,
-    GeminiCli,
+    /// Antigravity (`agy`), Google's CLI that replaced Gemini CLI.
+    Antigravity,
     GeminiApi,
     MistralApi,
     Ollama,
@@ -694,7 +695,7 @@ impl AiRoute {
             AiProvider::Claude => AiRoute::AnthropicApi,
             AiProvider::Openai if cli => AiRoute::Codex,
             AiProvider::Openai => AiRoute::OpenaiApi,
-            AiProvider::Gemini if cli => AiRoute::GeminiCli,
+            AiProvider::Gemini if cli => AiRoute::Antigravity,
             AiProvider::Gemini => AiRoute::GeminiApi,
             AiProvider::Mistral => AiRoute::MistralApi,
             AiProvider::Ollama => AiRoute::Ollama,
@@ -708,7 +709,7 @@ impl AiRoute {
             AiRoute::AnthropicApi => "anthropic-api",
             AiRoute::Codex => "codex",
             AiRoute::OpenaiApi => "openai-api",
-            AiRoute::GeminiCli => "gemini-cli",
+            AiRoute::Antigravity => "antigravity",
             AiRoute::GeminiApi => "gemini-api",
             AiRoute::MistralApi => "mistral-api",
             AiRoute::Ollama => "ollama",
@@ -718,7 +719,7 @@ impl AiRoute {
 
     /// Whether the route runs a CLI with the user's subscription.
     pub fn is_cli(self) -> bool {
-        matches!(self, AiRoute::ClaudeCode | AiRoute::Codex | AiRoute::GeminiCli)
+        matches!(self, AiRoute::ClaudeCode | AiRoute::Codex | AiRoute::Antigravity)
     }
 }
 
@@ -2317,9 +2318,10 @@ models = {{ fast = "{ai_openai_fast}", default = "{ai_openai_default}" }}
 
 [ai.gemini]
 # "api": a Google AI Studio key. "cli": your Google account through the
-# gemini binary (not available yet).
+# agy binary of Antigravity (not available: it cannot be run without
+# tools, see specifications/ia.md, section 3).
 access = "{ai_gemini_access}"
-# path: the gemini binary; left out, it is searched.
+# path: the agy binary; left out, it is searched.
 models = {{ fast = "{ai_gemini_fast}", default = "{ai_gemini_default}" }}
 
 [ai.mistral]

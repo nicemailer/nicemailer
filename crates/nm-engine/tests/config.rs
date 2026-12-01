@@ -865,7 +865,7 @@ fn each_provider_has_its_route_address_and_models() {
     assert_eq!(route("[ai]\nprovider = \"openai\"\n"), AiRoute::OpenaiApi);
     assert_eq!(route("[ai]\nprovider = \"openai\"\n[ai.openai]\naccess = \"cli\"\n"), AiRoute::Codex);
     assert_eq!(route("[ai]\nprovider = \"gemini\"\n"), AiRoute::GeminiApi);
-    assert_eq!(route("[ai]\nprovider = \"gemini\"\n[ai.gemini]\naccess = \"cli\"\n"), AiRoute::GeminiCli);
+    assert_eq!(route("[ai]\nprovider = \"gemini\"\n[ai.gemini]\naccess = \"cli\"\n"), AiRoute::Antigravity);
     assert_eq!(route("[ai]\nprovider = \"mistral\"\n"), AiRoute::MistralApi);
     assert_eq!(route("[ai]\nprovider = \"ollama\"\n"), AiRoute::Ollama);
     assert_eq!(route("[ai]\nprovider = \"openai-compatible\"\n"), AiRoute::OpenaiCompatible);

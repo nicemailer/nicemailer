@@ -30,7 +30,7 @@ L'utilisateur choisit un **fournisseur** (`ai.provider`) et, pour Claude, ChatGP
 | | | `api` | `anthropic-api` | Clé de la console Anthropic | 1 |
 | `openai` | ChatGPT | `cli` | `codex` | Binaire `codex` (Codex CLI), abonnement ChatGPT | 0 |
 | | | `api` | `openai-api` | Clé de la plateforme OpenAI | 1 |
-| `gemini` | Gemini | `cli` | `gemini-cli` | Binaire `gemini` (Gemini CLI), compte Google | 0 |
+| `gemini` | Gemini | `cli` | `antigravity` | Binaire `agy` (Antigravity, qui remplace Gemini CLI), compte Google | 0 |
 | | | `api` | `gemini-api` | Clé de Google AI Studio | 1 |
 | `mistral` | Mistral | `api` | `mistral-api` | Clé de la console Mistral | 1 |
 | `ollama` | Ollama | — | `ollama` | Adresse du serveur, `http://localhost:11434` par défaut | 0 |
@@ -70,7 +70,7 @@ L'utilisateur choisit un **fournisseur** (`ai.provider`) et, pour Claude, ChatGP
 
 Tout ce qui se sait sans réseau (voie non validée, binaire introuvable, clé absente, aucun modèle choisi, adresse invalide) est vérifié par `ai_run` avant d'écrire la ligne de l'historique, comme les autres vérifications (section 10, « Réalisé »).
 
-### Voies par un CLI : `claude-code`, `codex`, `gemini-cli`
+### Voies par un CLI : `claude-code`, `codex`, `antigravity`
 
 Ces trois voies sont **les seules qui utilisent un abonnement** : aucun de ces éditeurs ne permet à une application tierce de proposer la connexion à son abonnement ni d'en stocker les identifiants, mais l'utilisateur peut lancer lui-même leur CLI non modifié. NiceMailer ne stocke aucune connexion : chaque CLI garde la sienne. Le statut est celui de `claude-code` (« usage personnel ») : si un éditeur restreint cet usage, l'accès par clé reste.
 
@@ -152,9 +152,11 @@ Le binaire `codex` (Codex CLI d'OpenAI), connecté par l'utilisateur avec son co
 
 **Phase 0 du 1er décembre 2026 (Codex CLI 0.172.0) : refusé.** `codex exec --json --ephemeral --ignore-user-config -s read-only`, avec `web_search = "disabled"` et 17 fonctions désactivées (`shell_tool`, `apps`, `plugins`, `hooks`, `image_generation`, `browser_use`, `browser_use_external`, `computer_use`, `in_app_browser`, `multi_agent`, `sleep_tool`, `skill_search`, `tool_suggest`, `code_mode_host`, `incremental_tools`, `remote_plugin`, `skill_mcp_dependency_install`), lit le contenu sur l'entrée standard et accepte une sortie structurée (`--output-schema`). Mais : (1) **le flux `--json` n'annonce aucun outil** (`thread.started` ne donne qu'un identifiant) : condition 2 non remplie ; (2) `codex debug prompt-input` avec les mêmes options montre zéro outil, **alors que `codex exec` expose encore** `functions.exec` (refusé : « code-mode host is disabled ») et les outils `collaboration.*` (`spawn_agent`…) ; le modèle a tenté des appels sur un message piégé. Aucun fichier n'a été créé, aucune commande lancée, mais la condition 1 n'est pas prouvée et le seul moyen de voir les outils ment. La voie reste refusée (`ai_provider_unsupported`).
 
-#### `gemini-cli` : le compte Google de l'utilisateur
+#### `antigravity` : le compte Google de l'utilisateur
 
-Le binaire `gemini` (Gemini CLI de Google), connecté par l'utilisateur avec son compte Google, en mode non interactif (`gemini -p`, sortie en lignes JSON). Même phase 0 que `codex`, avec les mêmes points à établir. Point d'attention : selon le type de compte, Google peut se servir des conversations ; la phrase du panneau le dit.
+Le binaire `agy` d'Antigravity, l'outil de Google qui remplace Gemini CLI (décembre 2026), connecté par l'utilisateur avec son compte Google, en mode non interactif (`agy -p`).
+
+**Phase 0 du 1er décembre 2026 (agy 1.5.21) : refusé.** Avec `--input-format stream-json --output-format stream-json`, `agy` annonce ses outils dans un événement `init` **avant tout message**, sans appel au modèle : la condition 2 serait remplie, mieux même que par Claude Code, sans sonde. Il lit le contenu sur l'entrée standard et accepte une sortie structurée (`--json-schema`). Mais il annonce toujours 60 outils, dont `run_command`, `write_to_file`, `search_web`, `read_url_content`, `open_browser_url`, `call_mcp_tool` et `invoke_subagent`, quelles que soient les options : `--mode plan`, `--sandbox`, `--disable-slash-commands`, `--settings` (qui refuse `allowedTools`, `enabledTools`, `disabledTools`, `excludeTools`, `disableBuiltInTools`, `browserEnabled`, et accepte `permissions.deny` sans rien retirer de la liste). Il lit aussi toujours la configuration de l'utilisateur (`~/.gemini/config/`, `GEMINI.md`, crochets, serveurs MCP), sans option pour l'ignorer. La condition 1 n'est pas remplie : la voie reste refusée (`ai_provider_unsupported`). Un crochet qui refuserait tout outil au moment de l'appel ne suffit pas : les outils restent proposés au modèle, et le refus dépendrait d'un fichier que n'importe quel programme peut modifier.
 
 ### Voies par une API
 
@@ -442,7 +444,7 @@ CREATE TABLE ai_run (
     prompt_source  TEXT NOT NULL CHECK (prompt_source IN ('builtin','user')),
     prompt_hash    BLOB NOT NULL,          -- SHA-256 du prompt normalisé
     provider       TEXT NOT NULL,          -- la voie (section 3) : claude-code, anthropic-api, codex, openai-api,
-                                           -- gemini-cli, gemini-api, mistral-api, ollama, openai-compatible
+                                           -- antigravity, gemini-api, mistral-api, ollama, openai-compatible
     model          TEXT NOT NULL,          -- le modèle effectivement demandé, après résolution du niveau
     scope          TEXT NOT NULL,
     target         TEXT NOT NULL,          -- JSON : {draft} | {message} | {thread} | {threads: […]} | {attachment}
@@ -656,8 +658,8 @@ L'interrupteur est global : un compte ne peut pas être exclu en v1. Le format l
     2. **Onglet IA des Préférences** (`ui.md`, « Préférences ») avec Claude par abonnement ; les autres fournisseurs y sont grisés tant que leur voie n'existe pas. **Fait** (décembre 2026, ci-dessous).
     3. **Clés** : Keychain, `set_ai_key`, `nicemailer ai key set | remove`, `ai_status(check)` pour les API, `ai_models`. **Fait** pour le Keychain, `set_ai_key`, le CLI et l'onglet (décembre 2026, ci-dessous) ; `ai_status(check)` pour les API et `ai_models` demandent un client HTTP par voie : ils viennent avec l'étape 4.
     4. **`anthropic-api`**, puis le client Chat Completions (**`openai-api`**, **`mistral-api`**, **`openai-compatible`**), **`gemini-api`** et **`ollama`** ; chacun vérifié contre le vrai service (une clé réelle, un Ollama local), puis testé sur des réponses enregistrées. **Fait** (décembre 2026) : les six voies par API, testées contre un faux serveur sur des réponses écrites d'après la documentation de chaque API ; **reste l'essai contre chaque vrai service**, faute de clés et d'Ollama sur la machine de développement.
-    5. **Phase 0 de `codex` et de `gemini-cli`** (section 3, « Voies par un CLI ») : options, annonce des outils, sortie structurée, erreurs, conditions d'utilisation, sur une version précise. Une voie qui échoue reste refusée (`ai_provider_unsupported`), et la phase 0 écrit pourquoi dans cette section.
-    6. **`codex`** et **`gemini-cli`**, pour celles que la phase 0 a validées.
+    5. **Phase 0 de `codex` et d'`antigravity`** (section 3, « Voies par un CLI ») : options, annonce des outils, sortie structurée, erreurs, conditions d'utilisation, sur une version précise. Une voie qui échoue reste refusée (`ai_provider_unsupported`), et la phase 0 écrit pourquoi dans cette section.
+    6. **`codex`** et **`antigravity`**, pour celles que la phase 0 a validées. **Phase 0 faite le 1er décembre 2026 : les deux refusées** (section 3) ; rien à construire tant qu'une nouvelle version ne permet pas de les lancer sans outils.
 
 Chaque étape livre sa documentation dans `docs/` (`docs/ai.md`).
 
@@ -684,7 +686,7 @@ Chaque étape livre sa documentation dans `docs/` (`docs/ai.md`).
 - **Plancher** : chaque signe fort relève `low` à `medium`.
 - **Garde-fou** : présent dans tout prompt, intégré ou non.
 - **Fournisseurs CLI**, avec `FakeProvider` et un faux binaire `claude` qui rejoue des lignes enregistrées en phase 0 : un faux binaire qui annonce un outil, un serveur MCP, `StructuredOutput` sans schéma, ou aucune annonce, est tué sans avoir reçu le contenu (il enregistre ce qu'il lit : la sonde seule) et l'exécution échoue avec `ai_provider_unsafe` ; `StructuredOutput` seul avec un schéma est accepté ; la sonde est interrompue avant le vrai message ; flux, fin avec usage et coût, chaque erreur reconnue, délai dépassé, annulation (processus tué, aucun processus restant), sortie illisible.
-- **Autres CLI** (`codex`, `gemini-cli`, une fois validés) : les mêmes cas que `claude-code`, chacun avec son faux binaire et ses lignes enregistrées en phase 0, et un test `--ignored` avec le vrai binaire.
+- **Autres CLI** (`codex`, `antigravity`, une fois validés) : les mêmes cas que `claude-code`, chacun avec son faux binaire et ses lignes enregistrées en phase 0, et un test `--ignored` avec le vrai binaire.
 - **Fournisseurs API**, sans réseau, sur des réponses enregistrées auprès du vrai service et rejouées par un faux serveur HTTP local : flux de texte, sortie structurée, usage en tokens, `cost_usd` NULL et `billed` selon la voie ; chaque erreur du tableau de la section 3 (401, 403, 429 avec et sans délai annoncé, 5xx, 529, connexion refusée, nom inconnu, modèle inconnu, réponse coupée, délai dépassé) avec son code ; annulation (connexion fermée) ; aucun outil déclaré dans la requête ; **le contenu et la clé jamais dans l'adresse** (le faux serveur vérifie la ligne de requête) ; la clé dans l'en-tête de la voie. Liste des modèles filtrée (modèles de texte seulement pour OpenAI et Gemini).
 - **Ollama** : contexte fixé à la taille de l'entrée plus la sortie ; entrée au-delà de `ai.ollama.context` refusée avec `ai_input_too_long` sans requête au serveur ; modèle non installé `ai_model_unknown` ; serveur arrêté `ai_unreachable`.
 - **Compatible OpenAI** : sans clé, aucun en-tête `Authorization` ; serveur qui refuse `response_format` : nouvel envoi sans lui, validation du noyau ; `billed` à 0 pour une adresse locale, 1 sinon.
@@ -702,7 +704,7 @@ Chaque étape livre sa documentation dans `docs/` (`docs/ai.md`).
 
 ## 16. Questions ouvertes
 
-- **Bac à sable pour un CLI sans annonce de ses outils** : si `codex` ou `gemini-cli` ne dit pas quels outils il a, faut-il le lancer dans un bac à sable (sans écriture de fichiers, réseau limité à son fournisseur) plutôt que le refuser ? Le bac à sable devrait alors être vérifié aussi sérieusement que l'annonce qu'il remplace.
+- **Bac à sable pour un CLI sans annonce de ses outils** : si `codex` ou `antigravity` ne peut être lancé sans outils, faut-il le lancer dans un bac à sable (sans écriture de fichiers, réseau limité à son fournisseur) plutôt que le refuser ? Le bac à sable devrait alors être vérifié aussi sérieusement que l'annonce qu'il remplace.
 - **Mistral Vibe** : CLI de Mistral, utilisable avec un abonnement Le Chat Pro ; à reprendre avec la même phase 0 si l'accès par abonnement à Mistral est demandé.
 - **Modèles par défaut de ChatGPT, Gemini et Mistral** : fixés dans le code et revus à chaque version ; faut-il plutôt prendre, dans la liste du fournisseur, le plus récent d'une famille ?
 
