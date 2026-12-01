@@ -1232,14 +1232,23 @@ fn the_provider_and_its_models_are_chosen_through_the_contract() {
     c.event("AiStatusChanged", 10);
     assert_eq!((s["provider"].as_str(), s["route"].as_str(), s["model"].as_str()), (Some("ollama"), Some("ollama"), Some("qwen3:14b")));
     assert_eq!(s["models"], json!({"fast": "qwen3:14b", "default": "qwen3:14b"}), "fast left out takes default");
-    // This version does not run Ollama yet: said, and refused before
-    // anything is written.
-    assert_eq!((s["ready"].clone(), s["reason_code"].as_str()), (json!(false), Some("ai_provider_unsupported")));
+    // Ollama needs no key: ready, as far as can be known without asking it.
+    assert_eq!((s["ready"].clone(), s["reason"].clone()), (json!(true), Value::Null));
     let file = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
     assert!(file.contains("provider = \"ollama\"") && file.contains("models = { default = \"qwen3:14b\" }"), "{file}");
+
+    // ChatGPT by the subscription waits for the phase 0 of its CLI: said,
+    // and refused before anything is written.
+    let s = c.call("config_set_ai", json!({"changes": [{"key": "provider", "value": "openai"}, {"key": "openai.access", "value": "cli"}]})).unwrap();
+    assert_eq!((s["route"].as_str(), s["ready"].clone(), s["reason_code"].as_str()), (Some("codex"), json!(false), Some("ai_provider_unsupported")));
+    assert_eq!(s["providers"][1]["accesses"][0], json!({"access": "cli", "route": "codex", "available": false}));
     let e = run(&mut c, &d, "proofread").unwrap_err();
     assert_eq!(e["data"]["code"], "ai_provider_unsupported", "{e}");
     assert_eq!(runs(dir.path()), 0);
+    // ChatGPT by a key: no key saved, said.
+    let s = c.call("config_set_ai", json!({"changes": [{"key": "openai.access", "value": null}]})).unwrap();
+    assert_eq!((s["route"].as_str(), s["reason_code"].as_str()), (Some("openai-api"), Some("ai_key_missing")));
+    c.call("config_set_ai", json!({"changes": [{"key": "provider", "value": "ollama"}]})).unwrap();
 
     // An address in clear text to another machine: allowed, and said.
     let s = c.call("config_set_ai", json!({"changes": [{"key": "ollama.url", "value": "http://nas.example:11434"}]})).unwrap();
@@ -1406,4 +1415,76 @@ fn claude_by_an_api_key_runs_through_the_core() {
     // A provider not asked: its models by default.
     let m = c.call("ai_models", json!({"provider": "mistral"})).unwrap();
     assert_eq!((m["defaults"].clone(), m["models"][1]["id"].clone()), (json!(true), json!("mistral-medium-latest")));
+}
+
+/// Ollama through the real core, at the address of its settings (a fake
+/// server): no key; the test gives its version and checks that the model
+/// chosen is installed; a run with the context set; `ai_models` lists
+/// what is installed.
+#[test]
+fn ollama_runs_through_the_core_at_its_address() {
+    use support::{Answer, FakeServer};
+    let tags = r#"{"models":[{"name":"qwen3:14b"},{"name":"llama3.2:3b"}]}"#;
+    let server = FakeServer::start(vec![
+        Answer::json(200, r#"{"version":"0.12.3"}"#),
+        Answer::json(200, tags),
+        Answer::ndjson(&[
+            r#"{"message":{"role":"assistant","content":"<segment n=\"1\">Bonjour.</segment>"},"done":false}"#,
+            r#"{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","prompt_eval_count":60,"eval_count":9}"#,
+        ]),
+        Answer::json(200, tags),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let config = format!("[ai]\nenabled = true\nprovider = \"ollama\"\n[ai.ollama]\nurl = \"{}\"\nmodels = {{ default = \"qwen3:14b\" }}\n", server.url);
+    std::fs::write(dir.path().join("config.toml"), config).unwrap();
+    let _core = start_with(dir.path(), &[("NICEMAILER_FAKE_NETWORK", "1")]);
+    let mut c = Client::connect_as(dir.path(), "app");
+    let d = reply(dir.path(), &mut c, "Bonjuor.\n");
+
+    let s = c.call("ai_status", json!({"check": true})).unwrap();
+    assert_eq!((s["ready"].clone(), s["version"].as_str()), (json!(true), Some("Ollama 0.12.3")), "{s}");
+    c.clear_events();
+    let id = run(&mut c, &d, "proofread").unwrap()["run_id"].as_i64().unwrap();
+    c.event("AiDone", 10);
+    let sent = server.requests()[2].json();
+    assert_eq!(sent["model"], "qwen3:14b");
+    assert!(sent["options"]["num_ctx"].as_u64().unwrap() >= 4096);
+    let db = nm_store::rusqlite::Connection::open_with_flags(dir.path().join("nicemailer.db"), nm_store::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let (provider, billed): (String, i64) = db.query_row("SELECT provider, billed FROM ai_run WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((provider.as_str(), billed), ("ollama", 0));
+    let m = c.call("ai_models", json!({"provider": "ollama"})).unwrap();
+    assert_eq!((m["defaults"].clone(), m["models"][1]["id"].clone()), (json!(false), json!("llama3.2:3b")));
+}
+
+/// Mistral through the real core (`NICEMAILER_AI_BASE_URL` to a fake
+/// server): its key as a bearer, a model not offered said by the test.
+#[test]
+fn mistral_runs_through_the_core_with_its_key() {
+    use support::{Answer, FakeServer};
+    let server = FakeServer::start(vec![
+        // The models chosen by default are not all there: the test says so.
+        Answer::json(200, r#"{"data":[{"id":"mistral-small-latest","capabilities":{"completion_chat":true}}]}"#),
+        Answer::sse(&[
+            r#"data: {"choices":[{"delta":{"content":"<segment n=\"1\">Bonjour.</segment>"},"finish_reason":"stop"}]}"#,
+            r#"data: {"choices":[],"usage":{"prompt_tokens":40,"completion_tokens":8}}"#,
+            "data: [DONE]",
+        ]),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config.toml"), "[ai]\nenabled = true\nprovider = \"mistral\"\n").unwrap();
+    let _core = start_with(dir.path(), &[("NICEMAILER_FAKE_NETWORK", "1"), ("NICEMAILER_AI_BASE_URL", server.url.as_str())]);
+    let mut c = Client::connect_as(dir.path(), "app");
+    let d = reply(dir.path(), &mut c, "Bonjuor.\n");
+    c.call("set_ai_key", json!({"provider": "mistral", "key": "example-mistral-key-0000"})).unwrap();
+    let s = c.call("ai_status", json!({"check": true})).unwrap();
+    assert_eq!((s["ready"].clone(), s["reason_code"].as_str()), (json!(false), Some("ai_model_unknown")), "{s}");
+    assert_eq!(s["reason_why"]["model"], "mistral-medium-latest");
+    assert_eq!(server.requests()[0].header("authorization"), Some("Bearer example-mistral-key-0000"));
+    c.clear_events();
+    let id = run(&mut c, &d, "proofread").unwrap()["run_id"].as_i64().unwrap();
+    c.event("AiDone", 10);
+    assert_eq!(server.requests()[1].line, "POST /chat/completions HTTP/1.1");
+    let db = nm_store::rusqlite::Connection::open_with_flags(dir.path().join("nicemailer.db"), nm_store::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let (provider, billed): (String, i64) = db.query_row("SELECT provider, billed FROM ai_run WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((provider.as_str(), billed), ("mistral-api", 1));
 }

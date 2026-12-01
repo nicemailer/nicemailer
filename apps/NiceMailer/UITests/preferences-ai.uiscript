@@ -23,8 +23,32 @@ click prefs:ai-enabled
 expect ai_enabled = true
 expect ai_error =
 
-# A provider this version does not run yet cannot be chosen.
+# Ollama: no key, an address; on this Mac, the mail stays here; on another
+# machine in http, the tab says the mail goes in clear text.
 click prefs:ai-provider-ollama
+expect ai_provider = ollama
+expect ai_url = http://localhost:11434
+expect ai_privacy = Mail stays on this Mac.
+expect ai_in_clear = false
+click prefs:ai-url
+key cmd-right
+key shift-cmd-left
+type http://nas.example:11434
+key ret
+expect ai_url = http://nas.example:11434
+expect ai_in_clear = true
+expect ai_privacy ~ the server at this address
+snap preferences-ai-ollama
+
+# ChatGPT: by a key, which is missing; its subscription waits for a later
+# version and cannot be chosen.
+click prefs:ai-provider-openai
+expect ai_provider = openai
+expect ai_access = api
+expect ai_reason ~ No API key is saved for ChatGPT
+click prefs:ai-access-cli
+expect ai_access = api
+click prefs:ai-provider-claude
 expect ai_provider = claude
 
 # Claude by an API key: no key saved, which is said; then back to the

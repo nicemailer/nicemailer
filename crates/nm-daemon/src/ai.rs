@@ -306,6 +306,9 @@ fn route_problem(s: &AiSettings, hints: &HashMap<AiProvider, String>) -> Option<
     if !route.is_cli() && s.provider.takes_key() && s.provider != AiProvider::OpenaiCompatible && !hints.contains_key(&s.provider) {
         return Some(AiError::KeyMissing { provider: provider_name(s, s.provider) });
     }
+    if s.provider == AiProvider::OpenaiCompatible && s.active().url.is_none() {
+        return Some(AiError::Unreachable("no address is given for the server: set it in Settings > AI".into()));
+    }
     if s.model(AiLevel::Default).is_none() {
         return Some(AiError::NoModel { provider: provider_name(s, s.provider) });
     }
@@ -336,26 +339,70 @@ async fn provider(core: &Core, s: &AiSettings) -> Result<Provider, AiError> {
     if let Some(fake) = fake_provider() {
         return fake;
     }
-    let timeout = Duration::from_secs(s.timeout_secs);
-    match s.route() {
+    let route = s.route();
+    match route {
         AiRoute::ClaudeCode => {
             let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
             let binary = nm_ai::claude_code::find_binary(s.active().path.as_deref(), &home).ok_or(AiError::ProviderMissing)?;
+            let timeout = Duration::from_secs(s.timeout_secs);
             Ok(Provider::ClaudeCode(nm_ai::claude_code::ClaudeCode { binary, workdir: core.ai.workdir.clone(), timeout }))
         }
-        AiRoute::AnthropicApi => {
-            let key = read_key(core, AiProvider::Claude, provider_name(s, AiProvider::Claude)).await?;
-            Ok(Provider::AnthropicApi(nm_ai::anthropic::AnthropicApi { key, base_url: base_url(nm_ai::anthropic::BASE_URL), timeout }))
-        }
-        route => Err(AiError::Unsupported { route: route.as_str().into() }),
+        AiRoute::Codex | AiRoute::GeminiCli => Err(AiError::Unsupported { route: route.as_str().into() }),
+        _ => api_client(core, s, s.provider).await,
     }
+}
+
+/// The client of `provider` reached over HTTP, whichever is in use: a run
+/// asks it for the provider in use, `ai_models` for any. Its key is read
+/// from the Keychain; an OpenAI-compatible server may have none.
+async fn api_client(core: &Core, s: &AiSettings, provider: AiProvider) -> Result<Provider, AiError> {
+    use nm_ai::chat_completions::{self as cc, ChatCompletions, Flavor};
+    let timeout = Duration::from_secs(s.timeout_secs);
+    let name = provider_name(s, provider);
+    let settings = s.of(provider);
+    Ok(match provider {
+        AiProvider::Claude => {
+            let key = read_key(core, provider, name).await?;
+            Provider::AnthropicApi(nm_ai::anthropic::AnthropicApi { key, base_url: base_url(nm_ai::anthropic::BASE_URL), timeout })
+        }
+        AiProvider::Openai | AiProvider::Mistral => {
+            let key = read_key(core, provider, name.clone()).await?;
+            let (flavor, url) = if provider == AiProvider::Openai { (Flavor::OpenAi, cc::OPENAI_URL) } else { (Flavor::Mistral, cc::MISTRAL_URL) };
+            Provider::ChatCompletions(ChatCompletions { flavor, base_url: base_url(url), key: Some(key), name, billed: true, timeout })
+        }
+        AiProvider::Gemini => {
+            let key = read_key(core, provider, name).await?;
+            Provider::GeminiApi(nm_ai::gemini::GeminiApi { key, base_url: base_url(nm_ai::gemini::BASE_URL), timeout })
+        }
+        AiProvider::Ollama => Provider::Ollama(nm_ai::ollama::Ollama {
+            base_url: settings.url.clone().unwrap_or_else(|| nm_ai::ollama::BASE_URL.into()),
+            max_context: settings.context.unwrap_or(nm_engine::config::OLLAMA_CONTEXT),
+            timeout,
+        }),
+        AiProvider::OpenaiCompatible => {
+            let url = settings
+                .url
+                .clone()
+                .ok_or_else(|| AiError::Unreachable("no address is given for the server: set it in Settings > AI".into()))?;
+            // A key only when one is saved: a local server asks for none.
+            let key = match read_key(core, provider, name.clone()).await {
+                Ok(k) => Some(k),
+                Err(AiError::KeyMissing { .. }) => None,
+                Err(e) => return Err(e),
+            };
+            let billed = !nm_engine::config::ai_url_is_local(&url);
+            Provider::ChatCompletions(ChatCompletions { flavor: Flavor::Compatible, base_url: url, key, name, billed, timeout })
+        }
+    })
 }
 
 /// Whether this version runs `route` (`ia.md`, section 14, step 10): the
 /// others are offered in the settings, greyed out, and refused by `ai_run`
 /// with `ai_provider_unsupported`.
 pub(crate) fn route_available(route: AiRoute) -> bool {
-    matches!(route, AiRoute::ClaudeCode | AiRoute::AnthropicApi)
+    // The CLIs of ChatGPT and Gemini wait for their phase 0 (`ia.md`,
+    // section 3, "Voies par un CLI").
+    !matches!(route, AiRoute::Codex | AiRoute::GeminiCli)
 }
 
 /// The name of a provider as the app shows it, for the messages: "ChatGPT"
@@ -553,9 +600,21 @@ async fn check(core: &Core, s: &AiSettings) -> Result<(Option<String>, Option<St
     match provider(core, s).await? {
         Provider::ClaudeCode(c) => c.status().await.map(|st| (Some(st.version), st.subscription)),
         Provider::AnthropicApi(a) => {
-            let models = a.models().await?;
-            check_models(s, &models)?;
+            check_models(s, &a.models().await?)?;
             Ok((None, None))
+        }
+        Provider::ChatCompletions(c) => {
+            check_models(s, &c.models().await?)?;
+            Ok((None, None))
+        }
+        Provider::GeminiApi(g) => {
+            check_models(s, &g.models().await?)?;
+            Ok((None, None))
+        }
+        Provider::Ollama(o) => {
+            let version = o.version().await?;
+            check_models(s, &o.models().await?)?;
+            Ok((Some(format!("Ollama {version}")), None))
         }
         Provider::Fake(_) => Ok((None, None)),
     }
@@ -586,14 +645,25 @@ pub(crate) async fn models(core: &Arc<Core>, p: nm_api::AiModelsParams) -> Resul
         let ids: Vec<String> = [d.fast, d.default].into_iter().flatten().collect();
         nm_api::AiModelsResult { models: ids.into_iter().map(|id| nm_api::AiModelView { id, name: None }).collect(), defaults: true }
     };
+    // Asked to the provider when it can be: an API whose key is saved,
+    // Ollama, a compatible server with its address.
     let hints = key_hints(core).await;
-    let listed = match provider {
-        AiProvider::Claude if hints.contains_key(&provider) => {
-            let key = read_key(core, provider, provider_name(&s, provider)).await.map_err(ai_error)?;
-            let api = nm_ai::anthropic::AnthropicApi { key, base_url: base_url(nm_ai::anthropic::BASE_URL), timeout: Duration::from_secs(s.timeout_secs) };
-            Some(api.models().await.map_err(ai_error)?)
-        }
-        _ => None,
+    let askable = match provider {
+        AiProvider::Ollama => true,
+        AiProvider::OpenaiCompatible => s.of(provider).url.is_some(),
+        p => hints.contains_key(&p),
+    };
+    let listed = if askable {
+        let models = match api_client(core, &s, provider).await.map_err(ai_error)? {
+            Provider::AnthropicApi(a) => a.models().await,
+            Provider::ChatCompletions(c) => c.models().await,
+            Provider::GeminiApi(g) => g.models().await,
+            Provider::Ollama(o) => o.models().await,
+            Provider::ClaudeCode(_) | Provider::Fake(_) => Ok(Vec::new()),
+        };
+        Some(models.map_err(ai_error)?)
+    } else {
+        None
     };
     Ok(match listed {
         Some(models) => nm_api::AiModelsResult {

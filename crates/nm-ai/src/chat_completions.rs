@@ -1,0 +1,321 @@
+//! The routes `openai-api`, `mistral-api` and `openai-compatible`: one
+//! client for OpenAI's Chat Completions format, which OpenAI, Mistral and
+//! the compatible servers (LM Studio, vLLM, OpenRouter…) all speak
+//! (`specifications/ia.md`, section 3, "Voies par une API"). They differ by
+//! their address, their key, the name of the length field and the filter
+//! of their list of models: [`Flavor`].
+//!
+//! One `POST <base>/chat/completions` per run, answered as Server-Sent
+//! Events, ended by `data: [DONE]`:
+//!
+//! ```text
+//! data: {"choices": [{"delta": {"content": "Bon"}, "finish_reason": null}]}
+//! data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}
+//! data: {"choices": [], "usage": {"prompt_tokens": 42, "completion_tokens": 7}}   ← stream_options.include_usage
+//! data: [DONE]
+//! ```
+//!
+//! A structured answer is asked with `response_format` of type
+//! `json_schema`, strict. A compatible server that refuses that field
+//! (a 400 that names it) is asked once more without it: the schema is then
+//! only in the system prompt, and the core's check does the rest.
+
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::api::{self, ApiKey, ModelInfo};
+use crate::provider::{AiError, AiOutcome, AiRequest, Usage};
+
+pub const OPENAI_URL: &str = "https://api.openai.com/v1";
+pub const MISTRAL_URL: &str = "https://api.mistral.ai/v1";
+const DEFAULT_MAX_TOKENS: u32 = 16_000;
+
+/// Which server speaks the format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flavor {
+    OpenAi,
+    Mistral,
+    /// A server the user names; it may need no key.
+    Compatible,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatCompletions {
+    pub flavor: Flavor,
+    /// The base address, with its `/v1`.
+    pub base_url: String,
+    /// `None`: no `Authorization` header (a local server).
+    pub key: Option<ApiKey>,
+    /// The provider's name in the messages: "ChatGPT", "Mistral", the name
+    /// given to a compatible server.
+    pub name: String,
+    /// Whether a call is billed: OpenAI and Mistral; a compatible server
+    /// unless it is on this Mac (`ia.md`, section 3).
+    pub billed: bool,
+    pub timeout: Duration,
+}
+
+impl ChatCompletions {
+    /// The body of `POST /chat/completions` for `req`; `with_format`: the
+    /// schema in `response_format`.
+    pub fn body(&self, req: &AiRequest, with_format: bool) -> Value {
+        // OpenAI renamed the length of an answer for its newer models;
+        // Mistral and the compatible servers keep the old name.
+        let length_field = if self.flavor == Flavor::OpenAi { "max_completion_tokens" } else { "max_tokens" };
+        let mut body = json!({
+            "model": req.model,
+            "messages": [
+                {"role": "system", "content": req.system},
+                {"role": "user", "content": req.message},
+            ],
+            "stream": true,
+            "stream_options": {"include_usage": true},
+        });
+        body[length_field] = json!(req.max_output_tokens.unwrap_or(DEFAULT_MAX_TOKENS));
+        if let (Some(schema), true) = (&req.schema, with_format) {
+            body["response_format"] = json!({
+                "type": "json_schema",
+                "json_schema": {"name": "answer", "strict": true, "schema": api::strict_schema(schema)},
+            });
+        }
+        body
+    }
+
+    fn auth(&self) -> Option<String> {
+        self.key.as_ref().map(|k| format!("Bearer {}", k.expose()))
+    }
+
+    /// Runs one request; `on_delta` gets the text of a text answer as it
+    /// comes. Dropping the future stops the call.
+    pub async fn run(&self, req: &AiRequest, on_delta: impl FnMut(&str)) -> Result<AiOutcome, AiError> {
+        let this = self.clone();
+        let req = req.clone();
+        api::run_blocking(self.timeout, on_delta, move |cancel, send| {
+            let started = Instant::now();
+            let agent = api::agent(this.timeout);
+            let url = format!("{}/chat/completions", this.base_url.trim_end_matches('/'));
+            let auth = this.auth();
+            let headers: Vec<(&str, &str)> = auth.iter().map(|a| ("authorization", a.as_str())).collect();
+            let mut with_format = req.schema.is_some();
+            loop {
+                let mut reader = StreamReader::new(req.schema.is_some());
+                let sent = api::post_lines(&agent, &url, &headers, &this.body(&req, with_format), cancel, |line| reader.line(line, send))?;
+                match sent {
+                    Ok(()) => {
+                        let mut outcome = reader.finish(this.billed)?;
+                        outcome.duration_ms = Some(started.elapsed().as_millis() as u64);
+                        return Ok(outcome);
+                    }
+                    // A compatible server that does not know the schema
+                    // field: once more without it.
+                    Err(r) if with_format && this.flavor == Flavor::Compatible && r.status == 400 && r.body.contains("response_format") => {
+                        with_format = false;
+                    }
+                    Err(r) => return Err(r.error(&this.name, &req.model)),
+                }
+            }
+        })
+        .await
+    }
+
+    /// The models the server offers (`GET /models`), those that write text
+    /// only. Also the test of a key.
+    pub async fn models(&self) -> Result<Vec<ModelInfo>, AiError> {
+        let this = self.clone();
+        api::run_blocking(self.timeout, |_| {}, move |_, _| {
+            let agent = api::agent(this.timeout);
+            let url = format!("{}/models", this.base_url.trim_end_matches('/'));
+            let auth = this.auth();
+            let headers: Vec<(&str, &str)> = auth.iter().map(|a| ("authorization", a.as_str())).collect();
+            match api::get_json(&agent, &url, &headers)? {
+                Ok(v) => {
+                    let mut models: Vec<ModelInfo> = v["data"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|m| writes_text(this.flavor, m))
+                        .filter_map(|m| Some(ModelInfo { id: m["id"].as_str()?.to_string(), name: m["name"].as_str().map(str::to_string) }))
+                        .collect();
+                    models.sort_by(|a, b| a.id.cmp(&b.id));
+                    models.dedup_by(|a, b| a.id == b.id);
+                    Ok(models)
+                }
+                Err(refusal) => Err(refusal.error(&this.name, "")),
+            }
+        })
+        .await
+    }
+}
+
+/// Whether a model of a list writes text: OpenAI's list holds its models
+/// of images, sound and embeddings too; Mistral says it of each
+/// (`capabilities.completion_chat`). A compatible server's list is taken as
+/// it is.
+fn writes_text(flavor: Flavor, m: &Value) -> bool {
+    let id = m["id"].as_str().unwrap_or("");
+    const NOT_TEXT: [&str; 12] =
+        ["embed", "audio", "realtime", "tts", "transcribe", "whisper", "dall-e", "image", "moderation", "search", "ocr", "computer-use"];
+    match flavor {
+        Flavor::OpenAi => {
+            let chat = ["gpt-", "o1", "o3", "o4", "chatgpt-"].iter().any(|p| id.starts_with(p));
+            chat && !NOT_TEXT.iter().any(|n| id.contains(n))
+        }
+        Flavor::Mistral => {
+            m["capabilities"]["completion_chat"].as_bool().unwrap_or(true) && !NOT_TEXT.iter().any(|n| id.contains(n))
+        }
+        Flavor::Compatible => true,
+    }
+}
+
+/// The reading of the stream, one line at a time, with no I/O.
+pub(crate) struct StreamReader {
+    structured: bool,
+    text: String,
+    usage: Usage,
+    finish_reason: Option<String>,
+    done: bool,
+}
+
+impl StreamReader {
+    pub(crate) fn new(structured: bool) -> StreamReader {
+        StreamReader { structured, text: String::new(), usage: Usage::default(), finish_reason: None, done: false }
+    }
+
+    /// One line; `Ok(true)` at `[DONE]`.
+    pub(crate) fn line(&mut self, line: &str, send: &dyn Fn(String)) -> Result<bool, AiError> {
+        let Some(data) = api::sse_data(line) else { return Ok(false) };
+        if data.trim() == "[DONE]" {
+            self.done = true;
+            return Ok(true);
+        }
+        let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(false) };
+        if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
+            let message = e["message"].as_str().or_else(|| e.as_str()).unwrap_or("").to_string();
+            return Err(AiError::Failed(message));
+        }
+        for choice in v["choices"].as_array().into_iter().flatten() {
+            if let Some(t) = choice["delta"]["content"].as_str() {
+                self.text.push_str(t);
+                if !self.structured && !t.is_empty() {
+                    send(t.to_string());
+                }
+            }
+            if let Some(r) = choice["finish_reason"].as_str() {
+                self.finish_reason = Some(r.to_string());
+            }
+        }
+        let u = &v["usage"];
+        if let (Some(i), Some(o)) = (u["prompt_tokens"].as_u64(), u["completion_tokens"].as_u64()) {
+            self.usage = Usage { input_tokens: i, output_tokens: o };
+        }
+        Ok(false)
+    }
+
+    /// The outcome. A stream without `[DONE]` is accepted once an answer
+    /// ended (`finish_reason`): some compatible servers leave it out.
+    pub(crate) fn finish(self, billed: bool) -> Result<AiOutcome, AiError> {
+        if !self.done && self.finish_reason.is_none() {
+            return Err(AiError::Unreachable("the answer was cut before its end".into()));
+        }
+        match self.finish_reason.as_deref() {
+            Some("content_filter") => return Err(AiError::Failed("the model declined to answer".into())),
+            Some("length") if self.structured => return Err(AiError::InvalidOutput("the answer was cut at its length limit".into())),
+            _ => {}
+        }
+        let structured = if self.structured { Some(api::parse_structured(&self.text)?) } else { None };
+        Ok(AiOutcome { text: self.text, structured, usage: self.usage, cost_usd: None, billed, duration_ms: None })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn client(flavor: Flavor) -> ChatCompletions {
+        ChatCompletions {
+            flavor,
+            base_url: OPENAI_URL.into(),
+            key: Some(ApiKey::new("sk-example")),
+            name: "ChatGPT".into(),
+            billed: true,
+            timeout: Duration::from_secs(5),
+        }
+    }
+
+    fn req(schema: Option<Value>) -> AiRequest {
+        AiRequest { system: "TASK=x".into(), message: "Bonjour".into(), model: "gpt-5".into(), schema, max_output_tokens: Some(900) }
+    }
+
+    #[test]
+    fn the_body_names_the_length_as_each_server_does() {
+        let b = client(Flavor::OpenAi).body(&req(None), true);
+        assert_eq!(b["max_completion_tokens"], 900);
+        assert!(b.get("max_tokens").is_none());
+        assert_eq!(b["messages"][0], json!({"role": "system", "content": "TASK=x"}));
+        assert_eq!(b["messages"][1], json!({"role": "user", "content": "Bonjour"}));
+        assert_eq!((b["stream"].clone(), b["stream_options"]["include_usage"].clone()), (json!(true), json!(true)));
+        assert!(b.get("tools").is_none() && b.get("response_format").is_none());
+        assert_eq!(client(Flavor::Mistral).body(&req(None), true)["max_tokens"], 900);
+        let s = client(Flavor::Compatible).body(&req(Some(json!({"type": "object", "properties": {}}))), true);
+        assert_eq!(s["response_format"]["type"], "json_schema");
+        assert_eq!(s["response_format"]["json_schema"]["strict"], true);
+        assert_eq!(s["response_format"]["json_schema"]["schema"]["additionalProperties"], false);
+        assert!(client(Flavor::Compatible).body(&req(Some(json!({}))), false).get("response_format").is_none());
+    }
+
+    #[test]
+    fn only_the_models_that_write_text_are_listed() {
+        let o = |id: &str| writes_text(Flavor::OpenAi, &json!({"id": id}));
+        assert!(o("gpt-5") && o("gpt-5-mini") && o("o4-mini") && o("chatgpt-4o-latest"));
+        assert!(!o("text-embedding-3-large") && !o("gpt-4o-realtime-preview") && !o("dall-e-3") && !o("whisper-1") && !o("gpt-image-1") && !o("tts-1"));
+        let m = |v: Value| writes_text(Flavor::Mistral, &v);
+        assert!(m(json!({"id": "mistral-small-latest", "capabilities": {"completion_chat": true}})));
+        assert!(!m(json!({"id": "mistral-embed", "capabilities": {"completion_chat": false}})));
+        assert!(!m(json!({"id": "mistral-ocr-latest"})));
+        assert!(writes_text(Flavor::Compatible, &json!({"id": "anything"})));
+    }
+
+    fn read(lines: &[&str], structured: bool) -> (Result<AiOutcome, AiError>, Vec<String>) {
+        let mut r = StreamReader::new(structured);
+        let sent = std::cell::RefCell::new(Vec::new());
+        for l in lines {
+            match r.line(l, &|s| sent.borrow_mut().push(s)) {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(e) => return (Err(e), sent.into_inner()),
+            }
+        }
+        (r.finish(true), sent.into_inner())
+    }
+
+    #[test]
+    fn the_stream_gives_the_text_then_the_tokens() {
+        let (o, sent) = read(
+            &[
+                r#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}"#,
+                r#"data: {"choices":[{"index":0,"delta":{"content":"Bon"},"finish_reason":null}]}"#,
+                "",
+                r#"data: {"choices":[{"index":0,"delta":{"content":"jour."},"finish_reason":null}]}"#,
+                r#"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+                r#"data: {"choices":[],"usage":{"prompt_tokens":42,"completion_tokens":7,"total_tokens":49}}"#,
+                "data: [DONE]",
+            ],
+            false,
+        );
+        let o = o.unwrap();
+        assert_eq!(sent, ["Bon", "jour."]);
+        assert_eq!((o.text.as_str(), o.usage), ("Bonjour.", Usage { input_tokens: 42, output_tokens: 7 }));
+    }
+
+    #[test]
+    fn what_goes_wrong_is_typed() {
+        let stop = |r: &str| format!(r#"data: {{"choices":[{{"delta":{{}},"finish_reason":"{r}"}}]}}"#);
+        assert_eq!(read(&[&stop("content_filter"), "data: [DONE]"], false).0.unwrap_err().code(), "ai_failed");
+        assert_eq!(read(&[&stop("length"), "data: [DONE]"], true).0.unwrap_err().code(), "ai_invalid_output");
+        assert_eq!(read(&[r#"data: {"choices":[{"delta":{"content":"Bon"}}]}"#], false).0.unwrap_err().code(), "ai_unreachable");
+        assert_eq!(read(&[r#"data: {"error":{"message":"server busy"}}"#], false).0.unwrap_err(), AiError::Failed("server busy".into()));
+        // No [DONE], but an answer that ended: accepted.
+        assert!(read(&[r#"data: {"choices":[{"delta":{"content":"x"},"finish_reason":"stop"}]}"#], false).0.is_ok());
+    }
+}

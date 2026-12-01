@@ -83,8 +83,22 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
                 aiKeyRecorded.append("provider=\(provider) key=\(trimmed == nil ? "removed" : "set")")
             }
             return try await withAIKeys("ai_status", [:])
-        case "ai_status", "config_set_ai":
+        // A scenario never reaches a provider: the core of the scenario
+        // uses the Keychain of the Mac, where a real key may be saved.
+        // `check` is dropped (what the core knows without asking stays),
+        // and the models are the provider's by default.
+        case "ai_status":
+            var p = params
+            p["check"] = false
+            return try await withAIKeys(method, p)
+        case "config_set_ai":
             return try await withAIKeys(method, params)
+        case "ai_models":
+            let raw: AnyJSON = try await real.call("ai_status", [:])
+            let providers = (raw.value as? [String: Any])?["providers"] as? [[String: Any]] ?? []
+            let defaults = providers.first { $0["id"] as? String == params["provider"] as? String }?["defaultModels"] as? [String: Any] ?? [:]
+            let ids = ["fast", "default"].compactMap { defaults[$0] as? String }
+            answer = ["models": ids.map { ["id": $0, "name": NSNull()] }, "defaults": true]
         default:
             return try await real.call(method, params)
         }
