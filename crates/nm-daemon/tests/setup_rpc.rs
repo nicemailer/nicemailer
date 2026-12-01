@@ -113,7 +113,11 @@ fn verify_ok(c: &mut Client, key: &str) {
 
 /// A core with `config` as its settings.
 fn core(dir: &Path, config: &str) -> (common::Core, Client) {
-    std::fs::write(dir.join("config.toml"), config).unwrap();
+    // Written as this version leaves it (with `themes/`): a `config.toml`
+    // alone is an install from before the themes, which the core marks
+    // `ui.theme = "geek"` at its start, and the tests check the file is
+    // left as written.
+    common::write_config(dir, config);
     let core = start(dir);
     let c = Client::connect(dir);
     (core, c)
