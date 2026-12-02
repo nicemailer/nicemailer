@@ -334,6 +334,7 @@ fn version_21_computes_the_categories_again() {
                  (3, 1, '4', 'recu.html', 'text/html', 30, 'code', 'recu.html'),
                  (4, 1, '5', 'devis.pdf', 'application/pdf', 40, 'pdf', 'devis.pdf'),
                  (5, 1, '6', 'data.bin', 'application/octet-stream', 50, 'file', 'data.bin');
+             ALTER TABLE account DROP COLUMN correspondents_accepted;
              PRAGMA user_version = 20;",
         )
         .unwrap();
@@ -374,12 +375,13 @@ fn version_18_folds_again_the_decomposed_names() {
             ["PV sign\u{65}\u{301}.pdf", "pv sign\u{65}\u{301}.pdf"],
         )
         .unwrap();
-        // What versions 19 and 20 added goes too: the database is version
+        // What versions 19, 20 and 22 added goes too: the database is version
         // 17's.
         conn.execute_batch(
             "DROP TABLE own_address; ALTER TABLE thread DROP COLUMN last_is_mine;
              DROP INDEX idx_thread_custom_subject;
              ALTER TABLE thread DROP COLUMN custom_subject_norm; ALTER TABLE thread DROP COLUMN custom_subject;
+             ALTER TABLE account DROP COLUMN correspondents_accepted;
              PRAGMA user_version = 17;",
         )
         .unwrap();
@@ -395,5 +397,29 @@ fn version_18_folds_again_the_decomposed_names() {
         .collect();
     assert_eq!(norms, ["pv signe.pdf", "devis.pdf"]);
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+}
+
+/// Version 22 adds `account.correspondents_accepted` (default 0) so Settings
+/// only offers the one-time correspondents action when it has not run yet.
+#[test]
+fn version_22_adds_correspondents_accepted_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v21.db");
+    version_1(&path);
+    drop(Store::open(&path).unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE account DROP COLUMN correspondents_accepted;
+             PRAGMA user_version = 21;",
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let rows = store.list_account_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].correspondents_accepted, "existing accounts start at 0");
+    let version: i64 = store.conn().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(version, SCHEMA_VERSION);
 }

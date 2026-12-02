@@ -3450,6 +3450,12 @@ pub struct AccountView {
     /// edited (display name, key, active state) via `update_account`.
     #[serde(default)]
     pub in_config: bool,
+    /// Whether the recipients of this account's Sent folder have already been
+    /// accepted into the Inbox (initial setup, activation, mbox import, or
+    /// `accept_correspondents`). Settings only shows the one-time button while
+    /// this is `false`.
+    #[serde(default)]
+    pub correspondents_accepted: bool,
 }
 
 /// Params of `set_password`. The password is never logged nor stored

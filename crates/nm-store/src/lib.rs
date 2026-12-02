@@ -142,7 +142,11 @@ pub use rusqlite;
 /// 21: `attachment.kind` computed again: every category now has its
 ///     extensions (a `.docx` sent as `application/octet-stream` was a plain
 ///     file), and an HTML file is a text by its name as by its type.
-pub const SCHEMA_VERSION: i64 = 21;
+/// 22: `account.correspondents_accepted`: remembers whether the recipients of
+///     Sent have already been accepted into the Inbox (initial setup,
+///     activation, mbox import, or Settings button), so the one-time button
+///     in Settings is only shown when it has not been done yet.
+pub const SCHEMA_VERSION: i64 = 22;
 
 /// Full text of the schema, at the latest version. `include_str!` reads the
 /// file at compile time and embeds it in the binary as a `&'static str`; the
@@ -878,6 +882,9 @@ fn check_schema(conn: &Connection, version: i64) -> Result<()> {
     }
     if version >= 16 {
         checks.push(("SELECT login_limit, login_blocked_at, login_pause_until, login_ok_at FROM account", "account.login_limit"));
+    }
+    if version >= 22 {
+        checks.push(("SELECT correspondents_accepted FROM account", "account.correspondents_accepted"));
     }
     if version >= 13 {
         checks.push(("SELECT prompt_hash, billed FROM ai_run", "ai_run"));

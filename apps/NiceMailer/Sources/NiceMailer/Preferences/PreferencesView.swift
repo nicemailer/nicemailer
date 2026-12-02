@@ -366,6 +366,7 @@ private struct AccountDetail: View {
         oauth.onDone = reload
         _oauthEdit = State(initialValue: oauth)
         let corr = AccountCorrespondents(client: client, key: account.key)
+        corr.onDone = reload
         _correspondentsEdit = State(initialValue: corr)
     }
 
@@ -374,10 +375,18 @@ private struct AccountDetail: View {
     /// none either: it signs in again in the browser.
     private var takesPassword: Bool { account.signIn == .password }
 
-    /// An active (non-read-only, enabled) account can run the Sent
-    /// correspondents step at any time from its page. Read-only accounts
-    /// offer it inside their "Organize…" activation screen instead.
-    private var canAcceptCorrespondents: Bool { !account.isReadOnly && account.enabled }
+    /// An active (non-read-only, enabled) account offers the one-time
+    /// Correspondents button only when Sent correspondents have not been
+    /// accepted yet. Right after the user clicks it, the section stays
+    /// visible without the button to display the green confirmation message
+    /// until the user leaves the account's page.
+    private var canAcceptCorrespondents: Bool {
+        !account.isReadOnly && account.enabled && !account.isCorrespondentsAccepted
+    }
+
+    private var showCorrespondentsSection: Bool {
+        canAcceptCorrespondents || (!account.isReadOnly && account.enabled && correspondentsEdit.done != nil)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -410,8 +419,8 @@ private struct AccountDetail: View {
                     } header: {
                         Text(L("Only looked at"))
                     }
-                } else if canAcceptCorrespondents {
-                    CorrespondentsSection(edit: correspondentsEdit)
+                } else if showCorrespondentsSection {
+                    CorrespondentsSection(edit: correspondentsEdit, showButton: canAcceptCorrespondents)
                 }
             }
             .formStyle(.grouped)
@@ -423,7 +432,7 @@ private struct AccountDetail: View {
         .onAppear {
             if account.isInConfig { UIScript.preferencesSettingsShown(settingsEdit) }
             if takesPassword { UIScript.preferencesPasswordShown(passwordEdit) }
-            if canAcceptCorrespondents { UIScript.preferencesCorrespondentsShown(correspondentsEdit) }
+            if showCorrespondentsSection { UIScript.preferencesCorrespondentsShown(correspondentsEdit) }
         }
         .onChange(of: account) { _, updated in
             settingsEdit.sync(from: updated)
@@ -432,7 +441,9 @@ private struct AccountDetail: View {
             correspondentsEdit.key = updated.key
             if updated.isInConfig { UIScript.preferencesSettingsShown(settingsEdit) }
             if updated.signIn == .password { UIScript.preferencesPasswordShown(passwordEdit) }
-            if !updated.isReadOnly && updated.enabled { UIScript.preferencesCorrespondentsShown(correspondentsEdit) }
+            if !updated.isReadOnly && updated.enabled && (!updated.isCorrespondentsAccepted || correspondentsEdit.done != nil) {
+                UIScript.preferencesCorrespondentsShown(correspondentsEdit)
+            }
         }
     }
 
@@ -621,12 +632,17 @@ private struct PasswordSection: View {
 /// unchecked during setup or activation.
 private struct CorrespondentsSection: View {
     @Bindable var edit: AccountCorrespondents
+    /// False once `account.correspondents_accepted` is true: keeps the green
+    /// summary visible right after clicking without offering the button again.
+    let showButton: Bool
 
     var body: some View {
         Section {
-            Button(L("Accept people I have written to")) { Task { await edit.run() } }
-                .disabled(edit.busy != nil)
-                .uiTarget("prefs-accept-correspondents")
+            if showButton {
+                Button(L("Accept people I have written to")) { Task { await edit.run() } }
+                    .disabled(edit.busy != nil)
+                    .uiTarget("prefs-accept-correspondents")
+            }
             if let busy = edit.busy {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)

@@ -905,6 +905,19 @@ struct AccountOAuthTests {
 /// (`AccountCorrespondents`, `docs/accounts.md`).
 @MainActor
 struct AccountCorrespondentsTests {
+    @Test func accountInfoDecodesCorrespondentsAcceptedFlag() throws {
+        let decode = { (r: [String: Any]) in
+            try CoreClient.decoder.decode(AccountInfo.self, from: JSONSerialization.data(withJSONObject: r))
+        }
+        var row: [String: Any] = ["id": 1, "key": "perso", "kind": "imap", "email": "me@example.org",
+                                  "display_name": NSNull(), "enabled": true, "error": NSNull(), "position": 0]
+        #expect(try !decode(row).isCorrespondentsAccepted, "missing flag defaults to false")
+        row["correspondents_accepted"] = false
+        #expect(try !decode(row).isCorrespondentsAccepted)
+        row["correspondents_accepted"] = true
+        #expect(try decode(row).isCorrespondentsAccepted)
+    }
+
     @Test func summaryNamesNewlyAcceptedAlreadyDecidedOrNone() {
         #expect(AccountCorrespondents.summary(.init(correspondents: 1, total: 1))
             == L("%lld correspondents now arrive straight in the Inbox.", 1))

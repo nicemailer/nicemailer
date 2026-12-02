@@ -56,15 +56,44 @@ fn accept_correspondents_accepts_sent_recipients_idempotently_and_refuses_mcp() 
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 
-    // First call: both Alice and Bob receive `inbox` (own address and stranger excluded).
+    // Before running `accept_correspondents`, the account flag is false.
+    let before = c.call(method::LIST_ACCOUNTS, json!({})).unwrap();
+    assert_eq!(before["items"][0]["correspondents_accepted"], false);
+
+    // First call: both Alice and Bob receive `inbox` (own address and stranger excluded),
+    // and the account is marked `correspondents_accepted = true`.
     let first = c.call(method::ACCEPT_CORRESPONDENTS, json!({ "account": "old" })).unwrap();
     assert_eq!(first["correspondents"], 2);
     assert_eq!(first["total"], 2);
+    let after = c.call(method::LIST_ACCOUNTS, json!({})).unwrap();
+    assert_eq!(after["items"][0]["correspondents_accepted"], true);
 
     // Second call: idempotent (both already have decisions).
     let second = c.call(method::ACCEPT_CORRESPONDENTS, json!({ "account": "old" })).unwrap();
     assert_eq!(second["correspondents"], 0);
     assert_eq!(second["total"], 2);
+
+    // An import with `mark_correspondents: true` marks the account right away.
+    c.call(
+        method::IMPORT_MBOX,
+        json!({
+            "path": mbox.to_string_lossy(),
+            "account": "imported_yes",
+            "address": "me@example.org",
+            "mark_correspondents": true,
+        }),
+    )
+    .unwrap();
+    loop {
+        let st = c.call(method::IMPORT_STATUS, json!({})).unwrap();
+        if st["running"] == false {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let accounts = c.call(method::LIST_ACCOUNTS, json!({})).unwrap();
+    let imported_yes = accounts["items"].as_array().unwrap().iter().find(|a| a["key"] == "imported_yes").unwrap();
+    assert_eq!(imported_yes["correspondents_accepted"], true);
 
     // Unknown account: NOT_FOUND.
     let err = c.call(method::ACCEPT_CORRESPONDENTS, json!({ "account": "missing" })).unwrap_err();

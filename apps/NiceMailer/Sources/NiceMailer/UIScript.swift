@@ -1762,6 +1762,11 @@ private final class Runner {
             let st = !a.enabled ? "inactive" : (a.shownError != nil ? "error" : "active")
             return "\(a.key):\(st)"
         }.joined(separator: ",")
+        let selectedAccount: AccountInfo? = {
+            if case .account(let id) = list.selection { return list.items.first { $0.id == id } }
+            return nil
+        }()
+        let correspondentsOffered = selectedAccount.map { !$0.isReadOnly && $0.enabled && !$0.isCorrespondentsAccepted } ?? false
         let accounts: [String: String] = [
             "prefs_accounts": list.items.map(\.key).joined(separator: ","),
             "prefs_account_states": accountStates,
@@ -1810,6 +1815,7 @@ private final class Runner {
             "account_edit_saved": settings?.saved ?? "",
             "account_edit_error": settings?.error ?? "",
             "correspondents_account": corr?.key ?? "",
+            "correspondents_offered": "\(correspondentsOffered)",
             "correspondents_done": corr?.done ?? "",
             "correspondents_error": corr?.error ?? "",
         ]

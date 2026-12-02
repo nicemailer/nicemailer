@@ -337,6 +337,7 @@ impl Engine {
                     read_only: active.is_some_and(|a| a.read_only),
                     auth: active.map(|a| auth_str(a.auth)).or_else(|| inactive.map(|a| auth_str(a.auth))),
                     in_config: active.is_some() || inactive.is_some(),
+                    correspondents_accepted: row.correspondents_accepted,
                     key: row.config_key,
                     kind: row.kind,
                 }

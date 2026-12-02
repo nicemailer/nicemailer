@@ -79,7 +79,12 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
 
     private func acceptCorrespondents(_ p: [String: Any]) -> [String: Any] {
         let key = p["account"] as? String ?? ""
-        let first = lock.withLock { correspondentsAccepted.insert(key).inserted }
+        let first = lock.withLock {
+            if let i = added.firstIndex(where: { $0["key"] as? String == key }) {
+                added[i]["correspondents_accepted"] = true
+            }
+            return correspondentsAccepted.insert(key).inserted
+        }
         return ["correspondents": first ? 12 : 0, "total": 12]
     }
 
@@ -265,6 +270,7 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
                 "read_only": p["read_only"] as? Bool ?? false,
                 "auth": p["oauth"] != nil ? "oauth2" : "password",
                 "in_config": true,
+                "correspondents_accepted": p["correspondents"] as? Bool ?? true,
             ])
             return id
         }
@@ -300,6 +306,9 @@ extension UIScriptSetupCore {
             return path.flatMap { existing.contains($0) ? nil : $0 }
         }
         setReadOnly(at: i, false)
+        if p["correspondents"] as? Bool ?? true {
+            lock.withLock { added[i]["correspondents_accepted"] = true }
+        }
         return ["created": created, "roles": p["roles"] ?? [String: String](), "correspondents": 0,
                 "archive_queued": p["archive_read_before"] != nil || p["archive_unread_before"] != nil]
     }
@@ -325,7 +334,8 @@ private struct AccountInfoListJSON: Decodable {
             let a = try AccountInfo(from: decoder)
             json = ["id": a.id, "key": a.key, "kind": a.kind, "email": a.email ?? NSNull(), "display_name": a.displayName ?? NSNull(),
                     "enabled": a.enabled, "error": a.error ?? NSNull(), "position": a.position, "read_only": a.isReadOnly,
-                    "auth": a.auth ?? NSNull(), "in_config": a.isInConfig]
+                    "auth": a.auth ?? NSNull(), "in_config": a.isInConfig,
+                    "correspondents_accepted": a.isCorrespondentsAccepted]
         }
     }
 }

@@ -194,6 +194,13 @@ struct AccountInfo: Decodable, Identifiable, Equatable {
 
     var isInConfig: Bool { inConfig ?? (kind == "imap" && enabled) }
 
+    /// Whether Sent correspondents have already been accepted into the Inbox
+    /// for this account (`account.correspondents_accepted`). Absent from an
+    /// older core (`nil`: treated as `false`).
+    var correspondentsAccepted: Bool? = nil
+
+    var isCorrespondentsAccepted: Bool { correspondentsAccepted == true }
+
     /// The account's error in the user's language (`CoreReason`).
     var shownError: String? { CoreReason.text(why: why?.values, message: error) }
 

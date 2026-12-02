@@ -168,4 +168,7 @@ fn sent_recipients_of_reads_local_sent_excluding_own_and_preserves_decisions() {
     assert_eq!(s.add_correspondents(&recipients, &own).unwrap(), 0, "idempotent on second run");
     assert_eq!(count(&s, "SELECT count(*) FROM address WHERE addr = 'alice@example.com' AND screening_target = 'inbox'"), 1);
     assert_eq!(count(&s, "SELECT count(*) FROM address WHERE addr = 'bob@example.com' AND screening_target = 'newsletter'"), 1);
+    assert!(!s.list_account_rows().unwrap()[0].correspondents_accepted);
+    s.mark_correspondents_accepted(id).unwrap();
+    assert!(s.list_account_rows().unwrap()[0].correspondents_accepted);
 }

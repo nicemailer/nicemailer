@@ -157,6 +157,14 @@ impl Store {
         Ok(n)
     }
 
+    /// Marks that Sent correspondents have been accepted into the Inbox for
+    /// `account_id` (`schema.sql`, version 22), so Settings no longer offers
+    /// the one-time action for this account.
+    pub fn mark_correspondents_accepted(&mut self, account_id: i64) -> Result<()> {
+        self.conn.execute("UPDATE account SET correspondents_accepted = 1 WHERE id = ?1", [account_id])?;
+        Ok(())
+    }
+
     /// Path of the folder assigned the `sent` role for `account_id`, if any.
     pub fn sent_folder_path(&self, account_id: i64) -> Result<Option<String>> {
         Ok(self

@@ -612,6 +612,7 @@ impl Writer {
                     [id],
                 )?;
             }
+            tx.execute("UPDATE account SET correspondents_accepted = 1 WHERE id = ?1", [acc.id])?;
             self.report.correspondents = ids.len() as u64;
         }
 

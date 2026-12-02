@@ -320,12 +320,16 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
     });
     let key = p.key.clone();
     let own2 = own.clone();
+    let mark_correspondents = p.correspondents;
     let (account_id, correspondents) = with_store(core, move |st| {
         let id = st.prepare_imap_account(&key, source)?;
         st.set_folder_roles(id, &assignments, source)?;
         let inbox: i64 = st.conn().query_row("SELECT id FROM folder WHERE account_id = ?1 AND role = 'inbox'", [id], |r| r.get(0))?;
         st.set_screening_start(inbox, boundary)?;
         let n = st.add_correspondents(&recipients, &own2)?;
+        if mark_correspondents {
+            st.mark_correspondents_accepted(id)?;
+        }
         if let Some(c) = &archive {
             st.queue_initial_archive(id, c, source)?;
         }
@@ -559,12 +563,16 @@ pub async fn activate_account(core: &Arc<Core>, p: ActivateAccountParams, source
         batch_size: account.import.batch_size as u32,
     });
     let core2 = core.clone();
+    let mark_correspondents = p.correspondents;
     let correspondents = with_store(core, move |st| {
         let changes = st.set_folder_roles(id, &assignments, source)?;
         core2.events.lock().unwrap().emit(&changes);
         let inbox: i64 = st.conn().query_row("SELECT id FROM folder WHERE account_id = ?1 AND role = 'inbox'", [id], |r| r.get(0))?;
         st.reset_screening_start(inbox, boundary)?;
         let n = st.add_correspondents(&recipients, &own)?;
+        if mark_correspondents {
+            st.mark_correspondents_accepted(id)?;
+        }
         if let Some(c) = &archive {
             st.queue_initial_archive(id, c, source)?;
         }
@@ -676,7 +684,7 @@ pub async fn accept_correspondents(core: &Arc<Core>, p: AcceptCorrespondentsPara
                 .map_err(imap_failure)?
         };
 
-        return with_store(core, move |st| {
+        let result = with_store(core, move |st| {
             let mut all: BTreeSet<String> = imap_recipients.into_iter().collect();
             for addr in st.sent_recipients_of(id, &own)? {
                 all.insert(addr);
@@ -684,9 +692,12 @@ pub async fn accept_correspondents(core: &Arc<Core>, p: AcceptCorrespondentsPara
             let list: Vec<String> = all.into_iter().collect();
             let total = list.len() as u64;
             let correspondents = st.add_correspondents(&list, &own)?;
+            st.mark_correspondents_accepted(id)?;
             Ok(AcceptCorrespondentsResult { correspondents, total })
         })
-        .await;
+        .await?;
+        core.events.lock().unwrap().push(nm_api::Event::AccountChanged { account_id: id });
+        return Ok(result);
     }
 
     // Case 2: an archive account (mbox import, stored locally with no server).
@@ -699,10 +710,17 @@ pub async fn accept_correspondents(core: &Arc<Core>, p: AcceptCorrespondentsPara
         let list = st.sent_recipients_of(id, &own)?;
         let total = list.len() as u64;
         let correspondents = st.add_correspondents(&list, &own)?;
-        Ok(Some(AcceptCorrespondentsResult { correspondents, total }))
+        st.mark_correspondents_accepted(id)?;
+        Ok(Some((id, AcceptCorrespondentsResult { correspondents, total })))
     })
     .await?;
-    res.ok_or_else(|| RpcError::new(error_code::NOT_FOUND, reason::ACCOUNT_UNKNOWN.with("account", p.account.as_str())))
+    match res {
+        Some((id, result)) => {
+            core.events.lock().unwrap().push(nm_api::Event::AccountChanged { account_id: id });
+            Ok(result)
+        }
+        None => Err(RpcError::new(error_code::NOT_FOUND, reason::ACCOUNT_UNKNOWN.with("account", p.account.as_str()))),
+    }
 }
 
 /// `rename_account`: the database, the Keychain, then the file: the file

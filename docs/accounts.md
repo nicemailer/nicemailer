@@ -162,7 +162,7 @@ Selecting an account shows four blocks:
 1. **Address**: read-only email address, plus any connection error.
 2. **Account settings** (`update_account`, also `nicemailer account set <key> [--name …] [--rename …] [--active | --inactive]`): editable **Name shown in "From"**, **Account name in the accounts list** (its key in `accounts.toml`), and **State** (**Active** / **Inactive** radio buttons). Changes are written atomically to `accounts.toml`; setting an account inactive comments out its `[accounts.<key>.imap]` and `[accounts.<key>.smtp]` sections and stops synchronization while keeping its mail readable, and setting it active uncomments them again.
 3. **Password** (or **Microsoft sign-in** for OAuth2 accounts): for a password account, shows only a **Change password** button until clicked, which then reveals the new-password field and **Save** button.
-4. **Correspondents** (or **Only looked at** / **Organize…** for a read-only account): lets you run **Accept people I have written to** on demand.
+4. **Correspondents** (or **Only looked at** / **Organize…** for a read-only account): shown only when Sent correspondents have not yet been accepted for this account (`account.correspondents_accepted = 0`), letting you run **Accept people I have written to** once.
 
 Changing an account's servers or removing it is still done with the CLI. If the core refused `config.toml` or `accounts.toml` (`specifications/configuration.md`, section 4), a red banner at the top of the Accounts pane (and in the main window's bar) names the file, line and error until the file is fixed.
 
@@ -196,7 +196,7 @@ A section that appears is scrolled into view, and the cursor goes to the field a
 
 **Organizing an account only looked at.** Its page says what looking means and has **Organize…**: the same "On the server" (without the choice to look only), with the import screen when the Inbox is above the thresholds, read by `prepare_activation`; **Organize** applies it (`activate_account`), **Cancel** goes back. Once done, the page says what happens next and the list no longer says "Only looked at".
 
-**Accepting Sent correspondents later.** Once an account is active (and for archive accounts), its page has a **Correspondents** section with **Accept people I have written to** (`accept_correspondents`, also available as `nicemailer account correspondents <key>`). If the correspondents option was unchecked during setup or activation, clicking it reads the recipients of `Sent` and gives `inbox` to every address that has no decision yet (existing decisions and removed decisions are never changed).
+**Accepting Sent correspondents later.** Once an account is active (and for archive accounts), its page shows a **Correspondents** section with **Accept people I have written to** (`accept_correspondents`, also available as `nicemailer account correspondents <key>`) only if the step has not been performed yet (`account.correspondents_accepted = 0` — for example when the correspondents option was unchecked during setup, activation or mbox import). Clicking it reads the recipients of `Sent`, gives `inbox` to every address that has no decision yet (existing decisions and removed decisions are never changed), records `correspondents_accepted = 1` on the account, and hides the button afterwards.
 
 Only the app, the TUI and the CLI may call these methods (error `1007`): an agent cannot add an account.
 

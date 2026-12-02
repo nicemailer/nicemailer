@@ -51,6 +51,7 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             18 => to_19(&tx)?,
             19 => to_20(&tx)?,
             20 => to_21(&tx)?,
+            21 => to_22(&tx)?,
             _ => unreachable!("aucune migration depuis la version {version}"),
         }
         version += 1;
@@ -569,6 +570,17 @@ fn to_21(conn: &Connection) -> Result<()> {
             update.execute(params![id, kind])?;
         }
     }
+    Ok(())
+}
+
+/// Version 22: remembers whether an account's Sent correspondents have
+/// already been accepted into the Inbox (`import-initial.md`, section 4),
+/// so Settings only offers the one-time action when it has not run yet.
+/// One column at the end of `account` (a handful of rows): instant.
+fn to_22(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE account ADD COLUMN correspondents_accepted INTEGER NOT NULL DEFAULT 0 CHECK (correspondents_accepted IN (0,1));",
+    )?;
     Ok(())
 }
 

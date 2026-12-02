@@ -33,7 +33,7 @@ PRAGMA temp_store = MEMORY;
 -- Une base existante est mise à jour par les migrations du noyau
 -- (crates/nm-store/src/migrations.rs) ; ce fichier crée directement la
 -- dernière version.
-PRAGMA user_version = 21;   -- migrations : comparer à la version attendue au démarrage
+PRAGMA user_version = 22;   -- migrations : comparer à la version attendue au démarrage
 
 -- ------------------------------------------------------------
 -- Comptes : état seulement. Les paramètres (adresse, serveurs, identifiants,
@@ -83,7 +83,12 @@ CREATE TABLE account (
     login_pause_until INTEGER,   -- aucune connexion avant cette date
     -- (version 16) Dernier login réussi : un mot de passe refusé après un
     -- login réussi est plus sûrement un blocage qu'un mot de passe faux.
-    login_ok_at       INTEGER
+    login_ok_at       INTEGER,
+    -- (version 22) Les destinataires des mails envoyés ont déjà été acceptés
+    -- dans la boîte de réception (import-initial.md, section 4) : 1 si fait
+    -- au setup initial, à l'activation, à l'import mbox ou depuis les
+    -- Réglages ; 0 sinon (le bouton des Réglages n'est proposé qu'une fois).
+    correspondents_accepted INTEGER NOT NULL DEFAULT 0 CHECK (correspondents_accepted IN (0,1))
 ) STRICT;
 
 -- ------------------------------------------------------------

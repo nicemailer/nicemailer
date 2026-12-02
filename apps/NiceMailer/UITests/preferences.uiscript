@@ -107,11 +107,15 @@ expect setup_created = Todo,Waiting,Newsletter,Paperwork,Quarantine,Banned
 expect setup_roles ~ deleted=Trash
 snap preferences-import
 click prefs:archive-unread right
+# Also uncheck correspondents so `known` can run the one-time action later
+# from its Settings page.
+click prefs:correspondents right
 click prefs:add
 expect setup_added ~ old mails are being archived
 expect setup_added !~ 17
 expect setup_calls ~ archive_read_before=2026-11-17
 expect setup_calls !~ archive_unread_before
+expect setup_calls ~ correspondents=false
 expect setup_calls ~ smtp=smtp.known.test:465 smtp_password=set
 expect prefs_accounts = perso,fixture,hosted,known
 
@@ -209,15 +213,9 @@ expect password_saved ~ Password saved
 expect password_set = false
 expect password_editing = false
 expect setup_calls ~ set_password account=look password=set
-# Once active, the account's page offers accepting Sent correspondents later
-# (in case the option was unchecked during setup or activation).
-expect correspondents_account = look
-click prefs:accept-correspondents
-expect setup_calls ~ accept_correspondents account=look
-expect correspondents_done = 12 correspondents now arrive straight in the Inbox.
-snap preferences-correspondents
-click prefs:accept-correspondents
-expect correspondents_done = All 12 correspondents already have a decision.
+# `look` already accepted Sent correspondents during setup/activation: the
+# one-time button is not offered on its page.
+expect correspondents_offered = false
 # Deactivating the account via Block 2 radio button updates the sidebar
 # indicator and hides sync-only blocks; reactivating restores them.
 click prefs:state-inactive
@@ -232,6 +230,22 @@ expect account_edit_active = true
 click prefs:save-account
 expect setup_calls ~ update_account account=look active=true
 expect prefs_account_states ~ look:active
+# `known` unchecked the correspondents option during setup: its page offers
+# the one-time button, which disappears once executed.
+click prefs:account-known
+expect prefs_selection = known
+expect correspondents_account = known
+expect correspondents_offered = true
+snap preferences-account-correspondents-offered
+click prefs:accept-correspondents
+expect setup_calls ~ accept_correspondents account=known
+expect correspondents_done = 12 correspondents now arrive straight in the Inbox.
+expect correspondents_offered = false
+snap preferences-correspondents
+# Leaving and coming back: the section is gone for good.
+click prefs:account-look
+click prefs:account-known
+expect correspondents_offered = false
 
 # Closed: the keys go back to the main window.
 preferences close
