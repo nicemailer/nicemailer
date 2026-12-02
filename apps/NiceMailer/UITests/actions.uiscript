@@ -29,14 +29,24 @@ key I
 expect selected_flagged = true
 key I
 expect selected_flagged = false
-# U marks read whatever the state; u toggles.
+# U marks read whatever the state without moving; u toggles and moves to the
+# next mail when a single mail is selected.
+expect selected = 2
 key U
+expect selected = 2
 expect selected_unread = 0
 key U
+expect selected = 2
 expect selected_unread = 0
 key u
+expect selected = 3
+key k
+expect selected = 2
 expect selected_unread > 0
-key U
+key u
+expect selected = 3
+key k
+expect selected = 2
 expect selected_unread = 0
 # ⌘A marks every mail of the list; Escape unmarks.
 key cmd-a
@@ -45,11 +55,15 @@ expect flash =
 snap all-marked
 # Grouped actions (`ui.md`, "Actions groupées"): one request for every
 # marked mail, all the rows changed at once. U makes them all read; then
-# u all unread (none is), U all read again; * all flagged, then not.
+# u all unread (none is) while keeping the multi-selection intact, U all
+# read again; * all flagged, then not.
 key U
 expect marked_unread = 0
+expect selected = 2
 key u
 expect marked_unread > 2
+expect marked_count > 2
+expect selected = 2
 key U
 expect marked_unread = 0
 key I

@@ -738,6 +738,14 @@ final class AppModel {
         if openThread?.id == id { openThread?.customSubject = title }
     }
 
+    /// Cancels any pending automatic mark-as-read on `ids` (in-flight delay
+    /// or `autoShown` grace rule): when the user explicitly changes read state
+    /// (`u` / `U`), moving to the next mail must not overwrite that choice.
+    func cancelAutoSeen(for ids: Set<Int>) {
+        if let id = selectedThreadId, ids.contains(id) { seenTask?.cancel() }
+        if let shown = autoShown, ids.contains(shown.id) { autoShown = nil }
+    }
+
     /// Where requests go: the socket connection, or a fake in tests.
     private var client: (any CoreCalling)?
     /// The socket connection itself, for its event stream and to close it.

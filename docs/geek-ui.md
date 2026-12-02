@@ -228,7 +228,7 @@ Actions apply to the **marked** mails if any (`J` / `K`), otherwise to the mail 
 | `ctrl-k` / `ctrl-j` | previous / next message of the conversation: the current one folds, the other unfolds and is scrolled to (`thread-display.md`) |
 | `ctrl-c` | sender of the current message: their card in Contacts, or their address copied when they are not in it (see "Senders in the address book") |
 | `ctrl-C` | mails of the sender of the current message, from every folder; Escape goes back |
-| `u` | read / unread: all the targets become read if one of them is unread, else all become unread |
+| `u` | read / unread: all the targets become read if one of them is unread, else all become unread; when a single mail is selected, also moves selection to the next mail (with several mails selected, keeps the selection) |
 | `U` | mark read, whatever the current state (a read mail stays read) |
 | `z` | undo the last move or decision, then the one before (see "Moves and decisions") |
 | ⌘U | unsubscribe from the list of the mail (see "Unsubscribing") |

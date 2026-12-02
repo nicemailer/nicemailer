@@ -111,10 +111,20 @@ extension AppModel {
     }
 
     /// Read / unread for the target threads (`u`): all become read if one of
-    /// them is unread, else all become unread.
+    /// them is unread, else all become unread. When a single mail is selected,
+    /// also advances selection to the next mail in the list; when several
+    /// mails are selected, keeps the selection untouched.
     func toggleSeenTargets() {
         let targets = targetThreads
+        guard !targets.isEmpty else { return }
         setSeen(targets.contains { $0.unreadCount > 0 }, of: targets)
+        if targets.count == 1 {
+            let id = targets[0].id
+            if !marked.isEmpty { marked = [] }
+            if let i = threads.firstIndex(where: { $0.id == id }) {
+                selectedThreadId = threads[min(threads.count - 1, i + 1)].id
+            }
+        }
     }
 
     /// Marks the target threads read (`U`), whatever their state: unlike `u`,
@@ -133,6 +143,7 @@ extension AppModel {
     private func setSeen(_ seen: Bool, of targets: [ThreadSummary]) {
         guard let client = core, !targets.isEmpty else { return }
         let ids = Set(targets.map(\.id))
+        cancelAutoSeen(for: ids)
         // Unread: every mail of the thread, as the core does.
         threads = threads.map { ids.contains($0.id) ? $0.with(unreadCount: seen ? 0 : $0.messageCount, isFlagged: $0.isFlagged) : $0 }
         Task {

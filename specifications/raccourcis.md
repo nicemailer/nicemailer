@@ -151,7 +151,7 @@ Ce tableau est l'inventaire des touches d'aujourd'hui. Il devient les valeurs pa
 | `d` | `mail.archive` | fait (archiver) |
 | `m` | `menu.move` | menu de déplacement |
 | `backspace` `del` | `mail.delete` | supprimer |
-| `u` | `mail.toggle_seen` | lu / non lu |
+| `u` | `mail.toggle_seen` | lu / non lu (et mail suivant si un seul mail est sélectionné) |
 | `U` | `mail.mark_seen` | marquer lu |
 | `I` | `mail.toggle_flag` | drapeau |
 | `t` | `picker.tag` | ajouter / retirer un tag |

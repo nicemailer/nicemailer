@@ -24,6 +24,7 @@ How to write it:
 
 - **Themes (Regular):** Restructured the Regular toolbar: the `;` menu title now keeps a constant width on the far left and stays a clickable menu button with a downward chevron on non-folder screens too (Contacts, Tags, Groups, Files, History), followed by Account, Filter and Show at a fixed position (with active filter chips placed after Show so the controls never shift), messages and sync progress in the center, and Quarantine displaying a dedicated button (SF Symbol + name) for every sorting target alongside AI on the right. In narrow windows, Regular switches all toolbar buttons cleanly to icons alone (with tooltips) without truncating labels, and every clickable toolbar control now highlights on hover and while its menu is open.
 - **Status bar:** In tall top bars (Regular and Clean), long compound messages (such as a move with a sender decision and undo hint) now break cleanly onto two lines, and simultaneous notices (such as an action message alongside a marked count) stack on two lines so both stay readable and leave more horizontal room for menu buttons. Whenever an action feedback message (move, send, undo…) is shown, it temporarily takes the place of persistent initial-import progress, which returns automatically once the feedback clears.
+- **Navigation:** Pressing `u` (read / unread) on a single selected mail now also advances to the next mail in the list; when multiple mails are selected, all of them toggle while keeping the selection intact.
 
 ### Fixed
 
