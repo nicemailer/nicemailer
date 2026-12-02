@@ -304,6 +304,55 @@ struct BarFitTests {
     }
 }
 
+/// How the toolbar of regular (`ToolbarLayout`, `themes.md`, section 6.1)
+/// groups its blocks: navigation (`account`, `attributes`, `view`) on the left
+/// right after the folder selector, actions (`move`, `save`, `ai`) on the
+/// right, and `?` at the far right end.
+struct ToolbarLayoutTests {
+    let regular = ["account", "folder", "attributes", "|", "view", "|", "move", "save", "ai", "->", "help"]
+
+    @Test func splitsNavigationLeftActionsRightAndHelpLast() {
+        let s = ToolbarLayout.split(regular) { _ in true }
+        #expect(s.left == ["account", "attributes", "view"])
+        #expect(s.right == ["move", "save", "ai"])
+        #expect(s.help)
+    }
+
+    @Test func inQuarantineMoveAndSaveLeaveAndAIStaysOnTheRight() {
+        let s = ToolbarLayout.split(regular) { !["move", "save"].contains($0) }
+        #expect(s.left == ["account", "attributes", "view"])
+        #expect(s.right == ["ai"])
+        #expect(s.help)
+    }
+
+    @Test func withASingleAccountAccountIsOmittedFromTheLeft() {
+        let s = ToolbarLayout.split(regular) { $0 != "account" }
+        #expect(s.left == ["attributes", "view"])
+        #expect(s.right == ["move", "save", "ai"])
+        #expect(s.help)
+    }
+
+    @Test func everyQuarantineTargetHasAnIconOfItsOwn() {
+        let roles = ["inbox", "newsletter", "paperwork", "junk", "banned", "deleted"]
+        let icons = roles.map(ToolbarLayout.targetIcon(for:))
+        #expect(icons.allSatisfy { !$0.isEmpty })
+        #expect(Set(icons).count == roles.count)
+        #expect(ToolbarLayout.targetIcon(for: "other") == "folder")
+    }
+}
+
+/// How the toolbar of regular fits a narrow window (`ToolbarFit`, `themes.md`,
+/// "Narrow windows"): either every button with its full label, or every button
+/// as its icon alone (never truncated text beside an icon).
+struct ToolbarFitTests {
+    @Test func fullShowsLabelsAndIconsShowsIconsAlone() {
+        #expect(ToolbarFit.allCases == [.full, .icons])
+        #expect(ToolbarFit.full.labels)
+        #expect(!ToolbarFit.icons.labels)
+        #expect(ToolbarFit.allCases.map(\.rawValue) == ["full", "icons"])
+    }
+}
+
 /// The size of the bar (`window.bar_size`): a proportion of the text size
 /// of the bar, as the three sizes of a Mac toolbar.
 @MainActor

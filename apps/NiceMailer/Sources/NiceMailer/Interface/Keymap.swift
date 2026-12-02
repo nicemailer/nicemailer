@@ -148,7 +148,6 @@ enum KeyAction: String, CaseIterable {
     case viewSortModified = "view.sort_modified"
     case viewToggleHtml = "view.toggle_html"
     case viewToggleRemoteImages = "view.toggle_remote_images"
-    case viewCycleStatusBar = "view.cycle_status_bar"
     case viewResetColumnsWidth = "view.reset_columns_width"
     case viewToggleListLayout = "view.toggle_list_layout"
     case viewChooseTheme = "view.choose_theme"
@@ -278,14 +277,14 @@ enum KeyAction: String, CaseIterable {
 
     /// The block of an action of the Display menu (`ui.md`, menu `v`):
     /// 0 the mail shown (text / HTML, remote images), 1 the columns, 2 the
-    /// presentation (the theme, the list, the status bar), 3 the sort.
+    /// presentation (the theme, the list, resetting column widths), 3 the sort.
     /// The menu leaves a gap where the block changes, whatever order
     /// `keymap.toml` gives the rows; `nil` for any other action.
     var viewBlock: Int? {
         switch self {
         case .viewToggleHtml, .viewToggleRemoteImages: 0
         case .viewOneColumn, .viewTwoColumns, .viewThreeColumns: 1
-        case .viewChooseTheme, .viewToggleListLayout, .viewCycleStatusBar, .viewResetColumnsWidth: 2
+        case .viewChooseTheme, .viewToggleListLayout, .viewResetColumnsWidth: 2
         case .viewSortReceived, .viewSortModified: 3
         default: nil
         }
@@ -406,7 +405,6 @@ enum KeyAction: String, CaseIterable {
         case .viewSortModified: return L("sort by modification date")
         case .viewToggleHtml: return L("text / HTML")
         case .viewToggleRemoteImages: return L("images: remote, attached images and PDFs")
-        case .viewCycleStatusBar: return L("status bar: bottom, top, hidden")
         case .viewResetColumnsWidth: return L("Reset columns width")
         case .viewToggleListLayout: return L("list: one line or three per mail")
         case .viewChooseTheme: return L("theme…")

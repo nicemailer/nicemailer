@@ -24,6 +24,59 @@ snap regular-list
 # The keys work as in every theme.
 key j
 expect selected = 1
+# Navigation buttons (Account, Filter, Show) stay aligned on the left, right
+# after the folder selector; actions (Move, Save, AI) and Help sit on the right.
+expect status_order = folder,account,attributes,v,m,s,ai,help
+expect status_fit = full
+expect status_folder_whole = true
+# Hovering a toolbar button or the folder selector highlights it.
+hover status:m
+expect toolbar_hovered = m
+snap regular-toolbar-hover
+hover status:folder
+expect toolbar_hovered = folder
+# Adding a filter chip places it after Show without moving Account, Filter or Show.
+key f
+type unread
+key ret
+expect filters = unread
+expect status_order = folder,account,attributes,v,m,s,ai,help
+key esc
+expect filters =
+# In Quarantine, Move and Save are replaced on the right by one pill button per
+# move target (with SF Symbol + name), followed by AI and Help.
+key ;
+key q
+expect folder = Quarantine
+expect status_targets = inbox,newsletter,paperwork,junk,banned,deleted
+expect status_fit = full
+hover status:target-inbox
+expect toolbar_hovered = target-inbox
+snap regular-quarantine-wide
+# Clicking a target button moves the mail just like its shortcut key.
+click status:target-deleted
+expect flash ~ moved to Deleted
+key z
+expect undo_count = 0
+# In a narrow window, Regular switches all buttons cleanly to icons alone
+# (no truncated letters beside icons) and never blocks the window from shrinking.
+resize 900x800
+wait 300
+expect status_fit = icons
+expect status_folder_whole = true
+snap regular-quarantine-narrow
+resize 760x800
+wait 300
+expect status_fit = icons
+expect status_folder_whole = true
+expect window_width < 800
+snap regular-quarantine-760
+resize 1400x900
+wait 300
+expect status_fit = full
+key ;
+key i
+expect folder = Inbox
 # A button of the toolbar opens its menu, under it.
 click status:m
 expect overlay ~ menu

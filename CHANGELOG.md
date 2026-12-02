@@ -20,9 +20,17 @@ How to write it:
 - **Layout:** In the three-column mail view (`v3`), drag the separator beside the folder list to resize the folder column; its width is remembered across launches, and `v r` resets it along with the mail list.
 - **Help:** **Help > NiceMailer Help** opens the online documentation in your default browser (in French when the app runs in French, in English otherwise).
 
+### Changed
+
+- **Themes (Regular):** Restructured the Regular toolbar: Account, Filter and Show now sit aligned on the left right after the folder selector (with active filter chips placed after Show so the controls never shift), messages and sync progress use the center space, and Quarantine displays a dedicated button (SF Symbol + name) for every sorting target alongside AI on the right. In narrow windows, Regular switches all toolbar buttons cleanly to icons alone (with tooltips) without truncating labels, and every clickable toolbar control now highlights on hover and while its menu is open.
+
 ### Fixed
 
 - **Reader:** In the HTML view, a mail wider than the theme's reading column (such as a 600 px newsletter in Clean) now widens its centered frame into the available reader space, and scales down to fit when the pane itself is narrower, instead of clipping on the right with a horizontal scrollbar.
+
+### Removed
+
+- **Status bar:** Removed the **Status bar: bottom, top, hidden** (`v s`) item from the Show menu and the `window.status_bar_position` theme setting; the status bar is now always at the top of the window.
 
 ## 0.3.1 — 2026-12-01
 

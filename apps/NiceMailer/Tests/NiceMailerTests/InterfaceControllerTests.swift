@@ -1548,7 +1548,7 @@ struct InterfaceControllerTests {
     /// block but the first.
     @Test func theDisplayMenuIsInFourBlocks() {
         let rows = controller.menuEntries(.view)
-        #expect(rows.map(\.key) == ["h", "i", "1", "2", "3", "t", "l", "s", "r", "c", "m"])
+        #expect(rows.map(\.key) == ["h", "i", "1", "2", "3", "t", "l", "r", "c", "m"])
         #expect(rows.filter(\.gapBefore).map(\.key) == ["1", "t", "c"])
     }
 
@@ -1559,7 +1559,8 @@ struct InterfaceControllerTests {
         let view = controller.menuEntries(.view)
         #expect(view.first { $0.key == "h" }?.label == C(L("text / HTML")))
         #expect(view.first { $0.key == "1" }?.label == C(L("one column")))
-        #expect(view.first { $0.key == "s" }?.label == C(L("status bar: bottom, top, hidden")))
+        #expect(view.first { $0.key == "l" }?.label == C(L("list: one line or three per mail")))
+        #expect(view.first { $0.key == "s" } == nil)
         let save = controller.menuEntries(.save)
         #expect(save.first { $0.key == "p" }?.label == C(L("as PDF")))
         #expect(save.first { $0.key == "c" }?.label == C(L("to clipboard")))
@@ -1571,21 +1572,21 @@ struct InterfaceControllerTests {
         // stay one block, set apart from the next.
         #expect(KeyAction.viewSortReceived.viewBlock == KeyAction.viewSortModified.viewBlock)
         #expect(KeyAction.viewToggleHtml.viewBlock != KeyAction.viewOneColumn.viewBlock)
-        #expect(KeyAction.viewChooseTheme.viewBlock == KeyAction.viewCycleStatusBar.viewBlock)
-        #expect(KeyAction.viewResetColumnsWidth.viewBlock == KeyAction.viewCycleStatusBar.viewBlock)
+        #expect(KeyAction.viewChooseTheme.viewBlock == KeyAction.viewToggleListLayout.viewBlock)
+        #expect(KeyAction.viewResetColumnsWidth.viewBlock == KeyAction.viewToggleListLayout.viewBlock)
         #expect(KeyAction.mailToggleFlag.viewBlock == nil)
     }
 
     @Test func theDisplayMenuChangesAndRemembersTheLayout() {
         press("v"); press("3")
         #expect(controller.columns == 3)
-        // At the top by default; `vs` hides it.
-        #expect(controller.statusPosition == .top)
+        // `v s` no longer exists: the status bar is always at the top.
         press("v"); press("s")
-        #expect(controller.statusPosition == .hidden)
+        #expect(controller.overlay == .none)
+        #expect(model.flash == L("No command %@%@", "v", "s"))
         // A new controller reads the remembered choices.
         let again = InterfaceController(model: model, defaults: defaults)
-        #expect(again.columns == 3 && again.statusPosition == .hidden)
+        #expect(again.columns == 3)
     }
 
     /// `v` `l` (`ui.md`, "Liste", "Deux présentations"): one line per
