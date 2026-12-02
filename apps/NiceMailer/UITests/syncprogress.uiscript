@@ -10,12 +10,18 @@ expect sync_line ~ Importing Inbox: 0 of 829
 event SyncProgress {"account_id": 1, "folder_id": 1, "stage": "headers", "done": 300, "total": 829}
 expect sync_line ~ Importing Inbox: 300 of 829
 expect sync_line ~  · Importing
+expect sync_shown = true
 snap sync-headers
-# A message of the bar does not hide it.
+# An action feedback message temporarily takes the place of the sync progress
+# (which stays active in the background), then the sync progress returns once
+# the message clears.
 key Z
 expect flash ~ Z
 expect sync_line ~ Importing Inbox: 300 of 829
+expect sync_shown = false
 key esc
+expect flash =
+expect sync_shown = true
 # The bodies start meanwhile: the headers stay first.
 event SyncProgress {"account_id": 1, "folder_id": null, "stage": "bodies", "done": 100, "total": 829}
 expect sync_line ~ Importing Inbox

@@ -41,6 +41,10 @@ enum UIScript {
     /// `account`, `attributes`, `v`, `m`, `s`, `ai`, `help`, `target-<role>`,
     /// `chip-<id>`), or empty when none is hovered.
     static var hoveredToolbar = ""
+    /// Baseline `toolbar_nav_x` recorded on first check in Regular, so a UI
+    /// script can verify Account, Filter and Show never shift across folders,
+    /// filter chips or status messages without hardcoding font pixel widths.
+    static var baselineToolbarNavX: (revision: Int, value: String)? = nil
     /// What the HTML reader shows (text, font loaded, font family), set
     /// when a page finishes loading.
     static var html: [String: String] = [:]
@@ -1390,16 +1394,47 @@ private final class Runner {
             // whether the name of the folder is drawn whole, not cut ("Qu…"):
             // its text is at least as wide as the name in the bar's font.
             "status_fit": UIScript.statusFit,
+            // How many lines the top bar's message area explicitly stacks
+            // (0, 1 or 2): 2 when a long compound message splits on ` · `, or
+            // when a primary message stacks above a secondary status (marked
+            // count, modified sort) in tall bars (`regular`, `clean`). Sync
+            // progress yields to an active feedback message (`sync_shown`).
+            "status_message_lines": {
+                let msg = StatusMessage.current(model: m, controller: c)?.text
+                let syncShown = StatusMessageLayout.showsSync(syncLine: m.syncLine, message: msg)
+                let secondary = syncShown || !m.marked.isEmpty || m.sort == "modified"
+                return "\(StatusMessageLayout.explicitLines(message: msg, hasSecondary: secondary, twoLines: Look.twoLineMessages))"
+            }(),
+            // Whether the background sync progress is currently visible in the
+            // top bar: `false` while an action feedback message takes its place.
+            "sync_shown": {
+                let msg = StatusMessage.current(model: m, controller: c)?.text
+                return StatusMessageLayout.showsSync(syncLine: m.syncLine, message: msg) ? "true" : "false"
+            }(),
             // The element of the Regular toolbar currently under the pointer
             // (`folder`, `account`, `attributes`, `v`, `m`, `s`, `ai`, `help`,
             // `target-<role>`, `chip-<id>`), empty when none is hovered.
             "toolbar_hovered": UIScript.hoveredToolbar,
             // Left edges of Account, Filter and Show in the bar, comma-separated
             // integer points: checks that the navigation controls stay at the
-            // same position on the left when chips or messages appear.
+            // same position on the left when chips, folders or messages change.
             "toolbar_nav_x": ["status-account", "status-attributes", "status-v"]
                 .compactMap { UIScript.frames[$0].map { "\(Int($0.minX.rounded()))" } }
                 .joined(separator: ","),
+            // Whether Account, Filter and Show are at the exact same horizontal
+            // positions as when first measured in this theme (`true` or diff).
+            "toolbar_nav_stable": {
+                let current = ["status-account", "status-attributes", "status-v"]
+                    .compactMap { UIScript.frames[$0].map { "\(Int($0.minX.rounded()))" } }
+                    .joined(separator: ",")
+                guard !current.isEmpty else { return "" }
+                let rev = ThemeStore.shared.revision
+                if let base = UIScript.baselineToolbarNavX, base.revision == rev {
+                    return base.value == current ? "true" : "false (\(base.value) vs \(current))"
+                }
+                UIScript.baselineToolbarNavX = (rev, current)
+                return "true"
+            }(),
             // The width of the window's content, in points: a bar that
             // cannot shrink holds the window wider than `resize` asks.
             "window_width": "\(Int((window?.contentView?.bounds.width ?? 0).rounded()))",
