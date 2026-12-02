@@ -304,6 +304,148 @@ struct BarFitTests {
     }
 }
 
+/// How the toolbar of regular (`ToolbarLayout`, `themes.md`, section 6.1)
+/// groups its blocks: navigation (`account`, `attributes`, `view`) on the left
+/// right after the folder selector, actions (`move`, `save`, `ai`) on the
+/// right, and `?` at the far right end.
+struct ToolbarLayoutTests {
+    let regular = ["account", "folder", "attributes", "|", "view", "|", "move", "save", "ai", "->", "help"]
+
+    @Test func splitsNavigationLeftActionsRightAndHelpLast() {
+        let s = ToolbarLayout.split(regular) { _ in true }
+        #expect(s.left == ["account", "attributes", "view"])
+        #expect(s.right == ["move", "save", "ai"])
+        #expect(s.help)
+    }
+
+    @Test func inQuarantineMoveAndSaveLeaveAndAIStaysOnTheRight() {
+        let s = ToolbarLayout.split(regular) { !["move", "save"].contains($0) }
+        #expect(s.left == ["account", "attributes", "view"])
+        #expect(s.right == ["ai"])
+        #expect(s.help)
+    }
+
+    @Test func withASingleAccountAccountIsOmittedFromTheLeft() {
+        let s = ToolbarLayout.split(regular) { $0 != "account" }
+        #expect(s.left == ["attributes", "view"])
+        #expect(s.right == ["move", "save", "ai"])
+        #expect(s.help)
+    }
+
+    @Test func everyQuarantineTargetHasAnIconOfItsOwn() {
+        let roles = ["inbox", "newsletter", "paperwork", "junk", "banned", "deleted"]
+        let icons = roles.map(ToolbarLayout.targetIcon(for:))
+        #expect(icons.allSatisfy { !$0.isEmpty })
+        #expect(Set(icons).count == roles.count)
+        #expect(ToolbarLayout.targetIcon(for: "other") == "folder")
+    }
+
+    @Test func titleSlotWidthIsConstantAndCoversEveryGotoTitle() {
+        let titles = ToolbarLayout.gotoTitles(names: .english)
+        // Includes workflow folders, virtual folders and non-folder panels.
+        #expect(titles.contains("Inbox"))
+        #expect(titles.contains("Quarantine"))
+        #expect(titles.contains("Everything"))
+        #expect(titles.contains(L("Contacts")))
+        #expect(titles.contains(L("Files")))
+        #expect(titles.contains(L("History")))
+        // Constant width based on the longest title, clamped to [min, max].
+        let w = ToolbarLayout.titleSlotWidth(
+            titles: ["Inbox", "Quarantine", "Files"],
+            measure: { CGFloat($0.count) * 8 },
+            chromeWidth: 26,
+            minWidth: 90,
+            maxWidth: 190
+        )
+        #expect(w == 106) // "Quarantine" (10 * 8 = 80) + 26
+        // Very short titles respect minWidth; very long custom names cap at maxWidth.
+        #expect(ToolbarLayout.titleSlotWidth(titles: ["Hi"], measure: { CGFloat($0.count) * 8 },
+                                             chromeWidth: 26, minWidth: 90, maxWidth: 190) == 90)
+        #expect(ToolbarLayout.titleSlotWidth(titles: [String(repeating: "a", count: 40)],
+                                             measure: { CGFloat($0.count) * 8 },
+                                             chromeWidth: 26, minWidth: 90, maxWidth: 190) == 190)
+    }
+}
+
+/// How the toolbar of regular fits a narrow window (`ToolbarFit`, `themes.md`,
+/// "Narrow windows"): either every button with its full label, or every button
+/// as its icon alone (never truncated text beside an icon).
+struct ToolbarFitTests {
+    @Test func fullShowsLabelsAndIconsShowsIconsAlone() {
+        #expect(ToolbarFit.allCases == [.full, .icons])
+        #expect(ToolbarFit.full.labels)
+        #expect(!ToolbarFit.icons.labels)
+        #expect(ToolbarFit.allCases.map(\.rawValue) == ["full", "icons"])
+    }
+}
+
+/// Two-line splitting and dual-message stacking in tall top bars
+/// (`StatusMessageLayout`, `Look.twoLineMessages`: `regular` and `clean`).
+struct StatusMessageLayoutTests {
+    @Test func moveWithDecisionBreaksBeforeNextMailsClause() {
+        let fr = "« Votre service Exemple évolue avec vos conseils… » déplacé dans Listes · les prochains mails de no-reply@example.com aussi · z : annuler"
+        let splitFr = StatusMessageLayout.lines(fr)
+        #expect(splitFr.first == "« Votre service Exemple évolue avec vos conseils… » déplacé dans Listes")
+        #expect(splitFr.second == "les prochains mails de no-reply@example.com aussi · z : annuler")
+
+        let en = "“Quarterly invoice summary” moved to Newsletter · next mails of news@example.org too · z: undo"
+        let splitEn = StatusMessageLayout.lines(en)
+        #expect(splitEn.first == "“Quarterly invoice summary” moved to Newsletter")
+        #expect(splitEn.second == "next mails of news@example.org too · z: undo")
+    }
+
+    @Test func moveWithDecisionAndFiledMailsKeepsActionOnFirstLine() {
+        let msg = "“Monthly report” moved to Paperwork · next mails of billing@example.org too · 4 other mails filed · z: undo"
+        let split = StatusMessageLayout.lines(msg)
+        #expect(split.first == "“Monthly report” moved to Paperwork")
+        #expect(split.second == "next mails of billing@example.org too · 4 other mails filed · z: undo")
+    }
+
+    @Test func shortCompoundMessageStaysOnOneLineWhenAlone() {
+        let split = StatusMessageLayout.lines("Sending in 5 s · z to cancel")
+        #expect(split.first == "Sending in 5 s · z to cancel")
+        #expect(split.second == nil)
+    }
+
+    @Test func longTwoClauseMessageSplitsAtSeparator() {
+        let msg = "AI: Newsletter (↩) · Promotional newsletter with unsubscribe link from example.org"
+        let split = StatusMessageLayout.lines(msg)
+        #expect(split.first == "AI: Newsletter (↩)")
+        #expect(split.second == "Promotional newsletter with unsubscribe link from example.org")
+    }
+
+    @Test func singleClauseMessageIsReturnedUnsplit() {
+        let msg = "“A long subject without any clause separator” moved to Archive"
+        let split = StatusMessageLayout.lines(msg)
+        #expect(split.first == msg)
+        #expect(split.second == nil)
+    }
+
+    @Test func explicitLineCountStacksTwoLinesForLongOrDualMessagesInTallBars() {
+        #expect(StatusMessageLayout.explicitLines(message: nil, hasSecondary: false, twoLines: true) == 0)
+        #expect(StatusMessageLayout.explicitLines(message: nil, hasSecondary: true, twoLines: true) == 1)
+        #expect(StatusMessageLayout.explicitLines(message: "Sending in 5 s · z to cancel", hasSecondary: false, twoLines: true) == 1)
+        // Two simultaneous messages (e.g. undo notice + background import): two lines in tall bars.
+        #expect(StatusMessageLayout.explicitLines(message: "Sending in 5 s · z to cancel", hasSecondary: true, twoLines: true) == 2)
+        // Compact bars (geek, minimal) stay single-line.
+        #expect(StatusMessageLayout.explicitLines(message: "Sending in 5 s · z to cancel", hasSecondary: true, twoLines: false) == 1)
+        // Long compound message alone splits onto two lines in tall bars only.
+        let longMove = "“Invoice” moved to Newsletter · next mails of news@example.org too · z: undo"
+        #expect(StatusMessageLayout.explicitLines(message: longMove, hasSecondary: false, twoLines: true) == 2)
+        #expect(StatusMessageLayout.explicitLines(message: longMove, hasSecondary: false, twoLines: false) == 1)
+    }
+
+    @Test func backgroundSyncYieldsToActionFeedbackAndReturnsOnceCleared() {
+        let sync = "perso · Importing Inbox: 300 of 829"
+        // Visible when no action feedback is shown.
+        #expect(StatusMessageLayout.showsSync(syncLine: sync, message: nil))
+        // Hidden while an action feedback message (move, send, undo…) is active.
+        #expect(!StatusMessageLayout.showsSync(syncLine: sync, message: "Sending in 5 s · z to cancel"))
+        // Not shown when no sync is running.
+        #expect(!StatusMessageLayout.showsSync(syncLine: nil, message: nil))
+    }
+}
+
 /// The size of the bar (`window.bar_size`): a proportion of the text size
 /// of the bar, as the three sizes of a Mac toolbar.
 @MainActor

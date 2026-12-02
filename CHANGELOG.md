@@ -21,9 +21,20 @@ How to write it:
 - **AI:** Besides Claude by its Claude Code subscription, the AI can use an API key of Anthropic, OpenAI (ChatGPT), Google (Gemini) or Mistral, a model run by Ollama on your Mac or your network, or any server that speaks OpenAI's format (LM Studio, OpenRouter…); the Settings list the models each one offers. ChatGPT and Gemini subscriptions through their CLIs stay unavailable (neither CLI can be run without tools yet).
 - **App:** NiceMailer > About NiceMailer shows the copyright and links to the website, nicemailer.org (its French pages when the app is in French), and to the licence, the GNU AGPL v3.
 
+### Changed
+
+- **Themes (Regular):** Restructured the Regular toolbar: the `;` menu title now keeps a constant width on the far left and stays a clickable menu button with a downward chevron on non-folder screens too (Contacts, Tags, Groups, Files, History), followed by Account, Filter and Show at a fixed position (with active filter chips placed after Show so the controls never shift), messages and sync progress in the center, and Quarantine displaying a dedicated button (SF Symbol + name) for every sorting target alongside AI on the right. In narrow windows, Regular switches all toolbar buttons cleanly to icons alone (with tooltips) without truncating labels, and every clickable toolbar control now highlights on hover and while its menu is open.
+- **Status bar:** In tall top bars (Regular and Clean), long compound messages (such as a move with a sender decision and undo hint) now break cleanly onto two lines, and simultaneous notices (such as an action message alongside a marked count) stack on two lines so both stay readable and leave more horizontal room for menu buttons. Whenever an action feedback message (move, send, undo…) is shown, it temporarily takes the place of persistent initial-import progress, which returns automatically once the feedback clears.
+- **Navigation:** Pressing `u` (read / unread) on a single selected mail now also advances to the next mail in the list; when multiple mails are selected, all of them toggle while keeping the selection intact.
+
 ### Fixed
 
 - **Reader:** A notice a company sends you twice, word for word but for a name or a date (the same bank statement for each of your companies), is no longer taken for a signature: the reader shows it in full, where only its first line was left.
+- **Reader:** A wide newsletter whose CSS forces `html { width: 100% !important }` (600–640 px templates) now also fits the HTML view, instead of clipping on the right with a horizontal scrollbar.
+
+### Removed
+
+- **Status bar:** Removed the **Status bar: bottom, top, hidden** (`v s`) item from the Show menu and the `window.status_bar_position` theme setting; the status bar is now always at the top of the window.
 
 ## 0.3.2 — 2026-12-02
 

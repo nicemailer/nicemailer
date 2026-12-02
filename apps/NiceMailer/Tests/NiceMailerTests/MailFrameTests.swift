@@ -266,6 +266,94 @@ struct MailFrameTests {
         #expect(narrowObj["docOverflow"] as? Bool == false)
     }
 
+    /// Real WebKit check for newsletters using the Cerberus/Mailchimp reset
+    /// `html, body { margin: 0 auto !important; padding: 0 !important;
+    /// height: 100% !important; width: 100% !important; }` (rewritten `:host,
+    /// .nm-body` by the core). Because `!important` rules on `:host` inside a
+    /// shadow root override light-DOM inline styles, `fitUserScript` must size
+    /// the frame through `:host(.nm-msg.nm-fitted)` inside the shadow tree:
+    /// - wide pane: expands centered to 640 px with zero horizontal overflow;
+    /// - intermediate pane (between 560 and 640 px): widens to the available
+    ///   pane width and scales down without right-edge clipping;
+    /// - white sheet (`.paper`): keeps its 8 px padding despite `:host { padding: 0 !important }`.
+    @Test func hostImportantResetDoesNotBlockFrameExpansionOrScaling() async throws {
+        let base = MailFrame.baseStyle(hiding: "")
+        let columnCSS = Look.readerColumnCSS(maxWidth: 560, vertical: 16)
+        let resetMail = """
+        <style>:host, .nm-body { margin: 0 auto !important; padding: 0 !important; height: 100% !important; width: 100% !important; }</style>
+        <table width="640" cellpadding="0" cellspacing="0" style="width:640px;margin:auto;border-collapse:collapse">
+        <tr><td style="width:640px;height:300px;vertical-align:bottom;text-align:right"><span class="probe-right probe-end">Bord droit</span></td></tr>
+        </table>
+        """
+        let page = "<html><head><style>\(columnCSS)</style></head><body><details open><summary>Reset</summary>\(MailFrame.wrap(resetMail, base: base))</details></body></html>"
+
+        let probe = """
+        (() => {
+          const host = document.querySelector('.nm-msg');
+          const body = host.shadowRoot.querySelector('.nm-body');
+          const hostR = host.getBoundingClientRect();
+          const endR = host.shadowRoot.querySelector('.probe-end').getBoundingClientRect();
+          const m = getComputedStyle(body).transform.match(/^matrix\\(([^,]+)/);
+          const scale = m ? Number(m[1]) : 1;
+          const cs = getComputedStyle(host);
+          return JSON.stringify({
+            hostW: Math.round(hostR.width),
+            hostLeft: Math.round(hostR.left),
+            hostRight: Math.round(window.innerWidth - hostR.right),
+            padL: parseFloat(cs.paddingLeft) || 0,
+            padR: parseFloat(cs.paddingRight) || 0,
+            overflowX: cs.overflowX,
+            scale: Math.round(scale * 100),
+            scaled: host.classList.contains('nm-scaled'),
+            rightInside: endR.right <= hostR.right + 1,
+            bottomInside: endR.bottom <= hostR.bottom + 1,
+            hostOverflow: host.scrollWidth > host.clientWidth + 1,
+            docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1
+          });
+        })()
+        """
+
+        // 1. Wide pane (900 px): expands centered to 640 px, unscaled, no overflow.
+        let view900 = try await load(page, width: 900, height: 600, fit: true)
+        let rawWide = try #require(try await view900.evaluateJavaScript(probe) as? String)
+        let wideObj = try #require(try JSONSerialization.jsonObject(with: Data(rawWide.utf8)) as? [String: Any])
+        #expect(wideObj["hostW"] as? Int == 640)
+        #expect(wideObj["hostLeft"] as? Int == 130)
+        #expect(wideObj["hostRight"] as? Int == 130)
+        #expect(wideObj["scale"] as? Int == 100)
+        #expect(wideObj["scaled"] as? Bool == false)
+        #expect(wideObj["rightInside"] as? Bool == true)
+        #expect(wideObj["hostOverflow"] as? Bool == false)
+        #expect(wideObj["docOverflow"] as? Bool == false)
+
+        // 2. Intermediate pane (624 px -> available 600 px, between clean's 560
+        //    column and the 640 px table): expands to 600 px and scales by 600/640.
+        let view624 = try await load(page, width: 624, height: 600, fit: true)
+        let rawMid = try #require(try await view624.evaluateJavaScript(probe) as? String)
+        let midObj = try #require(try JSONSerialization.jsonObject(with: Data(rawMid.utf8)) as? [String: Any])
+        #expect(midObj["hostW"] as? Int == 600)
+        #expect(midObj["scale"] as? Int == 94)
+        #expect(midObj["scaled"] as? Bool == true)
+        #expect(midObj["overflowX"] as? String == "hidden")
+        #expect(midObj["rightInside"] as? Bool == true)
+        #expect(midObj["bottomInside"] as? Bool == true)
+        #expect(midObj["docOverflow"] as? Bool == false)
+
+        // 3. White sheet (`.paper`): keeps its 8 px horizontal padding and
+        //    expands to 656 px (640 + 16) with zero overflow.
+        let paperPage = "<html><head><style>\(columnCSS)</style></head><body><details open><summary>Paper</summary>\(MailFrame.wrap(resetMail, base: base, sheet: true))</details></body></html>"
+        let viewPaper = try await load(paperPage, width: 900, height: 600, fit: true)
+        let rawPaper = try #require(try await viewPaper.evaluateJavaScript(probe) as? String)
+        let paperObj = try #require(try JSONSerialization.jsonObject(with: Data(rawPaper.utf8)) as? [String: Any])
+        #expect(paperObj["padL"] as? Double == 8)
+        #expect(paperObj["padR"] as? Double == 8)
+        #expect(paperObj["hostW"] as? Int == 656)
+        #expect(paperObj["scale"] as? Int == 100)
+        #expect(paperObj["rightInside"] as? Bool == true)
+        #expect(paperObj["hostOverflow"] as? Bool == false)
+        #expect(paperObj["docOverflow"] as? Bool == false)
+    }
+
     /// Loads `html` in a web view with JavaScript off, as the reader does.
     /// `fit`: install `MailFrame.fitUserScript()` in its content world, as
     /// `HTMLReader` does.

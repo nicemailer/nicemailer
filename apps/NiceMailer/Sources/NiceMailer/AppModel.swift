@@ -176,21 +176,17 @@ final class AppModel {
     var configTitleBar: String?
     /// The title bar of the window (`WindowChrome`): as `ui.title_bar`
     /// says while it is written, else as the theme says
-    /// (`window.title_bar`). `merged`, the buttons in the status bar, only
-    /// while the status bar is at the top: elsewhere there is nothing to
-    /// hold them, and the title bar is shown.
+    /// (`window.title_bar`). The status bar is always at the top of the
+    /// window, so `merged` always places the window buttons in it.
     var titleBarMode: WindowChrome.Mode {
         switch configTitleBar ?? theme.current.window.titleBar {
         case "hidden": .hidden
-        case "merged": statusBarAtTop ? .merged : .shown
+        case "merged": .merged
         default: .shown
         }
     }
     /// The title bar is hidden: the content goes up to the top edge.
     var titleBarHidden: Bool { titleBarMode == .hidden }
-    /// The status bar is at the top of the window (`InterfaceController`,
-    /// `statusPosition`): where `merged` puts the window's buttons.
-    var statusBarAtTop = true
     /// The keys of the geek theme: the defaults until the core answers, then
     /// those of `keymap.toml` (`keymap_get`, `docs/keymap.md`).
     var keymap: Keymap = .defaults
@@ -746,6 +742,14 @@ final class AppModel {
     /// here, because only this file may set `openThread`.
     func retitleOpenThread(_ id: Int, _ title: String?) {
         if openThread?.id == id { openThread?.customSubject = title }
+    }
+
+    /// Cancels any pending automatic mark-as-read on `ids` (in-flight delay
+    /// or `autoShown` grace rule): when the user explicitly changes read state
+    /// (`u` / `U`), moving to the next mail must not overwrite that choice.
+    func cancelAutoSeen(for ids: Set<Int>) {
+        if let id = selectedThreadId, ids.contains(id) { seenTask?.cancel() }
+        if let shown = autoShown, ids.contains(shown.id) { autoShown = nil }
     }
 
     /// Where requests go: the socket connection, or a fake in tests.

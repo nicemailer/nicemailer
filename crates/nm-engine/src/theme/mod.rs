@@ -553,7 +553,6 @@ pub fn view(resolved: &Resolved, dir: &Path, error: Option<&Problem>, warnings: 
         path: dir.display().to_string(),
         window: nm_api::ThemeWindow {
             bar_type: text(v, "window.bar_type"),
-            status_bar_position: text(v, "window.status_bar_position"),
             title_bar: text(v, "window.title_bar"),
             key_hints: boolean(v, "window.key_hints"),
             block_labels: boolean(v, "window.block_labels"),

@@ -101,6 +101,12 @@ enum Look {
         toolbar ? max(barHeight, 38) : max(barHeight, 28)
     }
 
+    /// Whether the top bar is tall enough to stack status messages on two
+    /// lines (`regular` at 44 pt and `clean` at 40 pt; `minimal` at 30 pt and
+    /// `geek` at 20 pt stay single-line). Both `bar_height` and the bar font
+    /// scale together, so checking the unscaled height holds at every text size.
+    static var twoLineMessages: Bool { theme.window.barHeight >= 36 }
+
     /// Height of a row of the menus and pickers (`layout.menu_row_height`),
     /// for a 12 pt text; nil: the height of its text (geek).
     static var menuRowHeight: CGFloat? {

@@ -5,7 +5,7 @@ import SwiftUI
 // Shared pieces of the interface (`ui.md`): the preferences, the
 // localization helper, the bundled font and the geek palette.
 
-/// Where the app keeps its preferences (columns, status bar…).
+/// Where the app keeps its preferences (columns, list layout…).
 ///
 /// In UI script mode (`UIScript`), a separate, emptied domain is used, so
 /// automated tests always start from the defaults and never change the

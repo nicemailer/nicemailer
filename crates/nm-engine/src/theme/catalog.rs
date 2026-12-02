@@ -117,10 +117,8 @@ pub const KEYS: &[Key] = &[
     // [window]: the window and its command (section 6.1).
     k("window", "bar_type", Kind::Choice(&["status_bar", "toolbar"]),
       "command of the window: a compact status bar, or a macOS toolbar whose buttons are the blocks"),
-    k("window", "status_bar_position", Kind::Choice(&["top", "bottom", "hidden"]),
-      "where the status bar starts; `v` moves it for the window"),
     k("window", "title_bar", Kind::Choice(&["shown", "hidden", "merged"]),
-      "merged: the red, yellow and green buttons in the status bar (at the top) or the toolbar"),
+      "merged: the red, yellow and green buttons in the status bar or the toolbar"),
     k("window", "key_hints", Kind::Bool, "the blocks remind their key; the keys work either way"),
     k("window", "block_labels", Kind::Bool,
       "the blocks of actions say their name (Display, Move, Save, AI…) beside their icon"),

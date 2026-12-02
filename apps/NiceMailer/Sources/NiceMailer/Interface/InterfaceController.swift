@@ -210,11 +210,6 @@ final class InterfaceController {
         case info
     }
 
-    /// Where the status bar is (`ui.md`: bottom, top or hidden).
-    enum StatusPosition: String, CaseIterable {
-        case bottom, top, hidden
-    }
-
     // MARK: - State
 
     let model: AppModel
@@ -294,12 +289,6 @@ final class InterfaceController {
     /// three columns, only after Return with one. The model needs it for
     /// its reading rules (`AppModel.readerVisible`).
     var readerVisible: Bool { columns != 1 || reading }
-    var statusPosition: StatusPosition {
-        didSet {
-            if !applyingTheme { defaults.set(statusPosition.rawValue, forKey: "geek.status") }
-            model.statusBarAtTop = statusPosition == .top
-        }
-    }
     /// How the list shows each mail: one line in columns, or three lines
     /// (`ListLayout`, `v` `l`). The theme's until the user chooses
     /// (`window.list_layout`: columns in geek, stacked in clean and
@@ -342,16 +331,13 @@ final class InterfaceController {
     @ObservationIgnored private var applyingTheme = false
 
     /// The layout of the theme now in effect (`window.default_columns`,
-    /// `status_bar_position`, `list_layout`), for what the user has not chosen: the theme
+    /// `list_layout`), for what the user has not chosen: the theme
     /// arrives from the core after the window opened.
     func applyThemeLayout() {
         let w = model.theme.current.window
         applyingTheme = true
         defer { applyingTheme = false }
         if defaults.object(forKey: "geek.columns") == nil, columns != w.defaultColumns { columns = w.defaultColumns }
-        if defaults.string(forKey: "geek.status") == nil, let p = StatusPosition(rawValue: w.statusBarPosition), statusPosition != p {
-            statusPosition = p
-        }
         if defaults.string(forKey: ListLayout.defaultsKey) == nil, let l = ListLayout(rawValue: w.listLayout), listLayout != l {
             listLayout = l
         }
@@ -781,16 +767,9 @@ final class InterfaceController {
         self.model = model
         self.defaults = defaults
         if let textSize { model.textSize = textSize }
-        // The layout chosen last, else the theme's (`window.default_columns`,
-        // `status_bar_position`).
+        // The layout chosen last, else the theme's (`window.default_columns`).
         let window = model.theme.current.window
         columns = defaults.object(forKey: "geek.columns") as? Int ?? window.defaultColumns
-        // At the top by default, under the title bar; with the title bar
-        // hidden (`ui.title_bar`), it takes its place, and moves the window.
-        let position = StatusPosition(rawValue: defaults.string(forKey: "geek.status") ?? "")
-            ?? StatusPosition(rawValue: window.statusBarPosition) ?? .top
-        statusPosition = position
-        model.statusBarAtTop = position == .top
         // The presentation chosen last, else the theme's; an unknown value
         // (a later version's) falls back to columns.
         listLayout = ListLayout(rawValue: defaults.string(forKey: ListLayout.defaultsKey) ?? "")
@@ -1184,7 +1163,6 @@ final class InterfaceController {
         case .viewSortModified: model.sort = "modified"
         case .viewToggleHtml: model.toggleBodyFormat()
         case .viewToggleRemoteImages: if model.toggleRemoteImages() == "images" { unfoldImageMessages() }
-        case .viewCycleStatusBar: cycleStatusBar()
         case .viewResetColumnsWidth: resetColumnsWidth()
         case .viewChooseTheme: openPicker(.themes)
         case .viewToggleListLayout:
@@ -1701,11 +1679,6 @@ final class InterfaceController {
     /// as `r` answers it; the latest when none was chosen.
     func exportPDF(_ kind: MailPDF.Kind, open: Bool = false) {
         model.exportPDF(kind, open: open, current: readerState.current)
-    }
-
-    private func cycleStatusBar() {
-        let all = StatusPosition.allCases
-        statusPosition = all[(all.firstIndex(of: statusPosition)! + 1) % all.count]
     }
 
     /// `v` `r` (`view.reset_columns_width`): the list column back to its

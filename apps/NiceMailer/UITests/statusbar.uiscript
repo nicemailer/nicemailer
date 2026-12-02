@@ -38,22 +38,13 @@ key ret
 expect account = fixture
 # Same role (Inbox) in the other account.
 expect folder = Inbox
-# The status bar is at the top by default; at the bottom first (v s twice:
-# top, hidden, bottom).
-expect status_position = top
-key v
-key s
-key v
-key s
-expect status_position = bottom
-# The ; menu: a click on the folder; folders of this account only. It drops
-# down on the left, from the folder block: just above the bar at the
-# bottom (window height 900, origin at the bottom).
+# The status bar is always at the top of the window. The ; menu (click on
+# the folder, folders of this account only) drops down under it, top left
+# (window height 900, origin at the bottom).
 click status:folder
 expect overlay = menu(NiceMailer.InterfaceController.Prefix.goto)
 expect menu_x < 400
-expect menu_y < 500
-snap folder-menu-bottom
+expect menu_y > 500
 key a
 expect folder = Archive
 # Back to "all", still in Archive: the archives of every account.
@@ -75,10 +66,7 @@ key @
 click picker:0
 expect account = all
 snap status-bar
-# With the status bar at the top, the menu drops down under it, top left.
-key v
-key s
-expect status_position = top
+# The ; menu drops down under the status bar, top left.
 key ;
 expect menu_x < 400
 expect menu_y > 500

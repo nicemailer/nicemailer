@@ -278,7 +278,6 @@ pub const ACTIONS: &[Action] = &[
     a("view.sort_modified", Mail),
     a("view.toggle_html", Mail),
     a("view.toggle_remote_images", Mail),
-    a("view.cycle_status_bar", Mail),
     a("view.reset_columns_width", Mail),
     a("view.toggle_list_layout", Mail),
     a("view.choose_theme", Mail),

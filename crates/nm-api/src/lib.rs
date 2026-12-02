@@ -3659,8 +3659,6 @@ pub struct ThemeView {
 pub struct ThemeWindow {
     /// `status_bar` or `toolbar`.
     pub bar_type: String,
-    /// `top`, `bottom` or `hidden`.
-    pub status_bar_position: String,
     /// `shown`, `hidden` or `merged`.
     pub title_bar: String,
     pub key_hints: bool,

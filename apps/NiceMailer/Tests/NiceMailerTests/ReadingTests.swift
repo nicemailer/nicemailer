@@ -324,11 +324,66 @@ struct ReadingTests {
         await pause()
         #expect(seenRequests.count == 1 && model.selectedThread?.unreadCount == 0)
         press("u")
-        #expect(await eventually { seenRequests.count == 2 && !seenRequests[1].1 })
+        #expect(await eventually { seenRequests.count == 2 && seenRequests[1] == (1, false) })
+        // `u` on a single mail moved the cursor to mail 2; come back to mail 1.
+        #expect(model.selectedThreadId == 2)
+        press("k")
+        #expect(model.selectedThreadId == 1)
         await refresh()
         // Unread again: U marks it read once more.
         press("U")
-        #expect(await eventually { seenRequests.count == 3 && seenRequests[2].1 })
+        #expect(await eventually { seenRequests.count == 3 && seenRequests[2] == (1, true) })
+    }
+
+    @Test func uTogglesSeenAndMovesToNextMailForSingleSelection() async {
+        // Mail 1 is unread and auto-selected. `u` marks it read and moves to mail 2.
+        #expect(model.selectedThreadId == 1 && model.selectedThread?.unreadCount ?? 0 > 0)
+        press("u")
+        #expect(model.selectedThreadId == 2)
+        #expect(model.threads.first { $0.id == 1 }?.unreadCount == 0)
+        #expect(await eventually { seenRequests.count == 1 && seenRequests[0] == (1, true) })
+
+        // Go back to mail 1 (now read), wait past `seenDelay`, and press `u` to
+        // mark it unread: moving to mail 2 must NOT re-mark mail 1 as read.
+        press("k")
+        #expect(model.selectedThreadId == 1)
+        await pause()
+        press("u")
+        #expect(model.selectedThreadId == 2)
+        #expect(model.threads.first { $0.id == 1 }?.unreadCount ?? 0 > 0)
+        #expect(await eventually { seenRequests.contains { $0 == (1, false) } })
+        await pause()
+        // No second mark-as-read for mail 1 after leaving it.
+        #expect(seenRequests.filter { $0.0 == 1 }.map(\.1) == [true, false])
+
+        // On the last mail of the list, `u` toggles and stays on the last mail.
+        let last = model.threads.last!.id
+        model.selectedThreadId = last
+        press("u")
+        #expect(model.selectedThreadId == last)
+        #expect(await eventually { seenRequests.contains { $0.0 == last } })
+    }
+
+    @Test func uWithMultipleSelectedMailsTogglesAllAndKeepsSelection() async {
+        box.setSeen(1, false)
+        box.setSeen(2, true)
+        await refresh()
+        model.marked = [1, 2]
+        model.selectedThreadId = 2
+        press("u")
+        // Both marked mails become read, and neither `marked` nor `selectedThreadId` moves.
+        #expect(model.marked == [1, 2])
+        #expect(model.selectedThreadId == 2)
+        #expect(model.threads.first { $0.id == 1 }?.unreadCount == 0)
+        #expect(model.threads.first { $0.id == 2 }?.unreadCount == 0)
+        #expect(await eventually { Set(seenRequests.map(\.0)) == [1, 2] && seenRequests.allSatisfy(\.1) })
+
+        // Pressing `u` again toggles both back to unread, still preserving selection.
+        press("u")
+        #expect(model.marked == [1, 2])
+        #expect(model.selectedThreadId == 2)
+        #expect(model.threads.first { $0.id == 1 }?.unreadCount ?? 0 > 0)
+        #expect(model.threads.first { $0.id == 2 }?.unreadCount ?? 0 > 0)
     }
 
     @Test func capitalUMarksEveryMarkedMailReadAndSkipsTheReadOnes() async {

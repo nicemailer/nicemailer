@@ -72,15 +72,14 @@ private struct WindowContent: View {
         // lazy rows to notice the change.
         let textSize = "\(TextSize.shared.size)-\(TextSize.shared.statusBarSize)-\(model.theme.revision)"
         VStack(spacing: 0) {
-            // A toolbar is always at the top (`window.bar_type`); the status
-            // bar where `v` put it.
-            if Look.toolbar || controller.statusPosition == .top { StatusBarView(controller: controller) }
+            // The status bar (or toolbar, `window.bar_type`) is always at
+            // the top of the window.
+            StatusBarView(controller: controller)
             ZStack(alignment: .bottomTrailing) {
                 content
                 clickCatcher
                 overlay
             }
-            if !Look.toolbar, controller.statusPosition == .bottom { StatusBarView(controller: controller) }
         }
         .background(Palette.background)
         .foregroundStyle(Palette.text)
@@ -206,10 +205,9 @@ private struct WindowContent: View {
             // inside it instead of the menu growing past the window, which
             // pushed the status bar out of sight.
             GeometryReader { geo in
-                if controller.statusPosition != .hidden, let x = controller.menuBlockX[prefix] {
-                    // Each menu drops down from its block of the status bar:
-                    // under it when the bar is at the top, above it when the
-                    // bar is at the bottom (`ui.md`).
+                if let x = controller.menuBlockX[prefix] {
+                    // Each menu drops down under its block of the status bar
+                    // (`ui.md`).
                     //
                     // A block near the right end (Save in the toolbar of
                     // regular) would push the menu out of the window: its right
@@ -233,11 +231,10 @@ private struct WindowContent: View {
                         Spacer(minLength: 8)
                     }
                     .padding(.vertical, 2)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity,
-                           alignment: controller.statusPosition == .bottom ? .bottom : .top)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 } else {
-                    // No block to drop from (status bar hidden, or another
-                    // screen): bottom-right corner, as in Helix.
+                    // No block to drop from (a user menu, or another screen):
+                    // bottom-right corner, as in Helix.
                     menu.capped(at: geo.size.height - 24).padding(12)
                 }
             }
@@ -306,6 +303,190 @@ extension View {
 
 // MARK: - Status bar
 
+/// The single most urgent message the status bar or toolbar shows right now
+/// (error, flash, connection status, account alert, refused config/keymap/theme,
+/// startup phase, AI sort progress, or AI suggestion reason).
+struct StatusMessage: Equatable {
+    enum Tone: Equatable { case muted, error, accent }
+    let text: String
+    let tone: Tone
+    /// Non-nil when clicking the message opens that account's settings.
+    var alertAccountKey: String? = nil
+    /// Truncation mode when a line still overflows the available width.
+    var truncation: Text.TruncationMode = .middle
+
+    var color: Color {
+        switch tone {
+        case .muted: Palette.muted
+        case .error: Palette.error
+        case .accent: Palette.accentText
+        }
+    }
+
+    /// Computes the most urgent message currently active in `model` / `controller`.
+    @MainActor
+    static func current(model: AppModel, controller: InterfaceController) -> StatusMessage? {
+        if let error = model.lastError {
+            return StatusMessage(text: error, tone: .error, truncation: .tail)
+        } else if let flash = model.flash {
+            return StatusMessage(text: flash, tone: .muted, truncation: .middle)
+        } else if case .failed(let message) = model.status {
+            return StatusMessage(text: message, tone: .error, truncation: .tail)
+        } else if case .maintenance(_, let short) = model.status {
+            return StatusMessage(text: short, tone: .muted, truncation: .tail)
+        } else if let alert = model.accountAlertLine, let first = model.accountAlerts.first {
+            return StatusMessage(text: alert, tone: .error, alertAccountKey: first.key, truncation: .middle)
+        } else if let problem = model.configProblem {
+            // `config.toml` or `accounts.toml` refused (`configuration.md`,
+            // section 4): the previous settings stay (or defaults at start)
+            // until the file is fixed.
+            return StatusMessage(text: L("Configuration refused: %@", problem.text), tone: .error, truncation: .middle)
+        } else if let problem = model.keymapProblem {
+            // `keymap.toml` refused: the previous keys stay, and this
+            // stays until the file is fixed (`raccourcis.md`, 3).
+            return StatusMessage(text: L("keymap.toml refused, previous keys kept: %@", problem.text), tone: .error, truncation: .middle)
+        } else if let problem = model.themeProblem {
+            // A file of the theme refused: its last valid version
+            // stays, and this stays until the file is fixed
+            // (`themes.md`, section 3).
+            return StatusMessage(text: L("Theme file refused, last valid version kept: %@", problem.text), tone: .error, truncation: .middle)
+        } else if let starting = model.startupPhase.message {
+            return StatusMessage(text: starting, tone: .muted, truncation: .tail)
+        } else if let sort = model.aiSort {
+            return StatusMessage(text: AI.sortLine(sort), tone: .accent, truncation: .tail)
+        } else if controller.screen == .mail, model.composer == nil, let s = model.selectedSuggestion {
+            // Why the AI suggests a target for the mail under the cursor.
+            return StatusMessage(text: AI.suggestionLine(s, keymap: model.keymap, names: model.folderNames), tone: .accent, truncation: .tail)
+        }
+        return nil
+    }
+}
+
+/// Pure layout rules for stacking status bar / toolbar messages on up to two
+/// lines in bars tall enough to fit them (`Look.twoLineMessages`: `regular`
+/// and `clean`).
+enum StatusMessageLayout {
+    /// Minimum length before a two-clause `" · "` message splits onto two
+    /// lines. Short pairs like `"Sending in 5 s · z to cancel"` stay on one
+    /// line when alone; longer compound messages (or any message with 3+
+    /// clauses, such as move + sender decision + undo) split cleanly at a
+    /// `" · "` boundary so the bar never cramps them onto one clipped line.
+    static let splitThreshold = 45
+
+    /// Splits `text` into `(first, second)`:
+    /// - When `text` has clauses separated by `" · "` and either exceeds
+    ///   `threshold` characters or has 3+ clauses, breaks at the `" · "`
+    ///   boundary that minimizes `max(line1.count, line2.count)` (ties break
+    ///   earlier so the primary action stays on line 1 and the follow-up
+    ///   clauses stay together on line 2). The `" · "` at the break is dropped
+    ///   so line 2 starts cleanly with the next clause.
+    /// - Otherwise returns `(text, nil)`; in two-line mode, SwiftUI still
+    ///   allows natural wrapping up to 2 lines if the center zone is narrow.
+    static func lines(_ text: String, threshold: Int = splitThreshold) -> (first: String, second: String?) {
+        let sep = " · "
+        let parts = text.components(separatedBy: sep)
+        guard parts.count >= 2, text.count > threshold || parts.count >= 3 else {
+            return (text, nil)
+        }
+        var bestSplit = 1
+        var bestMax = Int.max
+        for i in 1..<parts.count {
+            let left = parts[0..<i].joined(separator: sep)
+            let right = parts[i..<parts.count].joined(separator: sep)
+            let longest = max(left.count, right.count)
+            if longest < bestMax {
+                bestMax = longest
+                bestSplit = i
+            }
+        }
+        let first = parts[0..<bestSplit].joined(separator: sep)
+        let second = parts[bestSplit..<parts.count].joined(separator: sep)
+        return (first, second)
+    }
+
+    /// Whether background sync/import progress should be shown in the top bar:
+    /// an action feedback message (move, send, undo, error…) temporarily takes
+    /// its place for readability, and sync progress returns as soon as the
+    /// message clears.
+    static func showsSync(syncLine: String?, message: String?) -> Bool {
+        syncLine != nil && message == nil
+    }
+
+    /// How many lines the status area explicitly stacks (0, 1 or 2), used
+    /// both for layout and for UI script assertions (`status_message_lines`).
+    /// Note: pass `hasSecondary` excluding `syncLine` whenever `message != nil`,
+    /// since an action message replaces sync progress rather than stacking with it.
+    static func explicitLines(message: String?, hasSecondary: Bool, twoLines: Bool) -> Int {
+        switch (message, hasSecondary) {
+        case (nil, false): return 0
+        case (nil, true): return 1
+        case (let text?, false):
+            guard twoLines else { return 1 }
+            return lines(text).second != nil ? 2 : 1
+        case (_?, true):
+            return twoLines ? 2 : 1
+        }
+    }
+}
+
+/// Renders a `StatusMessage` on one line or split cleanly across two lines.
+private struct StatusMessageView: View {
+    let message: StatusMessage
+    let twoLines: Bool
+    let alignment: HorizontalAlignment
+    let onOpenAccount: (String) -> Void
+
+    private var textAlignment: TextAlignment {
+        switch alignment {
+        case .leading: .leading
+        case .trailing: .trailing
+        default: .center
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if twoLines {
+            let split = StatusMessageLayout.lines(message.text)
+            if let second = split.second {
+                VStack(alignment: alignment, spacing: 1) {
+                    Text(split.first)
+                        .lineLimit(1)
+                        .truncationMode(message.truncation)
+                    Text(second)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .foregroundStyle(message.color)
+            } else {
+                Text(split.first)
+                    .foregroundStyle(message.color)
+                    .lineLimit(2)
+                    .multilineTextAlignment(textAlignment)
+                    .truncationMode(message.truncation)
+            }
+        } else {
+            Text(message.text)
+                .foregroundStyle(message.color)
+                .lineLimit(1)
+                .truncationMode(message.truncation)
+        }
+    }
+
+    var body: some View {
+        if let key = message.alertAccountKey {
+            // An account that cannot connect (a refused password, most
+            // often): said here until it connects again, and a click opens
+            // its settings (`docs/accounts.md`, "In the app").
+            Button { onOpenAccount(key) } label: { content }
+                .buttonStyle(.plain)
+                .help(L("Open the settings of this account"))
+                .uiTarget("status-account-alert")
+        } else {
+            content
+        }
+    }
+}
+
 /// Compact status bar (`ui.md`). Each element opens with one key and a
 /// click: the account with `@`, the folder with `;`, the menus `v` `m` `s`,
 /// and, at the right end, the list of keys with `?`.
@@ -333,60 +514,26 @@ struct StatusBarView: View {
         // (`window.bar_type = "toolbar"`, `ToolbarView`); geek and clean:
         // the status bar.
         if Look.toolbar {
-            ToolbarView(controller: controller, messages: messageLine)
+            ToolbarView(controller: controller, message: currentMessage, onOpenAccount: openAccountSettings)
         } else {
             statusBar
         }
     }
 
-    /// What the app says now, on the right of the status bar or under the
-    /// title of the toolbar: an error, the result of an action, a file
-    /// refused, the start, the AI at work. One line, the most urgent.
-    @ViewBuilder var messageLine: some View {
-        if let error = model.lastError {
-            Text(error).foregroundStyle(Palette.error).lineLimit(1)
-        } else if let flash = model.flash {
-            Text(flash).foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.middle)
-        } else if case .failed(let message) = model.status {
-            Text(message).foregroundStyle(Palette.error).lineLimit(1)
-        } else if case .maintenance(_, let short) = model.status {
-            Text(short).foregroundStyle(Palette.muted).lineLimit(1)
-        } else if let alert = model.accountAlertLine, let first = model.accountAlerts.first {
-            // An account that cannot connect (a refused password, most
-            // often): said here until it connects again, and a click opens
-            // its settings, where the password is given again
-            // (`docs/accounts.md`, "In the app").
-            Button { openAccountSettings(first.key) } label: {
-                Text(alert).foregroundStyle(Palette.error).lineLimit(1).truncationMode(.middle)
-            }
-            .buttonStyle(.plain)
-            .help(L("Open the settings of this account"))
-            .uiTarget("status-account-alert")
-        } else if let problem = model.configProblem {
-            // `config.toml` or `accounts.toml` refused (`configuration.md`,
-            // section 4): the previous settings stay (or defaults at start)
-            // until the file is fixed.
-            Text(L("Configuration refused: %@", problem.text))
-                .foregroundStyle(Palette.error).lineLimit(1).truncationMode(.middle)
-        } else if let problem = model.keymapProblem {
-            // `keymap.toml` refused: the previous keys stay, and this
-            // stays until the file is fixed (`raccourcis.md`, 3).
-            Text(L("keymap.toml refused, previous keys kept: %@", problem.text))
-                .foregroundStyle(Palette.error).lineLimit(1).truncationMode(.middle)
-        } else if let problem = model.themeProblem {
-            // A file of the theme refused: its last valid version
-            // stays, and this stays until the file is fixed
-            // (`themes.md`, section 3).
-            Text(L("Theme file refused, last valid version kept: %@", problem.text))
-                .foregroundStyle(Palette.error).lineLimit(1).truncationMode(.middle)
-        } else if let starting = model.startupPhase.message {
-            Text(starting).foregroundStyle(Palette.muted).lineLimit(1)
-        } else if let sort = model.aiSort {
-            Text(AI.sortLine(sort)).foregroundStyle(Palette.accentText).lineLimit(1)
-        } else if controller.screen == .mail, model.composer == nil, let s = model.selectedSuggestion {
-            // Why the AI suggests a target for the mail under the cursor.
-            Text(AI.suggestionLine(s, keymap: model.keymap, names: model.folderNames)).foregroundStyle(Palette.accentText).lineLimit(1).truncationMode(.tail)
-        }
+    var currentMessage: StatusMessage? {
+        StatusMessage.current(model: model, controller: controller)
+    }
+
+    /// Background sync/import progress shown only while no primary feedback
+    /// message is active (`StatusMessageLayout.showsSync`).
+    private var visibleSyncLine: String? {
+        StatusMessageLayout.showsSync(syncLine: model.syncLine, message: currentMessage?.text) ? model.syncLine : nil
+    }
+
+    /// Whether a visible secondary status (sync progress when no message is
+    /// shown, marked count, or modified sort) is active.
+    private var hasSecondaryStatus: Bool {
+        visibleSyncLine != nil || !model.marked.isEmpty || model.sort == "modified"
     }
 
     /// Whether the list shows mail (a folder, or a tag, group or contact
@@ -452,9 +599,8 @@ struct StatusBarView: View {
         // Its empty parts move the window, as a title bar does: the title
         // bar is hidden by default (`WindowChrome`).
         .background(ZStack { Palette.statusBar; WindowDragArea(onClick: controller.clickBarBackground) })
-        // A line between the bar and the mails (`window.bar_line`), on the
-        // side of the mails.
-        .overlay(alignment: controller.statusPosition == .bottom ? .top : .bottom) {
+        // A line between the bar and the mails (`window.bar_line`).
+        .overlay(alignment: .bottom) {
             if Look.barLine { Palette.separator.frame(height: 1) }
         }
     }
@@ -482,8 +628,17 @@ struct StatusBarView: View {
             // leave and is cut, rather than making the bar give up its
             // labels while it shows (`idealWidth: 0` is the width
             // `ViewThatFits` measures; drawn, it takes its own width).
-            messageLine.frame(idealWidth: 0, alignment: .trailing)
-            rightEnd(fit)
+            if Look.twoLineMessages {
+                stackedRightStatus
+                    .frame(idealWidth: 0, alignment: .trailing)
+                quarantineTargets(fit)
+            } else {
+                if let msg = currentMessage {
+                    StatusMessageView(message: msg, twoLines: false, alignment: .trailing, onOpenAccount: openAccountSettings)
+                        .frame(idealWidth: 0, alignment: .trailing)
+                }
+                rightEnd(fit)
+            }
         case "account":
             // The account ("all" for the unified view), with its icon and
             // the key that opens its picker; a click opens it too.
@@ -632,12 +787,55 @@ struct StatusBarView: View {
         }
     }
 
-    /// The right end, after the message: the synchronization in progress,
-    /// the marks, the sort, the move targets of Quarantine. They are not
-    /// blocks: a theme cannot hide them (`themes.md`, section 6.1).
+    /// Stacked status area for tall status bars (`clean`, `bar_height >= 36`):
+    /// stacks a primary message above background sync / marked / sort when
+    /// both are shown, or breaks a long message cleanly onto two lines.
+    @ViewBuilder
+    private var stackedRightStatus: some View {
+        let msg = currentMessage
+        if let msg, hasSecondaryStatus {
+            VStack(alignment: .trailing, spacing: 1) {
+                StatusMessageView(message: msg, twoLines: false, alignment: .trailing, onOpenAccount: openAccountSettings)
+                secondaryStatusRow
+            }
+            .font(.interfaceBar(11))
+        } else if let msg {
+            StatusMessageView(message: msg, twoLines: true, alignment: .trailing, onOpenAccount: openAccountSettings)
+                .font(.interfaceBar(11))
+        } else if hasSecondaryStatus {
+            secondaryStatusRow
+        }
+    }
+
+    @ViewBuilder
+    private var secondaryStatusRow: some View {
+        HStack(spacing: barScaled(8)) {
+            if let sync = visibleSyncLine {
+                HStack(spacing: barScaled(4)) {
+                    Image(systemName: "arrow.down.circle")
+                        .accessibilityHidden(true)
+                    Text(sync)
+                }
+                .foregroundStyle(Palette.muted)
+                .lineLimit(1)
+                .uiTarget("status-sync")
+            }
+            if !model.marked.isEmpty {
+                Text(L("%lld marked", model.marked.count)).foregroundStyle(Palette.markedBar).lineLimit(1)
+            }
+            if model.sort == "modified" {
+                Text(L("by modification")).foregroundStyle(Palette.muted).lineLimit(1)
+            }
+        }
+    }
+
+    /// The right end, after the message: the synchronization in progress (when
+    /// no feedback message is shown), the marks, the sort, the move targets of
+    /// Quarantine. They are not blocks: a theme cannot hide them (`themes.md`,
+    /// section 6.1).
     @ViewBuilder
     private func rightEnd(_ fit: BarFit) -> some View {
-        if let sync = model.syncLine {
+        if let sync = visibleSyncLine {
             // The first synchronization of an account, never cut: the app
             // must not look frozen (`ui.md`, "Avancement").
             HStack(spacing: barScaled(4)) {
@@ -780,58 +978,204 @@ extension StatusBarView {
     }
 }
 
-/// The command of the window in regular (`window.bar_type = "toolbar"`,
-/// `themes.md`, section 6.1): a macOS toolbar. Its buttons are the blocks
-/// of the status bar, and open the same menus and pickers, dropped under
-/// them; the folder is the title, with what the app says (`messageLine`)
-/// and the synchronization under it, as Mail does.
-private struct ToolbarView<Messages: View>: View {
-    @Environment(AppModel.self) private var model
-    let controller: InterfaceController
-    let messages: Messages
+/// How the toolbar of regular (`window.bar_type = "toolbar"`, `ToolbarView`)
+/// adapts to a narrow window (`docs/themes.md`, "Narrow windows"): unlike the
+/// status bar of the other themes, it never truncates a button's label to one
+/// or two letters beside its icon — as soon as the full labels no longer fit,
+/// every button collapses to its icon alone, with its name in the tooltip.
+enum ToolbarFit: String, CaseIterable {
+    /// Every button whole with its icon and label, never truncated.
+    case full
+    /// Every button as its icon alone, no text beside it.
+    case icons
 
-    var body: some View {
-        let listsMail = controller.screen == .mail && (model.listFilter != nil || !model.listedFolderIds.isEmpty)
-        HStack(spacing: 8) {
-            // The title: the folder, or the list or screen shown; under
-            // it, the message of the moment, else the synchronization.
-            VStack(alignment: .leading, spacing: 1) {
-                if listsMail, model.listFilter == nil {
-                    HStack(spacing: 4) {
-                        Text(model.currentFolderName).font(.interfaceBar(15, weight: .bold))
-                        Image(systemName: "chevron.down").font(.system(size: barScaled(8), weight: .semibold))
-                            .foregroundStyle(Palette.muted)
-                    }
-                    .contentShape(Rectangle())
-                    .menuAnchor(.goto, controller, barType: "toolbar")
-                    .onTapGesture { controller.openMenuFromStatusBar(.goto) }
-                    .uiTarget("status-folder", barType: "toolbar")
-                } else {
-                    Text(controller.locationLabel).font(.interfaceBar(15, weight: .bold)).lineLimit(1)
-                }
-                HStack(spacing: 6) {
-                    messages
-                    if let sync = model.syncLine {
-                        Text(sync).foregroundStyle(Palette.muted).lineLimit(1).uiTarget("status-sync", barType: "toolbar")
-                    }
-                    if !model.marked.isEmpty {
-                        Text(L("%lld marked", model.marked.count)).foregroundStyle(Palette.markedBar)
-                    }
-                }
-                .font(.interfaceBar(10))
-            }
-            .padding(.trailing, barScaled(12))
-            // Empty: a click there reaches the drag area under the toolbar
-            // (`clickBarBackground`). Its place, for the UI scripts.
-            Spacer(minLength: 8).uiTarget("status-empty", barType: "toolbar")
-            // The buttons, in the order of the theme (`window.blocks`); the
-            // folder is the title, the room left is
-            // before the buttons already.
-            let items = StatusLayout.items(Look.theme.window.blocks.filter { $0 != "folder" }) { draws($0, listsMail) }
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                button(item, listsMail: listsMail)
+    /// Whether toolbar buttons draw their label beside their icon.
+    var labels: Bool { self == .full }
+}
+
+/// How the blocks of a toolbar (`window.bar_type = "toolbar"`) are grouped
+/// (`themes.md`, section 6.1), as a pure function, tested alone:
+/// - `left`: navigation and view controls (`account`, `attributes`, `view`),
+///   always aligned on the left right after the folder selector so they stay
+///   at the same place whatever the screen or folder;
+/// - `right`: actions on the current mail (`move`, `save`, `ai`; in
+///   Quarantine, `move` and `save` are replaced by the target buttons);
+/// - `help`: `?` at the far right end.
+/// `"folder"` is always the title on the far left and is omitted here.
+enum ToolbarLayout {
+    static let leftBlocks: Set<String> = ["account", "attributes", "view"]
+
+    struct Split: Equatable {
+        let left: [String]
+        let right: [String]
+        let help: Bool
+    }
+
+    static func split(_ blocks: [String], draws: (String) -> Bool) -> Split {
+        var left: [String] = []
+        var right: [String] = []
+        var help = false
+        for b in blocks {
+            guard b != "folder", b != StatusLayout.gap, b != StatusLayout.spring, draws(b) else { continue }
+            if b == "help" {
+                help = true
+            } else if leftBlocks.contains(b) {
+                left.append(b)
+            } else {
+                right.append(b)
             }
         }
+        return Split(left: left, right: right, help: help)
+    }
+
+    /// SF Symbol for a Quarantine move target button in the Regular toolbar.
+    static func targetIcon(for role: String) -> String {
+        switch role {
+        case "inbox": "tray"
+        case "newsletter": "newspaper"
+        case "paperwork": "doc.text"
+        case "junk": "xmark.bin"
+        case "banned": "hand.raised"
+        case "deleted": "trash"
+        default: "folder"
+        }
+    }
+
+    /// All standard titles reachable from the `;` menu (workflow folders,
+    /// virtual folders and screens), used to compute a constant horizontal
+    /// width for the Regular toolbar's `;` title slot so Account, Filter and
+    /// Show never shift when switching folder or screen.
+    static func gotoTitles(names: FolderNames) -> [String] {
+        let roles = ["inbox", "todo", "waiting", "archive", "newsletter",
+                     "paperwork", "quarantine", "sent", "drafts",
+                     "deleted", "junk", "banned"]
+        return roles.map(names.name)
+            + [names.name(of: .work), names.name(of: .allMail), names.name(of: .everything),
+               L("Contacts"), L("Tags"), L("Groups"), L("Files"), L("History")]
+    }
+
+    /// Constant horizontal slot width reserved for the `;` menu button on the
+    /// far left of the Regular toolbar: wide enough for the widest `;` menu
+    /// title (plus chevron and button padding), clamped to `[minWidth, maxWidth]`.
+    static func titleSlotWidth(titles: [String], measure: (String) -> CGFloat,
+                               chromeWidth: CGFloat, minWidth: CGFloat, maxWidth: CGFloat) -> CGFloat {
+        let widest = titles.map(measure).max() ?? 0
+        return min(maxWidth, max(minWidth, ceil(widest + chromeWidth)))
+    }
+}
+
+/// The command of the window in regular (`window.bar_type = "toolbar"`,
+/// `themes.md`, section 6.1): a macOS toolbar.
+///
+/// Layout:
+/// - Left: folder selector (or screen title), immediately followed by the
+///   navigation controls (Account, Filter, Show) so they stay in the same
+///   place across folders and screens, then any active filter chips;
+/// - Center: flexible drag space and status messages / sync / marked count;
+/// - Right: actions on the current mail (Move, Save, AI — or in Quarantine,
+///   one button per move target followed by AI), and Help (`?`) at the end.
+private struct ToolbarView: View {
+    @Environment(AppModel.self) private var model
+    let controller: InterfaceController
+    let message: StatusMessage?
+    let onOpenAccount: (String) -> Void
+
+    /// Background sync/import progress shown only when no action feedback
+    /// message is taking its place (`StatusMessageLayout.showsSync`).
+    private var visibleSyncLine: String? {
+        StatusMessageLayout.showsSync(syncLine: model.syncLine, message: message?.text) ? model.syncLine : nil
+    }
+
+    private var hasSecondaryStatus: Bool {
+        visibleSyncLine != nil || !model.marked.isEmpty || model.sort == "modified"
+    }
+
+    /// Drawn in the first fit that holds in the window's width (`ToolbarFit`):
+    /// either every button with its full label, or every button as its icon
+    /// alone (never partial truncated text beside an icon).
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            toolbar(.full)
+            toolbar(.icons)
+        }
+    }
+
+    /// Constant width reserved for the `;` menu button on the far left so
+    /// Account, Filter and Show stay at the exact same horizontal position
+    /// whatever folder or screen is selected.
+    private var titleSlotWidth: CGFloat {
+        let font = Fonts.interface(barScaled(15), weight: .bold)
+        let titles = ToolbarLayout.gotoTitles(names: model.folderNames)
+        return ToolbarLayout.titleSlotWidth(
+            titles: titles,
+            measure: { ($0 as NSString).size(withAttributes: [.font: font]).width },
+            chromeWidth: barScaled(26) + 4,
+            minWidth: barScaled(90),
+            maxWidth: barScaled(190)
+        )
+    }
+
+    private func toolbar(_ fit: ToolbarFit) -> some View {
+        let listsMail = controller.screen == .mail && (model.listFilter != nil || !model.listedFolderIds.isEmpty)
+        let layout = ToolbarLayout.split(Look.theme.window.blocks) { draws($0, listsMail) }
+        let targets = controller.directTargets
+        return HStack(spacing: 8) {
+            folderTitle(listsMail: listsMail)
+                .frame(width: titleSlotWidth, alignment: .leading)
+                .padding(.trailing, barScaled(4))
+                // Last: the HStack reads the priority of its direct children
+                // only, so the title slot keeps its fixed width over the
+                // center message and chips even in a narrow window.
+                .layoutPriority(1)
+            // Navigation controls aligned to the left, right after the folder
+            // selector, so they stay at the same place whatever the screen.
+            ForEach(layout.left, id: \.self) { item in
+                button(item, fit: fit)
+            }
+            // Active filter chips on the mail list (Files shows its own
+            // filters in its title line): placed after Show so adding or
+            // removing a chip never shifts Account, Filter or Show.
+            if controller.screen != .files {
+                ForEach(model.attributes.chips) { chip in
+                    ToolbarChip(id: chip.id, label: chip.label + " ×") {
+                        model.attributes.remove(chip.id)
+                    }
+                    .modifier(ToolbarFlexibleFit(fit: fit, priority: 0))
+                    .uiTarget("chip-\(chip.id)")
+                }
+            }
+            // Center zone: empty drag area + status messages / sync / marked.
+            // `idealWidth: 8` ensures `ViewThatFits` never drops button labels
+            // because of a long flash message or background sync progress, and
+            // stacking two lines leaves far more horizontal room for buttons.
+            if message == nil && !hasSecondaryStatus {
+                Spacer(minLength: 8).uiTarget("status-empty", barType: "toolbar")
+            } else {
+                ZStack {
+                    Color.clear
+                        .frame(minWidth: 8, idealWidth: 8, maxWidth: .infinity, maxHeight: .infinity)
+                        .uiTarget("status-empty", barType: "toolbar")
+                    centerStatus
+                        .padding(.horizontal, 4)
+                }
+                .frame(minWidth: 8, idealWidth: 8, maxWidth: .infinity)
+            }
+            // Right action group: in Quarantine, move targets replace Move and
+            // Save, followed by AI; elsewhere, Move, Save and AI.
+            if !targets.isEmpty {
+                ForEach(targets, id: \.self) { role in
+                    quarantineTargetButton(role, fit: fit)
+                }
+            }
+            ForEach(layout.right, id: \.self) { item in
+                button(item, fit: fit)
+            }
+            if layout.help {
+                button("help", fit: fit)
+            }
+        }
+        // Which fit is drawn, for the UI scripts (`status_fit`).
+        .onAppear { if UIScript.isActive { UIScript.statusFit = fit.rawValue } }
         .font(.interfaceBar(12))
         .padding(.horizontal, 12)
         .padding(.leading, model.titleBarMode == .merged ? Look.mergedButtonsWidth : 0)
@@ -840,10 +1184,91 @@ private struct ToolbarView<Messages: View>: View {
         .background(ZStack { Palette.statusBar; WindowDragArea(onClick: controller.clickBarBackground) })
         .overlay(alignment: .bottom) { Palette.separator.frame(height: 1) }
     }
+
+    /// `;` menu selector on the far left: always clickable with a downward
+    /// chevron, hover highlight and active tint — both for mail folders and
+    /// for non-folder panels (Contacts, Tags, Groups, Files, History, or a
+    /// filtered tag/group/contact list).
+    private func folderTitle(listsMail: Bool) -> some View {
+        let title = (listsMail && model.listFilter == nil) ? model.currentFolderName : controller.locationLabel
+        return ToolbarFolderButton(
+            title: title,
+            active: controller.overlay == .menu(.goto),
+            action: { controller.openMenuFromStatusBar(.goto) }
+        )
+        .menuAnchor(.goto, controller, barType: "toolbar")
+        .uiTarget("status-folder", barType: "toolbar")
+    }
+
+    /// Messages, synchronization progress, marked count and modified sort in
+    /// the center zone: stacks on two lines when both a message and a secondary
+    /// status (such as background import) are active, or when a single message
+    /// is long (`StatusMessageLayout`), maximizing readability and button room.
+    @ViewBuilder
+    private var centerStatus: some View {
+        let twoLines = Look.twoLineMessages
+        if let message, hasSecondaryStatus, twoLines {
+            VStack(alignment: .center, spacing: 1) {
+                StatusMessageView(message: message, twoLines: false, alignment: .center, onOpenAccount: onOpenAccount)
+                secondaryStatusLine
+            }
+            .font(.interfaceBar(11))
+        } else if let message {
+            StatusMessageView(message: message, twoLines: twoLines, alignment: .center, onOpenAccount: onOpenAccount)
+                .font(.interfaceBar(11))
+        } else if hasSecondaryStatus {
+            secondaryStatusLine
+                .font(.interfaceBar(11))
+        }
+    }
+
+    @ViewBuilder
+    private var secondaryStatusLine: some View {
+        HStack(spacing: barScaled(8)) {
+            if let sync = visibleSyncLine {
+                HStack(spacing: barScaled(4)) {
+                    Image(systemName: "arrow.down.circle")
+                        .accessibilityHidden(true)
+                    Text(sync)
+                }
+                .foregroundStyle(Palette.muted)
+                .lineLimit(1)
+                .uiTarget("status-sync", barType: "toolbar")
+            }
+            if !model.marked.isEmpty {
+                Text(L("%lld marked", model.marked.count))
+                    .foregroundStyle(Palette.markedBar)
+                    .lineLimit(1)
+            }
+            if model.sort == "modified" {
+                Text(L("by modification"))
+                    .foregroundStyle(Palette.muted)
+                    .lineLimit(1)
+            }
+        }
+    }
+}
+
+/// Width policy for flexible items in `ToolbarView` (the folder title and
+/// active filter chips): full width while `ToolbarFit.full` is measured;
+/// allowed to shrink only in `ToolbarFit.icons` (folder title last, via
+/// `priority: 1`). Buttons themselves always keep `.fixedSize` so their
+/// labels are never truncated to one or two letters.
+private struct ToolbarFlexibleFit: ViewModifier {
+    let fit: ToolbarFit
+    let priority: Double
+
+    func body(content: Content) -> some View {
+        if fit == .icons {
+            content.layoutPriority(priority)
+        } else {
+            content.fixedSize(horizontal: true, vertical: false)
+        }
+    }
 }
 
 /// A button of the toolbar: a real button (keyboard focus, accessibility,
-/// and a click AppKit delivers like any other), drawn as its block.
+/// hover and active highlight, and a click AppKit delivers like any other).
 extension ToolbarView {
     /// Whether the block `name` has something to show now (as in the
     /// status bar, `StatusBarView.draws`).
@@ -863,50 +1288,67 @@ extension ToolbarView {
         }
     }
 
-    /// One element of the toolbar: a button, or a gap between two groups.
+    /// One Quarantine move target button in the Regular toolbar: SF Symbol +
+    /// folder name in `.full`, icon alone with tooltip in `.icons`.
+    private func quarantineTargetButton(_ role: String, fit: ToolbarFit) -> some View {
+        let name = model.folderNames.name(role)
+        let key = KeyAction(rawValue: "move." + role).map(controller.keyLabel) ?? ""
+        return ToolbarItem(id: "target-\(role)", active: false, action: { controller.moveFromStatusBar(role) }) {
+            StatusBlock(icon: ToolbarLayout.targetIcon(for: role), text: "", key: key, label: name, showsLabel: fit.labels)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .uiTarget("status-target-\(role)", barType: "toolbar")
+    }
+
+    /// One toolbar button, with full label in `.full` and icon alone in `.icons`.
     @ViewBuilder
-    func button(_ item: String, listsMail: Bool) -> some View {
+    func button(_ item: String, fit: ToolbarFit) -> some View {
         switch item {
-        case StatusLayout.gap:
-            Color.clear.frame(width: barScaled(6), height: 1)
         case "account":
-            ToolbarItem(action: { controller.openPickerFromStatusBar(.accounts) }) {
-                StatusBlock(icon: "at", text: model.scopeName, key: controller.keyLabel(.pickerAccounts))
+            ToolbarItem(id: "account", active: controller.overlay == .picker(.accounts),
+                        action: { controller.openPickerFromStatusBar(.accounts) }) {
+                if fit.labels {
+                    StatusBlock(icon: "at", text: model.scopeName, key: controller.keyLabel(.pickerAccounts))
+                } else {
+                    StatusBlock(icon: "at", text: "", key: controller.keyLabel(.pickerAccounts),
+                                label: model.scopeName, showsLabel: false)
+                }
             }
+            .fixedSize(horizontal: true, vertical: false)
             .uiTarget("status-account", barType: "toolbar")
         case "attributes":
-            ToolbarItem(action: { controller.openPickerFromStatusBar(.attributes) }) {
+            ToolbarItem(id: "attributes", active: controller.overlay == .picker(.attributes),
+                        action: { controller.openPickerFromStatusBar(.attributes) }) {
                 StatusBlock(icon: "line.3.horizontal.decrease", text: "", key: controller.keyLabel(.pickerAttributes),
-                            label: L("Filter"))
+                            label: L("Filter"), showsLabel: fit.labels)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .uiTarget("status-attributes", barType: "toolbar")
-            // The mail list's chips, not on Files: its own filters are
-            // shown in its title line (`filesChips`).
-            ForEach(controller.screen == .files ? [] : model.attributes.chips) { chip in
-                Text(chip.label + " ×")
-                    .lineLimit(1)
-                    .foregroundStyle(Palette.accentText)
-                    .toolbarCapsule()
-                    .onTapGesture { model.attributes.remove(chip.id) }
-                    .uiTarget("chip-\(chip.id)")
-            }
         case "view", "move", "save":
             let p = InterfaceController.Prefix(name: item)
-            ToolbarItem(action: { controller.openMenuFromStatusBar(p) }) {
-                StatusBlock(icon: p.icon, text: "", key: controller.menuKeyLabel(p), label: p.title)
-                    .menuAnchor(p, controller, barType: "toolbar")
+            ToolbarItem(id: p.uiID, active: controller.overlay == .menu(p),
+                        action: { controller.openMenuFromStatusBar(p) }) {
+                StatusBlock(icon: p.icon, text: "", key: controller.menuKeyLabel(p), label: p.title,
+                            showsLabel: fit.labels)
             }
+            .fixedSize(horizontal: true, vertical: false)
+            .menuAnchor(p, controller, barType: "toolbar")
             .uiTarget("status-\(p.uiID)", barType: "toolbar")
         case "ai":
-            ToolbarItem(action: { controller.openAIFromStatusBar() }) {
-                StatusBlock(icon: "sparkles", text: "", key: controller.aiKeyLabel(composing: model.composer != nil), label: L("AI"))
+            ToolbarItem(id: "ai", active: controller.overlay == .picker(.ai),
+                        action: { controller.openAIFromStatusBar() }) {
+                StatusBlock(icon: "sparkles", text: "", key: controller.aiKeyLabel(composing: model.composer != nil),
+                            label: L("AI"), showsLabel: fit.labels)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .help(L("AI assistance"))
             .uiTarget("status-ai", barType: "toolbar")
         case "help":
-            ToolbarItem(action: { controller.toggleHelpFromStatusBar() }) {
+            ToolbarItem(id: "help", active: controller.overlay == .help,
+                        action: { controller.toggleHelpFromStatusBar() }) {
                 StatusBlock(icon: "questionmark.circle", text: "", key: controller.keyLabel(.helpShow))
             }
+            .fixedSize(horizontal: true, vertical: false)
             .help(L("Keys"))
             .uiTarget("status-help", barType: "toolbar")
         default:
@@ -915,23 +1357,126 @@ extension ToolbarView {
     }
 }
 
+/// A capsule toolbar button with hover and active visual feedback (Regular
+/// theme only).
 private struct ToolbarItem<Label: View>: View {
+    let id: String
+    var active = false
     let action: () -> Void
     @ViewBuilder let label: () -> Label
 
+    /// Swift note: `@State` stores per-view hover state so hovering highlights
+    /// only this button without rebuilding the rest of the toolbar.
+    @State private var hovered = false
+
     var body: some View {
-        Button(action: action, label: label).buttonStyle(.plain)
+        Button(action: action, label: label)
+            .buttonStyle(.plain)
+            .toolbarCapsule(hovered: hovered, active: active)
+            .onHover { inside in
+                hovered = inside
+                if UIScript.isActive {
+                    if inside { UIScript.hoveredToolbar = id }
+                    else if UIScript.hoveredToolbar == id { UIScript.hoveredToolbar = "" }
+                }
+            }
+    }
+}
+
+/// The folder title button on the left of the Regular toolbar: shows a subtle
+/// rounded highlight on hover and an accent tint while the folder menu (`;`)
+/// is open.
+private struct ToolbarFolderButton: View {
+    let title: String
+    let active: Bool
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.interfaceBar(15, weight: .bold))
+                    .lineLimit(1)
+                    .uiTarget("bar-folder-text", barType: "toolbar")
+                Image(systemName: "chevron.down")
+                    .font(.system(size: barScaled(8), weight: .semibold))
+                    .foregroundStyle(Palette.muted)
+            }
+            .padding(.horizontal, barScaled(6))
+            .padding(.vertical, barScaled(4))
+            .background(
+                shape.fill(active ? Palette.accent.opacity(0.16)
+                           : (hovered ? Palette.text.opacity(0.08) : Color.clear))
+            )
+            .overlay(
+                shape.stroke(active ? Palette.accent.opacity(0.45) : Color.clear, lineWidth: 1)
+            )
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            hovered = inside
+            if UIScript.isActive {
+                if inside { UIScript.hoveredToolbar = "folder" }
+                else if UIScript.hoveredToolbar == "folder" { UIScript.hoveredToolbar = "" }
+            }
+        }
+    }
+}
+
+/// An active filter chip in the Regular toolbar, with capsule hover feedback.
+private struct ToolbarChip: View {
+    let id: String
+    let label: String
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .lineLimit(1)
+                .foregroundStyle(Palette.accentText)
+        }
+        .buttonStyle(.plain)
+        .toolbarCapsule(hovered: hovered, active: false)
+        .onHover { inside in
+            hovered = inside
+            if UIScript.isActive {
+                let tag = "chip-\(id)"
+                if inside { UIScript.hoveredToolbar = tag }
+                else if UIScript.hoveredToolbar == tag { UIScript.hoveredToolbar = "" }
+            }
+        }
     }
 }
 
 extension View {
-    /// A button of the toolbar: a capsule around its icon and its name.
+    /// A button of the toolbar: a capsule around its icon and its name, with
+    /// hover and active highlight so clickable buttons clearly react to the
+    /// pointer in both light and dark appearances.
     @MainActor
-    fileprivate func toolbarCapsule() -> some View {
+    fileprivate func toolbarCapsule(hovered: Bool = false, active: Bool = false) -> some View {
         padding(.horizontal, barScaled(9))
             .frame(height: barScaled(24))
-            .background(Capsule().fill(Palette.popup))
-            .overlay(Capsule().stroke(Palette.separator, lineWidth: 1))
+            .background(
+                ZStack {
+                    Capsule().fill(active ? Palette.accent.opacity(0.16) : Palette.popup)
+                    if hovered && !active {
+                        Capsule().fill(Palette.text.opacity(0.08))
+                    }
+                }
+            )
+            .overlay(
+                Capsule().stroke(
+                    active ? Palette.accent.opacity(0.5)
+                    : (hovered ? Palette.text.opacity(0.25) : Palette.separator),
+                    lineWidth: 1
+                )
+            )
             .contentShape(Capsule())
     }
 }
@@ -1033,8 +1578,7 @@ private struct StatusBlock: View {
         .background(Capsule().fill(pill && active ? Palette.cursor : Color.clear))
         .contentShape(Rectangle())
         .modifier(OptionalHelp(text: hiddenLabel))
-        // A button of the toolbar in regular (`window.bar_type`).
-        .modifier(ToolbarButton(active: Look.toolbar))
+        .modifier(OptionalAccessibilityLabel(text: text.isEmpty && !showsLabel ? label : nil))
     }
 }
 
@@ -1046,19 +1590,19 @@ private struct OptionalHelp: ViewModifier {
     }
 }
 
+/// An accessibility label for an icon-only block when its text label is hidden.
+private struct OptionalAccessibilityLabel: ViewModifier {
+    let text: String?
+    func body(content: Content) -> some View {
+        if let text { content.accessibilityLabel(text) } else { content }
+    }
+}
+
 /// A UI script target, or none (`uiTarget`).
 private struct OptionalTarget: ViewModifier {
     let id: String?
     func body(content: Content) -> some View {
         if let id { content.uiTarget(id, barType: "status_bar") } else { content }
-    }
-}
-
-/// The capsule of a toolbar button, or nothing.
-private struct ToolbarButton: ViewModifier {
-    let active: Bool
-    func body(content: Content) -> some View {
-        if active { content.toolbarCapsule() } else { content }
     }
 }
 

@@ -24,6 +24,101 @@ snap regular-list
 # The keys work as in every theme.
 key j
 expect selected = 1
+# Navigation buttons (Account, Filter, Show) stay aligned on the left, right
+# after the fixed-width `;` title slot; actions (Move, Save, AI) and Help sit on the right.
+expect status_order = folder,account,attributes,v,m,s,ai,help
+expect status_fit = full
+expect status_folder_whole = true
+expect toolbar_nav_stable = true
+# Hovering a toolbar button or the folder selector highlights it.
+hover status:m
+expect toolbar_hovered = m
+snap regular-toolbar-hover
+hover status:folder
+expect toolbar_hovered = folder
+# Adding a filter chip places it after Show without moving Account, Filter or Show.
+key f
+type unread
+key ret
+expect filters = unread
+expect status_order = folder,account,attributes,v,m,s,ai,help
+expect toolbar_nav_stable = true
+key esc
+expect filters =
+# In Quarantine, Move and Save are replaced on the right by one pill button per
+# move target (with SF Symbol + name), followed by AI and Help. Because the `;`
+# title slot keeps a constant width, Account, Filter and Show stay at the exact
+# same X coordinates even though "Quarantine" is twice as long as "Inbox".
+key ;
+key q
+expect folder = Quarantine
+expect status_targets = inbox,newsletter,paperwork,junk,banned,deleted
+expect status_fit = full
+expect toolbar_nav_stable = true
+hover status:target-inbox
+expect toolbar_hovered = target-inbox
+snap regular-quarantine-wide
+# Clicking a target button moves the mail just like its shortcut key.
+# Moving a Quarantine mail to Newsletter also takes a sender decision: the
+# long compound message breaks onto two lines before "next mails…" so it stays
+# readable without crowding the buttons.
+click status:target-newsletter
+expect flash ~ moved to Newsletter
+expect status_message_lines = 2
+expect status_fit = full
+snap regular-quarantine-twoline-flash
+key z
+expect undo_count = 0
+# Clicking Deleted works too.
+click status:target-deleted
+expect flash ~ moved to Deleted
+key z
+expect undo_count = 0
+# While an initial import is running in the background, an action feedback
+# message (move, undo…) takes its place for readability; once the feedback
+# clears, the import progress returns automatically.
+event SyncProgress {"account_id": 1, "folder_id": 1, "stage": "headers", "done": 300, "total": 829}
+expect sync_line ~ Importing Inbox: 300 of 829
+expect sync_shown = false
+expect status_fit = full
+snap regular-flash-over-sync
+key esc
+expect flash =
+expect sync_shown = true
+expect status_fit = full
+snap regular-sync-returns
+event SyncProgress {"account_id": 1, "folder_id": 1, "stage": "headers", "done": 829, "total": 829}
+expect sync_line =
+# Two simultaneous non-sync notices (e.g. a marked count + a flash message)
+# stack onto two lines in the center, leaving full room for the toolbar buttons.
+key J
+expect marked_count = 2
+key Z
+expect flash ~ Z
+expect status_message_lines = 2
+expect status_fit = full
+snap regular-dual-messages
+key esc
+expect marked_count = 0
+# In a narrow window, Regular switches all buttons cleanly to icons alone
+# (no truncated letters beside icons) and never blocks the window from shrinking.
+resize 900x800
+wait 300
+expect status_fit = icons
+expect status_folder_whole = true
+snap regular-quarantine-narrow
+resize 760x800
+wait 300
+expect status_fit = icons
+expect status_folder_whole = true
+expect window_width < 800
+snap regular-quarantine-760
+resize 1400x900
+wait 300
+expect status_fit = full
+key ;
+key i
+expect folder = Inbox
 # A button of the toolbar opens its menu, under it.
 click status:m
 expect overlay ~ menu
@@ -122,8 +217,18 @@ expect screen = contacts
 key j
 expect screen_index = 1
 snap regular-contacts
-key esc
+# Non-folder panels (Contacts, Files, History, Tags, Groups) show the same
+# clickable `;` menu button with a downward chevron and open the `;` menu.
+click status:folder
+expect overlay = menu(NiceMailer.InterfaceController.Prefix.goto)
+snap regular-contacts-goto-menu
+key F
+expect screen = files
+click status:folder
+expect overlay = menu(NiceMailer.InterfaceController.Prefix.goto)
+key i
 expect screen = mail
+expect folder = Inbox
 # ...and, in a reply, the addresses, the suggestion highlighted and the
 # Bcc button shown.
 key r
