@@ -28,7 +28,7 @@ How to write it:
 
 ### Fixed
 
-- **Reader:** In the HTML view, a mail wider than the theme's reading column (such as a 600 px newsletter in Clean) now widens its centered frame into the available reader space, and scales down to fit when the pane itself is narrower, instead of clipping on the right with a horizontal scrollbar.
+- **Reader:** In the HTML view, a mail wider than the theme's reading column (such as a 600–640 px newsletter in Clean, including templates whose CSS forces `html { width: 100% !important }`) now widens its centered frame into the available reader space, and scales down to fit when the pane itself is narrower, instead of clipping on the right with a horizontal scrollbar.
 
 ### Removed
 

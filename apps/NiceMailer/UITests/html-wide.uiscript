@@ -45,3 +45,22 @@ expect body_format = html
 expect html_frame_width = 560
 expect html_frame_scale = 1.00
 expect html_overflow_x = 0
+# A 640 px newsletter with the Cerberus/Mailchimp `:host, .nm-body { width: 100% !important;
+# margin: 0 auto !important; }` reset must still expand centered when the pane has room,
+# and shrink cleanly without right-edge clipping when the pane is narrower.
+key j
+expect selected_subject = Lettre de printemps
+expect body_format = html
+expect html_frame_width = 640
+expect html_frame_scale = 1.00
+expect html_overflow_x = 0
+expect html_right_in_frame = 1
+expect html_end_in_frame = 1
+snap html-wide-host-reset-expanded
+resize 760x800
+expect html_frame_width < 600
+expect html_frame_scale < 0.95
+expect html_overflow_x = 0
+expect html_right_in_frame = 1
+expect html_end_in_frame = 1
+snap html-wide-host-reset-scaled

@@ -94,8 +94,22 @@ enum MailFrame {
         /* The frame is as tall as the mail, whatever height the mail gives
            its `html` or `:root` (rewritten `:host` by the core): see
            `bodyStyle`. `:host(.nm-msg)` is more specific than the mail's
-           `:host`, so it wins even over the mail's `!important`. */
-        :host(.nm-msg) { height: auto !important; max-height: none !important; }
+           `:host`, so it wins even over the mail's `!important`. Locking
+           `min-width` and `box-sizing` here keeps a mail's `:host` reset
+           from forcing a minimum width or content-box padding overflow. */
+        :host(.nm-msg) { height: auto !important; max-height: none !important; min-width: 0 !important; box-sizing: border-box !important; }
+        /* When a mail wider than the theme's column expands centered into
+           the reader pane (`fitUserScript`), width and horizontal margins
+           must be set inside the shadow tree on `:host(.nm-msg.nm-fitted)`
+           rather than as inline styles on the host element in the light
+           DOM. Under CSS Cascading Level 4 (Encapsulation Contexts), an
+           `!important` rule on `:host` inside a shadow root (such as the
+           common newsletter reset `html, body { width: 100% !important;
+           margin: 0 auto !important; }`) overrides light-DOM inline
+           `!important` styles on the host; `:host(.nm-msg.nm-fitted)` lives
+           in the same shadow tree with higher specificity, so it wins, and
+           inherits the computed lengths through CSS custom properties. */
+        :host(.nm-msg.nm-fitted) { width: var(--nm-fit-width) !important; max-width: none !important; margin-left: var(--nm-fit-offset, 0px) !important; margin-right: 0 !important; }
         /* When a mail wider than the reader pane is scaled down to fit
            (`fitUserScript`), `.nm-body` is transformed visually while its
            unscaled layout box stays wide and tall: `--nm-fit-height` trims
@@ -103,6 +117,9 @@ enum MailFrame {
            phantom horizontal scrollbar. */
         :host(.nm-msg.nm-scaled) { height: var(--nm-fit-height, auto) !important; overflow-x: hidden !important; }
         :host(.paper) { color-scheme: light; background: #fff; color: #000; padding: 8px; }
+        /* Keep the white sheet's inset even if the mail writes
+           `html { padding: 0 !important; }` (rewritten `:host`). */
+        :host(.nm-msg.paper) { padding: 8px !important; }
         /* The page has no doctype ("quirks" mode, as mail apps): a table
            would not inherit the size and font of the text around it. */
         table { font-family: inherit; font-size: inherit; }
@@ -235,12 +252,10 @@ enum MailFrame {
           }
 
           function resetFrame(host, body) {
-            host.style.removeProperty('width');
-            host.style.removeProperty('max-width');
-            host.style.removeProperty('margin-left');
-            host.style.removeProperty('margin-right');
+            host.classList.remove('nm-fitted', 'nm-scaled');
+            host.style.removeProperty('--nm-fit-width');
+            host.style.removeProperty('--nm-fit-offset');
             host.style.removeProperty('--nm-fit-height');
-            host.classList.remove('nm-scaled');
             body.style.removeProperty('width');
             body.style.removeProperty('max-width');
             body.style.removeProperty('margin-left');
@@ -275,14 +290,15 @@ enum MailFrame {
             }
 
             // 1. Elastic expansion: widen centered in the pane up to the mail's
-            // intrinsic width, bounded by the available pane width.
+            // intrinsic width, bounded by the available pane width. Applied via
+            // custom properties + `.nm-fitted` so `:host(.nm-msg.nm-fitted)`
+            // inside the shadow root beats a mail's `:host { width: 100% !important }`.
             const targetW = Math.min(needed, m.available);
             if (targetW > m.column + 1) {
               const offsetX = (m.column - targetW) / 2;
-              host.style.setProperty('width', targetW + 'px', 'important');
-              host.style.setProperty('max-width', 'none', 'important');
-              host.style.setProperty('margin-left', offsetX + 'px', 'important');
-              host.style.setProperty('margin-right', '0px', 'important');
+              host.style.setProperty('--nm-fit-width', targetW + 'px');
+              host.style.setProperty('--nm-fit-offset', offsetX + 'px');
+              host.classList.add('nm-fitted');
               // One extra pass in case widening uncovered right padding or
               // table borders that still overflow slightly inside the pane.
               const afterW = measureInnerWidth(host, body, padX);
@@ -292,17 +308,21 @@ enum MailFrame {
                 const widened = Math.min(needed, m.available);
                 if (widened > targetW + 1) {
                   const widenedOffset = (m.column - widened) / 2;
-                  host.style.setProperty('width', widened + 'px', 'important');
-                  host.style.setProperty('margin-left', widenedOffset + 'px', 'important');
+                  host.style.setProperty('--nm-fit-width', widened + 'px');
+                  host.style.setProperty('--nm-fit-offset', widenedOffset + 'px');
                 }
               }
             }
 
             // 2. Shrink-to-fit: if the mail is still wider than the available
-            // pane, lay `.nm-body` out at its intrinsic width and scale it down
-            // uniformly so the right edge fits cleanly without horizontal scroll.
-            if (needed > m.available + 1) {
-              const innerAvail = Math.max(1, m.available - padX);
+            // pane (or wider than the host's actual rendered interior, e.g. if
+            // a mail puts a border on `:host`), lay `.nm-body` out at its
+            // intrinsic width and scale it down uniformly so the right edge
+            // fits cleanly without horizontal scroll or clipping.
+            const actualInner = host.clientWidth - padX;
+            if (needed > m.available + 1 || (actualInner > 0 && innerW > actualInner + 1)) {
+              const availInner = Math.max(1, m.available - padX);
+              const innerAvail = actualInner > 0 ? Math.min(availInner, actualInner) : availInner;
               const scale = Math.max(MIN_SCALE, Math.min(1, innerAvail / Math.max(innerW, 1)));
               body.style.setProperty('width', innerW + 'px', 'important');
               body.style.setProperty('max-width', 'none', 'important');
