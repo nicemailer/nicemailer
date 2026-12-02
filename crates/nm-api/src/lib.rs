@@ -272,6 +272,21 @@ pub mod method {
     /// The AI assistance (`ia.md`, section 10): on or off, the provider and
     /// whether it is ready, the problems of the prompt files.
     pub const AI_STATUS: &str = "ai_status";
+    /// Writes AI settings in `config.toml` (`[ai]` and the tables of the
+    /// providers), the rest of the file kept as it is (`ConfigSetAiParams`,
+    /// `ia.md`, section 10). Answers `ai_status`.
+    pub const CONFIG_SET_AI: &str = "config_set_ai";
+    /// Saves the API key of an AI provider in the Keychain, or removes it
+    /// (`SetAiKeyParams`, `ia.md`, section 3). The app and the CLI only.
+    /// Answers `ai_status`; the key is never given back.
+    pub const SET_AI_KEY: &str = "set_ai_key";
+    /// The user's prompts folder, ready to open: created when missing, the
+    /// example prompts written in it the first time (`AiPromptsDirResult`, `ia.md`,
+    /// section 4).
+    pub const AI_PROMPTS_DIR: &str = "ai_prompts_dir";
+    /// The models a provider offers, read from it when it can be asked
+    /// (`AiModelsParams`, `ia.md`, section 10).
+    pub const AI_MODELS: &str = "ai_models";
     /// The prompts of one screen's AI menu, in a folder.
     pub const AI_LIST_PROMPTS: &str = "ai_list_prompts";
     /// Starts a run; answers at once with its id, the rest comes by events
@@ -476,6 +491,8 @@ pub mod reason {
         AGENT_CANNOT_UNSUBSCRIBE = "agent_cannot_unsubscribe": "unsubscribing sends a request to an address the sender chose, which confirms the mail was read: only the user can do it, in NiceMailer";
         /// An AI agent may not give a password.
         AGENT_CANNOT_SET_PASSWORD = "agent_cannot_set_password": "passwords are given in NiceMailer only";
+        /// An agent tried to give an API key.
+        AGENT_CANNOT_SET_AI_KEY = "agent_cannot_set_ai_key": "API keys are given in NiceMailer only";
         /// Any other method an AI agent may not call.
         AGENT_NOT_ALLOWED = "agent_not_allowed": "{method} is not available to AI agents";
         /// An AI agent may not change a draft the user wrote.
@@ -667,17 +684,36 @@ pub mod reason {
         // --- The AI (`ia.md`); `data.code` keeps the AI error code ---
 
         /// The AI assistance is off.
-        AI_DISABLED = "ai_disabled": "the AI assistance is off: set ai.enabled = true in config.toml";
+        AI_DISABLED = "ai_disabled": "the AI assistance is off: turn it on in Settings > AI, or set ai.enabled = true in config.toml";
         /// No `claude` binary.
-        AI_PROVIDER_MISSING = "ai_provider_missing": "the claude binary was not found; install Claude Code or set ai.claude_path";
+        AI_PROVIDER_MISSING = "ai_provider_missing": "the claude binary was not found; install Claude Code or give its path in Settings > AI (ai.claude.path)";
         /// Claude Code is not signed in.
         AI_NOT_LOGGED_IN = "ai_not_logged_in": "Claude Code is not signed in; run `claude` in a terminal to sign in";
         /// The provider announced tools: nothing was sent.
         AI_PROVIDER_UNSAFE = "ai_provider_unsafe": "the claude binary announced tools ({tools}) and MCP servers ({mcp_servers}); nothing was sent to it";
         /// This provider is not supported yet.
-        AI_PROVIDER_UNSUPPORTED = "ai_provider_unsupported": "the {provider} provider is not available yet: set ai.provider = \"claude-code\" in config.toml";
+        AI_PROVIDER_UNSUPPORTED = "ai_provider_unsupported": "{provider} is not available in this version of NiceMailer yet: choose another provider or access in Settings > AI (nicemailer ai provider set)";
+        /// A provider name that is not one, or one without a key (Ollama).
+        AI_PROVIDER_UNKNOWN = "ai_provider_unknown": "{provider} is not an AI provider that takes an API key";
+        /// Not an API key: empty, or with a space or a control character.
+        AI_KEY_INVALID = "ai_key_invalid": "this is not an API key: {detail}";
+        /// No model chosen for the level a prompt asks for (Ollama and
+        /// OpenAI-compatible servers have no default).
+        AI_MODEL_UNKNOWN = "ai_model_unknown": "no model is chosen for {provider}: choose one in Settings > AI (nicemailer ai model set default <model>)";
         /// The usage limit of the subscription is reached.
-        AI_RATE_LIMITED = "ai_rate_limited": "the usage limit of the Claude subscription is reached";
+        AI_RATE_LIMITED = "ai_rate_limited": "the usage limit of the AI provider is reached";
+        /// No API key saved for the provider in use.
+        AI_KEY_MISSING = "ai_key_missing": "no API key is saved for {provider}: give one in Settings > AI (nicemailer ai key set)";
+        /// The provider refused the key.
+        AI_KEY_REJECTED = "ai_key_rejected": "{provider} refused the API key: check it, or give another one in Settings > AI";
+        /// The provider is overloaded or failing.
+        AI_OVERLOADED = "ai_overloaded": "the AI provider is overloaded or failing, try again later: {provider_text}";
+        /// The provider's server cannot be reached.
+        AI_UNREACHABLE = "ai_unreachable": "the AI provider cannot be reached: {system_text}";
+        /// The provider has no such model (or Ollama has not installed it).
+        AI_MODEL_NOT_FOUND = "ai_model_not_found": "the AI provider has no model {model}: choose another one in Settings > AI";
+        /// The text is longer than the context allowed; nothing was sent.
+        AI_INPUT_TOO_LONG = "ai_input_too_long": "the text is too long for the model (about {tokens} tokens, {limit} at most): nothing was sent";
         /// No answer in time.
         AI_TIMEOUT = "ai_timeout": "the AI did not answer in time";
         /// The answer could not be read.
@@ -1076,6 +1112,10 @@ pub enum Event {
     /// A batch of a run gave targets for these conversations: reload their
     /// suggestions (`ai_suggestions`).
     AiSuggestions { run_id: i64, thread_ids: Vec<i64> },
+    /// An AI setting changed (`config.toml`, by a client or by hand) or an
+    /// API key was saved or removed: read `ai_status` again. The
+    /// Preferences follow it.
+    AiStatusChanged,
 }
 
 // ---------------------------------------------------------------------------
@@ -4855,31 +4895,186 @@ pub struct RawGcResult {
 /// Params of `ai_status`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AiStatusParams {
-    /// Asks the provider itself (about 0.3 s for the `claude` binary, no
-    /// call to the model): its version and the subscription.
+    /// Tests the active provider (no call to a model): asks the `claude`
+    /// binary its version and subscription, checks an API key and configured
+    /// models against the provider's model list, or checks Ollama's version
+    /// and installed models.
     #[serde(default)]
     pub check: bool,
 }
 
-/// Result of `ai_status`.
+/// Result of `ai_status`, and of `config_set_ai`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AiStatusResult {
     /// `ai.enabled`.
     pub enabled: bool,
-    /// `claude-code` or `anthropic-api`.
+    /// The provider in use: `claude`, `openai`, `gemini`, `mistral`,
+    /// `ollama`, `openai-compatible` (`ia.md`, section 3).
     pub provider: String,
+    /// Its access, `cli` or `api`; absent for a provider without the choice.
+    #[serde(default)]
+    pub access: Option<String>,
+    /// The route of the provider and its access, as the history records it
+    /// (`claude-code`, `anthropic-api`, `ollama`…).
+    #[serde(default)]
+    pub route: String,
+    /// The model of the level `default`; empty when none is chosen.
     pub model: String,
+    /// The model of each level, for the provider in use.
+    #[serde(default)]
+    pub models: AiModelsView,
     /// Whether a run can start now; `reason` says why not.
     pub ready: bool,
     pub reason: Option<String>,
+    /// The error code of `reason` when it is one (`ai_provider_missing`,
+    /// `ai_model_unknown`…), for a client to choose what to show.
+    #[serde(default)]
+    pub reason_code: Option<String>,
+    /// The reason of `reason` and its values (`Why::data`), for a client to
+    /// say it in the user's language.
+    #[serde(default)]
+    pub reason_why: Option<Value>,
     /// With `check`: the provider's version and the account's subscription
     /// ("Claude Pro").
     pub version: Option<String>,
     pub subscription: Option<String>,
+    /// What does not stop a run but deserves a word: an address in clear
+    /// text to another machine, a prompt's `model` ignored by a provider
+    /// other than Claude.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    /// Every provider, in the order of the Preferences, with its settings.
+    #[serde(default)]
+    pub providers: Vec<AiProviderView>,
+    /// The user's prompts folder, for "Open the prompts folder".
+    #[serde(default)]
+    pub prompts_dir: String,
     /// The prompt files refused, and their warnings, as "file, line N,
     /// key: message".
     pub prompt_problems: Vec<String>,
     pub prompt_warnings: Vec<String>,
+}
+
+/// The model of each level (`ia.md`, section 3, "Modèle").
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AiModelsView {
+    pub fast: Option<String>,
+    pub default: Option<String>,
+    /// The most capable model, for the prompts that ask for it.
+    #[serde(default)]
+    pub high: Option<String>,
+}
+
+/// A provider in `ai_status`: what the Preferences show for it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AiProviderView {
+    /// `claude`, `openai`…
+    pub id: String,
+    /// The accesses it offers, each with its route and whether this version
+    /// runs it; empty for a provider reached at an address.
+    pub accesses: Vec<AiAccessView>,
+    /// The access chosen.
+    pub access: Option<String>,
+    /// Whether this version runs the route of the access chosen.
+    pub available: bool,
+    /// Whether it could be used as it is set, were it chosen: its route
+    /// runs, its key is saved (or its binary found, its address given), a
+    /// model is chosen. What the Settings mark in the list of providers.
+    #[serde(default)]
+    pub configured: bool,
+    /// Access `cli`: the binary written in the file, absent when searched.
+    pub path: Option<String>,
+    /// Ollama, OpenAI-compatible: the server's address.
+    pub url: Option<String>,
+    /// OpenAI-compatible: the name the user gave it.
+    pub name: Option<String>,
+    /// Ollama: the largest context asked for, in tokens.
+    pub context: Option<u64>,
+    /// The models chosen, and those of the provider by default.
+    pub models: AiModelsView,
+    pub default_models: AiModelsView,
+    /// Whether an API key is saved for it in the Keychain, and its last
+    /// four characters; the key itself is never given to a client.
+    pub key_saved: bool,
+    pub key_hint: Option<String>,
+}
+
+/// An access of a provider: `cli` or `api`, its route, and whether this
+/// version runs it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AiAccessView {
+    pub access: String,
+    pub route: String,
+    pub available: bool,
+}
+
+/// Params of `config_set_ai`: the AI settings to write.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigSetAiParams {
+    pub changes: Vec<AiSettingChange>,
+}
+
+/// Result of `ai_prompts_dir`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AiPromptsDirResult {
+    /// The folder, next to `config.toml`.
+    pub path: String,
+    /// Whether the example prompts were written in it now: the first time
+    /// it is prepared, whatever it held.
+    pub examples: bool,
+}
+
+/// Params of `ai_models`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiModelsParams {
+    /// `claude`, `openai`, `gemini`, `mistral`, `ollama`, `openai-compatible`.
+    pub provider: String,
+}
+
+/// Result of `ai_models`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AiModelsResult {
+    pub models: Vec<AiModelView>,
+    /// `true`: the provider could not be asked (no key, a CLI, a route not
+    /// run yet): these are its models by default.
+    pub defaults: bool,
+}
+
+/// A model of `ai_models`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AiModelView {
+    pub id: String,
+    /// The name it shows, when the provider gives one.
+    pub name: Option<String>,
+}
+
+/// Params of `set_ai_key`.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SetAiKeyParams {
+    /// `claude`, `openai`, `gemini`, `mistral`, `openai-compatible`.
+    pub provider: String,
+    /// The key; `null` removes it.
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+/// Rust note: written by hand, so that printing the params never shows the
+/// key (as `SetPasswordParams`).
+impl std::fmt::Debug for SetAiKeyParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetAiKeyParams").field("provider", &self.provider).field("key", &self.key.as_ref().map(|_| "***")).finish()
+    }
+}
+
+/// One AI setting: its key under `[ai]` (`enabled`, `provider`,
+/// `claude.access`, `ollama.url`, `ollama.models.fast`…) and its value, a
+/// boolean, a number or a string; `null` goes back to the default, which
+/// removes the key from the file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiSettingChange {
+    pub key: String,
+    #[serde(default)]
+    pub value: Value,
 }
 
 /// Params of `ai_list_prompts`.

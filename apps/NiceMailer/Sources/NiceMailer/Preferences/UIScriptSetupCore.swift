@@ -35,12 +35,20 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
     /// Every creation method answered here, in order: `method key=value…`,
     /// passwords reduced to whether they were given.
     private var recorded: [String] = []
+    /// The API keys "saved" (`set_ai_key`), by provider: their last four
+    /// characters, `nil` once removed. Never the real core's: it would
+    /// write the Keychain of the Mac running the scenario.
+    private var aiKeys: [String: String?] = [:]
+    /// Each `set_ai_key` answered: `provider=… key=set|removed`, never the
+    /// key.
+    private var aiKeyRecorded: [String] = []
 
     init(real: any CoreCalling) {
         self.real = real
     }
 
     var calls: [String] { lock.withLock { recorded } }
+    var aiKeyCalls: [String] { lock.withLock { aiKeyRecorded } }
 
     func call<R: Decodable>(_ method: String, _ params: [String: Any]) async throws -> R {
         let answer: Any
@@ -69,6 +77,35 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
             var p = params
             p["account_ids"] = (params["account_ids"] as? [Int] ?? []).filter { $0 < 9001 }
             return try await real.call(method, p)
+        case "set_ai_key":
+            let provider = params["provider"] as? String ?? ""
+            let key = params["key"] as? String
+            let trimmed = key?.trimmingCharacters(in: .whitespacesAndNewlines)
+            lock.withLock {
+                // Swift note: assigning `.some(nil)` keeps the entry, with
+                // "no key" as its value; assigning `nil` would remove it.
+                aiKeys[provider] = .some(trimmed.map { $0.count >= 12 ? String($0.suffix(4)) : "" })
+                aiKeyRecorded.append("provider=\(provider) key=\(trimmed == nil ? "removed" : "set")")
+            }
+            return try await withAIKeys("ai_status", [:])
+        // A scenario never reaches an external AI provider: `check` is dropped
+        // (what the core knows without asking stays), and `ai_models` returns
+        // the provider's defaults. Keychain writes go to the scenario's own
+        // throwaway keychain (`NICEMAILER_KEYCHAIN`), or are intercepted here
+        // in setup-mock mode.
+        case "ai_status":
+            var p = params
+            p["check"] = false
+            return try await withAIKeys(method, p)
+        case "config_set_ai":
+            return try await withAIKeys(method, params)
+        case "ai_models":
+            let raw: AnyJSON = try await real.call("ai_status", [:])
+            let providers = (raw.value as? [String: Any])?["providers"] as? [[String: Any]] ?? []
+            let defaults = providers.first { $0["id"] as? String == params["provider"] as? String }?["defaultModels"] as? [String: Any] ?? [:]
+            // Each model once: a provider may give two levels the same one.
+            let ids = ["fast", "default", "high"].compactMap { defaults[$0] as? String }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+            answer = ["models": ids.map { ["id": $0, "name": NSNull()] }, "defaults": true]
         default:
             return try await real.call(method, params)
         }
@@ -110,6 +147,34 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
             let active = added[i]["enabled"] as? Bool ?? true
             return ["key": newKey, "active": active]
         }
+    }
+
+    /// The real core's `ai_status` (or `config_set_ai`), with the keys
+    /// saved here in place of the Keychain's.
+    private func withAIKeys<R: Decodable>(_ method: String, _ params: [String: Any]) async throws -> R {
+        let raw: AnyJSON = try await real.call(method, params)
+        guard var status = raw.value as? [String: Any] else { return try decode(raw.value) }
+        let keys = lock.withLock { aiKeys }
+        // The keys came through the decoder's `convertFromSnakeCase`: they
+        // are camel case here, which decoding again leaves as they are.
+        status["providers"] = (status["providers"] as? [[String: Any]] ?? []).map { p in
+            var p = p
+            if let id = p["id"] as? String, let saved = keys[id] {
+                let hasKey = saved != nil
+                p["keySaved"] = hasKey
+                p["keyHint"] = saved.flatMap { $0.isEmpty ? nil : $0 } ?? NSNull()
+                if (p["access"] as? String) == "api" {
+                    p["configured"] = hasKey && (p["available"] as? Bool ?? false)
+                }
+            }
+            return p
+        }
+        return try decode(status)
+    }
+
+    private func decode<R: Decodable>(_ value: Any) throws -> R {
+        let data = try JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed)
+        return try CoreClient.decoder.decode(R.self, from: data)
     }
 
     private func record(_ method: String, _ p: [String: Any]) {
@@ -336,6 +401,37 @@ private struct AccountInfoListJSON: Decodable {
                     "enabled": a.enabled, "error": a.error ?? NSNull(), "position": a.position, "read_only": a.isReadOnly,
                     "auth": a.auth ?? NSNull(), "in_config": a.isInConfig,
                     "correspondents_accepted": a.isCorrespondentsAccepted]
+        }
+    }
+}
+
+/// Any JSON, read as Foundation values (`[String: Any]`, `[Any]`, strings,
+/// numbers, booleans, `NSNull`), to pass an answer on with a change.
+private struct AnyJSON: Decodable {
+    let value: Any
+
+    init(from decoder: Decoder) throws {
+        struct Key: CodingKey {
+            var stringValue: String
+            var intValue: Int? { nil }
+            init(stringValue: String) { self.stringValue = stringValue }
+            init?(intValue: Int) { nil }
+        }
+        if let c = try? decoder.container(keyedBy: Key.self) {
+            var out: [String: Any] = [:]
+            for k in c.allKeys { out[k.stringValue] = try c.decode(AnyJSON.self, forKey: k).value }
+            value = out
+        } else if var c = try? decoder.unkeyedContainer() {
+            var out: [Any] = []
+            while !c.isAtEnd { out.append(try c.decode(AnyJSON.self).value) }
+            value = out
+        } else {
+            let c = try decoder.singleValueContainer()
+            if c.decodeNil() { value = NSNull() }
+            else if let b = try? c.decode(Bool.self) { value = b }
+            else if let i = try? c.decode(Int.self) { value = i }
+            else if let d = try? c.decode(Double.self) { value = d }
+            else { value = try c.decode(String.self) }
         }
     }
 }

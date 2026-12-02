@@ -1,0 +1,11 @@
+# NiceMailer > About NiceMailer (`AboutPanel`, docs/app-bundle.md,
+# "About"): AppKit's panel (icon, name, version and copyright from
+# Info.plist), with a link to the website and the licence under the
+# version. The panel is never opened here (it would come in front of the
+# user's windows): the scenario checks the menu item that opens it and the
+# credits it is given.
+# `expect` waits up to 5 s: SwiftUI builds the menus after the launch.
+expect menu_count > 4
+expect about_item = About NiceMailer
+expect about_text = nicemailer.org\nFree software under the GNU AGPL v3.
+expect about_links = https://nicemailer.org/,https://github.com/nicemailer/nicemailer/blob/master/LICENSE

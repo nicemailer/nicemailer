@@ -1,23 +1,48 @@
 import SwiftUI
 
+/// The tabs of the Preferences, one per subject (`ui.md`, "Préférences").
+enum PreferencesTab: Hashable {
+    case accounts
+    case ai
+}
+
 /// The Preferences window (the app menu's "Settings…", ⌘,): the accounts
-/// (`docs/accounts.md`, "In the app"). Other settings will join them here.
+/// (`docs/accounts.md`, "In the app") and the AI (`docs/ai.md`, "Settings").
 ///
 /// Its controls are the Mac's standard ones in either theme: a window of
 /// settings is not a place for the geek theme's keys.
 ///
 /// SwiftUI note: a `Settings` scene (`NiceMailerApp`) gives the menu item
-/// and its shortcut for free; the view only says what the window holds.
+/// and its shortcut for free; the view only says what the window holds. A
+/// `TabView` there shows its tabs as the toolbar of a settings window.
 struct PreferencesView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        // Swift note: `@Bindable` gives bindings (`$m.preferencesTab`) to
+        // the properties of an `@Observable` object read from the
+        // environment.
+        @Bindable var m = model
         Group {
             if let core = model.accountsCore {
-                // A new connection (the core restarted) makes a new
-                // pane: the old one would keep calling a closed socket.
-                AccountsPane(client: core)
-                    .id(ObjectIdentifier(core))
+                TabView(selection: $m.preferencesTab) {
+                    // The window's title follows the tab shown.
+                    AccountsPane(client: core)
+                        .navigationTitle(L("Accounts"))
+                        .tabItem { Label(L("Accounts"), systemImage: "person.crop.circle") }
+                        .tag(PreferencesTab.accounts)
+                    // The icon of the AI block of the status bar.
+                    AIPane(client: core)
+                        .navigationTitle(L("AI"))
+                        .tabItem { Label(L("AI"), systemImage: "sparkles") }
+                        .tag(PreferencesTab.ai)
+                }
+                // A new connection (the core restarted) makes new panes:
+                // the old ones would keep calling a closed socket. The
+                // identity is the whole `TabView`'s: given to each pane, the
+                // same identity made the two tabs one for SwiftUI, which
+                // showed the first one's title and icon on both.
+                .id(ObjectIdentifier(core))
             } else {
                 Text(L("Connecting to the core…"))
                     .foregroundStyle(.secondary)

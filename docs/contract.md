@@ -162,7 +162,11 @@ A dedicated command prints readable output, asks for confirmation when needed an
 
 | Method | What it does | CLI |
 | --- | --- | --- |
-| `ai_status` | Whether the AI is on, the provider and model, whether a run can start, the problems of the prompt files. | `nicemailer ai status [--check]`: `--check` also asks the `claude` binary its version and subscription (`ai.md`). |
+| `ai_status` | Whether the AI is on; the provider in use, its access, its route and the model of each level; whether a run can start, or the reason and its code; warnings (an address in clear text, a prompt's `model` ignored); every provider with its settings, whether this version runs each of its accesses, whether it is configured (usable as it is set, were it chosen), and whether a key is saved (never the key); the prompts folder and the problems of the prompt files. | `nicemailer ai status [--check]`: `--check` also tests the active provider (Claude Code version/subscription, API key and models, or Ollama version and installed models; `ai.md`). |
+| `config_set_ai` | Writes AI settings in `config.toml`: `enabled`, `provider`, and for a provider `access`, `path`, `url`, `name`, `context`, `models.fast`, `models.default`, `models.high` (`null`: back to the default, the key removed). The rest of the file is kept as it is, comments included; the keys of before December 2026 are replaced by their new form. Refuses any other key, a value the file would refuse, and a `config.toml` refused as it is (`config_not_written`). Answers `ai_status`; `AiStatusChanged` follows. | `nicemailer ai provider set <provider> [--access cli\|api] [--path <binary>] [--url <address>] [--name <name>]`, `nicemailer ai model set <fast\|default\|high> <model> [--provider <provider>]` |
+| `set_ai_key` | Saves the API key of a provider (`claude`, `openai`, `gemini`, `mistral`, `openai-compatible`) in the Keychain, item `ai:<provider>`, local to this Mac; `key: null` removes it. The app and the CLI only. Only its form is checked (no space, not empty); the spaces around it are removed. The key is never given back: `ai_status` says only whether one is saved and its last four characters. Answers `ai_status`; `AiStatusChanged` follows. Refuses a provider without a key (`ai_provider_unknown`), a key that is not one (`ai_key_invalid`), an agent (`agent_cannot_set_ai_key`), and a Keychain that refuses (`keychain`). | `nicemailer ai key set <provider>` (read without echo, or from a pipe), `nicemailer ai key remove <provider>` |
+| `ai_models` | The models a provider offers (`id`, `name` when it gives one), asked to the provider when it can be (Anthropic, OpenAI, Gemini or Mistral when a key is saved, Ollama, or an OpenAI-compatible server with an address); otherwise, and for a CLI without an API key, its models by default, with `defaults: true`. Sends nothing of the user's. Errors of the provider as those of a run (`ai_key_rejected`, `ai_unreachable`…). | `nicemailer ai models [<provider>]` |
+| `ai_prompts_dir` | The user's prompts folder, next to `config.toml`, ready to open: created when missing, and given the example prompts (accept or decline what a mail asks for) the first time, whether it was missing, empty or held the user's files, never over a file; a marker of the core's data makes it once. Answers its path and whether the examples were written now (`examples`). The Settings' "Open the Prompts Folder" calls it. | — (`nicemailer ai prompts examples [--dir …]` writes the examples itself, without the core, never over an existing file.) |
 | `ai_list_prompts` | The prompts of one screen's AI menu, in a folder. For the compose screen, `reply: false` leaves out the prompts of a reply (translate it into the language of the mail received); the app passes it for a new mail or a forward. | `nicemailer ai prompts list [--screen compose] [--folder <role>] [--lang en] [--new-mail]` |
 | `ai_run` | Starts a run. Answers at once with its id. The text arrives through `AiDelta`, `AiDone` and `AiFailed` events. | `nicemailer ai run <prompt> --draft <id> [--variant <key>] [--lang en] [--apply] [--choice <n>]` streams the proposal as it comes. |
 | `ai_get_run` | The state and the proposal of a run. | Used by `ai run` once the run is done. |
@@ -190,11 +194,11 @@ These commands work on files directly and do not go through the core:
 - `nicemailer config check | defaults | path`: the settings files (`configuration.md`).
 - `nicemailer keymap check | defaults | show`: the keys of the app, `keymap.toml` (`keymap.md`).
 - `nicemailer theme list | check | show | defaults | new`: the themes of the app, the folder `themes/` (`themes.md`).
-- `nicemailer ai prompts export | check`: the prompt files (`ai.md`).
+- `nicemailer ai prompts export | examples | check`: the prompt files (`ai.md`).
 
 ## Coverage
 
-Of the 88 methods, 36 are used by a dedicated CLI command. The reading of mail, the actions on threads and the drafts have no dedicated command yet, only `nicemailer call`. The CLI is meant to be the test bench of the contract (`specifications/architecture.md`, step 4), so these are the gaps to fill first.
+Of the 95 methods, 40 are used by a dedicated CLI command. The reading of mail, the actions on threads and the drafts have no dedicated command yet, only `nicemailer call`. The CLI is meant to be the test bench of the contract (`specifications/architecture.md`, step 4), so these are the gaps to fill first.
 
 ## Errors
 
@@ -229,6 +233,7 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `agent_cannot_file` | — | AI agents cannot file mail yet (move, mark, flag, tag, give a private title): ask the user to do it in NiceMailer |
 | `agent_cannot_unsubscribe` | — | unsubscribing sends a request to an address the sender chose, which confirms the mail was read: only the user can do it, in NiceMailer |
 | `agent_cannot_set_password` | — | passwords are given in NiceMailer only |
+| `agent_cannot_set_ai_key` | — | API keys are given in NiceMailer only |
 | `agent_not_allowed` | `method` | {method} is not available to AI agents |
 | `draft_by_user` | `draft` | draft {draft} was written by the user: AI agents may read it, not change it; start a new draft instead |
 | `reply_started_by_user` | `draft` | the user has already started a reply to this mail (draft {draft}): AI agents may read it, not change it |
@@ -305,12 +310,21 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `folder_missing` | `path` | no folder {path} |
 | `file_unreadable` | `path`, `system_text` | {path}: {system_text} |
 | `database_not_empty` | — | the database already holds mail |
-| `ai_disabled` | — | the AI assistance is off: set ai.enabled = true in config.toml |
-| `ai_provider_missing` | — | the claude binary was not found; install Claude Code or set ai.claude_path |
+| `ai_disabled` | — | the AI assistance is off: turn it on in Settings > AI, or set ai.enabled = true in config.toml |
+| `ai_provider_missing` | — | the claude binary was not found; install Claude Code or give its path in Settings > AI (ai.claude.path) |
 | `ai_not_logged_in` | — | Claude Code is not signed in; run `claude` in a terminal to sign in |
 | `ai_provider_unsafe` | `tools`, `mcp_servers` | the claude binary announced tools ({tools}) and MCP servers ({mcp_servers}); nothing was sent to it |
-| `ai_provider_unsupported` | `provider` | the {provider} provider is not available yet: set ai.provider = "claude-code" in config.toml |
-| `ai_rate_limited` | — | the usage limit of the Claude subscription is reached |
+| `ai_provider_unsupported` | `provider` | {provider} is not available in this version of NiceMailer yet: choose another provider or access in Settings > AI (nicemailer ai provider set) |
+| `ai_provider_unknown` | `provider` | {provider} is not an AI provider that takes an API key |
+| `ai_key_invalid` | `detail` | this is not an API key: {detail} |
+| `ai_model_unknown` | `provider` | no model is chosen for {provider}: choose one in Settings > AI (nicemailer ai model set default <model>) |
+| `ai_rate_limited` | — | the usage limit of the AI provider is reached |
+| `ai_key_missing` | `provider` | no API key is saved for {provider}: give one in Settings > AI (nicemailer ai key set) |
+| `ai_key_rejected` | `provider` | {provider} refused the API key: check it, or give another one in Settings > AI |
+| `ai_overloaded` | `provider_text` | the AI provider is overloaded or failing, try again later: {provider_text} |
+| `ai_unreachable` | `system_text` | the AI provider cannot be reached: {system_text} |
+| `ai_model_not_found` | `model` | the AI provider has no model {model}: choose another one in Settings > AI |
+| `ai_input_too_long` | `tokens`, `limit` | the text is too long for the model (about {tokens} tokens, {limit} at most): nothing was sent |
 | `ai_timeout` | — | the AI did not answer in time |
 | `ai_invalid_output` | `detail` | the AI's answer could not be read: {detail} |
 | `ai_failed` | `provider_text` | the AI failed: {provider_text} |

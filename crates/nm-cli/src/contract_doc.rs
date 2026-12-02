@@ -16,7 +16,7 @@
 //!
 //! What they cannot check is the meaning of the descriptions: a method
 //! that changes behaviour under the same name needs a human to update the
-//! page (rule in `CLAUDE.md`, "Documentation").
+//! page (rule in `AGENTS.md`, "Documentation").
 //!
 //! Rust note: `include_str!` reads a file at compile time and embeds it as
 //! a `&'static str`, with a path relative to this source file. The test

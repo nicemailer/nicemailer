@@ -34,6 +34,7 @@ enum CoreReason {
         "agent_cannot_file",
         "agent_cannot_unsubscribe",
         "agent_cannot_set_password",
+        "agent_cannot_set_ai_key",
         "agent_not_allowed",
         "compose_format_unknown",
         "draft_by_user",
@@ -150,12 +151,21 @@ enum CoreReason {
         case "folder_missing": L("The folder %@ does not exist", v("path"))
         case "file_unreadable": L("%@ cannot be read: %@", v("path"), v("system_text"))
         case "database_not_empty": L("This mailbox already holds mail")
-        case "ai_disabled": L("The AI is off: set ai.enabled = true in config.toml")
-        case "ai_provider_missing": L("Claude Code is not installed: install it, or set ai.claude_path in config.toml")
+        case "ai_disabled": L("The AI is off: turn it on in Settings > AI")
+        case "ai_provider_missing": L("Claude Code is not installed: install it, or give its path in Settings > AI")
         case "ai_not_logged_in": L("Claude Code is not signed in: run claude in a terminal to sign in")
         case "ai_provider_unsafe": L("Claude Code announced tools: nothing was sent to it")
         case "ai_provider_unsupported": L("The AI provider %@ is not available yet", v("provider"))
-        case "ai_rate_limited": L("The usage limit of the Claude subscription is reached")
+        case "ai_provider_unknown": L("%@ does not take an API key", v("provider"))
+        case "ai_key_invalid": L("This is not an API key: it is empty, or holds a space")
+        case "ai_model_unknown": L("No model is chosen for %@: choose one in Settings > AI", v("provider"))
+        case "ai_rate_limited": L("The usage limit of the AI provider is reached")
+        case "ai_key_missing": L("No API key is saved for %@: give one in Settings > AI", v("provider"))
+        case "ai_key_rejected": L("%@ refused the API key: check it, or give another one in Settings > AI", v("provider"))
+        case "ai_overloaded": L("The AI provider is overloaded or failing: try again later")
+        case "ai_unreachable": L("The AI provider cannot be reached: %@", v("system_text"))
+        case "ai_model_not_found": L("The AI provider has no model %@: choose another one in Settings > AI", v("model"))
+        case "ai_input_too_long": L("The text is too long for the model: nothing was sent")
         case "ai_timeout": L("The AI did not answer in time")
         case "ai_invalid_output": L("The AI’s answer could not be read")
         case "ai_failed": L("The AI failed: %@", v("provider_text"))
@@ -217,6 +227,8 @@ struct CoreWhy: Decodable, Equatable, Sendable {
                 out[name] = s
             } else if let n = try? c.decode(Int.self, forKey: key) {
                 out[name] = String(n)
+            } else if let b = try? c.decode(Bool.self, forKey: key) {
+                out[name] = String(b)
             } else if let list = try? c.decode([String].self, forKey: key) {
                 out[name] = list.joined(separator: ", ")
             }

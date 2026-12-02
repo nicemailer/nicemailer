@@ -1,0 +1,38 @@
+# The API key in the AI tab of the Preferences (ui.md, "Préférences";
+# ia.md, section 3, "Clés et adresses"): a secure field, sent on Return,
+# then only its last four characters, Replace and Remove. set_ai_key is
+# answered by UIScriptSetupCore: nothing is written to the Keychain of the
+# Mac running the scenario. (fixtures/preferences-ai-key.config.toml:
+# Mistral, which takes a key.)
+
+preferences ai
+expect ai_provider = mistral
+expect ai_access = api
+expect ai_key = none
+snap preferences-ai-key
+
+# No Test while there is nothing to test; it shows as soon as a key is
+# typed, and saves it before testing it.
+expect ai_test_shown = false
+click prefs:ai-key
+type example-mistral-key-0000-a1b2
+expect ai_test_shown = true
+snap preferences-ai-key-typed
+click prefs:ai-test
+expect ai_key = saved a1b2
+expect ai_key_calls = provider=mistral key=set
+expect ai_test_shown = true
+snap preferences-ai-key-saved
+
+# Replaced: the field again; Return saves too.
+click prefs:ai-key-replace
+click prefs:ai-key
+type example-mistral-key-1111-c3d4
+key ret
+expect ai_key = saved c3d4
+
+# Removed: the field again, and no Test.
+click prefs:ai-key-remove
+expect ai_key = none
+expect ai_test_shown = false
+expect ai_key_calls = provider=mistral key=set | provider=mistral key=set | provider=mistral key=removed

@@ -79,7 +79,7 @@ fn every_builtin_prompt_loads_cleanly() {
             .get(id)
             .unwrap_or_else(|| panic!("{name}: its id must be its file name"));
         assert_eq!(p.source, Source::Builtin);
-        // Every built-in prompt is in English and French (`CLAUDE.md`: the
+        // Every built-in prompt is in English and French (`AGENTS.md`: the
         // app supports both).
         assert!(
             p.label.0.contains_key("en") && p.label.0.contains_key("fr"),
@@ -674,6 +674,27 @@ fn the_hash_follows_behaviour_not_form() {
         hash(&minimal("mine", "x", "model = \"claude-haiku-5-5\"")),
         h
     );
+    // The level too; `default`, the level when the key is left out, keeps
+    // the hash of the prompts written before the levels.
+    assert_ne!(hash(&minimal("mine", "x", "level = \"fast\"")), h);
+    assert_eq!(hash(&minimal("mine", "x", "level = \"default\"")), h);
+}
+
+/// `level` (`ia.md`, section 3, "Modèle"): the level of model, not a model,
+/// so that a prompt works with any provider.
+#[test]
+fn a_prompt_asks_for_a_level_of_model() {
+    use nm_ai::prompt::Level;
+    let level = |extra: &str| user(&[("p.toml", &minimal("mine", "x", extra))]).catalog.get("mine").unwrap().level;
+    assert_eq!(level(""), Level::Default);
+    assert_eq!(level("level = \"fast\""), Level::Fast);
+    assert_eq!(level("level = \"high\""), Level::High);
+    let p = problem_of(&minimal("mine", "x", "level = \"quick\""));
+    assert_eq!(p.key.as_deref(), Some("level"), "{p}");
+    // Sorting the Quarantine asks for a quick model, whatever the provider.
+    let builtin = catalog::load(&[]);
+    let triage = builtin.catalog.get("triage-quarantine").unwrap();
+    assert_eq!((triage.level, triage.model.as_deref()), (Level::Fast, None));
 }
 
 #[test]
@@ -720,7 +741,10 @@ fn the_example_of_the_docs_loads() {
         .iter()
         .collect();
     let doc = std::fs::read_to_string(doc).unwrap();
-    let start = doc.find("```toml\n").expect("a TOML example") + "```toml\n".len();
+    // The first TOML block of that section: the page has others before it
+    // (the settings of "Choosing the provider").
+    let section = doc.find("### Writing your own").expect("the section \"Writing your own\"");
+    let start = section + doc[section..].find("```toml\n").expect("a TOML example") + "```toml\n".len();
     let end = start + doc[start..].find("```").unwrap();
     let l = user(&[("polite-no.toml", &doc[start..end])]);
     assert_eq!(l.problems, vec![]);
@@ -754,4 +778,87 @@ fn lang_replied_needs_a_draft_that_reads_the_mail_replied_to() {
     let system = p.system(None, "fr").unwrap();
     assert!(system.contains("language of the mail replied to"), "{system}");
     assert!(!system.contains("Answer in French"), "{system}");
+}
+
+/// The example prompts (`catalog::EXAMPLES`), written in a new prompts
+/// folder for the user to adopt: each loads as a prompt of the user's,
+/// with no problem nor warning, beside the built-in ones without a clash of
+/// letters, in the palette of a reply (not when reading a mail), and builds
+/// its system prompt (`ia.md`, section 4).
+#[test]
+fn the_example_prompts_load_beside_the_builtin_ones() {
+    let l = user(catalog::EXAMPLES);
+    assert_eq!(l.problems, vec![]);
+    assert_eq!(l.warnings, vec![]);
+    let compose_menu: Vec<&str> = l.catalog.menu(Screen::Compose, None).iter().map(|p| p.id.as_str()).collect();
+    for (name, _) in catalog::EXAMPLES {
+        let id = name.trim_end_matches(".toml");
+        let p = l.catalog.get(id).unwrap_or_else(|| panic!("{id} not loaded"));
+        assert!(matches!(p.source, Source::User(_)), "{id} is the user's");
+        assert_eq!(p.scope, Scope::Draft, "{id}: offered while editing a reply");
+        assert!(p.replies_only(), "{id}: hidden on a new mail or a forward");
+        assert_eq!(p.output, Output::Choices);
+        assert_eq!(p.then, Some(nm_ai::prompt::Then::Insert), "{id}: the choice inserts into the reply");
+        assert!(!p.label.get("fr").is_empty());
+        assert!(compose_menu.contains(&id), "{id} in the palette of a reply: {compose_menu:?}");
+        for folder in [FolderRole::Inbox, FolderRole::Quarantine, FolderRole::Archive] {
+            let menu: Vec<&str> = l.catalog.menu(Screen::Mail, Some(folder)).iter().map(|p| p.id.as_str()).collect();
+            assert!(!menu.contains(&id), "{id} not in the palette of a mail of {folder:?}: {menu:?}");
+        }
+        let system = p.system(None, "fr").unwrap();
+        assert!(system.starts_with(&format!("TASK={id}")) && system.contains("placeholder"), "{system}");
+    }
+    // Every built-in prompt is still there: the examples add, they replace
+    // none.
+    assert_eq!(l.catalog.prompts().len(), catalog::BUILTIN.len() + catalog::EXAMPLES.len());
+}
+
+/// The examples are written once, whatever the folder: missing, empty
+/// (as an earlier version left it), or holding the user's files; a marker
+/// of the core's data says it was done, and an example changed or deleted
+/// afterwards stays so.
+#[test]
+fn the_examples_are_written_once_whatever_the_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Missing.
+    let dir = tmp.path().join("prompts");
+    let marker = tmp.path().join("data/ai.noindex/examples-written");
+    assert!(catalog::prepare_dir(&dir, &marker).unwrap(), "written");
+    for (name, text) in catalog::EXAMPLES {
+        assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), *text);
+    }
+    std::fs::write(dir.join("accept-request.toml"), "# mine").unwrap();
+    std::fs::remove_file(dir.join("decline-request.toml")).unwrap();
+    assert!(!catalog::prepare_dir(&dir, &marker).unwrap(), "done once");
+    assert_eq!(std::fs::read_to_string(dir.join("accept-request.toml")).unwrap(), "# mine");
+    assert!(!dir.join("decline-request.toml").exists(), "a deleted example stays deleted");
+
+    // Empty, as the button of an earlier version left it.
+    let empty = tmp.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    assert!(catalog::prepare_dir(&empty, &tmp.path().join("m2")).unwrap());
+    assert!(empty.join("accept-request.toml").is_file() && empty.join("decline-request.toml").is_file());
+
+    // With the user's files: the examples beside them, a file of the same
+    // name kept.
+    let mine = tmp.path().join("mine");
+    std::fs::create_dir(&mine).unwrap();
+    std::fs::write(mine.join("polite-no.toml"), "# my prompt").unwrap();
+    std::fs::write(mine.join("decline-request.toml"), "# my own decline").unwrap();
+    assert!(catalog::prepare_dir(&mine, &tmp.path().join("m3")).unwrap());
+    assert!(mine.join("accept-request.toml").is_file());
+    assert_eq!(std::fs::read_to_string(mine.join("decline-request.toml")).unwrap(), "# my own decline");
+    assert_eq!(std::fs::read_to_string(mine.join("polite-no.toml")).unwrap(), "# my prompt");
+
+    // When both examples already exist before the first prepare_dir, nothing is
+    // written (returns false) and the marker is still recorded.
+    let both = tmp.path().join("both");
+    catalog::write_new(&both, catalog::EXAMPLES).unwrap();
+    let m4 = tmp.path().join("m4");
+    assert!(!catalog::prepare_dir(&both, &m4).unwrap());
+    assert!(m4.exists());
+
+    // Written on purpose (`ai prompts examples`): what is missing only.
+    let w = catalog::write_new(&dir, catalog::EXAMPLES).unwrap();
+    assert_eq!(w.iter().map(|(_, written)| *written).collect::<Vec<_>>(), [false, true]);
 }

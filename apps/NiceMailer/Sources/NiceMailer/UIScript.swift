@@ -212,6 +212,15 @@ enum UIScript {
         preferencesSetup = setup
     }
 
+    /// The model of the AI tab, once it appeared.
+    static private(set) weak var preferencesAI: AISettings?
+
+    /// Called by `AIPane` when it appears.
+    static func preferencesAIOpened(_ s: AISettings) {
+        guard isActive else { return }
+        preferencesAI = s
+    }
+
     /// The organizing of an account only looked at, once asked for.
     static private(set) weak var preferencesActivation: AccountActivation?
 
@@ -335,7 +344,28 @@ extension UIScript {
     }
 }
 
+extension UIScript {
+    /// The pop-up menus a scenario can choose in (`select`), by target:
+    /// the titles of their items, and what choosing one does.
+    @MainActor static var pickers: [String: (titles: [String], choose: (Int) -> Void)] = [:]
+}
+
 extension View {
+    /// Declares a pop-up menu to the UI script under `id`, with the titles
+    /// of its items and what choosing one does: the script's `select`
+    /// chooses without opening the menu. Does nothing outside UI script
+    /// mode.
+    @ViewBuilder func uiPicker(_ id: String, titles: [String], choose: @escaping (Int) -> Void) -> some View {
+        if UIScript.isActive {
+            uiTarget(id)
+                .onAppear { UIScript.pickers[id] = (titles, choose) }
+                .onChange(of: titles) { _, new in UIScript.pickers[id] = (new, choose) }
+                .onDisappear { UIScript.pickers[id] = nil }
+        } else {
+            self
+        }
+    }
+
     /// Makes the view clickable by the UI script under `id`. Does nothing
     /// outside UI script mode, so normal use pays no cost.
     @ViewBuilder func uiTarget(_ id: String, barType: String? = nil) -> some View {
@@ -561,10 +591,18 @@ private final class Runner {
             UIScript.refusesDefaultMailApp = arg == "refuse"
             await model.makeDefaultMailApp()
         case "preferences":
-            // `preferences` opens them, `preferences close` closes them.
+            // `preferences` opens them, `preferences close` closes them,
+            // `preferences ai` opens them on the AI tab (or goes to it).
             if arg == "close" {
                 UIScript.closePreferences()
+            } else if arg == "ai" {
+                model.preferencesTab = .ai
+                UIScript.openPreferences()
+                if !(await waitUntil(seconds: 5, { UIScript.preferencesAI?.loaded == true })) {
+                    fail(lineNumber, line, "the Preferences did not load the AI settings")
+                }
             } else {
+                model.preferencesTab = .accounts
                 UIScript.openPreferences()
                 if !(await waitUntil(seconds: 5, { UIScript.preferencesList?.loaded == true })) {
                     fail(lineNumber, line, "the Preferences did not load their accounts")
@@ -622,6 +660,24 @@ private final class Runner {
                 try? await Task.sleep(for: .milliseconds(50))
                 click(at: point, modifiers: mods, count: 2)
             }
+        case "select":
+            // `select TARGET TEXT`: in the pop-up menu of the target (a
+            // `Picker` marked `uiPicker`), the first item whose title holds
+            // TEXT, chosen through the same code as a click in the menu. The
+            // menu itself is not opened: an `NSMenu` runs a modal loop of its
+            // own, which would stop the script, and SwiftUI fills its items
+            // only then.
+            let words = arg.split(separator: " ", maxSplits: 1).map(String.init)
+            let parts = words.first?.split(separator: ":", maxSplits: 1).map(String.init) ?? []
+            guard words.count == 2, parts.count == 2, let picker = UIScript.pickers["\(parts[0])-\(parts[1])"] else {
+                fail(lineNumber, line, "no pop-up menu of that name")
+                return
+            }
+            guard let i = picker.titles.firstIndex(where: { $0.localizedCaseInsensitiveContains(words[1]) }) else {
+                fail(lineNumber, line, "no item holds \(words[1]): \(picker.titles.joined(separator: " | "))")
+                return
+            }
+            picker.choose(i)
         case "drag":
             // `drag TARGET DX`: press on the target, move DX points
             // sideways (negative: to the left), release.
@@ -949,8 +1005,64 @@ private final class Runner {
         default:
             id = "\(parts[0])-\(parts[1])"
         }
-        guard await waitUntil(seconds: 3, { UIScript.frames[id] != nil }), let f = UIScript.frames[id] else { return nil }
+        // A row of a long form of the Preferences far below is not made
+        // until it comes into view (SwiftUI lays a form out lazily): the
+        // form is scrolled down, a page at a time, until it is.
+        if id.hasPrefix("prefs-"), UIScript.frames[id] == nil, !(await waitUntil(seconds: 0.5, { UIScript.frames[id] != nil })) {
+            await scrollPreferencesUntil(id)
+        }
+        guard await waitUntil(seconds: 3, { UIScript.frames[id] != nil }), var f = UIScript.frames[id] else { return nil }
+        if id.hasPrefix("prefs-"), await revealPreferencesTarget(id) { f = UIScript.frames[id] ?? f }
         return CGPoint(x: f.midX, y: f.midY)
+    }
+
+    /// Scrolls the form of the Preferences down a page at a time, from its
+    /// top, until the row `id` is made, or the end is reached.
+    func scrollPreferencesUntil(_ id: String) async {
+        guard let content = UIScript.preferencesWindow?.contentView else { return }
+        func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+        // The tallest scroll view: the form's (a text field holds one too).
+        guard let scroll = all(content).compactMap({ $0 as? NSScrollView }).filter({ $0.documentView != nil })
+            .max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }),
+            let doc = scroll.documentView else { return }
+        let clip = scroll.contentView
+        let page = clip.bounds.height * 0.8
+        // Swift note: `stride(from:to:by:)` counts by steps, here pages.
+        for y in stride(from: 0, to: doc.frame.height + page, by: page) {
+            let top = doc.isFlipped ? y : max(0, doc.frame.height - clip.bounds.height - y)
+            clip.scroll(to: NSPoint(x: 0, y: top))
+            scroll.reflectScrolledClipView(clip)
+            if await waitUntil(seconds: 0.4, { UIScript.frames[id] != nil }) { return }
+        }
+    }
+
+    /// A target of the Preferences laid out out of view (a long form, the
+    /// AI tab): scrolled into view as a user would, before it is clicked.
+    /// SwiftUI lays a form out in an `NSScrollView`; the target's frame is
+    /// in window coordinates, which `scrollToVisible` takes once converted
+    /// to the document's. Returns whether it scrolled.
+    func revealPreferencesTarget(_ id: String) async -> Bool {
+        guard let w = UIScript.preferencesWindow, let content = w.contentView, let f = UIScript.frames[id] else { return false }
+        let center = CGPoint(x: f.midX, y: f.midY)
+        // Every view of the window, depth first: a nested function may call
+        // itself, as here on each subview.
+        func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+        let scrolls = all(content).compactMap { $0 as? NSScrollView }.filter { $0.documentView != nil }
+        // The scroll view the target is in: its column, whatever its height.
+        guard let scroll = scrolls.first(where: { s in
+            let r = s.convert(s.bounds, to: nil)
+            return center.x >= r.minX && center.x <= r.maxX
+        }) else { return false }
+        let visible = scroll.convert(scroll.bounds, to: nil).insetBy(dx: 0, dy: 24)
+        if visible.contains(center) { return false }
+        guard let doc = scroll.documentView else { return false }
+        doc.scrollToVisible(doc.convert(f, from: nil).insetBy(dx: 0, dy: -60))
+        // The new frame comes with the next layout (`uiTarget`'s onChange).
+        _ = await waitUntil(seconds: 1) {
+            guard let now = UIScript.frames[id] else { return false }
+            return visible.contains(CGPoint(x: now.midX, y: now.midY))
+        }
+        return true
     }
 
     func snapEditor(_ name: String) async {
@@ -1356,6 +1468,13 @@ private final class Runner {
             // Menu items that would open another window (`SingleWindow`),
             // comma-separated: empty while the app keeps a single window.
             "window_openers": SingleWindow.windowOpeners(in: NSApp.mainMenu).joined(separator: ","),
+            // The first item of the app menu (`AboutPanel`), and the credits
+            // its panel shows (line breaks as `\n`) with their links: the
+            // panel itself is never opened here, it would come to the front
+            // of the user's screen.
+            "about_item": NSApp.mainMenu?.items.first?.submenu?.items.first?.title ?? "",
+            "about_text": AboutPanel.credits().string.replacingOccurrences(of: "\n", with: "\\n"),
+            "about_links": AboutPanel.links(in: AboutPanel.credits()).map(\.absoluteString).joined(separator: ","),
             // Menus of the menu bar, so that an empty `window_openers` is
             // not read before SwiftUI has built them.
             "menu_count": "\(NSApp.mainMenu?.items.count ?? 0)",
@@ -1703,7 +1822,7 @@ private final class Runner {
             "editor_messages": (m.editor as? EditorBridge).map { $0.received.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",") } ?? "",
             "editor_in_window": "\(controller.editorView.window != nil)",
         ]
-        return main.merging(preferencesState()) { $1 }
+        return main.merging(preferencesState()) { $1 }.merging(aiPreferencesState()) { $1 }
     }
 
     /// `title_controls_order`: the controls of the title line shown, from
@@ -1731,6 +1850,45 @@ private final class Runner {
     private static let titleControlName = ["folder_name": "folder", "show_all": "show_all", "pixels": "pixels",
         "unsubscribed": "unsubscribed", "reply_all": "reply_all", "reply_sender": "reply_sender",
         "forward": "forward", "unsubscribe": "unsubscribe", "flag": "flag", "text_or_html": "format"]
+
+    /// The AI tab's state (`UITests/README.md`): empty until it appeared.
+    func aiPreferencesState() -> [String: String] {
+        guard let ai = UIScript.preferencesAI, let s = ai.status else { return [:] }
+        let p = s.active
+        let test: String = switch ai.testResult {
+        case .ready(let t): "ready: \(t)"
+        case .failed(let t): "failed: \(t)"
+        case nil: ""
+        }
+        return [
+            "ai_enabled": "\(s.enabled)",
+            "ai_provider": s.provider,
+            // Each provider of the menu and its mark: `claude:configured`…
+            "ai_provider_choices": s.providers.map { "\($0.id):\($0.configured == true ? "configured" : "not")" }.joined(separator: ","),
+            "ai_access": s.access ?? "",
+            "ai_route": s.route,
+            "ai_models": "\(s.models.fast ?? ""),\(s.models.default ?? ""),\(s.models.high ?? "")",
+            "ai_path": p?.path ?? "",
+            "ai_url": p?.url ?? "",
+            "ai_key": p.map { $0.keySaved ? "saved \($0.keyHint ?? "")" : "none" } ?? "",
+            "ai_test_shown": "\(p.map { AISettings.showsTest($0, draftKey: ai.draftKey) } ?? false)",
+            "ai_access_rows": p.map { AISettings.accessRows($0).map(\.access).joined(separator: ",") } ?? "",
+            "ai_key_calls": (UIScript.setupCore?.aiKeyCalls ?? []).joined(separator: " | "),
+            "ai_model_choices": ai.models.map { ($0.defaults ? "defaults: " : "") + $0.models.map(\.id).joined(separator: ",") } ?? "",
+            "ai_in_clear": "\(AISettings.inClear(p?.url ?? ""))",
+            "ai_ready": "\(s.ready)",
+            "ai_reason": AISettings.reasonText(s) ?? "",
+            "ai_test": test,
+            "ai_privacy": p.map(AISettings.privacy) ?? "",
+            "ai_error": ai.error ?? "",
+            "ai_prompts_opened": ai.openedPromptsFolder ?? "",
+            // The files of that folder, sorted: the examples the core wrote.
+            "ai_prompts_files": ai.openedPromptsFolder.map { dir in
+                ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix(".toml") }.sorted().joined(separator: ",")
+            } ?? "",
+            "prefs_tab": model.preferencesTab == .ai ? "ai" : "accounts",
+        ]
+    }
 
     /// The Preferences' fields (`UITests/README.md`): empty while closed.
     func preferencesState() -> [String: String] {

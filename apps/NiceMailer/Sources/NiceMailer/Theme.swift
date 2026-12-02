@@ -109,7 +109,8 @@ func L(_ key: String, _ args: CVarArg...) -> String {
 }
 
 /// What `L` gives when the app shows `language` (`fr`), whatever the
-/// language of the Mac: for the tests, which check every translation.
+/// language of the Mac: for the tests, which check every translation, and
+/// for a text built for a language given (`AboutPanel.credits`).
 func L(in language: String, _ key: String, _ args: CVarArg...) -> String {
     guard let path = AppResources.bundle.path(forResource: language, ofType: "lproj"),
           let bundle = Bundle(path: path) else { return key }

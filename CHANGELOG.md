@@ -14,6 +14,17 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **AI:** Two example prompts to accept or decline what a mail asks for (an interview, an application, an invitation, extra work, a favour, an offer of a supplier or a partner): offered while editing a reply (`⌃I`), they propose three replies to choose from and insert the one you pick above the quotation; they are written once in your prompts folder, the first time Settings > AI opens it, commented, for you to adapt them and write your own.
+- **AI:** Settings has an AI tab: turn the AI on, choose the provider and the model used for each kind of work (fast, standard, powerful), save an API key (kept in the Keychain, never shown again), test the connection, and open your prompts folder. From the terminal: `nicemailer ai provider set`, `ai model set`, `ai models`, `ai key set | remove`, and `ai prompts examples`.
+- **AI:** Besides Claude by its Claude Code subscription, the AI can use an API key of Anthropic, OpenAI (ChatGPT), Google (Gemini) or Mistral, a model run by Ollama on your Mac or your network, or any server that speaks OpenAI's format (LM Studio, OpenRouter…); the Settings list the models each one offers. ChatGPT and Gemini subscriptions through their CLIs stay unavailable (neither CLI can be run without tools yet).
+- **App:** NiceMailer > About NiceMailer shows the copyright and links to the website, nicemailer.org (its French pages when the app is in French), and to the licence, the GNU AGPL v3.
+
+### Fixed
+
+- **Reader:** A notice a company sends you twice, word for word but for a name or a date (the same bank statement for each of your companies), is no longer taken for a signature: the reader shows it in full, where only its first line was left.
+
 ## 0.3.2 — 2026-12-02
 
 Account settings have been redesigned to edit each account's display name, account name, and active/inactive state directly in `accounts.toml`, with status indicators in the sidebar, a collapsed password section, a one-time correspondents action, and a clear banner if configuration is refused. Wide HTML mails now fit cleanly without horizontal scrolling, the folder column in three-column view is resizable, and **Help > NiceMailer Help** opens the online documentation.

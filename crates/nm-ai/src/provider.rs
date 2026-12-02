@@ -3,8 +3,9 @@
 //! or a typed error.
 //!
 //! The providers themselves are in [`crate::claude_code`] (the user's local
-//! `claude` binary) and [`crate::fake`] (canned answers, for the tests of
-//! the layers above). The API-key provider will join them.
+//! `claude` binary), [`crate::anthropic`], [`crate::chat_completions`],
+//! [`crate::gemini`], [`crate::ollama`] (over HTTP), and [`crate::fake`]
+//! (canned answers, for the tests of the layers above).
 
 use serde_json::Value;
 
@@ -62,8 +63,16 @@ pub struct AiOutcome {
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum AiError {
     /// No `claude` binary where we looked.
-    #[error("the claude binary was not found; install Claude Code or set ai.claude_path")]
+    #[error("the claude binary was not found; install Claude Code or give its path in Settings > AI (ai.claude.path)")]
     ProviderMissing,
+    /// A route this version does not run yet, or whose CLI did not pass
+    /// its phase 0 (`ia.md`, section 3, "Voies par un CLI").
+    #[error("{route} is not available in this version of NiceMailer yet")]
+    Unsupported { route: String },
+    /// No model chosen for the level asked for: Ollama and OpenAI-compatible
+    /// servers have none by default.
+    #[error("no model is chosen for {provider}")]
+    NoModel { provider: String },
     /// Claude Code is installed but not signed in.
     #[error("Claude Code is not signed in; run `claude` in a terminal to sign in")]
     NotLoggedIn,
@@ -76,10 +85,32 @@ pub enum AiError {
         tools: Vec<String>,
         mcp_servers: Vec<String>,
     },
-    /// The subscription's usage limit is reached; `resets_at` is a Unix
-    /// time when the provider gives one.
-    #[error("the usage limit of the Claude subscription is reached")]
+    /// The usage limit of the subscription, or the quota or rate of an API
+    /// key, is reached; `resets_at` is a Unix time when the provider gives
+    /// one.
+    #[error("the usage limit of the AI provider is reached")]
     RateLimited { resets_at: Option<i64> },
+    /// No API key is saved for the provider (`ia.md`, section 3).
+    #[error("no API key is saved for {provider}")]
+    KeyMissing { provider: String },
+    /// The provider refused the key (HTTP 401, 403).
+    #[error("{provider} refused the API key")]
+    KeyRejected { provider: String },
+    /// The provider is overloaded or failing (HTTP 5xx, 529).
+    #[error("the AI provider is overloaded or failing: {0}")]
+    Overloaded(String),
+    /// No answer from the server at all: unknown name, connection refused,
+    /// TLS, an answer cut.
+    #[error("the AI provider cannot be reached: {0}")]
+    Unreachable(String),
+    /// The provider does not know the model asked for, or has not
+    /// installed it (Ollama).
+    #[error("the AI provider has no model {model}")]
+    ModelUnknown { model: String },
+    /// The input is longer than the context allowed (`ai.ollama.context`):
+    /// nothing was sent.
+    #[error("the text is too long for the model: about {tokens} tokens, {limit} at most")]
+    InputTooLong { tokens: u64, limit: u64 },
     /// `ai.timeout_secs` passed.
     #[error("the AI did not answer in time")]
     Timeout,
@@ -104,9 +135,17 @@ impl AiError {
     pub fn code(&self) -> &'static str {
         match self {
             AiError::ProviderMissing => "ai_provider_missing",
+            AiError::Unsupported { .. } => "ai_provider_unsupported",
+            AiError::NoModel { .. } => "ai_model_unknown",
             AiError::NotLoggedIn => "ai_not_logged_in",
             AiError::ProviderUnsafe { .. } => "ai_provider_unsafe",
             AiError::RateLimited { .. } => "ai_rate_limited",
+            AiError::KeyMissing { .. } => "ai_key_missing",
+            AiError::KeyRejected { .. } => "ai_key_rejected",
+            AiError::Overloaded(_) => "ai_overloaded",
+            AiError::Unreachable(_) => "ai_unreachable",
+            AiError::ModelUnknown { .. } => "ai_model_unknown",
+            AiError::InputTooLong { .. } => "ai_input_too_long",
             AiError::Timeout => "ai_timeout",
             AiError::InvalidOutput(_) => "ai_invalid_output",
             AiError::Failed(_) => "ai_failed",
@@ -121,6 +160,8 @@ impl AiError {
         use nm_api::reason as r;
         match self {
             AiError::ProviderMissing => r::AI_PROVIDER_MISSING.into(),
+            AiError::Unsupported { route } => r::AI_PROVIDER_UNSUPPORTED.with("provider", route.as_str()),
+            AiError::NoModel { provider } => r::AI_MODEL_UNKNOWN.with("provider", provider.as_str()),
             AiError::NotLoggedIn => r::AI_NOT_LOGGED_IN.into(),
             AiError::ProviderUnsafe { tools, mcp_servers } => {
                 r::AI_PROVIDER_UNSAFE.with("tools", tools.clone()).with("mcp_servers", mcp_servers.clone())
@@ -129,6 +170,12 @@ impl AiError {
                 Some(t) => r::AI_RATE_LIMITED.with("resets_at", *t),
                 None => r::AI_RATE_LIMITED.into(),
             },
+            AiError::KeyMissing { provider } => r::AI_KEY_MISSING.with("provider", provider.as_str()),
+            AiError::KeyRejected { provider } => r::AI_KEY_REJECTED.with("provider", provider.as_str()),
+            AiError::Overloaded(t) => r::AI_OVERLOADED.with("provider_text", t.as_str()),
+            AiError::Unreachable(t) => r::AI_UNREACHABLE.with("system_text", t.as_str()),
+            AiError::ModelUnknown { model } => r::AI_MODEL_NOT_FOUND.with("model", model.as_str()),
+            AiError::InputTooLong { tokens, limit } => r::AI_INPUT_TOO_LONG.with("tokens", *tokens).with("limit", *limit),
             AiError::Timeout => r::AI_TIMEOUT.into(),
             AiError::InvalidOutput(d) => r::AI_INVALID_OUTPUT.with("detail", d.as_str()),
             AiError::Failed(t) => r::AI_FAILED.with("provider_text", t.as_str()),

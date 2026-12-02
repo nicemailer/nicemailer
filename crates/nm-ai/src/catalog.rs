@@ -31,8 +31,76 @@ use sha2::{Digest, Sha256};
 use toml_edit::{Item, TableLike};
 
 use crate::prompt::{
-    Input, Labels, Lang, On, Output, Prompt, Scope, Screen, Source, Then, Unmarked, Variant,
+    Input, Labels, Lang, Level, On, Output, Prompt, Scope, Screen, Source, Then, Unmarked, Variant,
 };
+
+/// Example prompts, written once in the user's prompts folder
+/// (`prepare_dir`), never built in: accepting and declining what a
+/// mail asks for (a meeting, an application, an invitation, extra work, a
+/// favour, an offer of a supplier or a partner). Commented key by key, for
+/// the user to adopt them and write others (`ia.md`, section 4).
+pub const EXAMPLES: &[(&str, &str)] = &[
+    ("accept-request.toml", include_str!("../prompts/examples/accept-request.toml")),
+    ("decline-request.toml", include_str!("../prompts/examples/decline-request.toml")),
+];
+
+/// Writes `files` (name, text) in `dir`, created if missing; a file there
+/// already is kept, never overwritten, even one written between the check
+/// and the write (`create_new`). Returns each path, and whether it was
+/// written.
+pub fn write_new(dir: &Path, files: &[(&str, &str)]) -> std::io::Result<Vec<(PathBuf, bool)>> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    let mut out = Vec::new();
+    for (name, text) in files {
+        let path = dir.join(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(text.as_bytes()) {
+                    // Remove a partial file so a retry does not treat it as already written.
+                    let _ = std::fs::remove_file(&path);
+                    return Err(e);
+                }
+                out.push((path, true));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => out.push((path, false)),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
+/// The user's prompts folder, ready to open: created when missing, and
+/// given the examples **once**, the first time it is prepared, whether it
+/// was missing, empty or already held files of the user's (beside which
+/// they are added, never over one). `marker`, a file of the core's own
+/// data, records that it was done: an example the user deleted later stays
+/// deleted. A first rule, "when the folder is created", left out every
+/// folder an earlier version had created empty. Returns whether at least
+/// one example file was written now.
+pub fn prepare_dir(dir: &Path, marker: &Path) -> std::io::Result<bool> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    if let Some(parent) = marker.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    // Atomically claim the marker with `create_new(true)` so concurrent calls
+    // never race and a symlink at `marker` is never followed.
+    let mut marker_file = match std::fs::OpenOptions::new().write(true).create_new(true).open(marker) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let written = match write_new(dir, EXAMPLES) {
+        Ok(w) => w,
+        Err(e) => {
+            let _ = std::fs::remove_file(marker);
+            return Err(e);
+        }
+    };
+    let _ = marker_file.write_all(b"The example prompts were written in the prompts folder.\n");
+    Ok(written.iter().any(|(_, w)| *w))
+}
 
 /// The built-in prompts: file name and text, compiled into the binary. Their
 /// order is the order of the menus within a scope (`Catalog::menu`): the
@@ -619,7 +687,7 @@ fn parse(file: &str, text: &str, source: Source, warnings: &mut Vec<Problem>) ->
         output_item,
         "output",
         Output::parse,
-        "replace, insert, reply, panel, choices, subjects, summary, verdict or targets",
+        "replace, insert, reply, panel, choices, subjects, summary, verdict, targets, events or contact",
     )?;
     if !output.scopes().contains(&scope) {
         return Err(r.problem(
@@ -690,6 +758,16 @@ fn parse(file: &str, text: &str, source: Source, warnings: &mut Vec<Problem>) ->
             }
             Some(t)
         }
+    };
+
+    let level = match r.get(root, "level") {
+        None => Level::Default,
+        Some(item) => match r.str(item, "level")?.trim() {
+            "fast" => Level::Fast,
+            "default" => Level::Default,
+            "high" => Level::High,
+            _ => return Err(r.problem(Some(item), "level", "must be one of: fast, default, high")),
+        },
     };
 
     let model = match r.get(root, "model") {
@@ -909,6 +987,7 @@ fn parse(file: &str, text: &str, source: Source, warnings: &mut Vec<Problem>) ->
         output,
         then,
         lang,
+        level,
         model,
         max_output_tokens,
         variants,
@@ -1026,6 +1105,11 @@ fn hash(p: &Prompt) -> [u8; 32] {
     field("output", p.output.as_str());
     field("then", &format!("{:?}", p.then));
     field("lang", &format!("{:?}", p.lang));
+    // The level only when it is not the default, so that the hashes of
+    // the prompts written before the levels do not change.
+    if p.level != Level::Default {
+        field("level", p.level.as_str());
+    }
     field("model", p.model.as_deref().unwrap_or(""));
     field("max_output_tokens", &format!("{:?}", p.max_output_tokens));
     let folders: BTreeSet<&str> = p.folders.iter().flatten().map(|f| f.as_str()).collect();

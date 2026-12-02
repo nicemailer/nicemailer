@@ -1640,7 +1640,7 @@ fn sync_own_addresses(core: &Arc<Core>) {
     }
 }
 
-fn reload_config(core: &Arc<Core>) {
+pub(crate) fn reload_config(core: &Arc<Core>) {
     // Lock order: store, engine, events. The events are emitted with the
     // store's lock held, like those of the commands, so their order is the
     // order of the writes.
@@ -1659,9 +1659,17 @@ fn reload_config(core: &Arc<Core>) {
             // `ui.theme` may have changed: the theme in effect follows.
             // Lock order: store, engine, themes, events.
             let theme_events = core.themes.lock().unwrap().set_selected(&engine.config().ui.theme);
+            // An AI setting changed: the Preferences read `ai_status` again
+            // (`ia.md`, section 10).
+            let ai_changed = events
+                .iter()
+                .any(|e| matches!(e, Event::ConfigChanged { keys } if keys.iter().any(|k| k.starts_with("ai."))));
             let mut log = core.events.lock().unwrap();
             for e in events.into_iter().chain(theme_events) {
                 log.push(e);
+            }
+            if ai_changed {
+                log.push(Event::AiStatusChanged);
             }
             changed
         }
@@ -2487,6 +2495,10 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
         method::SEND_DRAFT => to_value(drafts::send(core, params(req.params)?, source).await?),
         method::CANCEL_SEND => to_value(drafts::cancel(core, params(req.params)?, source).await?),
         method::AI_STATUS => to_value(ai::status(core, params(req.params)?).await?),
+        method::CONFIG_SET_AI => to_value(ai::config_set_ai(core, params(req.params)?, source).await?),
+        method::SET_AI_KEY => to_value(ai::set_ai_key(core, params(req.params)?, source).await?),
+        method::AI_MODELS => to_value(ai::models(core, params(req.params)?).await?),
+        method::AI_PROMPTS_DIR => to_value(ai::prompts_dir(core, source).await?),
         method::AI_LIST_PROMPTS => to_value(ai::list_prompts(core, params(req.params)?)?),
         method::AI_RUN => to_value(ai::run(core, params(req.params)?, source).await?),
         method::AI_CANCEL => to_value(ai::cancel(core, params(req.params)?).await?),

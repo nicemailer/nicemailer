@@ -141,15 +141,19 @@ struct AIRulesTests {
         func act(_ p: AIProposal, arrow: Int, choice: Int) -> AIKeyAction {
             AI.action(.proposal(p), key: "", isReturn: false, isEscape: false, arrow: arrow, choice: choice)
         }
-        // Every list: other wordings, subjects, quick replies.
+        // Every list: other wordings, subjects, quick replies, reply insertions.
         for p in [AIProposal.choices(["a", "b", "c"], then: "replace"), .subjects(["a", "b", "c"]),
-                  .choices(["a", "b", "c"], then: "reply")] {
+                  .choices(["a", "b", "c"], then: "reply"), .choices(["a", "b", "c"], then: "insert")] {
             #expect(act(p, arrow: 1, choice: 0) == .move(1))
             #expect(act(p, arrow: -1, choice: 2) == .move(1))
             // Kept within the list: no wrap, no index out of it.
             #expect(act(p, arrow: -1, choice: 0) == .move(0))
             #expect(act(p, arrow: 1, choice: 2) == .move(2))
         }
+        // Draft choices (`then = "insert"`) show the choose hint, not "reply with it".
+        let insertHint = AI.hint(.proposal(.choices(["a", "b", "c"], then: "insert")))
+        let subjectHint = AI.hint(.proposal(.subjects(["a", "b", "c"])))
+        #expect(insertHint == subjectHint)
         // No list: the arrows mean nothing.
         #expect(act(.text("x"), arrow: 1, choice: 0) == .hint)
         #expect(AI.action(.proposal(replace), key: "", isReturn: false, isEscape: false, arrow: 1) == .hint)
@@ -333,7 +337,7 @@ struct AIRulesTests {
     /// message; the provider's own text is cited.
     @Test func errorsAreSaidInTheAppsLanguage() {
         #expect(AI.errorFlash(CoreClient.RPCError(code: AIError.disabled, message: "x", data: ["reason": "ai_disabled"]))
-            == L("The AI is off: set ai.enabled = true in config.toml"))
+            == L("The AI is off: turn it on in Settings > AI"))
         #expect(AI.errorFlash(CoreClient.RPCError(code: ComposeError.revisionConflict, message: "x", data: ["reason": "ai_draft_changed"]))
             == L("The reply changed since the AI read it: run it again"))
         #expect(AI.errorFlash(CoreClient.RPCError(code: AIError.ai, message: "x", data: ["reason": "ai_not_logged_in", "code": "ai_not_logged_in"]))
@@ -936,6 +940,29 @@ final class AIControllerTests {
         #expect(model.composer?.headers.subject == "Confirmation pour jeudi")
     }
 
+    /// A `choices` prompt with `then = "insert"` while editing a reply
+    /// (such as the example prompts `accept-request` and `decline-request`):
+    /// choosing one sends its index and the draft revision, and inserts the
+    /// reply returned by the core through the editor so ⌘Z undoes it.
+    @Test func aReplyChoiceInsertsAboveTheQuotation() async throws {
+        ai.proposal = ["kind": "choices", "items": ["Avec plaisir.", "Volontiers pour jeudi."], "then": "insert"]
+        ai.appliedBody = "Volontiers pour jeudi.\n\nOn Nov 7, Sender 1 wrote:\n> Hello"
+        await reply("")
+        press("ctrl-i")
+        _ = await eventually { self.paletteOpen }
+        choose("c")
+        _ = await eventually { self.model.aiRun?.runId == 7 }
+        event("AiDone", ["run_id": .int(7)])
+        _ = await eventually { if case .proposal? = self.model.aiRun?.phase { true } else { false } }
+        press("down")
+        press("ret")
+        _ = await eventually { self.model.aiRun == nil }
+        #expect(core.calls("ai_apply").last?["choice"] as? Int == 1)
+        #expect(core.calls("ai_apply").last?["revision"] as? Int != nil, "inserting into an open reply checks its revision")
+        #expect(model.composer?.body.hasPrefix("Volontiers pour jeudi.\n\nOn Nov 7") == true, "\(model.composer?.body ?? "")")
+        #expect(!editor.ranges.isEmpty, "inserted through the editor for ⌘Z")
+    }
+
     @Test func anEndThatComesBeforeTheRunIdIsNotLost() async {
         // The core ends the run before `ai_run` has answered.
         core.delays["ai_run"] = .milliseconds(200)
@@ -965,7 +992,7 @@ final class AIControllerTests {
         ai.enabled = false
         await reply()
         press("ctrl-i")
-        _ = await eventually { self.model.flash == L("The AI is off: set ai.enabled = true in config.toml") }
+        _ = await eventually { self.model.flash == L("The AI is off: turn it on in Settings > AI") }
         #expect(!paletteOpen)
         #expect(core.calls("ai_list_prompts").isEmpty)
     }

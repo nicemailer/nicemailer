@@ -288,15 +288,19 @@ They are all in `config.toml`; `nicemailer config defaults` prints them all. Ran
 | `ui.export_directory` | `~/Downloads` | an absolute path, or one starting with `~/` (`~` is the home, read at each use) | yes: the app applies it at once; where the saved files are written — the attachments of the Files screen and of the Save menu (`s`), a mail exported as .eml, text, Markdown or PDF (`files-screen.md`, `geek-ui.md`) |
 | `audit.retention_days` | 365 | 1 to 36500 | no |
 | `compose.undo_send_seconds` | 5 | 0 to 30 | yes: the delay before a mail leaves ([sending.md](sending.md)) |
-| `ai.enabled` | false | | not yet: allows mail to be sent to an AI provider, for every account ([ai.md](ai.md)) |
-| `ai.provider` | `claude-code` | `claude-code`, `anthropic-api` | not yet ([ai.md](ai.md), "Providers") |
-| `ai.model` | `claude-sonnet-5-5` | a model id, no space | not yet; a prompt may name its own |
-| `ai.claude_path` | searched | absolute or `~/` | not yet: the `claude` binary ([ai.md](ai.md), "The `claude` binary") |
-| `ai.timeout_secs` | 120 | 5 to 600 | not yet |
-| `ai.max_parallel` | 2 | 1 to 8 | not yet |
-| `ai.batch_size` | 20 | 1 to 100 | not yet: conversations per call when several are processed |
-| `ai.max_folder_items` | 500 | 1 to 5000 | not yet: most conversations sent when a prompt takes the whole folder |
-| `ai.history_days` | 30 | 1 to 3650 | not yet: days before the texts of the run history are purged |
+| `ai.enabled` | false | | allows mail to be sent to the AI provider, for every account ([ai.md](ai.md)); the switch of the AI tab of the Settings |
+| `ai.provider` | `claude` | `claude`, `openai`, `gemini`, `mistral`, `ollama`, `openai-compatible` | the provider in use ([ai.md](ai.md), "Choosing the provider"); the keys of before (`claude-code`, `anthropic-api`) are read with a warning |
+| `ai.<provider>.access` | `cli` for `claude`, `api` for the others | `cli`, `api` (`mistral`: `api` only) | Claude, ChatGPT, Gemini, Mistral: the subscription through the provider's CLI, or an API key |
+| `ai.<provider>.path` | searched | absolute or `~/` | access `cli`: the provider's binary (`ai.claude_path` before, read with a warning) |
+| `ai.<provider>.models.fast`, `.models.default`, `.models.high` | by provider; none for `ollama`, `openai-compatible` | a model id, no space | the model of each level; `fast` and `high` left out take `default` (`ai.model` before, read as `ai.claude.models.default`) |
+| `ai.ollama.url`, `ai.openai-compatible.url` | `http://localhost:11434` for Ollama | `http://` or `https://`, no user or password | the server; `http` to another machine is said |
+| `ai.ollama.context` | 32768 | 2048 to 1048576 | the largest context asked of Ollama, in tokens |
+| `ai.openai-compatible.name` | none | | the name the app shows for the server |
+| `ai.timeout_secs` | 120 | 5 to 600 | yes: timeout of each AI call (probes use at most 15 s) |
+| `ai.max_parallel` | 2 | 1 to 8 | yes: concurrent AI runs allowed by the core |
+| `ai.batch_size` | 20 | 1 to 100 | yes: conversations per call when several are processed |
+| `ai.max_folder_items` | 500 | 1 to 5000 | yes: most conversations sent when a prompt takes the whole folder |
+| `ai.history_days` | 30 | 1 to 3650 | yes: days before the texts of the run history are purged |
 | `mcp.message_chars` | 8000 | 1000 to 100000 | yes: characters of one message when an AI agent reads a conversation ([mcp.md](mcp.md)); read by `nicemailer-mcp` at each call |
 | `mcp.response_chars` | 40000 | 4000 to 200000 | yes: characters of the text of one answer to an AI agent ([mcp.md](mcp.md)) |
 | `unsubscribe.in_banned` | false | | yes, at once: the mails of Banned offer their unsubscribe button, and the core accepts it (`geek-ui.md`, "Unsubscribing"); Junk and Quarantine never do. Unsubscribing from a spammer confirms the address: for those who know the sender is a real list |

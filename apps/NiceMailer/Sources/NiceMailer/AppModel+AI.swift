@@ -15,7 +15,7 @@ extension AppModel {
         do {
             let status: AIStatusResult = try await client.call("ai_status")
             guard status.enabled else {
-                flash = L("The AI is off: set ai.enabled = true in config.toml")
+                flash = L("The AI is off: turn it on in Settings > AI")
                 return nil
             }
             var params: [String: Any] = ["screen": screen, "lang": AI.language]

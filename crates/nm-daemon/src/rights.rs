@@ -80,6 +80,9 @@ pub(crate) const MCP_ALLOWED: &[&str] = &[
 /// in the handler a second lock, should a method be routed another way.
 pub(crate) const PEOPLE_ONLY: &[&str] = &[
     method::SET_PASSWORD,
+    method::SET_AI_KEY,
+    method::CONFIG_SET_AI,
+    method::AI_PROMPTS_DIR,
     method::OAUTH_BEGIN,
     method::TEST_ACCOUNT,
     method::DISCOVER_ACCOUNT,
@@ -142,6 +145,7 @@ fn refusal(m: &str) -> nm_api::Why {
         | method::UNDO => reason::AGENT_CANNOT_FILE.into(),
         method::UNSUBSCRIBE => reason::AGENT_CANNOT_UNSUBSCRIBE.into(),
         method::SET_PASSWORD => reason::AGENT_CANNOT_SET_PASSWORD.into(),
+        method::SET_AI_KEY => reason::AGENT_CANNOT_SET_AI_KEY.into(),
         _ => reason::AGENT_NOT_ALLOWED.with("method", m),
     }
 }

@@ -4,10 +4,13 @@
 //! during a run, cancelling, and a `claude` binary that announces tools.
 //!
 //! The provider is the fake one (`NICEMAILER_FAKE_AI`, a table of answers
-//! by task), or a fake `claude` binary (`ai.claude_path`, a shell script)
+//! by task), or a fake `claude` binary (`ai.claude.path`, a shell script)
 //! when the test is about the process.
 
 mod common;
+/// The fake HTTP server of the providers' tests (`nm-ai/tests/support`).
+#[path = "../../nm-ai/tests/support/mod.rs"]
+mod support;
 
 use std::path::Path;
 
@@ -375,7 +378,7 @@ sleep 60
     std::fs::write(&path, script).unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    format!("claude_path = \"{}\"\n", path.display())
+    format!("[ai.claude]\npath = \"{}\"\n", path.display())
 }
 
 #[test]
@@ -1187,4 +1190,397 @@ fn a_passage_of_a_formatted_reply_is_given_back_for_the_editor() {
     assert_eq!(a["text"], "arrive");
     assert!(a["draft"].is_null());
     assert_eq!(row(dir.path(), id).1.as_deref(), Some("accepted"));
+}
+
+/// The model of a run, from the database.
+fn model_of(dir: &Path, run_id: i64) -> String {
+    let db = nm_store::rusqlite::Connection::open_with_flags(dir.join("nicemailer.db"), nm_store::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    db.query_row("SELECT model FROM ai_run WHERE id = ?1", [run_id], |r| r.get(0)).unwrap()
+}
+
+/// `config_set_ai` and `ai_status` (`ia.md`, sections 3 and 10): the
+/// provider and its models chosen through the contract, written in
+/// `config.toml`, announced by `AiStatusChanged`; a route this version does
+/// not run is offered greyed out and refused before anything is sent.
+#[test]
+fn the_provider_and_its_models_are_chosen_through_the_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = core(dir.path(), None, "");
+    let mut c = Client::connect_as(dir.path(), "app");
+    // A draft to run on, and the events subscribed (`reply` does both).
+    let d = reply(dir.path(), &mut c, "Bonjour.\n");
+
+    let s = c.call("ai_status", json!({})).unwrap();
+    assert_eq!((s["provider"].as_str(), s["access"].as_str(), s["route"].as_str()), (Some("claude"), Some("cli"), Some("claude-code")));
+    assert_eq!(s["models"], json!({"fast": "claude-haiku-5-5", "default": "claude-sonnet-5-5", "high": "claude-opus-5-5"}));
+    let ids: Vec<&str> = s["providers"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["claude", "openai", "gemini", "mistral", "ollama", "openai-compatible"]);
+    let claude = &s["providers"][0];
+    assert_eq!(claude["accesses"][0], json!({"access": "cli", "route": "claude-code", "available": true}));
+    assert_eq!(claude["accesses"][1], json!({"access": "api", "route": "anthropic-api", "available": true}));
+    assert_eq!((claude["key_saved"].clone(), claude["key_hint"].clone()), (json!(false), Value::Null));
+    assert!(s["prompts_dir"].as_str().unwrap().ends_with("prompts"));
+
+    // Ollama, with a model: written in the file, announced.
+    c.clear_events();
+    let s = c
+        .call(
+            "config_set_ai",
+            json!({"changes": [{"key": "provider", "value": "ollama"}, {"key": "ollama.models.default", "value": "qwen3:14b"}]}),
+        )
+        .unwrap();
+    c.event("AiStatusChanged", 10);
+    assert_eq!((s["provider"].as_str(), s["route"].as_str(), s["model"].as_str()), (Some("ollama"), Some("ollama"), Some("qwen3:14b")));
+    assert_eq!(s["models"], json!({"fast": "qwen3:14b", "default": "qwen3:14b", "high": "qwen3:14b"}), "fast and high left out take default");
+    // Ollama needs no key: ready, as far as can be known without asking it.
+    assert_eq!((s["ready"].clone(), s["reason"].clone()), (json!(true), Value::Null));
+    let file = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(file.contains("provider = \"ollama\"") && file.contains("models = { default = \"qwen3:14b\" }"), "{file}");
+
+    // ChatGPT by the subscription waits for the phase 0 of its CLI: said,
+    // and refused before anything is written.
+    let s = c.call("config_set_ai", json!({"changes": [{"key": "provider", "value": "openai"}, {"key": "openai.access", "value": "cli"}]})).unwrap();
+    assert_eq!((s["route"].as_str(), s["ready"].clone(), s["reason_code"].as_str()), (Some("codex"), json!(false), Some("ai_provider_unsupported")));
+    assert_eq!(s["providers"][1]["accesses"][0], json!({"access": "cli", "route": "codex", "available": false}));
+    let e = run(&mut c, &d, "proofread").unwrap_err();
+    assert_eq!(e["data"]["code"], "ai_provider_unsupported", "{e}");
+    assert_eq!(runs(dir.path()), 0);
+    // ChatGPT by a key: no key saved, said.
+    let s = c.call("config_set_ai", json!({"changes": [{"key": "openai.access", "value": null}]})).unwrap();
+    assert_eq!((s["route"].as_str(), s["reason_code"].as_str()), (Some("openai-api"), Some("ai_key_missing")));
+    c.call("config_set_ai", json!({"changes": [{"key": "provider", "value": "ollama"}]})).unwrap();
+
+    // An address in clear text to another machine: allowed, and said.
+    let s = c.call("config_set_ai", json!({"changes": [{"key": "ollama.url", "value": "http://nas.example:11434"}]})).unwrap();
+    assert!(s["warnings"][0].as_str().unwrap().contains("clear text"), "{s}");
+    let s = c.call("config_set_ai", json!({"changes": [{"key": "ollama.url", "value": null}]})).unwrap();
+    assert_eq!(s["warnings"], json!([]));
+
+    // What cannot be written is refused, and the file left as it was.
+    let before = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    for change in [
+        json!({"key": "claude.key", "value": "sk-example"}),
+        json!({"key": "provider", "value": "chatgpt"}),
+        json!({"key": "ollama.url", "value": "ftp://nas.example"}),
+        json!({"key": "enabled", "value": [true]}),
+    ] {
+        let e = c.call("config_set_ai", json!({"changes": [change.clone()]})).unwrap_err();
+        assert_eq!(e["data"]["reason"], "config_not_written", "{change}: {e}");
+    }
+    assert_eq!(std::fs::read_to_string(dir.path().join("config.toml")).unwrap(), before);
+
+    // Back to Claude: the default provider leaves the file, Ollama keeps
+    // its model for next time.
+    let s = c.call("config_set_ai", json!({"changes": [{"key": "provider", "value": "claude"}]})).unwrap();
+    assert_eq!(s["route"], "claude-code");
+    assert_eq!(s["providers"][4]["models"]["default"], "qwen3:14b");
+    assert!(!std::fs::read_to_string(dir.path().join("config.toml")).unwrap().contains("provider ="));
+
+    // A change made by hand is announced too.
+    c.clear_events();
+    std::fs::write(dir.path().join("config.toml"), "[ai]\nenabled = true\nprovider = \"mistral\"\n").unwrap();
+    c.event("AiStatusChanged", 10);
+    assert_eq!(c.call("ai_status", json!({})).unwrap()["route"], "mistral-api");
+}
+
+/// The model of a run is the one the provider gives to the prompt's level
+/// (`ia.md`, section 3, "Modèle"); without one, the run is refused before
+/// anything is sent.
+#[test]
+fn a_run_takes_the_model_of_its_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let answers = json!({"proofread": "<segment n=\"1\">Bonjour.</segment>"});
+    let _core = core(dir.path(), Some(answers), "provider = \"ollama\"\n");
+    let mut c = Client::connect_as(dir.path(), "app");
+    let d = reply(dir.path(), &mut c, "Bonjour.\n");
+    let e = run(&mut c, &d, "proofread").unwrap_err();
+    assert_eq!(e["data"]["code"], "ai_model_unknown", "{e}");
+    assert_eq!(runs(dir.path()), 0);
+    let s = c.call("ai_status", json!({})).unwrap();
+    assert_eq!((s["ready"].clone(), s["reason_code"].as_str()), (json!(false), Some("ai_model_unknown")));
+    assert_eq!(s["reason_why"], json!({"reason": "ai_model_unknown", "provider": "Ollama"}));
+
+    c.call("config_set_ai", json!({"changes": [{"key": "ollama.models.default", "value": "qwen3:14b"}]})).unwrap();
+    let id = run(&mut c, &d, "proofread").unwrap()["run_id"].as_i64().unwrap();
+    assert_eq!(model_of(dir.path(), id), "qwen3:14b");
+}
+
+/// `set_ai_key` (`ia.md`, section 3, "Clés et adresses"): a key saved in
+/// the core's Keychain (here a throwaway file), never given back, only its
+/// last four characters; replaced, removed; refused to an agent, for a
+/// provider without a key, and when it is not one.
+#[test]
+fn an_api_key_is_saved_and_never_given_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = core(dir.path(), None, "");
+    let mut c = Client::connect_as(dir.path(), "app");
+    c.call("subscribe", json!({})).unwrap();
+    c.clear_events();
+
+    // Not configured without its key; Ollama not without a model chosen.
+    let before = c.call("ai_status", json!({})).unwrap();
+    assert_eq!((before["providers"][3]["configured"].clone(), before["providers"][4]["configured"].clone()), (json!(false), json!(false)));
+    let s = c.call("set_ai_key", json!({"provider": "mistral", "key": "  example-mistral-key-0000-a1b2\n"})).unwrap();
+    assert_eq!(s["providers"][3]["configured"], json!(true), "Mistral configured once its key is saved");
+    c.event("AiStatusChanged", 10);
+    let mistral = s["providers"].as_array().unwrap().iter().find(|p| p["id"] == "mistral").unwrap().clone();
+    assert_eq!((mistral["key_saved"].clone(), mistral["key_hint"].clone()), (json!(true), json!("a1b2")));
+    assert!(!s.to_string().contains("example-mistral-key"), "the key is never given back: {s}");
+    // The others have none.
+    let openai = s["providers"].as_array().unwrap().iter().find(|p| p["id"] == "openai").unwrap().clone();
+    assert_eq!(openai["key_saved"], json!(false));
+    // Read again by ai_status.
+    let s = c.call("ai_status", json!({})).unwrap();
+    assert_eq!(s["providers"][3]["key_hint"], "a1b2");
+
+    // Replaced, then removed.
+    let s = c.call("set_ai_key", json!({"provider": "mistral", "key": "example-mistral-key-1111-c3d4"})).unwrap();
+    assert_eq!(s["providers"][3]["key_hint"], "c3d4");
+    let s = c.call("set_ai_key", json!({"provider": "mistral", "key": null})).unwrap();
+    assert_eq!((s["providers"][3]["key_saved"].clone(), s["providers"][3]["key_hint"].clone()), (json!(false), Value::Null));
+
+    // Refused: not a key, a provider without one, an unknown provider.
+    for (params, reason) in [
+        (json!({"provider": "openai", "key": "   "}), "ai_key_invalid"),
+        (json!({"provider": "openai", "key": "two words"}), "ai_key_invalid"),
+        (json!({"provider": "ollama", "key": "example-key-0000"}), "ai_provider_unknown"),
+        (json!({"provider": "chatgpt", "key": "example-key-0000"}), "ai_provider_unknown"),
+    ] {
+        let e = c.call("set_ai_key", params.clone()).unwrap_err();
+        assert_eq!(e["data"]["reason"], reason, "{params}: {e}");
+    }
+
+    // An agent cannot give a key.
+    let mut agent = Client::connect_as(dir.path(), "mcp");
+    let e = agent.call("set_ai_key", json!({"provider": "openai", "key": "example-openai-key-0000"})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "agent_cannot_set_ai_key", "{e}");
+    assert_eq!(c.call("ai_status", json!({})).unwrap()["providers"][1]["key_saved"], json!(false));
+}
+
+/// The route `anthropic-api` through the real core, against a fake server
+/// (`NICEMAILER_AI_BASE_URL`): without a key, refused before anything is
+/// written; with one, tested by the list of models, which must hold the
+/// models chosen, then a run streamed, recorded as billed; `ai_models` reads
+/// the same list.
+#[test]
+fn claude_by_an_api_key_runs_through_the_core() {
+    use support::{Answer, FakeServer};
+    let models = r#"{"data":[{"id":"claude-sonnet-5-5","display_name":"Claude Sonnet 5.5"},{"id":"claude-haiku-5-5","display_name":"Claude Haiku 5.5"},{"id":"claude-opus-5-5","display_name":"Claude Opus 5.5"}],"has_more":false}"#;
+    let server = FakeServer::start(vec![
+        Answer::json(200, models),
+        Answer::sse(&[
+            r#"data: {"type":"message_start","message":{"usage":{"input_tokens":50}}}"#,
+            r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+            r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"<segment n=\"1\">Bonjour.</segment>"}}"#,
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":12}}"#,
+            r#"data: {"type":"message_stop"}"#,
+        ]),
+        Answer::json(200, models),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config.toml"), "[ai]\nenabled = true\n[ai.claude]\naccess = \"api\"\n").unwrap();
+    let _core = start_with(dir.path(), &[("NICEMAILER_FAKE_NETWORK", "1"), ("NICEMAILER_AI_BASE_URL", server.url.as_str())]);
+    let mut c = Client::connect_as(dir.path(), "app");
+    let d = reply(dir.path(), &mut c, "Bonjuor.\n");
+
+    // No key: said, and nothing is sent nor written.
+    let s = c.call("ai_status", json!({})).unwrap();
+    assert_eq!((s["route"].as_str(), s["reason_code"].as_str()), (Some("anthropic-api"), Some("ai_key_missing")));
+    let e = run(&mut c, &d, "proofread").unwrap_err();
+    assert_eq!(e["data"]["code"], "ai_key_missing", "{e}");
+    assert_eq!(runs(dir.path()), 0);
+    assert!(server.requests().is_empty());
+
+    // A key: the test lists the models, which hold those chosen.
+    c.call("set_ai_key", json!({"provider": "claude", "key": "sk-ant-example-0000-wxyz"})).unwrap();
+    let s = c.call("ai_status", json!({"check": true})).unwrap();
+    assert_eq!(s["ready"], json!(true), "{s}");
+    assert_eq!(server.requests()[0].header("x-api-key"), Some("sk-ant-example-0000-wxyz"));
+
+    // A run: streamed, recorded with its route, billed.
+    c.clear_events();
+    let id = run(&mut c, &d, "proofread").unwrap()["run_id"].as_i64().unwrap();
+    let done = c.event("AiDone", 10);
+    assert_eq!(done["run_id"].as_i64(), Some(id));
+    let db = nm_store::rusqlite::Connection::open_with_flags(dir.path().join("nicemailer.db"), nm_store::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let (provider, model, billed, tokens): (String, String, i64, i64) = db
+        .query_row("SELECT provider, model, billed, output_tokens FROM ai_run WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap();
+    assert_eq!((provider.as_str(), model.as_str(), billed, tokens), ("anthropic-api", "claude-sonnet-5-5", 1, 12));
+    let sent = server.requests()[1].json();
+    assert!(sent["messages"][0]["content"].as_str().unwrap().contains("Bonjuor."));
+    let p = c.call("ai_get_run", json!({"run_id": id})).unwrap();
+    assert!(p.to_string().contains("Bonjour."), "{p}");
+
+    // The models of the provider, read from it.
+    let m = c.call("ai_models", json!({"provider": "claude"})).unwrap();
+    assert_eq!(m["defaults"], json!(false));
+    assert_eq!(m["models"][0], json!({"id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5"}));
+    // A provider not asked: its models by default.
+    let m = c.call("ai_models", json!({"provider": "mistral"})).unwrap();
+    assert_eq!((m["defaults"].clone(), m["models"][1]["id"].clone()), (json!(true), json!("mistral-large-4-0")));
+}
+
+/// Ollama through the real core, at the address of its settings (a fake
+/// server): no key; the test gives its version and checks that the model
+/// chosen is installed; a run with the context set; `ai_models` lists
+/// what is installed.
+#[test]
+fn ollama_runs_through_the_core_at_its_address() {
+    use support::{Answer, FakeServer};
+    let tags = r#"{"models":[{"name":"qwen3:14b"},{"name":"llama3.2:3b"}]}"#;
+    let server = FakeServer::start(vec![
+        Answer::json(200, r#"{"version":"0.12.3"}"#),
+        Answer::json(200, tags),
+        Answer::ndjson(&[
+            r#"{"message":{"role":"assistant","content":"<segment n=\"1\">Bonjour.</segment>"},"done":false}"#,
+            r#"{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","prompt_eval_count":60,"eval_count":9}"#,
+        ]),
+        Answer::json(200, tags),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let config = format!("[ai]\nenabled = true\nprovider = \"ollama\"\n[ai.ollama]\nurl = \"{}\"\nmodels = {{ default = \"qwen3:14b\" }}\n", server.url);
+    std::fs::write(dir.path().join("config.toml"), config).unwrap();
+    let _core = start_with(dir.path(), &[("NICEMAILER_FAKE_NETWORK", "1")]);
+    let mut c = Client::connect_as(dir.path(), "app");
+    let d = reply(dir.path(), &mut c, "Bonjuor.\n");
+
+    let s = c.call("ai_status", json!({"check": true})).unwrap();
+    assert_eq!((s["ready"].clone(), s["version"].as_str()), (json!(true), Some("Ollama 0.12.3")), "{s}");
+    c.clear_events();
+    let id = run(&mut c, &d, "proofread").unwrap()["run_id"].as_i64().unwrap();
+    c.event("AiDone", 10);
+    let sent = server.requests()[2].json();
+    assert_eq!(sent["model"], "qwen3:14b");
+    assert!(sent["options"]["num_ctx"].as_u64().unwrap() >= 4096);
+    let db = nm_store::rusqlite::Connection::open_with_flags(dir.path().join("nicemailer.db"), nm_store::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let (provider, billed): (String, i64) = db.query_row("SELECT provider, billed FROM ai_run WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((provider.as_str(), billed), ("ollama", 0));
+    let m = c.call("ai_models", json!({"provider": "ollama"})).unwrap();
+    assert_eq!((m["defaults"].clone(), m["models"][1]["id"].clone()), (json!(false), json!("llama3.2:3b")));
+}
+
+/// Mistral through the real core (`NICEMAILER_AI_BASE_URL` to a fake
+/// server): its key as a bearer, a model not offered said by the test.
+#[test]
+fn mistral_runs_through_the_core_with_its_key() {
+    use support::{Answer, FakeServer};
+    let server = FakeServer::start(vec![
+        // The models chosen by default are not all there: the test says so.
+        Answer::json(200, r#"{"data":[{"id":"mistral-small-latest","capabilities":{"completion_chat":true}}]}"#),
+        Answer::sse(&[
+            r#"data: {"choices":[{"delta":{"content":"<segment n=\"1\">Bonjour.</segment>"},"finish_reason":"stop"}]}"#,
+            r#"data: {"choices":[],"usage":{"prompt_tokens":40,"completion_tokens":8}}"#,
+            "data: [DONE]",
+        ]),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config.toml"), "[ai]\nenabled = true\nprovider = \"mistral\"\n").unwrap();
+    let _core = start_with(dir.path(), &[("NICEMAILER_FAKE_NETWORK", "1"), ("NICEMAILER_AI_BASE_URL", server.url.as_str())]);
+    let mut c = Client::connect_as(dir.path(), "app");
+    let d = reply(dir.path(), &mut c, "Bonjuor.\n");
+    c.call("set_ai_key", json!({"provider": "mistral", "key": "example-mistral-key-0000"})).unwrap();
+    let s = c.call("ai_status", json!({"check": true})).unwrap();
+    assert_eq!((s["ready"].clone(), s["reason_code"].as_str()), (json!(false), Some("ai_model_unknown")), "{s}");
+    assert_eq!(s["reason_why"]["model"], "mistral-large-4-0");
+    assert_eq!(server.requests()[0].header("authorization"), Some("Bearer example-mistral-key-0000"));
+    c.clear_events();
+    let id = run(&mut c, &d, "proofread").unwrap()["run_id"].as_i64().unwrap();
+    c.event("AiDone", 10);
+    assert_eq!(server.requests()[1].line, "POST /chat/completions HTTP/1.1");
+    let db = nm_store::rusqlite::Connection::open_with_flags(dir.path().join("nicemailer.db"), nm_store::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let (provider, billed): (String, i64) = db.query_row("SELECT provider, billed FROM ai_run WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((provider.as_str(), billed), ("mistral-api", 1));
+}
+
+/// The example prompts (`ia.md`, section 4): `ai_prompts_dir` writes them
+/// in the user's prompts folder the first time, even one that exists empty
+/// (as an earlier version left it), the compose palette of a reply offers
+/// them at once (hidden on a new mail or when reading a mail), and accepting
+/// a request proposes three replies, the one chosen inserted into the reply
+/// above the quotation. A folder that exists is left as it is.
+#[test]
+fn the_example_prompts_are_written_once_and_offered_on_a_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let answers = json!({"accept-request": "{\"choices\": [\"Bonjour Alice, avec plaisir pour jeudi.\", \"Merci Alice, je viendrai volontiers.\", \"Volontiers : je propose [jour et heure].\"]}"});
+    let (_core, mut c, visit, _) = mail_core(dir.path(), answers);
+    let compose_menu = |c: &mut Client, is_reply: bool| -> Vec<(String, bool)> {
+        let l = c.call("ai_list_prompts", json!({"screen": "compose", "lang": "fr", "reply": is_reply})).unwrap();
+        l.as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (p["id"].as_str().unwrap().to_string(), p["available"].as_bool().unwrap_or(false)))
+            .collect()
+    };
+    assert!(!compose_menu(&mut c, true).iter().any(|(id, _)| id == "accept-request"), "no example before the folder");
+
+    // The folder an earlier version created, empty.
+    std::fs::create_dir_all(dir.path().join("prompts")).unwrap();
+    let r = c.call("ai_prompts_dir", json!({})).unwrap();
+    assert_eq!(r["examples"], json!(true));
+    let folder = std::path::PathBuf::from(r["path"].as_str().unwrap());
+    assert!(folder.join("accept-request.toml").is_file() && folder.join("decline-request.toml").is_file());
+
+    let reply_menu = compose_menu(&mut c, true);
+    assert!(reply_menu.contains(&("accept-request".into(), true)) && reply_menu.contains(&("decline-request".into(), true)), "{reply_menu:?}");
+    let new_mail_menu = compose_menu(&mut c, false);
+    assert!(!new_mail_menu.iter().any(|(id, _)| id == "accept-request" || id == "decline-request"), "replies only: {new_mail_menu:?}");
+    let mail_menu: Vec<String> = c
+        .call("ai_list_prompts", json!({"screen": "mail", "folder": "inbox", "lang": "fr"}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!mail_menu.iter().any(|id| id == "accept-request" || id == "decline-request"), "not when reading a mail: {mail_menu:?}");
+
+    // Reply draft to the first message of the conversation, still empty above
+    // the quotation: accept-request proposes three replies, and applying the
+    // third inserts it at the top of the reply.
+    let thread = c.call("get_thread", json!({"thread_id": visit})).unwrap();
+    let msg_id = thread["messages"][0]["id"].as_i64().unwrap();
+    let draft = c.call("create_draft", json!({"reply_to": msg_id, "quote_header": QUOTE})).unwrap()["draft"].clone();
+    let draft_id = draft["id"].as_i64().unwrap();
+    let quoted = draft["body"].as_str().unwrap().to_string();
+    let rev = draft["revision"].as_i64().unwrap();
+
+    c.clear_events();
+    let started = c.call("ai_run", json!({"prompt": "accept-request", "draft_id": draft_id, "revision": rev, "lang": "fr"})).unwrap();
+    let id = started["run_id"].as_i64().unwrap();
+    c.event("AiDone", 10);
+    let view = c.call("ai_get_run", json!({"run_id": id})).unwrap();
+    let p = &view["proposal"];
+    assert_eq!((p["kind"].as_str(), p["then"].as_str()), (Some("choices"), Some("insert")));
+    // The third proposal (choices count from 0), inserted above the quotation.
+    let a = c.call("ai_apply", json!({"run_id": id, "revision": rev, "choice": 2})).unwrap();
+    assert_eq!(
+        a["draft"]["body"].as_str(),
+        Some(format!("Volontiers : je propose [jour et heure].{quoted}").as_str())
+    );
+
+    // Formatted (HTML) reply: inserts as `<p>` blocks, replacing the leading empty paragraph.
+    let html_quote = "<p>Le 23 juin 2020 à 19:20, Alice a écrit :</p><blockquote><p>Peux-tu venir jeudi ?</p></blockquote>";
+    let html_body = format!("<p></p>{html_quote}");
+    let html_draft = c.call("create_draft", json!({"reply_to": msg_id, "quote_header": QUOTE})).unwrap()["draft"].clone();
+    let html_id = html_draft["id"].as_i64().unwrap();
+    let html_rev = c
+        .call("update_draft", json!({"id": html_id, "revision": html_draft["revision"], "body": html_body, "body_format": "html"}))
+        .unwrap()["revision"]
+        .as_i64()
+        .unwrap();
+    c.clear_events();
+    let started = c.call("ai_run", json!({"prompt": "accept-request", "draft_id": html_id, "revision": html_rev, "lang": "fr"})).unwrap();
+    let run2 = started["run_id"].as_i64().unwrap();
+    c.event("AiDone", 10);
+    let a2 = c.call("ai_apply", json!({"run_id": run2, "revision": html_rev, "choice": 0})).unwrap();
+    assert_eq!(
+        a2["draft"]["body"].as_str(),
+        Some(format!("<p>Bonjour Alice, avec plaisir pour jeudi.</p>{html_quote}").as_str())
+    );
+
+    // Once written, the examples are the user's: nothing written again.
+    std::fs::remove_file(folder.join("decline-request.toml")).unwrap();
+    assert_eq!(c.call("ai_prompts_dir", json!({})).unwrap()["examples"], json!(false));
+    assert!(!folder.join("decline-request.toml").exists());
 }

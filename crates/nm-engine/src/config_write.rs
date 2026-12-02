@@ -1,7 +1,8 @@
 //! Writing the settings files (`configuration.md`, sections 3 and 5):
 //! creating them when they are missing, adding, renaming and removing an
 //! account in `accounts.toml` for a command, and setting one key of
-//! `config.toml` (`ui.theme`, `compose.format`) for the app.
+//! `config.toml` (`ui.theme`, `compose.format`) or the AI settings
+//! (`[ai]`, [`set_ai`]) for a client.
 //!
 //! The files belong to the user, who may keep them in Git, with comments.
 //! So:
@@ -425,6 +426,211 @@ pub fn set_compose_format(text: &str, format: &str) -> Result<String, String> {
     set_config_value(text, "compose", "format", format)
 }
 
+/// One AI setting to write: its key under `[ai]` (`enabled`, `provider`,
+/// `claude.access`, `ollama.models.fast`…) and its value; `None` goes back
+/// to the default, which removes the key.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AiChange {
+    pub key: String,
+    pub value: Option<AiValue>,
+}
+
+/// The value of an [`AiChange`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum AiValue {
+    Bool(bool),
+    Int(i64),
+    Str(String),
+}
+
+impl AiValue {
+    fn toml(&self) -> toml_edit::Value {
+        match self {
+            AiValue::Bool(b) => toml_edit::Value::from(*b),
+            AiValue::Int(i) => toml_edit::Value::from(*i),
+            AiValue::Str(s) => toml_edit::Value::from(s.trim()),
+        }
+    }
+}
+
+/// The keys under `[ai]` that [`set_ai`] writes, and only them: a client
+/// cannot write any other key of the file through it. Each: the dotted
+/// path under `[ai]`, and its default as TOML text, `None` when the key
+/// has none (it is then written or removed, never compared).
+pub fn ai_keys() -> Vec<(String, Option<String>)> {
+    use config::{AiAccess, AiProvider};
+    let d = config::AiSettings::default();
+    let mut keys = vec![
+        ("enabled".to_string(), Some(d.enabled.to_string())),
+        ("provider".to_string(), Some(format!("\"{}\"", d.provider.as_str()))),
+    ];
+    let quoted = |s: &str| toml_edit::Value::from(s).to_string();
+    for p in AiProvider::ALL {
+        let s = d.of(p);
+        let name = p.as_str();
+        if !p.accesses().is_empty() {
+            keys.push((format!("{name}.access"), s.access.map(|a| quoted(a.as_str()))));
+        }
+        if p.accesses().contains(&AiAccess::Cli) {
+            keys.push((format!("{name}.path"), None));
+        }
+        if p.has_url() {
+            keys.push((format!("{name}.url"), s.url.as_deref().map(quoted)));
+        }
+        if p == AiProvider::OpenaiCompatible {
+            keys.push((format!("{name}.name"), None));
+        }
+        if p == AiProvider::Ollama {
+            keys.push((format!("{name}.context"), s.context.map(|c| c.to_string())));
+        }
+        keys.push((format!("{name}.models.fast"), s.models.fast.as_deref().map(quoted)));
+        keys.push((format!("{name}.models.default"), s.models.default.as_deref().map(quoted)));
+        keys.push((format!("{name}.models.high"), s.models.high.as_deref().map(quoted)));
+    }
+    keys
+}
+
+/// `config.toml` with the AI settings `changes` written (`ia.md`,
+/// section 10, `config_set_ai`), the rest of the file kept as it is,
+/// comments and order included.
+///
+/// - A value equal to its default removes the key, as `None` does
+///   (`configuration.md`, section 5): the file then follows a later
+///   default.
+/// - The keys of before December 2026 (`ai.model`, `ai.claude_path`,
+///   `ai.provider = "claude-code"`) are replaced by their new form at the
+///   same time, so that the warnings about them go away with the first
+///   change made in the Preferences (`ia.md`, section 13).
+/// - The file must be valid before and after, as for [`set_theme`].
+pub fn set_ai(text: &str, changes: &[AiChange]) -> Result<String, String> {
+    const FILE: &str = config::CONFIG_FILE;
+    let before = config::parse(text, "").map_err(|p| format!("{FILE} is refused, fix it first: {p}"))?;
+    let keys = ai_keys();
+    for c in changes {
+        if !keys.iter().any(|(k, _)| *k == c.key) {
+            return Err(format!("ai.{} is not an AI setting that can be written", c.key));
+        }
+    }
+    let mut doc = text.parse::<DocumentMut>().map_err(|e| format!("{FILE} cannot be read: {e}"))?;
+    let had_ai = doc.contains_key("ai");
+    if !had_ai {
+        doc.insert("ai", Item::Table(Table::new()));
+    }
+    let ai = doc["ai"].as_table_like_mut().ok_or_else(|| format!("{FILE}: ai is not a table"))?;
+
+    // The old keys, read by the parser as their new form: written in that
+    // form, then removed.
+    let resolved = &before.config.ai;
+    let mut migrated: Vec<AiChange> = Vec::new();
+    let old_provider = ai
+        .get("provider")
+        .and_then(Item::as_str)
+        .map(str::trim)
+        .is_some_and(|v| matches!(v, "claude-code" | "anthropic-api"));
+    if old_provider {
+        // Go through the normal change pipeline so the default provider
+        // (`claude`) is removed rather than written redundantly.
+        migrated.push(AiChange { key: "provider".into(), value: Some(AiValue::Str("claude".into())) });
+        let access = resolved.providers.claude.access.unwrap_or(config::AiAccess::Cli);
+        migrated.push(AiChange { key: "claude.access".into(), value: Some(AiValue::Str(access.as_str().into())) });
+    }
+    if ai.contains_key("model") {
+        ai.remove("model");
+        if let Some(m) = &resolved.providers.claude.models.default {
+            migrated.push(AiChange { key: "claude.models.default".into(), value: Some(AiValue::Str(m.clone())) });
+        }
+    }
+    if let Some(raw_path) = ai.remove("claude_path") {
+        // Keep the raw string (e.g. `~/bin/claude`) rather than the parser's
+        // expanded absolute path, unless `[ai.claude].path` is already set.
+        let has_new_path = ai
+            .get("claude")
+            .and_then(Item::as_table_like)
+            .is_some_and(|t| t.contains_key("path"));
+        if !has_new_path {
+            if let Some(raw) = raw_path.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                migrated.push(AiChange { key: "claude.path".into(), value: Some(AiValue::Str(raw.to_string())) });
+            } else if let Some(path) = &resolved.providers.claude.path {
+                migrated.push(AiChange {
+                    key: "claude.path".into(),
+                    value: Some(AiValue::Str(path.to_string_lossy().into_owned())),
+                });
+            }
+        }
+    }
+
+    // The client's changes come last: they win over a migrated value.
+    for c in migrated.iter().chain(changes) {
+        let default = keys.iter().find(|(k, _)| *k == c.key).and_then(|(_, d)| d.clone());
+        let new = c.value.as_ref().map(AiValue::toml).filter(|v| Some(v.to_string().trim().to_string()) != default);
+        let mut parts: Vec<&str> = c.key.split('.').collect();
+        let leaf = parts.pop().unwrap_or_default();
+        let table = table_at(ai, &parts, new.is_some())?;
+        if let Some(table) = table {
+            set_in(table, leaf, new);
+        }
+        // A `models` table left empty goes with its last model.
+        if parts.len() == 2
+            && let Some(provider) = ai.get_mut(parts[0]).and_then(Item::as_table_like_mut)
+            && provider.get("models").and_then(Item::as_table_like).is_some_and(|m| m.is_empty())
+        {
+            provider.remove("models");
+        }
+    }
+    if !had_ai && ai.is_empty() {
+        doc.remove("ai");
+    }
+
+    let out = doc.to_string();
+    config::parse(&out, "").map_err(|p| format!("the change would make {FILE} invalid: {p}"))?;
+    Ok(out)
+}
+
+/// The table at `path` under `root`, created when `create` and missing: a
+/// provider's table as `[ai.<provider>]`, its models inline
+/// (`models = { fast = "…" }`), as the created file writes them. `None`
+/// when it is missing and not created: there is nothing to remove.
+fn table_at<'a>(
+    root: &'a mut dyn toml_edit::TableLike,
+    path: &[&str],
+    create: bool,
+) -> Result<Option<&'a mut dyn toml_edit::TableLike>, String> {
+    let Some((first, rest)) = path.split_first() else { return Ok(Some(root)) };
+    if !root.contains_key(first) {
+        if !create {
+            return Ok(None);
+        }
+        let item = if rest.is_empty() && *first == "models" {
+            Item::Value(toml_edit::Value::InlineTable(toml_edit::InlineTable::new()))
+        } else {
+            Item::Table(Table::new())
+        };
+        root.insert(first, item);
+    }
+    let next = root
+        .get_mut(first)
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| format!("ai.{first} is not a table"))?;
+    table_at(next, rest, create)
+}
+
+/// `key = value` in `table`, or the key removed for `None`. The comment
+/// after the old value (`access = "cli"   # for now`) is the user's: the
+/// new value takes its decoration.
+fn set_in(table: &mut dyn toml_edit::TableLike, key: &str, new: Option<toml_edit::Value>) {
+    match new {
+        None => {
+            table.remove(key);
+        }
+        Some(mut new) => {
+            if let Some(old) = table.get(key).and_then(Item::as_value) {
+                *new.decor_mut() = old.decor().clone();
+            }
+            table.insert(key, Item::Value(new));
+        }
+    }
+}
+
 /// `config.toml` with `[table] key = value`. These are the only changes
 /// the core makes to that file, each at a client's request and limited to
 /// its key. A table is added when the file has none.
@@ -463,14 +669,25 @@ fn finish(doc: DocumentMut) -> Result<String, String> {
 
 /// Applies `change` to the file at `path` as it is now (missing: empty),
 /// and writes the result atomically. Returns the new text.
+///
+/// Serialized process-wide so concurrent writes (e.g. App + CLI hitting the
+/// core at once) never lose each other's edits.
 pub fn update(path: &Path, change: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
-    let current = match std::fs::read_to_string(path) {
+    static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Follow a symlink (e.g. dotfiles) so atomic rename updates the target
+    // instead of replacing the symlink with a regular file.
+    let target = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+        _ => path.to_path_buf(),
+    };
+    let current = match std::fs::read_to_string(&target) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Err(e) => return Err(format!("{}: {e}", target.display())),
     };
     let text = change(&current)?;
-    write_atomic(path, &text)?;
+    write_atomic(&target, &text)?;
     Ok(text)
 }
 
@@ -1073,5 +1290,128 @@ port = 993\nsecurity = \"tls\"\n";
         let parsed_back = config::parse("", &back).unwrap().config;
         assert_eq!(parsed_back.accounts["perso"].display_name.as_deref(), Some("Me Home"));
         assert!(parsed_back.inactive_accounts.is_empty());
+    }
+
+    fn ai(key: &str, value: Option<AiValue>) -> AiChange {
+        AiChange { key: key.into(), value }
+    }
+
+    fn s(v: &str) -> Option<AiValue> {
+        Some(AiValue::Str(v.into()))
+    }
+
+    /// `config_set_ai` (`ia.md`, section 10): the keys asked for, and only
+    /// them; the rest of the file as it was.
+    #[test]
+    fn setting_the_ai_keeps_the_rest_of_the_file() {
+        use config::{AiLevel, AiProvider, AiRoute};
+        // The file the core creates: the values go under their tables, the
+        // comments are all kept.
+        let template = config::config_template();
+        let out = set_ai(
+            &template,
+            &[ai("enabled", Some(AiValue::Bool(true))), ai("provider", s("ollama")), ai("ollama.models.default", s("qwen3:14b"))],
+        )
+        .unwrap();
+        let a = config::parse(&out, "").unwrap().config.ai;
+        assert!(a.enabled);
+        assert_eq!(a.route(), AiRoute::Ollama);
+        assert_eq!(a.model(AiLevel::Default), Some("qwen3:14b"));
+        assert_eq!(out.lines().count(), template.lines().count() + 3, "{out}");
+        assert!(out.contains("[ai.ollama]\nmodels = { default = \"qwen3:14b\" }\n"), "{out}");
+
+        // A hand-written file: its comments, order and other keys stay; a
+        // value takes the comment of the one it replaces.
+        let mine = "# mine\n[ai]\nprovider = \"gemini\"   # for now\ntimeout_secs = 60\n\n[ai.gemini]\naccess = \"api\" # key\n";
+        let out = set_ai(mine, &[ai("provider", s("mistral")), ai("gemini.access", s("cli"))]).unwrap();
+        assert_eq!(out, "# mine\n[ai]\nprovider = \"mistral\"   # for now\ntimeout_secs = 60\n\n[ai.gemini]\naccess = \"cli\" # key\n");
+
+        // Nothing: the tables are added.
+        let out = set_ai("", &[ai("openai-compatible.url", s("http://localhost:1234/v1")), ai("openai-compatible.name", s("LM Studio"))]).unwrap();
+        let a = config::parse(&out, "").unwrap().config.ai;
+        let c = a.of(AiProvider::OpenaiCompatible);
+        assert_eq!((c.url.as_deref(), c.name.as_deref()), (Some("http://localhost:1234/v1"), Some("LM Studio")));
+    }
+
+    /// A value set to its default, or `None`, removes the key
+    /// (`configuration.md`, section 5): the file then follows a later
+    /// default. A `models` left empty goes too.
+    #[test]
+    fn an_ai_setting_back_to_its_default_is_removed() {
+        let mine = "[ai]\nenabled = true\nprovider = \"mistral\"\n\n[ai.claude]\naccess = \"api\"\nmodels = { fast = \"claude-opus-5-5\" }\n";
+        let out = set_ai(
+            mine,
+            &[
+                ai("enabled", Some(AiValue::Bool(false))),
+                ai("provider", s("claude")),
+                ai("claude.access", s("cli")),
+                ai("claude.models.fast", None),
+            ],
+        )
+        .unwrap();
+        assert_eq!(out, "[ai]\n\n[ai.claude]\n");
+        assert_eq!(config::parse(&out, "").unwrap().config.ai, config::AiSettings::default());
+        // The default of Ollama's address and context on an empty file is a no-op.
+        let out = set_ai("", &[ai("ollama.url", s(config::OLLAMA_URL)), ai("ollama.context", Some(AiValue::Int(32_768)))]).unwrap();
+        assert_eq!(out, "");
+    }
+
+    /// Only the AI settings can be written, and only valid values: the
+    /// file is then left as it was.
+    #[test]
+    fn an_ai_setting_that_cannot_be_written_is_refused() {
+        let mine = "[ai]\nenabled = true\n";
+        for (change, why) in [
+            (ai("claude.key", s("sk-example")), "not an AI setting"),
+            (ai("timeout_secs", Some(AiValue::Int(30))), "not an AI setting"),
+            (ai("claude.url", s("http://localhost")), "not an AI setting"),
+            (ai("provider", s("chatgpt")), "invalid"),
+            (ai("mistral.access", s("cli")), "invalid"),
+            (ai("ollama.url", s("ftp://nas.example")), "invalid"),
+            (ai("openai-compatible.url", s("https://me:secret@llm.example/v1")), "invalid"),
+            (ai("claude.models.default", s("claude sonnet")), "invalid"),
+            (ai("ollama.context", Some(AiValue::Int(100))), "invalid"),
+        ] {
+            let e = set_ai(mine, std::slice::from_ref(&change)).unwrap_err();
+            assert!(e.contains(why), "{change:?}: {e}");
+        }
+        // A file the core refuses is not touched.
+        assert!(set_ai("[ai]\nenabled = \"yes\"\n", &[ai("enabled", Some(AiValue::Bool(true)))]).unwrap_err().contains("fix it first"));
+    }
+
+    /// The keys of before December 2026 are replaced by their new form at
+    /// the first change (`ia.md`, section 13), and the warnings go.
+    #[test]
+    fn the_first_ai_change_replaces_the_keys_of_before() {
+        use config::{AiLevel, AiRoute};
+        let old = "[ai]\nenabled = true\nprovider = \" anthropic-api \"\nmodel = \"claude-opus-5-5\"\nclaude_path = \"~/bin/claude\"\n";
+        assert_eq!(config::parse(old, "").unwrap().warnings.len(), 3);
+        let out = set_ai(old, &[ai("enabled", Some(AiValue::Bool(true)))]).unwrap();
+        assert!(out.contains("path = \"~/bin/claude\""), "portable ~/ path preserved: {out}");
+        assert!(!out.contains("provider ="), "default provider omitted on migration: {out}");
+        let p = config::parse(&out, "").unwrap();
+        assert!(p.warnings.is_empty(), "{:?}\n{out}", p.warnings);
+        let a = p.config.ai;
+        assert_eq!(a.route(), AiRoute::AnthropicApi);
+        assert_eq!(a.model(AiLevel::Default), Some("claude-opus-5-5"));
+        assert!(a.active().path.as_deref().is_some_and(|p| p.ends_with("bin/claude")));
+        // The client's change wins over a migrated value.
+        let out = set_ai(old, &[ai("claude.access", s("cli"))]).unwrap();
+        assert_eq!(config::parse(&out, "").unwrap().config.ai.route(), AiRoute::ClaudeCode);
+        // `claude-code`, the default provider and access: both default keys are stripped.
+        let out = set_ai("[ai]\nprovider = \"claude-code\"\n", &[]).unwrap();
+        assert_eq!(out, "[ai]\n");
+    }
+
+    #[test]
+    fn update_preserves_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real-config.toml");
+        let link = dir.path().join("config.toml");
+        std::fs::write(&target, "[ai]\nenabled = false\n").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        update(&link, |s| set_ai(s, &[ai("enabled", Some(AiValue::Bool(true)))])).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "symlink kept");
+        assert!(std::fs::read_to_string(&target).unwrap().contains("enabled = true"));
     }
 }

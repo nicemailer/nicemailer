@@ -314,6 +314,54 @@ fn closing(paragraph: &str) -> bool {
     !lines.is_empty() && lines.len() <= 3 && lines.iter().all(|l| l.chars().count() <= 40)
 }
 
+/// The words that open a greeting, lower case, in the languages of
+/// `WORDINGS`.
+const GREETINGS: &[&str] = &[
+    "bonjour", "bonsoir", "salut", "cher", "chère", "chers", "chères", "madame", "monsieur", "hello", "hi", "hey",
+    "dear", "greetings", "hallo", "guten tag", "liebe", "lieber", "sehr geehrte", "hola", "estimado", "estimada",
+    "buongiorno", "buonasera", "ciao", "gentile", "caro", "cara", "olá", "prezado", "prezada", "beste", "hoi", "hej",
+    "dzień dobry", "здравствуйте", "добрый день",
+];
+
+/// Words that also serve as signature closings when standing alone ("Ciao,",
+/// "Greetings,", "Salut,"): they only count as a greeting when followed by a
+/// recipient name ("Ciao Marco,", "Salut Jean,").
+const CLOSING_TOO: &[&str] = &["ciao", "greetings", "salut"];
+
+/// A greeting line: "Bonjour Jean,", "Hi jdupont,", "Dear customer:",
+/// "¡Hola Ana!", "Bonjour" alone. A greeting word at the start, followed by
+/// whitespace or punctuation (not `-` or `@`, so "Hi-Fi Audio!" and
+/// "hello@example.com," are not greetings), ending with `,`, `!`, `:` or
+/// nothing else; at most 60 characters. The punctuation is required after a
+/// name, so that a title in a signature ("Madame Claire Dupont") is not one.
+fn greeting(line: &str) -> bool {
+    let l = lower(line);
+    let l = l.trim_start_matches('¡');
+    if l.chars().count() > 60 {
+        return false;
+    }
+    GREETINGS.iter().any(|g| {
+        let Some(rest) = l.strip_prefix(g) else { return false };
+        // Must end the word cleanly: whitespace or greeting punctuation, not
+        // `-` ("Hi-Fi Paris!") or `@` ("hello@example.com,").
+        if let Some(next) = rest.chars().next()
+            && !next.is_whitespace()
+            && !matches!(next, ',' | '!' | ':')
+        {
+            return false;
+        }
+        let end = rest.trim_end();
+        let punctuated = end.is_empty() || end.ends_with(',') || end.ends_with('!') || end.ends_with(':');
+        if !punctuated {
+            return false;
+        }
+        if CLOSING_TOO.contains(g) && end.trim_end_matches([',', '!', ':']).trim().is_empty() {
+            return false;
+        }
+        true
+    })
+}
+
 /// Cuts the text of a message into segments, in order. See the module
 /// documentation.
 pub fn split(text: &str) -> Vec<Segment> {
@@ -784,6 +832,14 @@ fn split_repeated_signature(
     } else {
         return;
     };
+    // A signature never greets. Lines in common that do are two copies of
+    // one notice, sent for two companies or two items (a bank statement
+    // for "SCI LES TILLEULS" and the same for "ATELIER DUPUIS"): what they
+    // share is the mail itself, and hiding it as a signature left only the
+    // line that differs (nicemailer://m/405fdb8b972d).
+    if lines[start..].iter().any(|l| greeting(l)) {
+        return;
+    }
     let keep = lines[..start].join("\n").trim_end().to_string();
     // The signature as before: from its first line, blank ones above it
     // included (`"\nFlorence Montanari"`).
@@ -1263,6 +1319,71 @@ Merci de votre confiance.";
         // other mails from telling the signature.
         let c = clean_thread_with(&thread, &[("tremble@example.org", here), ("tremble@example.org", other)]);
         assert_eq!(c[1].segments.len(), 2);
+    }
+
+    /// nicemailer://m/405fdb8b972d: a bank sends the same statement notice
+    /// for each of the user's companies; the two mails differ only by the
+    /// company's name on the first line. All the rest is in common, and
+    /// was hidden as a signature: only the name was left.
+    #[test]
+    fn a_notice_sent_twice_is_not_a_signature() {
+        let notice = |company: &str| {
+            format!(
+                "{company}\n\nVotre relevé de novembre est disponible\n\nBonjour Jean,\n\n\
+Le relevé de votre compte pour novembre est prêt à être téléchargé.\n\n\
+Télécharger le relevé (PDF)\n\nMerci,\nL'équipe Banque Exemple\n\n\
+Banque Exemple SA,\n12 rue des Lilas, 75010 Paris"
+            )
+        };
+        let here = notice("SCI LES TILLEULS");
+        let other = notice("ATELIER DUPUIS");
+        let c = clean_thread_with(&[(Some("support@banque.example"), &here)], &[("support@banque.example", &other)]);
+        assert_eq!(c[0].segments.len(), 1, "{:?}", c[0].segments);
+        assert_eq!(c[0].segments[0].segment.text, here.trim());
+        // English, a greeting with a name: the same.
+        let item = |date: &str| format!("Themes from Market\n\n{date}\n\nHi jdupont,\n\nAn update to your item is ready.\n\nThe Market team\nMarket Pty Ltd");
+        let c = clean_thread_with(&[(Some("n@market.example"), &item("2nd December"))], &[(
+            "n@market.example",
+            &item("1st December"),
+        )]);
+        assert_eq!(c[0].segments.len(), 1);
+        // A greeting above the lines in common leaves the signature as it was.
+        let a = "Bonjour Paul,\nvoici le devis.\n\nCordialement,\nAlice Martin\nAtelier Dupuis";
+        let b = "Bonjour Marc,\nle devis est signé.\n\nCordialement,\nAlice Martin\nAtelier Dupuis";
+        let c = clean_thread_with(&[(Some("a@x"), b)], &[("a@x", a)]);
+        assert_eq!(c[0].segments[1].segment.kind, SegmentKind::Signature);
+    }
+
+    #[test]
+    fn greetings_are_told_from_signature_lines() {
+        for l in [
+            "Bonjour Jean,",
+            "Bonjour",
+            "  Hi jdupont,",
+            "Dear customer,",
+            "Dear customer:",
+            "Estimado cliente:",
+            "Hola Ana!",
+            "¡Hola Ana!",
+            "Salut Jean,",
+            "Ciao Marco,",
+            "Sehr geehrte Frau Weber,",
+        ] {
+            assert!(greeting(l), "{l}");
+        }
+        for l in [
+            "Madame Claire Dupont",
+            "Hiver 2026",
+            "Hi-fi Paris",
+            "Hi-Fi Audio, Paris!",
+            "hello@example.com,",
+            "Ciao,",
+            "Greetings,",
+            "Salut,",
+            "Cher ami, voici ce que je pense de votre projet de rénovation complète",
+        ] {
+            assert!(!greeting(l), "{l}");
+        }
     }
 
     #[test]
