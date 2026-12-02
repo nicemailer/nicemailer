@@ -81,6 +81,11 @@ struct NiceMailerApp: App {
             // "Fenêtres"). Swift note: `replacing:` with an empty body
             // removes the standard items of that group.
             CommandGroup(replacing: .newItem) {}
+            // "About NiceMailer": AppKit's panel, with a link to the
+            // website (`AboutPanel`, `docs/app-bundle.md`, "About").
+            CommandGroup(replacing: .appInfo) {
+                Button(AboutPanel.menuTitle) { AboutPanel.show() }
+            }
             // The updates, the mailbox and the AI agents, in the app's menu,
             // after "About". The core is stopped and started from the CLI
             // (`nicemailer core`, `docs/app-bundle.md`).

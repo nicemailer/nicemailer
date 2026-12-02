@@ -1414,6 +1414,13 @@ private final class Runner {
             // Menu items that would open another window (`SingleWindow`),
             // comma-separated: empty while the app keeps a single window.
             "window_openers": SingleWindow.windowOpeners(in: NSApp.mainMenu).joined(separator: ","),
+            // The first item of the app menu (`AboutPanel`), and the credits
+            // its panel shows (line breaks as `\n`) with their links: the
+            // panel itself is never opened here, it would come to the front
+            // of the user's screen.
+            "about_item": NSApp.mainMenu?.items.first?.submenu?.items.first?.title ?? "",
+            "about_text": AboutPanel.credits().string.replacingOccurrences(of: "\n", with: "\\n"),
+            "about_links": AboutPanel.links(in: AboutPanel.credits()).map(\.absoluteString).joined(separator: ","),
             // Menus of the menu bar, so that an empty `window_openers` is
             // not read before SwiftUI has built them.
             "menu_count": "\(NSApp.mainMenu?.items.count ?? 0)",
