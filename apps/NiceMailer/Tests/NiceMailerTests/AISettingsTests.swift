@@ -318,9 +318,14 @@ struct AISettingsTests {
 
     @Test func theTestOfAProviderThatAnswersButIsOffSaysReady() {
         let s = AIStatus(enabled: false, provider: "claude", access: "cli", route: "claude-code", models: AIModels(), ready: false,
-                         reason: "off", reasonCode: "ai_disabled", reasonWhy: TextMap(["reason": "ai_disabled"]), version: "2.1.325",
+                         reason: "off", reasonCode: "ai_disabled", reasonWhy: CoreWhy(values: ["reason": "ai_disabled"]), version: "2.1.325",
                          subscription: nil, providers: [], promptsDir: "")
         #expect(AISettings.testResult(s) == .ready(L("Ready · %@", "claude-code 2.1.325")))
+        // Ollama already prefixes its version with "Ollama": never doubled as "ollama Ollama".
+        let ollama = AIStatus(enabled: true, provider: "ollama", access: nil, route: "ollama", models: AIModels(), ready: true,
+                              reason: nil, reasonCode: nil, reasonWhy: nil, version: "Ollama 0.12.3",
+                              subscription: nil, providers: [], promptsDir: "")
+        #expect(AISettings.testResult(ollama) == .ready(L("Ready · %@", "Ollama 0.12.3")))
     }
 
     @Test func anAddressInClearTextToAnotherMachineIsSaid() {
@@ -351,9 +356,69 @@ struct AISettingsTests {
     }
 
     @Test func theReasonsWhyAreReadWhateverTheKindOfTheirValues() throws {
-        let json = #"{"reason": "ai_provider_unsafe", "tools": ["Bash", "Write"], "n": 2, "on": true}"#
-        let m = try JSONDecoder().decode(TextMap.self, from: Data(json.utf8))
-        #expect(m.values == ["reason": "ai_provider_unsafe", "tools": "Bash, Write", "n": "2", "on": "true"])
+        // Decoded with `CoreClient.decoder` (.convertFromSnakeCase): snake_case
+        // keys (`system_text`, `provider_text`, `mcp_servers`) must survive so
+        // `CoreReason.text` populates placeholders instead of leaving blanks.
+        let json = #"{"reason": "ai_unreachable", "system_text": "connection refused", "tools": ["Bash", "Write"], "n": 2, "on": true}"#
+        let m = try CoreClient.decoder.decode(CoreWhy.self, from: Data(json.utf8))
+        #expect(m.values == ["reason": "ai_unreachable", "system_text": "connection refused", "tools": "Bash, Write", "n": "2", "on": "true"])
+        let s = AIStatus(enabled: true, provider: "openai-compatible", access: nil, route: "openai-compatible", models: AIModels(), ready: false,
+                         reason: "fallback", reasonCode: "ai_unreachable", reasonWhy: m, version: nil, subscription: nil, providers: [], promptsDir: "")
+        #expect(AISettings.reasonText(s) == L("The AI provider cannot be reached: %@", "connection refused"))
+    }
+
+    @Test func switchingAccessClearsDraftKeyAndDoesNotSaveOnCliTest() async {
+        // Make Claude's API access available too so we can switch api -> cli.
+        let orig = core.handler
+        core.handler = { method, params in
+            var ans = orig(method, params)
+            if var dict = ans as? [String: Any], var providers = dict["providers"] as? [[String: Any]] {
+                for i in providers.indices where providers[i]["id"] as? String == "claude" {
+                    providers[i]["accesses"] = [
+                        ["access": "cli", "route": "claude-code", "available": true],
+                        ["access": "api", "route": "anthropic-api", "available": true],
+                    ]
+                    providers[i]["available"] = true
+                }
+                dict["providers"] = providers
+                ans = dict
+            }
+            return ans
+        }
+        state.access["claude"] = "api"
+        await settings.load()
+        settings.draftKey = "sk-abandoned-0000"
+        settings.replacingKey = true
+        let cli = AIAccessInfo(access: "cli", route: "claude-code", available: true)
+        await settings.choose(access: cli)
+        #expect(settings.draftKey.isEmpty)
+        #expect(!settings.replacingKey)
+        // Even if draftKey were non-empty on CLI, Test must not save it.
+        settings.draftKey = "sk-should-not-save"
+        await settings.testOrSaveKey()
+        #expect(core.calls("set_ai_key").isEmpty)
+    }
+
+    @Test func failedModelsListShowsReasonAndSetTextTargetsCapturedProvider() async {
+        let orig = core.handler
+        core.handler = { method, params in
+            if method == "ai_models" {
+                return CoreClient.RPCError(code: -32000, message: "unreachable", data: ["reason": "ai_unreachable", "system_text": "connection refused"])
+            }
+            return orig(method, params)
+        }
+        await settings.load()
+        #expect(settings.models == nil)
+        #expect(settings.modelsError == L("The AI provider cannot be reached: %@", "connection refused"))
+        // Explicit provider ID targets that provider even if another is active.
+        core.handler = orig
+        await settings.setText(provider: "ollama", "url", "http://nas.example:11434")
+        #expect(written().last == "ollama.url=http://nas.example:11434")
+        // Cleanup clears draftKey and replacingKey.
+        settings.draftKey = "sk-transient"
+        settings.replacingKey = true
+        settings.cleanup()
+        #expect(settings.draftKey.isEmpty && !settings.replacingKey)
     }
 
     /// `AiStatusChanged` (a setting changed by the CLI or by hand in

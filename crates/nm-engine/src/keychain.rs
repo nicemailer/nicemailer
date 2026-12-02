@@ -126,7 +126,7 @@ impl Keychain {
         match s.search() {
             Ok(items) => Ok(items.first().and_then(SearchResult::simplify_dict)),
             Err(e) if e.code() == NOT_FOUND => Ok(None),
-            Err(e) => Err(describe(e)),
+            Err(e) => Err(describe(proto, e)),
         }
     }
 }
@@ -142,12 +142,18 @@ fn binding_of(attrs: &std::collections::HashMap<String, String>) -> Result<Bindi
 }
 
 /// A message for the user about a failure of the Keychain.
-fn describe(e: Error) -> String {
+fn describe(proto: Proto, e: Error) -> String {
     match e.code() {
-        AUTH_FAILED | INTERACTION_NOT_ALLOWED => "the Keychain refused the password of this account: it is locked, \
-             or the password was saved by another build of the core (sign it with an Apple Development certificate, \
-             see docs/configuration.md, \"Passwords\", then save the password again)"
-            .into(),
+        AUTH_FAILED | INTERACTION_NOT_ALLOWED => match proto {
+            Proto::Ai => "the Keychain refused the API key of this provider: it is locked, \
+                 or the key was saved by another build of the core (sign it with an Apple Development certificate, \
+                 see docs/configuration.md, \"Passwords\", then save the key again)"
+                .into(),
+            Proto::Imap | Proto::Smtp => "the Keychain refused the password of this account: it is locked, \
+                 or the password was saved by another build of the core (sign it with an Apple Development certificate, \
+                 see docs/configuration.md, \"Passwords\", then save the password again)"
+                .into(),
+        },
         _ => format!("Keychain: {e}"),
     }
 }
@@ -184,7 +190,7 @@ impl Keychain {
         match self.search(proto, key).delete() {
             Ok(()) => Ok(()),
             Err(e) if e.code() == NOT_FOUND => Ok(()),
-            Err(e) => Err(describe(e)),
+            Err(e) => Err(describe(proto, e)),
         }
     }
 
@@ -229,7 +235,7 @@ impl Keychain {
         match self.search(proto, key).delete() {
             Ok(()) => {}
             Err(e) if e.code() == NOT_FOUND => {}
-            Err(e) => return Err(describe(e)),
+            Err(e) => return Err(describe(proto, e)),
         }
         let mut add = ItemAddOptions::new(ItemAddValue::Data { class: ItemClass::generic_password(), data });
         add.set_service(SERVICE)
@@ -243,7 +249,7 @@ impl Keychain {
         match add.add() {
             Ok(()) => Ok(()),
             Err(e) if e.code() == DUPLICATE => Err("the Keychain already has this item and refused to replace it".into()),
-            Err(e) => Err(describe(e)),
+            Err(e) => Err(describe(proto, e)),
         }
     }
 }
@@ -298,6 +304,13 @@ impl Secrets for Keychain {
         Ok(Some(hint))
     }
 
+    fn ai_key_host(&self, provider: &str) -> Result<Option<String>, String> {
+        let Some(attrs) = self.find(Proto::Ai, provider, false)? else { return Ok(None) };
+        let Some(comment) = attrs.get("icmt") else { return Ok(None) };
+        let v: serde_json::Value = serde_json::from_str(comment).unwrap_or(serde_json::Value::Null);
+        Ok(v["host"].as_str().map(str::to_string))
+    }
+
     fn ai_key(&self, provider: &str) -> Result<Option<SecretString>, String> {
         let Some(attrs) = self.find(Proto::Ai, provider, true)? else { return Ok(None) };
         let key = attrs.get("v_Data").ok_or("Keychain item without a key: save the key again")?;
@@ -307,8 +320,15 @@ impl Secrets for Keychain {
     /// A generic password item, not synchronizable: the key stays on this
     /// Mac, as the IMAP passwords (`ia.md`, section 3, "Clés et adresses").
     fn set_ai_key(&self, provider: &str, key: &SecretString) -> Result<(), String> {
-        let comment = serde_json::json!({ "hint": crate::secrets::ai_key_hint_of(key.expose()) }).to_string();
-        self.add_item(Proto::Ai, provider, comment, CFData::from_buffer(key.expose().as_bytes()))
+        self.set_ai_key_for_host(provider, key, None)
+    }
+
+    fn set_ai_key_for_host(&self, provider: &str, key: &SecretString, host: Option<&str>) -> Result<(), String> {
+        let mut obj = serde_json::json!({ "hint": crate::secrets::ai_key_hint_of(key.expose()) });
+        if let Some(h) = host {
+            obj["host"] = serde_json::json!(h.to_ascii_lowercase());
+        }
+        self.add_item(Proto::Ai, provider, obj.to_string(), CFData::from_buffer(key.expose().as_bytes()))
     }
 
     fn remove_ai_key(&self, provider: &str) -> Result<(), String> {

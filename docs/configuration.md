@@ -296,11 +296,11 @@ They are all in `config.toml`; `nicemailer config defaults` prints them all. Ran
 | `ai.ollama.url`, `ai.openai-compatible.url` | `http://localhost:11434` for Ollama | `http://` or `https://`, no user or password | the server; `http` to another machine is said |
 | `ai.ollama.context` | 32768 | 2048 to 1048576 | the largest context asked of Ollama, in tokens |
 | `ai.openai-compatible.name` | none | | the name the app shows for the server |
-| `ai.timeout_secs` | 120 | 5 to 600 | not yet |
-| `ai.max_parallel` | 2 | 1 to 8 | not yet |
-| `ai.batch_size` | 20 | 1 to 100 | not yet: conversations per call when several are processed |
-| `ai.max_folder_items` | 500 | 1 to 5000 | not yet: most conversations sent when a prompt takes the whole folder |
-| `ai.history_days` | 30 | 1 to 3650 | not yet: days before the texts of the run history are purged |
+| `ai.timeout_secs` | 120 | 5 to 600 | yes: timeout of each AI call (probes use at most 15 s) |
+| `ai.max_parallel` | 2 | 1 to 8 | yes: concurrent AI runs allowed by the core |
+| `ai.batch_size` | 20 | 1 to 100 | yes: conversations per call when several are processed |
+| `ai.max_folder_items` | 500 | 1 to 5000 | yes: most conversations sent when a prompt takes the whole folder |
+| `ai.history_days` | 30 | 1 to 3650 | yes: days before the texts of the run history are purged |
 | `mcp.message_chars` | 8000 | 1000 to 100000 | yes: characters of one message when an AI agent reads a conversation ([mcp.md](mcp.md)); read by `nicemailer-mcp` at each call |
 | `mcp.response_chars` | 40000 | 4000 to 200000 | yes: characters of the text of one answer to an AI agent ([mcp.md](mcp.md)) |
 | `unsubscribe.in_banned` | false | | yes, at once: the mails of Banned offer their unsubscribe button, and the core accepts it (`geek-ui.md`, "Unsubscribing"); Junk and Quarantine never do. Unsubscribing from a spammer confirms the address: for those who know the sender is a real list |

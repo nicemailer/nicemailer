@@ -81,6 +81,8 @@ pub(crate) const MCP_ALLOWED: &[&str] = &[
 pub(crate) const PEOPLE_ONLY: &[&str] = &[
     method::SET_PASSWORD,
     method::SET_AI_KEY,
+    method::CONFIG_SET_AI,
+    method::AI_PROMPTS_DIR,
     method::OAUTH_BEGIN,
     method::TEST_ACCOUNT,
     method::DISCOVER_ACCOUNT,

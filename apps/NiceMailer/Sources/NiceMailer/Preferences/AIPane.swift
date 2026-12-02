@@ -23,7 +23,7 @@ struct AIStatus: Decodable, Equatable {
     var ready: Bool
     var reason: String?
     var reasonCode: String?
-    var reasonWhy: TextMap?
+    var reasonWhy: CoreWhy?
     var version: String?
     var subscription: String?
     var providers: [AIProviderInfo]
@@ -81,34 +81,6 @@ struct AIModelList: Decodable, Equatable {
     var defaults: Bool
 }
 
-/// A JSON object whose values are read as text: the `why` of a reason,
-/// whose values may be strings, numbers or lists (`CoreReason`).
-struct TextMap: Decodable, Equatable {
-    var values: [String: String]
-
-    init(_ values: [String: String]) { self.values = values }
-
-    /// Swift note: a type decodes itself by hand when the JSON does not
-    /// fit plain properties; here each value is tried as each kind in turn.
-    init(from decoder: Decoder) throws {
-        struct Key: CodingKey {
-            var stringValue: String
-            var intValue: Int? { nil }
-            init(stringValue: String) { self.stringValue = stringValue }
-            init?(intValue: Int) { nil }
-        }
-        let c = try decoder.container(keyedBy: Key.self)
-        var out: [String: String] = [:]
-        for k in c.allKeys {
-            if let s = try? c.decode(String.self, forKey: k) { out[k.stringValue] = s }
-            else if let n = try? c.decode(Int.self, forKey: k) { out[k.stringValue] = String(n) }
-            else if let b = try? c.decode(Bool.self, forKey: k) { out[k.stringValue] = String(b) }
-            else if let l = try? c.decode([String].self, forKey: k) { out[k.stringValue] = l.joined(separator: ", ") }
-        }
-        values = out
-    }
-}
-
 // MARK: - The model of the tab
 
 /// The AI settings as the tab shows them, and the changes it asks the core
@@ -126,6 +98,8 @@ final class AISettings {
     /// The models of the provider in use, for the menus next to the model
     /// fields; `nil` until read, and when they cannot be.
     private(set) var models: AIModelList?
+    /// Why the provider's model list could not be fetched (`ui.md`, "Modèles").
+    private(set) var modelsError: String?
     /// The API key being typed, not saved yet: the field and "Test" share
     /// it, so that "Test" saves it first. Never written anywhere but to the
     /// core, by `saveKey`.
@@ -134,6 +108,15 @@ final class AISettings {
     var replacingKey = false
     /// The prompts folder opened, in UI script mode (no Finder there).
     private(set) var openedPromptsFolder: String?
+
+    /// Monotonic counters so slow responses from a previous provider or test
+    /// never overwrite newer state after the user switched tabs or providers.
+    private var loadGeneration = 0
+    private var testGeneration = 0
+    private var modelsGeneration = 0
+    /// Fingerprint of the settings that affect `ai_models`, avoiding duplicate
+    /// network calls when unrelated fields (`enabled`, `models.*`, `name`) change.
+    private var lastModelsKey: String?
 
     enum TestResult: Equatable {
         case ready(String)
@@ -148,27 +131,49 @@ final class AISettings {
 
     var loaded: Bool { status != nil }
 
-    func load() async {
+    private static func modelsKey(_ s: AIStatus?) -> String? {
+        guard let p = s?.active else { return nil }
+        return "\(p.id)|\(p.access ?? "")|\(p.url ?? "")|\(p.keySaved)"
+    }
+
+    func load(forceModels: Bool = false) async {
+        loadGeneration += 1
+        let gen = loadGeneration
         do {
-            status = try await client.call("ai_status")
+            let s: AIStatus = try await client.call("ai_status")
+            guard gen == loadGeneration else { return }
+            status = s
         } catch {
+            guard gen == loadGeneration else { return }
             self.error = AccountSetup.message(error)
         }
-        await loadModels()
+        let key = Self.modelsKey(status)
+        if forceModels || key != lastModelsKey {
+            await loadModels()
+        }
     }
 
     /// The models of the provider in use (`ai_models`), asked to it when it
-    /// can be: read again when the provider, its access or its key changes.
-    /// A provider that cannot be reached leaves the menu empty: the field
-    /// still takes any model.
+    /// can be: read again when the provider, its access, its address or its
+    /// key changes. A provider that cannot be reached leaves the menu empty
+    /// and explains why: the field still takes any model (`ui.md`, "Modèles").
     func loadModels() async {
         guard let p = status?.provider else { return }
+        let key = Self.modelsKey(status)
+        modelsGeneration += 1
+        let gen = modelsGeneration
         do {
             let list: AIModelList = try await client.call("ai_models", ["provider": p])
             // The answer of another provider, chosen meanwhile, is dropped.
-            if status?.provider == p { models = list }
+            guard gen == modelsGeneration, status?.provider == p else { return }
+            models = list
+            modelsError = nil
+            lastModelsKey = key
         } catch {
+            guard gen == modelsGeneration, status?.provider == p else { return }
             models = nil
+            modelsError = AccountSetup.message(error)
+            lastModelsKey = key
         }
     }
 
@@ -194,11 +199,15 @@ final class AISettings {
     /// kept. A provider this version does not run is not chosen.
     func choose(provider: AIProviderInfo) async {
         guard Self.isAvailable(provider), provider.id != status?.provider else { return }
+        testGeneration += 1
+        testing = false
         testResult = nil
         // A key typed for the other provider is not this one's.
         draftKey = ""
         replacingKey = false
         models = nil
+        modelsError = nil
+        lastModelsKey = nil
         await set([("provider", provider.id)])
         await loadModels()
     }
@@ -206,19 +215,36 @@ final class AISettings {
     /// The access of the provider in use: `cli` or `api`.
     func choose(access: AIAccessInfo) async {
         guard access.available, let p = status?.active, p.access != access.access else { return }
+        testGeneration += 1
+        testing = false
         testResult = nil
+        // Switching access (e.g. API key -> Subscription) drops any unsaved key
+        // so clicking Test on CLI never saves an abandoned API key.
+        draftKey = ""
+        replacingKey = false
+        modelsError = nil
+        lastModelsKey = nil
         await set([("\(p.id).access", access.access)])
         await loadModels()
     }
 
-    /// A text setting of the provider in use (`path`, `url`, `name`,
-    /// `models.fast`, `models.default`): empty goes back to the default.
-    func setText(_ key: String, _ text: String) async {
-        guard let p = status?.active else { return }
+    /// A text setting of a provider (`path`, `url`, `name`, `models.fast`,
+    /// `models.default`, `models.high`): empty goes back to the default.
+    /// Passing `provider` explicitly keeps a field losing focus during a
+    /// provider switch from writing into the newly chosen provider.
+    func setText(provider providerId: String? = nil, _ key: String, _ text: String) async {
+        let targetId = providerId ?? status?.provider
+        guard let id = targetId, let p = status?.providers.first(where: { $0.id == id }) else { return }
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard value != (Self.text(of: key, in: p) ?? "") else { return }
+        testGeneration += 1
+        testing = false
         testResult = nil
         await set([("\(p.id).\(key)", value.isEmpty ? nil : value)])
+        if key == "url", status?.provider == p.id {
+            lastModelsKey = nil
+            await loadModels()
+        }
     }
 
     /// Saves the API key of the provider in use in the Keychain, through
@@ -231,10 +257,15 @@ final class AISettings {
         do {
             status = try await client.call("set_ai_key", ["provider": p.id, "key": key])
             error = nil
+            // Forget the plaintext key immediately once the core has saved it,
+            // before starting the slower test and model list network calls.
+            draftKey = ""
+            replacingKey = false
         } catch {
             self.error = AccountSetup.message(error)
             return false
         }
+        lastModelsKey = nil
         await test()
         await loadModels()
         return true
@@ -243,18 +274,22 @@ final class AISettings {
     /// "Test", and Return in the key's field: the key typed is saved first
     /// (which tests it); without one, the provider is tested as it is set.
     func testOrSaveKey() async {
-        if draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        guard !testing else { return }
+        let hasDraft = !draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasDraft, status?.active.map(Self.takesKey) == true {
+            _ = await saveKey(draftKey)
+        } else {
             await test()
-        } else if await saveKey(draftKey) {
-            draftKey = ""
-            replacingKey = false
         }
     }
 
     /// Removes the API key of the provider in use from the Keychain.
     func removeKey() async {
         guard let p = status?.active else { return }
+        testGeneration += 1
+        testing = false
         testResult = nil
+        lastModelsKey = nil
         do {
             status = try await client.call("set_ai_key", ["provider": p.id, "key": NSNull()])
             error = nil
@@ -267,15 +302,36 @@ final class AISettings {
     /// Asks the provider whether it answers, without sending anything of
     /// the user's (`ai_status` with `check`).
     func test() async {
+        testGeneration += 1
+        let gen = testGeneration
+        let expectedProvider = status?.provider
+        let expectedAccess = status?.access
         testing = true
-        defer { testing = false }
+        defer { if gen == testGeneration { testing = false } }
         do {
             let s: AIStatus = try await client.call("ai_status", ["check": true])
+            // Drop stale test results if the user switched providers/settings meanwhile.
+            guard gen == testGeneration,
+                  expectedProvider == nil || status?.provider == expectedProvider,
+                  expectedAccess == nil || status?.access == expectedAccess
+            else { return }
             status = s
             testResult = Self.testResult(s)
         } catch {
+            guard gen == testGeneration else { return }
             testResult = .failed(AccountSetup.message(error))
         }
+    }
+
+    /// Clears transient secrets and invalidates in-flight probes when the tab
+    /// disappears or Preferences closes.
+    func cleanup() {
+        draftKey = ""
+        replacingKey = false
+        testGeneration += 1
+        modelsGeneration += 1
+        loadGeneration += 1
+        testing = false
     }
 
     /// Opens the user's prompts folder in the Finder. The core prepares it
@@ -357,7 +413,7 @@ final class AISettings {
         case "gemini": "Gemini"
         case "mistral": "Mistral"
         case "ollama": "Ollama"
-        default: p.name ?? L("OpenAI-compatible")
+        default: (p.name?.isEmpty == false ? p.name : nil) ?? L("OpenAI-compatible")
         }
     }
 
@@ -454,7 +510,12 @@ final class AISettings {
     nonisolated static func testResult(_ s: AIStatus) -> TestResult {
         // Ready but off: the provider answers, the switch is what stops.
         if s.ready || s.reasonCode == "ai_disabled" {
-            let about = [s.version.map { "\(s.route) \($0)" }, s.subscription].compactMap { $0 }
+            // Avoid a double prefix when the version already starts with the
+            // route name (e.g. Ollama sends `version = "Ollama 0.12.3"`).
+            let versionText = s.version.map { v in
+                v.lowercased().hasPrefix(s.route.lowercased()) ? v : "\(s.route) \(v)"
+            }
+            let about = [versionText, s.subscription].compactMap { $0 }
             return .ready(about.isEmpty ? L("Ready") : L("Ready · %@", about.joined(separator: ", ")))
         }
         return .failed(reasonText(s) ?? L("Not ready"))
@@ -503,6 +564,7 @@ struct AIPane: View {
         // A setting changed elsewhere (the CLI, config.toml by hand): read
         // again.
         .onChange(of: model.aiSettingsRevision) { Task { await settings.load() } }
+        .onDisappear { settings.cleanup() }
     }
 
     private func switchSection(_ s: AIStatus) -> some View {
@@ -557,25 +619,30 @@ struct AIPane: View {
                 }
                 .uiTarget("prefs-ai-access-\(a.access)")
             }
-            if p.access == "cli" {
+            let pid = p.id
+            if p.access == "cli", p.available {
                 CommittedField(label: L("Program"), prompt: L("Found automatically"), value: p.path ?? "", target: "prefs-ai-path") {
-                    await settings.setText("path", $0)
+                    await settings.setText(provider: pid, "path", $0)
                 }
+                .id(pid)
                 Button(L("Choose…")) { choosePath() }
+                    .uiTarget("prefs-ai-path-choose")
             }
             if AISettings.takesKey(p) {
                 KeyRows(provider: p, settings: settings)
             }
             if p.id == "openai-compatible" {
                 CommittedField(label: L("Name"), prompt: L("OpenAI-compatible"), value: p.name ?? "", target: "prefs-ai-name") {
-                    await settings.setText("name", $0)
+                    await settings.setText(provider: pid, "name", $0)
                 }
+                .id(pid)
             }
             if p.id == "ollama" || p.id == "openai-compatible" {
                 CommittedField(label: L("Address"), prompt: p.id == "ollama" ? "http://localhost:11434" : "http://localhost:1234/v1",
                                value: p.url ?? "", target: "prefs-ai-url") {
-                    await settings.setText("url", $0)
+                    await settings.setText(provider: pid, "url", $0)
                 }
+                .id(pid)
                 if AISettings.inClear(p.url ?? "") {
                     Label(L("Mail will go over the network in clear text."), systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
@@ -585,18 +652,25 @@ struct AIPane: View {
     }
 
     private func modelsSection(_ p: AIProviderInfo) -> some View {
-        Section {
+        let pid = p.id
+        return Section {
             CommittedField(label: L("Fast"), prompt: p.defaultModels.fast ?? p.models.default ?? L("The standard model"),
                            value: p.models.fast ?? "", target: "prefs-ai-model-fast", choices: settings.models?.models ?? []) {
-                await settings.setText("models.fast", $0)
+                await settings.setText(provider: pid, "models.fast", $0)
             }
+            .id(pid)
             CommittedField(label: L("Standard"), prompt: p.defaultModels.default ?? L("Required"),
                            value: p.models.default ?? "", target: "prefs-ai-model-default", choices: settings.models?.models ?? []) {
-                await settings.setText("models.default", $0)
+                await settings.setText(provider: pid, "models.default", $0)
             }
+            .id(pid)
             CommittedField(label: L("Powerful"), prompt: p.defaultModels.high ?? p.models.default ?? L("The standard model"),
                            value: p.models.high ?? "", target: "prefs-ai-model-high", choices: settings.models?.models ?? []) {
-                await settings.setText("models.high", $0)
+                await settings.setText(provider: pid, "models.high", $0)
+            }
+            .id(pid)
+            if let err = settings.modelsError {
+                Text(err).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         } header: {
             Text(L("Models"))
@@ -646,12 +720,14 @@ struct AIPane: View {
 
     /// The binary of the CLI, chosen in an open panel.
     private func choosePath() {
+        guard !UIScript.isActive else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
-            Task { await settings.setText("path", url.path) }
+            let pid = settings.status?.provider
+            Task { await settings.setText(provider: pid, "path", url.path) }
         }
     }
 }
@@ -683,12 +759,21 @@ private struct KeyRows: View {
                 // look like a field to type in, which the plain field of a
                 // grouped form, aligned to the right without a frame, did
                 // not.
-                SecureField("", text: $settings.draftKey, prompt: Text(L("Paste the key, then press Return")))
-                    .textFieldStyle(.roundedBorder)
-                    .labelsHidden()
-                    .frame(minWidth: 300)
-                    .onSubmit { Task { await settings.testOrSaveKey() } }
-                    .uiTarget("prefs-ai-key")
+                HStack {
+                    SecureField(L("API key"), text: $settings.draftKey, prompt: Text(L("Paste the key, then press Return")))
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                        .frame(minWidth: 300)
+                        .onSubmit { Task { await settings.testOrSaveKey() } }
+                        .uiTarget("prefs-ai-key")
+                    if provider.keySaved && settings.replacingKey {
+                        Button(L("Cancel")) {
+                            settings.draftKey = ""
+                            settings.replacingKey = false
+                        }
+                        .uiTarget("prefs-ai-key-cancel")
+                    }
+                }
             }
             if let url = AISettings.keysURL(provider) {
                 Link(L("Get a key"), destination: url)
@@ -758,6 +843,7 @@ private struct CommittedField: View {
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .accessibilityLabel(L("Models"))
+                    .uiTarget("\(target)-menu")
                 }
             }
         }

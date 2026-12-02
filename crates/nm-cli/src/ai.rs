@@ -1,8 +1,8 @@
 //! `nicemailer ai …`: the AI assistance from the terminal
 //! (`specifications/ia.md`, section 12). The CLI is the test bench of the
 //! contract: everything here goes through the same commands as the app,
-//! except `prompts export` and `prompts check`, which work on the files
-//! directly, like `config check`.
+//! except `prompts export`, `prompts examples` and `prompts check`, which
+//! work on the files directly, like `config check`.
 
 use std::path::{Path, PathBuf};
 
@@ -19,8 +19,9 @@ pub enum AiAction {
     /// Whether the AI is on, the provider and model, and whether a run can
     /// start; the problems of your prompt files.
     Status {
-        /// Also ask the claude binary its version and your subscription
-        /// (no call to the model).
+        /// Also test the active provider (no call to a model): Claude Code's
+        /// version and subscription, an API's key and chosen models, or
+        /// Ollama's version and installed models.
         #[arg(long)]
         check: bool,
     },
@@ -225,10 +226,20 @@ pub fn run(data_dir: &Path, action: AiAction) -> anyhow::Result<()> {
             Ok(())
         }
         AiAction::Key { action: KeyAction::Set { provider } } => {
-            let key = crate::read_password(&format!("API key for {provider}: "))?;
+            // Validate the provider and reach the core before prompting for a secret.
+            if !nm_engine::config::AiProvider::parse(&provider).is_some_and(|p| p.takes_key()) {
+                bail!("{provider} is not an AI provider that takes an API key");
+            }
             let mut c = Client::connect(data_dir)?;
+            let key = crate::read_secret(&format!("API key for {provider}: "), "empty API key")?;
             let s = c.call(method::SET_AI_KEY, json!({ "provider": provider, "key": key }))?;
             println!("{}", key_text(&s, &provider));
+            // Per `specifications/ia.md` section 12, test immediately when
+            // saving the key of the active provider.
+            if s["provider"].as_str() == Some(provider.as_str()) {
+                let checked = c.call(method::AI_STATUS, json!({ "check": true }))?;
+                print!("{}", status_text(&checked));
+            }
             Ok(())
         }
         AiAction::Key { action: KeyAction::Remove { provider } } => {
@@ -348,8 +359,12 @@ fn status_text(s: &Value) -> String {
     let model = |level: &str| s["models"][level].as_str().unwrap_or("none chosen").to_string();
     out.push_str(&format!("Models: fast {}, default {}, high {}\n", model("fast"), model("default"), model("high")));
     if let Some(v) = s["version"].as_str() {
-        let sub = s["subscription"].as_str().unwrap_or("no subscription named");
-        out.push_str(&format!("claude {v}, {sub}\n"));
+        if s["route"].as_str() == Some("claude-code") {
+            let sub = s["subscription"].as_str().unwrap_or("no subscription named");
+            out.push_str(&format!("claude {v}, {sub}\n"));
+        } else {
+            out.push_str(&format!("{v}\n"));
+        }
     }
     match (s["ready"] == true, s["reason"].as_str()) {
         (true, _) => out.push_str("Ready.\n"),
@@ -592,6 +607,13 @@ mod tests {
             status_text(&s),
             "AI: on, provider claude, by your subscription (claude-code)\nModels: fast claude-haiku-5-5, default claude-sonnet-5-5, high claude-opus-5-5\n\
              claude 2.1.325, Claude Pro\nReady.\nprompt refused: p.toml, line 3: x\n"
+        );
+        // Ollama with --check prints its own version, never prefixed with "claude".
+        let s = json!({"enabled": true, "provider": "ollama", "route": "ollama", "models": {"fast": "qwen3", "default": "qwen3", "high": "qwen3"},
+                       "ready": true, "version": "Ollama 0.12.3", "warnings": []});
+        assert_eq!(
+            status_text(&s),
+            "AI: on, provider ollama (ollama)\nModels: fast qwen3, default qwen3, high qwen3\nOllama 0.12.3\nReady.\n"
         );
         // Ollama without a model, at an address in clear text.
         let s = json!({"enabled": true, "provider": "ollama", "route": "ollama", "models": {"fast": null, "default": null, "high": null},

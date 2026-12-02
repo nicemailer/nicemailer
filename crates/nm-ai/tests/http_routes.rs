@@ -70,7 +70,41 @@ async fn a_compatible_server_without_key_gets_no_authorization_and_a_second_try_
     assert!(sent.iter().all(|s| s.header("authorization").is_none()));
     assert!(sent[0].json().get("response_format").is_some());
     assert!(sent[1].json().get("response_format").is_none());
+    let retry_sys = sent[1].json()["messages"][0]["content"].as_str().unwrap().to_string();
+    assert!(retry_sys.contains("JSON Schema:") && retry_sys.contains("\"summary\""), "retry must include the schema: {retry_sys}");
     assert_eq!(sent[1].json()["max_tokens"], 8_800);
+}
+
+#[tokio::test]
+async fn mistral_and_compatible_retry_on_http_422_and_unsupported_options() {
+    // Mistral returns 422 when a model refuses `reasoning_effort`.
+    let server = FakeServer::start(vec![
+        Answer::json(422, r#"{"detail":"Unknown field: reasoning_effort"}"#),
+        Answer::sse(&CHAT_STREAM),
+    ]);
+    let o = chat(&server, Flavor::Mistral, Some("k")).run(&req("mistral-small-latest"), |_| {}).await.unwrap();
+    assert_eq!(o.text, "Un devis.");
+    let sent = server.requests();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0].json().get("reasoning_effort").is_some());
+    assert!(sent[1].json().get("reasoning_effort").is_none());
+
+    // Compatible server rejecting `stream_options` and oversized `max_tokens` (422).
+    let server = FakeServer::start(vec![
+        Answer::json(422, r#"{"error":{"message":"Unknown field stream_options"}}"#),
+        Answer::json(400, r#"{"error":{"message":"max_tokens exceeds context length"}}"#),
+        Answer::sse(&CHAT_STREAM),
+    ]);
+    let o = chat(&server, Flavor::Compatible, None).run(&req("local-model"), |_| {}).await.unwrap();
+    assert_eq!(o.text, "Un devis.");
+    let sent = server.requests();
+    assert_eq!(sent.len(), 3);
+    assert!(sent[1].json().get("stream_options").is_none());
+    assert_eq!(sent[2].json()["max_tokens"], 800, "retried without reasoning room");
+
+    // 404 on /models (wrong base URL) is ai_failed, not ai_model_unknown.
+    let server = FakeServer::start(vec![Answer::json(404, r#"{"error":"not found"}"#)]);
+    assert_eq!(chat(&server, Flavor::Compatible, None).models().await.unwrap_err().code(), "ai_failed");
 }
 
 #[tokio::test]
@@ -148,7 +182,7 @@ async fn ollama_sets_the_context_and_reads_its_lines() {
     let r = &server.requests()[0];
     assert_eq!(r.line, "POST /api/chat HTTP/1.1");
     assert!(r.header("authorization").is_none());
-    assert_eq!(r.json()["options"], json!({"num_ctx": 4096, "num_predict": 800}));
+    assert_eq!(r.json()["options"], json!({"num_ctx": 9216, "num_predict": 8800}));
 }
 
 #[tokio::test]

@@ -79,7 +79,7 @@ fn every_builtin_prompt_loads_cleanly() {
             .get(id)
             .unwrap_or_else(|| panic!("{name}: its id must be its file name"));
         assert_eq!(p.source, Source::Builtin);
-        // Every built-in prompt is in English and French (`CLAUDE.md`: the
+        // Every built-in prompt is in English and French (`AGENTS.md`: the
         // app supports both).
         assert!(
             p.label.0.contains_key("en") && p.label.0.contains_key("fr"),
@@ -796,7 +796,7 @@ fn the_example_prompts_load_beside_the_builtin_ones() {
         assert!(matches!(p.source, Source::User(_)), "{id} is the user's");
         assert_eq!(p.output, Output::Choices);
         assert_eq!(p.then, Some(nm_ai::prompt::Then::Reply), "{id}: the choice opens a reply");
-        assert_eq!(p.label.get("fr").is_empty(), false);
+        assert!(!p.label.get("fr").is_empty());
         for folder in [FolderRole::Inbox, FolderRole::Quarantine, FolderRole::Archive] {
             let menu: Vec<&str> = l.catalog.menu(Screen::Mail, Some(folder)).iter().map(|p| p.id.as_str()).collect();
             assert!(menu.contains(&id), "{id} in the palette of a mail of {folder:?}: {menu:?}");
@@ -845,6 +845,14 @@ fn the_examples_are_written_once_whatever_the_folder() {
     assert!(mine.join("accept-request.toml").is_file());
     assert_eq!(std::fs::read_to_string(mine.join("decline-request.toml")).unwrap(), "# my own decline");
     assert_eq!(std::fs::read_to_string(mine.join("polite-no.toml")).unwrap(), "# my prompt");
+
+    // When both examples already exist before the first prepare_dir, nothing is
+    // written (returns false) and the marker is still recorded.
+    let both = tmp.path().join("both");
+    catalog::write_new(&both, catalog::EXAMPLES).unwrap();
+    let m4 = tmp.path().join("m4");
+    assert!(!catalog::prepare_dir(&both, &m4).unwrap());
+    assert!(m4.exists());
 
     // Written on purpose (`ai prompts examples`): what is missing only.
     let w = catalog::write_new(&dir, catalog::EXAMPLES).unwrap();

@@ -294,7 +294,8 @@ pub fn set_ai(text: &str, changes: &[AiChange]) -> Result<String, String> {
         }
     }
     let mut doc = text.parse::<DocumentMut>().map_err(|e| format!("{FILE} cannot be read: {e}"))?;
-    if !doc.contains_key("ai") {
+    let had_ai = doc.contains_key("ai");
+    if !had_ai {
         doc.insert("ai", Item::Table(Table::new()));
     }
     let ai = doc["ai"].as_table_like_mut().ok_or_else(|| format!("{FILE}: ai is not a table"))?;
@@ -303,9 +304,15 @@ pub fn set_ai(text: &str, changes: &[AiChange]) -> Result<String, String> {
     // form, then removed.
     let resolved = &before.config.ai;
     let mut migrated: Vec<AiChange> = Vec::new();
-    let old_provider = ai.get("provider").and_then(Item::as_str).is_some_and(|v| matches!(v, "claude-code" | "anthropic-api"));
+    let old_provider = ai
+        .get("provider")
+        .and_then(Item::as_str)
+        .map(str::trim)
+        .is_some_and(|v| matches!(v, "claude-code" | "anthropic-api"));
     if old_provider {
-        set_in(ai, "provider", Some(toml_edit::Value::from("claude")));
+        // Go through the normal change pipeline so the default provider
+        // (`claude`) is removed rather than written redundantly.
+        migrated.push(AiChange { key: "provider".into(), value: Some(AiValue::Str("claude".into())) });
         let access = resolved.providers.claude.access.unwrap_or(config::AiAccess::Cli);
         migrated.push(AiChange { key: "claude.access".into(), value: Some(AiValue::Str(access.as_str().into())) });
     }
@@ -315,13 +322,22 @@ pub fn set_ai(text: &str, changes: &[AiChange]) -> Result<String, String> {
             migrated.push(AiChange { key: "claude.models.default".into(), value: Some(AiValue::Str(m.clone())) });
         }
     }
-    if ai.contains_key("claude_path") {
-        ai.remove("claude_path");
-        if let Some(path) = &resolved.providers.claude.path {
-            migrated.push(AiChange {
-                key: "claude.path".into(),
-                value: Some(AiValue::Str(path.to_string_lossy().into_owned())),
-            });
+    if let Some(raw_path) = ai.remove("claude_path") {
+        // Keep the raw string (e.g. `~/bin/claude`) rather than the parser's
+        // expanded absolute path, unless `[ai.claude].path` is already set.
+        let has_new_path = ai
+            .get("claude")
+            .and_then(Item::as_table_like)
+            .is_some_and(|t| t.contains_key("path"));
+        if !has_new_path {
+            if let Some(raw) = raw_path.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                migrated.push(AiChange { key: "claude.path".into(), value: Some(AiValue::Str(raw.to_string())) });
+            } else if let Some(path) = &resolved.providers.claude.path {
+                migrated.push(AiChange {
+                    key: "claude.path".into(),
+                    value: Some(AiValue::Str(path.to_string_lossy().into_owned())),
+                });
+            }
         }
     }
 
@@ -336,13 +352,15 @@ pub fn set_ai(text: &str, changes: &[AiChange]) -> Result<String, String> {
             set_in(table, leaf, new);
         }
         // A `models` table left empty goes with its last model.
-        if parts.len() == 2 {
-            if let Some(provider) = ai.get_mut(parts[0]).and_then(Item::as_table_like_mut) {
-                if provider.get("models").and_then(Item::as_table_like).is_some_and(|m| m.is_empty()) {
-                    provider.remove("models");
-                }
-            }
+        if parts.len() == 2
+            && let Some(provider) = ai.get_mut(parts[0]).and_then(Item::as_table_like_mut)
+            && provider.get("models").and_then(Item::as_table_like).is_some_and(|m| m.is_empty())
+        {
+            provider.remove("models");
         }
+    }
+    if !had_ai && ai.is_empty() {
+        doc.remove("ai");
     }
 
     let out = doc.to_string();
@@ -433,14 +451,25 @@ fn finish(doc: DocumentMut) -> Result<String, String> {
 
 /// Applies `change` to the file at `path` as it is now (missing: empty),
 /// and writes the result atomically. Returns the new text.
+///
+/// Serialized process-wide so concurrent writes (e.g. App + CLI hitting the
+/// core at once) never lose each other's edits.
 pub fn update(path: &Path, change: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
-    let current = match std::fs::read_to_string(path) {
+    static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Follow a symlink (e.g. dotfiles) so atomic rename updates the target
+    // instead of replacing the symlink with a regular file.
+    let target = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+        _ => path.to_path_buf(),
+    };
+    let current = match std::fs::read_to_string(&target) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Err(e) => return Err(format!("{}: {e}", target.display())),
     };
     let text = change(&current)?;
-    write_atomic(path, &text)?;
+    write_atomic(&target, &text)?;
     Ok(text)
 }
 
@@ -1004,9 +1033,9 @@ port = 993\nsecurity = \"tls\"\n";
         .unwrap();
         assert_eq!(out, "[ai]\n\n[ai.claude]\n");
         assert_eq!(config::parse(&out, "").unwrap().config.ai, config::AiSettings::default());
-        // The default of Ollama's address and context.
+        // The default of Ollama's address and context on an empty file is a no-op.
         let out = set_ai("", &[ai("ollama.url", s(config::OLLAMA_URL)), ai("ollama.context", Some(AiValue::Int(32_768)))]).unwrap();
-        assert_eq!(out, "[ai]\n");
+        assert_eq!(out, "");
     }
 
     /// Only the AI settings can be written, and only valid values: the
@@ -1025,7 +1054,7 @@ port = 993\nsecurity = \"tls\"\n";
             (ai("claude.models.default", s("claude sonnet")), "invalid"),
             (ai("ollama.context", Some(AiValue::Int(100))), "invalid"),
         ] {
-            let e = set_ai(mine, &[change.clone()]).unwrap_err();
+            let e = set_ai(mine, std::slice::from_ref(&change)).unwrap_err();
             assert!(e.contains(why), "{change:?}: {e}");
         }
         // A file the core refuses is not touched.
@@ -1037,21 +1066,34 @@ port = 993\nsecurity = \"tls\"\n";
     #[test]
     fn the_first_ai_change_replaces_the_keys_of_before() {
         use config::{AiLevel, AiRoute};
-        let old = "[ai]\nenabled = true\nprovider = \"anthropic-api\"\nmodel = \"claude-opus-5-5\"\nclaude_path = \"/opt/claude\"\n";
+        let old = "[ai]\nenabled = true\nprovider = \" anthropic-api \"\nmodel = \"claude-opus-5-5\"\nclaude_path = \"~/bin/claude\"\n";
         assert_eq!(config::parse(old, "").unwrap().warnings.len(), 3);
         let out = set_ai(old, &[ai("enabled", Some(AiValue::Bool(true)))]).unwrap();
+        assert!(out.contains("path = \"~/bin/claude\""), "portable ~/ path preserved: {out}");
+        assert!(!out.contains("provider ="), "default provider omitted on migration: {out}");
         let p = config::parse(&out, "").unwrap();
         assert!(p.warnings.is_empty(), "{:?}\n{out}", p.warnings);
         let a = p.config.ai;
         assert_eq!(a.route(), AiRoute::AnthropicApi);
         assert_eq!(a.model(AiLevel::Default), Some("claude-opus-5-5"));
-        assert_eq!(a.active().path.as_deref(), Some(std::path::Path::new("/opt/claude")));
+        assert!(a.active().path.as_deref().is_some_and(|p| p.ends_with("bin/claude")));
         // The client's change wins over a migrated value.
         let out = set_ai(old, &[ai("claude.access", s("cli"))]).unwrap();
         assert_eq!(config::parse(&out, "").unwrap().config.ai.route(), AiRoute::ClaudeCode);
-        // `claude-code`, the default access: `provider` becomes "claude",
-        // and no access is written.
+        // `claude-code`, the default provider and access: both default keys are stripped.
         let out = set_ai("[ai]\nprovider = \"claude-code\"\n", &[]).unwrap();
-        assert_eq!(out, "[ai]\nprovider = \"claude\"\n");
+        assert_eq!(out, "[ai]\n");
+    }
+
+    #[test]
+    fn update_preserves_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real-config.toml");
+        let link = dir.path().join("config.toml");
+        std::fs::write(&target, "[ai]\nenabled = false\n").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        update(&link, |s| set_ai(s, &[ai("enabled", Some(AiValue::Bool(true)))])).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "symlink kept");
+        assert!(std::fs::read_to_string(&target).unwrap().contains("enabled = true"));
     }
 }

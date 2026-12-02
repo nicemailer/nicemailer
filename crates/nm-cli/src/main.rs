@@ -1479,9 +1479,36 @@ fn confirm(question: &str) -> anyhow::Result<bool> {
     Ok(matches!(line.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
-/// A secret read from the terminal without echo, or from a pipe: a
-/// password, or an API key (`ai key set`).
+/// Saved terminal attributes for restoring echo if Ctrl-C (SIGINT) interrupts
+/// a password or API-key prompt.
+static SAVED_TERMIOS_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static mut SAVED_TERMIOS: libc::termios = unsafe { std::mem::zeroed() };
+
+extern "C" fn restore_termios_on_sigint(_sig: libc::c_int) {
+    if SAVED_TERMIOS_ACTIVE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        // SAFETY: `tcsetattr` and `_exit` are async-signal-safe POSIX functions;
+        // `SAVED_TERMIOS` was written before `SAVED_TERMIOS_ACTIVE` became true.
+        unsafe {
+            let t = std::ptr::addr_of!(SAVED_TERMIOS);
+            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, t);
+            let nl = b"\n";
+            libc::write(libc::STDERR_FILENO, nl.as_ptr().cast(), nl.len());
+        }
+    }
+    unsafe {
+        libc::_exit(130);
+    }
+}
+
+/// A password read from the terminal without echo, or from a pipe.
 pub(crate) fn read_password(prompt: &str) -> anyhow::Result<String> {
+    read_secret(prompt, "empty password")
+}
+
+/// A secret read from the terminal without echo, or from a pipe: a
+/// password, or an API key (`ai key set`). Restores terminal echo on normal
+/// return and on Ctrl-C (`SIGINT`).
+pub(crate) fn read_secret(prompt: &str, empty_msg: &str) -> anyhow::Result<String> {
     use std::io::IsTerminal;
     let stdin = std::io::stdin();
     let mut line = String::new();
@@ -1500,19 +1527,28 @@ pub(crate) fn read_password(prompt: &str) -> anyhow::Result<String> {
         }
         let mut quiet = old;
         quiet.c_lflag &= !libc::ECHO;
+        let prev_handler = unsafe {
+            SAVED_TERMIOS = old;
+            SAVED_TERMIOS_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
+            libc::signal(libc::SIGINT, restore_termios_on_sigint as *const () as libc::sighandler_t)
+        };
         unsafe { libc::tcsetattr(fd, libc::TCSANOW, &quiet) };
         let read = stdin.lock().read_line(&mut line);
-        unsafe { libc::tcsetattr(fd, libc::TCSANOW, &old) };
+        unsafe {
+            SAVED_TERMIOS_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+            libc::tcsetattr(fd, libc::TCSANOW, &old);
+            libc::signal(libc::SIGINT, prev_handler);
+        }
         // The Enter key was not echoed either.
         eprintln!();
         read?;
     }
     // Only the line ending is removed: spaces may be part of a password.
-    let password = line.trim_end_matches(['\n', '\r']).to_string();
-    if password.is_empty() {
-        bail!("empty password");
+    let secret = line.trim_end_matches(['\n', '\r']).to_string();
+    if secret.is_empty() {
+        bail!("{empty_msg}");
     }
-    Ok(password)
+    Ok(secret)
 }
 
 /// `nicemailer config check | defaults | path`.

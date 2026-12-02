@@ -3,8 +3,9 @@
 //! or a typed error.
 //!
 //! The providers themselves are in [`crate::claude_code`] (the user's local
-//! `claude` binary) and [`crate::fake`] (canned answers, for the tests of
-//! the layers above). The API-key provider will join them.
+//! `claude` binary), [`crate::anthropic`], [`crate::chat_completions`],
+//! [`crate::gemini`], [`crate::ollama`] (over HTTP), and [`crate::fake`]
+//! (canned answers, for the tests of the layers above).
 
 use serde_json::Value;
 

@@ -4,7 +4,7 @@ NiceMailer can ask a language model to help with mail: proofread a draft, summar
 
 **Status (November 2026):** the core runs the prompts of the compose screen, those of several conversations (sorting the Quarantine) (proofread, rewrite, translate, subjects) and those of a mail or a conversation (summary, translation, quick replies, security check, dates, contact card) through the contract, with the user's own `claude` binary. The CLI (`nicemailer ai`) and the app (⌃I in a reply) run the first ones. The core also sorts several conversations in batches, and the app shows the targets on the rows of the Quarantine; writing a mail from notes and summarizing an attachment (PDF, DOCX, text, HTML, a mail attached) run too.
 
-**Status (December 2026):** the user chooses a provider among six (Claude, ChatGPT, Gemini, Mistral, Ollama, an OpenAI-compatible server) and the model of each level, in the AI tab of the Settings or with `nicemailer ai provider set` and `ai model set` ("Choosing the provider", below). This version runs every route but the subscriptions of ChatGPT and Gemini (`codex`, `antigravity`), whose CLIs cannot be run without tools (their phase 0, `ia.md`, section 3, refused both in December 2026): Claude by the subscription (`claude-code`), and by an API key Claude, ChatGPT, Gemini and Mistral, Ollama and OpenAI-compatible servers ("Routes over HTTP", below). The two are offered greyed out, and refused with `ai_provider_unsupported`. API keys are saved in the Keychain ("API keys", below).
+**Status (December 2026):** the user chooses a provider among six (Claude, ChatGPT, Gemini, Mistral, Ollama, an OpenAI-compatible server) and the model of each level, in the AI tab of the Settings or with `nicemailer ai provider set` and `ai model set` ("Choosing the provider", below). This version runs every route but the subscriptions of ChatGPT and Gemini (`codex`, `antigravity`), whose CLIs cannot be run without tools (their phase 0, `ia.md`, section 3, refused both in December 2026): Claude by the subscription (`claude-code`), and by an API key Claude, ChatGPT, Gemini and Mistral, Ollama and OpenAI-compatible servers ("Routes over HTTP", below). Unavailable accesses are not shown in Settings, and refused with `ai_provider_unsupported` if chosen in `config.toml`. API keys are saved in the Keychain ("API keys", below).
 
 ## Providers
 
@@ -52,7 +52,7 @@ The process only announces itself after a first message, hence the probe. The ch
 
 **`ollama`** (`nm_ai::ollama`): the native API, `POST <url>/api/chat`, one JSON object per line, because only it sets the context: Ollama cuts an input longer than its context without a word. The core estimates the input (one token per three characters, more than any language needs), asks for a context holding it and the answer, rounded up to 1024 and at least 4096 (`options.num_ctx`), and refuses beyond `ai.ollama.context` with `ai_input_too_long` before sending anything. A reasoning written between `<think>` and `</think>` at the start of the answer is neither shown nor kept. A model not installed is `ai_model_unknown` (`ollama pull`). **Test** gives Ollama's version (`/api/version`) and checks that the models chosen are installed (`/api/tags`). Nothing is billed.
 
-The answers of all these tests are written from each API's documentation; a run against each real service is still to be made.
+Mistral (`mistral-large-4-0`) was tested live on 1 December 2026; the test answers for Anthropic, OpenAI, Gemini and Ollama are written from each API's documentation, and a live run against those services is still to be made.
 
 `NICEMAILER_AI_BASE_URL` points every API route to another address: the tests of the core use it for their fake server (`nm-ai/tests/support`).
 
@@ -90,7 +90,7 @@ The key of a provider is a generic password of the Keychain, service `NiceMailer
 
 ## Settings
 
-The AI tab of the Settings (⌘,, `Preferences/AIPane.swift`), titled AI with the sparkles of the status bar's AI block, shows the switch `ai.enabled`, the provider in a pop-up menu whose rows say whether each is configured (`configured` in `ai_status`: usable as it is set, were it chosen), with a sentence saying that several can be set up but only the one chosen is used, the access of the provider in use (an access this version does not run is greyed out), its program (access `cli`, with "Choose…"), its address and name (Ollama, OpenAI-compatible, with a warning under an address in clear text), the API key when the provider is reached with one (a secure field sent on Return then tested at once; once saved, only its last four characters, with Replace and Remove, and a link to the page where the provider gives keys), the model of each level, fast, standard and powerful (empty: the provider's default), **Test**, a sentence on what the provider does with the mail with a link to its terms, and a button that opens the prompts folder (created when missing). The sections follow the order of the setting up: the provider, its connection (the accesses this version runs, as radio buttons only when there are two; ChatGPT and Gemini show the key alone), **Test**, then the models. Every change is sent at once, a text field on Return or when it is left (`AISettings`), through `config_set_ai`: the app never writes `config.toml`. **Test** calls `ai_status` with `check`, which asks the provider without sending anything of the user's; it shows once there is something to test (a key saved or typed; always for a CLI, Ollama or a compatible server), and saves a key typed before testing it (`testOrSaveKey`), as Return does. The tab reads `ai_status` again at each `AiStatusChanged`.
+The AI tab of the Settings (⌘,, `Preferences/AIPane.swift`), titled AI with the sparkles of the status bar's AI block, shows the switch `ai.enabled`, the provider in a pop-up menu whose rows say whether each is configured (`configured` in `ai_status`: usable as it is set, were it chosen), with a sentence saying that several can be set up but only the one chosen is used, the accesses this version runs (as radio buttons only when there are two; ChatGPT and Gemini show the key alone, without a greyed-out subscription row), its program (access `cli`, with "Choose…"), its address and name (Ollama, OpenAI-compatible, with a warning under an address in clear text), the API key when the provider is reached with one (a secure field sent on Return then tested at once; once saved, only its last four characters, with Replace and Remove, and a link to the page where the provider gives keys), **Test**, the model of each level, fast, standard and powerful (empty: the provider's default), a sentence on what the provider does with the mail with a link to its terms, and a button that opens the prompts folder (created and populated with the two example prompts the first time). The sections follow the order of the setting up: the provider, its connection, **Test**, then the models. Every change is sent at once, a text field on Return or when it is left (`AISettings`), through `config_set_ai`: the app never writes `config.toml`. **Test** calls `ai_status` with `check`, which asks the provider without sending anything of the user's; it shows once there is something to test (a key saved or typed; always for a CLI, Ollama or a compatible server), and saves a key typed before testing it (`testOrSaveKey`), as Return does. The tab reads `ai_status` again at each `AiStatusChanged`.
 
 ## Prompts
 
@@ -257,21 +257,27 @@ Every run is a row of `ai_run` (`crates/nm-store/src/ai_runs.rs`; schema version
 | `ai_runs_purge(before)` | The texts of the runs created before that date are forgotten (`ai.history_days`); the rest of the row stays |
 | `ai_suggestions_add` | The suggestions of a batch, in one transaction; a suggestion goes with its conversation |
 
-Each change checks the state it starts from: a run ends once and is decided once, so a second answer for the same run is refused instead of written over the first. Nothing calls these yet; the core will, with the contract.
+Each change checks the state it starts from: a run ends once and is decided once, so a second answer for the same run is refused instead of written over the first. The core records every run through these calls (`crates/nm-daemon/src/ai.rs`).
 
 ## The contract
 
 | Method | Does |
 | --- | --- |
-| `ai_status {check?}` | On or off, the provider and model, whether a run can start (`ready`, else `reason`), the problems of the prompt files. With `check`, asks the `claude` binary its version and the subscription (0.3 s, no call to the model) |
-| `ai_list_prompts {screen, folder?, lang?}` | The prompts of a palette (`compose`, `compose-selection`, `mail`, `selection`, `attachment`: see "What the palette works on"), labels in `lang`, with `available`: whether this version can run them yet |
+| `ai_status {check?}` | On or off, provider, access, route, models by level, whether a run can start (`ready`, else `reason`/`reason_code`/`reason_why`), warnings, all providers and their settings, prompt problems. With `check`, tests the active provider (Claude Code version/subscription, API key and models, or Ollama version and installed models; no call to a model) |
+| `config_set_ai {changes}` | Writes AI settings in `config.toml` (app and CLI only); answers `ai_status` and emits `AiStatusChanged` |
+| `set_ai_key {provider, key}` | Saves or removes (`null`) a provider's API key in the Keychain (app and CLI only); answers `ai_status` and emits `AiStatusChanged` |
+| `ai_models {provider}` | Lists the models a provider offers (live when askable, else defaults with `defaults: true`) |
+| `ai_prompts_dir` | Prepares the user's prompts folder (creating it and writing the two example prompts once) and returns its path |
+| `ai_list_prompts {screen, folder?, lang?, reply?}` | The prompts of a palette (`compose`, `compose-selection`, `mail`, `selection`, `attachment`: see "What the palette works on"), labels in `lang`, with `available`: whether this version can run them yet |
 | `ai_run {prompt, variant?, draft_id, revision, selection?, lang}` | Starts a run and answers `{run_id, streamed}` at once |
 | `ai_get_run {run_id}` | State, decision, error, and the proposal while it can be applied |
 | `ai_apply {run_id, revision, choice?}` | Applies the proposal to the draft, if the draft is still at the revision the run read; answers the draft saved |
 | `ai_dismiss {run_id}` | Turns the proposal down, or cancels a run still going |
-| `ai_cancel {run_id}` | Stops a run; its process group is killed |
+| `ai_cancel {run_id}` | Stops a run: kills the CLI process group or closes the HTTP connection |
+| `ai_suggestions {folder}` | Pending suggested targets for the conversations shown |
+| `ai_dismiss_suggestion {run_id, thread}` | Sets one suggested target aside |
 
-Events: `AiDelta {run_id, text}`, transient, the fragments of a text answer; `AiDone {run_id}`; `AiFailed {run_id, code, message, why}`, `code` `ai_cancelled` for a cancel, `why` the reason of the failure (`docs/contract.md`, "Errors"). Errors: `AI_DISABLED` (1017) when `ai.enabled` is off, `AI` (1018) with the AI error code in `data.code` and the reason of the failure in `data.reason` (`docs/contract.md`, "Errors"), `REVISION_CONFLICT` (1012) when the draft changed.
+Events: `AiDelta {run_id, text}`, transient, the fragments of a text answer; `AiDone {run_id}`; `AiFailed {run_id, code, message, why}`, `code` `ai_cancelled` for a cancel, `why` the reason of the failure (`docs/contract.md`, "Errors"); `AiStatusChanged` when AI settings or keys change. Errors: `AI_DISABLED` (1017) when `ai.enabled` is off, `AI` (1018) with the AI error code in `data.code` and the reason of the failure in `data.reason` (`docs/contract.md`, "Errors"), `REVISION_CONFLICT` (1012) when the draft changed.
 
 A run is checked before anything is written or sent: the AI on, the prompt known and wired, its variant, the draft's revision, some text of the user's. Then its row is written (`running`), the run waits for one of the `ai.max_parallel` places, the text comes as `AiDelta`, the answer is checked (`answer::read`) and kept as a proposal, in memory, for `ai_apply`. `ai_cancel` and the end of a run take it out of the running ones under one lock, so only one of them decides how it ended.
 
@@ -332,9 +338,12 @@ The rules are pure functions (`AI.swift`: the key answers, the hint, the cursor,
 ## From the terminal
 
 ```sh
-nicemailer ai status [--check]          # on or off, provider, access, models, ready; --check: claude's version and subscription
+nicemailer ai status [--check]          # on or off, provider, access, models, ready; --check tests the active provider
 nicemailer ai provider set <provider> [--access cli|api] [--path …] [--url …] [--name …]   # "" for the default
-nicemailer ai model set <fast|default> <model> [--provider …]                           # "" for the default
+nicemailer ai model set <fast|default|high> <model> [--provider …]                         # "" for the default
+nicemailer ai models [<provider>]       # models offered by the provider, with chosen levels marked
+nicemailer ai key set <provider>        # save the API key in the Keychain (read without echo, then tested if active)
+nicemailer ai key remove <provider>     # remove the API key from the Keychain
 nicemailer ai prompts list [--screen compose|compose-selection|mail|selection|attachment] [--folder quarantine] [--lang fr]
 nicemailer ai prompts export [<id>…] [--dir …]   # copies of built-in prompts to start from; never overwrites
 nicemailer ai prompts examples [--dir …]          # the two example prompts (accept, decline a request); never overwrites

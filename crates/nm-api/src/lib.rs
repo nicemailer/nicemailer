@@ -685,12 +685,12 @@ pub mod reason {
         AI_PROVIDER_UNSAFE = "ai_provider_unsafe": "the claude binary announced tools ({tools}) and MCP servers ({mcp_servers}); nothing was sent to it";
         /// This provider is not supported yet.
         AI_PROVIDER_UNSUPPORTED = "ai_provider_unsupported": "{provider} is not available in this version of NiceMailer yet: choose another provider or access in Settings > AI (nicemailer ai provider set)";
-        /// No model chosen for the level a prompt asks for (Ollama and
-        /// OpenAI-compatible servers have no default).
         /// A provider name that is not one, or one without a key (Ollama).
         AI_PROVIDER_UNKNOWN = "ai_provider_unknown": "{provider} is not an AI provider that takes an API key";
         /// Not an API key: empty, or with a space or a control character.
         AI_KEY_INVALID = "ai_key_invalid": "this is not an API key: {detail}";
+        /// No model chosen for the level a prompt asks for (Ollama and
+        /// OpenAI-compatible servers have no default).
         AI_MODEL_UNKNOWN = "ai_model_unknown": "no model is chosen for {provider}: choose one in Settings > AI (nicemailer ai model set default <model>)";
         /// The usage limit of the subscription is reached.
         AI_RATE_LIMITED = "ai_rate_limited": "the usage limit of the AI provider is reached";
@@ -4830,8 +4830,10 @@ pub struct RawGcResult {
 /// Params of `ai_status`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AiStatusParams {
-    /// Asks the provider itself (about 0.3 s for the `claude` binary, no
-    /// call to the model): its version and the subscription.
+    /// Tests the active provider (no call to a model): asks the `claude`
+    /// binary its version and subscription, checks an API key and configured
+    /// models against the provider's model list, or checks Ollama's version
+    /// and installed models.
     #[serde(default)]
     pub check: bool,
 }

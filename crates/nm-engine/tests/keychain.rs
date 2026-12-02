@@ -147,6 +147,13 @@ fn an_ai_key_is_saved_per_provider_with_its_hint() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("NiceMailer: gemini (API key)") && text.contains("wxyz"), "{text}");
     assert!(!text.contains("example-key-9876"), "the key is not printed without -w");
+    assert!(!text.contains("\"sync\"<uint32>=0x00000001"), "API keys stay local, never iCloud-synced: {text}");
+
+    // Compatible server keys record the host they were saved for so editing
+    // config.toml cannot silently redirect the key to another server.
+    kc.set_ai_key_for_host("openai-compatible", &SecretString::new("sk-compat-0000-9999"), Some("LLM.Example")).unwrap();
+    assert_eq!(kc.ai_key_hint("openai-compatible").unwrap().as_deref(), Some("9999"));
+    assert_eq!(kc.ai_key_host("openai-compatible").unwrap().as_deref(), Some("llm.example"));
 }
 
 /// A key shorter than 12 characters shows none of its characters.

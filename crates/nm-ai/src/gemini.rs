@@ -35,9 +35,13 @@ pub struct GeminiApi {
 }
 
 /// Whether `model` can be put in the address as it is: Gemini names the
-/// model in the path, so a `/`, a `?` or a `#` would change the request.
+/// model in the path (`/v1beta/models/{model}:streamGenerateContent`), so
+/// `/`, `?`, `#`, `:` (the custom-method separator) or `..` would alter the request.
 fn path_safe(model: &str) -> bool {
-    !model.is_empty() && model.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | ':'))
+    !model.is_empty()
+        && model != "."
+        && !model.contains("..")
+        && model.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
 }
 
 impl GeminiApi {
@@ -62,11 +66,10 @@ impl GeminiApi {
         let req = req.clone();
         api::run_blocking(self.timeout, on_delta, move |cancel, send| {
             let started = Instant::now();
-            let agent = api::agent(this.timeout);
             let url = format!("{}/v1beta/models/{}:streamGenerateContent?alt=sse", this.base_url.trim_end_matches('/'), req.model);
             let mut reader = StreamReader::new(req.schema.is_some());
             let headers = [("x-goog-api-key", this.key.expose())];
-            let sent = api::post_lines(&agent, &url, &headers, &Self::body(&req), cancel, |line| reader.line(line, send))?;
+            let sent = api::post_lines(this.timeout, &url, &headers, &Self::body(&req), cancel, |line| reader.line(line, send))?;
             if let Err(refusal) = sent {
                 return Err(error_of(&refusal, &req.model));
             }
@@ -81,11 +84,10 @@ impl GeminiApi {
     /// `models/` of their names.
     pub async fn models(&self) -> Result<Vec<ModelInfo>, AiError> {
         let this = self.clone();
-        api::run_blocking(self.timeout, |_| {}, move |_, _| {
-            let agent = api::agent(this.timeout);
+        api::run_blocking(self.timeout, |_| {}, move |cancel, _| {
             let url = format!("{}/v1beta/models?pageSize=1000", this.base_url.trim_end_matches('/'));
             let headers = [("x-goog-api-key", this.key.expose())];
-            match api::get_json(&agent, &url, &headers)? {
+            match api::get_json(this.timeout, &url, &headers, cancel)? {
                 Ok(v) => Ok(v["models"]
                     .as_array()
                     .into_iter()
@@ -96,7 +98,10 @@ impl GeminiApi {
                         generates && !["embedding", "aqa", "imagen", "veo", "tts", "image"].iter().any(|n| name.contains(n))
                     })
                     .filter_map(|m| {
-                        let id = m["name"].as_str()?.trim_start_matches("models/").to_string();
+                        // Rust note: `strip_prefix` removes the prefix at most
+                        // once, unlike `trim_start_matches` which repeats.
+                        let raw = m["name"].as_str()?;
+                        let id = raw.strip_prefix("models/").unwrap_or(raw).to_string();
                         Some(ModelInfo { id, name: m["displayName"].as_str().map(str::to_string) })
                     })
                     .collect()),
@@ -117,6 +122,7 @@ fn error_of(r: &api::Refusal, model: &str) -> AiError {
 
 pub(crate) struct StreamReader {
     structured: bool,
+    sse: api::SseBuffer,
     text: String,
     usage: Usage,
     finish_reason: Option<String>,
@@ -125,16 +131,28 @@ pub(crate) struct StreamReader {
 
 impl StreamReader {
     pub(crate) fn new(structured: bool) -> StreamReader {
-        StreamReader { structured, text: String::new(), usage: Usage::default(), finish_reason: None, blocked: false }
+        StreamReader {
+            structured,
+            sse: api::SseBuffer::default(),
+            text: String::new(),
+            usage: Usage::default(),
+            finish_reason: None,
+            blocked: false,
+        }
     }
 
     /// One line; never complete before the connection ends (Gemini sends
     /// no end marker), so always `Ok(false)`.
     pub(crate) fn line(&mut self, line: &str, send: &dyn Fn(String)) -> Result<bool, AiError> {
-        let Some(data) = api::sse_data(line) else { return Ok(false) };
-        let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(false) };
-        if let Some(e) = v.get("error") {
-            return Err(AiError::Failed(e["message"].as_str().unwrap_or("").to_string()));
+        let Some(event) = self.sse.push(line)? else { return Ok(false) };
+        let api::SseEvent::Json(v) = event else { return Ok(false) };
+        if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
+            let msg = e["message"].as_str().unwrap_or("").to_string();
+            return Err(match e["status"].as_str().unwrap_or("") {
+                "RESOURCE_EXHAUSTED" => AiError::RateLimited { resets_at: None },
+                "UNAVAILABLE" => AiError::Overloaded(msg),
+                _ => AiError::Failed(msg),
+            });
         }
         if v["promptFeedback"]["blockReason"].is_string() {
             self.blocked = true;
@@ -164,10 +182,13 @@ impl StreamReader {
         Ok(false)
     }
 
-    pub(crate) fn finish(self) -> Result<AiOutcome, AiError> {
+    pub(crate) fn finish(mut self) -> Result<AiOutcome, AiError> {
+        let _ = self.sse.flush()?;
         if self.blocked {
             return Err(AiError::Failed("the model declined to answer".into()));
         }
+        // Rust note: `Option::as_deref()` turns `&Option<String>` into
+        // `Option<&str>`, letting `match` compare string literals directly.
         match self.finish_reason.as_deref() {
             None => return Err(AiError::Unreachable("the answer was cut before its end".into())),
             Some("SAFETY" | "RECITATION" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "SPII") => {
@@ -201,7 +222,16 @@ mod tests {
     #[test]
     fn a_model_is_put_in_the_address_only_when_safe() {
         assert!(path_safe("gemini-2.5-pro") && path_safe("gemini-2.0-flash-001"));
-        assert!(!path_safe("../files") && !path_safe("x?key=1") && !path_safe("a/b") && !path_safe(""));
+        assert!(
+            !path_safe("../files")
+                && !path_safe("..")
+                && !path_safe(".")
+                && !path_safe("a..b")
+                && !path_safe("gemini:predict")
+                && !path_safe("x?key=1")
+                && !path_safe("a/b")
+                && !path_safe("")
+        );
     }
 
     fn read(lines: &[&str], structured: bool) -> (Result<AiOutcome, AiError>, Vec<String>) {

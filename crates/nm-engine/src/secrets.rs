@@ -159,6 +159,12 @@ pub trait Secrets: Send + Sync {
     fn ai_key_hint(&self, _provider: &str) -> Result<Option<String>, String> {
         Ok(None)
     }
+    /// The server host the API key of `provider` was saved for, when the
+    /// provider has a configurable address (`openai-compatible`), read from
+    /// item attributes without prompting. `None` when not bound or no key saved.
+    fn ai_key_host(&self, _provider: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     /// The key of `provider`. Same rule as [`Secrets::imap`]: only to call
     /// the provider, never with a lock held.
     fn ai_key(&self, _provider: &str) -> Result<Option<SecretString>, String> {
@@ -167,6 +173,12 @@ pub trait Secrets: Send + Sync {
     /// Stores (or replaces) the key of `provider`.
     fn set_ai_key(&self, _provider: &str, _key: &SecretString) -> Result<(), String> {
         Err("this store keeps no API key".into())
+    }
+    /// Stores (or replaces) the key of `provider`, optionally bound to a
+    /// server `host` (`openai-compatible`) so editing `config.toml` cannot
+    /// redirect the key to another host.
+    fn set_ai_key_for_host(&self, provider: &str, key: &SecretString, _host: Option<&str>) -> Result<(), String> {
+        self.set_ai_key(provider, key)
     }
     /// Deletes the key of `provider`; nothing stored is not an error.
     fn remove_ai_key(&self, _provider: &str) -> Result<(), String> {
@@ -347,7 +359,7 @@ pub struct MemorySecrets(
     Mutex<BTreeMap<String, Credential>>,
     Mutex<BTreeMap<String, Credential>>,
     Mutex<BTreeMap<String, OauthCredential>>,
-    Mutex<BTreeMap<String, SecretString>>,
+    Mutex<BTreeMap<String, (SecretString, Option<String>)>>,
 );
 
 impl Secrets for MemorySecrets {
@@ -393,15 +405,23 @@ impl Secrets for MemorySecrets {
     }
 
     fn ai_key_hint(&self, provider: &str) -> Result<Option<String>, String> {
-        Ok(self.3.lock().unwrap().get(provider).map(|k| ai_key_hint_of(k.expose())))
+        Ok(self.3.lock().unwrap().get(provider).map(|(k, _)| ai_key_hint_of(k.expose())))
+    }
+
+    fn ai_key_host(&self, provider: &str) -> Result<Option<String>, String> {
+        Ok(self.3.lock().unwrap().get(provider).and_then(|(_, h)| h.clone()))
     }
 
     fn ai_key(&self, provider: &str) -> Result<Option<SecretString>, String> {
-        Ok(self.3.lock().unwrap().get(provider).cloned())
+        Ok(self.3.lock().unwrap().get(provider).map(|(k, _)| k.clone()))
     }
 
     fn set_ai_key(&self, provider: &str, key: &SecretString) -> Result<(), String> {
-        self.3.lock().unwrap().insert(provider.to_string(), key.clone());
+        self.set_ai_key_for_host(provider, key, None)
+    }
+
+    fn set_ai_key_for_host(&self, provider: &str, key: &SecretString, host: Option<&str>) -> Result<(), String> {
+        self.3.lock().unwrap().insert(provider.to_string(), (key.clone(), host.map(str::to_ascii_lowercase)));
         Ok(())
     }
 

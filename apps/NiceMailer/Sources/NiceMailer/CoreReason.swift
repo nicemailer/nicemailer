@@ -227,6 +227,8 @@ struct CoreWhy: Decodable, Equatable, Sendable {
                 out[name] = s
             } else if let n = try? c.decode(Int.self, forKey: key) {
                 out[name] = String(n)
+            } else if let b = try? c.decode(Bool.self, forKey: key) {
+                out[name] = String(b)
             } else if let list = try? c.decode([String].self, forKey: key) {
                 out[name] = list.joined(separator: ", ")
             }

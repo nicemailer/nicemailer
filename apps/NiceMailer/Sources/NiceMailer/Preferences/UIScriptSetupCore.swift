@@ -83,10 +83,11 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
                 aiKeyRecorded.append("provider=\(provider) key=\(trimmed == nil ? "removed" : "set")")
             }
             return try await withAIKeys("ai_status", [:])
-        // A scenario never reaches a provider: the core of the scenario
-        // uses the Keychain of the Mac, where a real key may be saved.
-        // `check` is dropped (what the core knows without asking stays),
-        // and the models are the provider's by default.
+        // A scenario never reaches an external AI provider: `check` is dropped
+        // (what the core knows without asking stays), and `ai_models` returns
+        // the provider's defaults. Keychain writes go to the scenario's own
+        // throwaway keychain (`NICEMAILER_KEYCHAIN`), or are intercepted here
+        // in setup-mock mode.
         case "ai_status":
             var p = params
             p["check"] = false
@@ -119,8 +120,12 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
         status["providers"] = (status["providers"] as? [[String: Any]] ?? []).map { p in
             var p = p
             if let id = p["id"] as? String, let saved = keys[id] {
-                p["keySaved"] = saved != nil
+                let hasKey = saved != nil
+                p["keySaved"] = hasKey
                 p["keyHint"] = saved.flatMap { $0.isEmpty ? nil : $0 } ?? NSNull()
+                if (p["access"] as? String) == "api" {
+                    p["configured"] = hasKey && (p["available"] as? Bool ?? false)
+                }
             }
             return p
         }

@@ -30,6 +30,9 @@ use crate::provider::{AiError, AiOutcome, AiRequest, Usage};
 pub const OPENAI_URL: &str = "https://api.openai.com/v1";
 pub const MISTRAL_URL: &str = "https://api.mistral.ai/v1";
 const DEFAULT_MAX_TOKENS: u32 = 16_000;
+/// Smaller default for OpenAI-compatible servers (LM Studio, llama.cpp, vLLM),
+/// many of which run 8K–16K context windows and reject huge `max_tokens`.
+const COMPATIBLE_DEFAULT_MAX_TOKENS: u32 = 4_096;
 
 /// Which server speaks the format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,21 +61,49 @@ pub struct ChatCompletions {
 
 impl ChatCompletions {
     /// The body of `POST /chat/completions` for `req`; `with_format`: the
-    /// schema in `response_format`.
+    /// schema in `response_format` (when false, the schema is appended to
+    /// the system message so the model still knows the expected JSON shape).
     pub fn body(&self, req: &AiRequest, with_format: bool, with_effort: bool) -> Value {
+        self.body_with(req, with_format, with_effort, true, true)
+    }
+
+    fn body_with(
+        &self,
+        req: &AiRequest,
+        with_format: bool,
+        with_effort: bool,
+        with_stream_options: bool,
+        with_reasoning_room: bool,
+    ) -> Value {
         // OpenAI renamed the length of an answer for its newer models;
         // Mistral and the compatible servers keep the old name.
         let length_field = if self.flavor == Flavor::OpenAi { "max_completion_tokens" } else { "max_tokens" };
+        // When a compatible server refuses `response_format`, embed the JSON
+        // Schema in the system prompt so the model still knows the exact keys.
+        let system = match (&req.schema, with_format) {
+            (Some(schema), false) => {
+                format!("{}\n\nJSON Schema:\n{}", req.system, api::strict_schema(schema))
+            }
+            _ => req.system.clone(),
+        };
         let mut body = json!({
             "model": req.model,
             "messages": [
-                {"role": "system", "content": req.system},
+                {"role": "system", "content": system},
                 {"role": "user", "content": req.message},
             ],
             "stream": true,
-            "stream_options": {"include_usage": true},
         });
-        body[length_field] = json!(api::output_budget(req.max_output_tokens, DEFAULT_MAX_TOKENS));
+        if with_stream_options {
+            body["stream_options"] = json!({"include_usage": true});
+        }
+        let default_max = if self.flavor == Flavor::Compatible { COMPATIBLE_DEFAULT_MAX_TOKENS } else { DEFAULT_MAX_TOKENS };
+        let budget = if with_reasoning_room {
+            api::output_budget(req.max_output_tokens, default_max)
+        } else {
+            req.max_output_tokens.unwrap_or(default_max)
+        };
+        body[length_field] = json!(budget);
         // As little reasoning as the model allows (`reasoning_effort`):
         // Mistral Large 4 always reasons, `high` by default, `low` at least;
         // Mistral Small 4 takes `none`. For a correction of a few words,
@@ -101,32 +132,67 @@ impl ChatCompletions {
         let req = req.clone();
         api::run_blocking(self.timeout, on_delta, move |cancel, send| {
             let started = Instant::now();
-            let agent = api::agent(this.timeout);
             let url = format!("{}/chat/completions", this.base_url.trim_end_matches('/'));
             let auth = this.auth();
+            // Rust note: `Option::iter()` yields 0 or 1 element, letting us
+            // build the header slice cleanly without an `if let`.
             let headers: Vec<(&str, &str)> = auth.iter().map(|a| ("authorization", a.as_str())).collect();
             let mut with_format = req.schema.is_some();
             let mut with_effort = true;
+            let mut with_stream_options = true;
+            let mut with_reasoning_room = true;
             loop {
+                if cancel.is_set() {
+                    return Err(AiError::Failed("cancelled".into()));
+                }
                 let mut reader = StreamReader::new(req.schema.is_some());
-                let body = this.body(&req, with_format, with_effort);
-                let sent = api::post_lines(&agent, &url, &headers, &body, cancel, |line| reader.line(line, send))?;
+                let body = this.body_with(&req, with_format, with_effort, with_stream_options, with_reasoning_room);
+                let sent = api::post_lines(this.timeout, &url, &headers, &body, cancel, |line| reader.line(line, send))?;
                 match sent {
                     Ok(()) => {
                         let mut outcome = reader.finish(this.billed)?;
                         outcome.duration_ms = Some(started.elapsed().as_millis() as u64);
                         return Ok(outcome);
                     }
-                    // A compatible server that does not know the schema
-                    // field: once more without it.
-                    Err(r) if with_format && this.flavor == Flavor::Compatible && r.status == 400 && r.body.contains("response_format") => {
+                    // A compatible server that does not know `response_format`
+                    // or `json_schema` (HTTP 400 or FastAPI/Pydantic 422): once
+                    // more with the schema in the system prompt.
+                    Err(r)
+                        if with_format
+                            && this.flavor == Flavor::Compatible
+                            && matches!(r.status, 400 | 422)
+                            && (r.body.contains("response_format") || r.body.contains("json_schema")) =>
+                    {
                         with_format = false;
                     }
-                    // A model that does not take the effort asked for (a
-                    // value it refuses, or no reasoning at all): once more
-                    // without it.
-                    Err(r) if with_effort && body.get("reasoning_effort").is_some() && r.status == 400 && r.body.contains("reasoning_effort") => {
+                    // A model that does not take `reasoning_effort` (HTTP 400
+                    // or Mistral/FastAPI 422): once more without it.
+                    Err(r)
+                        if with_effort
+                            && body.get("reasoning_effort").is_some()
+                            && matches!(r.status, 400 | 422)
+                            && r.body.contains("reasoning_effort") =>
+                    {
                         with_effort = false;
+                    }
+                    // Older compatible servers that reject `stream_options`.
+                    Err(r)
+                        if with_stream_options
+                            && this.flavor == Flavor::Compatible
+                            && matches!(r.status, 400 | 422)
+                            && r.body.contains("stream_options") =>
+                    {
+                        with_stream_options = false;
+                    }
+                    // A small-context compatible server that rejects the added
+                    // reasoning room in `max_tokens`: retry with the prompt's own limit.
+                    Err(r)
+                        if with_reasoning_room
+                            && this.flavor == Flavor::Compatible
+                            && matches!(r.status, 400 | 422)
+                            && r.body.contains("max_tokens") =>
+                    {
+                        with_reasoning_room = false;
                     }
                     Err(r) => return Err(r.error(&this.name, &req.model)),
                 }
@@ -139,12 +205,11 @@ impl ChatCompletions {
     /// only. Also the test of a key.
     pub async fn models(&self) -> Result<Vec<ModelInfo>, AiError> {
         let this = self.clone();
-        api::run_blocking(self.timeout, |_| {}, move |_, _| {
-            let agent = api::agent(this.timeout);
+        api::run_blocking(self.timeout, |_| {}, move |cancel, _| {
             let url = format!("{}/models", this.base_url.trim_end_matches('/'));
             let auth = this.auth();
             let headers: Vec<(&str, &str)> = auth.iter().map(|a| ("authorization", a.as_str())).collect();
-            match api::get_json(&agent, &url, &headers)? {
+            match api::get_json(this.timeout, &url, &headers, cancel)? {
                 Ok(v) => {
                     let mut models: Vec<ModelInfo> = v["data"]
                         .as_array()
@@ -174,7 +239,9 @@ fn writes_text(flavor: Flavor, m: &Value) -> bool {
         ["embed", "audio", "realtime", "tts", "transcribe", "whisper", "dall-e", "image", "moderation", "search", "ocr", "computer-use"];
     match flavor {
         Flavor::OpenAi => {
-            let chat = ["gpt-", "o1", "o3", "o4", "chatgpt-"].iter().any(|p| id.starts_with(p));
+            let o_series = id.as_bytes().first() == Some(&b'o')
+                && id.as_bytes().get(1).is_some_and(u8::is_ascii_digit);
+            let chat = o_series || id.starts_with("gpt-") || id.starts_with("chatgpt-");
             chat && !NOT_TEXT.iter().any(|n| id.contains(n))
         }
         Flavor::Mistral => {
@@ -187,6 +254,7 @@ fn writes_text(flavor: Flavor, m: &Value) -> bool {
 /// The reading of the stream, one line at a time, with no I/O.
 pub(crate) struct StreamReader {
     structured: bool,
+    sse: api::SseBuffer,
     text: String,
     usage: Usage,
     finish_reason: Option<String>,
@@ -195,21 +263,32 @@ pub(crate) struct StreamReader {
 
 impl StreamReader {
     pub(crate) fn new(structured: bool) -> StreamReader {
-        StreamReader { structured, text: String::new(), usage: Usage::default(), finish_reason: None, done: false }
+        StreamReader {
+            structured,
+            sse: api::SseBuffer::default(),
+            text: String::new(),
+            usage: Usage::default(),
+            finish_reason: None,
+            done: false,
+        }
     }
 
     /// One line; `Ok(true)` at `[DONE]`.
     pub(crate) fn line(&mut self, line: &str, send: &dyn Fn(String)) -> Result<bool, AiError> {
-        let Some(data) = api::sse_data(line) else { return Ok(false) };
-        if data.trim() == "[DONE]" {
-            self.done = true;
-            return Ok(true);
-        }
-        let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(false) };
+        let Some(event) = self.sse.push(line)? else { return Ok(false) };
+        let v = match event {
+            api::SseEvent::Done => {
+                self.done = true;
+                return Ok(true);
+            }
+            api::SseEvent::Json(v) => v,
+        };
         if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
             let message = e["message"].as_str().or_else(|| e.as_str()).unwrap_or("").to_string();
             return Err(AiError::Failed(message));
         }
+        // Rust note: `as_array().into_iter().flatten()` iterates over the
+        // array when present, and does nothing when `choices` is absent or null.
         for choice in v["choices"].as_array().into_iter().flatten() {
             // The content is text, or, for a model that reasons (Mistral
             // Large 4), a list of parts: its reasoning (`thinking`), skipped,
@@ -241,7 +320,8 @@ impl StreamReader {
 
     /// The outcome. A stream without `[DONE]` is accepted once an answer
     /// ended (`finish_reason`): some compatible servers leave it out.
-    pub(crate) fn finish(self, billed: bool) -> Result<AiOutcome, AiError> {
+    pub(crate) fn finish(mut self, billed: bool) -> Result<AiOutcome, AiError> {
+        let _ = self.sse.flush()?;
         if !self.done && self.finish_reason.is_none() {
             return Err(AiError::Unreachable("the answer was cut before its end".into()));
         }
@@ -297,14 +377,18 @@ mod tests {
         assert_eq!(s["response_format"]["type"], "json_schema");
         assert_eq!(s["response_format"]["json_schema"]["strict"], true);
         assert_eq!(s["response_format"]["json_schema"]["schema"]["additionalProperties"], false);
-        assert!(client(Flavor::Compatible).body(&req(Some(json!({}))), false, true).get("response_format").is_none());
+        // Without `response_format`, the schema is appended to the system prompt.
+        let fallback = client(Flavor::Compatible).body(&req(Some(json!({"type": "object", "properties": {"a": {"type": "string"}}}))), false, true);
+        assert!(fallback.get("response_format").is_none());
+        let sys = fallback["messages"][0]["content"].as_str().unwrap();
+        assert!(sys.contains("JSON Schema:") && sys.contains("\"additionalProperties\":false"), "{sys}");
     }
 
     #[test]
     fn only_the_models_that_write_text_are_listed() {
         let o = |id: &str| writes_text(Flavor::OpenAi, &json!({"id": id}));
-        assert!(o("gpt-5") && o("gpt-5-mini") && o("o4-mini") && o("chatgpt-4o-latest"));
-        assert!(!o("text-embedding-3-large") && !o("gpt-4o-realtime-preview") && !o("dall-e-3") && !o("whisper-1") && !o("gpt-image-1") && !o("tts-1"));
+        assert!(o("gpt-5") && o("gpt-5-mini") && o("o4-mini") && o("o5-preview") && o("chatgpt-4o-latest"));
+        assert!(!o("text-embedding-3-large") && !o("gpt-4o-realtime-preview") && !o("dall-e-3") && !o("whisper-1") && !o("gpt-image-1") && !o("tts-1") && !o("omni-moderation-latest"));
         let m = |v: Value| writes_text(Flavor::Mistral, &v);
         assert!(m(json!({"id": "mistral-small-latest", "capabilities": {"completion_chat": true}})));
         assert!(!m(json!({"id": "mistral-embed", "capabilities": {"completion_chat": false}})));

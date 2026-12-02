@@ -2,9 +2,9 @@
 #
 # NiceMailer wrote this file in your prompts folder as an example to start
 # from (docs/ai.md, "Writing your own"). It is yours: change it, copy it
-# under another name to make another prompt, or delete it. NiceMailer never
-# writes it again once the folder exists. Its keys are explained in its
-# companion, accept-request.toml.
+# under another name to make another prompt, or delete it. NiceMailer writes
+# these examples once; an example you change or delete stays so. Its keys are
+# explained in its companion, accept-request.toml.
 #
 # It works on the open mail and its conversation: press `a`, then type
 # "decline" or its letter. It proposes three replies; the one you choose

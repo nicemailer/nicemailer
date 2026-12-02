@@ -40,6 +40,15 @@ const DEFAULT_MAX_TOKENS: u32 = 16_000;
 const FALLBACK_MODELS: [&str; 5] = ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"];
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 
+/// Whether `model` accepts `fallbacks: "default"` and its beta header: matches
+/// both the alias (`claude-sonnet-5-5`) and dated snapshots returned by
+/// `GET /v1/models` (`claude-sonnet-5-5-20261001`).
+fn supports_fallback(model: &str) -> bool {
+    FALLBACK_MODELS.iter().any(|id| {
+        model.strip_prefix(id).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct AnthropicApi {
     pub key: ApiKey,
@@ -62,15 +71,18 @@ impl AnthropicApi {
         if let Some(schema) = &req.schema {
             body["output_config"] = json!({"format": {"type": "json_schema", "schema": api::strict_schema(schema)}});
         }
-        if FALLBACK_MODELS.contains(&req.model.as_str()) {
+        if supports_fallback(&req.model) {
             body["fallbacks"] = json!("default");
         }
         body
     }
 
+    /// Rust note: the explicit lifetime `'a` ties the returned header slices
+    /// to `&'a self` so they can borrow `self.key.expose()` without copying
+    /// the API key into a new `String`.
     fn headers<'a>(&'a self, model: &str) -> Vec<(&'a str, &'a str)> {
         let mut h = vec![("x-api-key", self.key.expose()), ("anthropic-version", VERSION)];
-        if FALLBACK_MODELS.contains(&model) {
+        if supports_fallback(model) {
             h.push(("anthropic-beta", FALLBACK_BETA));
         }
         h
@@ -83,11 +95,10 @@ impl AnthropicApi {
         let req = req.clone();
         api::run_blocking(self.timeout, on_delta, move |cancel, send| {
             let started = Instant::now();
-            let agent = api::agent(this.timeout);
             let url = format!("{}/v1/messages", this.base_url.trim_end_matches('/'));
             let mut reader = StreamReader::new(req.schema.is_some());
             let headers = this.headers(&req.model);
-            let sent = api::post_lines(&agent, &url, &headers, &Self::body(&req), cancel, |line| reader.line(line, send))?;
+            let sent = api::post_lines(this.timeout, &url, &headers, &Self::body(&req), cancel, |line| reader.line(line, send))?;
             if let Err(refusal) = sent {
                 return Err(refusal.error("Claude", &req.model));
             }
@@ -103,11 +114,10 @@ impl AnthropicApi {
     /// nothing of the user's.
     pub async fn models(&self) -> Result<Vec<ModelInfo>, AiError> {
         let this = self.clone();
-        api::run_blocking(self.timeout, |_| {}, move |_, _| {
-            let agent = api::agent(this.timeout);
+        api::run_blocking(self.timeout, |_| {}, move |cancel, _| {
             let url = format!("{}/v1/models?limit=1000", this.base_url.trim_end_matches('/'));
             let headers = [("x-api-key", this.key.expose()), ("anthropic-version", VERSION)];
-            match api::get_json(&agent, &url, &headers)? {
+            match api::get_json(this.timeout, &url, &headers, cancel)? {
                 Ok(v) => Ok(v["data"]
                     .as_array()
                     .into_iter()
@@ -128,6 +138,7 @@ impl AnthropicApi {
 /// no I/O, tested on its own.
 pub(crate) struct StreamReader {
     structured: bool,
+    sse: api::SseBuffer,
     /// The kind of each content block, by index: only `text` blocks are the
     /// answer.
     text_blocks: Vec<usize>,
@@ -139,14 +150,22 @@ pub(crate) struct StreamReader {
 
 impl StreamReader {
     pub(crate) fn new(structured: bool) -> StreamReader {
-        StreamReader { structured, text_blocks: Vec::new(), text: String::new(), usage: Usage::default(), stop_reason: None, stopped: false }
+        StreamReader {
+            structured,
+            sse: api::SseBuffer::default(),
+            text_blocks: Vec::new(),
+            text: String::new(),
+            usage: Usage::default(),
+            stop_reason: None,
+            stopped: false,
+        }
     }
 
     /// One line of the stream; `Ok(true)` once the message is complete.
     /// The `event:` lines are not needed: each `data:` says its `type`.
     pub(crate) fn line(&mut self, line: &str, send: &dyn Fn(String)) -> Result<bool, AiError> {
-        let Some(data) = api::sse_data(line) else { return Ok(false) };
-        let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(false) };
+        let Some(event) = self.sse.push(line)? else { return Ok(false) };
+        let api::SseEvent::Json(v) = event else { return Ok(false) };
         match v["type"].as_str().unwrap_or("") {
             "message_start" => {
                 let u = &v["message"]["usage"];
@@ -157,10 +176,10 @@ impl StreamReader {
                     .sum();
             }
             "content_block_start" => {
-                if v["content_block"]["type"] == "text" {
-                    if let Some(i) = v["index"].as_u64() {
-                        self.text_blocks.push(i as usize);
-                    }
+                if v["content_block"]["type"] == "text"
+                    && let Some(i) = v["index"].as_u64()
+                {
+                    self.text_blocks.push(i as usize);
                 }
             }
             "content_block_delta" => {
@@ -202,7 +221,8 @@ impl StreamReader {
     }
 
     /// The outcome, once the stream ended.
-    pub(crate) fn finish(self) -> Result<AiOutcome, AiError> {
+    pub(crate) fn finish(mut self) -> Result<AiOutcome, AiError> {
+        let _ = self.sse.flush()?;
         if !self.stopped {
             return Err(AiError::Unreachable("the answer was cut before its end".into()));
         }
@@ -246,8 +266,10 @@ mod tests {
         for absent in ["tools", "tool_choice", "temperature", "fallbacks"] {
             assert!(b.get(absent).is_none(), "{absent}");
         }
-        // A model that can fall back on a safety refusal asks for it.
+        // A model that can fall back on a safety refusal asks for it,
+        // including dated snapshot IDs returned by `/v1/models`.
         assert_eq!(AnthropicApi::body(&req(None, "claude-sonnet-5-5"))["fallbacks"], "default");
+        assert_eq!(AnthropicApi::body(&req(None, "claude-sonnet-5-5-20261001"))["fallbacks"], "default");
         assert!(AnthropicApi::body(&req(None, "claude-sonnet-5-5")).get("output_config").is_none());
     }
 

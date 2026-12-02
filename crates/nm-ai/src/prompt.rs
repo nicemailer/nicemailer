@@ -345,7 +345,7 @@ impl Output {
             Output::Verdict => json!({
                 "type": "object", "additionalProperties": false, "required": ["risk", "reasons"],
                 "properties": {
-                    "risk": {"enum": ["low", "medium", "high"]},
+                    "risk": {"type": "string", "enum": ["low", "medium", "high"]},
                     "reasons": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "string"}}
                 }
             }),
@@ -355,7 +355,7 @@ impl Output {
                     "type": "object", "additionalProperties": false, "required": ["items"],
                     "properties": {"items": {"type": "array", "items": {
                         "type": "object", "additionalProperties": false, "required": ["thread", "target", "reason"],
-                        "properties": {"thread": {"type": "integer"}, "target": {"enum": names},
+                        "properties": {"thread": {"type": "integer"}, "target": {"type": "string", "enum": names},
                                        "reason": {"type": "string"}}}}}
                 })
             }

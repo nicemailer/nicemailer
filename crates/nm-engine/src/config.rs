@@ -873,17 +873,44 @@ pub const OLLAMA_CONTEXT: u64 = 32_768;
 /// valid (`ia.md`, section 3, "Clés et adresses"): `http` or `https`, a host,
 /// and no user name nor password, since the key goes to the Keychain.
 pub fn ai_url_problem(url: &str) -> Option<&'static str> {
+    if url.contains(char::is_whitespace) || url.contains(char::is_control) {
+        return Some("must name a server");
+    }
     let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else {
         return Some("must start with http:// or https://");
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if rest.contains('?') || rest.contains('#') {
+        return Some("must not hold a query string or a fragment");
+    }
+    let authority = rest.split('/').next().unwrap_or("");
     if authority.contains('@') {
         return Some("must not hold a user name or a password: the key goes to the Keychain (nicemailer ai key set)");
     }
-    if authority.is_empty() || authority.starts_with(':') || url.contains(char::is_whitespace) {
+    if authority.is_empty() || authority.starts_with(':') {
         return Some("must name a server");
     }
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((v6, tail)) = after_open.split_once(']') else {
+            return Some("must name a server");
+        };
+        if v6.parse::<std::net::Ipv6Addr>().is_err() || (!tail.is_empty() && !tail.starts_with(':')) {
+            return Some("must name a server");
+        }
+    }
     None
+}
+
+/// Extracts the normalized host (without brackets or port) from an `http://`
+/// or `https://` URL, used for local-host checks and Keychain host binding.
+pub fn ai_url_host(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        v6.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() { None } else { Some(host.to_ascii_lowercase()) }
 }
 
 /// Whether `url` sends in clear text to another machine: `http` to a host
@@ -910,8 +937,8 @@ fn url_is_local_rest(rest: &str) -> bool {
     };
     let host = host.to_ascii_lowercase();
     host == "localhost"
-        || host == "::1"
         || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+        || host.parse::<std::net::Ipv6Addr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// `save_sent` of an account (`reponse.md`, section 9).
@@ -1471,8 +1498,8 @@ impl<'t> Reader<'t> {
                     // `qwen3:14b`): a space is a typing mistake, better
                     // caught here than refused by the provider at the
                     // first run.
-                    if v.contains(char::is_whitespace) {
-                        return Err(self.problem(item, m.key(key), "a model id has no space"));
+                    if v.contains(|c: char| c.is_whitespace() || c.is_control()) {
+                        return Err(self.problem(item, m.key(key), "a model id has no space or control character"));
                     }
                     match level {
                         AiLevel::Fast => out.models.fast = Some(v),
@@ -2327,7 +2354,8 @@ models = {{ fast = "{ai_claude_fast}", default = "{ai_claude_default}", high = "
 
 [ai.openai]
 # "api": an OpenAI API key. "cli": your ChatGPT subscription through the
-# codex binary (not available yet).
+# codex binary (not available: it cannot be run without tools, see
+# specifications/ia.md, section 3).
 access = "{ai_openai_access}"
 # path: the codex binary; left out, it is searched.
 models = {{ fast = "{ai_openai_fast}", default = "{ai_openai_default}", high = "{ai_openai_high}" }}

@@ -1,6 +1,6 @@
 //! AI assistance for NiceMailer (`specifications/ia.md`).
 //!
-//! What is here so far, phase 1 of the roadmap (`ia.md`, section 14):
+//! Modules (`ia.md`):
 //!
 //! - [`provider`]: the request, outcome and errors shared by every provider;
 //! - [`claude_code`]: the user's local `claude` binary, with the safety
@@ -14,8 +14,8 @@
 //! - [`diff`]: the word-level differences shown before a replacement;
 //! - [`ics`]: the calendar file of an appointment a mail mentions;
 //! - [`vcard`]: the contact card of the sender of a mail;
-//! - [`message`]: the user message sent to the model (the segments of the
-//!   draft so far).
+//! - [`message`]: the user message sent to the model (drafts, mails, threads,
+//!   batches and attachments).
 //!
 //! - [`anthropic`]: Claude through the Messages API, with an API key;
 //!   [`chat_completions`]: OpenAI, Mistral and the servers that speak

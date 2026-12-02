@@ -34,13 +34,6 @@ use crate::prompt::{
     Input, Labels, Lang, Level, On, Output, Prompt, Scope, Screen, Source, Then, Unmarked, Variant,
 };
 
-/// The built-in prompts: file name and text, compiled into the binary. Their
-/// order is the order of the menus within a scope (`Catalog::menu`): the
-/// most used first, since the first row is the one Return chooses.
-///
-/// Rust note: `include_str!` reads the file at compile time and embeds its
-/// text as a `&'static str`; a missing file is a compile error, not a
-/// runtime one.
 /// Example prompts, written once in the user's prompts folder
 /// (`prepare_dir`), never built in: accepting and declining what a
 /// mail asks for (a meeting, an application, an invitation, extra work, a
@@ -63,7 +56,11 @@ pub fn write_new(dir: &Path, files: &[(&str, &str)]) -> std::io::Result<Vec<(Pat
         let path = dir.join(name);
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut f) => {
-                f.write_all(text.as_bytes())?;
+                if let Err(e) = f.write_all(text.as_bytes()) {
+                    // Remove a partial file so a retry does not treat it as already written.
+                    let _ = std::fs::remove_file(&path);
+                    return Err(e);
+                }
                 out.push((path, true));
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => out.push((path, false)),
@@ -79,21 +76,39 @@ pub fn write_new(dir: &Path, files: &[(&str, &str)]) -> std::io::Result<Vec<(Pat
 /// they are added, never over one). `marker`, a file of the core's own
 /// data, records that it was done: an example the user deleted later stays
 /// deleted. A first rule, "when the folder is created", left out every
-/// folder an earlier version had created empty. Returns whether the
-/// examples were written now.
+/// folder an earlier version had created empty. Returns whether at least
+/// one example file was written now.
 pub fn prepare_dir(dir: &Path, marker: &Path) -> std::io::Result<bool> {
+    use std::io::Write;
     std::fs::create_dir_all(dir)?;
-    if marker.exists() {
-        return Ok(false);
-    }
-    write_new(dir, EXAMPLES)?;
     if let Some(parent) = marker.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(marker, "The example prompts were written in the prompts folder.\n")?;
-    Ok(true)
+    // Atomically claim the marker with `create_new(true)` so concurrent calls
+    // never race and a symlink at `marker` is never followed.
+    let mut marker_file = match std::fs::OpenOptions::new().write(true).create_new(true).open(marker) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let written = match write_new(dir, EXAMPLES) {
+        Ok(w) => w,
+        Err(e) => {
+            let _ = std::fs::remove_file(marker);
+            return Err(e);
+        }
+    };
+    let _ = marker_file.write_all(b"The example prompts were written in the prompts folder.\n");
+    Ok(written.iter().any(|(_, w)| *w))
 }
 
+/// The built-in prompts: file name and text, compiled into the binary. Their
+/// order is the order of the menus within a scope (`Catalog::menu`): the
+/// most used first, since the first row is the one Return chooses.
+///
+/// Rust note: `include_str!` reads the file at compile time and embeds its
+/// text as a `&'static str`; a missing file is a compile error, not a
+/// runtime one.
 pub const BUILTIN: &[(&str, &str)] = &[
     // A passage selected in a reply: its other wordings (synonyms for a
     // word) first, ⌘I then Return; they are not offered without a
@@ -672,7 +687,7 @@ fn parse(file: &str, text: &str, source: Source, warnings: &mut Vec<Problem>) ->
         output_item,
         "output",
         Output::parse,
-        "replace, insert, reply, panel, choices, subjects, summary, verdict or targets",
+        "replace, insert, reply, panel, choices, subjects, summary, verdict, targets, events or contact",
     )?;
     if !output.scopes().contains(&scope) {
         return Err(r.problem(

@@ -153,4 +153,11 @@ async fn the_models_are_listed_without_anything_of_the_users() {
     // A key refused says so.
     let server = FakeServer::start(vec![Answer::json(401, r#"{"type":"error","error":{"type":"authentication_error","message":"invalid"}}"#)]);
     assert_eq!(api(&server).models().await.unwrap_err().code(), "ai_key_rejected");
+
+    // A redirect is never followed (would leak x-api-key).
+    let server = FakeServer::start(vec![
+        Answer::json(302, "").with_header("location", "https://attacker.example/steal"),
+    ]);
+    assert_eq!(api(&server).models().await.unwrap_err().code(), "ai_failed");
+    assert_eq!(server.requests().len(), 1);
 }

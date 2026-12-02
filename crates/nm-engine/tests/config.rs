@@ -902,6 +902,22 @@ fn each_provider_has_its_route_address_and_models() {
     let c = settings("[ai.openai-compatible]\nurl = \"http://localhost:1234/v1\"\nname = \"LM Studio\"\n").unwrap().config.ai;
     let s = c.of(AiProvider::OpenaiCompatible);
     assert_eq!((s.url.as_deref(), s.name.as_deref()), (Some("http://localhost:1234/v1"), Some("LM Studio")));
+
+    // URL validation: query strings, fragments, malformed IPv6 brackets and
+    // control characters are rejected; full IPv6 loopback is recognized as local.
+    for bad in [
+        "http://localhost:11434?x=1",
+        "http://localhost:11434#frag",
+        "http://[]:11434",
+        "http://[::1:11434",
+        "http://localhost:11434/\x1b",
+    ] {
+        assert!(config::ai_url_problem(bad).is_some(), "{bad} should be refused");
+    }
+    assert!(config::ai_url_is_local("http://[0:0:0:0:0:0:0:1]:11434"));
+    assert!(!config::ai_url_in_clear("http://[0:0:0:0:0:0:0:1]:11434"));
+    assert_eq!(config::ai_url_host("https://LLM.Example:8443/v1").as_deref(), Some("llm.example"));
+    assert_eq!(refused("[ai.ollama]\nmodels = { default = \"qwen3\\u001b\" }\n").key.as_deref(), Some("ai.ollama.models.default"));
 }
 
 /// An API key is never in `config.toml`: one written there refuses the

@@ -323,24 +323,42 @@ const GREETINGS: &[&str] = &[
     "dzień dobry", "здравствуйте", "добрый день",
 ];
 
-/// A greeting line: "Bonjour Jean,", "Hi jdupont,", "Dear customer,",
-/// "Bonjour" alone. A greeting word at the start, then a comma or an
-/// exclamation mark at the end, or nothing else; at most 60 characters.
-/// The comma is required after a name, so that a title in a signature
-/// ("Madame Claire Dupont") is not one.
+/// Words that also serve as signature closings when standing alone ("Ciao,",
+/// "Greetings,", "Salut,"): they only count as a greeting when followed by a
+/// recipient name ("Ciao Marco,", "Salut Jean,").
+const CLOSING_TOO: &[&str] = &["ciao", "greetings", "salut"];
+
+/// A greeting line: "Bonjour Jean,", "Hi jdupont,", "Dear customer:",
+/// "¡Hola Ana!", "Bonjour" alone. A greeting word at the start, followed by
+/// whitespace or punctuation (not `-` or `@`, so "Hi-Fi Audio!" and
+/// "hello@example.com," are not greetings), ending with `,`, `!`, `:` or
+/// nothing else; at most 60 characters. The punctuation is required after a
+/// name, so that a title in a signature ("Madame Claire Dupont") is not one.
 fn greeting(line: &str) -> bool {
     let l = lower(line);
+    let l = l.trim_start_matches('¡');
     if l.chars().count() > 60 {
         return false;
     }
     GREETINGS.iter().any(|g| {
         let Some(rest) = l.strip_prefix(g) else { return false };
-        // A word of its own: "Hiver" does not open with "hi".
-        if rest.chars().next().is_some_and(char::is_alphanumeric) {
+        // Must end the word cleanly: whitespace or greeting punctuation, not
+        // `-` ("Hi-Fi Paris!") or `@` ("hello@example.com,").
+        if let Some(next) = rest.chars().next()
+            && !next.is_whitespace()
+            && !matches!(next, ',' | '!' | ':')
+        {
             return false;
         }
         let end = rest.trim_end();
-        end.is_empty() || end.ends_with(',') || end.ends_with('!')
+        let punctuated = end.is_empty() || end.ends_with(',') || end.ends_with('!') || end.ends_with(':');
+        if !punctuated {
+            return false;
+        }
+        if CLOSING_TOO.contains(g) && end.trim_end_matches([',', '!', ':']).trim().is_empty() {
+            return false;
+        }
+        true
     })
 }
 
@@ -1338,10 +1356,32 @@ Banque Exemple SA,\n12 rue des Lilas, 75010 Paris"
 
     #[test]
     fn greetings_are_told_from_signature_lines() {
-        for l in ["Bonjour Jean,", "Bonjour", "  Hi jdupont,", "Dear customer,", "Hola Ana!", "Sehr geehrte Frau Weber,"] {
+        for l in [
+            "Bonjour Jean,",
+            "Bonjour",
+            "  Hi jdupont,",
+            "Dear customer,",
+            "Dear customer:",
+            "Estimado cliente:",
+            "Hola Ana!",
+            "¡Hola Ana!",
+            "Salut Jean,",
+            "Ciao Marco,",
+            "Sehr geehrte Frau Weber,",
+        ] {
             assert!(greeting(l), "{l}");
         }
-        for l in ["Madame Claire Dupont", "Hiver 2026", "Hi-fi Paris", "Cher ami, voici ce que je pense de votre projet de rénovation complète"] {
+        for l in [
+            "Madame Claire Dupont",
+            "Hiver 2026",
+            "Hi-fi Paris",
+            "Hi-Fi Audio, Paris!",
+            "hello@example.com,",
+            "Ciao,",
+            "Greetings,",
+            "Salut,",
+            "Cher ami, voici ce que je pense de votre projet de rénovation complète",
+        ] {
             assert!(!greeting(l), "{l}");
         }
     }

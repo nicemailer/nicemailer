@@ -173,7 +173,7 @@ Limite assumée, comme pour la confirmation des envois : un programme qui a les 
 | Tags, rôles de dossiers | Base (`tag`, `folder`) | Synchronisés entre Mac par `nicemailer-sync`, avec horodatage et pierres tombales |
 | Valeurs détectées (`authserv_id`) | Base (`account`) | État, pas intention |
 | Réglages protégés | Base (`protected_setting`) | Section 7 |
-| Clé API du fournisseur d'IA | Keychain (`ai:anthropic`) | Secret (`ia.md`, section 3) |
+| Clé API du fournisseur d'IA | Keychain (`ai:<fournisseur>`) | Secret (`ia.md`, section 3) |
 | Prompts | `prompts/*.toml` à côté de `config.toml` | Fichiers à part, un par prompt (`ia.md`, section 4) |
 
 **Les réglages des fichiers ne sont pas synchronisés par `nicemailer-sync`.** Le noyau ne modifie jamais un fichier existant de lui-même, et un fichier suivi par Git ne doit pas changer sans que son propriétaire l'ait voulu. L'utilisateur qui veut les mêmes réglages sur plusieurs Mac versionne son `config.toml`. Sur une boîte partagée, chaque personne garde ses propres réglages, comme elle garde déjà sa signature.
@@ -229,7 +229,7 @@ Les paramètres sont définis dans les spécifications qui les utilisent. Ce tab
 | `oauth.microsoft_client_id` | Identifiant de l'application Microsoft, à la place de celui compilé dans le noyau ; vide : celui du noyau | vide | `oauth2.md` |
 | `ai.enabled` | Autoriser l'envoi de mails au fournisseur d'IA, pour tous les comptes | faux | `ia.md` |
 | `ai.provider` | Fournisseur actif : `claude`, `openai`, `gemini`, `mistral`, `ollama`, `openai-compatible` | `claude` | `ia.md` |
-| `ai.<fournisseur>.access` | `claude`, `openai`, `gemini` : `cli` (abonnement) ou `api` (clé dans le Keychain) | `cli` pour `claude`, `api` sinon | `ia.md` |
+| `ai.<fournisseur>.access` | `claude`, `openai`, `gemini` : `cli` (abonnement) ou `api` (clé dans le Keychain) ; `mistral` : `api` seul | `cli` pour `claude`, `api` sinon | `ia.md` |
 | `ai.<fournisseur>.path` | Accès `cli` : chemin du binaire ; vide : recherché | vide | `ia.md` |
 | `ai.<fournisseur>.models.fast`, `.models.default`, `.models.high` | Modèle de chaque niveau (rapide, standard, puissant) | Selon le fournisseur | `ia.md` |
 | `ai.ollama.url` | Adresse du serveur Ollama | `http://localhost:11434` | `ia.md` |
