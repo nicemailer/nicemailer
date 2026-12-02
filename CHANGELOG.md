@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+## 0.3.2 — 2026-12-02
+
+Account settings have been redesigned to edit each account's display name, account name, and active/inactive state directly in `accounts.toml`, with status indicators in the sidebar, a collapsed password section, a one-time correspondents action, and a clear banner if configuration is refused. Wide HTML mails now fit cleanly without horizontal scrolling, the folder column in three-column view is resizable, and **Help > NiceMailer Help** opens the online documentation.
+
 ### Added
 
 - **Accounts:** In Settings, each account's page is now organized into four sections: read-only address, editable settings saved directly to `accounts.toml` (name shown in "From", account name in the accounts list, and an Active / Inactive toggle that comments out or uncomments the account's IMAP and SMTP sections), a password section collapsed behind a **Change password** button until clicked, and a one-time **Correspondents** section shown only when Sent correspondents were not already accepted during setup, activation or mbox import (hiding once done, without changing existing decisions). A colored indicator in the accounts sidebar shows at a glance which accounts are active, inactive, or failing to connect, and a banner at the top of Settings (and in the window bar) explains when `config.toml` or `accounts.toml` is refused. Also available from the CLI as `nicemailer account set <key>` and `nicemailer account correspondents <key>`.
