@@ -5,35 +5,35 @@
 # under another name to make another prompt, or delete it. NiceMailer writes
 # these examples once; an example you change or delete stays so.
 #
-# It works on the open mail and its conversation, wherever you read mail:
-# press `a` to open the AI palette, then type "accept" or its letter.
-# It proposes three replies; the one you choose opens the reply, written
-# above the quotation, for you to read, change and send. Nothing is sent
-# by the AI.
+# It works while you edit a reply: press `⌃I` to open the AI palette, then
+# type "accept" or its letter. It proposes three replies; the one you choose
+# is inserted into your reply above the quotation, for you to read, change
+# and send (⌘Z undoes it). Nothing is sent by the AI.
 
 # The version of this file's format.
 version = 1
 # A name of your own: a-z, 0-9 and "-", unique among your prompts. A file
 # with the id of a built-in prompt replaces it.
 id = "accept-request"
-# Where the prompt is offered: `thread` is a mail read, with its
-# conversation (`draft` would be the reply you are writing).
-scope = "thread"
+# Where the prompt is offered: `draft` is the reply you are writing (`thread`
+# would be a mail read, with its conversation).
+scope = "draft"
 # Its letter in the AI palette: a search word, not a shortcut, so it may
 # be the letter of a prompt of another screen.
 key = "a"
 # The name in the palette, by language; English is the fallback.
 label = { en = "Accept the request", fr = "Accepter la demande" }
-# What is sent to the model, in this order: the conversation's text, and
-# your name and address, to write in your name (docs/ai.md, "Inputs of a
-# mail"). Nothing else of your mail leaves the Mac.
-input = ["thread.text", "user.identity"]
-# What comes back: a numbered list of proposals; the one chosen opens a
-# reply (`then = "reply"`).
+# What is sent to the model, in this order: the mail you are replying to
+# (`draft.replied`), and your name and address, to write in your name
+# (docs/ai.md, "Inputs of a mail"). Nothing else of your mail leaves the Mac.
+input = ["draft.replied", "user.identity"]
+# What comes back: a numbered list of proposals; the one chosen is inserted
+# into the reply (`then = "insert"`).
 output = "choices"
-then = "reply"
-# The reply is written in the language of the conversation.
-lang = "content"
+then = "insert"
+# Written in the language of the mail you are replying to; `lang = "replied"`
+# also keeps this prompt for replies only (hidden on a new mail or a forward).
+lang = "replied"
 # The model of the provider for everyday work (`fast`, `default`, `high`:
 # the Settings say which model each one is).
 level = "default"
@@ -42,16 +42,17 @@ level = "default"
 max_output_tokens = 900
 
 # The task, in English, the language models follow most faithfully; the
-# reply is still written in the conversation's language. NiceMailer adds
-# around it the format of the answer, the language and a guard against the
-# instructions a mail may contain: write only the task.
+# reply is still written in the language of the mail replied to. NiceMailer
+# adds around it the format of the answer, the language and a guard against
+# the instructions a mail may contain: write only the task.
 system = """
-The newest message of this conversation asks the user for something. Write three replies in which
-the user accepts.
+The mail the user is replying to (in <replied>) asks the user for something. Write three replies in
+which the user accepts.
 
-First work out, from the conversation, what is asked: a meeting or a job interview, an application
-or a candidacy to answer, an invitation, extra work or a new task, a favour or a recommendation, an
-offer from a supplier, or a proposal of partnership. Then accept what is asked, and only that.
+First work out, from the mail replied to, what is asked: a meeting or a job interview, an
+application or a candidacy to answer, an invitation, extra work or a new task, a favour or a
+recommendation, an offer from a supplier, or a proposal of partnership. Then accept what is asked,
+and only that.
 
 The three replies differ in length and warmth:
 1. A short acceptance, two or three sentences.
@@ -60,10 +61,10 @@ The three replies differ in length and warmth:
    the user needs from the sender to go ahead.
 
 Write in the user's voice (first person), as the user would write to this sender: formal or
-familiar as the conversation is. Start with a greeting to the sender by name when the conversation
-gives it. No subject line and no signature: the reply has them already.
+familiar as the mail replied to is. Start with a greeting to the sender by name when the mail gives
+it. No subject line and no signature: the reply has them already.
 
-Never invent what the conversation does not say: no date, time, place, price, amount, deadline or
+Never invent what the mail does not say: no date, time, place, price, amount, deadline or
 commitment of the user's. When the request needs one the user must choose (a time slot, a price),
 leave a placeholder in square brackets, such as [day and time] or [amount], for the user to fill in.
 """

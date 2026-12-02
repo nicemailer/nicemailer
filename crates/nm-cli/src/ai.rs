@@ -463,7 +463,7 @@ fn proposal_text(p: &Value) -> String {
             }
             out
         }
-        Some("subjects") => p["items"]
+        Some("subjects") | Some("choices") => p["items"]
             .as_array()
             .into_iter()
             .flatten()
@@ -552,6 +552,7 @@ fn start_and_follow(
     }
     let choice = match (proposal["kind"].as_str(), choice) {
         (Some("subjects"), None) => bail!("choose a subject with --choice N"),
+        (Some("choices"), None) => bail!("choose a proposal with --choice N"),
         (_, Some(0)) => bail!("--choice counts from 1"),
         (_, c) => c.map(|n| n - 1),
     };
@@ -573,6 +574,7 @@ mod tests {
         assert_eq!(proposal_text(&p), "[-teh -]{+The +}text\n\n---\nYes.\n");
         assert_eq!(proposal_text(&json!({"kind": "replace", "unchanged": true})), "No change proposed.\n");
         assert_eq!(proposal_text(&json!({"kind": "subjects", "items": ["A", "B"]})), "1. A\n2. B\n");
+        assert_eq!(proposal_text(&json!({"kind": "choices", "items": ["Yes, glad to.", "Count me in."], "then": "insert"})), "1. Yes, glad to.\n2. Count me in.\n");
     }
 
     #[test]

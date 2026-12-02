@@ -783,23 +783,27 @@ fn lang_replied_needs_a_draft_that_reads_the_mail_replied_to() {
 /// The example prompts (`catalog::EXAMPLES`), written in a new prompts
 /// folder for the user to adopt: each loads as a prompt of the user's,
 /// with no problem nor warning, beside the built-in ones without a clash of
-/// letters, in the palette of a mail of every folder, and builds its
-/// system prompt (`ia.md`, section 4).
+/// letters, in the palette of a reply (not when reading a mail), and builds
+/// its system prompt (`ia.md`, section 4).
 #[test]
 fn the_example_prompts_load_beside_the_builtin_ones() {
     let l = user(catalog::EXAMPLES);
     assert_eq!(l.problems, vec![]);
     assert_eq!(l.warnings, vec![]);
+    let compose_menu: Vec<&str> = l.catalog.menu(Screen::Compose, None).iter().map(|p| p.id.as_str()).collect();
     for (name, _) in catalog::EXAMPLES {
         let id = name.trim_end_matches(".toml");
         let p = l.catalog.get(id).unwrap_or_else(|| panic!("{id} not loaded"));
         assert!(matches!(p.source, Source::User(_)), "{id} is the user's");
+        assert_eq!(p.scope, Scope::Draft, "{id}: offered while editing a reply");
+        assert!(p.replies_only(), "{id}: hidden on a new mail or a forward");
         assert_eq!(p.output, Output::Choices);
-        assert_eq!(p.then, Some(nm_ai::prompt::Then::Reply), "{id}: the choice opens a reply");
+        assert_eq!(p.then, Some(nm_ai::prompt::Then::Insert), "{id}: the choice inserts into the reply");
         assert!(!p.label.get("fr").is_empty());
+        assert!(compose_menu.contains(&id), "{id} in the palette of a reply: {compose_menu:?}");
         for folder in [FolderRole::Inbox, FolderRole::Quarantine, FolderRole::Archive] {
             let menu: Vec<&str> = l.catalog.menu(Screen::Mail, Some(folder)).iter().map(|p| p.id.as_str()).collect();
-            assert!(menu.contains(&id), "{id} in the palette of a mail of {folder:?}: {menu:?}");
+            assert!(!menu.contains(&id), "{id} not in the palette of a mail of {folder:?}: {menu:?}");
         }
         let system = p.system(None, "fr").unwrap();
         assert!(system.starts_with(&format!("TASK={id}")) && system.contains("placeholder"), "{system}");

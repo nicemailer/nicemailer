@@ -74,8 +74,9 @@ enum AIProposal: Decodable, Equatable {
     /// The phishing risk (`low`, `medium`, `high`) and its reasons;
     /// `raised` when the core raised the model's verdict.
     case verdict(risk: String, reasons: [String], raised: Bool)
-    /// Texts to choose from; `then` is `reply` (start a reply with it) or
-    /// `replace` (the passage selected in the reply).
+    /// Texts to choose from; `then` is `reply` (start a reply with it),
+    /// `insert` (insert at the start of the open reply) or `replace` (the
+    /// passage selected in the reply).
     case choices([String], then: String)
     /// A target per conversation sorted; the batches that gave none.
     case targets([AISuggestion], failedBatches: Int)
@@ -385,6 +386,8 @@ enum AI {
         case .proposal(.subjects(let items)): L("%@ or 1–%lld choose · %@ move · esc or %@ refuse", ok, items.count, arrows, no)
         case .proposal(.choices(let items, "replace")):
             L("%@ or 1–%lld replace the selection · %@ move · esc or %@ refuse · ⌘Z after choosing undoes", ok, items.count, arrows, no)
+        case .proposal(.choices(let items, "insert")):
+            L("%@ or 1–%lld choose · %@ move · esc or %@ refuse", ok, items.count, arrows, no)
         case .proposal(.choices(let items, _)): L("%@ or 1–%lld reply with it · %@ move · esc or %@ refuse", ok, items.count, arrows, no)
         case .proposal(.events(let items)) where items.isEmpty: L("esc close")
         case .proposal(.events(let items)): L("%@ or 1–%lld save (.ics) · %@ add to the calendar · %@ move · esc close", ok, items.count, open, arrows)

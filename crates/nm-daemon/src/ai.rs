@@ -240,9 +240,10 @@ fn available(p: &Prompt) -> bool {
             })
                 && match p.output {
                     Output::Replace | Output::Subjects => true,
-                    // Other wordings: the one chosen replaces the
-                    // passage selected.
-                    Output::Choices => p.then == Some(nm_ai::prompt::Then::Replace),
+                    // Other wordings replace the passage selected; draft
+                    // choices with `then = "insert"` insert the chosen reply
+                    // at the top of the draft.
+                    Output::Choices => matches!(p.then, Some(nm_ai::prompt::Then::Replace | nm_ai::prompt::Then::Insert)),
                     _ => false,
                 }
         }
@@ -1828,6 +1829,34 @@ async fn mail_link(core: &Arc<Core>, t: &Target) -> Option<String> {
     with_reader(core, move |st| st.message_link(id)).await.ok()
 }
 
+/// Inserts `text` at the start of a draft (`output = "choices"`,
+/// `then = "insert"`): above the quotation of a fresh reply, or separated by a
+/// blank line/paragraph from words the user already typed.
+fn insert_into_draft(text: &str, body: &str, format: DraftText) -> String {
+    match format {
+        DraftText::Text | DraftText::HtmlPassage => {
+            let mut out = text.to_string();
+            if !body.is_empty() && !body.starts_with('\n') {
+                out.push_str("\n\n");
+            }
+            out.push_str(body);
+            out
+        }
+        DraftText::Html => {
+            let inserted = nm_store::mail_html::ai_block(text);
+            if body.is_empty() {
+                inserted
+            } else if let Some(rest) = body.strip_prefix("<p></p>") {
+                format!("{inserted}{rest}")
+            } else if let Some(rest) = body.strip_prefix("<p><br></p>") {
+                format!("{inserted}{rest}")
+            } else {
+                format!("{inserted}<p></p>{body}")
+            }
+        }
+    }
+}
+
 /// The segments the AI gave back, as they go into the body: for a
 /// formatted draft, cleaned and made blocks of the editor
 /// (`mail_html::ai_block`); a text as it came otherwise.
@@ -2045,8 +2074,8 @@ pub(crate) async fn apply(core: &Arc<Core>, p: AiApplyParams, source: Source) ->
         }
         return Ok(AiApplyResult { draft: None, text: None, calendar: None, contact: Some(file) });
     }
-    let replaces = finished.context.prompt.then == Some(nm_ai::prompt::Then::Replace);
-    if let (Answer::Choices(items), false) = (&finished.answer, replaces) {
+    let in_draft = matches!(finished.context.prompt.then, Some(nm_ai::prompt::Then::Replace | nm_ai::prompt::Then::Insert));
+    if let (Answer::Choices(items), false) = (&finished.answer, in_draft) {
         let Some(text) = p.choice.and_then(|i| items.get(i)).cloned() else {
             return put_back(finished, RpcError::invalid("choose one of the texts (choice)"));
         };
@@ -2095,6 +2124,9 @@ pub(crate) async fn apply(core: &Arc<Core>, p: AiApplyParams, source: Source) ->
             Err(m) => return put_back(finished, RpcError::internal(m)),
         },
         Answer::Choices(items) => match p.choice.and_then(|i| items.get(i)) {
+            Some(text) if finished.context.prompt.then == Some(nm_ai::prompt::Then::Insert) => {
+                DraftEdit { body: Some(insert_into_draft(text, &body, format)), ..Default::default() }
+            }
             Some(text) => match nm_core::segments::splice(&body, &ranges, std::slice::from_ref(text)) {
                 Ok(body) => DraftEdit { body: Some(body), ..Default::default() },
                 Err(m) => return put_back(finished, RpcError::internal(m)),

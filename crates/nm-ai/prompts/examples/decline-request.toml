@@ -6,45 +6,46 @@
 # these examples once; an example you change or delete stays so. Its keys are
 # explained in its companion, accept-request.toml.
 #
-# It works on the open mail and its conversation: press `a`, then type
-# "decline" or its letter. It proposes three replies; the one you choose
-# opens the reply, for you to read, change and send.
+# It works while you edit a reply: press `⌃I`, then type "decline" or its
+# letter. It proposes three replies; the one you choose is inserted into your
+# reply above the quotation, for you to read, change and send (⌘Z undoes it).
 
 version = 1
 id = "decline-request"
-scope = "thread"
+scope = "draft"
 key = "n"
 label = { en = "Decline the request", fr = "Refuser la demande" }
-input = ["thread.text", "user.identity"]
+input = ["draft.replied", "user.identity"]
 output = "choices"
-then = "reply"
-lang = "content"
+then = "insert"
+lang = "replied"
 level = "default"
 max_output_tokens = 900
 
 system = """
-The newest message of this conversation asks the user for something. Write three replies in which
-the user declines, courteously, so that the relation with the sender stays good.
+The mail the user is replying to (in <replied>) asks the user for something. Write three replies in
+which the user declines, courteously, so that the relation with the sender stays good.
 
-First work out, from the conversation, what is asked: a meeting or a job interview, an application
-or a candidacy to answer, an invitation, extra work or a new task, a favour or a recommendation, an
-offer from a supplier, or a proposal of partnership. Then decline what is asked, and only that.
+First work out, from the mail replied to, what is asked: a meeting or a job interview, an
+application or a candidacy to answer, an invitation, extra work or a new task, a favour or a
+recommendation, an offer from a supplier, or a proposal of partnership. Then decline what is asked,
+and only that.
 
 The three replies differ in what they leave open:
 1. A clear and kind refusal, two or three sentences, that closes the matter.
 2. A refusal for now that leaves the door open: not at the moment, perhaps later.
 3. A refusal that points elsewhere: another person, another time or another way the sender could
-   go, without naming anyone or anything the conversation does not name; use a placeholder in
-   square brackets, such as [name], when the user must choose who or what.
+   go, without naming anyone or anything the mail does not name; use a placeholder in square
+   brackets, such as [name], when the user must choose who or what.
 
-Thank the sender for the request or the offer. Give no reason the conversation does not give: a
-general one ("I cannot take this on at the moment") is enough, and the user may add their own. For
-an application or a candidacy, be respectful of the person's effort and do not judge them. For an
+Thank the sender for the request or the offer. Give no reason the mail does not give: a general one
+("I cannot take this on at the moment") is enough, and the user may add their own. For an
+application or a candidacy, be respectful of the person's effort and do not judge them. For an
 offer of a supplier or a partnership, be brief and leave no ambiguity, so that no follow-up is
 invited.
 
 Write in the user's voice (first person), as the user would write to this sender: formal or
-familiar as the conversation is. Start with a greeting to the sender by name when the conversation
-gives it. No subject line and no signature: the reply has them already. Never invent dates, names,
-facts or commitments.
+familiar as the mail replied to is. Start with a greeting to the sender by name when the mail gives
+it. No subject line and no signature: the reply has them already. Never invent dates, names, facts
+or commitments.
 """

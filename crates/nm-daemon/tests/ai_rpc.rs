@@ -1495,19 +1495,24 @@ fn mistral_runs_through_the_core_with_its_key() {
 
 /// The example prompts (`ia.md`, section 4): `ai_prompts_dir` writes them
 /// in the user's prompts folder the first time, even one that exists empty
-/// (as an earlier version left it), the palette of a mail offers them at
-/// once, and accepting a request proposes replies to choose, the one chosen
-/// given back for the reply. A folder that exists is left as it is.
+/// (as an earlier version left it), the compose palette of a reply offers
+/// them at once (hidden on a new mail or when reading a mail), and accepting
+/// a request proposes three replies, the one chosen inserted into the reply
+/// above the quotation. A folder that exists is left as it is.
 #[test]
-fn the_example_prompts_are_written_once_and_offered_on_a_mail() {
+fn the_example_prompts_are_written_once_and_offered_on_a_reply() {
     let dir = tempfile::tempdir().unwrap();
     let answers = json!({"accept-request": "{\"choices\": [\"Bonjour Alice, avec plaisir pour jeudi.\", \"Merci Alice, je viendrai volontiers.\", \"Volontiers : je propose [jour et heure].\"]}"});
     let (_core, mut c, visit, _) = mail_core(dir.path(), answers);
-    let mail_menu = |c: &mut Client| -> Vec<String> {
-        let l = c.call("ai_list_prompts", json!({"screen": "mail", "folder": "inbox", "lang": "fr"})).unwrap();
-        l.as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap().to_string()).collect()
+    let compose_menu = |c: &mut Client, is_reply: bool| -> Vec<(String, bool)> {
+        let l = c.call("ai_list_prompts", json!({"screen": "compose", "lang": "fr", "reply": is_reply})).unwrap();
+        l.as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (p["id"].as_str().unwrap().to_string(), p["available"].as_bool().unwrap_or(false)))
+            .collect()
     };
-    assert!(!mail_menu(&mut c).contains(&"accept-request".to_string()), "no example before the folder");
+    assert!(!compose_menu(&mut c, true).iter().any(|(id, _)| id == "accept-request"), "no example before the folder");
 
     // The folder an earlier version created, empty.
     std::fs::create_dir_all(dir.path().join("prompts")).unwrap();
@@ -1515,15 +1520,64 @@ fn the_example_prompts_are_written_once_and_offered_on_a_mail() {
     assert_eq!(r["examples"], json!(true));
     let folder = std::path::PathBuf::from(r["path"].as_str().unwrap());
     assert!(folder.join("accept-request.toml").is_file() && folder.join("decline-request.toml").is_file());
-    let menu = mail_menu(&mut c);
-    assert!(menu.contains(&"accept-request".to_string()) && menu.contains(&"decline-request".to_string()), "{menu:?}");
 
-    let (id, p) = run_mail(&mut c, "accept-request", visit, None);
-    assert_eq!((p["kind"].as_str(), p["then"].as_str()), (Some("choices"), Some("reply")));
-    // The third proposal (choices count from 0), its placeholder for the
-    // user to fill in.
-    let a = c.call("ai_apply", json!({"run_id": id, "choice": 2})).unwrap();
-    assert_eq!(a["text"], "Volontiers : je propose [jour et heure].");
+    let reply_menu = compose_menu(&mut c, true);
+    assert!(reply_menu.contains(&("accept-request".into(), true)) && reply_menu.contains(&("decline-request".into(), true)), "{reply_menu:?}");
+    let new_mail_menu = compose_menu(&mut c, false);
+    assert!(!new_mail_menu.iter().any(|(id, _)| id == "accept-request" || id == "decline-request"), "replies only: {new_mail_menu:?}");
+    let mail_menu: Vec<String> = c
+        .call("ai_list_prompts", json!({"screen": "mail", "folder": "inbox", "lang": "fr"}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!mail_menu.iter().any(|id| id == "accept-request" || id == "decline-request"), "not when reading a mail: {mail_menu:?}");
+
+    // Reply draft to the first message of the conversation, still empty above
+    // the quotation: accept-request proposes three replies, and applying the
+    // third inserts it at the top of the reply.
+    let thread = c.call("get_thread", json!({"thread_id": visit})).unwrap();
+    let msg_id = thread["messages"][0]["id"].as_i64().unwrap();
+    let draft = c.call("create_draft", json!({"reply_to": msg_id, "quote_header": QUOTE})).unwrap()["draft"].clone();
+    let draft_id = draft["id"].as_i64().unwrap();
+    let quoted = draft["body"].as_str().unwrap().to_string();
+    let rev = draft["revision"].as_i64().unwrap();
+
+    c.clear_events();
+    let started = c.call("ai_run", json!({"prompt": "accept-request", "draft_id": draft_id, "revision": rev, "lang": "fr"})).unwrap();
+    let id = started["run_id"].as_i64().unwrap();
+    c.event("AiDone", 10);
+    let view = c.call("ai_get_run", json!({"run_id": id})).unwrap();
+    let p = &view["proposal"];
+    assert_eq!((p["kind"].as_str(), p["then"].as_str()), (Some("choices"), Some("insert")));
+    // The third proposal (choices count from 0), inserted above the quotation.
+    let a = c.call("ai_apply", json!({"run_id": id, "revision": rev, "choice": 2})).unwrap();
+    assert_eq!(
+        a["draft"]["body"].as_str(),
+        Some(format!("Volontiers : je propose [jour et heure].{quoted}").as_str())
+    );
+
+    // Formatted (HTML) reply: inserts as `<p>` blocks, replacing the leading empty paragraph.
+    let html_quote = "<p>Le 23 juin 2020 à 19:20, Alice a écrit :</p><blockquote><p>Peux-tu venir jeudi ?</p></blockquote>";
+    let html_body = format!("<p></p>{html_quote}");
+    let html_draft = c.call("create_draft", json!({"reply_to": msg_id, "quote_header": QUOTE})).unwrap()["draft"].clone();
+    let html_id = html_draft["id"].as_i64().unwrap();
+    let html_rev = c
+        .call("update_draft", json!({"id": html_id, "revision": html_draft["revision"], "body": html_body, "body_format": "html"}))
+        .unwrap()["revision"]
+        .as_i64()
+        .unwrap();
+    c.clear_events();
+    let started = c.call("ai_run", json!({"prompt": "accept-request", "draft_id": html_id, "revision": html_rev, "lang": "fr"})).unwrap();
+    let run2 = started["run_id"].as_i64().unwrap();
+    c.event("AiDone", 10);
+    let a2 = c.call("ai_apply", json!({"run_id": run2, "revision": html_rev, "choice": 0})).unwrap();
+    assert_eq!(
+        a2["draft"]["body"].as_str(),
+        Some(format!("<p>Bonjour Alice, avec plaisir pour jeudi.</p>{html_quote}").as_str())
+    );
 
     // Once written, the examples are the user's: nothing written again.
     std::fs::remove_file(folder.join("decline-request.toml")).unwrap();
