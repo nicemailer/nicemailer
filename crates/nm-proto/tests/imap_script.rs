@@ -73,7 +73,7 @@ async fn logged_in(after_login: &str) -> (Session, tokio::task::JoinHandle<()>) 
     );
     let (c, task) = server(&script);
     let mut s = Session::over(c, timeouts()).await.unwrap();
-    s.login("alice", "secret").await.unwrap();
+    s.login("alice", &SecretString::new("secret")).await.unwrap();
     (s, task)
 }
 
@@ -103,7 +103,7 @@ async fn authenticate_without_sasl_ir_waits_for_the_go_ahead() {
          S: N2 OK done",
     );
     let mut s = Session::over(c, timeouts()).await.unwrap();
-    s.login("alice", "secret").await.unwrap();
+    s.login("alice", &SecretString::new("secret")).await.unwrap();
     assert!(s.capabilities().has("IDLE"), "capabilities read again after login");
     drop(s);
     task.await.unwrap();
@@ -191,7 +191,7 @@ async fn login_command_quotes_and_uses_literals_when_needed() {
          S: N1 OK [CAPABILITY IMAP4rev1 IDLE] welcome",
     );
     let mut s = Session::over(c, timeouts()).await.unwrap();
-    s.login("jérôm", "p\"w").await.unwrap_or_else(|e| panic!("{e}"));
+    s.login("jérôm", &SecretString::new("p\"w")).await.unwrap_or_else(|e| panic!("{e}"));
     drop(s);
     task.await.unwrap();
 }
@@ -206,7 +206,7 @@ async fn a_refused_password_is_an_auth_error_and_the_session_stays_usable() {
          S: N2 OK done"
     ));
     let mut s = Session::over(c, timeouts()).await.unwrap();
-    let err = s.login("alice", "wrong").await.unwrap_err();
+    let err = s.login("alice", &SecretString::new("wrong")).await.unwrap_err();
     assert!(matches!(err, ImapError::AuthFailed(ref t) if t.contains("Authentication failed")), "{err:?}");
     assert!(!err.to_string().contains("wrong"), "the password never appears in an error");
     assert!(!err.is_fatal());
@@ -224,7 +224,7 @@ async fn greetings_bye_and_preauth() {
 
     let (c, task) = server("S: * PREAUTH [CAPABILITY IMAP4rev1 IDLE] already in");
     let mut s = Session::over(c, timeouts()).await.unwrap();
-    s.login("alice", "secret").await.unwrap(); // nothing to send
+    s.login("alice", &SecretString::new("secret")).await.unwrap(); // nothing to send
     drop(s);
     task.await.unwrap();
 
@@ -766,7 +766,7 @@ async fn a_login_refused_for_now_is_told_apart_from_a_wrong_password() {
              S: N1 NO [{code}] Too many logins, try again later"
         ));
         let mut s = Session::over(c, timeouts()).await.unwrap();
-        let err = s.login("alice", "secret").await.unwrap_err();
+        let err = s.login("alice", &SecretString::new("secret")).await.unwrap_err();
         match &err {
             ImapError::Unavailable { code: c, text } => {
                 assert_eq!(c, &code.to_ascii_uppercase());
@@ -786,7 +786,7 @@ async fn a_login_refused_for_now_is_told_apart_from_a_wrong_password() {
              S: N1 NO {code}Authentication failed."
         ));
         let mut s = Session::over(c, timeouts()).await.unwrap();
-        let err = s.login("alice", "secret").await.unwrap_err();
+        let err = s.login("alice", &SecretString::new("secret")).await.unwrap_err();
         assert!(matches!(err, ImapError::AuthFailed(_)), "{code}: {err:?}");
         drop(s);
         let _ = task.await;
@@ -800,6 +800,148 @@ async fn an_unknown_response_code_is_named_as_the_server_wrote_it() {
         ImapError::No { code, .. } => assert_eq!(code.as_deref(), Some("OVERQUOTA")),
         other => panic!("{other:?}"),
     }
+    drop(s);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn fetch_body_survives_concurrent_flags_and_reports_nil_as_none() {
+    // An unsolicited FETCH with FLAGS for the same UID arrives before the
+    // BODY[] response: the body is still returned and the flag update is
+    // preserved as a notice.
+    let (mut s, task) = logged_in(
+        "C: N2 SELECT INBOX (CONDSTORE)
+         S: N2 OK [READ-WRITE] done
+         C: N3 UID FETCH 8 (UID BODY.PEEK[])
+         S: * 1 FETCH (UID 8 FLAGS (\\Seen))
+         S: * 2 FETCH (UID 9 FLAGS (\\Flagged))
+         S: * 1 FETCH (UID 8 BODY[] {5}
+         S: Hello)
+         S: N3 OK done
+         C: N4 UID FETCH 8 (UID BODY.PEEK[]<0.1048576>)
+         S: * 1 FETCH (UID 8 BODY[]<0> NIL)
+         S: N4 OK done",
+    )
+    .await;
+    s.select(&MailboxName::inbox(), None).await.unwrap();
+    let mut got = Vec::new();
+    let n = s
+        .fetch_body(8, 5, &mut |b: &[u8]| -> std::result::Result<(), ()> {
+            got.extend_from_slice(b);
+            Ok(())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n, Some(5));
+    assert_eq!(got, b"Hello");
+    let notices = s.take_unsolicited();
+    assert_eq!(notices.len(), 2, "concurrent flag updates are preserved: {notices:?}");
+
+    // NIL during a chunked fetch means the message is unavailable, not a
+    // completed 0-byte body.
+    let n = s
+        .fetch_body(8, WHOLE_BODY_MAX + 100, &mut |_: &[u8]| -> std::result::Result<(), ()> { panic!("no data") })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n, None);
+    drop(s);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn idle_wakes_immediately_on_news_before_continuation_and_on_alert() {
+    let (mut s, task) = logged_in(
+        "C: N2 SELECT INBOX (CONDSTORE)
+         S: N2 OK [READ-WRITE] done
+         C: N3 IDLE
+         S: * 5 EXISTS
+         S: + idling
+         C: DONE
+         S: N3 OK Idle completed
+         C: N4 IDLE
+         S: + idling
+         S: * OK [ALERT] Quota warning
+         C: DONE
+         S: N4 OK Idle completed",
+    )
+    .await;
+    s.select(&MailboxName::inbox(), None).await.unwrap();
+    let started = std::time::Instant::now();
+    let end = s.idle(Duration::from_secs(60), std::future::pending()).await.unwrap();
+    assert_eq!(end, IdleEnd::Changes);
+    assert!(started.elapsed() < Duration::from_secs(2), "did not stall until timeout");
+    let events: Vec<_> = s.take_unsolicited().into_iter().map(|n| n.event).collect();
+    assert_eq!(events, vec![Unsolicited::Exists(5)]);
+
+    let end = s.idle(Duration::from_secs(60), std::future::pending()).await.unwrap();
+    assert_eq!(end, IdleEnd::Changes);
+    let events: Vec<_> = s.take_unsolicited().into_iter().map(|n| n.event).collect();
+    assert_eq!(events, vec![Unsolicited::Alert("Quota warning".into())]);
+    drop(s);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn select_preserves_alert_text_and_attributes_pre_closed_events_to_old_mailbox() {
+    let (mut s, task) = logged_in(
+        "C: N2 SELECT INBOX (CONDSTORE)
+         S: * 2 EXISTS
+         S: * OK [ALERT] Mailbox almost full
+         S: N2 OK [READ-WRITE] done
+         C: N3 SELECT Sent
+         S: * 1 EXPUNGE
+         S: * OK [CLOSED] Previous mailbox closed
+         S: * 4 EXISTS
+         S: * 2 EXPUNGE
+         S: N3 OK [READ-WRITE] done",
+    )
+    .await;
+    s.select(&MailboxName::inbox(), None).await.unwrap();
+    let notices = s.take_unsolicited();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].event, Unsolicited::Alert("Mailbox almost full".into()));
+
+    let sel = s.select(&MailboxName::new("Sent"), None).await.unwrap();
+    assert_eq!(sel.exists, 4);
+    let notices = s.take_unsolicited();
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert_eq!(notices[0].mailbox.as_ref().map(|m| m.name.as_str()), Some("INBOX"));
+    assert_eq!(notices[0].event, Unsolicited::Expunge(1));
+    assert_eq!(notices[1].mailbox.as_ref().map(|m| m.name.as_str()), Some("Sent"));
+    assert_eq!(notices[1].event, Unsolicited::Expunge(2));
+    drop(s);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn store_refuses_recent_and_fallback_move_refuses_open_range() {
+    let (c, task) = server(
+        "S: * PREAUTH [CAPABILITY IMAP4rev1 UIDPLUS] hi
+         C: N1 SELECT INBOX
+         S: N1 OK [READ-WRITE] done",
+    );
+    let mut s = Session::over(c, timeouts()).await.unwrap();
+    s.select(&MailboxName::inbox(), None).await.unwrap();
+    assert!(matches!(s.uid_store(&Uids::From(1), StoreOp::Add, &["\\Recent"], true, None).await, Err(ImapError::State(_))));
+    assert!(matches!(s.uid_move(&Uids::From(1), &MailboxName::new("Archive")).await, Err(ImapError::State(_))));
+    drop(s);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn giant_copyuid_range_does_not_exhaust_memory() {
+    let (mut s, task) = logged_in(
+        "C: N2 SELECT INBOX (CONDSTORE)
+         S: N2 OK [READ-WRITE] done
+         C: N3 UID COPY 1 Archive
+         S: N3 OK [COPYUID 7 1:4294967295 1:4294967295] copied",
+    )
+    .await;
+    s.select(&MailboxName::inbox(), None).await.unwrap();
+    let copied = s.uid_copy(&Uids::Set(UidSet::from_uids([1])), &MailboxName::new("Archive")).await.unwrap().unwrap();
+    assert!(copied.pairs.is_empty());
     drop(s);
     task.await.unwrap();
 }

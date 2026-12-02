@@ -380,7 +380,7 @@ async fn connect(w: &Shared, conn: Conn) -> Result<(Session, Option<Namespace>),
     if cfg.read_only {
         s.forbid_writes();
     }
-    let login = if oauth2 { s.login_oauth2(&cfg.imap.username, &password).await } else { s.login(&cfg.imap.username, password.expose()).await };
+    let login = if oauth2 { s.login_oauth2(&cfg.imap.username, &password).await } else { s.login(&cfg.imap.username, &password).await };
     let mut fresh = false;
     let login = match login {
         Ok(()) => Ok(()),

@@ -97,16 +97,29 @@ pub(crate) fn is_loopback(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Result of [`open`]: the stream, and for [`Security::Starttls`] the TLS
+/// connector already prepared (so `ca_file` is read and checked once before
+/// connecting, and reused when upgrading).
+pub(crate) struct Opened {
+    pub conn: Conn,
+    pub tls: Option<TlsConnector>,
+}
+
 /// Opens the TCP connection, and TLS on it for [`Security::Tls`].
-pub(crate) async fn open(spec: &ServerSpec, timeouts: &Timeouts) -> Result<Conn> {
+pub(crate) async fn open(spec: &ServerSpec, timeouts: &Timeouts) -> Result<Opened> {
     if spec.security == Security::None && !is_loopback(&spec.host) {
         // accounts.toml already refuses it; checked again here, since a
         // password must never travel in clear text over a network.
         return Err(ImapError::Tls(format!("clear text is only allowed to this machine, not to {}", spec.host)));
     }
+    // Building the verifier may read `ca_file` from disk: run off the async
+    // runtime so a slow filesystem does not stall other connections.
     let connector = match spec.security {
         Security::None => None,
-        _ => Some(connector(spec)?),
+        _ => {
+            let owned = spec.clone();
+            Some(tokio::task::spawn_blocking(move || connector(&owned)).await.map_err(|e| ImapError::Tls(e.to_string()))??)
+        }
     };
     let what = format!("{}:{}", spec.host, spec.port);
     let tcp = tokio::time::timeout(timeouts.connect, TcpStream::connect((spec.host.as_str(), spec.port)))
@@ -116,8 +129,9 @@ pub(crate) async fn open(spec: &ServerSpec, timeouts: &Timeouts) -> Result<Conn>
     // IMAP is a conversation of short lines: send each one at once.
     let _ = tcp.set_nodelay(true);
     match (spec.security, connector) {
-        (Security::Tls, Some(c)) => Ok(Conn::Tls(Box::new(handshake(&c, spec, tcp, timeouts).await?))),
-        _ => Ok(Conn::Plain(tcp)),
+        (Security::Tls, Some(c)) => Ok(Opened { conn: Conn::Tls(Box::new(handshake(&c, spec, tcp, timeouts).await?)), tls: None }),
+        (Security::Starttls, tls) => Ok(Opened { conn: Conn::Plain(tcp), tls }),
+        _ => Ok(Opened { conn: Conn::Plain(tcp), tls: None }),
     }
 }
 

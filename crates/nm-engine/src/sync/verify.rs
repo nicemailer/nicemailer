@@ -145,7 +145,7 @@ async fn login(s: &mut Session, spec: &AccountSpec, secrets: &dyn Secrets, oauth
     let user = &cfg.imap.username;
     if cfg.auth != AuthMethod::Oauth2 {
         let password = secrets::imap_password(secrets, &spec.key, cfg).map_err(|r| r.message(&spec.key, cfg))?;
-        return s.login(user, password.expose()).await.map_err(|e| e.to_string());
+        return s.login(user, &password).await.map_err(|e| e.to_string());
     }
     let token = oauth.access_token(&spec.key, cfg, secrets).await.map_err(|e| e.why().message())?;
     match s.login_oauth2(user, &token).await {

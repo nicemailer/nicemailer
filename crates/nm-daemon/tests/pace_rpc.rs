@@ -214,7 +214,7 @@ fn deliver(user: &str, id: &str) {
     rt.block_on(async {
         let spec = ServerSpec { host: "127.0.0.1".into(), port: DOVECOT_TLS, security: Security::Tls, ca_file: Some(ca()) };
         let mut s = Session::connect(&spec, Timeouts::default()).await.unwrap();
-        s.login(user, "nicemailer").await.unwrap();
+        s.login(user, &nm_core::secret::SecretString::new("nicemailer")).await.unwrap();
         let mail = format!(
             "From: Alice <alice@example.com>\r\nTo: {user}@example.com\r\nSubject: Mail {id}\r\nMessage-ID: <{id}@test.nicemailer>\r\n\
              Date: Thu, 05 Nov 2026 10:00:00 +0000\r\n\r\nBody of {id}.\r\n"

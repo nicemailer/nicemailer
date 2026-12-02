@@ -37,6 +37,33 @@ impl Command {
         Command { name, parts: vec![Part::Text(name.as_bytes().to_vec())] }
     }
 
+    /// An empty piece list, for building a sub-expression passed to
+    /// [`Command::group`].
+    pub fn empty(name: &'static str) -> Command {
+        Command { name, parts: Vec::new() }
+    }
+
+    /// Appends `inner` wrapped in `(...)` after a space, trimming the
+    /// leading space of the first piece inside the parentheses.
+    pub fn group(mut self, inner: Command) -> Command {
+        self.text(b" (");
+        let mut iter = inner.parts.into_iter();
+        if let Some(first) = iter.next() {
+            match first {
+                Part::Text(t) => self.text(t.strip_prefix(b" ").unwrap_or(&t)),
+                other => self.parts.push(other),
+            }
+        }
+        for part in iter {
+            match part {
+                Part::Text(t) => self.text(&t),
+                other => self.parts.push(other),
+            }
+        }
+        self.text(b")");
+        self
+    }
+
     /// Appends text as it is, after a space. Only for text written by
     /// NiceMailer itself (keywords, numbers, sets of UIDs), never for a
     /// value that comes from outside.
@@ -141,9 +168,11 @@ fn is_astring_char(b: u8) -> bool {
     (0x21..=0x7e).contains(&b) && !matches!(b, b'(' | b')' | b'{' | b'%' | b'*' | b'"' | b'\\')
 }
 
-/// `TEXT-CHAR` of a quoted string: 7-bit, no NUL, no CR or LF.
+/// Printable 7-bit ASCII: control characters (`0x01..=0x1f`, `0x7f`) are
+/// sent as literals instead of quoted strings, which satisfies both RFC
+/// 3501 and RFC 9051 and avoids servers that reject CTLs inside quotes.
 fn is_quoted_char(b: u8) -> bool {
-    (0x01..=0x7f).contains(&b) && b != b'\r' && b != b'\n'
+    (0x20..=0x7e).contains(&b)
 }
 
 /// The initial response of SASL `XOAUTH2` (the mechanism Microsoft
@@ -160,27 +189,11 @@ pub(crate) fn xoauth2(user: &str, token: &str) -> String {
     raw.extend_from_slice(b"auth=Bearer ");
     raw.extend_from_slice(token.as_bytes());
     raw.extend_from_slice(&[1, 1]);
-    base64(&raw)
+    nm_core::compose::base64(&raw)
 }
 
-/// Standard base64 (RFC 4648), with padding: the response of
-/// `AUTHENTICATE PLAIN`.
-pub(crate) fn base64(bytes: &[u8]) -> String {
-    const STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(STD[((n >> (18 - 6 * i)) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
+/// Standard base64 (RFC 4648), with padding: reused from `nm-core`.
+pub(crate) use nm_core::compose::base64;
 
 #[cfg(test)]
 mod tests {
@@ -218,6 +231,8 @@ mod tests {
         assert_eq!(c.parts[1], Part::Literal(b"alice\r\nA2 DELETE INBOX".to_vec()));
         let c = Command::new("X").string(&[b'a', 0, b'b']);
         assert!(matches!(c.parts[1], Part::Literal(_)), "NUL is not allowed in a quoted string");
+        let c = Command::new("X").string(&[b'a', 0x1b, b'b']);
+        assert!(matches!(c.parts[1], Part::Literal(_)), "control characters go as literals");
         let long = vec![b'a'; MAX_QUOTED + 1];
         assert!(matches!(Command::new("X").string(&long).parts[1], Part::Literal(_)));
     }

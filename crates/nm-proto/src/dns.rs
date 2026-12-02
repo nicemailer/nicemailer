@@ -46,6 +46,12 @@ const ATTEMPTS: usize = 2;
 /// says so.
 pub async fn mx(domain: &str) -> Result<Vec<Mx>, DnsError> {
     let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    if domain.is_empty() || domain.starts_with('.') || domain.contains("..") {
+        return Err(DnsError::NoDomain(domain));
+    }
+    if !domain.is_ascii() {
+        return Err(DnsError::Lookup { domain, reason: "internationalized domain names must be punycode-encoded".into() });
+    }
     let mut builder = TokioResolver::builder_tokio().map_err(|e| DnsError::Config(e.to_string()))?;
     builder.options_mut().timeout = TIMEOUT;
     builder.options_mut().attempts = ATTEMPTS;
@@ -107,5 +113,13 @@ mod tests {
     fn the_null_mx_is_dropped_and_names_are_normalized() {
         assert_eq!(host_name("ASPMX.L.Google.com."), "aspmx.l.google.com");
         assert_eq!(sorted(vec![mx(0, &host_name("."))].into_iter()), vec![]);
+    }
+
+    #[tokio::test]
+    async fn empty_dot_and_non_ascii_domains_are_rejected_without_lookup() {
+        for bad in ["", "   ", ".", "..", ".example.com", "a..b.example"] {
+            assert!(matches!(super::mx(bad).await, Err(DnsError::NoDomain(_))), "{bad:?}");
+        }
+        assert!(matches!(super::mx("müller.example").await, Err(DnsError::Lookup { .. })));
     }
 }

@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use nm_core::secret::SecretString;
 use nm_proto::imap::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -45,7 +46,7 @@ fn new_user() -> String {
 /// A session over TLS, logged in as `user`, sync extensions on.
 async fn open(server: Server, user: &str) -> Session {
     let mut s = Session::connect(&spec(server, Security::Tls), Timeouts::default()).await.unwrap();
-    s.login(user, "nicemailer").await.unwrap();
+    s.login(user, &SecretString::new("nicemailer")).await.unwrap();
     s.enable_sync().await.unwrap();
     s
 }
@@ -73,7 +74,7 @@ async fn tls_and_starttls_on_both_servers() {
         for security in [Security::Tls, Security::Starttls] {
             let mut s = Session::connect(&spec(server, security), Timeouts::default()).await.unwrap();
             assert!(s.is_tls(), "{server:?} {security:?}");
-            s.login(&new_user(), "nicemailer").await.unwrap();
+            s.login(&new_user(), &SecretString::new("nicemailer")).await.unwrap();
             assert!(s.capabilities().has("IMAP4REV1"));
             if server == Server::Full {
                 // The extensions of the authenticated state are only known
@@ -98,7 +99,7 @@ async fn tls_and_starttls_on_both_servers() {
 async fn a_wrong_password_is_refused() {
     for server in BOTH {
         let mut s = Session::connect(&spec(server, Security::Tls), Timeouts::default()).await.unwrap();
-        let err = s.login(&new_user(), "not-the-password").await.unwrap_err();
+        let err = s.login(&new_user(), &SecretString::new("not-the-password")).await.unwrap_err();
         assert!(matches!(err, ImapError::AuthFailed(_)), "{err:?}");
         assert!(!err.to_string().contains("not-the-password"));
     }
@@ -448,7 +449,7 @@ async fn a_network_cut_during_a_body_closes_the_session_and_a_new_one_works() {
     let port = cutting_proxy(300_000).await;
     let spec = ServerSpec { host: "127.0.0.1".into(), port, security: Security::Tls, ca_file: Some(ca()) };
     let mut s = Session::connect(&spec, Timeouts::default()).await.unwrap();
-    s.login(&user, "nicemailer").await.unwrap();
+    s.login(&user, &SecretString::new("nicemailer")).await.unwrap();
     s.select(&MailboxName::inbox(), None).await.unwrap();
     let mut got = 0;
     let err = s.fetch_body(uid, big.len() as u32, &mut |b: &[u8]| -> std::result::Result<(), ()> {

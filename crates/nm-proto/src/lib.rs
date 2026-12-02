@@ -5,9 +5,8 @@
 //! - `smtp`: the SMTP client, to send a mail (`reponse.md`);
 //! - `unsubscribe`: the one-click unsubscribe of RFC 8058.
 //!
-//! OAuth2 will join them. This crate knows nothing of the
-//! database: it talks to servers, and `nm-engine` and `nm-daemon` decide
-//! what to do with the answers.
+//! This crate knows nothing of the database: it talks to servers, and
+//! `nm-engine` and `nm-daemon` decide what to do with the answers.
 
 pub mod dns;
 pub mod imap;
