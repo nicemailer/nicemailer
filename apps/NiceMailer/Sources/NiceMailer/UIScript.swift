@@ -662,7 +662,17 @@ private final class Runner {
             }
             // `right`: near the right edge rather than in the middle, where
             // a row of a settings form has its control (a checkbox).
-            if words.contains("right"), let f = frame(target) { point.x = f.maxX - 10 }
+            // Vertically, at the height of the label's first line: macOS
+            // aligns the switch of a toggle with it, so a label wrapped on
+            // two lines (a narrower window) puts the switch above the
+            // row's middle, where a click in the middle would miss it. The
+            // frames are in AppKit's window coordinates (`record`), whose
+            // origin is the bottom-left corner: the top of the row is
+            // `maxY`. A one-line row is clicked in its middle, as before.
+            if words.contains("right"), let f = frame(target) {
+                point.x = f.maxX - 10
+                point.y = f.maxY - min(f.height / 2, 11)
+            }
             click(at: point, modifiers: mods, count: 1)
             if command == "dblclick" {
                 try? await Task.sleep(for: .milliseconds(50))
