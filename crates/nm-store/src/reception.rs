@@ -217,12 +217,34 @@ fn screen(
         Ok(())
     };
     // The user's own mail (a copy to oneself): it stays, and brings no
-    // conversation back from Todo or Waiting (`dossiers.md`).
-    let from_own = match &a.headers.from {
+    // conversation back from Todo or Waiting (`dossiers.md`), unless it
+    // explicitly failed authentication (self-spoofing), in which case it is
+    // quarantined as suspect. Multiple `From` headers never bypass screening.
+    let from_own = match a.headers.from.as_ref().filter(|_| a.headers.from_count == 1) {
         Some(f) => is_own(tx, rc.own, &f.addr)?,
         None => false,
     };
     if from_own {
+        if verdict == AuthResult::Fail {
+            if !rc.dry_run {
+                tx.prepare_cached("UPDATE message SET auth_suspect = 1 WHERE id = ?1")?.execute([message_id])?;
+            }
+            let to = folder_of_role(tx, account_id, FolderRole::Quarantine)?;
+            audit(
+                tx,
+                json!({"folder": "quarantine", "rule": "self", "verdict": verdict.as_str(), "suspect": true,
+                       "folder_missing": to.is_none(), "dry_run": rc.dry_run}),
+            )?;
+            if rc.dry_run {
+                return Ok(inbox);
+            }
+            if let Some(to) = to {
+                let thread = thread_of(tx, message_id)?;
+                move_message(tx, message_id, thread, inbox, to, Source::Core, &json!({"reason": "screen"}), changes, threads)?;
+                return Ok(to);
+            }
+            return Ok(inbox);
+        }
         audit(tx, json!({"folder": "inbox", "rule": "self", "verdict": verdict.as_str(), "dry_run": rc.dry_run}))?;
         return Ok(inbox);
     }
@@ -249,7 +271,12 @@ fn screen(
             Ok(to)
         }
         _ => {
-            if let Some(t) = thread {
+            // Only return a Todo/Waiting conversation when the mail was truly
+            // routed to Inbox, not when a target folder (e.g. Quarantine) was
+            // missing and the mail stayed in Inbox by fallback.
+            if r.target == FolderRole::Inbox
+                && let Some(t) = thread
+            {
                 return_conversation(tx, account_id, t, message_id, inbox, changes, threads)?;
             }
             Ok(inbox)
@@ -280,8 +307,12 @@ fn return_conversation(
     for (id, folder, role) in waiting {
         move_message(tx, id, Some(thread), folder, inbox, Source::Core, &json!({"reason": "returned", "message_id": received}), changes, threads)?;
         let mark = if role == "todo" { WAS_TODO } else { WAS_WAITING };
-        tx.prepare_cached("INSERT OR IGNORE INTO message_keyword (message_id, keyword) VALUES (?1, ?2)")?.execute(params![id, mark])?;
-        crate::spool::enqueue_flag(tx, id, mark, true, Source::Core.as_str(), changes)?;
+        let inserted = tx
+            .prepare_cached("INSERT OR IGNORE INTO message_keyword (message_id, keyword) VALUES (?1, ?2)")?
+            .execute(params![id, mark])?;
+        if inserted > 0 {
+            crate::spool::enqueue_flag(tx, id, mark, true, Source::Core.as_str(), changes)?;
+        }
     }
     Ok(())
 }

@@ -697,7 +697,7 @@ fn a_copy_deleted_elsewhere_takes_the_draft_unless_changed_here() {
     e.close(d.id);
     let a = e.s.draft_work_claim(e.acc).unwrap()[0].action_id();
     e.s.draft_appended(a, Some(5)).unwrap();
-    e.s.finish_folder(drafts, &[], &BTreeSet::from([5]), state.clone(), false).unwrap();
+    e.s.finish_folder(drafts, &[], &BTreeSet::from([5]), state, false).unwrap();
     assert_eq!(e.int("SELECT count(*) FROM draft"), 0);
     assert_eq!(e.int("SELECT count(*) FROM audit_log WHERE action = 'draft_removed'"), 1);
     // Changed here since: the text is kept, and goes back at its closing.

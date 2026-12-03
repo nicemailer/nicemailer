@@ -2271,7 +2271,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                 // machine, the server is taken to have accepted.
                 let fake = std::env::var_os("NICEMAILER_FAKE_NETWORK").is_some();
                 let sent = tokio::task::spawn_blocking(move || {
-                    if fake { Ok(()) } else { nm_proto::unsubscribe::one_click(&url, true) }
+                    if fake { Ok(()) } else { nm_proto::unsubscribe::one_click(&url) }
                 })
                 .await
                 .map_err(|e| RpcError::internal(e))?;

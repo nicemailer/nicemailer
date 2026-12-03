@@ -29,8 +29,15 @@ How to write it:
 
 ### Fixed
 
+- **Sending:** Large mails with attachments no longer time out over a slow upload connection, and SMTP servers advertising `AUTH=` (such as `AUTH=PLAIN LOGIN`) or internationalized addresses (`SMTPUTF8`) are now handled properly.
+- **Sync:** New mail arriving at the exact moment `IDLE` starts is now picked up at once instead of waiting for the next renewal, concurrent flag updates no longer drop a body being downloaded, and an unavailable message (`NIL`) is no longer saved truncated.
+- **Unsubscribe:** One-click unsubscribe now refuses unsafe local/private addresses and redirects that drop the one-click request (falling back to the browser instead), and reports errors in English rather than hard-coded French.
 - **Reader:** A notice a company sends you twice, word for word but for a name or a date (the same bank statement for each of your companies), is no longer taken for a signature: the reader shows it in full, where only its first line was left.
 - **Reader:** A wide newsletter whose CSS forces `html { width: 100% !important }` (600–640 px templates) now also fits the HTML view, instead of clipping on the right with a horizontal scrollbar.
+- **Reader:** Stronger HTML/CSS and tracking-pixel filtering blocks `position: -webkit-sticky`, obfuscated remote image URLs and quoted-attribute link spoofing, preserves non-image inline parts in the attachment list, and avoids crashes on malformed encoded headers, unclosed UTF-8 tags or extreme list numbering.
+- **Security:** Incoming messages that claim to come from one of your own addresses now go through DMARC/DKIM authentication and are quarantined when authentication fails, instead of bypassing screening; attachment names also strip Unicode bidirectional override characters.
+- **Search & Lists:** Full-text search now honours `-word` exclusions (including on privately titled conversations), pagination no longer emits empty trailing pages in History or panics on zero limits, and contact, file and tag listings are faster with new database indexes.
+- **Sync & Drafts:** Moving, flagging or deleting messages and drafts while actions are queued in the spool now keeps pending actions consistent, avoids dropping drafts during sync, preserves `undo` cleanly for first-time screening decisions, and uses safer atomic backups on schema upgrades.
 
 ### Removed
 

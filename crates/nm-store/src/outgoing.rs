@@ -48,6 +48,9 @@ pub const OUTGOING_DIR: &str = "outgoing.noindex";
 /// Directory where the app puts the files to attach.
 pub const INCOMING_DIR: &str = "incoming.noindex";
 
+/// Maximum size of a staged outgoing file accepted by [`OutgoingStore::take`].
+const MAX_OUTGOING_BYTES: u64 = 256 << 20;
+
 /// Handle on the two directories. Cheap to clone: two paths.
 #[derive(Debug, Clone)]
 pub struct OutgoingStore {
@@ -61,7 +64,8 @@ impl OutgoingStore {
     pub fn open(data_dir: &Path) -> io::Result<OutgoingStore> {
         let root = data_dir.join(OUTGOING_DIR);
         let incoming = data_dir.join(INCOMING_DIR);
-        for dir in [&root, &incoming] {
+        let tmp = root.join(".tmp");
+        for dir in [&root, &incoming, &tmp] {
             fs::create_dir_all(dir)?;
             fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
         }
@@ -96,19 +100,62 @@ impl OutgoingStore {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("not a staged file name: {staged:?}")));
         }
         let src = self.incoming.join(staged);
-        let meta = fs::symlink_metadata(&src)?;
-        if !meta.file_type().is_file() {
+        // Open once with `O_NOFOLLOW` so a symlink cannot be swapped in
+        // between a metadata check and reading/moving the file.
+        let mut f = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&src)?;
+        if !f.metadata()?.file_type().is_file() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "the staged file is not a plain file"));
         }
-        let (hash, size) = hash_file(&src)?;
+        // Copy and hash in a single streaming pass into our private `.tmp/`
+        // directory (mode 0400) so concurrent writers cannot mutate the bytes
+        // after hashing.
+        let tmp = self.tmp_path("t");
+        let copy_res = (|| -> io::Result<(Hash, u64)> {
+            let mut out = OpenOptions::new().write(true).create_new(true).mode(0o400).open(&tmp)?;
+            let mut hasher = Sha256::new();
+            let mut buf = vec![0u8; 1 << 20];
+            let mut size = 0u64;
+            loop {
+                let n = f.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                size = size.saturating_add(n as u64);
+                if size > MAX_OUTGOING_BYTES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("staged file exceeds {} MiB limit", MAX_OUTGOING_BYTES >> 20),
+                    ));
+                }
+                hasher.update(&buf[..n]);
+                out.write_all(&buf[..n])?;
+            }
+            out.sync_all()?;
+            Ok((hasher.finalize().into(), size))
+        })();
+        let (hash, size) = match copy_res {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+        };
         let dest = self.path(&hash);
         if dest.exists() {
-            fs::remove_file(&src)?;
+            let _ = fs::remove_file(&tmp);
         } else {
             self.make_parent(&dest)?;
-            fs::rename(&src, &dest)?;
-            fs::set_permissions(&dest, fs::Permissions::from_mode(0o400))?;
+            if let Err(e) = fs::rename(&tmp, &dest) {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+            if let Some(parent) = dest.parent()
+                && let Ok(dir) = File::open(parent)
+            {
+                let _ = dir.sync_all();
+            }
         }
+        let _ = fs::remove_file(&src);
         // Now, for the garbage collector's grace delay: a copy keeps the
         // date of the user's file, which may be old.
         touch(&dest);
@@ -124,13 +171,19 @@ impl OutgoingStore {
             return Ok(hash);
         }
         self.make_parent(&dest)?;
-        // Written aside, then renamed: the file is complete or absent.
-        let tmp = self.incoming.join(format!("w-{:016x}{:016x}", rand::random::<u64>(), rand::random::<u64>()));
+        // Written aside in `.tmp/`, then renamed: the file is complete or absent.
+        let tmp = self.tmp_path("w");
         let result = (|| {
             let mut f = OpenOptions::new().write(true).create_new(true).mode(0o400).open(&tmp)?;
             f.write_all(bytes)?;
             f.sync_all()?;
-            fs::rename(&tmp, &dest)
+            fs::rename(&tmp, &dest)?;
+            if let Some(parent) = dest.parent()
+                && let Ok(dir) = File::open(parent)
+            {
+                let _ = dir.sync_all();
+            }
+            Ok(())
         })();
         if result.is_err() {
             let _ = fs::remove_file(&tmp);
@@ -139,7 +192,12 @@ impl OutgoingStore {
     }
 
     pub fn read(&self, hash: &Hash) -> io::Result<Vec<u8>> {
-        fs::read(self.path(hash))
+        let bytes = fs::read(self.path(hash))?;
+        let got: Hash = Sha256::digest(&bytes).into();
+        if &got != hash {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("corrupt outgoing file: {}", hex(hash))));
+        }
+        Ok(bytes)
     }
 
     /// Deletes the file of `hash`, if it is there.
@@ -153,11 +211,20 @@ impl OutgoingStore {
         stale(&self.incoming, age)
     }
 
+    /// Stale temporary files inside `outgoing.noindex/.tmp` older than `age`.
+    pub(crate) fn stale_tmp(&self, age: Duration) -> Vec<PathBuf> {
+        stale(&self.root.join(".tmp"), age)
+    }
+
     /// Every file kept, with its hash: for the garbage collector's sweep.
     pub fn kept(&self) -> Vec<(Hash, PathBuf)> {
         let mut out = Vec::new();
         let Ok(dirs) = fs::read_dir(&self.root) else { return out };
         for d in dirs.flatten() {
+            let name = d.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                continue;
+            }
             let Ok(files) = fs::read_dir(d.path()) else { continue };
             for f in files.flatten() {
                 let name = f.file_name();
@@ -169,6 +236,10 @@ impl OutgoingStore {
         out
     }
 
+    fn tmp_path(&self, prefix: &str) -> PathBuf {
+        self.root.join(".tmp").join(format!("{prefix}-{:016x}{:016x}", rand::random::<u64>(), rand::random::<u64>()))
+    }
+
     fn make_parent(&self, path: &Path) -> io::Result<()> {
         if let Some(dir) = path.parent()
             && !dir.exists()
@@ -178,23 +249,6 @@ impl OutgoingStore {
         }
         Ok(())
     }
-}
-
-/// SHA-256 and size of a file, read in pieces of 1 MB.
-fn hash_file(path: &Path) -> io::Result<(Hash, u64)> {
-    let mut f = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    let mut size = 0u64;
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        size += n as u64;
-    }
-    Ok((hasher.finalize().into(), size))
 }
 
 /// Sets the modification date of a file to now (read-only files too: the
@@ -210,21 +264,14 @@ fn stale(dir: &Path, age: Duration) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
     entries
         .flatten()
-        .filter(|e| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).unwrap_or_default() >= age))
+        .filter(|e| fs::symlink_metadata(e.path()).and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).unwrap_or_default() >= age))
         .map(|e| e.path())
         .collect()
 }
 
-/// A hash from its 64 hexadecimal digits.
+/// A hash from its 64 lowercase hexadecimal digits.
 pub fn parse_hex(s: &str) -> Option<Hash> {
-    if s.len() != 64 {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (i, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
-    }
-    Some(out)
+    crate::raw::parse_hex(s)
 }
 
 #[cfg(test)]

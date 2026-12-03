@@ -52,7 +52,8 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             19 => to_20(&tx)?,
             20 => to_21(&tx)?,
             21 => to_22(&tx)?,
-            _ => unreachable!("aucune migration depuis la version {version}"),
+            22 => to_23(&tx)?,
+            _ => unreachable!("no migration from schema version {version}"),
         }
         version += 1;
         // `PRAGMA user_version` takes no bound parameter: the number is
@@ -580,6 +581,41 @@ fn to_21(conn: &Connection) -> Result<()> {
 fn to_22(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "ALTER TABLE account ADD COLUMN correspondents_accepted INTEGER NOT NULL DEFAULT 0 CHECK (correspondents_accepted IN (0,1));",
+    )?;
+    Ok(())
+}
+
+/// Version 23:
+/// - `message_keyword.keyword` uses `COLLATE NOCASE`, matching `tag.keyword`
+///   and RFC 3501 case-insensitive keywords, so every tag filter, count and
+///   deletion agrees regardless of server casing. Existing case-differing
+///   duplicates are collapsed via `INSERT OR IGNORE`.
+/// - Partial and composite indexes for large mailboxes:
+///   `idx_message_from_date` (latest sender bodies for signature folding),
+///   `idx_message_body_pending` (missing body queue and sync status),
+///   `idx_pending_action_active` (active send/outgoing lookups), and
+///   `idx_ai_suggestion_pending` (pending AI suggestions per thread).
+fn to_23(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE message_keyword_new (
+             message_id  INTEGER NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+             keyword     TEXT NOT NULL COLLATE NOCASE,
+             PRIMARY KEY (message_id, keyword)
+         ) STRICT, WITHOUT ROWID;
+         INSERT OR IGNORE INTO message_keyword_new (message_id, keyword)
+             SELECT message_id, keyword FROM message_keyword;
+         DROP TABLE message_keyword;
+         ALTER TABLE message_keyword_new RENAME TO message_keyword;
+         CREATE INDEX idx_message_keyword_kw ON message_keyword (keyword, message_id);
+
+         CREATE INDEX IF NOT EXISTS idx_message_from_date
+             ON message (from_address_id, date_received) WHERE from_address_id IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_message_body_pending
+             ON message (account_id, folder_id, date_received) WHERE body_state = 0;
+         CREATE INDEX IF NOT EXISTS idx_pending_action_active
+             ON pending_action (kind, id) WHERE state IN ('queued','running');
+         CREATE INDEX IF NOT EXISTS idx_ai_suggestion_pending
+             ON ai_suggestion (thread_id, run_id) WHERE decision IS NULL;",
     )?;
     Ok(())
 }

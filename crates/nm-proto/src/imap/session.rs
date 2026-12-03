@@ -31,14 +31,16 @@
 //! its end, so the next one is read correctly. The command it belongs to
 //! ends with [`ImapError::Malformed`], since its result may lack something.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::time::Duration;
 
 use imap_codec::fragmentizer::{DecodeMessageError, Fragmentizer};
 use imap_codec::imap_types::response::GreetingKind;
 use imap_codec::{GreetingCodec, ResponseCodec};
+use nm_core::secret::SecretString;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_rustls::TlsConnector;
 
 use super::convert::{self, Data_, Done, Kind, Resp, RespCode};
 use super::encode::{self, Command, Part};
@@ -135,14 +137,14 @@ impl Session {
     /// the capabilities announced before are then forgotten (RFC 3501,
     /// 6.2.1), since anyone on the network could have changed them.
     pub async fn connect(spec: &ServerSpec, timeouts: Timeouts) -> Result<Session> {
-        let conn = transport::open(spec, &timeouts).await?;
-        let mut s = Session::new(conn, timeouts);
+        let opened = transport::open(spec, &timeouts).await?;
+        let mut s = Session::new(opened.conn, timeouts);
         if s.trace_id != 0 {
             s.trace_label = format!("{}:{}", spec.host, spec.port);
         }
         s.greeting().await?;
         if spec.security == Security::Starttls {
-            s.starttls(spec).await?;
+            s.starttls(spec, opened.tls).await?;
         }
         if s.caps.0.is_empty() {
             s.capability().await?;
@@ -405,6 +407,7 @@ impl Session {
     }
 
     async fn run_inner(&mut self, cmd: Command, sasl: bool) -> Result<Reply> {
+        self.trace_mute = false;
         if self.conn.is_none() {
             return Err(ImapError::Closed);
         }
@@ -550,14 +553,26 @@ impl Session {
     /// Keeps what the server reported on its own: the untagged responses a
     /// command did not take.
     fn absorb(&mut self, untagged: Vec<Untagged>) {
+        let mailbox = self.selected().map(|(m, _)| m.clone());
+        self.absorb_for(mailbox, untagged);
+    }
+
+    /// Keeps untagged responses attributing them to `mailbox` (used by
+    /// `SELECT`/`EXAMINE` around `[CLOSED]`, RFC 7162, 3.2.11).
+    fn absorb_for(&mut self, mailbox: Option<MailboxName>, untagged: Vec<Untagged>) {
         for u in untagged {
-            self.absorb_one(u);
+            self.absorb_one_for(&mailbox, u);
         }
     }
 
     /// Keeps one untagged response if it reports something; returns whether
     /// it did (for IDLE).
     fn absorb_one(&mut self, u: Untagged) -> bool {
+        let mailbox = self.selected().map(|(m, _)| m.clone());
+        self.absorb_one_for(&mailbox, u)
+    }
+
+    fn absorb_one_for(&mut self, mailbox: &Option<MailboxName>, u: Untagged) -> bool {
         let event = match u {
             Untagged::Data(Data_::Exists(n)) => Unsolicited::Exists(n),
             Untagged::Data(Data_::Expunge(n)) => Unsolicited::Expunge(n),
@@ -571,8 +586,7 @@ impl Session {
             Untagged::Status(Done { code: Some(RespCode::Alert), text, .. }) => Unsolicited::Alert(text),
             _ => return false,
         };
-        let mailbox = self.selected().map(|(m, _)| m.clone());
-        self.notices.push_back(Notice { mailbox, event });
+        self.notices.push_back(Notice { mailbox: mailbox.clone(), event });
         true
     }
 
@@ -610,7 +624,7 @@ impl Session {
     // Connection and login
     // ---------------------------------------------------------------------
 
-    async fn starttls(&mut self, spec: &ServerSpec) -> Result<()> {
+    async fn starttls(&mut self, spec: &ServerSpec, tls_connector: Option<TlsConnector>) -> Result<()> {
         if self.state != State::NotAuthenticated {
             // PREAUTH over clear text: the server logged us in before any
             // protection; going on would be clear text.
@@ -622,14 +636,18 @@ impl Session {
         }
         // Bytes already received after the OK were sent in clear text and
         // would be read as if protected (the "STARTTLS injection" of
-        // CVE-2011-0411 and its kin): refuse them.
-        if self.frag.progress().is_some() || !self.frag.message_bytes().is_empty() {
+        // CVE-2011-0411 and its kin): refuse them, even a partial line
+        // without CRLF.
+        if has_trailing_bytes(&mut self.frag) {
             return Err(self.fail(ImapError::Tls("the server sent data right after STARTTLS".into())));
         }
         let Some(Conn::Plain(tcp)) = self.conn.take() else {
             return Err(ImapError::Tls("STARTTLS on a connection that is not plain TCP".into()));
         };
-        let connector = transport::connector(spec)?;
+        let connector = match tls_connector {
+            Some(c) => c,
+            None => transport::connector(spec)?,
+        };
         let tls = transport::handshake(&connector, spec, tcp, &self.timeouts).await?;
         self.conn = Some(Conn::Tls(Box::new(tls)));
         self.frag = Fragmentizer::new(MAX_RESPONSE);
@@ -659,18 +677,22 @@ impl Session {
     ///
     /// The password is only written to the connection, never into an error
     /// or a log.
-    pub async fn login(&mut self, username: &str, password: &str) -> Result<()> {
+    pub async fn login(&mut self, username: &str, password: &SecretString) -> Result<()> {
         match self.state {
             State::NotAuthenticated => {}
             // PREAUTH: already logged in by the server.
             _ => return Ok(()),
         }
+        let password = password.expose();
         if !self.is_tls() && !matches!(self.conn, Some(Conn::Other(_))) && self.caps.has("LOGINDISABLED") && !self.caps.has("AUTH=PLAIN") {
             return Err(ImapError::Unsupported("a login over this connection (LOGINDISABLED)"));
         }
         let cmd = if self.caps.has("AUTH=PLAIN") {
             // RFC 4616: authorization id (empty), user, password, separated
-            // by NUL bytes.
+            // by NUL bytes (so NUL cannot appear in either field).
+            if username.contains('\0') || password.contains('\0') {
+                return Err(ImapError::State("NUL byte in credentials"));
+            }
             let mut plain = Vec::with_capacity(username.len() + password.len() + 2);
             plain.push(0);
             plain.extend_from_slice(username.as_bytes());
@@ -697,7 +719,7 @@ impl Session {
     /// connection), and never written into an error or a log. The
     /// capabilities are read again after the login, as in
     /// [`Session::login`].
-    pub async fn login_oauth2(&mut self, username: &str, token: &nm_core::secret::SecretString) -> Result<()> {
+    pub async fn login_oauth2(&mut self, username: &str, token: &SecretString) -> Result<()> {
         match self.state {
             State::NotAuthenticated => {}
             // PREAUTH: already logged in by the server.
@@ -708,6 +730,11 @@ impl Session {
         }
         if !self.is_tls() && !matches!(self.conn, Some(Conn::Other(_))) {
             return Err(ImapError::Tls("refusing to send an OAuth2 token over a connection without TLS".into()));
+        }
+        if username.bytes().any(|b| b == 1 || b == b'\r' || b == b'\n')
+            || token.expose().bytes().any(|b| b == 1 || b == b'\r' || b == b'\n')
+        {
+            return Err(ImapError::State("invalid character in XOAUTH2 credentials"));
         }
         let b64 = encode::xoauth2(username, token.expose());
         let cmd = if self.caps.has("SASL-IR") {
@@ -884,9 +911,11 @@ impl Session {
             }
         }
         self.absorb(rest);
+        let index: HashMap<Vec<u8>, usize> =
+            entries.iter().enumerate().map(|(i, (e, _))| (mailbox_key(&e.name), i)).collect();
         for (m, s) in statuses {
-            if let Some(entry) = entries.iter_mut().find(|(e, _)| e.name.raw == m.raw) {
-                entry.1 = Some(s);
+            if let Some(&i) = index.get(&mailbox_key(&m)) {
+                entries[i].1 = Some(s);
             }
         }
         Ok(entries)
@@ -948,8 +977,9 @@ impl Session {
         self.need_auth()?;
         let mut cmd = Command::new(name).astring(&mailbox.raw);
         let mut condstore_param = false;
+        let using_qresync = matches!(qresync, Some(q) if self.qresync() && q.uid_validity != 0);
         match qresync {
-            Some(q) if self.qresync() => {
+            Some(q) if using_qresync => {
                 let mut p = format!("(QRESYNC ({} {}", q.uid_validity, q.modseq.max(1));
                 if let Some(known) = q.known_uids.as_ref().filter(|k| !k.is_empty() && k.to_string().len() <= MAX_SET_LEN) {
                     p.push_str(&format!(" {known}"));
@@ -965,12 +995,22 @@ impl Session {
             }
             _ => {}
         }
+        let prev_mailbox = self.selected().map(|(m, _)| m.clone());
         // Whatever the outcome, the previous mailbox is no longer selected
         // (RFC 3501, 6.3.1: a failed SELECT leaves none).
         self.state = State::Authenticated;
-        let (done, untagged) = self.exec(cmd).await?;
+        let (done, mut untagged) = self.exec(cmd).await?;
         if condstore_param {
             self.enabled.insert("CONDSTORE".into());
+        }
+        // RFC 7162, 3.2.11: when switching mailboxes under QRESYNC, `[CLOSED]`
+        // separates untagged responses of the old mailbox from those of the
+        // mailbox now being opened.
+        if let Some(idx) = untagged.iter().position(|u| matches!(u, Untagged::Status(Done { code: Some(RespCode::Closed), .. }))) {
+            let after = untagged.split_off(idx + 1);
+            untagged.pop();
+            self.absorb_for(prev_mailbox, untagged);
+            untagged = after;
         }
         let mut sel = Selected::default();
         let mut vanished: Vec<(u32, u32)> = Vec::new();
@@ -980,16 +1020,15 @@ impl Session {
                 Untagged::Data(Data_::Exists(n)) => sel.exists = n,
                 Untagged::Data(Data_::Flags(f)) => sel.flags = f,
                 Untagged::Data(Data_::Vanished { earlier: true, uids }) => vanished.extend_from_slice(uids.ranges()),
-                Untagged::Data(Data_::Fetch(f)) if qresync.is_some() && f.uid.is_some() => sel.changed.push(f),
-                Untagged::Status(Done { code: Some(c), .. }) => match c {
+                Untagged::Data(Data_::Fetch(f)) if using_qresync && f.uid.is_some() => sel.changed.push(f),
+                Untagged::Status(Done { kind, code: Some(c), text }) => match c {
                     RespCode::UidValidity(n) => sel.uid_validity = Some(n),
                     RespCode::UidNext(n) => sel.uid_next = Some(n),
                     RespCode::HighestModSeq(n) => sel.highest_modseq = Some(n),
                     RespCode::NoModSeq => sel.no_modseq = true,
                     RespCode::PermanentFlags(f) => sel.permanent_flags = f,
-                    // [CLOSED]: the previous mailbox is closed (QRESYNC).
                     RespCode::Closed | RespCode::Other(_) | RespCode::ReadOnly | RespCode::ReadWrite => {}
-                    other => rest.push(Untagged::Status(Done { kind: Kind::Ok, code: Some(other), text: String::new() })),
+                    other => rest.push(Untagged::Status(Done { kind, code: Some(other), text })),
                 },
                 other => rest.push(other),
             }
@@ -1101,19 +1140,28 @@ impl Session {
         let one = Uids::Set(UidSet::from_uids([uid]));
         if size <= WHOLE_BODY_MAX {
             let items = FetchItems { body: Some(BodyRange::Whole), ..FetchItems::default() };
-            let got = self.uid_fetch(&one, &items).await?;
-            let Some(body) = got.into_iter().find(|f| f.uid == Some(uid)).and_then(|f| f.body) else { return Ok(Ok(None)) };
-            if let Err(e) = sink(&body) {
-                return Ok(Err(e));
+            match self.uid_fetch(&one, &items).await {
+                Ok(got) => {
+                    let Some(body) = self.take_body(uid, got) else { return Ok(Ok(None)) };
+                    if let Err(e) = sink(&body) {
+                        return Ok(Err(e));
+                    }
+                    return Ok(Ok(Some(body.len() as u64)));
+                }
+                // Some servers under-report RFC822.SIZE: if a whole fetch hit
+                // MAX_RESPONSE, the session is still usable (not fatal), so
+                // fall back to chunked fetches.
+                Err(ImapError::Malformed { detail, .. }) if detail.contains("larger than") => {}
+                Err(e) => return Err(e),
             }
-            return Ok(Ok(Some(body.len() as u64)));
         }
         let mut offset: u32 = 0;
         loop {
             let items = FetchItems { body: Some(BodyRange::Partial { offset, len: BODY_CHUNK }), ..FetchItems::default() };
             let got = self.uid_fetch(&one, &items).await?;
-            let Some(piece) = got.into_iter().find(|f| f.uid == Some(uid)).and_then(|f| f.body) else {
-                // Gone in the middle: what was written is incomplete.
+            let Some(piece) = self.take_body(uid, got) else {
+                // Gone in the middle (or server answered NIL): what was
+                // written is incomplete.
                 return Ok(Ok(None));
             };
             if !piece.is_empty()
@@ -1131,25 +1179,47 @@ impl Session {
         }
     }
 
-    /// `UID SEARCH`: the UIDs matching, sorted.
-    pub async fn uid_search(&mut self, key: &SearchKey) -> Result<Vec<u32>> {
-        self.need_selected()?;
-        let utf8 = search_needs_utf8(key);
-        let mut cmd = Command::new("UID SEARCH");
-        if utf8 {
-            cmd = cmd.raw("CHARSET UTF-8");
-        }
-        cmd = push_key(cmd, key);
-        let (_, untagged) = self.exec(cmd).await?;
-        let mut found = Vec::new();
-        let mut rest = Vec::new();
-        for u in untagged {
-            match u {
-                Untagged::Data(Data_::Search(ids)) => found.extend(ids),
-                other => rest.push(other),
+    /// Picks the body for `uid` out of `got`, keeping any other `FETCH`
+    /// responses (such as an unsolicited flag update for `uid` or another
+    /// message) in the notice queue so nothing is dropped.
+    fn take_body(&mut self, uid: u32, got: Vec<Fetched>) -> Option<Vec<u8>> {
+        let mut body = None;
+        let mailbox = self.selected().map(|(m, _)| m.clone());
+        for mut f in got {
+            if body.is_none() && f.uid == Some(uid) && f.body.is_some() {
+                body = f.body.take();
+                if f.flags.is_some() {
+                    self.notices.push_back(Notice { mailbox: mailbox.clone(), event: Unsolicited::Fetch(f) });
+                }
+            } else {
+                self.notices.push_back(Notice { mailbox: mailbox.clone(), event: Unsolicited::Fetch(f) });
             }
         }
-        self.absorb(rest);
+        body
+    }
+
+    /// `UID SEARCH`: the UIDs matching, sorted. A large [`SearchKey::Uid`]
+    /// set is split into pieces under `MAX_SET_LEN` and the results merged.
+    pub async fn uid_search(&mut self, key: &SearchKey) -> Result<Vec<u32>> {
+        self.need_selected()?;
+        let mut found = Vec::new();
+        for piece in split_search_uid(key) {
+            let utf8 = search_needs_utf8(&piece);
+            let mut cmd = Command::new("UID SEARCH");
+            if utf8 {
+                cmd = cmd.raw("CHARSET UTF-8");
+            }
+            cmd = push_key(cmd, &piece);
+            let (_, untagged) = self.exec(cmd).await?;
+            let mut rest = Vec::new();
+            for u in untagged {
+                match u {
+                    Untagged::Data(Data_::Search(ids)) => found.extend(ids),
+                    other => rest.push(other),
+                }
+            }
+            self.absorb(rest);
+        }
         found.sort_unstable();
         found.dedup();
         Ok(found)
@@ -1166,7 +1236,7 @@ impl Session {
             return Err(ImapError::Unsupported("CONDSTORE"));
         }
         for f in flags {
-            if !valid_flag(f) {
+            if !valid_flag(f) || f.eq_ignore_ascii_case("\\Recent") {
                 return Err(ImapError::State("invalid flag name"));
             }
         }
@@ -1227,6 +1297,12 @@ impl Session {
         self.need_writable("MOVE")?;
         self.need_selected()?;
         if !self.caps.has("MOVE") {
+            if matches!(uids, Uids::From(_)) {
+                // Without atomic MOVE, `n:*` between COPY and STORE/EXPUNGE
+                // could delete a message that arrived in between without
+                // copying it.
+                return Err(ImapError::State("uid_move without MOVE requires an explicit UidSet"));
+            }
             let copy_uids = self.uid_copy(uids, to).await?;
             self.uid_store(uids, StoreOp::Add, &["\\Deleted"], true, None).await?;
             if !self.caps.has("UIDPLUS") {
@@ -1331,36 +1407,44 @@ impl Session {
         }
         self.absorb(untagged);
 
-        let deadline = tokio::time::Instant::now() + max.min(IDLE_MAX);
-        // Rust note: `pin!` fixes the future in place, so that `select!`
-        // can poll it again at each turn of the loop without moving it.
-        let stop = std::pin::pin!(stop);
-        let mut stop = stop;
-        let end = loop {
-            tokio::select! {
-                r = self.read_resp(None) => match r? {
-                    Ok(Resp::Data(d)) => {
-                        if self.absorb_one(Untagged::Data(d)) {
+        let end = if !self.notices.is_empty() {
+            // The server reported a change between `IDLE` and `+`: do not
+            // wait for `max` before telling the caller.
+            IdleEnd::Changes
+        } else {
+            let deadline = tokio::time::Instant::now() + max.min(IDLE_MAX);
+            // Rust note: `pin!` fixes the future in place, so that `select!`
+            // can poll it again at each turn of the loop without moving it.
+            let stop = std::pin::pin!(stop);
+            let mut stop = stop;
+            loop {
+                tokio::select! {
+                    r = self.read_resp(None) => match r? {
+                        Ok(Resp::Data(d)) => {
+                            if self.absorb_one(Untagged::Data(d)) {
+                                break IdleEnd::Changes;
+                            }
+                        }
+                        Ok(Resp::Status(s)) => {
+                            if self.absorb_one(Untagged::Status(s)) {
+                                break IdleEnd::Changes;
+                            }
+                        }
+                        Ok(Resp::Bye(text)) => self.bye = Some(text),
+                        Ok(Resp::Tagged { tag: t, status }) if t == tag => {
+                            // The server ended IDLE itself.
+                            self.check("IDLE", Reply { untagged: Vec::new(), done: status })?;
+                            return Ok(IdleEnd::Timeout);
+                        }
+                        Ok(other) => return Err(ImapError::Protocol(format!("unexpected response during IDLE: {other:?}"))),
+                        Err((_, detail)) => {
+                            self.malformed.get_or_insert(detail);
                             break IdleEnd::Changes;
                         }
-                    }
-                    Ok(Resp::Status(s)) => {
-                        self.absorb_one(Untagged::Status(s));
-                    }
-                    Ok(Resp::Bye(text)) => self.bye = Some(text),
-                    Ok(Resp::Tagged { tag: t, status }) if t == tag => {
-                        // The server ended IDLE itself.
-                        self.check("IDLE", Reply { untagged: Vec::new(), done: status })?;
-                        return Ok(IdleEnd::Timeout);
-                    }
-                    Ok(other) => return Err(ImapError::Protocol(format!("unexpected response during IDLE: {other:?}"))),
-                    Err((_, detail)) => {
-                        self.malformed.get_or_insert(detail);
-                        break IdleEnd::Changes;
-                    }
-                },
-                _ = &mut stop => break IdleEnd::Stopped,
-                _ = tokio::time::sleep_until(deadline) => break IdleEnd::Timeout,
+                    },
+                    _ = &mut stop => break IdleEnd::Stopped,
+                    _ = tokio::time::sleep_until(deadline) => break IdleEnd::Timeout,
+                }
             }
         };
         self.write(b"DONE\r\n").await?;
@@ -1389,9 +1473,39 @@ enum Step {
 /// Name of a response code, for [`ImapError::No`].
 fn code_name(c: RespCode) -> String {
     match c {
+        RespCode::Alert => "ALERT".into(),
+        RespCode::Capability(_) => "CAPABILITY".into(),
+        RespCode::UidValidity(_) => "UIDVALIDITY".into(),
+        RespCode::UidNext(_) => "UIDNEXT".into(),
+        RespCode::HighestModSeq(_) => "HIGHESTMODSEQ".into(),
+        RespCode::NoModSeq => "NOMODSEQ".into(),
+        RespCode::PermanentFlags(_) => "PERMANENTFLAGS".into(),
+        RespCode::ReadOnly => "READ-ONLY".into(),
+        RespCode::ReadWrite => "READ-WRITE".into(),
+        RespCode::AppendUid(_) => "APPENDUID".into(),
+        RespCode::CopyUid(_) => "COPYUID".into(),
+        RespCode::Modified(_) => "MODIFIED".into(),
+        RespCode::Closed => "CLOSED".into(),
         RespCode::Other(s) => s,
-        other => format!("{other:?}"),
     }
+}
+
+/// Key for matching `LIST` and `STATUS` entries: raw wire bytes, with
+/// `INBOX` normalized to upper case (RFC 3501, 5.1).
+fn mailbox_key(m: &MailboxName) -> Vec<u8> {
+    if m.is_inbox() { b"INBOX".to_vec() } else { m.raw.clone() }
+}
+
+/// Whether `frag` still holds unread clear-text bytes after `STARTTLS` OK,
+/// including a partial line without CRLF. `frag` is replaced right after
+/// when `false`, so probing by flushing with CRLF is safe.
+fn has_trailing_bytes(frag: &mut Fragmentizer) -> bool {
+    if frag.progress().is_some() || !frag.message_bytes().is_empty() {
+        return true;
+    }
+    frag.enqueue_bytes(b"\r\n");
+    let _ = frag.progress();
+    frag.message_bytes() != b"\r\n"
 }
 
 /// The texts of a set of UIDs, split to fit a command line.
@@ -1425,6 +1539,37 @@ fn search_needs_utf8(key: &SearchKey) -> bool {
     }
 }
 
+/// Splits a search key whose positive `Uid` set exceeds `MAX_SET_LEN` into
+/// smaller equivalent queries whose results can be unioned. Never splits
+/// inside `Not`, where union does not distribute over negation.
+fn split_search_uid(key: &SearchKey) -> Vec<SearchKey> {
+    match key {
+        SearchKey::Uid(s) => {
+            let chunks = s.chunks(MAX_SET_LEN);
+            if chunks.len() <= 1 {
+                vec![key.clone()]
+            } else {
+                chunks.into_iter().map(SearchKey::Uid).collect()
+            }
+        }
+        SearchKey::And(a, b) => {
+            let left = split_search_uid(a);
+            let right = split_search_uid(b);
+            if left.len() == 1 && right.len() == 1 {
+                return vec![key.clone()];
+            }
+            let mut out = Vec::with_capacity(left.len() * right.len());
+            for l in &left {
+                for r in &right {
+                    out.push(SearchKey::And(Box::new(l.clone()), Box::new(r.clone())));
+                }
+            }
+            out
+        }
+        _ => vec![key.clone()],
+    }
+}
+
 fn push_key(cmd: Command, key: &SearchKey) -> Command {
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     match key {
@@ -1435,16 +1580,26 @@ fn push_key(cmd: Command, key: &SearchKey) -> Command {
         SearchKey::Deleted => cmd.raw("DELETED"),
         SearchKey::Before { year, month, day } => {
             let m = MONTHS[((*month).clamp(1, 12) - 1) as usize];
-            cmd.raw(&format!("BEFORE {day}-{m}-{year}"))
+            let d = (*day).clamp(1, 31);
+            cmd.raw(&format!("BEFORE {d}-{m}-{year}"))
         }
-        SearchKey::Not(k) => push_key(cmd.raw("NOT"), k),
+        // RFC 3501, 6.4.4: `NOT` binds only to the single search key after
+        // it, so negating a conjunction needs parentheses: `NOT (A B)`.
+        SearchKey::Not(k) => match k.as_ref() {
+            SearchKey::And(_, _) => {
+                let inner = push_key(Command::empty(cmd.name), k);
+                cmd.raw("NOT").group(inner)
+            }
+            _ => push_key(cmd.raw("NOT"), k),
+        },
         // An empty set matches nothing; `UID 0` is not valid, and `NOT ALL`
         // says it plainly.
         SearchKey::Uid(s) if s.is_empty() => cmd.raw("NOT ALL"),
         SearchKey::Uid(s) => cmd.raw("UID").raw(&s.to_string()),
         SearchKey::Since { year, month, day } => {
             let m = MONTHS[((*month).clamp(1, 12) - 1) as usize];
-            cmd.raw(&format!("SINCE {day}-{m}-{year}"))
+            let d = (*day).clamp(1, 31);
+            cmd.raw(&format!("SINCE {d}-{m}-{year}"))
         }
         SearchKey::Header(name, value) => cmd.raw("HEADER").astring(name.as_bytes()).astring(value.as_bytes()),
         SearchKey::And(a, b) => push_key(push_key(cmd, a), b),
@@ -1492,6 +1647,9 @@ fn without_zero_uidvalidity(bytes: &[u8]) -> Option<Vec<u8>> {
     if starts(b"* OK [UIDVALIDITY 0]") {
         let rest = &bytes[b"* OK [UIDVALIDITY 0]".len()..];
         let rest = rest.strip_prefix(b" ").unwrap_or(rest);
+        // RFC 3501 requires non-empty text after `* OK `: supply `ok` when
+        // nothing followed the bracketed code.
+        let rest = if rest == b"\r\n" || rest.is_empty() { b"ok\r\n".as_slice() } else { rest };
         return Some([b"* OK ".as_slice(), rest].concat());
     }
     if !starts(b"* STATUS ") {
@@ -1570,18 +1728,60 @@ mod tests {
         assert_eq!(c(&archive), "UID SEARCH NOT FLAGGED SEEN BEFORE 6-Oct-2026");
         let and = SearchKey::And(Box::new(SearchKey::Unseen), Box::new(SearchKey::Deleted));
         assert_eq!(c(&and), "UID SEARCH UNSEEN DELETED");
+        let not_and = SearchKey::Not(Box::new(SearchKey::And(Box::new(SearchKey::Seen), Box::new(SearchKey::Flagged))));
+        assert_eq!(c(&not_and), "UID SEARCH NOT (SEEN FLAGGED)");
         assert!(search_needs_utf8(&SearchKey::Header("Subject".into(), "été".into())));
+    }
+
+    #[test]
+    fn large_search_uid_sets_are_split() {
+        let big = UidSet::from_uids((1..20_000).map(|i| i * 2));
+        let pieces = split_search_uid(&SearchKey::And(Box::new(SearchKey::Uid(big)), Box::new(SearchKey::Unseen)));
+        assert!(pieces.len() > 1);
+        for p in &pieces {
+            let line = String::from_utf8(push_key(Command::new("UID SEARCH"), p).flatten()).unwrap();
+            assert!(line.len() <= MAX_SET_LEN + 64, "len={}", line.len());
+            assert!(line.ends_with(" UNSEEN"), "{line}");
+        }
+    }
+
+    #[test]
+    fn starttls_trailing_bytes_detection_catches_partial_lines() {
+        let check = |after_ok: &[u8]| {
+            let mut frag = Fragmentizer::new(MAX_RESPONSE);
+            frag.enqueue_bytes(b"N1 OK Begin TLS\r\n");
+            frag.enqueue_bytes(after_ok);
+            assert!(frag.progress().is_some());
+            assert!(frag.is_message_complete());
+            let _ = frag.decode_message(&ResponseCodec::default()).unwrap();
+            has_trailing_bytes(&mut frag)
+        };
+        assert!(!check(b""));
+        assert!(check(b"* OK injected\r\n"));
+        assert!(check(b"partial"));
+        assert!(check(b"\r"));
+        assert!(check(b"\n"));
     }
 
     #[test]
     fn a_zero_uidvalidity_is_taken_out_and_nothing_else() {
         let f = |b: &[u8]| without_zero_uidvalidity(b).map(|v| String::from_utf8(v).unwrap());
+        let decodes = |b: &[u8]| {
+            let fixed = without_zero_uidvalidity(b).unwrap();
+            let (rest, _) = imap_codec::decode::Decoder::decode(&ResponseCodec::default(), &fixed).unwrap();
+            assert!(rest.is_empty());
+        };
         assert_eq!(
             f(b"* STATUS Drafts (MESSAGES 0 UIDNEXT 1 UIDVALIDITY 0 UNSEEN 0 HIGHESTMODSEQ 1)\r\n").as_deref(),
             Some("* STATUS Drafts (MESSAGES 0 UIDNEXT 1 UNSEEN 0 HIGHESTMODSEQ 1)\r\n")
         );
+        decodes(b"* STATUS Drafts (MESSAGES 0 UIDNEXT 1 UIDVALIDITY 0 UNSEEN 0 HIGHESTMODSEQ 1)\r\n");
         assert_eq!(f(b"* status \"A (b)\" (uidvalidity 0)\r\n").as_deref(), Some("* status \"A (b)\" ()\r\n"));
+        decodes(b"* status \"A (b)\" (uidvalidity 0)\r\n");
         assert_eq!(f(b"* OK [UIDVALIDITY 0] UIDs valid\r\n").as_deref(), Some("* OK UIDs valid\r\n"));
+        decodes(b"* OK [UIDVALIDITY 0] UIDs valid\r\n");
+        assert_eq!(f(b"* OK [UIDVALIDITY 0]\r\n").as_deref(), Some("* OK ok\r\n"));
+        decodes(b"* OK [UIDVALIDITY 0]\r\n");
         // Valid values, and other responses, are left alone.
         assert_eq!(f(b"* STATUS Drafts (UIDVALIDITY 10 UIDNEXT 0)\r\n"), None);
         assert_eq!(f(b"* 1 FETCH (BODY[] {13}\r\nUIDVALIDITY 0)\r\n"), None);

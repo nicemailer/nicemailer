@@ -277,13 +277,25 @@ impl Text {
     }
 
     /// A code word at `start..end` that is another kind of code: "code
-    /// promo", "code postal", "error code"…
+    /// promo", "code postal", "error code"… Word boundaries are enforced so
+    /// `"sidebar code"` does not match `"bar"` and `"code promoteur"` does not
+    /// match `"promo"`.
     fn excluded(&self, start: usize, end: usize) -> bool {
-        let after: String = self.folded[end..(end + 24).min(self.folded.len())].iter().collect();
+        let after: String = self.folded[end..(end + 28).min(self.folded.len())].iter().collect();
         let after = after.trim_start();
-        let before: String = self.folded[start.saturating_sub(16)..start].iter().collect();
+        let before: String = self.folded[start.saturating_sub(20)..start].iter().collect();
         let before = before.trim_end();
-        NOT_AFTER.iter().any(|w| after.starts_with(w)) || NOT_BEFORE.iter().any(|w| before.ends_with(w))
+        let match_after = |w: &&str| {
+            after
+                .strip_prefix(*w)
+                .is_some_and(|rest| rest.chars().next().is_none_or(|c| !c.is_alphanumeric()))
+        };
+        let match_before = |w: &&str| {
+            before
+                .strip_suffix(*w)
+                .is_some_and(|rest| rest.chars().next_back().is_none_or(|c| !c.is_alphanumeric()))
+        };
+        NOT_AFTER.iter().any(match_after) || NOT_BEFORE.iter().any(match_before)
     }
 
     /// A code word at `start..end` that is a verification code's: no
@@ -359,7 +371,12 @@ impl Text {
                 }
                 let word = &chars[start..i];
                 if !is_address(word) {
-                    return Some(trim(word));
+                    let trimmed = trim(word);
+                    // Skip pure punctuation tokens such as standalone `«` / `»`
+                    // in `"« 345847 »"`, which would otherwise inflate word count.
+                    if !trimmed.is_empty() {
+                        return Some(trimmed);
+                    }
                 }
             }
         })
@@ -487,9 +504,19 @@ fn word_around(chars: &[char], start: usize, end: usize) -> &[char] {
 }
 
 /// A word that is (part of) an address: a URL, a mail address, a query.
+/// Scans the `&[char]` slice directly with zero allocation.
 fn is_address(word: &[char]) -> bool {
-    let s: String = word.iter().collect::<String>().to_lowercase();
-    s.contains("://") || s.contains('@') || s.starts_with("www.") || s.contains('=') || s.contains('?') || s.contains('&')
+    if word.iter().any(|c| matches!(c, '@' | '=' | '?' | '&')) {
+        return true;
+    }
+    if word.windows(3).any(|w| w == [':', '/', '/']) {
+        return true;
+    }
+    word.len() >= 4
+        && word[0].eq_ignore_ascii_case(&'w')
+        && word[1].eq_ignore_ascii_case(&'w')
+        && word[2].eq_ignore_ascii_case(&'w')
+        && word[3] == '.'
 }
 
 /// `word` without the punctuation around it: `*G49DTC*`, `(123456)`,

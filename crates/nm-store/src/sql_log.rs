@@ -10,6 +10,8 @@
 //! and the readers (`Store::open_reader`, `pool.rs`).
 
 use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::sync::{Mutex, OnceLock};
 
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
@@ -24,13 +26,21 @@ fn sink() -> &'static Option<Mutex<Box<dyn Write + Send>>> {
         let w: Box<dyn Write + Send> = match std::env::var("NICEMAILER_SQL_LOG") {
             Err(_) => return None,
             Ok(v) if v.is_empty() || v == "1" || v == "stderr" => Box::new(std::io::stderr()),
-            Ok(path) => match std::fs::File::options().create(true).append(true).open(&path) {
-                Ok(f) => Box::new(f),
-                Err(e) => {
-                    eprintln!("NICEMAILER_SQL_LOG : impossible d'ouvrir {path} ({e}), journal sur stderr");
-                    Box::new(std::io::stderr())
+            Ok(path) => {
+                let mut opts = std::fs::File::options();
+                opts.create(true).append(true);
+                // The log carries subjects, addresses and search words: only
+                // the owner may read a file it creates.
+                #[cfg(unix)]
+                opts.mode(0o600);
+                match opts.open(&path) {
+                    Ok(f) => Box::new(f),
+                    Err(e) => {
+                        eprintln!("NICEMAILER_SQL_LOG: cannot open {path} ({e}), logging to stderr");
+                        Box::new(std::io::stderr())
+                    }
                 }
-            },
+            }
         };
         Some(Mutex::new(w))
     })

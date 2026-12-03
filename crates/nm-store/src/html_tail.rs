@@ -99,7 +99,11 @@ fn scan(html: &str, stop: Option<usize>) -> (String, Option<Vec<Open>>) {
     while i < bytes.len() {
         if bytes[i] == b'<' {
             let end = tag_end(bytes, i);
-            let tag = &html[i + 1..end.saturating_sub(1).max(i + 1)];
+            // Only strip the closing `>` when the tag actually ended with one;
+            // an unclosed tag ending in a multi-byte UTF-8 character (`"<é"`)
+            // would otherwise slice inside the character and panic.
+            let inner_end = if end > i + 1 && bytes[end - 1] == b'>' { end - 1 } else { end };
+            let tag = &html[i + 1..inner_end];
             if let Some(name) = tag.strip_prefix('/') {
                 let name = name.trim().to_ascii_lowercase();
                 if let Some(p) = stack.iter().rposition(|o| o.name == name) {
@@ -283,5 +287,10 @@ mod tests {
 <div>On July 23, 2026, \"Tremble\" &lt;tremble@example.org&gt; wrote:</div><blockquote>Coucou</blockquote>";
         let marked = mark_tail(html, ATTRIBUTION, "Le tableau « plan du rez-de-chaussée » n’est pas exact.").unwrap();
         assert!(marked.contains("<div data-nm-tail>On July 23"), "{marked}");
+    }
+
+    #[test]
+    fn unclosed_tag_ending_in_multibyte_utf8_does_not_panic() {
+        assert_eq!(mark_tail("<div>Bonjour</div><é", ATTRIBUTION, "Bonjour"), None);
     }
 }

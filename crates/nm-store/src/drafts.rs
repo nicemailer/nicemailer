@@ -388,17 +388,32 @@ impl Store {
         let outgoing = self.outgoing()?.clone();
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let rev = editable(&tx, id, revision)?;
-        let (hash, size) = outgoing.take(staged).map_err(|e| match e.kind() {
-            std::io::ErrorKind::InvalidInput | std::io::ErrorKind::NotFound => StoreError::InvalidParams(e.to_string()),
-            _ => StoreError::Io(e.to_string()),
-        })?;
-        let (total, body_len): (i64, i64) = tx.query_row(
+        let (existing_total, body_len): (i64, i64) = tx.query_row(
             "SELECT coalesce((SELECT sum(b.size) FROM draft_attachment a JOIN outgoing_blob b ON b.hash = a.hash WHERE a.draft_id = ?1), 0),
                     (SELECT length(CAST(body AS BLOB)) FROM draft WHERE id = ?1)",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let total = total as u64 + size;
+        // Check the staged file size before copying and hashing it into
+        // `outgoing.noindex` so an oversized file is rejected immediately.
+        let staged_valid = !staged.is_empty() && staged.len() <= 64 && staged.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        if staged_valid
+            && let Ok(meta) = std::fs::symlink_metadata(outgoing.incoming().join(staged))
+            && meta.file_type().is_file()
+            && (existing_total as u64).saturating_add(meta.len()) > compose::ATTACHMENTS_MAX
+        {
+            let total = (existing_total as u64).saturating_add(meta.len());
+            return Err(StoreError::InvalidParams(format!(
+                "the attachments would weigh {} MB: {} MB at most",
+                total.div_ceil(1 << 20),
+                compose::ATTACHMENTS_MAX >> 20
+            )));
+        }
+        let (hash, size) = outgoing.take(staged).map_err(|e| match e.kind() {
+            std::io::ErrorKind::InvalidInput | std::io::ErrorKind::NotFound => StoreError::InvalidParams(e.to_string()),
+            _ => StoreError::Io(e.to_string()),
+        })?;
+        let total = existing_total as u64 + size;
         if total > compose::ATTACHMENTS_MAX {
             let kept: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM outgoing_blob WHERE hash = ?1)", [&hash[..]], |r| r.get(0))?;
             if !kept {
@@ -406,7 +421,7 @@ impl Store {
             }
             return Err(StoreError::InvalidParams(format!(
                 "the attachments would weigh {} MB: {} MB at most",
-                total >> 20,
+                total.div_ceil(1 << 20),
                 compose::ATTACHMENTS_MAX >> 20
             )));
         }
@@ -426,7 +441,11 @@ impl Store {
         tx.commit()?;
         let weight = compose::encoded_size(total) + body_len as u64;
         let warning = (weight > compose::ATTACHMENTS_WARN).then(|| {
-            format!("this mail weighs {} MB: many servers refuse more than {} MB", weight >> 20, compose::ATTACHMENTS_WARN >> 20)
+            format!(
+                "this mail weighs {} MB: many servers refuse more than {} MB",
+                weight.div_ceil(1 << 20),
+                compose::ATTACHMENTS_WARN >> 20
+            )
         });
         Ok((rev + 1, DraftAttachmentView { id: attachment_id, filename, mime_type, size: size as i64 }, warning))
     }
@@ -620,9 +639,11 @@ impl Store {
             Some(h) if !files.is_empty() => raw.read(&h).ok(),
             _ => None,
         };
+        // Parse the raw MIME message once instead of re-parsing per attachment.
+        let parsed_raw = raw_bytes.as_deref().and_then(|b| mail_parser::MessageParser::default().parse(b));
         let mut total = 0u64;
         for (position, f) in files.into_iter().enumerate() {
-            let content = raw_bytes.as_deref().and_then(|b| crate::attachments::part_content(b, &f.part_id));
+            let content = parsed_raw.as_ref().and_then(|m| crate::attachments::part_content_of(m.root().root_part(), &f.part_id));
             let Some(content) = content.filter(|c| total + c.len() as u64 <= compose::ATTACHMENTS_MAX) else {
                 missing.push(f.name);
                 continue;
@@ -666,21 +687,25 @@ impl Store {
     /// in Drafts: `c` then Escape leaves nothing behind. Returns whether
     /// it was.
     pub fn drop_if_blank(&mut self, id: i64) -> Result<bool> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // A formatted draft's body is HTML: `<p></p>` is blank too. Its
-        // text is what counts, so the body is read and judged here.
+        // text is what counts, so the body is read and judged inside the same
+        // IMMEDIATE transaction as the conditional delete.
         let row: Option<(String, String)> =
-            self.conn.query_row("SELECT body, body_format FROM draft WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            tx.query_row("SELECT body, body_format FROM draft WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         let Some((body, format)) = row else { return Ok(false) };
         let text = if format == "html" { crate::mail_html::to_text(&body).0 } else { body };
         if !text.trim().is_empty() {
             return Ok(false);
         }
-        Ok(self.conn.execute(
+        let n = tx.execute(
             "DELETE FROM draft WHERE id = ?1 AND reply_to_message_id IS NULL AND forward_of_message_id IS NULL
                 AND message_id IS NULL AND state = 'editing' AND recipients = '[]' AND trim(subject) = ''
                 AND NOT EXISTS (SELECT 1 FROM draft_attachment WHERE draft_id = ?1)",
             [id],
-        )? > 0)
+        )?;
+        tx.commit()?;
+        Ok(n > 0)
     }
 
     /// A draft, as the reply screen shows it.
@@ -945,10 +970,8 @@ impl Store {
             tx.execute("UPDATE draft SET after_send = ?2 WHERE id = ?1", params![id, choice.as_str()])?;
         }
         let after_send: Option<String> = tx.query_row("SELECT after_send FROM draft WHERE id = ?1", [id], |r| r.get(0))?;
-        let Built { account_id, from_addr, rcpt, mime, copy, msgid, date: t, attached } = build_draft(&tx, id, user_agent, None, self.outgoing.as_ref())?;
-        if rcpt.is_empty() {
-            return Err(StoreError::CannotSend(nm_api::reason::DRAFT_NO_RECIPIENT.into()));
-        }
+        let Built { account_id, from_addr, rcpt, mime, copy, msgid, date: t, attached } =
+            build_draft(&tx, id, user_agent, None, true, self.outgoing.as_ref())?;
         let send_at = t + delay_secs as i64;
         let mut payload = json!({
             "draft_id": id,
@@ -962,22 +985,28 @@ impl Store {
         if attached {
             // With files, the message can weigh megabytes: kept as files of
             // `outgoing.noindex`, named in the payload, so that the queries
-            // reading the payloads of `pending_action` stay light.
+            // reading the payloads of `pending_action` stay light. When there
+            // are no `Bcc` recipients (`copy.is_none()`), write only one blob.
             let o = self.outgoing.as_ref().ok_or_else(|| StoreError::Io("no store for the files to send".into()))?;
             let keep = |bytes: &[u8]| -> Result<String> {
                 let h = o.write(bytes).map_err(|e| StoreError::Io(e.to_string()))?;
                 tx.execute("INSERT OR IGNORE INTO outgoing_blob (hash, size) VALUES (?1, ?2)", params![&h[..], bytes.len() as i64])?;
                 Ok(crate::raw::hex(&h))
             };
-            payload["mime_blob"] = json!(keep(&mime)?);
-            payload["copy_blob"] = json!(keep(&copy)?);
+            let mime_hash = keep(&mime)?;
+            let copy_hash = match &copy {
+                Some(c) => keep(c)?,
+                None => mime_hash.clone(),
+            };
+            payload["mime_blob"] = json!(mime_hash);
+            payload["copy_blob"] = json!(copy_hash);
         } else {
             // The MIME message is ASCII (`build_message` encodes the rest).
             payload["mime"] = json!(String::from_utf8_lossy(&mime));
             // The copy kept by the user (raw store, Sent), with `Bcc`; only
             // when it differs from the mail sent.
-            if copy != mime {
-                payload["mime_copy"] = json!(String::from_utf8_lossy(&copy));
+            if let Some(c) = &copy {
+                payload["mime_copy"] = json!(String::from_utf8_lossy(c));
             }
         }
         tx.execute(
@@ -1054,15 +1083,26 @@ impl Store {
         let mut jobs = Vec::new();
         for (id, payload, attempts) in rows {
             let p: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
-            let messages = message_bytes(&p, outgoing.as_ref());
+            let phase = if p["phase"] == "append" { SendPhase::Append } else { SendPhase::Smtp };
+            let messages = if phase == SendPhase::Append {
+                copy_bytes(&p, outgoing.as_ref()).map(|copy| (Vec::new(), copy))
+            } else {
+                message_bytes(&p, outgoing.as_ref())
+            };
             let (Some(draft_id), Some(from), Some((mime, copy)), Some(msgid)) =
                 (p["draft_id"].as_i64(), p["from"].as_str(), messages, p["message_id_hdr"].as_str())
             else {
                 // Unreadable (or its files gone): never sent, never claimed
                 // again; the draft is editable again.
-                tx.execute("UPDATE pending_action SET state = 'reverted', last_error = 'unreadable payload' WHERE id = ?1", [id])?;
+                tx.execute(
+                    "UPDATE pending_action SET state = 'reverted', last_error = 'unreadable payload', date_modified = unixepoch() WHERE id = ?1",
+                    [id],
+                )?;
                 if let Some(d) = p["draft_id"].as_i64() {
-                    tx.execute("UPDATE draft SET state = 'editing', modified_by = 'core' WHERE id = ?1 AND state = 'sending'", [d])?;
+                    tx.execute(
+                        "UPDATE draft SET state = 'editing', date_modified = unixepoch(), modified_by = 'core' WHERE id = ?1 AND state = 'sending'",
+                        [d],
+                    )?;
                 }
                 continue;
             };
@@ -1071,7 +1111,7 @@ impl Store {
                 action_id: id,
                 account_id,
                 draft_id,
-                phase: if p["phase"] == "append" { SendPhase::Append } else { SendPhase::Smtp },
+                phase,
                 from: from.to_string(),
                 rcpt: p["rcpt"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect(),
                 mime,
@@ -1146,8 +1186,11 @@ impl Store {
             .optional()?
             .unwrap_or((None, None));
         // The copy kept, with its `Bcc`: the row of Sent lists the hidden
-        // recipients, and they get their decision like the others.
-        let mime = message_bytes(&p, self.outgoing.as_ref()).map(|(_, copy)| copy).unwrap_or_default();
+        // recipients, and they get their decision like the others. A missing
+        // outgoing blob is an I/O error rather than silently inserting a blank
+        // message into Sent.
+        let mime = copy_bytes(&p, self.outgoing.as_ref())
+            .ok_or_else(|| StoreError::Io("missing outgoing message bytes".into()))?;
         let parsed = crate::ingest::parse(&mime);
         let sent_folder: Option<i64> = tx
             .query_row("SELECT id FROM folder WHERE account_id = ?1 AND role = 'sent'", [account_id], |r| r.get(0))
@@ -1160,6 +1203,19 @@ impl Store {
         // ([`Store::send_copied`]).
         let mut filing = None;
         let mark: i64;
+        // Helper: check if `acct` is read-only before filing its thread (a
+        // cross-account reply to a read-only account must not mutate it).
+        let is_read_only = |tx: &Transaction, acct: i64| -> Result<bool> {
+            Ok(tx
+                .prepare_cached("SELECT EXISTS (SELECT 1 FROM temp.read_only_account WHERE id = ?1)")?
+                .query_row([acct], |r| r.get(0))?)
+        };
+        let parent: Option<(Option<i64>, i64)> = match reply_to {
+            Some(r) => tx.query_row("SELECT thread_id, account_id FROM message WHERE id = ?1", [r], |r| Ok((r.get(0)?, r.get(1)?))).optional()?,
+            None => None,
+        };
+        let parent_thread = parent.and_then(|(t, a)| t.map(|t| (t, a)));
+        let after = p["after_send"].as_str().and_then(AfterSend::parse);
         if let Some(folder) = sent_folder {
             let m = NewMessage {
                 account_id,
@@ -1185,20 +1241,15 @@ impl Store {
             // It may be of another account than the one that sent: a reply
             // to a mail of an archive account, sent from an account with a
             // server (`reponse.md`, section 4 ter). That conversation is
-            // the one filed, in its own account.
-            let parent: Option<(Option<i64>, i64)> = match reply_to {
-                Some(r) => tx.query_row("SELECT thread_id, account_id FROM message WHERE id = ?1", [r], |r| Ok((r.get(0)?, r.get(1)?))).optional()?,
-                None => None,
-            };
-            let parent_thread = parent.and_then(|(t, a)| t.map(|t| (t, a)));
+            // the one filed, in its own account (unless read-only).
             // A reply without `In-Reply-To` (the mail answered had no
             // Message-ID) files nothing (`dossiers.md`).
             // The filing chosen wins over the preselection; `stay` touches
             // nothing, not even the return marks: the conversation is left
             // as the reply found it.
-            let after = p["after_send"].as_str().and_then(AfterSend::parse);
             if let Some((t, thread_account)) = parent_thread.or(thread.map(|t| (t, account_id))).filter(|_| parsed.in_reply_to.is_some())
                 && after != Some(AfterSend::Stay)
+                && !is_read_only(&tx, thread_account)?
             {
                 let target = after.and_then(AfterSend::folder);
                 moved_to = crate::reception::file_reply_thread(&tx, thread_account, t, id, target, source, "reply", &mut changes, &mut threads)?;
@@ -1230,9 +1281,27 @@ impl Store {
                 )?;
             }
         } else {
-            // No Sent folder known: the mail left, nothing to copy.
+            // No Sent folder known: the mail left, nothing to copy; still file
+            // the answered conversation when applicable.
             send_audit(&tx, source, reply_to.unwrap_or(0), &p, refused)?;
             mark = audit_mark(&tx)?;
+            if let Some((t, thread_account)) = parent_thread.filter(|_| parsed.in_reply_to.is_some())
+                && after != Some(AfterSend::Stay)
+                && !is_read_only(&tx, thread_account)?
+            {
+                let target = after.and_then(AfterSend::folder);
+                moved_to = crate::reception::file_reply_thread(
+                    &tx,
+                    thread_account,
+                    t,
+                    reply_to.unwrap_or(0),
+                    target,
+                    source,
+                    "reply",
+                    &mut changes,
+                    &mut threads,
+                )?;
+            }
             tx.execute(
                 "UPDATE pending_action SET state = 'done', last_error = 'no Sent folder: no copy kept', date_modified = unixepoch()
                   WHERE id = ?1",
@@ -1284,6 +1353,10 @@ impl Store {
                 )?;
                 return Ok(ChangeSet::default());
             }
+            self.conn.execute(
+                "UPDATE pending_action SET attempts = ?2, date_modified = unixepoch() WHERE id = ?1",
+                params![action_id, attempts],
+            )?;
             return self.send_failed(action_id, why);
         }
         let delay = (crate::spool::RETRY_FIRST_SECS << (attempts - 1).min(20)).min(crate::spool::RETRY_MAX_SECS);
@@ -1307,9 +1380,14 @@ impl Store {
             tx.query_row("SELECT payload FROM pending_action WHERE id = ?1", [action_id], |r| r.get(0)).optional()?;
         let Some(payload) = payload else { return Ok(changes) };
         let p: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+        let stored_error = if p["data_sent"] == true {
+            format!("{reason} (mail may have been accepted by server before disconnect)")
+        } else {
+            reason.clone()
+        };
         tx.execute(
             "UPDATE pending_action SET state = 'reverted', last_error = ?2, date_modified = unixepoch() WHERE id = ?1",
-            params![action_id, reason],
+            params![action_id, stored_error],
         )?;
         if let Some(draft_id) = p["draft_id"].as_i64() {
             tx.execute("UPDATE draft SET state = 'editing', date_modified = unixepoch(), modified_by = 'core' WHERE id = ?1", [draft_id])?;
@@ -1339,16 +1417,19 @@ impl Store {
     pub fn send_copied(&mut self, action_id: i64, uid: Option<u32>) -> Result<ChangeSet> {
         let tx = self.transaction()?;
         let mut changes = ChangeSet::default();
-        let row: Option<(Option<i64>, i64, String, String)> = tx
-            .query_row("SELECT message_id, account_id, payload, created_by FROM pending_action WHERE id = ?1", [action_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        let row: Option<(Option<i64>, i64, String, String, String)> = tx
+            .query_row("SELECT message_id, account_id, payload, created_by, state FROM pending_action WHERE id = ?1", [action_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })
             .optional()?;
-        let (message, account_id, payload, created_by) = match row {
+        let (message, account_id, payload, created_by, state) = match row {
             Some(r) => r,
             // The action is gone (an old database cleaned): nothing to end.
             None => return Ok(changes),
         };
+        if state == "done" {
+            return Ok(changes);
+        }
         if let (Some(id), Some(uid)) = (message, uid) {
             // A pass may have attached it meanwhile: never two rows on one UID.
             let n = tx.execute(
@@ -1407,9 +1488,9 @@ struct Built {
     rcpt: Vec<String>,
     /// The mail sent: no `Bcc` header.
     mime: Vec<u8>,
-    /// The copy kept by the user, with `Bcc` (equal to `mime` without
-    /// hidden recipients).
-    copy: Vec<u8>,
+    /// The copy kept by the user, with `Bcc`; `None` when identical to `mime`
+    /// (no hidden recipients), avoiding a second copy of large attachments.
+    copy: Option<Vec<u8>>,
     msgid: String,
     date: i64,
     /// The draft has attachments.
@@ -1421,16 +1502,35 @@ struct Built {
 fn message_bytes(p: &Value, outgoing: Option<&OutgoingStore>) -> Option<(Vec<u8>, Vec<u8>)> {
     if let (Some(m), Some(c)) = (p["mime_blob"].as_str(), p["copy_blob"].as_str()) {
         let o = outgoing?;
-        return Some((o.read(&parse_hex(m)?).ok()?, o.read(&parse_hex(c)?).ok()?));
+        let mime = o.read(&parse_hex(m)?).ok()?;
+        let copy = if m == c { mime.clone() } else { o.read(&parse_hex(c)?).ok()? };
+        return Some((mime, copy));
     }
     let mime = p["mime"].as_str()?;
     Some((mime.as_bytes().to_vec(), p["mime_copy"].as_str().unwrap_or(mime).as_bytes().to_vec()))
 }
 
+/// Only the copy kept by the user (with `Bcc`), avoiding reading `mime_blob`
+/// when only the Sent copy is needed.
+fn copy_bytes(p: &Value, outgoing: Option<&OutgoingStore>) -> Option<Vec<u8>> {
+    if let Some(c) = p["copy_blob"].as_str().or_else(|| p["mime_blob"].as_str()) {
+        let o = outgoing?;
+        return o.read(&parse_hex(c)?).ok();
+    }
+    p["mime_copy"].as_str().or_else(|| p["mime"].as_str()).map(|s| s.as_bytes().to_vec())
+}
+
 /// The MIME message of a draft as it is now, its conversation headers from
 /// the mail it answers. `draft_revision`: for a copy in Drafts
 /// (`X-NiceMailer-Draft-Revision`), `None` for the mail sent.
-fn build_draft(conn: &Connection, id: i64, user_agent: &str, draft_revision: Option<i64>, outgoing: Option<&OutgoingStore>) -> Result<Built> {
+fn build_draft(
+    conn: &Connection,
+    id: i64,
+    user_agent: &str,
+    draft_revision: Option<i64>,
+    require_rcpt: bool,
+    outgoing: Option<&OutgoingStore>,
+) -> Result<Built> {
     type Row = (i64, String, Option<String>, String, String, String, String, Option<i64>, String);
     let (account_id, from_addr, from_name, recipients, subject, body, msgid, reply_to, body_format): Row = conn
         .query_row(
@@ -1444,6 +1544,9 @@ fn build_draft(conn: &Connection, id: i64, user_agent: &str, draft_revision: Opt
         .ok_or_else(|| StoreError::NotFound(format!("draft {id}")))?;
     let (to, cc, bcc) = recipients_of(&recipients);
     let rcpt: Vec<String> = to.iter().chain(&cc).chain(&bcc).map(|m| m.addr.clone()).collect();
+    if require_rcpt && rcpt.is_empty() {
+        return Err(StoreError::CannotSend(nm_api::reason::DRAFT_NO_RECIPIENT.into()));
+    }
     // The conversation headers, from the mail answered as it is now.
     let (in_reply_to, references) = match reply_to {
         Some(p) => parent_ids(conn, p)?,
@@ -1489,11 +1592,12 @@ fn build_draft(conn: &Connection, id: i64, user_agent: &str, draft_revision: Opt
     } else {
         (body, None)
     };
-    let copy = compose::build_message_with_html(&headers, &text, html.as_deref(), &files);
-    let mime = if bcc.is_empty() {
-        copy.clone()
+    let (mime, copy) = if bcc.is_empty() {
+        (compose::build_message_with_html(&headers, &text, html.as_deref(), &files), None)
     } else {
-        compose::build_message_with_html(&compose::Outgoing { bcc: &[], ..headers }, &text, html.as_deref(), &files)
+        let copy = compose::build_message_with_html(&headers, &text, html.as_deref(), &files);
+        let mime = compose::build_message_with_html(&compose::Outgoing { bcc: &[], ..headers }, &text, html.as_deref(), &files);
+        (mime, Some(copy))
     };
     Ok(Built { account_id, from_addr, rcpt, mime, copy, msgid, date: t, attached: !files.is_empty() })
 }
@@ -1507,7 +1611,8 @@ pub(crate) fn build_draft_mime(
     revision: Option<i64>,
     outgoing: Option<&OutgoingStore>,
 ) -> Result<Vec<u8>> {
-    Ok(build_draft(conn, id, user_agent, revision, outgoing)?.copy)
+    let built = build_draft(conn, id, user_agent, revision, false, outgoing)?;
+    Ok(built.copy.unwrap_or(built.mime))
 }
 
 /// The `send` row of `audit_log`, on the mail sent (or, without Sent

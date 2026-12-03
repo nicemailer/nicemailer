@@ -86,16 +86,17 @@ impl Backup {
     }
 
     /// Puts the database back as it was when the backup was made. Nothing
-    /// may have the database open. Each file of the database is removed,
-    /// with its index of shared memory (`-shm`, rebuilt by SQLite from the
-    /// log), then the copies are renamed into place: a rename on the same
-    /// disk, instant whatever the size. The copies are gone afterwards:
-    /// the database is them.
+    /// may have the database open. Shared-memory files (`-shm`) and files
+    /// that did not exist in the backup (such as a newly created `-wal`)
+    /// are removed, and backed-up files are atomically renamed back into
+    /// place without unlinking their targets first.
     pub fn restore(&self) -> io::Result<()> {
         for file in &self.all {
-            remove_if_present(file)?;
             if !file.to_string_lossy().ends_with("-wal") {
                 remove_if_present(&with_suffix(file, "-shm"))?;
+            }
+            if !self.files.iter().any(|(f, _)| f == file) {
+                remove_if_present(file)?;
             }
         }
         for (file, copy) in &self.files {
@@ -133,7 +134,7 @@ pub fn backup(db: &Path, version: i64) -> io::Result<Backup> {
                 let _ = std::fs::remove_file(done);
             }
             let _ = std::fs::remove_file(&copy);
-            return Err(io::Error::new(e.kind(), format!("copie de {} : {e}", file.display())));
+            return Err(io::Error::new(e.kind(), format!("copying {}: {e}", file.display())));
         }
         files.push((file.clone(), copy));
     }
@@ -141,9 +142,13 @@ pub fn backup(db: &Path, version: i64) -> io::Result<Backup> {
 }
 
 /// Removes the backups of earlier migrations next to `db` (any version):
-/// done before a new migration, which makes its own (`mise-a-jour.md`,
-/// section 4: kept until the next update). Returns how many files went.
+/// done once a new backup is in place (`mise-a-jour.md`, section 4: kept
+/// until the next update). Returns how many files went.
 pub fn remove_backups(db: &Path) -> io::Result<usize> {
+    remove_backups_except(db, None)
+}
+
+fn remove_backups_except(db: &Path, keep: Option<i64>) -> io::Result<usize> {
     let Some(dir) = db.parent() else { return Ok(0) };
     // The names of the database's files, whose backups start with them.
     let prefixes: Vec<String> = database_files(db)
@@ -160,6 +165,9 @@ pub fn remove_backups(db: &Path) -> io::Result<usize> {
         // named `nicemailer.db.bak-v9-mine` is not ours).
         let version = rest.strip_suffix("-wal").unwrap_or(rest);
         if !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit()) {
+            if keep.is_some_and(|k| version == k.to_string()) {
+                continue;
+            }
             std::fs::remove_file(entry.path())?;
             removed += 1;
         }
@@ -182,12 +190,12 @@ pub enum MigrationError {
 impl std::fmt::Display for MigrationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MigrationError::Backup(e) => write!(f, "sauvegarde avant la mise à jour impossible : {e}"),
+            MigrationError::Backup(e) => write!(f, "backup before upgrade failed: {e}"),
             MigrationError::Migration { error, restored: Ok(()) } => {
-                write!(f, "{error} ; la base a été remise dans son état d'avant la mise à jour")
+                write!(f, "{error}; the database was restored to its pre-upgrade state")
             }
             MigrationError::Migration { error, restored: Err(e) } => {
-                write!(f, "{error} ; la sauvegarde n'a pas pu être remise ({e})")
+                write!(f, "{error}; failed to restore the backup ({e})")
             }
         }
     }
@@ -196,18 +204,18 @@ impl std::fmt::Display for MigrationError {
 impl std::error::Error for MigrationError {}
 
 /// Migrates the database at `db`, which holds schema `from`, with a backup
-/// (module documentation): the backups of earlier migrations are removed,
-/// a new one is made, then the store is opened, which migrates it
-/// (`on_version`: each version reached, [`crate::Store::open_migrating`]).
-/// If the opening fails, the backup is put back. Nothing may have the
-/// database open.
+/// (module documentation): a new backup is made first so any earlier backup
+/// is kept if making the new one fails, then older backups are removed, and
+/// the store is opened, which migrates it (`on_version`: each version
+/// reached, [`crate::Store::open_migrating`]). If the opening fails, the
+/// backup is put back. Nothing may have the database open.
 pub fn migrate(
     db: &Path,
     from: i64,
     on_version: &dyn Fn(i64),
 ) -> Result<(crate::Store, crate::OpeningSteps), MigrationError> {
-    remove_backups(db).map_err(MigrationError::Backup)?;
     let backup = backup(db, from).map_err(MigrationError::Backup)?;
+    let _ = remove_backups_except(db, Some(from));
     // Rust note: the store that failed to open is dropped inside
     // `open_migrating`, with its connection, before `restore` runs: no
     // file of the database is open any more.

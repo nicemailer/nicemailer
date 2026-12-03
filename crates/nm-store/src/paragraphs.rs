@@ -301,10 +301,13 @@ pub fn unwrap(text: &str) -> String {
         if line.is_signature_mark() {
             signed.insert(line.depth);
         }
+        let flowed = i > 0
+            && lines[i - 1].content.ends_with(' ')
+            && char_len(lines[i - 1].content.trim_end()) >= FLOWED_MIN;
         let joined = i > 0
             && current.is_some()
             && !signed.contains(&line.depth)
-            && !sentences[i]
+            && (!sentences[i] || flowed)
             && soft_break(&lines[i - 1], line, &widths);
         if joined {
             // Rust note: `as_mut()` borrows the `String` inside the
@@ -400,6 +403,15 @@ Pierre Martin";
             unwrap(flowed),
             "Voici le compte rendu de la réunion de ce matin, avec les décisions prises et les points \
              restant à trancher.\n\nBonne journée,\nAnne"
+        );
+        // A flowed line that happens to end on a sentence boundary plus a
+        // trailing space is still a soft break and joins with the next line.
+        let flowed_sentence = "Voici la première phrase complète de ce paragraphe. \r\n\
+                               Voici la deuxième phrase qui suit sur la ligne suivante.";
+        assert_eq!(
+            unwrap(flowed_sentence),
+            "Voici la première phrase complète de ce paragraphe. \
+             Voici la deuxième phrase qui suit sur la ligne suivante."
         );
     }
 

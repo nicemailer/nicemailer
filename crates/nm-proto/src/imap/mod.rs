@@ -17,10 +17,11 @@
 //!
 //! ```no_run
 //! # async fn demo() -> nm_proto::imap::Result<()> {
+//! use nm_core::secret::SecretString;
 //! use nm_proto::imap::*;
 //! let spec = ServerSpec { host: "mail.example.com".into(), port: 993, security: Security::Tls, ca_file: None };
 //! let mut s = Session::connect(&spec, Timeouts::default()).await?;
-//! s.login("alice", "secret").await?;
+//! s.login("alice", &SecretString::new("secret")).await?;
 //! s.enable_sync().await?;
 //! let inbox = s.select(&MailboxName::inbox(), None).await?;
 //! let items = FetchItems { flags: true, size: true, header: true, ..FetchItems::default() };
@@ -32,7 +33,7 @@
 //! ```
 
 mod convert;
-mod encode;
+pub(crate) mod encode;
 mod error;
 mod session;
 mod trace;

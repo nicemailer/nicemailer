@@ -411,11 +411,12 @@ fn declaration_value(p: &mut Parser, context: &mut Context, name: &str, block: B
     if refused || value.trim().is_empty() {
         return None;
     }
-    // Out of the message's frame: a fixed or sticky element could cover
-    // the app's own lines (a fake sender, a fake attachment).
+    // Out of the message's frame: allow only safe, non-overlay positioning
+    // values (drops fixed, sticky, -webkit-sticky, var(...), etc.).
     if name == "position" {
-        let v = value.to_ascii_lowercase();
-        if v.contains("fixed") || v.contains("sticky") {
+        let lower = value.to_ascii_lowercase();
+        let core = strip_important(&lower);
+        if !matches!(core, "static" | "relative" | "absolute" | "initial" | "inherit" | "unset" | "revert") {
             return None;
         }
     }
@@ -442,7 +443,8 @@ fn value_tokens(p: &mut Parser, url_use: UrlUse, out: &mut String, refused: &mut
                             while let Ok(t) = p.next() {
                                 match t {
                                     Token::QuotedString(s) if found.is_none() => found = Some(s.to_string()),
-                                    _ => found = None,
+                                    // Any extra or non-string token invalidates the url() immediately.
+                                    _ => return Ok(None),
                                 }
                             }
                             Ok(found)
@@ -469,18 +471,24 @@ fn value_tokens(p: &mut Parser, url_use: UrlUse, out: &mut String, refused: &mut
                     out.push(')');
                 }
             }
-            Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock => {
-                let close = match token {
-                    Token::ParenthesisBlock => ')',
-                    Token::SquareBracketBlock => ']',
-                    _ => '}',
-                };
-                let _ = token.to_css(out);
-                let _ = p.parse_nested_block(|p| -> Result<()> {
-                    value_tokens(p, url_use, out, refused, remote, depth + 1);
-                    Ok(())
-                });
-                out.push(close);
+            Token::ParenthesisBlock | Token::SquareBracketBlock => {
+                if depth >= MAX_DEPTH {
+                    *refused = true;
+                    skip_block(p);
+                } else {
+                    let close = if matches!(token, Token::ParenthesisBlock) { ')' } else { ']' };
+                    let _ = token.to_css(out);
+                    let _ = p.parse_nested_block(|p| -> Result<()> {
+                        value_tokens(p, url_use, out, refused, remote, depth + 1);
+                        Ok(())
+                    });
+                    out.push(close);
+                }
+            }
+            // Curly braces never belong inside a declaration value.
+            Token::CurlyBracketBlock => {
+                *refused = true;
+                skip_block(p);
             }
             Token::BadUrl(_) | Token::BadString(_) => *refused = true,
             other => {
@@ -531,6 +539,19 @@ fn no_markup(css: String) -> String {
     if css.contains('<') { css.replace('<', "\\3c ") } else { css }
 }
 
+/// Strips an optional trailing `!important` (allowing whitespace between `!`
+/// and `important`) from a lowercased CSS declaration value.
+fn strip_important(lower: &str) -> &str {
+    let trimmed = lower.trim();
+    if let Some(before) = trimmed.strip_suffix("important") {
+        let before = before.trim_end();
+        if let Some(core) = before.strip_suffix('!') {
+            return core.trim();
+        }
+    }
+    trimmed
+}
+
 /// The declarations of a block, as (name, value, important) in
 /// lowercase, value without `!important`: for reading what a style does,
 /// not for output.
@@ -553,18 +574,50 @@ fn plain_declarations(p: &mut Parser) -> Vec<(String, String, bool)> {
                 Ok(value)
             })
             .unwrap_or_default();
-        if let (Some(name), Some(value)) = (name, value.split_once(':').map(|(_, v)| v.to_ascii_lowercase())) {
-            let important = value.contains("!important");
-            out.push((name, value.replace("!important", "").trim().to_string(), important));
+        if let (Some(name), Some(raw)) = (name, value.split_once(':').map(|(_, v)| v.to_ascii_lowercase())) {
+            let trimmed = raw.trim();
+            let core = strip_important(trimmed);
+            let important = core.len() != trimmed.len();
+            out.push((name, core.to_string(), important));
         }
     }
+}
+
+/// Resolves an inline `style` attribute into effective `(name, value)` pairs
+/// using CSS cascade precedence (`!important` beats normal, last declaration
+/// wins within each tier). Used by `remote_images::is_pixel` so CSS comments,
+/// escapes and overrides are handled identically to a browser.
+pub(crate) fn effective_declarations(style: &str) -> Vec<(String, String)> {
+    if style.len() > MAX_INLINE {
+        return Vec::new();
+    }
+    let mut parser = Parser::new(style);
+    let mut resolved: Vec<(String, String, bool)> = Vec::new();
+    for (name, value, important) in plain_declarations(&mut parser) {
+        if let Some(entry) = resolved.iter_mut().find(|(n, _, _)| *n == name) {
+            if important || !entry.2 {
+                entry.1 = value;
+                entry.2 = important;
+            }
+        } else {
+            resolved.push((name, value, important));
+        }
+    }
+    resolved.into_iter().map(|(n, v, _)| (n, v)).collect()
 }
 
 /// Whether declarations hide their element: `display: none`,
 /// `visibility: hidden`, `opacity: 0`, or a height of 0 with
 /// `overflow: hidden` (how newsletters hide their preview text).
 fn declarations_hide(declarations: &[(String, String, bool)]) -> bool {
-    let value = |name: &str| declarations.iter().rev().find(|(n, _, _)| n == name).map(|(_, v, _)| v.as_str());
+    let value = |name: &str| {
+        declarations
+            .iter()
+            .rev()
+            .find(|(n, _, imp)| n == name && *imp)
+            .or_else(|| declarations.iter().rev().find(|(n, _, _)| n == name))
+            .map(|(_, v, _)| v.as_str())
+    };
     let zero = |v: Option<&str>| v.is_some_and(|v| v.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%') == "0");
     value("display") == Some("none")
         || value("visibility") == Some("hidden")

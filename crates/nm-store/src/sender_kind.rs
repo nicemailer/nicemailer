@@ -144,9 +144,10 @@ pub fn signals<'a>(
                 }
             }
             "x-autoreply" | "x-autorespond" => c |= AUTO_REPLIED,
-            // `List-Post: NO` is the RFC 2369 way for an announce list to
-            // say nobody posts to it: a newsletter, not a discussion.
-            "list-post" if !value.eq_ignore_ascii_case("no") => c |= DISCUSSION,
+            // `List-Post: NO` (optionally followed by an RFC 2369 comment like
+            // `NO (posting not allowed on this list)`) says nobody posts to it:
+            // an announce list, not a discussion.
+            "list-post" if !is_list_post_no(value) => c |= DISCUSSION,
             "x-beenthere" => c |= DISCUSSION,
             "list-id" if value.to_ascii_lowercase().contains("googlegroups.com") => c |= DISCUSSION,
             "x-mailer" | "user-agent" => c |= mailer(value),
@@ -195,8 +196,33 @@ const MAIL_CLIENTS: &[&str] = &[
     "squirrelmail", "claws", "sylpheed", "mozilla/", "seamonkey", "opera", "gnus", "mailspring", "canary",
     "newton", "bluemail", "blue mail", "mimestream", "superhuman", "polymail", "mailbird", "the bat", "pegasus",
     "becky", "mulberry", "internet mail service", "microsoft exchange", "open-xchange", "ox app suite", "kerio",
-    "samsung", "android", "ios",
+    "samsung", "android",
 ];
+
+/// Whether a `List-Post` header value starts with `NO` (RFC 2369), optionally
+/// followed by whitespace or a parenthesized comment.
+fn is_list_post_no(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.get(..2).is_some_and(|p| p.eq_ignore_ascii_case(b"no"))
+        && bytes.get(2).is_none_or(|b| b.is_ascii_whitespace() || *b == b'(')
+}
+
+/// Word-bounded check for `"ios"` so `"iOS Mail"` / `"Mail/iOS"` matches while
+/// unrelated words like `"studios"`, `"axios"` or `"helios"` do not.
+fn contains_word_ios(v: &str) -> bool {
+    let bytes = v.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = v[start..].find("ios") {
+        let pos = start + rel;
+        let before_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+        let after_ok = pos + 3 == bytes.len() || !bytes[pos + 3].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = pos + 3;
+    }
+    false
+}
 
 /// The clue of an `X-Mailer` or `User-Agent` value: a platform first (a
 /// platform may name the mail client it imitates), then a mail client.
@@ -204,7 +230,7 @@ fn mailer(value: &str) -> i64 {
     let v = value.to_ascii_lowercase();
     if ROBOT_MAILERS.iter().any(|m| v.contains(m)) {
         ROBOT_MAILER
-    } else if MAIL_CLIENTS.iter().any(|m| v.contains(m)) {
+    } else if MAIL_CLIENTS.iter().any(|m| v.contains(m)) || contains_word_ios(&v) {
         MAIL_CLIENT
     } else {
         0
@@ -426,7 +452,7 @@ mod tests {
 
     #[test]
     fn a_newsletter_is_bulk() {
-        let s = sig(&[("List-Unsubscribe", "<https://x>"), ("X-Mailer", "MailChimp Mailer - **CID1**")], "list@ben-evans.com");
+        let s = sig(&[("List-Unsubscribe", "<https://x.example>"), ("X-Mailer", "MailChimp Mailer - **CID1**")], "list@digest.example");
         assert_ne!(s & LIST_UNSUBSCRIBE, 0);
         assert_ne!(s & ROBOT_MAILER, 0);
         assert_eq!(s & (NATURE_AUTO | NATURE_BULK | NATURE_LIST | NATURE_HUMAN | NATURE_NONE), NATURE_BULK);
@@ -434,46 +460,51 @@ mod tests {
 
     #[test]
     fn a_discussion_list_cancels_the_unsubscribe_link() {
-        // The Google Group of the measures: List-Unsubscribe on every mail.
-        let s = sig(&[("List-Unsubscribe", "<mailto:x>"), ("List-Id", "<pommef.googlegroups.com>"), ("Precedence", "list")], "a@gmail.com");
+        // A Google Group: List-Unsubscribe on every mail.
+        let s = sig(&[("List-Unsubscribe", "<mailto:x@example.org>"), ("List-Id", "<club.googlegroups.com>"), ("Precedence", "list")], "a@gmail.com");
         assert_eq!(s & LIST_UNSUBSCRIBE, 0);
         assert_ne!(s & NATURE_LIST, 0);
-        let s = sig(&[("List-Post", "<mailto:entraide@lists.afup.org>"), ("Precedence", "bulk")], "a@b.fr");
+        let s = sig(&[("List-Post", "<mailto:entraide@lists.club.example>"), ("Precedence", "bulk")], "a@b.example");
         assert_eq!(s & PRECEDENCE_BULK, 0);
         assert_ne!(s & NATURE_LIST, 0);
-        // An announce list says nobody posts to it.
-        let s = sig(&[("List-Post", "NO"), ("List-Unsubscribe", "<x>")], "news@b.fr");
+        // An announce list says nobody posts to it (with or without RFC 2369 comment).
+        let s = sig(&[("List-Post", "NO"), ("List-Unsubscribe", "<x>")], "news@b.example");
+        assert_ne!(s & NATURE_BULK, 0);
+        let s = sig(&[("List-Post", "NO (posting not allowed)"), ("List-Unsubscribe", "<x>")], "news@b.example");
         assert_ne!(s & NATURE_BULK, 0);
     }
 
     #[test]
     fn security_gateways_are_not_platforms() {
         for h in ["X-TM-SNTS-SMTP", "X-MC-Unique", "X-EMS-Stamp", "X-Google-Group-Id"] {
-            assert_eq!(sig(&[(h, "x")], "frederic.louisy@bpce.fr") & PLATFORM, 0, "{h}");
+            assert_eq!(sig(&[(h, "x")], "claire.dubois@bank.example") & PLATFORM, 0, "{h}");
         }
-        assert_ne!(sig(&[("X-MC-User", "x")], "a@b.fr") & PLATFORM, 0);
+        assert_ne!(sig(&[("X-MC-User", "x")], "a@b.example") & PLATFORM, 0);
     }
 
     #[test]
     fn a_person_relayed_by_a_platform_stays_a_person() {
-        let s = signals([("X-Mandrill-User", "md_1")], Some("m.molinari@feed-back.fr"), Some("CA+x@mail.gmail.com"), true);
+        let s = signals([("X-Mandrill-User", "md_1")], Some("m.laurent@agency.example"), Some("CA+x@mail.gmail.com"), true);
         assert_ne!(s & NATURE_HUMAN, 0);
         // Without any sign of a person, the platform makes it bulk.
-        assert_ne!(sig(&[("X-Mandrill-User", "md_1")], "m@feed-back.fr") & NATURE_BULK, 0);
+        assert_ne!(sig(&[("X-Mandrill-User", "md_1")], "m@agency.example") & NATURE_BULK, 0);
     }
 
     #[test]
     fn auto_generated_alone_is_an_automatic_reply() {
-        assert_ne!(sig(&[("Auto-Submitted", "auto-generated")], "a@bpce.fr") & NATURE_AUTO, 0);
-        assert_ne!(sig(&[("Auto-Submitted", "auto-replied")], "a@bpce.fr") & NATURE_AUTO, 0);
-        assert_ne!(sig(&[("Auto-Submitted", "auto-generated")], "noreply@x.fr") & NATURE_BULK, 0);
-        assert_eq!(sig(&[("Auto-Submitted", "no")], "a@x.fr") & (NATURE_AUTO | AUTO_GENERATED), 0);
+        assert_ne!(sig(&[("Auto-Submitted", "auto-generated")], "a@bank.example") & NATURE_AUTO, 0);
+        assert_ne!(sig(&[("Auto-Submitted", "auto-replied")], "a@bank.example") & NATURE_AUTO, 0);
+        assert_ne!(sig(&[("Auto-Submitted", "auto-generated")], "noreply@x.example") & NATURE_BULK, 0);
+        assert_eq!(sig(&[("Auto-Submitted", "no")], "a@x.example") & (NATURE_AUTO | AUTO_GENERATED), 0);
     }
 
     #[test]
     fn mailers_tell_clients_from_platforms() {
         assert_eq!(mailer("Apple Mail (2.3445.104.11)"), MAIL_CLIENT);
         assert_eq!(mailer("Microsoft Outlook 16.0"), MAIL_CLIENT);
+        assert_eq!(mailer("Spark iOS 3.1"), MAIL_CLIENT);
+        assert_eq!(mailer("Acme Studios Mailer 1.0"), 0);
+        assert_eq!(mailer("Axios/1.6"), 0);
         assert_eq!(mailer("Sendinblue"), ROBOT_MAILER);
         assert_eq!(mailer("nlserver, Build 6.7.0"), ROBOT_MAILER);
         // Webmails of real people.
@@ -482,7 +513,7 @@ mod tests {
 
     #[test]
     fn noreply_in_every_spelling() {
-        for l in ["noreply", "no-reply", "no_reply", "donotreply", "ne-pas-repondre", "avisage-ne-pas-repondre", "pasdereponse", "bounces+abc", "mailer-daemon", "noreply-sosh"] {
+        for l in ["noreply", "no-reply", "no_reply", "donotreply", "ne-pas-repondre", "avisage-ne-pas-repondre", "pasdereponse", "bounces+abc", "mailer-daemon", "noreply-promo"] {
             assert!(is_noreply(l), "{l}");
         }
         for l in ["alice.dupont", "jeanbounce", "nora.reply"] {
@@ -509,28 +540,28 @@ mod tests {
         let none = Facts::default();
         let wrote = Facts { written_to: true, own: false };
         // 2. Own address.
-        assert_eq!(verdict("me@x.fr", counts(10, 10, 0, 0, 0), Facts { written_to: false, own: true }), Person);
+        assert_eq!(verdict("me@x.example", counts(10, 10, 0, 0, 0), Facts { written_to: false, own: true }), Person);
         // 3. Only automatic replies.
-        assert_eq!(verdict("a@x.fr", Counts::default(), wrote), Person);
-        assert_eq!(verdict("a@x.fr", Counts::default(), none), Robot);
+        assert_eq!(verdict("a@x.example", Counts::default(), wrote), Person);
+        assert_eq!(verdict("a@x.example", Counts::default(), none), Robot);
         // 4. Discussion list.
-        assert_eq!(verdict("a@x.fr", counts(10, 0, 6, 0, 0), none), Person);
+        assert_eq!(verdict("a@x.example", counts(10, 0, 6, 0, 0), none), Person);
         // 5. Written to: a mixed shop stays a person; a newsletter answered once is a robot.
-        assert_eq!(verdict("bertes@galeriebertes.example", counts(455, 392, 0, 58, 50), wrote), Person);
-        assert_eq!(verdict("daily@timetosignoff.fr", counts(5228, 5228, 0, 0, 0), wrote), Robot);
-        assert_eq!(verdict("a@x.fr", counts(4, 0, 0, 0, 0), wrote), Person);
+        assert_eq!(verdict("owner@galerie.example", counts(455, 392, 0, 58, 50), wrote), Person);
+        assert_eq!(verdict("daily@digest.example", counts(5228, 5228, 0, 0, 0), wrote), Robot);
+        assert_eq!(verdict("a@x.example", counts(4, 0, 0, 0, 0), wrote), Person);
         // 6. Mostly bulk.
-        assert_eq!(verdict("alice@la-boutique.com", counts(10, 5, 0, 5, 5), none), Robot);
+        assert_eq!(verdict("alice@boutique.example", counts(10, 5, 0, 5, 5), none), Robot);
         // 7. Service local part, even with a mail client.
-        assert_eq!(verdict("info@ioncube.com", counts(7, 0, 0, 7, 7), none), Robot);
+        assert_eq!(verdict("info@vendor.example", counts(7, 0, 0, 7, 7), none), Robot);
         // 8. Mail client.
-        assert_eq!(verdict("j.dupont@acme.fr", counts(4, 1, 0, 2, 2), none), Person);
+        assert_eq!(verdict("j.dupont@acme.example", counts(4, 1, 0, 2, 2), none), Person);
         // 9. Public domain or replies, no bulk.
-        assert_eq!(verdict("catherine.potheret@free.fr", counts(2, 0, 0, 0, 0), none), Person);
-        assert_eq!(verdict("gaelle.delepaut@sncf.fr", counts(12, 0, 0, 12, 0), none), Person);
+        assert_eq!(verdict("claire.morel@gmail.com", counts(2, 0, 0, 0, 0), none), Person);
+        assert_eq!(verdict("camille.roche@rail.example", counts(12, 0, 0, 12, 0), none), Person);
         // 10. Nothing else: a machine.
-        assert_eq!(verdict("voicemail@b3g-telecom.com", counts(1351, 0, 0, 0, 0), none), Robot);
-        assert_eq!(verdict("x.y@acme.fr", counts(3, 0, 0, 0, 0), none), Robot);
+        assert_eq!(verdict("voicemail@telecom.example", counts(1351, 0, 0, 0, 0), none), Robot);
+        assert_eq!(verdict("x.y@acme.example", counts(3, 0, 0, 0, 0), none), Robot);
     }
 
     #[test]

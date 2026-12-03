@@ -5,10 +5,10 @@
 //! quoted-printable variant, then the bytes). RFC 2047 only allows an
 //! encoded word as a whole word, separated from the rest by spaces, and
 //! that is all `mail-parser` decodes. Old mail clients did not care and
-//! glued them inside words: `Acelin Bert=?ISO-8859-1?B?6A==?=s` for
-//! "Acelin Bertès". Others put spaces inside a `Q` word. Left as is, such a
+//! glued them inside words: `Albin Merc=?ISO-8859-1?B?6A==?=r` for
+//! "Albin Mercèr". Others put spaces inside a `Q` word. Left as is, such a
 //! name shows garbage in the list and is not found when searching for
-//! "Bertès".
+//! "Mercèr".
 //!
 //! `decode_leftovers` runs after `mail-parser` on the display names and
 //! the subject (`ingest.rs`), and once on the rows stored before it existed
@@ -92,10 +92,12 @@ fn parse_word(s: &str) -> Option<(String, usize)> {
     let after_charset = &body[q1 + 1..];
     let mut chars = after_charset.chars();
     let encoding = chars.next()?.to_ascii_uppercase();
-    if chars.next()? != '?' {
+    // Only ASCII `B` or `Q` are valid encodings; validating before slicing
+    // avoids panicking on multi-byte UTF-8 characters like `=?UTF-8?€?a?=`.
+    if !matches!(encoding, 'B' | 'Q') || chars.next()? != '?' {
         return None;
     }
-    let encoded_and_rest = &after_charset[2..];
+    let encoded_and_rest = chars.as_str();
     let end = encoded_and_rest.find("?=")?;
     if end > MAX_ENCODED_LEN {
         return None;
@@ -151,6 +153,9 @@ fn q_decode(s: &str) -> Option<Vec<u8>> {
             b'_' => out.push(b' '),
             b'=' => {
                 let hex = s.get(i + 1..i + 3)?;
+                if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
                 out.push(u8::from_str_radix(hex, 16).ok()?);
                 i += 2;
             }
@@ -167,19 +172,19 @@ mod tests {
 
     #[test]
     fn plain_text_is_borrowed_untouched() {
-        assert!(matches!(decode_leftovers("Acelin Bertès"), std::borrow::Cow::Borrowed(_)));
+        assert!(matches!(decode_leftovers("Albin Mercèr"), std::borrow::Cow::Borrowed(_)));
     }
 
     #[test]
     fn decodes_words_glued_inside_words() {
-        // Real names found in an Apple Mail export.
-        assert_eq!(decode_leftovers("Acelin Bert=?ISO-8859-1?B?6A==?=s"), "Acelin Bertès");
-        assert_eq!(decode_leftovers("Am=?ISO-8859-1?B?6Q==?=lie Bert=?ISO-8859-1?B?6A==?=s"), "Amélie Bertès");
-        assert_eq!(decode_leftovers("Fr=?ISO-8859-1?B?6WTp?=ric Morel"), "Frédéric Morel");
-        // The encoded word holds the space: "é " then "Mainguet".
-        assert_eq!(decode_leftovers("Herv=?ISO-8859-1?B?6SA=?=Mainguet"), "Hervé Mainguet");
-        assert_eq!(decode_leftovers("Jean-=?ISO-8859-1?B?yQ==?=ric Garnier"), "Jean-Éric Garnier");
-        assert_eq!(decode_leftovers("L'=?UTF-8?Q?=C3=A9quipe=20Plaxo?="), "L'équipe Plaxo");
+        // Names with encoded words glued inside words, as old clients produced.
+        assert_eq!(decode_leftovers("Albin Merc=?ISO-8859-1?B?6A==?=r"), "Albin Mercèr");
+        assert_eq!(decode_leftovers("Am=?ISO-8859-1?B?6Q==?=lie Merc=?ISO-8859-1?B?6A==?=r"), "Amélie Mercèr");
+        assert_eq!(decode_leftovers("Fr=?ISO-8859-1?B?6WTp?=ric Duval"), "Frédéric Duval");
+        // The encoded word holds the space: "é " then "Lemaire".
+        assert_eq!(decode_leftovers("Herv=?ISO-8859-1?B?6SA=?=Lemaire"), "Hervé Lemaire");
+        assert_eq!(decode_leftovers("Jean-=?ISO-8859-1?B?yQ==?=ric Laurent"), "Jean-Éric Laurent");
+        assert_eq!(decode_leftovers("L'=?UTF-8?Q?=C3=A9quipe=20Acorn?="), "L'équipe Acorn");
     }
 
     #[test]
@@ -192,8 +197,8 @@ mod tests {
     #[test]
     fn tolerates_spaces_inside_a_q_word_and_lowercase_labels() {
         assert_eq!(
-            decode_leftovers("Fwd: =?iso-8859-15?Q?Haut D=E9bit d'Orange?="),
-            "Fwd: Haut Débit d'Orange"
+            decode_leftovers("Fwd: =?iso-8859-15?Q?Haut D=E9bit d'Exemple?="),
+            "Fwd: Haut Débit d'Exemple"
         );
         assert_eq!(decode_leftovers("=?utf-8?b?w6k=?="), "é");
         // Missing Base64 padding.
@@ -202,8 +207,12 @@ mod tests {
 
     #[test]
     fn leaves_what_is_not_a_valid_encoded_word() {
-        // Broken hexadecimal in a Q word.
+        // Broken hexadecimal in a Q word, including signed `+A` that `from_str_radix` accepts.
         assert_eq!(decode_leftovers("a =?UTF-8?Q?x=D=A?= b"), "a =?UTF-8?Q?x=D=A?= b");
+        assert_eq!(decode_leftovers("=?UTF-8?Q?=+A?="), "=?UTF-8?Q?=+A?=");
+        // Multi-byte UTF-8 character in the encoding slot must not panic.
+        assert_eq!(decode_leftovers("=?UTF-8?€?a?="), "=?UTF-8?€?a?=");
+        assert_eq!(decode_leftovers("=?UTF-8?😀?a?="), "=?UTF-8?😀?a?=");
         // Not an encoded word at all.
         assert_eq!(decode_leftovers("1 + 1 =? 2"), "1 + 1 =? 2");
         assert_eq!(decode_leftovers("=?"), "=?");

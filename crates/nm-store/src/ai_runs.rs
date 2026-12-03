@@ -214,14 +214,23 @@ impl Store {
 
     /// Forgets the texts sent and received of the runs created before
     /// `before` (a Unix time), keeping the rest of their rows (`ia.md`,
-    /// section 9, "Purge"). A run still running is left alone. Returns how
-    /// many rows were purged.
+    /// section 9, "Purge"). Also blanks the `reason` text on already-resolved
+    /// suggestions of purged runs so old prompt/mail excerpts are not retained.
+    /// A run still running is left alone. Returns how many rows were purged.
     pub fn ai_runs_purge(&mut self, before: i64) -> Result<u64> {
-        let n = self.conn.execute(
+        let tx = self.transaction()?;
+        let n = tx.execute(
             "UPDATE ai_run SET input = NULL, output = NULL, date_purged = unixepoch()
               WHERE date_purged IS NULL AND date_created < ?1 AND state <> 'running'",
             [before],
         )?;
+        tx.execute(
+            "UPDATE ai_suggestion SET reason = ''
+              WHERE decision IS NOT NULL AND reason <> ''
+                AND run_id IN (SELECT id FROM ai_run WHERE date_purged IS NOT NULL)",
+            [],
+        )?;
+        tx.commit()?;
         Ok(n as u64)
     }
 
@@ -266,12 +275,24 @@ impl Store {
             .optional()?)
     }
 
-    /// Keeps the suggestions of a finished batch, in one transaction.
+    /// Keeps the suggestions of a batch, in one IMMEDIATE transaction.
+    /// Threads deleted concurrently while the AI ran are skipped instead of
+    /// failing the batch on a foreign-key violation; duplicate `(run_id,
+    /// thread_id)` entries still fail the whole batch. Refuses cancelled or
+    /// failed runs.
     pub fn ai_suggestions_add(&mut self, run_id: i64, items: &[NewSuggestion]) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = self.transaction()?;
+        let state: Option<String> =
+            tx.query_row("SELECT state FROM ai_run WHERE id = ?1", [run_id], |r| r.get(0)).optional()?;
+        match state.as_deref() {
+            Some("running" | "done") => {}
+            Some(_) => return Err(StoreError::InvalidParams(format!("AI run {run_id} is not active"))),
+            None => return Err(StoreError::NotFound(format!("AI run {run_id}"))),
+        }
         {
             let mut ins = tx.prepare(
-                "INSERT INTO ai_suggestion (run_id, thread_id, target, reason) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO ai_suggestion (run_id, thread_id, target, reason)
+                 SELECT ?1, id, ?3, ?4 FROM thread WHERE id = ?2",
             )?;
             for s in items {
                 ins.execute(params![run_id, s.thread_id, s.target, s.reason])?;
@@ -283,14 +304,15 @@ impl Store {
 
     /// The suggestions still waiting for the user, for these conversations:
     /// the latest one of each (a conversation sorted twice keeps the newer
-    /// suggestion), by thread id.
+    /// suggestion), by thread id. Suggestions from cancelled or failed runs
+    /// are excluded. Uses `idx_ai_suggestion_pending (thread_id, run_id DESC)`.
     pub fn ai_suggestions_for(&self, threads: &[i64]) -> Result<Vec<Suggestion>> {
         let mut out = Vec::new();
-        // One statement per thread on the primary key's index: the screen
-        // asks for its visible rows, a few dozen.
         let mut q = self.conn.prepare_cached(
-            "SELECT run_id, thread_id, target, reason FROM ai_suggestion
-              WHERE thread_id = ?1 AND decision IS NULL ORDER BY run_id DESC LIMIT 1",
+            "SELECT s.run_id, s.thread_id, s.target, s.reason FROM ai_suggestion s
+              WHERE s.thread_id = ?1 AND s.decision IS NULL
+                AND EXISTS (SELECT 1 FROM ai_run r WHERE r.id = s.run_id AND r.state NOT IN ('cancelled', 'failed'))
+              ORDER BY s.run_id DESC LIMIT 1",
         )?;
         for t in threads {
             if let Some(s) = q
@@ -305,16 +327,20 @@ impl Store {
 
     /// Conversations moved to `target`: their suggestions still waiting
     /// become `accepted` (the suggested target) or `other` (`ia.md`,
-    /// section 9). Returns how many.
+    /// section 9). Returns how many, atomically in one transaction.
     pub fn ai_suggestions_resolve(&mut self, threads: &[i64], target: &str) -> Result<usize> {
+        let tx = self.transaction()?;
         let mut n = 0;
-        let mut q = self.conn.prepare_cached(
-            "UPDATE ai_suggestion SET decision = CASE WHEN target = ?2 THEN 'accepted' ELSE 'other' END
-              WHERE thread_id = ?1 AND decision IS NULL",
-        )?;
-        for t in threads {
-            n += q.execute(params![t, target])?;
+        {
+            let mut q = tx.prepare_cached(
+                "UPDATE ai_suggestion SET decision = CASE WHEN target = ?2 THEN 'accepted' ELSE 'other' END
+                  WHERE thread_id = ?1 AND decision IS NULL",
+            )?;
+            for t in threads {
+                n += q.execute(params![t, target])?;
+            }
         }
+        tx.commit()?;
         Ok(n)
     }
 

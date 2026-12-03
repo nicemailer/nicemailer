@@ -66,14 +66,14 @@ impl ReadPool {
     pub fn read_timed<T>(&self, f: impl FnOnce(&Store) -> Result<T>) -> (Result<T>, Duration) {
         let asked = Instant::now();
         let store = {
-            let mut idle = self.idle.lock().unwrap();
+            let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
             // Rust note: `wait` releases the lock while sleeping and takes it
             // again when woken. The loop guards against spurious wakeups.
             loop {
                 if let Some(s) = idle.pop() {
                     break s;
                 }
-                idle = self.returned.wait(idle).unwrap();
+                idle = self.returned.wait(idle).unwrap_or_else(|e| e.into_inner());
             }
         };
         let waited = asked.elapsed();

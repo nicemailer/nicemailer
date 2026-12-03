@@ -121,7 +121,8 @@ pub(crate) fn refresh_address(tx: &Connection, id: i64) -> Result<Option<(Sender
         .prepare_cached(
             "SELECT addr, sender_kind, sender_kind_user, written_to,
                     sender_count, sender_bulk, sender_list, sender_human, sender_client,
-                    EXISTS (SELECT 1 FROM account WHERE address = a.addr)
+                    (EXISTS (SELECT 1 FROM own_address WHERE addr = a.addr)
+                     OR EXISTS (SELECT 1 FROM account WHERE address = a.addr COLLATE NOCASE))
                FROM address a WHERE id = ?1",
         )?
         .query_row([id], |r| {
@@ -263,7 +264,11 @@ pub(crate) fn classify_all(tx: &Connection) -> Result<()> {
           WHERE folder_id IN (SELECT id FROM folder WHERE role IN ('sent', 'drafts'));"
     ))?;
     let ids: Vec<i64> = tx
-        .prepare("SELECT id FROM address WHERE sender_count > 0 OR written_to = 1")?
+        .prepare(
+            "SELECT id FROM address
+              WHERE sender_count > 0 OR written_to = 1
+                 OR EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = address.id AND m.sender_signals IS NOT NULL)",
+        )?
         .query_map([], |r| r.get(0))?
         .collect::<std::result::Result<_, _>>()?;
     for id in ids {

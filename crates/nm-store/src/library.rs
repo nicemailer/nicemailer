@@ -36,7 +36,7 @@ struct MessageParts {
     /// Recipients, `Name <addr>` joined by ", "; empty when none.
     to: String,
     cc: String,
-    /// `YYYY-MM-DD HH:MM`, local time (`format_datetime`).
+    /// `YYYY-MM-DD HH:MM UTC` (`format_datetime`).
     when: String,
     /// The stored text body, as is.
     body: String,
@@ -201,7 +201,7 @@ impl Store {
             ExportFormat::Eml => {
                 let hash = hash.ok_or_else(|| StoreError::NotFound(format!("raw file of message {message_id}")))?;
                 let hash: crate::raw::Hash =
-                    hash.try_into().map_err(|_| StoreError::Io("hash de brut invalide".into()))?;
+                    hash.try_into().map_err(|_| StoreError::Io("invalid raw hash".into()))?;
                 (raw.read(&hash).map_err(|e| crate::raw_error(&hash, e))?, "eml")
             }
             ExportFormat::Txt => {
@@ -218,7 +218,8 @@ impl Store {
                 (s.into_bytes(), "md")
             }
         };
-        let base = format!("{} {}", &when[..10], file_safe(&subject));
+        let date_part = when.split_once(' ').map_or(when.as_str(), |(d, _)| d);
+        let base = format!("{date_part} {}", file_safe(&subject));
         write_new_file(dir, &base, ext, &bytes)
     }
 
@@ -459,6 +460,9 @@ impl Store {
         limit: u32,
         query: &HistoryGroupQuery,
     ) -> Result<(Vec<HistoryGroup>, Option<String>)> {
+        if limit == 0 {
+            return Ok((vec![], None));
+        }
         let mut clauses: Vec<&str> = Vec::new();
         let mut values: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
         if let Some(c) = cursor {
@@ -510,7 +514,8 @@ impl Store {
         let mut done: Vec<GroupBuilder> = Vec::new();
         let mut current: Option<GroupBuilder> = None;
         // The last line decoded, to reuse its result on the next identical one.
-        let mut decoded: Option<(String, Option<String>, Value, String, Option<String>)> = None;
+        type DecodedHistory = (String, Option<String>, Value, String, Option<String>);
+        let mut decoded: Option<DecodedHistory> = None;
         let mut has_more = false;
         while let Some(r) = rows.next()? {
             let (id, date): (i64, i64) = (r.get(0)?, r.get(1)?);
@@ -533,14 +538,15 @@ impl Store {
                 g.oldest = date;
                 continue;
             }
-            if let Some(g) = current.take().filter(&keeps) {
-                done.push(g);
-                if done.len() == limit as usize {
+            if let Some(g) = current.take().filter(keeps) {
+                if done.len() < limit as usize {
+                    done.push(g);
+                } else {
                     has_more = true;
                     break;
                 }
             }
-            current = Some(GroupBuilder {
+            let next_group = GroupBuilder {
                 group: HistoryGroup {
                     first_id: id,
                     last_id: id,
@@ -555,11 +561,23 @@ impl Store {
                 },
                 detail: detail.clone(),
                 oldest: date,
-            });
+            };
+            // Only report `has_more` once we actually see a subsequent group
+            // that passes `keeps`; trailing filtered-out "read" rows must not
+            // emit a cursor leading to an empty next page.
+            if done.len() == limit as usize && keeps(&next_group) {
+                has_more = true;
+                break;
+            }
+            current = Some(next_group);
         }
         drop(rows);
-        if !has_more && let Some(g) = current.take().filter(&keeps) {
-            done.push(g);
+        if !has_more && let Some(g) = current.take().filter(keeps) {
+            if done.len() < limit as usize {
+                done.push(g);
+            } else {
+                has_more = true;
+            }
         }
         // Read last: only the rows of the page need their titles.
         let next = if has_more { done.last().map(|g| format!("{}:{}", g.oldest, g.group.first_id)) } else { None };
@@ -648,7 +666,7 @@ impl Store {
     pub fn list_tags(&self, account_id: Option<i64>) -> Result<Vec<TagView>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT t.id, t.account_id, t.name, t.color,
-                    (SELECT count(*) FROM message_keyword mk JOIN message m ON m.id = mk.message_id
+                    (SELECT count(*) FROM message_keyword mk CROSS JOIN message m ON m.id = mk.message_id
                       WHERE mk.keyword = t.keyword AND m.account_id = t.account_id)
                FROM tag t
               WHERE t.date_deleted IS NULL AND (?1 IS NULL OR t.account_id = ?1)
@@ -957,10 +975,10 @@ impl Store {
         if old == new_name {
             return Ok(false);
         }
-        if let Ok((other, _)) = Self::active_group(&tx, new_name) {
-            if other != id {
-                return Err(StoreError::Invalid(nm_api::reason::GROUP_EXISTS.with("group", new_name)));
-            }
+        if let Ok((other, _)) = Self::active_group(&tx, new_name)
+            && other != id
+        {
+            return Err(StoreError::Invalid(nm_api::reason::GROUP_EXISTS.with("group", new_name)));
         }
         tx.execute(
             "UPDATE contact_group SET name = ?2, date_modified = unixepoch(), modified_by = ?3 WHERE id = ?1",
@@ -1140,7 +1158,7 @@ impl Store {
         };
         if !remove && own.contains(&addr) {
             return Err(StoreError::InvalidParams(format!(
-                "{addr} est une adresse de l'utilisateur : elle ne peut pas être membre d'un groupe"
+                "{addr} is one of the user's own addresses: it cannot be a member of a group"
             )));
         }
         let address_id: i64 = match tx
@@ -1257,17 +1275,39 @@ impl Store {
         // id, addr, name, screening_target, auth_policy, sender kind
         // (computed, forced).
         type Row = (i64, String, Option<String>, Option<String>, String, Option<String>, Option<String>);
+        // Build only the predicates actually needed (at most 4 variants, all
+        // cached) so SQLite seeks the `addr` unique index on `addr > ?` rather
+        // than scanning from the first address on every page.
+        let mut clauses: Vec<&str> = Vec::new();
+        let mut values: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        if let Some(c) = cursor {
+            clauses.push("addr > ?");
+            values.push(Box::new(c));
+        }
+        if let Some(ref p) = pattern {
+            clauses.push("(addr LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')");
+            values.push(Box::new(p));
+            values.push(Box::new(p));
+        }
+        values.push(Box::new(fetch));
+        let where_clause = if clauses.is_empty() { String::new() } else { format!("WHERE {}", clauses.join(" AND ")) };
+        let sql = format!(
+            "SELECT id, addr, name, screening_target, auth_policy, sender_kind, sender_kind_user
+               FROM address {where_clause} ORDER BY addr LIMIT ?"
+        );
         let rows: Vec<Row> = self
             .conn
-            .prepare_cached(
-                "SELECT id, addr, name, screening_target, auth_policy, sender_kind, sender_kind_user FROM address
-                  WHERE (?1 IS NULL OR addr > ?1)
-                    AND (?2 IS NULL OR addr LIKE ?2 ESCAPE '\\' OR name LIKE ?2 ESCAPE '\\')
-                  ORDER BY addr LIMIT ?3",
-            )?
-            .query_map(params![cursor, pattern, fetch], |r| {
+            .prepare_cached(&sql)?
+            .query_map(rusqlite::params_from_iter(values.iter()), |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
             })?
+            .collect::<std::result::Result<_, _>>()?;
+        // Load active domain rules once per page instead of querying `domain`
+        // for every contact (`domain` holds a handful of user decisions).
+        let domain_rules: HashMap<String, String> = self
+            .conn
+            .prepare_cached("SELECT domain, screening_target FROM domain WHERE screening_target IS NOT NULL")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<std::result::Result<_, _>>()?;
         let has_more = rows.len() as i64 > i64::from(limit);
         let mut items = Vec::new();
@@ -1289,7 +1329,7 @@ impl Store {
                 .conn
                 .prepare_cached("SELECT count(*) FROM message WHERE from_address_id = ?1")?
                 .query_row([id], |r| r.get(0))?;
-            let domain_target = crate::screening::domain_target(&self.conn, &addr)?.map(|t| t.as_str().to_string());
+            let domain_target = lookup_domain_rule(&domain_rules, &addr);
             items.push(ContactView {
                 id,
                 addr,
@@ -1305,6 +1345,23 @@ impl Store {
         }
         let next = if has_more { items.last().map(|c| c.addr.clone()) } else { None };
         Ok((items, next))
+    }
+}
+
+/// Closest domain screening target for `addr` from the pre-loaded `domain`
+/// table (exact domain first, then parent suffixes), matching
+/// `screening::domain_target`.
+fn lookup_domain_rule(rules: &HashMap<String, String>, addr: &str) -> Option<String> {
+    let (_, dom) = addr.rsplit_once('@')?;
+    let mut cur = dom.to_ascii_lowercase();
+    loop {
+        if let Some(target) = rules.get(&cur) {
+            return Some(target.clone());
+        }
+        match cur.split_once('.') {
+            Some((_, parent)) if !parent.is_empty() => cur = parent.to_string(),
+            _ => return None,
+        }
     }
 }
 
@@ -1400,16 +1457,26 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (y, m, d)
 }
 
-/// A subject turned into a file name: no `/`, `:` or control characters,
-/// at most 80 characters, "message" if nothing is left.
+/// A subject turned into a file name: no `/`, `\`, `:` or control characters,
+/// at most 80 characters and 180 UTF-8 bytes (leaving room for the date prefix,
+/// `" (n)"` suffix and extension within APFS's 255-byte limit), `"message"` if
+/// nothing is left.
 fn file_safe(subject: &str) -> String {
     let cleaned: String = subject
         .chars()
         .map(|c| if c == '/' || c == ':' || c == '\\' || c.is_control() { ' ' } else { c })
         .collect();
     let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    let cleaned: String = cleaned.trim_start_matches('.').chars().take(80).collect();
-    if cleaned.trim().is_empty() { "message".to_string() } else { cleaned.trim().to_string() }
+    let trimmed = cleaned.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
+    let mut out = String::new();
+    for c in trimmed.chars().take(80) {
+        if out.len() + c.len_utf8() > 180 {
+            break;
+        }
+        out.push(c);
+    }
+    let out = out.trim();
+    if out.is_empty() { "message".to_string() } else { out.to_string() }
 }
 
 /// Escapes the characters that would turn a Markdown title into markup.
@@ -1436,7 +1503,7 @@ fn write_new_file(dir: &Path, base: &str, ext: &str, bytes: &[u8]) -> Result<Pat
             Err(e) => return Err(StoreError::Io(format!("{} : {e}", path.display()))),
         }
     }
-    Err(StoreError::Io(format!("trop de fichiers {base}.{ext} dans {}", dir.display())))
+    Err(StoreError::Io(format!("too many files {base}.{ext} in {}", dir.display())))
 }
 
 #[cfg(test)]

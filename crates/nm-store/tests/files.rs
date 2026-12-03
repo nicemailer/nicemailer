@@ -191,6 +191,7 @@ fn folder_id(store: &Store, role: &str) -> i64 {
         .unwrap()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn list(
     store: &Store,
     scope: &AttachmentScope,
@@ -238,6 +239,7 @@ fn names(rows: &[nm_api::AttachmentRow]) -> Vec<String> {
 }
 
 /// Every page of a list, read `limit` rows at a time.
+#[allow(clippy::too_many_arguments)]
 fn all_pages(
     store: &Store,
     scope: &AttachmentScope,

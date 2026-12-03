@@ -32,7 +32,9 @@ use std::time::Duration;
 use nm_core::compose::{base64, valid_addr};
 use nm_core::secret::SecretString;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_rustls::TlsConnector;
 
+use crate::imap::encode::xoauth2;
 use crate::imap::transport::{self, Conn};
 use crate::imap::{ImapError, Security, ServerSpec, Stream, Timeouts};
 
@@ -40,6 +42,9 @@ use crate::imap::{ImapError, Security, ServerSpec, Stream, Timeouts};
 const MAX_LINE: usize = 4096;
 /// Most lines of one (multi-line) reply.
 const MAX_LINES: usize = 200;
+/// Size of one piece written under `timeouts.io` (same as IMAP): a large
+/// message keeps flowing on a slow link without timing out or doubling RAM.
+const WRITE_CHUNK: usize = 64 * 1024;
 
 /// An SMTP failure. The texts reach the user (the status bar, `SendFailed`),
 /// in English like the CLI; none holds the password.
@@ -137,6 +142,8 @@ pub struct Extensions {
     pub auth: Vec<String>,
     /// Largest message accepted (`SIZE`), 0 or absent for no limit.
     pub size: Option<u64>,
+    /// Whether the server accepts UTF-8 in envelope addresses (RFC 6531).
+    pub smtputf8: bool,
 }
 
 impl Extensions {
@@ -146,14 +153,35 @@ impl Extensions {
         for l in lines.iter().skip(1) {
             let mut words = l.split_whitespace();
             let Some(kw) = words.next() else { continue };
-            match kw.to_ascii_uppercase().as_str() {
+            let upper = kw.to_ascii_uppercase();
+            // Legacy syntax (`250-AUTH=PLAIN LOGIN`, RFC 2554): the first
+            // mechanism sits right after `=`.
+            if let Some(first) = upper.strip_prefix("AUTH=") {
+                push_auth(&mut e.auth, first.to_string());
+                for w in words {
+                    push_auth(&mut e.auth, w.to_ascii_uppercase());
+                }
+                continue;
+            }
+            match upper.as_str() {
                 "STARTTLS" => e.starttls = true,
-                "AUTH" => e.auth.extend(words.map(|w| w.to_ascii_uppercase())),
+                "AUTH" => {
+                    for w in words {
+                        push_auth(&mut e.auth, w.to_ascii_uppercase());
+                    }
+                }
                 "SIZE" => e.size = words.next().and_then(|n| n.parse().ok()).filter(|n| *n > 0),
+                "SMTPUTF8" => e.smtputf8 = true,
                 _ => {}
             }
         }
         e
+    }
+}
+
+fn push_auth(auth: &mut Vec<String>, m: String) {
+    if !m.is_empty() && !auth.contains(&m) {
+        auth.push(m);
     }
 }
 
@@ -164,8 +192,11 @@ pub struct Client {
     pending: Vec<u8>,
     timeouts: Timeouts,
     ext: Extensions,
-    /// TLS, or a connection to this Mac: the password may be sent.
+    /// TLS, or a connection to this Mac: a password may be sent.
     secure: bool,
+    /// Protected by TLS (or a test stream marked secure): required for an
+    /// OAuth2 bearer token, even on loopback.
+    tls: bool,
     /// The name given in `EHLO`.
     helo: String,
 }
@@ -175,30 +206,31 @@ impl Client {
     /// [`Security::Starttls`] (refused if the server cannot: never a
     /// fallback to clear text).
     pub async fn connect(spec: &ServerSpec, timeouts: Timeouts) -> Result<Client> {
-        let conn = transport::open(spec, &timeouts).await?;
-        let secure = conn.is_tls() || transport::is_loopback(&spec.host);
-        let mut c = Client::new(conn, timeouts, secure);
+        let opened = transport::open(spec, &timeouts).await?;
+        let tls = opened.conn.is_tls();
+        let secure = tls || transport::is_loopback(&spec.host);
+        let mut c = Client::new(opened.conn, timeouts, secure, tls);
         c.greeting().await?;
         c.ehlo().await?;
         if spec.security == Security::Starttls {
-            c.starttls(spec).await?;
+            c.starttls(spec, opened.tls).await?;
         }
         Ok(c)
     }
 
     /// A client over a stream already open (tests: a scripted server).
-    /// `secure`: whether to consider it protected.
+    /// `secure`: whether to consider it protected by TLS.
     pub async fn over(stream: impl Stream + 'static, timeouts: Timeouts, secure: bool) -> Result<Client> {
-        let mut c = Client::new(Conn::Other(Box::new(stream)), timeouts, secure);
+        let mut c = Client::new(Conn::Other(Box::new(stream)), timeouts, secure, secure);
         c.greeting().await?;
         c.ehlo().await?;
         Ok(c)
     }
 
-    fn new(conn: Conn, timeouts: Timeouts, secure: bool) -> Client {
+    fn new(conn: Conn, timeouts: Timeouts, secure: bool, tls: bool) -> Client {
         // A name that says nothing of the Mac: the host name would tell
         // every server who sends.
-        Client { conn: Some(conn), pending: Vec::new(), timeouts, ext: Extensions::default(), secure, helo: "localhost".into() }
+        Client { conn: Some(conn), pending: Vec::new(), timeouts, ext: Extensions::default(), secure, tls, helo: "localhost".into() }
     }
 
     pub fn extensions(&self) -> &Extensions {
@@ -222,7 +254,7 @@ impl Client {
         Ok(())
     }
 
-    async fn starttls(&mut self, spec: &ServerSpec) -> Result<()> {
+    async fn starttls(&mut self, spec: &ServerSpec, tls_connector: Option<TlsConnector>) -> Result<()> {
         if !self.ext.starttls {
             return Err(SmtpError::Tls("the server does not offer STARTTLS".into()));
         }
@@ -237,10 +269,14 @@ impl Client {
         let Some(Conn::Plain(tcp)) = self.conn.take() else {
             return Err(SmtpError::Tls("STARTTLS on a connection that is not plain TCP".into()));
         };
-        let connector = transport::connector(spec)?;
+        let connector = match tls_connector {
+            Some(c) => c,
+            None => transport::connector(spec)?,
+        };
         let tls = transport::handshake(&connector, spec, tcp, &self.timeouts).await?;
         self.conn = Some(Conn::Tls(Box::new(tls)));
         self.secure = true;
+        self.tls = true;
         // What the server said before TLS may have been changed by anyone
         // on the network: asked again (RFC 3207, 4.2).
         self.ext = Extensions::default();
@@ -249,17 +285,20 @@ impl Client {
 
     /// Logs in with `PLAIN`, else `LOGIN`. A server that announces no
     /// `AUTH` (a relay on this Mac, a test server) is used without login.
-    pub async fn login(&mut self, username: &str, password: &str) -> Result<()> {
+    pub async fn login(&mut self, username: &str, password: &SecretString) -> Result<()> {
         if self.ext.auth.is_empty() {
             return Ok(());
         }
         if !self.secure {
             return Err(SmtpError::Tls("refusing to send the password over a connection without TLS".into()));
         }
-        let r = if self.ext.auth.iter().any(|m| m == "PLAIN") {
+        let password = password.expose();
+        let has_plain = self.ext.auth.iter().any(|m| m == "PLAIN");
+        let has_login = self.ext.auth.iter().any(|m| m == "LOGIN");
+        let r = if has_plain && !username.contains('\0') && !password.contains('\0') {
             let token = base64(format!("\0{username}\0{password}").as_bytes());
             self.command_secret(&format!("AUTH PLAIN {token}")).await?
-        } else if self.ext.auth.iter().any(|m| m == "LOGIN") {
+        } else if has_login {
             let r = self.command("AUTH LOGIN").await?;
             if r.code != 334 {
                 return Err(auth_error(r));
@@ -269,6 +308,8 @@ impl Client {
                 return Err(auth_error(r));
             }
             self.command_secret(&base64(password.as_bytes())).await?
+        } else if has_plain {
+            return Err(SmtpError::Auth("NUL byte in credentials".into()));
         } else {
             return Err(SmtpError::Auth(format!("no login method NiceMailer knows (the server offers {})", self.ext.auth.join(" "))));
         };
@@ -282,20 +323,23 @@ impl Client {
     /// (`specifications/oauth2.md`, section 7). The `token` is a bearer
     /// token: it goes into the base64 of the `AUTH` line (through
     /// [`Client::command_secret`], so an error never shows it), never into
-    /// a log. A `334` answer is the error challenge: the client answers
-    /// with an empty line and reads the final `535`.
+    /// a log, and never over a clear-text connection even on loopback. A
+    /// `334` answer is the error challenge: the client answers with an
+    /// empty line and reads the final `535`.
     pub async fn login_oauth2(&mut self, username: &str, token: &SecretString) -> Result<()> {
-        if self.ext.auth.is_empty() {
-            return Ok(());
-        }
-        if !self.secure {
+        if !self.tls {
             return Err(SmtpError::Tls("refusing to send an OAuth2 token over a connection without TLS".into()));
         }
         if !self.ext.auth.iter().any(|m| m == "XOAUTH2") {
-            return Err(SmtpError::Auth(format!("no login method NiceMailer knows (the server offers {})", self.ext.auth.join(" "))));
+            let offered = if self.ext.auth.is_empty() { "no AUTH".to_string() } else { format!("the server offers {}", self.ext.auth.join(" ")) };
+            return Err(SmtpError::Auth(format!("no login method NiceMailer knows ({offered})")));
         }
-        let raw = format!("user={username}\x01auth=Bearer {}\x01\x01", token.expose());
-        let mut r = self.command_secret(&format!("AUTH XOAUTH2 {}", base64(raw.as_bytes()))).await?;
+        if username.bytes().any(|b| b == 1 || b == b'\r' || b == b'\n')
+            || token.expose().bytes().any(|b| b == 1 || b == b'\r' || b == b'\n')
+        {
+            return Err(SmtpError::Auth("invalid character in XOAUTH2 credentials".into()));
+        }
+        let mut r = self.command_secret(&format!("AUTH XOAUTH2 {}", xoauth2(username, token.expose()))).await?;
         if r.code == 334 {
             // The challenge describes the failure (base64 JSON): an empty
             // line ends it, the final refusal follows.
@@ -318,9 +362,16 @@ impl Client {
     /// Recipients refused while others are accepted are reported in
     /// [`Sent::refused`]; all refused is [`SmtpError::NoRecipient`].
     pub async fn send(&mut self, from: &str, to: &[String], data: &[u8], before_end: impl FnOnce()) -> Result<Sent> {
+        let mut needs_utf8 = false;
         for a in std::iter::once(from).chain(to.iter().map(String::as_str)) {
             if !valid_addr(a) {
                 return Err(SmtpError::InvalidAddress(a.chars().filter(|c| !c.is_control()).collect()));
+            }
+            if !a.is_ascii() {
+                if !self.ext.smtputf8 {
+                    return Err(SmtpError::InvalidAddress(format!("{a} (the server does not support SMTPUTF8)")));
+                }
+                needs_utf8 = true;
             }
         }
         if to.is_empty() {
@@ -332,7 +383,13 @@ impl Client {
         {
             return Err(SmtpError::TooLarge { size, max });
         }
-        let mail = if self.ext.size.is_some() { format!("MAIL FROM:<{from}> SIZE={size}") } else { format!("MAIL FROM:<{from}>") };
+        let mut mail = format!("MAIL FROM:<{from}>");
+        if self.ext.size.is_some() {
+            mail.push_str(&format!(" SIZE={size}"));
+        }
+        if needs_utf8 {
+            mail.push_str(" SMTPUTF8");
+        }
         let r = self.command(&mail).await?;
         if r.code != 250 {
             return Err(SmtpError::Rejected { stage: "MAIL FROM", code: r.code, text: r.text });
@@ -353,7 +410,7 @@ impl Client {
         if r.code != 354 {
             return Err(SmtpError::Rejected { stage: "DATA", code: r.code, text: r.text });
         }
-        self.write(&dot_stuff(data)).await?;
+        self.write_dot_stuffed(data).await?;
         before_end();
         self.write(b".\r\n").await?;
         let r = self.read_reply().await?;
@@ -381,15 +438,25 @@ impl Client {
         })
     }
 
+    /// Writes `bytes` in pieces of [`WRITE_CHUNK`], each under `timeouts.io`:
+    /// a large mail on a slow link keeps going as long as it moves.
     async fn write(&mut self, bytes: &[u8]) -> Result<()> {
         let io = self.timeouts.io;
-        let conn = self.conn.as_mut().ok_or(SmtpError::Closed)?;
-        let r = tokio::time::timeout(io, async {
-            conn.write_all(bytes).await?;
-            conn.flush().await
-        })
-        .await;
-        match r {
+        let Some(conn) = self.conn.as_mut() else { return Err(SmtpError::Closed) };
+        for piece in bytes.chunks(WRITE_CHUNK) {
+            match tokio::time::timeout(io, conn.write_all(piece)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    self.conn = None;
+                    return Err(SmtpError::Io(e.to_string()));
+                }
+                Err(_) => {
+                    self.conn = None;
+                    return Err(SmtpError::Timeout("sending"));
+                }
+            }
+        }
+        match tokio::time::timeout(io, conn.flush()).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => {
                 self.conn = None;
@@ -400,6 +467,39 @@ impl Client {
                 Err(SmtpError::Timeout("sending"))
             }
         }
+    }
+
+    /// Streams `data` with dot-stuffing and CRLF normalization (RFC 5321,
+    /// 4.5.2) in [`WRITE_CHUNK`] pieces, so a 100 MB message neither doubles
+    /// memory nor hits a single-shot write timeout.
+    async fn write_dot_stuffed(&mut self, data: &[u8]) -> Result<()> {
+        let mut buf = Vec::with_capacity(WRITE_CHUNK.min(data.len().saturating_add(64)));
+        let mut at_start = true;
+        let mut prev = 0u8;
+        let mut ends_crlf = false;
+        for &b in data {
+            if at_start && b == b'.' {
+                buf.push(b'.');
+            }
+            if b == b'\n' && prev != b'\r' {
+                buf.push(b'\r');
+            }
+            buf.push(b);
+            at_start = b == b'\n';
+            ends_crlf = b == b'\n';
+            prev = b;
+            if buf.len() >= WRITE_CHUNK {
+                self.write(&buf).await?;
+                buf.clear();
+            }
+        }
+        if !ends_crlf {
+            buf.extend_from_slice(b"\r\n");
+        }
+        if !buf.is_empty() {
+            self.write(&buf).await?;
+        }
+        Ok(())
     }
 
     /// Reads one reply, multi-line included (`250-…` lines, then `250 …`).
@@ -438,6 +538,10 @@ impl Client {
     async fn read_line(&mut self) -> Result<String> {
         loop {
             if let Some(end) = self.pending.windows(2).position(|w| w == b"\r\n") {
+                if end > MAX_LINE {
+                    self.conn = None;
+                    return Err(SmtpError::Protocol("line too long".into()));
+                }
                 let line: Vec<u8> = self.pending.drain(..end + 2).collect();
                 return Ok(String::from_utf8_lossy(&line[..end]).into_owned());
             }
@@ -480,6 +584,7 @@ fn auth_error(r: Reply) -> SmtpError {
 /// The message as `DATA` wants it: lines ended by CRLF (a bare LF becomes
 /// CRLF), a `.` doubled at the start of a line (RFC 5321, 4.5.2), so that
 /// no line of the text can end the message early, and a final CRLF.
+#[cfg(test)]
 fn dot_stuff(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + data.len() / 64 + 2);
     let mut at_start = true;
@@ -558,7 +663,7 @@ mod tests {
         let (c, srv) = pair(EHLO, vec![("AUTH PLAIN", "235 ok")]).await;
         let mut c = c.unwrap();
         assert_eq!(c.extensions().size, Some(1000));
-        c.login("me", "secret").await.unwrap();
+        c.login("me", &SecretString::new("secret")).await.unwrap();
         let mut ended = false;
         let sent = c.send("me@x.fr", &["a@a.fr".into(), "b@b.fr".into()], b"Subject: x\r\n\r\n.hidden\r\nbody\n", || ended = true).await.unwrap();
         assert!(ended);
@@ -577,7 +682,7 @@ mod tests {
     async fn login_falls_back_to_login() {
         let (c, srv) = pair("250-test\r\n250 AUTH LOGIN", vec![("AUTH LOGIN", "334 VXNlcm5hbWU6"), ("bWU=", "334 UGFzc3dvcmQ6"), ("c2VjcmV0", "235 ok")]).await;
         let mut c = c.unwrap();
-        c.login("me", "secret").await.unwrap();
+        c.login("me", &SecretString::new("secret")).await.unwrap();
         c.quit().await;
         let seen = srv.await.unwrap();
         assert!(seen.contains(&"c2VjcmV0\r\n".to_string()), "{seen:?}");
@@ -586,12 +691,12 @@ mod tests {
     #[tokio::test]
     async fn a_refused_login_is_permanent_and_hides_the_password() {
         let (c, _srv) = pair(EHLO, vec![("AUTH", "535 5.7.8 bad credentials")]).await;
-        let e = c.unwrap().login("me", "secret").await.unwrap_err();
+        let e = c.unwrap().login("me", &SecretString::new("secret")).await.unwrap_err();
         assert!(matches!(e, SmtpError::Auth(_)), "{e:?}");
         assert!(e.is_permanent());
         assert!(!e.to_string().contains("secret"));
         let (c, _srv) = pair(EHLO, vec![("AUTH", "454 4.7.0 try later")]).await;
-        let e = c.unwrap().login("me", "secret").await.unwrap_err();
+        let e = c.unwrap().login("me", &SecretString::new("secret")).await.unwrap_err();
         assert!(!e.is_permanent(), "{e:?}");
     }
 
@@ -643,7 +748,7 @@ mod tests {
         let (a, b) = tokio::io::duplex(1 << 16);
         tokio::spawn(server(b, EHLO, vec![]));
         let mut c = Client::over(a, Timeouts::default(), false).await.unwrap();
-        assert!(matches!(c.login("me", "secret").await, Err(SmtpError::Tls(_))));
+        assert!(matches!(c.login("me", &SecretString::new("secret")).await, Err(SmtpError::Tls(_))));
     }
 
     #[tokio::test]
@@ -733,14 +838,151 @@ mod tests {
 
     #[test]
     fn extensions_are_read_from_ehlo() {
-        let lines: Vec<String> = ["mx.example.com", "PIPELINING", "SIZE 35882577", "STARTTLS", "AUTH LOGIN PLAIN XOAUTH2", "SIZE"].iter().map(|s| s.to_string()).collect();
+        let lines: Vec<String> = [
+            "mx.example.com",
+            "PIPELINING",
+            "SIZE 35882577",
+            "STARTTLS",
+            "AUTH LOGIN PLAIN XOAUTH2",
+            "AUTH=PLAIN LOGIN",
+            "SMTPUTF8",
+            "SIZE",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         let e = Extensions::parse(&lines);
         assert!(e.starttls);
+        assert!(e.smtputf8);
         assert_eq!(e.auth, ["LOGIN", "PLAIN", "XOAUTH2"]);
         // The last SIZE has no number: the one before is overwritten by
         // nothing, as the server meant no limit.
         assert_eq!(e.size, None);
         assert_eq!(Extensions::parse(&["x".into(), "size 0".into()]).size, None);
+        // Legacy `AUTH=` syntax alone is still recognized.
+        let legacy = Extensions::parse(&["mx".into(), "AUTH=PLAIN LOGIN".into()]);
+        assert_eq!(legacy.auth, ["PLAIN", "LOGIN"]);
+    }
+
+    #[tokio::test]
+    async fn xoauth2_is_refused_when_server_announces_no_auth() {
+        let (c, _srv) = pair("250-test\r\n250 8BITMIME", vec![]).await;
+        let e = c.unwrap().login_oauth2("me", &SecretString::new("tok")).await.unwrap_err();
+        assert!(matches!(e, SmtpError::Auth(_)), "{e:?}");
+    }
+
+    #[tokio::test]
+    async fn smtputf8_is_sent_or_refused_for_non_ascii_addresses() {
+        let (c, srv) = pair("250-test\r\n250 SMTPUTF8", vec![]).await;
+        let mut c = c.unwrap();
+        c.send("jérôme@example.com", &["alice@example.com".into()], b"x\r\n", || {}).await.unwrap();
+        c.quit().await;
+        let seen = srv.await.unwrap();
+        assert!(seen.contains(&"MAIL FROM:<jérôme@example.com> SMTPUTF8\r\n".to_string()), "{seen:?}");
+
+        let (c, _srv) = pair(EHLO, vec![]).await;
+        let e = c.unwrap().send("jérôme@example.com", &["alice@example.com".into()], b"x\r\n", || {}).await.unwrap_err();
+        assert!(matches!(e, SmtpError::InvalidAddress(_)), "{e:?}");
+        assert!(e.is_permanent());
+    }
+
+    #[tokio::test]
+    async fn streaming_dot_stuff_matches_reference_across_chunk_boundaries() {
+        // Larger than WRITE_CHUNK, with dots and bare LFs around the boundary.
+        let mut data = vec![b'a'; WRITE_CHUNK - 1];
+        data.extend_from_slice(b"\n.boundary\r\nbody");
+        let (a, b) = tokio::io::duplex(1 << 18);
+        let expected = dot_stuff(&data);
+        let srv = tokio::spawn(async move {
+            let (mut r, mut w) = tokio::io::split(b);
+            let mut br = BufReader::new(&mut r);
+            w.write_all(b"220 test\r\n").await.unwrap();
+            let mut line = String::new();
+            let mut body = Vec::new();
+            let mut in_data = false;
+            loop {
+                line.clear();
+                if br.read_line(&mut line).await.unwrap() == 0 {
+                    break;
+                }
+                if in_data {
+                    if line == ".\r\n" {
+                        in_data = false;
+                        w.write_all(b"250 ok\r\n").await.unwrap();
+                    } else {
+                        body.extend_from_slice(line.as_bytes());
+                    }
+                    continue;
+                }
+                if line.starts_with("EHLO") {
+                    w.write_all(b"250 test\r\n").await.unwrap();
+                } else if line.starts_with("DATA") {
+                    in_data = true;
+                    w.write_all(b"354 go\r\n").await.unwrap();
+                } else if line.starts_with("QUIT") {
+                    w.write_all(b"221 bye\r\n").await.unwrap();
+                    break;
+                } else {
+                    w.write_all(b"250 ok\r\n").await.unwrap();
+                }
+            }
+            body
+        });
+        let mut c = Client::over(a, Timeouts::default(), true).await.unwrap();
+        c.send("me@example.com", &["to@example.com".into()], &data, || {}).await.unwrap();
+        c.quit().await;
+        assert_eq!(srv.await.unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn overlong_reply_line_across_two_reads_is_refused() {
+        let (a, mut b) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            b.write_all(&vec![b'x'; 3000]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let mut tail = vec![b'y'; 2000];
+            tail.extend_from_slice(b"\r\n");
+            let _ = b.write_all(&tail).await;
+        });
+        let e = Client::over(a, Timeouts::default(), true).await.err().unwrap();
+        assert!(matches!(e, SmtpError::Protocol(ref s) if s.contains("too long")), "{e:?}");
+    }
+
+    #[tokio::test]
+    async fn xoauth2_is_refused_over_clear_text_loopback_and_starttls_injection_fails() {
+        use tokio::net::TcpListener;
+
+        // Clear-text loopback: password is allowed in tests, OAuth2 token is not.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let _ = s.write_all(b"220 test\r\n").await;
+            let mut buf = [0u8; 256];
+            let _ = s.read(&mut buf).await;
+            let _ = s.write_all(b"250-test\r\n250 AUTH XOAUTH2\r\n").await;
+            let _ = s.read(&mut buf).await;
+        });
+        let spec = ServerSpec { host: "127.0.0.1".into(), port, security: Security::None, ca_file: None };
+        let mut c = Client::connect(&spec, Timeouts::default()).await.unwrap();
+        let e = c.login_oauth2("me", &SecretString::new("tok")).await.unwrap_err();
+        assert!(matches!(e, SmtpError::Tls(_)), "{e:?}");
+
+        // STARTTLS injection: bytes sent right after `220 Ready` are refused.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let _ = s.write_all(b"220 test\r\n").await;
+            let mut buf = [0u8; 256];
+            let _ = s.read(&mut buf).await;
+            let _ = s.write_all(b"250-test\r\n250 STARTTLS\r\n").await;
+            let _ = s.read(&mut buf).await;
+            let _ = s.write_all(b"220 Ready\r\n250 injected\r\n").await;
+        });
+        let spec = ServerSpec { host: "127.0.0.1".into(), port, security: Security::Starttls, ca_file: None };
+        let e = Client::connect(&spec, Timeouts::default()).await.err().unwrap();
+        assert!(matches!(e, SmtpError::Tls(ref s) if s.contains("right after STARTTLS")), "{e:?}");
     }
 
     #[test]

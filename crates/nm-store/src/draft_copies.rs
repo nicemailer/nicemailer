@@ -93,17 +93,21 @@ fn drafts_folder(conn: &Connection, account_id: i64) -> Result<Option<(i64, Stri
         .optional()?)
 }
 
+/// One queued or running `append_draft` action row:
+/// `(id, kind, state, attempts, payload)`.
+type DraftActionRow = (i64, String, String, i64, Value);
+
 /// The queued or running actions of the Drafts folder for this draft.
-fn draft_actions(conn: &Connection, draft_id: i64) -> Result<Vec<(i64, String, String, Value)>> {
+fn draft_actions(conn: &Connection, draft_id: i64) -> Result<Vec<DraftActionRow>> {
     Ok(conn
         .prepare_cached(
-            "SELECT id, kind, state, payload FROM pending_action
+            "SELECT id, kind, state, attempts, payload FROM pending_action
               WHERE kind = 'append_draft' AND state IN ('queued', 'running') AND json_extract(payload, '$.draft_id') = ?1",
         )?
-        .query_map([draft_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?)))?
+        .query_map([draft_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, String>(4)?)))?
         .collect::<std::result::Result<Vec<_>, _>>()?
         .into_iter()
-        .map(|(id, kind, state, p)| (id, kind, state, serde_json::from_str(&p).unwrap_or(Value::Null)))
+        .map(|(id, kind, state, attempts, p)| (id, kind, state, attempts, serde_json::from_str(&p).unwrap_or(Value::Null)))
         .collect())
 }
 
@@ -159,11 +163,13 @@ pub(crate) fn forget_copies(tx: &Transaction, draft_id: i64, source: Source, cha
         .optional()?;
     let Some((account_id, message, msgid, server_revision)) = row else { return Ok(()) };
     let mut on_server = server_revision.is_some();
-    for (id, _, state, _) in draft_actions(tx, draft_id)? {
-        if state == "running" {
-            // On its way: its copy is to be removed once there.
+    for (id, _, state, attempts, _) in draft_actions(tx, draft_id)? {
+        if state == "running" || attempts > 0 {
+            // Running or already attempted once (may have appended before a
+            // timeout): schedule server cleanup once the draft leaves Drafts.
             on_server = true;
-        } else {
+        }
+        if state == "queued" {
             tx.execute(
                 "UPDATE pending_action SET state = 'cancelled', last_error = 'the draft left Drafts', date_modified = unixepoch()
                   WHERE id = ?1",
@@ -223,16 +229,22 @@ impl Store {
     /// header of this file). `written`: its MIME message in the raw store
     /// ([`Store::draft_to_close`]).
     pub fn close_draft(&mut self, id: i64, written: &Written, bytes: &[u8], source: Source) -> Result<ChangeSet> {
+        // Parse the MIME bytes outside the write transaction so the DB lock is
+        // not held during MIME parsing and HTML sanitization.
+        let parsed = crate::ingest::parse(bytes);
         let mut changes = ChangeSet::default();
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let row: Option<(i64, i64, Option<i64>, String)> = tx
-            .query_row("SELECT account_id, revision, message_id, message_id_hdr FROM draft WHERE id = ?1", [id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        let row: Option<(i64, i64, Option<i64>, String, String)> = tx
+            .query_row("SELECT account_id, revision, message_id, message_id_hdr, state FROM draft WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })
             .optional()?;
-        let Some((account_id, revision, previous, msgid)) = row else {
+        let Some((account_id, revision, previous, msgid, state)) = row else {
             return Err(StoreError::NotFound(format!("draft {id}")));
         };
+        if state == "sending" {
+            return Err(StoreError::DraftSending);
+        }
         let Some((folder, _)) = drafts_folder(&tx, account_id)? else {
             // No Drafts folder: the draft stays in `draft`, as in v1.
             return Ok(changes);
@@ -244,7 +256,6 @@ impl Store {
         if let Some(m) = previous {
             delete_row(&tx, m, &mut changes)?;
         }
-        let parsed = crate::ingest::parse(bytes);
         let mut inserter = Inserter::new(source, None);
         let m = NewMessage {
             account_id,
@@ -263,7 +274,7 @@ impl Store {
             // A copy not sent yet is replaced by this one; the previous UID
             // it would have checked is carried over.
             let mut carried = previous_uid;
-            for (action, _, state, p) in draft_actions(&tx, id)? {
+            for (action, _, state, _, p) in draft_actions(&tx, id)? {
                 if state == "queued" {
                     carried = carried.or(p["previous_uid"].as_u64().map(|u| u as u32));
                     tx.execute(
@@ -310,7 +321,11 @@ impl Store {
         for (id, kind, payload, message) in rows {
             let p: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
             let (Some((_, drafts_path)), Some(msgid)) = (drafts.clone(), p["message_id_hdr"].as_str().map(str::to_string)) else {
-                tx.execute("UPDATE pending_action SET state = 'done', last_error = 'no Drafts folder' WHERE id = ?1", [id])?;
+                let err = if drafts.is_none() { "no Drafts folder" } else { "missing message_id_hdr" };
+                tx.execute(
+                    "UPDATE pending_action SET state = 'done', last_error = ?2, date_modified = unixepoch() WHERE id = ?1",
+                    params![id, err],
+                )?;
                 continue;
             };
             let work = if kind == "delete" {
@@ -324,7 +339,10 @@ impl Store {
                 let Some(hash) = hash.and_then(|h| <crate::raw::Hash>::try_from(h.as_slice()).ok()) else {
                     // The row is gone (a newer version, the draft sent):
                     // nothing of this version to write.
-                    tx.execute("UPDATE pending_action SET state = 'done', last_error = 'version replaced' WHERE id = ?1", [id])?;
+                    tx.execute(
+                        "UPDATE pending_action SET state = 'done', last_error = 'version replaced', date_modified = unixepoch() WHERE id = ?1",
+                        [id],
+                    )?;
                     continue;
                 };
                 DraftWork::Append {
@@ -376,7 +394,8 @@ impl Store {
             if let (Some(d), Some(rev)) = (p["draft_id"].as_i64(), p["revision"].as_i64()) {
                 tx.execute(
                     "UPDATE draft SET server_revision = ?2
-                      WHERE id = ?1 AND account_id = (SELECT account_id FROM pending_action WHERE id = ?3)",
+                      WHERE id = ?1 AND account_id = (SELECT account_id FROM pending_action WHERE id = ?3)
+                        AND (server_revision IS NULL OR server_revision < ?2)",
                     params![d, rev, action_id],
                 )?;
             }
@@ -417,14 +436,52 @@ impl Store {
     }
 
     /// The copy disappeared from the server and the mail is in Sent: the
-    /// draft was sent elsewhere. It goes, with its row, and the action ends.
+    /// draft was sent elsewhere. It goes, with its row, and the action ends
+    /// (unless a local SMTP send is already actively in flight).
     pub fn draft_sent_elsewhere(&mut self, action_id: i64, draft_id: i64) -> Result<ChangeSet> {
         let mut changes = ChangeSet::default();
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        drop_draft(&tx, draft_id, "sent_elsewhere", &mut changes)?;
+        let state: Option<String> =
+            tx.query_row("SELECT state FROM draft WHERE id = ?1", [draft_id], |r| r.get(0)).optional()?;
+        let mut can_drop = true;
+        if state.as_deref() == Some("sending") {
+            let send_row: Option<(i64, String, String)> = tx
+                .query_row(
+                    "SELECT id, state, payload FROM pending_action
+                      WHERE kind = 'send' AND state IN ('queued', 'running') AND json_extract(payload, '$.draft_id') = ?1
+                      ORDER BY id DESC LIMIT 1",
+                    [draft_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            if let Some((send_id, send_state, send_payload)) = send_row {
+                let sp: Value = serde_json::from_str(&send_payload).unwrap_or(Value::Null);
+                if send_state == "running" || sp["data_sent"] == true {
+                    can_drop = false;
+                } else {
+                    tx.execute(
+                        "UPDATE pending_action SET state = 'cancelled', last_error = 'sent elsewhere', date_modified = unixepoch()
+                          WHERE id = ?1",
+                        [send_id],
+                    )?;
+                }
+            }
+        }
+        if can_drop {
+            for (aid, _, astate, _, _) in draft_actions(&tx, draft_id)? {
+                if aid != action_id && astate == "queued" {
+                    tx.execute(
+                        "UPDATE pending_action SET state = 'cancelled', last_error = 'sent elsewhere', date_modified = unixepoch()
+                          WHERE id = ?1",
+                        [aid],
+                    )?;
+                }
+            }
+            drop_draft(&tx, draft_id, "sent_elsewhere", &mut changes)?;
+        }
         tx.execute(
-            "UPDATE pending_action SET state = 'done', last_error = 'sent elsewhere', date_modified = unixepoch() WHERE id = ?1",
-            [action_id],
+            "UPDATE pending_action SET state = 'done', last_error = ?2, date_modified = unixepoch() WHERE id = ?1",
+            params![action_id, if can_drop { "sent elsewhere" } else { "send in progress" }],
         )?;
         tx.commit()?;
         Ok(changes)
@@ -443,8 +500,33 @@ impl Store {
     }
 }
 
-/// [`Store::drafts_gone_elsewhere`] in a transaction of the caller (the end
-/// of the synchronization of a folder, `sync.rs`).
+/// Finds the unedited drafts whose Drafts row is among `message_ids` (called
+/// before those rows are deleted by `sync::finish_folder_counted` so only
+/// drafts whose server copy genuinely vanished are dropped, never drafts whose
+/// row was cleared by a `UIDVALIDITY` purge or another folder).
+pub(crate) fn drafts_matching_messages(tx: &Transaction, message_ids: &[i64]) -> Result<Vec<i64>> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT id FROM draft
+          WHERE message_id = ?1 AND server_revision IS NOT NULL AND server_revision = revision AND state = 'editing'",
+    )?;
+    let mut out = Vec::new();
+    for &mid in message_ids {
+        for id in stmt.query_map([mid], |r| r.get::<_, i64>(0))? {
+            out.push(id?);
+        }
+    }
+    Ok(out)
+}
+
+/// Drops the drafts returned by [`drafts_matching_messages`].
+pub(crate) fn drop_gone_drafts(tx: &Transaction, draft_ids: &[i64], changes: &mut ChangeSet) -> Result<usize> {
+    for &id in draft_ids {
+        drop_draft(tx, id, "gone_elsewhere", changes)?;
+    }
+    Ok(draft_ids.len())
+}
+
+/// [`Store::drafts_gone_elsewhere`] in a transaction of the caller.
 pub(crate) fn gone_elsewhere(tx: &Transaction, changes: &mut ChangeSet) -> Result<usize> {
     {
         let ids: Vec<i64> = tx

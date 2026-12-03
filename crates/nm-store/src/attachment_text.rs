@@ -14,6 +14,7 @@
 //! (`nm-daemon/src/extract.rs`), so that a bad file costs a failed summary,
 //! never the core. The limits below hold in both cases.
 
+use std::borrow::Cow;
 use std::io::Read;
 
 /// What an attachment is, for reading its text.
@@ -90,6 +91,10 @@ pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 /// that unzip to gigabytes) stops there.
 const MAX_XML_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Cap on the number of entries in a DOCX zip archive: prevents a central
+/// directory bomb with millions of tiny entries.
+const MAX_ZIP_ENTRIES: usize = 10_000;
+
 /// The most characters kept. The prompt keeps far fewer
 /// (`nm_ai::message::MAX_ATTACHMENT_CHARS`); this bound only keeps what
 /// goes through the pipe of the subprocess small.
@@ -131,35 +136,33 @@ pub fn extract(bytes: &[u8], kind: Kind) -> Result<String, Unreadable> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(Unreadable::TooLarge(bytes.len() as u64 / (1024 * 1024)));
     }
-    let raw = match kind {
+    let raw: Cow<'_, str> = match kind {
         Kind::Text => decode(bytes),
-        Kind::Html => crate::html_text::html_to_text(&decode(bytes)),
-        Kind::Pdf => pdf(bytes)?,
-        Kind::Docx => docx(bytes)?,
-        Kind::Mail => mail(bytes)?,
+        Kind::Html => Cow::Owned(crate::html_text::html_to_text(&decode(bytes))),
+        Kind::Pdf => Cow::Owned(pdf(bytes)?),
+        Kind::Docx => Cow::Owned(docx(bytes)?),
+        Kind::Mail => Cow::Owned(mail(bytes)?),
     };
-    let text = tidy(&raw);
+    let text = tidy_capped(&raw, Some(MAX_TEXT_CHARS));
     if text.is_empty() {
         return Err(Unreadable::Empty);
     }
-    Ok(match text.char_indices().nth(MAX_TEXT_CHARS) {
-        Some((cut, _)) => text[..cut].to_string(),
-        None => text,
-    })
+    Ok(text)
 }
 
-/// Text bytes as a string. An attachment's charset is not kept with it
-/// (only its MIME type is), so it is guessed: a byte order mark says
-/// UTF-8 or UTF-16; else valid UTF-8 is UTF-8; else Windows-1252, the
-/// superset of Latin-1 that old Western mail software writes, which maps
+/// Text bytes as a string (`Cow::Borrowed` when already valid UTF-8 with no
+/// BOM, avoiding a full copy on large text files). An attachment's charset is
+/// not kept with it (only its MIME type is), so it is guessed: a byte order
+/// mark says UTF-8 or UTF-16; else valid UTF-8 is UTF-8; else Windows-1252,
+/// the superset of Latin-1 that old Western mail software writes, which maps
 /// every byte to a character and so never fails.
-fn decode(bytes: &[u8]) -> String {
+fn decode(bytes: &[u8]) -> Cow<'_, str> {
     if let Some((encoding, bom)) = encoding_rs::Encoding::for_bom(bytes) {
-        return encoding.decode_without_bom_handling(&bytes[bom..]).0.into_owned();
+        return encoding.decode_without_bom_handling(&bytes[bom..]).0;
     }
     match std::str::from_utf8(bytes) {
-        Ok(s) => s.to_string(),
-        Err(_) => encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned(),
+        Ok(s) => Cow::Borrowed(s),
+        Err(_) => encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes).0,
     }
 }
 
@@ -184,6 +187,9 @@ fn docx(bytes: &[u8]) -> Result<String, Unreadable> {
     // it ends up here too, hence the two causes in the message.
     let damaged = || Unreadable::Damaged("it is not a DOCX file Word can open without a password".into());
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| damaged())?;
+    if zip.len() > MAX_ZIP_ENTRIES {
+        return Err(Unreadable::Damaged("too many entries in DOCX archive".into()));
+    }
     let file = zip.by_name("word/document.xml").map_err(|_| damaged())?;
     let mut xml = Vec::new();
     // Rust note: `take` stops reading after that many bytes, whatever the
@@ -195,6 +201,22 @@ fn docx(bytes: &[u8]) -> Result<String, Unreadable> {
     Ok(docx_text(&String::from_utf8_lossy(&xml)))
 }
 
+/// Finds the closing `>` of an XML tag starting at the `<`, ignoring `>` inside
+/// single- or double-quoted attribute values.
+fn xml_tag_end(s: &str) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (i, b) in s.bytes().enumerate().skip(1) {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(i),
+            None => {}
+        }
+    }
+    None
+}
+
 /// The text of Word's XML: the runs of text (`<w:t>`), a line per
 /// paragraph (`</w:p>`), the tabs and line breaks the user typed. Deleted
 /// text of tracked changes (`<w:delText>`) and field codes
@@ -202,19 +224,51 @@ fn docx(bytes: &[u8]) -> Result<String, Unreadable> {
 /// stops of a paragraph's style (`<w:tabs><w:tab …/></w:tabs>`) are no
 /// tab either.
 ///
-/// A scan of the tags is enough here: the XML is Word's, flat, and only
-/// these few elements matter.
+/// Handles XML comments, processing instructions, CDATA sections, and `>`
+/// inside quoted attribute values, stopping once well past `MAX_TEXT_CHARS`.
 fn docx_text(xml: &str) -> String {
+    // Allow headroom for whitespace/control lines that `tidy` will drop.
+    let stop_at = MAX_TEXT_CHARS.saturating_mul(2);
     let mut out = String::new();
+    let mut chars = 0usize;
     let mut rest = xml;
     let (mut in_text, mut in_tabs) = (false, false);
     while let Some(lt) = rest.find('<') {
-        if in_text {
-            out.push_str(&decode_xml(&rest[..lt]));
+        if in_text && lt > 0 {
+            let chunk = decode_xml(&rest[..lt]);
+            chars += chunk.chars().count();
+            out.push_str(&chunk);
+            if chars >= stop_at {
+                break;
+            }
         }
-        let Some(gt) = rest[lt..].find('>') else { break };
-        let tag = &rest[lt + 1..lt + gt];
-        rest = &rest[lt + gt + 1..];
+        let after_lt = &rest[lt..];
+        if let Some(comment) = after_lt.strip_prefix("<!--") {
+            let Some(end) = comment.find("-->") else { break };
+            rest = &comment[end + 3..];
+            continue;
+        }
+        if let Some(cdata) = after_lt.strip_prefix("<![CDATA[") {
+            let Some(end) = cdata.find("]]>") else { break };
+            if in_text {
+                let chunk = &cdata[..end];
+                chars += chunk.chars().count();
+                out.push_str(chunk);
+                if chars >= stop_at {
+                    break;
+                }
+            }
+            rest = &cdata[end + 3..];
+            continue;
+        }
+        if let Some(pi) = after_lt.strip_prefix("<?") {
+            let Some(end) = pi.find("?>") else { break };
+            rest = &pi[end + 2..];
+            continue;
+        }
+        let Some(gt) = xml_tag_end(after_lt) else { break };
+        let tag = &after_lt[1..gt];
+        rest = &after_lt[gt + 1..];
         let closing = tag.starts_with('/');
         let empty = tag.ends_with('/');
         let name = tag.trim_start_matches('/').split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("");
@@ -223,11 +277,26 @@ fn docx_text(xml: &str) -> String {
             ("w:t", true) => in_text = false,
             ("w:tabs", false) => in_tabs = !empty,
             ("w:tabs", true) => in_tabs = false,
-            ("w:tab", false) if !in_tabs => out.push('\t'),
-            ("w:br" | "w:cr", false) => out.push('\n'),
-            ("w:p", true) => out.push('\n'),
-            ("w:p", false) if empty => out.push('\n'),
+            ("w:tab", false) if !in_tabs => {
+                out.push('\t');
+                chars += 1;
+            }
+            ("w:br" | "w:cr", false) => {
+                out.push('\n');
+                chars += 1;
+            }
+            ("w:p", true) => {
+                out.push('\n');
+                chars += 1;
+            }
+            ("w:p", false) if empty => {
+                out.push('\n');
+                chars += 1;
+            }
             _ => {}
+        }
+        if chars >= stop_at {
+            break;
         }
     }
     out
@@ -310,21 +379,65 @@ fn mail(bytes: &[u8]) -> Result<String, Unreadable> {
 /// around. PDFs give many blank lines and trailing spaces, which cost
 /// tokens and say nothing.
 pub fn tidy(text: &str) -> String {
-    let text = text.replace("\r\n", "\n").replace(['\r', '\u{c}'], "\n");
-    let mut out = String::with_capacity(text.len());
-    let mut blank = 0;
-    for line in text.lines() {
-        let line: String = line.chars().filter(|c| !c.is_control() || *c == '\t').collect();
-        let line = line.trim_end();
+    tidy_capped(text, None)
+}
+
+/// Single-pass implementation of [`tidy`], optionally stopping once `max_chars`
+/// characters have been written so large inputs never allocate extra copies of
+/// the whole file.
+fn tidy_capped(text: &str, max_chars: Option<usize>) -> String {
+    let cap = max_chars.map_or(text.len(), |n| text.len().min(n.saturating_mul(4)));
+    let mut out = String::with_capacity(cap);
+    let mut emitted = 0usize;
+    let mut blank = 0usize;
+    let mut line_buf = String::new();
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i <= bytes.len() {
+        let is_sep = i == bytes.len() || matches!(bytes[i], b'\n' | b'\r' | 0x0c);
+        if !is_sep {
+            i += 1;
+            continue;
+        }
+        let raw_line = &text[start..i];
+        // Consume `\r\n` as a single line break.
+        if i < bytes.len() && bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            i += 2;
+        } else {
+            i += 1;
+        }
+        start = i;
+
+        line_buf.clear();
+        for c in raw_line.chars() {
+            if !c.is_control() || c == '\t' {
+                line_buf.push(c);
+            }
+        }
+        let line = line_buf.trim_end();
         if line.trim().is_empty() {
             blank += 1;
             continue;
         }
         if !out.is_empty() {
-            out.push_str(if blank > 0 { "\n\n" } else { "\n" });
+            let sep = if blank > 0 { "\n\n" } else { "\n" };
+            for c in sep.chars() {
+                if max_chars.is_some_and(|m| emitted >= m) {
+                    return out;
+                }
+                out.push(c);
+                emitted += 1;
+            }
         }
         blank = 0;
-        out.push_str(line);
+        for c in line.chars() {
+            if max_chars.is_some_and(|m| emitted >= m) {
+                return out;
+            }
+            out.push(c);
+            emitted += 1;
+        }
     }
     out
 }

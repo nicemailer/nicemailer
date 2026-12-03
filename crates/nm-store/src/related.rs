@@ -70,13 +70,18 @@ const MAX_IDS: usize = 2_000;
 const MAX_RELATED: usize = 10;
 
 /// The identifiers of the thread `?1`: the `Message-ID` of its messages,
-/// then those they cite, latest messages first. `idx_message_thread` gives
-/// the messages, the primary key of `message_reference` their references.
-pub(crate) const THREAD_IDS: &str = "SELECT m.message_id_hdr FROM message m
-  WHERE m.thread_id = ?1 AND m.message_id_hdr IS NOT NULL
- UNION ALL
-SELECT r.ref_msgid FROM message m CROSS JOIN message_reference r ON r.message_id = m.id
-  WHERE m.thread_id = ?1";
+/// then those they cite, latest messages first (`date_received DESC, id DESC`).
+/// `idx_message_thread` gives the messages, the primary key of
+/// `message_reference` their references.
+pub(crate) const THREAD_IDS: &str = "SELECT id FROM (
+  SELECT m.message_id_hdr AS id, 0 AS grp, m.date_received AS dt, m.id AS mid, 0 AS pos
+    FROM message m
+   WHERE m.thread_id = ?1 AND m.message_id_hdr IS NOT NULL
+  UNION ALL
+  SELECT r.ref_msgid AS id, 1 AS grp, m.date_received AS dt, m.id AS mid, r.position AS pos
+    FROM message m CROSS JOIN message_reference r ON r.message_id = m.id
+   WHERE m.thread_id = ?1
+) ORDER BY grp, dt DESC, mid DESC, pos";
 
 /// Threads of the other accounts (not `?2`) with a message whose
 /// `Message-ID` is `?1`. The `IN` on the accounts lets SQLite use
@@ -171,7 +176,7 @@ impl Store {
         let mut candidates: Vec<(i64, BTreeSet<String>)> = Vec::new();
         for t in threads {
             let theirs = self.thread_message_ids(t)?;
-            if !theirs.is_subset(&own) {
+            if !theirs.is_empty() && !theirs.is_subset(&own) {
                 candidates.push((t, theirs));
             }
         }

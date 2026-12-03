@@ -146,7 +146,13 @@ pub use rusqlite;
 ///     Sent have already been accepted into the Inbox (initial setup,
 ///     activation, mbox import, or Settings button), so the one-time button
 ///     in Settings is only shown when it has not been done yet.
-pub const SCHEMA_VERSION: i64 = 22;
+/// 23: `message_keyword.keyword` uses `COLLATE NOCASE` (matching `tag.keyword`
+///     and RFC 3501 case-insensitive keywords), plus performance indexes for
+///     sender signatures (`idx_message_from_date`), pending bodies
+///     (`idx_message_body_pending`), active spool lookups
+///     (`idx_pending_action_active`), and pending AI suggestions
+///     (`idx_ai_suggestion_pending`).
+pub const SCHEMA_VERSION: i64 = 23;
 
 /// Full text of the schema, at the latest version. `include_str!` reads the
 /// file at compile time and embeds it in the binary as a `&'static str`; the
@@ -557,6 +563,7 @@ impl Store {
     /// instead of racing the writer.
     pub fn open_reader(path: &Path) -> Result<Store> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.set_prepared_statement_cache_capacity(64);
         sql_log::install(&conn);
         // Same settings as the writer (see `init`), with a smaller page
         // cache: there are several readers, and the operating system caches
@@ -593,6 +600,7 @@ impl Store {
         steps: &mut OpeningSteps,
         on_version: &dyn Fn(i64),
     ) -> Result<Store> {
+        conn.set_prepared_statement_cache_capacity(64);
         sql_log::install(&conn);
         // These pragmas are not stored in the database file: they must be
         // set on every new connection (see the header of schema.sql).
@@ -629,6 +637,13 @@ impl Store {
             // (its main file deleted, `seed --reset`): the ids start again at
             // 1, so its rows would answer for other mails. Emptied.
             0 => {
+                // Reject a non-empty SQLite database with user_version = 0
+                // (not a NiceMailer database), matching `inspect::classify`,
+                // before touching either file.
+                let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
+                if tables > 0 {
+                    return Err(StoreError::OutdatedSchema("schema version (not a NiceMailer database?)"));
+                }
                 conn.execute_batch(SCHEMA)?;
                 conn.execute_batch("DELETE FROM body.message_body; DELETE FROM body.message_fts;")?;
             }
@@ -804,37 +819,53 @@ impl Store {
 /// message), not from the 2 GB of its copy of the text. Returns the rows
 /// deleted and the rows added.
 fn reconcile_bodies(conn: &Connection) -> Result<(usize, usize)> {
-    let mut deleted = conn.execute(
-        "DELETE FROM message_body WHERE message_id IN (
-             SELECT message_id FROM message_body INDEXED BY idx_message_body_parser
-              WHERE parser_version > -1 AND message_id NOT IN (SELECT id FROM main.message))",
-        [],
-    )?;
-    let orphans: Vec<i64> = conn
-        .prepare("SELECT id FROM message_fts_docsize WHERE id NOT IN (SELECT id FROM main.message)")?
-        .query_map([], |r| r.get(0))?
-        .collect::<std::result::Result<_, _>>()?;
-    for id in &orphans {
-        conn.execute("DELETE FROM message_fts WHERE rowid = ?1", [id])?;
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let res = (|| -> Result<(usize, usize)> {
+        let mut deleted = conn.execute(
+            "DELETE FROM message_body WHERE message_id IN (
+                 SELECT message_id FROM message_body INDEXED BY idx_message_body_parser
+                  WHERE parser_version > -1 AND message_id NOT IN (SELECT id FROM main.message))",
+            [],
+        )?;
+        let orphans: Vec<i64> = conn
+            .prepare("SELECT id FROM message_fts_docsize WHERE id NOT IN (SELECT id FROM main.message)")?
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        {
+            let mut del = conn.prepare("DELETE FROM message_fts WHERE rowid = ?1")?;
+            for id in &orphans {
+                del.execute([id])?;
+            }
+        }
+        deleted += orphans.len();
+        // The recipients as the insertion writes them: "name address" for To,
+        // Cc and Bcc, in header order (`insert.rs`). The name is the
+        // contact's, the closest the main file keeps.
+        let added = conn.execute(
+            "INSERT INTO message_fts (rowid, subject, sender, recipients, body)
+             SELECT m.id, m.subject, trim(coalesce(m.from_name, '') || ' ' || coalesce(m.from_addr, '')),
+                    coalesce((SELECT group_concat(coalesce(a.name, '') || ' ' || a.addr, ' ')
+                                FROM (SELECT ma.address_id FROM message_address ma
+                                       WHERE ma.message_id = m.id AND ma.role IN ('to', 'cc', 'bcc')
+                                       ORDER BY CASE ma.role WHEN 'to' THEN 0 WHEN 'cc' THEN 1 ELSE 2 END, ma.position) x
+                                JOIN address a ON a.id = x.address_id), ''),
+                    coalesce((SELECT b.text_plain FROM message_body b WHERE b.message_id = m.id), '')
+               FROM main.message m
+              WHERE m.id NOT IN (SELECT id FROM message_fts_docsize)",
+            [],
+        )?;
+        Ok((deleted, added))
+    })();
+    match res {
+        Ok(counts) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(counts)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
     }
-    deleted += orphans.len();
-    // The recipients as the insertion writes them: "name address" for To,
-    // Cc and Bcc, in header order (`insert.rs`). The name is the
-    // contact's, the closest the main file keeps.
-    let added = conn.execute(
-        "INSERT INTO message_fts (rowid, subject, sender, recipients, body)
-         SELECT m.id, m.subject, trim(coalesce(m.from_name, '') || ' ' || coalesce(m.from_addr, '')),
-                coalesce((SELECT group_concat(coalesce(a.name, '') || ' ' || a.addr, ' ')
-                            FROM (SELECT ma.address_id FROM message_address ma
-                                   WHERE ma.message_id = m.id AND ma.role IN ('to', 'cc', 'bcc')
-                                   ORDER BY CASE ma.role WHEN 'to' THEN 0 WHEN 'cc' THEN 1 ELSE 2 END, ma.position) x
-                            JOIN address a ON a.id = x.address_id), ''),
-                coalesce((SELECT b.text_plain FROM message_body b WHERE b.message_id = m.id), '')
-           FROM main.message m
-          WHERE m.id NOT IN (SELECT id FROM message_fts_docsize)",
-        [],
-    )?;
-    Ok((deleted, added))
 }
 
 /// Checks that a database at `version` really has that version's schema.
@@ -903,7 +934,7 @@ fn check_schema(conn: &Connection, version: i64) -> Result<()> {
         |r| r.get(0),
     )?;
     if old_trigger > 0 {
-        return Err(StoreError::OutdatedSchema("trigger message_fts_ai encore présent"));
+        return Err(StoreError::OutdatedSchema("legacy trigger message_fts_ai still present"));
     }
     Ok(())
 }
@@ -1174,8 +1205,12 @@ pub(crate) fn refresh_all_threads_sql(with_person: bool, with_last_word: bool) -
 /// change (`Store::set_own_addresses`): a mail is the user's when it is in
 /// Sent or Drafts, or its sender is one of `own_address`.
 pub(crate) fn last_word_sql() -> String {
+    // Clamp `date_received` before multiplying by 1e9 so malformed dates
+    // past year 2262 cannot overflow i64 into SQLite REAL.
     "WITH m AS (
-         SELECT m.thread_id AS t, m.date_received * 1000000000 + m.id AS k, f.role IS 'drafts' AS draft,
+         SELECT m.thread_id AS t,
+                min(max(m.date_received, -9000000000), 9000000000) * 1000000000 + m.id AS k,
+                f.role IS 'drafts' AS draft,
                 coalesce(f.role NOT IN ('deleted', 'junk', 'banned'), 1) AS live,
                 coalesce(f.role IN ('sent', 'drafts'), 0)
                   OR EXISTS (SELECT 1 FROM own_address o WHERE o.addr = trim(m.from_addr)) AS mine
@@ -1204,7 +1239,9 @@ fn refresh_aggregates_sql(with_person: bool) -> String {
         .join(" ");
     format!(
         "WITH m AS (
-             SELECT m.thread_id AS t, m.date_received * 1000000000 + m.id AS k, m.date_received AS dr,
+             SELECT m.thread_id AS t,
+                    min(max(m.date_received, -9000000000), 9000000000) * 1000000000 + m.id AS k,
+                    m.date_received AS dr,
                     m.date_modified AS dm, m.is_seen AS seen, f.role AS role,
                     {person_of} AS person,
                     coalesce(f.role NOT IN ('deleted', 'junk', 'banned'), 1) AS live

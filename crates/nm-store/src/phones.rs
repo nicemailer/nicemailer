@@ -109,15 +109,43 @@ pub fn find(text: &str) -> Vec<Phone> {
 /// The `tel:` URL of a number found in a `tel:` link of the HTML: its
 /// digits, after a `+` when it has one. `None` below 6 digits.
 pub fn tel_url(number: &str) -> Option<String> {
-    // An `href` may encode its spaces and its `+` (`tel:+33%206%2012…`):
-    // the digits of "%20" are not digits of the number.
-    let number = number.replace("%20", " ").replace("%2B", "+").replace("%2b", "+");
-    let number = number.trim();
-    let digits: String = number.chars().filter(char::is_ascii_digit).collect();
+    // Decode all `%XX` sequences in the `href` (spaces `%20`, `+` `%2B`,
+    // parentheses `%28`/`%29`, dashes `%2D`…): otherwise the hex digits of
+    // `%20` or `%28` would be read as phone digits.
+    let decoded = percent_decode(number);
+    let number = decoded.trim();
+    let plus = number.starts_with('+');
+    // "+33 (0)6…": strip the trunk `(0)` on international numbers, as `read()` does.
+    let cleaned = if plus { number.replace("(0)", "") } else { number.to_string() };
+    let digits: String = cleaned.chars().filter(char::is_ascii_digit).collect();
     if digits.len() < 6 || digits.len() > 15 {
         return None;
     }
-    Some(if number.starts_with('+') { format!("tel:+{digits}") } else { format!("tel:{digits}") })
+    Some(if plus { format!("tel:+{digits}") } else { format!("tel:{digits}") })
+}
+
+/// Decodes valid `%XX` escapes in a `tel:` URI value.
+fn percent_decode(s: &str) -> String {
+    if !s.contains('%') {
+        return s.to_string();
+    }
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Some(h) = (b[i + 1] as char).to_digit(16)
+            && let Some(l) = (b[i + 2] as char).to_digit(16)
+        {
+            out.push(((h << 4) | l) as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
 fn is_separator(c: char) -> bool {
@@ -155,7 +183,8 @@ fn bounded(text: &str, i: usize, j: usize) -> bool {
 /// keeps the phone before the slash.
 fn announced_as_fax_after(after: &str) -> bool {
     let line = after.split('\n').next().unwrap_or("");
-    let next: String = line.trim_start_matches([' ', '\u{a0}', '(']).chars().take(10).collect();
+    // 16 chars is enough for "télécopieur" (11 chars) plus its delimiter.
+    let next: String = line.trim_start_matches([' ', '\u{a0}', '(']).chars().take(16).collect();
     let next = fold(&next);
     FAX_WORDS.iter().any(|w| next.starts_with(w) && !next[w.len()..].starts_with(char::is_alphanumeric))
 }
@@ -358,5 +387,7 @@ mod tests {
         assert_eq!(tel_url("01-23-45-67-89").as_deref(), Some("tel:0123456789"));
         assert_eq!(tel_url("123"), None);
         assert_eq!(tel_url("%2B33%206%2012%2034%2056%2078").as_deref(), Some("tel:+33612345678"));
+        assert_eq!(tel_url("%2B33%20%280%296%2D12%2D34%2D56%2D78").as_deref(), Some("tel:+33612345678"));
+        assert!(urls("01 56 33 33 01 (Télécopieur)").is_empty());
     }
 }

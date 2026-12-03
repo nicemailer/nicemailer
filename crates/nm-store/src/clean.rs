@@ -413,12 +413,17 @@ pub fn split(text: &str) -> Vec<Segment> {
             }
             tail = start;
         } else if let Some(i) = (0..n).find(|&i| {
-            // An attribution followed only by quotes and blank lines is also
-            // a tail, even if new text is under it (top and bottom posting
-            // mixed are rare; an attribution in the middle is handled above).
-            attribution(lines[i], lines.get(i + 1).copied()) > 0
-                && lines[i + 1..].iter().all(|l| l.trim().is_empty() || quote_depth(l).0 > 0)
-                && lines[i + 1..].iter().any(|l| quote_depth(l).0 > 0)
+            // An attribution (before any forward marker) followed only by
+            // quotes and blank lines is also a tail, even if it spans two lines
+            // (`k == 2`).
+            if first_forward.is_some_and(|f| f <= i) {
+                return false;
+            }
+            let k = attribution(lines[i], lines.get(i + 1).copied());
+            k > 0
+                && i + k < n
+                && lines[i + k..].iter().all(|l| l.trim().is_empty() || quote_depth(l).0 > 0)
+                && lines[i + k..].iter().any(|l| quote_depth(l).0 > 0)
         }) {
             tail = i;
         }
@@ -449,7 +454,7 @@ pub fn split(text: &str) -> Vec<Segment> {
             break;
         }
         if mention(body[e - 1]) {
-            trailing.insert(0, Segment { kind: SegmentKind::Boilerplate, text: body[e - 1].trim().to_string(), depth: 0 });
+            trailing.push(Segment { kind: SegmentKind::Boilerplate, text: body[e - 1].trim().to_string(), depth: 0 });
             end = e - 1;
             continue;
         }
@@ -460,7 +465,7 @@ pub fn split(text: &str) -> Vec<Segment> {
         }
         let paragraph = join(&body[p..e]);
         if p > 0 && disclaimer(&paragraph) {
-            trailing.insert(0, Segment { kind: SegmentKind::Boilerplate, text: paragraph, depth: 0 });
+            trailing.push(Segment { kind: SegmentKind::Boilerplate, text: paragraph, depth: 0 });
             end = p;
             continue;
         }
@@ -476,7 +481,7 @@ pub fn split(text: &str) -> Vec<Segment> {
             }
             if p2 > 0 && e2 > p2 && disclaimer(&join(&body[p2..e2])) {
                 // The notice and the closing, as written, in one segment.
-                trailing.insert(0, Segment { kind: SegmentKind::Boilerplate, text: join(&body[p2..e]), depth: 0 });
+                trailing.push(Segment { kind: SegmentKind::Boilerplate, text: join(&body[p2..e]), depth: 0 });
                 end = p2;
                 closing_taken = true;
                 continue;
@@ -522,6 +527,9 @@ pub fn split(text: &str) -> Vec<Segment> {
     if let Some(f) = forward_at {
         push(&mut segments, SegmentKind::Forward, &body[f..end], 0);
     }
+    // `trailing` collected the signature first and earlier boilerplate blocks
+    // afterwards (walking backwards), so reversing restores document order in O(n).
+    trailing.reverse();
     segments.extend(trailing.into_iter().filter(|s| !s.text.trim().is_empty()));
     if tail < n {
         let tail_lines: Vec<&str> = lines[tail..].iter().map(|l| quote_depth(l).1).collect();
@@ -789,14 +797,16 @@ fn split_repeated_signature(
     // (line index, content) of the lines that have one.
     let mine: Vec<(usize, String)> =
         lines.iter().enumerate().map(|(n, l)| (n, content(l))).filter(|(_, c)| !c.is_empty()).collect();
-    let in_thread = messages.iter().enumerate().filter(|(j, (other, _))| *j != i && *other == Some(sender)).filter_map(
-        |(j, _)| split_all[j].iter().rev().find(|s| s.kind == SegmentKind::Text).map(|s| s.text.as_str()),
-    );
+    let in_thread = messages
+        .iter()
+        .enumerate()
+        .filter(|(j, (other, _))| *j != i && other.is_some_and(|o| o.eq_ignore_ascii_case(sender)))
+        .filter_map(|(j, _)| split_all[j].iter().rev().find(|s| s.kind == SegmentKind::Text).map(|s| s.text.as_str()));
     let outside = elsewhere.iter().filter(|(other, _)| other.eq_ignore_ascii_case(sender)).map(|(_, t)| t.as_str());
     let trimmed: Vec<&str> = lines.iter().map(|l| l.trim()).collect();
     // `best`: content lines in common; `raw`: lines in common as written,
     // blank ones included (the rule before November 2026, which still
-    // hides a name alone under a blank line, "\nFlorence Montanari").
+    // hides a name alone under a blank line, "\nAlice Martin").
     let (mut best, mut raw) = (0, 0);
     for other in in_thread.chain(outside) {
         let theirs: Vec<String> = other.lines().map(content).filter(|c| !c.is_empty()).collect();
@@ -842,7 +852,7 @@ fn split_repeated_signature(
     }
     let keep = lines[..start].join("\n").trim_end().to_string();
     // The signature as before: from its first line, blank ones above it
-    // included (`"\nFlorence Montanari"`).
+    // included (`"\nAlice Martin"`).
     let sig = lines[start..].join("\n");
     clean[pos].segment.text = keep;
     clean.insert(
@@ -861,28 +871,43 @@ fn content(line: &str) -> String {
 }
 
 /// `line` without its links in angle brackets and its `[image: …]`
-/// placeholders.
+/// placeholders, in a single linear pass over the bytes.
 fn strip_links(line: &str) -> String {
+    let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    loop {
-        // The first `<` that opens a link (an address `<a@x.org>` stays).
-        let link = rest
-            .match_indices('<')
-            .map(|(p, _)| p)
-            .find(|&p| rest[p..].find('>').is_some_and(|e| looks_like_link(&rest[p + 1..p + e])));
-        let image = rest.find("[image:").filter(|&p| rest[p..].contains(']'));
-        let next = match (link, image) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
-        let Some(p) = next else { break };
-        out.push_str(&rest[..p]);
-        let close = if Some(p) == image { ']' } else { '>' };
-        let end = p + rest[p..].find(close).unwrap_or(rest.len() - p - 1);
-        rest = &rest[end + 1..];
+    let mut i = 0;
+    let mut kept_from = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'<' => {
+                // Advance to the next `>` (or `<` which starts a fresh bracket).
+                if let Some(rel) = bytes[i + 1..].iter().position(|&b| b == b'>' || b == b'<') {
+                    let close = i + 1 + rel;
+                    if bytes[close] == b'>' && looks_like_link(&line[i + 1..close]) {
+                        out.push_str(&line[kept_from..i]);
+                        i = close + 1;
+                        kept_from = i;
+                        continue;
+                    }
+                    i = close;
+                    continue;
+                }
+                break;
+            }
+            b'[' if bytes[i..].starts_with(b"[image:") => {
+                if let Some(rel) = bytes[i + 7..].iter().position(|&b| b == b']') {
+                    let close = i + 7 + rel;
+                    out.push_str(&line[kept_from..i]);
+                    i = close + 1;
+                    kept_from = i;
+                    continue;
+                }
+                i += 7;
+            }
+            _ => i += 1,
+        }
     }
-    out.push_str(rest);
+    out.push_str(&line[kept_from..]);
     out
 }
 

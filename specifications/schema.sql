@@ -33,7 +33,7 @@ PRAGMA temp_store = MEMORY;
 -- Une base existante est mise à jour par les migrations du noyau
 -- (crates/nm-store/src/migrations.rs) ; ce fichier crée directement la
 -- dernière version.
-PRAGMA user_version = 22;   -- migrations : comparer à la version attendue au démarrage
+PRAGMA user_version = 23;   -- migrations : comparer à la version attendue au démarrage
 
 -- ------------------------------------------------------------
 -- Comptes : état seulement. Les paramètres (adresse, serveurs, identifiants,
@@ -565,6 +565,14 @@ CREATE INDEX idx_message_sender_pending
 -- ou de domaine, « adresse vue dans cette boîte » (synchronisation-configuration.md).
 CREATE INDEX idx_message_from
     ON message (from_address_id, folder_id) WHERE from_address_id IS NOT NULL;
+-- Version 23 : les derniers mails d'un expéditeur (signatures_elsewhere, get_thread)
+-- sans lire tous ses corps dans nicemailer_body.db avant LIMIT 3.
+CREATE INDEX idx_message_from_date
+    ON message (from_address_id, date_received) WHERE from_address_id IS NOT NULL;
+-- Version 23 : les mails dont le corps reste à télécharger (bodies_missing,
+-- sync status) : l'index se vide à mesure, comme idx_message_sender_pending.
+CREATE INDEX idx_message_body_pending
+    ON message (account_id, folder_id, date_received) WHERE body_state = 0;
 
 -- Retrouver un message par Message-ID (threading, déduplication).
 CREATE INDEX idx_message_msgid
@@ -612,7 +620,7 @@ CREATE INDEX idx_message_address_address ON message_address (address_id);
 -- ------------------------------------------------------------
 CREATE TABLE message_keyword (
     message_id  INTEGER NOT NULL REFERENCES message(id) ON DELETE CASCADE,
-    keyword     TEXT NOT NULL,
+    keyword     TEXT NOT NULL COLLATE NOCASE,
     PRIMARY KEY (message_id, keyword)
 ) STRICT, WITHOUT ROWID;
 
@@ -809,6 +817,10 @@ CREATE INDEX idx_pending_action_queue
 -- et consultation par la synchro (UID à ignorer, lignes à rattacher).
 CREATE INDEX idx_pending_action_message
     ON pending_action (message_id, id) WHERE state IN ('queued','running');
+-- Version 23 : recherche des actions actives par type (send_action, collect_outgoing)
+-- sans parcourir 7 jours d'actions terminées.
+CREATE INDEX idx_pending_action_active
+    ON pending_action (kind, id) WHERE state IN ('queued','running');
 
 -- ------------------------------------------------------------
 -- Journal de traçabilité : historique des décisions et des actions, en ajout
@@ -887,6 +899,9 @@ CREATE TABLE ai_suggestion (
 ) STRICT;
 
 CREATE INDEX idx_ai_suggestion_thread ON ai_suggestion (thread_id);
+-- Version 23 : suggestion en attente la plus récente d'une conversation
+-- (ai_suggestions_for), sans tri temporaire ni lecture de l'historique résolu.
+CREATE INDEX idx_ai_suggestion_pending ON ai_suggestion (thread_id, run_id) WHERE decision IS NULL;
 
 -- ------------------------------------------------------------
 -- Réglages protégés : hors de config.toml et d'accounts.toml, modifiables seulement par l'app

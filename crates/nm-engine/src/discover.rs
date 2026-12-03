@@ -138,7 +138,7 @@ async fn attempt(
             return ("reachable", None);
         }
     };
-    let r = client.login(&user, password).await;
+    let r = client.login(&user, &nm_core::secret::SecretString::new(password)).await;
     client.quit().await;
     match r {
         Ok(()) => ("logged_in", None),

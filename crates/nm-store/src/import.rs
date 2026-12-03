@@ -45,7 +45,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Read, Seek};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -168,11 +168,11 @@ impl Store {
             || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         {
             return Err(StoreError::InvalidParams(format!(
-                "nom de compte invalide : « {name} » (lettres, chiffres, - _ . ; 64 caractères au plus)"
+                "invalid account name: {name:?} (letters, digits, - _ .; 64 characters max)"
             )));
         }
         let address = address.trim().to_lowercase();
-        if address.len() < 3 || !address.contains('@') || address.contains(char::is_whitespace) {
+        if !nm_core::compose::valid_addr(&address) {
             return Err(StoreError::Invalid(nm_api::reason::ADDRESS_INVALID.with("address", address)));
         }
 
@@ -185,12 +185,12 @@ impl Store {
         let account_id = match existing {
             Some((_, kind, _)) if kind != "archive" => {
                 return Err(StoreError::InvalidParams(format!(
-                    "« {name} » est un compte {kind} : choisissez un autre nom pour le compte d'archives"
+                    "{name:?} is a {kind} account: choose another name for the archive account"
                 )));
             }
             Some((_, _, addr)) if addr.as_deref() != Some(address.as_str()) => {
                 return Err(StoreError::InvalidParams(format!(
-                    "le compte d'archives « {name} » a l'adresse {}, pas {address}",
+                    "archive account {name:?} has address {}, not {address}",
                     addr.unwrap_or_default()
                 )));
             }
@@ -266,8 +266,24 @@ pub fn import_mbox(
     on_batch: &mut dyn FnMut(&Store, &ChangeSet, &ImportProgress),
 ) -> Result<ImportReport> {
     let started = Instant::now();
-    let file = File::open(&opts.path).map_err(|e| io_error(&opts.path, e))?;
-    let total_bytes = file.metadata().map_err(|e| io_error(&opts.path, e))?.len();
+    let mut file = File::open(&opts.path).map_err(|e| io_error(&opts.path, e))?;
+    let meta = file.metadata().map_err(|e| io_error(&opts.path, e))?;
+    if !meta.is_file() {
+        return Err(StoreError::InvalidParams(format!("{}: not a regular file", opts.path.display())));
+    }
+    let total_bytes = meta.len();
+    // Validate the mbox header before creating the archive account in the DB.
+    if total_bytes > 0 {
+        let mut head = [0u8; 5];
+        let n = file.read(&mut head).map_err(|e| io_error(&opts.path, e))?;
+        if n > 0 && &head[..n] != b"From " {
+            return Err(StoreError::InvalidParams(format!(
+                "{}: file does not start with a 'From ' line: not an mbox",
+                opts.path.display()
+            )));
+        }
+        file.rewind().map_err(|e| io_error(&opts.path, e))?;
+    }
     let account = store.lock().unwrap().prepare_archive_account(&opts.account, &opts.address, opts.source)?;
     let address = opts.address.trim().to_lowercase();
 
@@ -288,7 +304,13 @@ pub fn import_mbox(
     // cannot outlive the data. Without it, every shared value would need an
     // `Arc`.
     let outcome: Result<()> = std::thread::scope(|scope| {
-        // Bounded channels: at most a few messages per worker in flight.
+        // Bounded channels plus a fixed in-flight window of permits so a single
+        // slow message cannot let workers fill `ahead` in `Writer::run` without bound.
+        let window = (workers * 8).max(64);
+        let (permit_tx, permit_rx) = sync_channel::<()>(window);
+        for _ in 0..window {
+            let _ = permit_tx.send(());
+        }
         let (msg_tx, msg_rx) = sync_channel::<(u64, crate::mbox::MboxMessage)>(workers * 4);
         let (prep_tx, prep_rx) = sync_channel::<std::io::Result<Prepared>>(workers * 4);
 
@@ -297,7 +319,8 @@ pub fn import_mbox(
         let reader = scope.spawn(move || -> std::io::Result<()> {
             let mut mbox = MboxReader::new(BufReader::with_capacity(1 << 20, file));
             let mut seq = 0;
-            while let Some(m) = mbox.next_message()? {
+            while permit_rx.recv().is_ok() {
+                let Some(m) = mbox.next_message()? else { break };
                 bytes_read.store(mbox.position(), Ordering::Relaxed);
                 // A send error means the writer stopped (error): stop too.
                 if msg_tx.send((seq, m)).is_err() {
@@ -338,9 +361,10 @@ pub fn import_mbox(
         drop(msg_rx);
 
         let limits = Limits { messages: opts.batch_size.max(1), time: opts.lock_budget };
-        let written = writer.run(store, raw, &prep_rx, limits, bytes_read, on_batch);
-        // If the writer failed, dropping the receiver makes the workers'
-        // next `send` fail, so they stop, and then the reader stops too.
+        let written = writer.run(store, raw, &prep_rx, &permit_tx, limits, bytes_read, on_batch);
+        // If the writer failed, dropping `permit_tx` and `prep_rx` makes the
+        // reader and workers exit promptly without deadlocking.
+        drop(permit_tx);
         drop(prep_rx);
         let read = reader.join().expect("reader thread panicked");
         written?;
@@ -381,7 +405,7 @@ pub fn reception_date(delivered_at: Option<i64>, date_sent: Option<i64>, importe
     // is true for `None`, or when the closure is true for the value.
     delivered_at
         .filter(|&d| d <= imported_at)
-        .filter(|&d| date_sent.is_none_or(|s| d - s <= MAX_DELIVERY_DELAY_SECS))
+        .filter(|&d| date_sent.is_none_or(|s| d.saturating_sub(s) <= MAX_DELIVERY_DELAY_SECS))
         .or(date_sent)
         .unwrap_or(0)
 }
@@ -428,11 +452,13 @@ struct Writer {
 
 impl Writer {
     /// Receives prepared messages and writes them in batches.
+    #[allow(clippy::too_many_arguments)]
     fn run(
         &mut self,
         store: &Mutex<Store>,
         raw: &RawStore,
         rx: &Receiver<std::io::Result<Prepared>>,
+        permit_tx: &SyncSender<()>,
         limits: Limits,
         bytes_read: &AtomicU64,
         on_batch: &mut dyn FnMut(&Store, &ChangeSet, &ImportProgress),
@@ -442,15 +468,17 @@ impl Writer {
         // kept.
         let mut batch: VecDeque<Prepared> = VecDeque::with_capacity(limits.messages);
         // Messages that arrived ahead of their turn, by position. Its size
-        // is bounded by the number of messages in flight in the channels.
+        // is strictly bounded by the permit window.
         let mut ahead: BTreeMap<u64, Prepared> = BTreeMap::new();
         let mut next_seq = 0;
         // `rx.iter()` yields messages until every sender is gone.
         for item in rx.iter() {
-            let p = item.map_err(|e| StoreError::Io(format!("stockage du brut : {e}")))?;
+            let p = item.map_err(|e| StoreError::Io(format!("raw storage: {e}")))?;
             ahead.insert(p.seq, p);
-            // Move every message whose turn has come into the batch.
+            // Move every message whose turn has come into the batch and
+            // release one permit so the reader can advance.
             while let Some(p) = ahead.remove(&next_seq) {
+                let _ = permit_tx.try_send(());
                 next_seq += 1;
                 batch.push_back(p);
                 if batch.len() >= limits.messages {
@@ -458,8 +486,15 @@ impl Writer {
                 }
             }
         }
-        // Every worker is done, so nothing can be missing any more.
-        debug_assert!(ahead.is_empty());
+        // If a worker exited unexpectedly, missing sequence numbers would
+        // leave entries stranded in `ahead`: surface an error instead of
+        // silently dropping messages.
+        if !ahead.is_empty() {
+            return Err(StoreError::Io(format!(
+                "import pipeline ended with {} out-of-order messages missing seq {next_seq}",
+                ahead.len()
+            )));
+        }
         // The time limit may need several batches for what is left.
         while !batch.is_empty() {
             self.flush(store, raw, &mut batch, limits, bytes_read, on_batch)?;
@@ -487,7 +522,7 @@ impl Writer {
         // Done before taking the lock: the flush takes milliseconds. It also
         // leaves the lock free for a moment between two batches, so that a
         // thread waiting for it gets it.
-        raw.barrier().map_err(|e| StoreError::Io(format!("stockage du brut : {e}")))?;
+        raw.barrier().map_err(|e| StoreError::Io(format!("raw storage: {e}")))?;
         let mut guard = store.lock().unwrap();
         let started = Instant::now();
         let mut changes = ChangeSet::default();
@@ -635,12 +670,15 @@ impl Writer {
             ],
         )?;
         tx.commit()?;
-        // Tens of thousands of new rows change the planner statistics.
-        guard.optimize()?;
         let mut changes = ChangeSet::default();
         changes.folders.insert(acc.archive_folder);
         changes.folders.insert(acc.sent_folder);
         on_batch(&guard, &changes, &self.report.progress);
+        // Release the lock briefly so waiting UI/sync requests can run before
+        // `PRAGMA optimize` updates planner statistics.
+        drop(guard);
+        std::thread::yield_now();
+        store.lock().unwrap().optimize()?;
         Ok(())
     }
 }

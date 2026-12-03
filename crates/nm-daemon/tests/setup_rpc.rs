@@ -35,7 +35,7 @@ impl Phone {
         let s = rt.block_on(async {
             let spec = ServerSpec { host: "127.0.0.1".into(), port: PORT, security: Security::Tls, ca_file: Some(ca()) };
             let mut s = Session::connect(&spec, Timeouts::default()).await.unwrap();
-            s.login(user, "nicemailer").await.unwrap();
+            s.login(user, &nm_core::secret::SecretString::new("nicemailer")).await.unwrap();
             s
         });
         Phone { rt, s }
