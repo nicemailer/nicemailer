@@ -1,6 +1,6 @@
 # NiceMailer : groupes de contacts
 
-Statut : modèle de données validé. Implémenté dans le noyau : `list_groups`, `set_group_member` (ajout et retrait, création du groupe), `thread_labels` et les groupes de la personne d'une conversation (`get_thread`), groupes d'un contact (`list_contacts`) et conversations des membres (critères `group_id`, `group_ids` et `not_group_ids` de `list_threads`) ; dans l'app, attribut Groupe… et groupes de la colonne des dossiers (`ui.md`). Renommage et suppression (`rename_group`, `delete_group`, novembre 2026), depuis l'écran `;g` (`ui.md`, « Écrans Tags et Groupes »). Pas encore : couleur, ordre, synchronisation. Complète `modele de donnees.md` et `schema.sql`.
+Statut : modèle de données validé. Implémenté dans le noyau : `list_groups`, `set_group_member` (ajout et retrait, création du groupe), `thread_labels` et les groupes de la personne d'une conversation (`get_thread`), groupes d'un contact (`list_contacts`) et conversations des membres (critères `group_id`, `group_ids` et `not_group_ids` de `list_threads`) ; dans l'app, attribut Groupe… et groupes de la colonne des dossiers (`ui.md`). Renommage et suppression (`rename_group`, `delete_group`, novembre 2026), depuis l'écran `;g` (`ui.md`, « Écrans Tags et Groupes »). Pour l'agent MCP (décembre 2026) : `create_group`, `update_group` (nom, couleur, position), `list_group_members`, plusieurs membres par `set_group_member`. Pas encore : couleur et ordre dans l'app, synchronisation, événement `GroupChanged`. Complète `modele de donnees.md` et `schema.sql`.
 
 ## 1. Objet
 
@@ -100,7 +100,12 @@ Implémenté :
 - `rename_group {name, new_name}` (ajouté en novembre 2026) : renomme le groupe, ses membres et sa place restent ; refusé si un autre groupe actif porte le nouveau nom, sans casse. Journalisé (`update`, avant et après).
 - `delete_group {name}` (ajouté en novembre 2026) : pierre tombale (section 3, « Règles »), aucun mail ne change ; rend le nombre de membres. Journalisé (`delete`). Le serveur MCP ne l'ouvre pas.
 
-Envisagé : `create_group` (nom, couleur ; refuse un nom pris par la raison `group_exists`, avec l'identifiant du groupe existant), `update_group {group_id, name?, color?, position?}` (nom, couleur et position en une transaction ; `rename_group` passe par la même fonction du noyau et reste pour l'app, `mcp.md`, section 15), `list_group_members`, plusieurs adresses par `set_group_member` en une transaction, et un événement `GroupChanged {group_id}`. Le serveur MCP en a besoin, sauf `delete_group`, qu'il n'ouvre pas à l'agent (`mcp.md`, section 5, « Groupes »).
+- `create_group {name, color?}` (ajouté en décembre 2026) : crée le groupe à la fin de la liste ; refusé si un groupe actif porte ce nom, sans casse, par la raison `group_exists` avec l'identifiant de ce groupe (`group_id`). Un groupe supprimé de ce nom est repris, vide. Couleur : `#rrggbb`, enregistrée en minuscules ; une autre forme est refusée (`group_color_invalid`).
+- `update_group {group_id, name?, color?, position?}` (ajouté en décembre 2026) : nom, couleur (`null` : celle par défaut) et place, en une transaction ; un nom pris ou une couleur invalide ne change rien. La place est un rang dans la liste affichée, à partir de 0, bornée à la dernière ; les groupes actifs sont alors renumérotés sans trou ni doublon. Journalisé (`update`, avant et après, pour ce qui change). `rename_group` passe par la même fonction (`mcp.md`, section 15).
+- `list_group_members {group_id, cursor?, limit?}` (ajouté en décembre 2026) : les membres actifs par adresse, avec leur nom, par pages (100 par défaut, 500 au plus).
+- `set_group_member` accepte aussi `addrs` et `thread_ids` (ajouté en décembre 2026) : 100 membres au plus, en une transaction (un refusé, aucun ne change), et `create: false` pour refuser un groupe inconnu sans rien créer.
+
+Envisagé : un événement `GroupChanged {group_id}`, pour que l'app voie aussitôt un groupe changé par l'agent ou le CLI.
 
 **Droits de l'agent MCP** : il crée, renomme et modifie les groupes et leurs membres sans réglage protégé, mais ne supprime pas de groupe (`mcp.md`, section 4). Un usage qui donnerait aux groupes un effet sur le tri (section 8, question 2) doit revoir ce droit.
 

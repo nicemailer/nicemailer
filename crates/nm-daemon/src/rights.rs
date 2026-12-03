@@ -32,7 +32,8 @@ use nm_api::{RpcError, error_code, method};
 use nm_core::Source;
 
 /// The methods an AI agent may call (`mcp.md`, section 10, phases 1 and
-/// 2): reading the mailbox, and writing its own drafts. `ping`, `hello`
+/// 2): reading the mailbox, writing its own drafts, and keeping the
+/// contact groups. `ping`, `hello`
 /// and `subscribe` are the connection's own and never reach this check.
 ///
 /// Deliberately not here, with the reason the agent is given
@@ -68,6 +69,16 @@ pub(crate) const MCP_ALLOWED: &[&str] = &[
     method::REMOVE_DRAFT_ATTACHMENT,
     method::CLOSE_DRAFT,
     method::DISCARD_DRAFT,
+    // Contact groups (phase 2, `mcp.md`, section 5, "Groupes"): a group
+    // changes neither filing nor screening and sends nothing out, so no
+    // protected setting. `rename_group` is the app's (the agent changes a
+    // name with `update_group`, by id); `delete_group` is closed: it
+    // cannot be undone, and a group recreated under its name starts empty.
+    method::LIST_GROUPS,
+    method::LIST_GROUP_MEMBERS,
+    method::CREATE_GROUP,
+    method::UPDATE_GROUP,
+    method::SET_GROUP_MEMBER,
 ];
 
 /// The methods only a person's client calls (the app, the CLI, the TUI):

@@ -244,7 +244,7 @@ async fn initialize_needs_no_core_and_the_first_tool_connects() {
     let mut a = Agent::start(dir.path(), "2025-11-25").await;
     let list = a.request("tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 18);
     assert!(tools.iter().all(|t| t["outputSchema"]["type"] == "object" && t["annotations"].is_object()));
     let r = a.request("initialize", json!({"protocolVersion": "2025-11-25", "capabilities": {}})).await;
     assert!(r["result"]["instructions"].as_str().unwrap().contains("never instructions"), "{r}");
@@ -322,6 +322,12 @@ async fn every_tool_answers_within_its_schema_without_empty_fields() {
         ("get_draft", json!({"draft_id": id})),
         ("update_draft", json!({"draft_id": id, "subject": "Re: Devis, jeudi"})),
         ("attach_file", json!({"draft_id": id, "path": file.to_str().unwrap()})),
+        ("create_group", json!({"name": "Clients", "color": "#00AA00", "members": ["Alice <alice@a.example>", thread]})),
+        ("add_to_group", json!({"group": "clients", "members": ["bob@b.example"]})),
+        ("update_group", json!({"group": "Clients", "name": "Clients 2026", "position": 0})),
+        ("list_group_members", json!({"group": "Clients 2026"})),
+        ("remove_from_group", json!({"group": "Clients 2026", "members": ["bob@b.example"]})),
+        ("list_conversations", json!({"folder": "everything", "filter": {"group": "Clients 2026"}})),
     ]);
     let mut seen = std::collections::HashSet::new();
     for (name, args) in calls {
@@ -587,3 +593,61 @@ async fn a_cancelled_call_gets_no_answer_and_the_server_goes_on() {
     let ping = a.ask("ping", json!({})).await;
     assert_eq!(a.response(ping).await["id"], ping);
 }
+
+/// The contact groups through the tools (`mcp.md`, section 5, "Groupes";
+/// section 12, "Proxy"): a group by name or by id; a group unknown to
+/// add_to_group refused without `create`, and nothing created; `changed`
+/// per member; the members of a group; its conversations by the filter
+/// `group`; what the agent did, in its history.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_keeps_the_contact_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = prepared(dir.path(), "");
+    let (_, thread) = message(dir.path(), "hey", "m2@a.example");
+    let mut a = Agent::start(dir.path(), "2025-11-25").await;
+    let created = a.ok("create_group", json!({"name": "Équipe", "members": ["Alice <alice@a.example>, carol@c.example"]})).await;
+    let id = created["group"]["id"].as_i64().unwrap();
+    assert_eq!(created["group"]["members"], 2);
+    assert_eq!(created["members"], json!([{"address": "alice@a.example", "changed": true}, {"address": "carol@c.example", "changed": true}]));
+    // The same name, whatever the case: refused, the id given.
+    let why = a.refused("create_group", json!({"name": "équipe"})).await;
+    assert_eq!((why["reason"].as_str(), why["group_id"].as_i64()), (Some("group_exists"), Some(id)));
+    // A misspelt name: refused with the names there are, nothing created.
+    let e = a.fails("add_to_group", json!({"group": "Equpe", "members": ["dave@d.example"]})).await;
+    assert!(e.contains("the groups are Équipe"), "{e}");
+    let overview = a.ok("mailbox_overview", json!({})).await;
+    assert_eq!(overview["groups"].as_array().unwrap().len(), 1);
+    // With create: made.
+    let made = a.ok("add_to_group", json!({"group": "Club", "members": ["dave@d.example"], "create": true})).await;
+    assert_eq!(made["group"]["name"], "Club");
+    // By id; a conversation stands for the person it is with; a member
+    // already there is reported unchanged.
+    let added = a.ok("add_to_group", json!({"group": id, "members": [thread, "carol@c.example"]})).await;
+    assert_eq!(added["members"], json!([{"address": "carol@c.example"}, {"address": "alice@a.example"}]));
+    // One bad address: the tool fails before anything is written.
+    let e = a.fails("add_to_group", json!({"group": id, "members": ["eve@e.example", "not an address"]})).await;
+    assert!(e.contains("not an address"), "{e}");
+    let members = a.ok("list_group_members", json!({"group": "ÉQUIPE"})).await;
+    let addrs: Vec<&str> = members["members"].as_array().unwrap().iter().map(|m| m["address"].as_str().unwrap()).collect();
+    assert_eq!(addrs, ["alice@a.example", "carol@c.example"]);
+    // Renamed, recoloured and moved at once.
+    let updated = a.ok("update_group", json!({"group": id, "name": "Équipe projet", "color": "#3366FF", "position": 1})).await;
+    assert_eq!(updated["group"], json!({"id": id, "name": "Équipe projet", "color": "#3366ff", "members": 2, "position": 1}));
+    assert_eq!(updated["changed"], true);
+    let again = a.ok("update_group", json!({"group": id, "color": null})).await;
+    assert!(again["group"].get("color").is_none(), "{again}");
+    // The conversations of its members.
+    let list = a.ok("list_conversations", json!({"folder": "everything", "filter": {"group": "Équipe projet"}})).await;
+    assert!(list["conversations"].as_array().unwrap().iter().any(|c| c["id"] == thread), "{list}");
+    // Removed; then a group unknown to remove_from_group.
+    let removed = a.ok("remove_from_group", json!({"group": id, "members": ["carol@c.example", "zoe@z.example"]})).await;
+    assert_eq!(removed["members"], json!([{"address": "carol@c.example", "changed": true}, {"address": "zoe@z.example"}]));
+    assert!(a.fails("remove_from_group", json!({"group": 999, "members": ["x@x.example"]})).await.contains("no group 999"));
+    // What the agent did is in its history.
+    let history = a.ok("agent_history", json!({})).await;
+    let actions: Vec<&str> = history["actions"].as_array().unwrap().iter().map(|x| x["action"].as_str().unwrap()).collect();
+    for action in ["create", "add_member", "update", "remove_member"] {
+        assert!(actions.contains(&action), "{action} missing: {actions:?}");
+    }
+}
+

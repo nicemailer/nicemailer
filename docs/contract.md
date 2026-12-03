@@ -89,7 +89,10 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | `list_groups` | The contact groups, with their member count, latest change and mails received from their members. | — |
 | `rename_group` | Renames a contact group; its members stay. Refuses the name of another group. | — |
 | `delete_group` | Deletes a contact group (a tombstone); no mail changes. Returns how many members it had. | — |
-| `set_group_member` | Adds or removes an address, or the person a thread is with, in a group. Creates the group if needed. Refuses the user's own addresses. | — |
+| `set_group_member` | Adds or removes addresses, or the people threads are with, in a group: up to 100 in one transaction, each reported with whether it changed. Creates the group if needed, unless `create: false`. Refuses the user's own addresses. | — |
+| `create_group` | Creates a contact group, with an optional colour. Refuses a name taken (`group_exists`, with the id of that group). | — |
+| `update_group` | Changes the name, colour and place of a group, by its id, in one transaction; the other groups move to make room. | — |
+| `list_group_members` | The members of a group, by address, with their names, in pages. | — |
 | `thread_labels` | For up to 1,000 threads: their tags, the person each is with and that person's groups, so that a client can offer to remove them from a selection. | — |
 | `list_contacts` | The known addresses, with their decision and groups. | — |
 
@@ -302,6 +305,8 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `tag_exists` | `tag` | the tag {tag} exists already |
 | `group_name_invalid` | — | a group name has 1 to 64 characters |
 | `group_exists` | `group` | the group {group} exists already |
+| `group_color_invalid` | `color` | a group colour is written #rrggbb: {color} |
+| `too_many_members` | `max` | {max} members at most in one call |
 | `address_invalid` | `address` | not an address: {address} |
 | `domain_invalid` | `domain` | not a domain: {domain} |
 | `import_running` | — | an import is already running |

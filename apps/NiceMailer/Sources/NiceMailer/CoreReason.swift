@@ -40,6 +40,10 @@ enum CoreReason {
         "draft_by_user",
         "reply_started_by_user",
         "rate_limited",
+        // Only an AI agent sets a group's colour, or many members at once
+        // (`mcp.md`, section 5, "Groupes"): the app does neither yet.
+        "group_color_invalid",
+        "too_many_members",
     ]
 
     static let log = Logger(subsystem: "eu.nicemailer.app", category: "core-reason")

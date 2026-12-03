@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **AI agents:** An agent connected by MCP (Claude Desktop, Claude Code) can keep your contact groups: create one, rename it, change its colour or place, add and remove people (by address or by conversation), list its members and the conversations of its members. It cannot delete a group, and its changes are in the History.
+
 ## 0.3.3 — 2026-12-03
 
 The AI can now run on an API key of Anthropic, OpenAI, Google or Mistral, or on a local model (Ollama, LM Studio), chosen in a new AI tab of Settings. The Regular toolbar has been reworked and many fixes make sending, sync, screening and the reader more robust.
