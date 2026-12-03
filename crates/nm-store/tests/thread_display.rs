@@ -378,3 +378,64 @@ fn a_signature_known_from_other_conversations_is_hidden_in_text_and_html() {
     let html = t[1].body_html.as_deref().unwrap();
     assert!(html.contains("<br><table data-nm-tail>"), "{html}");
 }
+
+/// The same privacy notice sent to two of the user's accounts: the two mails
+/// differ by the address above the greeting and the name in it
+/// (nicemailer://m/74ce274196c4). What follows the greeting is the mail
+/// itself, not a signature: nothing is hidden, in the text and in the HTML.
+const NOTICE_PER_ACCOUNT: &str = "From n Mon Nov 30 08:00:00 2026
+From: Exemple <noreply@exemple.example>
+To: jean@example.org
+Subject: Nouveaux parametres de confidentialite
+Message-ID: <n1@exemple.example>
+Content-Type: multipart/alternative; boundary=\"N\"
+
+--N
+Content-Type: text/plain; charset=utf-8
+
+Logo Exemple
+
+jean@example.org
+
+Bonjour Jean,
+
+Nous mettons a jour nos parametres de confidentialite.
+
+Gerez-les depuis <(https://accounts.example/choose?Email=jean@example.org)>Mon activite.
+
+Cet e-mail vous informe de modifications importantes de votre compte.
+--N
+Content-Type: text/html; charset=utf-8
+
+<div>Logo Exemple</div><div>jean@example.org</div><p>Bonjour Jean,</p><p>Nous mettons a jour nos parametres de confidentialite.</p><p>Gerez-les depuis <a href=\"https://accounts.example/choose?Email=jean@example.org\">Mon activite</a>.</p><p>Cet e-mail vous informe de modifications importantes de votre compte.</p>
+--N--
+
+From n Mon Nov 30 07:59:00 2026
+From: Exemple <noreply@exemple.example>
+To: marie@example.com
+Subject: Nouveaux parametres de confidentialite
+Message-ID: <n2@exemple.example>
+Content-Type: text/plain; charset=utf-8
+
+Logo Exemple
+
+marie@example.com
+
+Bonjour Marie,
+
+Nous mettons a jour nos parametres de confidentialite.
+
+Gerez-les depuis <(https://accounts.example/choose?Email=marie@example.com)>Mon activite.
+
+Cet e-mail vous informe de modifications importantes de votre compte.
+";
+
+#[test]
+fn a_notice_sent_to_two_accounts_is_shown_whole_in_text_and_html() {
+    let t = thread_of(NOTICE_PER_ACCOUNT);
+    assert_eq!(t.len(), 1, "two mails, two conversations");
+    assert_eq!(kinds(&t[0]), vec![("text", false)]);
+    assert!(t[0].segments[0].text.contains("Nous mettons a jour"), "{}", t[0].segments[0].text);
+    let html = t[0].body_html.as_deref().unwrap();
+    assert!(!html.contains("data-nm-tail"), "{html}");
+}

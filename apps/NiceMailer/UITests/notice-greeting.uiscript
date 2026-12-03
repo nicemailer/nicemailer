@@ -1,0 +1,26 @@
+# A provider sends the same privacy notice to two of the user's addresses:
+# the two mails differ only by the address above the greeting and the name
+# in it ("Bonjour Jean," / "Bonjour Marie,"). Everything under the greeting
+# is the mail itself, not a signature: a signature never follows a greeting
+# straight away, so nothing is hidden (clean.rs, split_repeated_signature;
+# docs/thread-display.md). Before, only "Bonjour Jean," was left, in the
+# HTML view and in the text view.
+# (fixtures/notice-greeting.mbox and .config.toml: clean, in HTML.)
+expect theme = clean
+key @
+type fixture
+key ret
+key ;
+key a
+expect selected_subject ~ Nouveaux paramètres de confidentialité
+expect body_format = html
+expect html_text ~ Bonjour Jean,
+expect html_text ~ plus de contrôle
+expect html_text ~ modifications importantes
+snap notice-greeting-html
+click format:text
+expect body_format = text
+expect reader_text ~ Bonjour Jean,
+expect reader_text ~ plus de contrôle
+expect reader_text !~ ··· signature
+snap notice-greeting-text

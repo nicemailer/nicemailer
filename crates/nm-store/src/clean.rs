@@ -850,6 +850,17 @@ fn split_repeated_signature(
     if lines[start..].iter().any(|l| greeting(l)) {
         return;
     }
+    // Nor does a signature follow a greeting straight away: with nothing
+    // written between them, the lines in common are the mail itself, two
+    // copies of one notice sent to two people (a privacy notice sent to each
+    // of the user's accounts, "Bonjour Jean," in one and "Bonjour Marie," in
+    // the other). The greeting differs, so the check above does not see it,
+    // and hiding the rest left only "Bonjour Jean," (nicemailer://m/74ce274196c4).
+    // The cost: a mail that says nothing but a greeting above its signature
+    // (files sent without a word) shows that signature.
+    if lines[..start].iter().rev().find(|l| !content(l).is_empty()).is_some_and(|l| greeting(l)) {
+        return;
+    }
     let keep = lines[..start].join("\n").trim_end().to_string();
     // The signature as before: from its first line, blank ones above it
     // included (`"\nAlice Martin"`).
@@ -1376,6 +1387,40 @@ Banque Exemple SA,\n12 rue des Lilas, 75010 Paris"
         let a = "Bonjour Paul,\nvoici le devis.\n\nCordialement,\nAlice Martin\nAtelier Dupuis";
         let b = "Bonjour Marc,\nle devis est signé.\n\nCordialement,\nAlice Martin\nAtelier Dupuis";
         let c = clean_thread_with(&[(Some("a@x"), b)], &[("a@x", a)]);
+        assert_eq!(c[0].segments[1].segment.kind, SegmentKind::Signature);
+    }
+
+    /// nicemailer://m/74ce274196c4: a provider sends the same privacy notice
+    /// to each of the user's accounts; the two mails differ by the address
+    /// above the greeting and the name in it. Everything under the greeting
+    /// is in common, and was hidden as a signature: only "Bonjour Jean,"
+    /// was left.
+    #[test]
+    fn a_notice_that_differs_by_its_greeting_is_not_a_signature() {
+        let notice = |addr: &str, name: &str| {
+            format!(
+                "Logo Exemple\n\n{addr}\n\nBonjour {name},\n\n\
+Nous mettons à jour nos paramètres de confidentialité.\n\n\
+Gérez-les depuis <(https://accounts.example/choose?Email={addr})>Mon activité.\n\n\
+© 2026 Exemple SARL, 1 rue de la Paix, 75002 Paris.\n\n\
+Cet e-mail vous informe de modifications importantes de votre compte."
+            )
+        };
+        let here = notice("jean@example.org", "Jean");
+        let other = notice("marie@example.com", "Marie");
+        let c = clean_thread_with(&[(Some("noreply@exemple.example"), &here)], &[("noreply@exemple.example", &other)]);
+        assert_eq!(c[0].segments.len(), 1, "{:?}", c[0].segments);
+        assert!(c[0].segments[0].segment.text.contains("Nous mettons à jour"));
+        // Blank lines between the greeting and the lines in common change
+        // nothing: the last line with content above them is the greeting.
+        let spaced = here.replace("Bonjour Jean,\n\n", "Bonjour Jean,\n\n\n\n");
+        let c = clean_thread_with(&[(Some("noreply@exemple.example"), &spaced)], &[("noreply@exemple.example", &other)]);
+        assert_eq!(c[0].segments.len(), 1);
+        // One line written under the greeting, and the signature is one again.
+        let a = "Bonjour Paul,\nvoici le devis.\n\nCordialement,\nAlice Martin\nAtelier Dupuis";
+        let b = "Bonjour Marc,\nci-joint.\n\nCordialement,\nAlice Martin\nAtelier Dupuis";
+        let c = clean_thread_with(&[(Some("a@x"), b)], &[("a@x", a)]);
+        assert_eq!(c[0].segments[0].segment.text, "Bonjour Marc,\nci-joint.");
         assert_eq!(c[0].segments[1].segment.kind, SegmentKind::Signature);
     }
 
