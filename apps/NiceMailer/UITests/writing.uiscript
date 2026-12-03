@@ -30,7 +30,7 @@ expect composing = false
 wait 4500
 expect flash ~ Sent
 expect flash !~ filed
-expect selected_subject ~ La facture de mars
+expect selected_subject ~ Point sur la commande de matériel
 # A new mail, left empty: dropped.
 key c
 expect composing = true

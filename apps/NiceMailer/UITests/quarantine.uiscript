@@ -100,7 +100,7 @@ snap sender-kind
 key ;
 key c
 key /
-type louis@conseil-digital360.fr
+type louis@conseil-digital360.example
 expect contacts_count = 1
 key ret
 key o
@@ -118,7 +118,7 @@ snap sender-person
 key ;
 key c
 expect contacts_count = 1
-expect contact_addr = louis@conseil-digital360.fr
+expect contact_addr = louis@conseil-digital360.example
 key o
 key -
 expect contact_origin = robot

@@ -5,6 +5,9 @@
 # conversation is filed in Archive, and `z` puts it back. The core of the
 # UI tests sends nothing anywhere (NICEMAILER_FAKE_NETWORK).
 expect folder = Inbox
+# The fake mail's first conversation is a newer exchange; `j` goes down
+# to "La facture de mars", a single mail from Victor.
+key j
 expect composing = false
 # `r` answers the open mail: wait for the reader to show it first.
 expect reader_subject != 
@@ -23,7 +26,7 @@ snap reply-open
 # Letters are text, not commands: `d` does not archive, `j` does not move.
 type Merci beaucoup, je regarde
 expect compose_text ~ Merci beaucoup, je regarde|
-expect selected = 0
+expect selected = 1
 key ret
 type Acelin
 expect compose_text ~ je regarde\nAcelin|
@@ -167,9 +170,11 @@ snap sent
 key z
 expect flash ~ Undone: filing of the reply
 expect selected_subject ~ La facture de mars
-# The trial option, on the next conversation (back in the Inbox from
+# The trial option, on another conversation (back in the Inbox from
 # Todo, so preselected for Todo): sent with ⇧⌘↩ then `s`, it stays in
-# the Inbox.
+# the Inbox. The reply took "La facture de mars" to the top: the
+# conversation is two rows down, under the newer exchange.
+key j
 key j
 expect folder = Inbox
 expect selected_subject ~ Rappel : le déménagement

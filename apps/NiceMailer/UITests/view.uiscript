@@ -7,13 +7,15 @@ expect columns = 1
 expect reading = false
 expect selected_unread > 0
 # The list alone shows no content: staying on a row marks nothing, even
-# on an unread mail chosen with j (the third row), nor leaving it.
+# on an unread mail chosen with j (the fourth row), nor leaving it.
 key j
 key j
-expect selected = 2
+key j
+expect selected = 3
 expect selected_unread > 0
 wait 1500
 expect selected_unread > 0
+key k
 key k
 key k
 expect selected = 0

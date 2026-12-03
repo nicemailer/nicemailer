@@ -72,10 +72,10 @@ expect compose_to !~ marc@exemple.fr
 # first of three (the one the reply was addressed to), which ⌫ removes.
 type dan@exemple.fr
 key ret
-expect compose_to = victor.fontaine@agence-hublot.fr,luc@exemple.fr,dan@exemple.fr
+expect compose_to = manon.fontaine@studio-lumen.example,luc@exemple.fr,dan@exemple.fr
 click compose:to-0
 expect compose_focus = to
-expect compose_line = victor.fontaine@agence-hublot.fr|
+expect compose_line = manon.fontaine@studio-lumen.example|
 expect compose_line_selected = true
 expect compose_to = luc@exemple.fr,dan@exemple.fr
 key del

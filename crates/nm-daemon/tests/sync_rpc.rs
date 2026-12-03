@@ -620,14 +620,15 @@ fn new_mail_is_screened_on_arrival() {
         phone.create(f);
     }
     // Mails there before NiceMailer: never screened. They also teach the
-    // core the id of the receiving server.
-    for i in 0..5 {
+    // core the id of the receiving server, which it detects only from at
+    // least 10 mails (`auth.rs`, `MIN_AUTHSERV_SAMPLES`).
+    for i in 0..10 {
         phone.deliver_raw("INBOX", &received(&format!("old{i}"), "stranger@far.example", "dmarc=pass", ""));
     }
     let (_core, mut c) = core(dir.path(), FULL, &user, "");
     let mut passes = settled(&mut c, 0);
     assert_eq!(account(&mut c)["authserv_id"], "mx.test.nicemailer", "detected on the Inbox");
-    assert_eq!(phone.uids("INBOX").len(), 5, "the mails already there stay");
+    assert_eq!(phone.uids("INBOX").len(), 10, "the mails already there stay");
 
     // An unknown sender: Quarantine, on the server too.
     phone.deliver_raw("INBOX", &received("new1", "stranger@far.example", "dmarc=pass", ""));

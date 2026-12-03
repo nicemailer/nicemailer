@@ -81,12 +81,13 @@ key z
 expect flash ~ mz
 # `R`, `f` and `c` open a reply, a forward, a new mail
 # (compose.uiscript, writing.uiscript).
-# Help.
+# Help, on the next mail, which has attached files (the seed's).
+key j
 key ?
 expect overlay = help
-# Grouped keys, in columns. The mail open has a Word file (the seed's
-# compte-rendu.docx): Read lists `i`, the images mode, whose long label
-# widens the columns, and the keys fit in two.
+# Grouped keys, in columns. The mail open has attached files: Read lists
+# `i`, the images mode, whose long label widens the columns, and the keys
+# fit in two.
 expect help_columns = Navigate,Read,Select,Act on mails | Write,Find and go,Window
 snap help
 key j

@@ -43,7 +43,7 @@ wait 4500
 expect flash ~ Sent
 # A new mail answers nothing: sent from another account, it is that
 # account's draft, not one of the account it was started from. Its
-# Drafts (the 7 of the fake mail) do not list it.
+# Drafts (the 6 of the fake mail) do not list it.
 key @
 type perso
 key ret
@@ -51,7 +51,7 @@ expect account = perso
 key ;
 key r
 expect folder = Drafts
-expect thread_count = 7
+expect thread_count = 6
 key c
 expect composing = true
 expect compose_from_account = perso
@@ -70,4 +70,4 @@ expect folder = Drafts
 # The list follows the change in a moment: give it that moment, or the
 # count is read before a wrong row could arrive.
 wait 1500
-expect thread_count = 7
+expect thread_count = 6
