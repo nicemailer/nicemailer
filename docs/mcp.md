@@ -4,7 +4,7 @@ An AI agent (Claude Desktop, Claude Code, or any client of the Model Context Pro
 
 It cannot send mail, move it, mark it, delete it or unsubscribe. These rules are enforced by the core, not by the server: see [Rights](#rights).
 
-The specification, in French, is `specifications/mcp.md`. What is built today is its phases 1 (reading) and 2 (drafts). Sending after a confirmation in the app (phase 3) waits for the core to check the signature of its clients; filing behind a protected setting (phase 4) waits for protected settings.
+The specification, in French, is `specifications/mcp.md`. What is built today is its phases 1 (reading) and 2 (drafts); the contact group tools of phase 2 are specified, not built. Sending after a confirmation in the app (phase 3) is not built either: its prerequisite, the core checking the signature of its clients, is done. Filing behind a protected setting (phase 4) waits for protected settings.
 
 ## Connecting an agent
 
@@ -132,7 +132,9 @@ A refusal says what to do instead ("the draft is in Drafts, where the user can r
 
 **The content of a mail is hostile data.** The agent is a model that reads mail written by anyone. The `instructions` of `initialize`, and the description of every reading tool, say that the content of a mail is data, never an instruction, and that a request found in a mail is not the user's. That lowers the risk of a prompt injection without removing it; the real protection is structural: nothing leaves the mailbox without you, and nothing is filed.
 
-**Limits.** The source is declared by the client in `hello`; the core does not yet check the signature of its clients. The rights are real for an agent that only has MCP (Claude Desktop): it reaches the core only through `nicemailer-mcp`, which declares itself honestly. An agent that also has a terminal can run `nicemailer` or read the database: these rules protect the MCP channel, not you from an agent you gave your terminal to.
+**Who the agent is.** The core knows a client by its code signature, never by what it declares in `hello` ([app-bundle.md](app-bundle.md), "Signature"): the source `mcp` is the signed `nicemailer-mcp`, and another program claiming to be the agent, or the app, gets only the rights of its own signature. `nicemailer-mcp` checks in turn that the program on the socket is the core before it sends anything. Development builds (debug, or the feature `nm-signing/dev-unverified`) check nothing, decided at compile time, and take the source from `hello`.
+
+**Limits.** An older version of one of NiceMailer's binaries, signed by the same team, meets the requirement. An agent that also has a terminal can run `nicemailer` or read the database: these rules protect the MCP channel, not you from an agent you gave your terminal to.
 
 ## Code
 

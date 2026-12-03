@@ -12,7 +12,7 @@ La chaîne de publication est décrite dans `architecture.md`, section 10, mais 
 - Le *hardened runtime* (`codesign --options runtime`), obligatoire pour la notarisation, n'est pas activé ; les signatures ne sont pas horodatées (`--timestamp`).
 - `CFBundleShortVersionString` est figé à `0.1` ; `CFBundleVersion` vaut `git describe`, qui n'est pas un nombre croissant (Sparkle compare ce champ).
 - ~~Ni Sparkle ni `prepare_update` / `cancel_update` (`mise-a-jour.md`) ne sont implémentés.~~ Réalisés (`docs/updates.md`) ; restent à créer la paire de clés EdDSA (`generate_keys`) et à publier les releases sans `--prerelease`, l'appcast étant lu sur `releases/latest`.
-- Le noyau ne vérifie pas encore la signature des clients (`architecture.md`, section 9) : changer d'identité de signature ne casse donc rien de ce côté.
+- ~~Le noyau ne vérifie pas encore la signature des clients (`architecture.md`, section 9) : changer d'identité de signature ne casse donc rien de ce côté.~~ Réalisé en novembre 2026 (`docs/app-bundle.md`, « Signature ») : le noyau et ses clients se vérifient mutuellement, avec la même équipe. Un build Developer ID exige en plus les marqueurs Developer ID de ses pairs : il refuse les binaires Apple Development de la même équipe. Tous les binaires d'une release doivent donc être signés Developer ID.
 - Binaires arm64 seulement.
 - Le README est faux : il dit encore « no IMAP, no SMTP, no LaunchAgent and no code signing ».
 - `Cargo.toml` déclare `license = "UNLICENSED"`.

@@ -1,6 +1,6 @@
 # NiceMailer : serveur MCP
 
-Statut : phases 1 (lecture) et 2 (brouillons) réalisées en novembre 2026 ; restent les outils de groupes (section 5, « Groupes », ajoutés à la phase 2 après coup) et les phases 3 et 4. Les écarts décidés en codant sont à la section 14. Documentation : `docs/mcp.md`. Complète `architecture.md` (sections 4, 5 et 9), `brouillons.md`, `configuration.md` (section 7, réglages protégés), `evenements.md`, `groupes.md`, `tracabilite.md` et `mise-a-jour.md`.
+Statut : phases 1 (lecture) et 2 (brouillons) réalisées en novembre 2026, ainsi que la vérification de la signature des clients, préalable de la phase 3 (section 4) ; restent les outils de groupes (section 5, « Groupes », ajoutés à la phase 2 après coup) et les phases 3 et 4. Les écarts décidés en codant sont à la section 14, les décisions préalables aux outils de groupes à la section 15. Documentation : `docs/mcp.md`. Complète `architecture.md` (sections 4, 5 et 9), `brouillons.md`, `configuration.md` (section 7, réglages protégés), `evenements.md`, `groupes.md`, `tracabilite.md` et `mise-a-jour.md`.
 
 ## 1. Objet
 
@@ -64,12 +64,13 @@ Elle se fait depuis l'app, sans terminal (principe 7 d'`architecture.md`), dans 
 
 ### Identité
 
-Le proxy s'annonce `mcp` dans `hello`. Tant que le noyau ne vérifie pas la signature des clients (`architecture.md`, section 9, « Vérification de la signature »), la source est **déclarée** par le client (`nm-daemon`, `hello`).
+Le noyau vérifie la signature de code de chaque client qui se connecte (`architecture.md`, section 9, « Vérification de la signature » ; réalisé en novembre 2026, `nm-signing`, `nm-daemon/src/signing.rs`) : la source `mcp` est celle du binaire signé `nicemailer-mcp`, jamais ce que le client annonce dans `hello`. Dans l'autre sens, le proxy vérifie que le programme qui écoute sur le socket est bien le noyau avant de lui envoyer quoi que ce soit.
 
 Ce qui en découle :
 
-- Pour un agent qui n'a que MCP (Claude Desktop), les droits de cette section sont réels : l'agent ne parle au noyau que par le proxy, qui s'annonce honnêtement.
-- Contre un programme local qui se déclarerait `app` pour appeler `confirm_send`, seule la vérification de signature protège. Elle est donc **exigée avant la phase 3** (l'envoi, section 10), et souhaitable avant la phase 4.
+- Un programme local qui se déclarerait `app` pour appeler `confirm_send`, ou `mcp` pour obtenir les droits de l'agent, n'a que les droits de sa signature, c'est-à-dire aucun s'il n'est pas l'un de nos binaires. Le préalable de la phase 3 (l'envoi, section 10) est donc levé.
+- **Builds de développement.** Un build debug, ou un build release avec la fonctionnalité `nm-signing/dev-unverified` (`make core`, `make ui-test`), ne vérifie rien, décidé à la compilation : la source y est déclarée dans `hello`. Les tests du noyau tournent ainsi ; ce qui n'est réservé qu'à l'app (`confirm_send`, réglages protégés) y est donc testé sur la source déclarée, la vérification elle-même étant testée par `nm-signing`.
+- **Limite restante** : une ancienne version de l'un de nos binaires, signée par la même équipe, satisfait l'exigence (`docs/app-bundle.md`, « Signature »).
 - Le nom du client MCP (`clientInfo` d'`initialize`, par exemple `claude-ai`) est déclaratif : il est inscrit au journal du proxy pour le diagnostic, jamais utilisé pour accorder un droit.
 
 ### Droits
@@ -159,7 +160,7 @@ Précisions :
 
 - **Pourquoi sans réglage protégé.** Un groupe ne change ni le tri ni le screening (`groupes.md`, section 2) et ne fait rien sortir de la boîte : l'erreur qu'une injection peut provoquer (un inconnu ajouté à « VIP », un membre retiré) est visible, sans fuite, et se rattrape depuis l'historique (`agent_history`, puis l'app). Classer ses contacts est aussi une demande naturelle à un agent (« mets tous les gens de l'association dans un groupe »).
 - **Pas de suppression de groupe.** Elle n'a pas d'annulation, et un groupe recréé sous le même nom repart vide (`groupes.md`, section 3, « Règles ») : une injection qui supprime « Famille » ferait perdre la liste. L'agent peut vider un groupe membre par membre, ce qui reste dans l'historique et se refait ; la suppression reste un geste de l'utilisateur dans l'app. `delete_group` est donc absent de la liste des méthodes de `mcp`.
-- **Création explicite.** `create_group` échoue si un groupe actif porte déjà ce nom, sans casse (`ALREADY_EXISTS`, avec l'identifiant du groupe existant) : l'agent ne fusionne pas par erreur sa liste dans un groupe de l'utilisateur. `add_to_group` vers un groupe inconnu échoue (`NOT_FOUND`), sauf avec `create: true` ; sans cette règle, une faute de frappe (« Famile ») créerait un second groupe en silence, alors que `set_group_member` crée le groupe au besoin pour l'app.
+- **Création explicite.** `create_group` échoue si un groupe actif porte déjà ce nom, sans casse (raison `group_exists`, celle de `rename_group`, avec l'identifiant du groupe existant) : l'agent ne fusionne pas par erreur sa liste dans un groupe de l'utilisateur. `add_to_group` vers un groupe inconnu échoue (`NOT_FOUND`), sauf avec `create: true` ; sans cette règle, une faute de frappe (« Famile ») créerait un second groupe en silence, alors que `set_group_member` crée le groupe au besoin pour l'app.
 - **Membres.** Une adresse est passée par `parse_addresses` ; une adresse refusée fait échouer l'outil avec l'adresse en cause, avant toute modification. Un `thread_id` désigne l'expéditeur de la conversation, comme dans l'app (`groupes.md`, section 6). Une adresse jamais vue est créée avec `created_by = 'mcp'`. Tous les membres d'un appel sont ajoutés (ou retirés) dans une seule transaction : un échec n'en laisse pas la moitié.
 - **Réponse** : le groupe (identifiant, nom), et pour chaque membre l'adresse et `changed` (faux s'il y figurait déjà, ou n'y figurait pas pour un retrait), pour que l'agent rapporte ce qu'il a vraiment fait.
 - **Couleur** : `#rrggbb`, ou `null` pour la couleur par défaut ; une autre forme est refusée par le noyau. **Position** : la place dans la liste, à partir de 0 ; les groupes suivants sont décalés.
@@ -267,10 +268,11 @@ Comme pour l'assistance intégrée, cette consigne réduit le risque sans le sup
 | `attachment_text(attachment_id, offset?, limit?)` | 1 | Texte extrait d'une pièce jointe (`nm-store`, `attachment_text`), déjà lu pour l'assistance IA ; servira aussi au CLI |
 | Filtre par source de `list_history` | 1 | `list_history` n'a aujourd'hui qu'un curseur et une limite ; `tracabilite.md` (section 6) prévoit `since` et `sources` |
 | Brouillons limités à ceux de l'agent | 2 | `update_draft`, `add_draft_attachment`, `remove_draft_attachment`, `discard_draft`, `send_draft` refusés à `mcp` sur un brouillon dont `created_by` n'est pas `mcp` |
-| `create_group {name, color?}`, `update_group {group_id, name?, color?, position?}`, `list_group_members {group_id, cursor?, limit?}` | 2 | Section 5, « Groupes » ; prévus par `groupes.md` (section 6), utiles aussi à l'app et au CLI ; nouvelle erreur `ALREADY_EXISTS` (nom déjà pris, `data` : identifiant existant) |
+| `create_group {name, color?}`, `update_group {group_id, name?, color?, position?}`, `list_group_members {group_id, cursor?, limit?}` | 2 | Section 5, « Groupes » ; prévus par `groupes.md` (section 6), utiles aussi à l'app et au CLI. Nom déjà pris : la raison existante `group_exists`, complétée de l'identifiant du groupe existant (`group_id`). `update_group` change nom, couleur et position en une transaction ; `rename_group` reste pour l'app et passe par la même fonction du noyau (section 15) |
+| `list_groups` ouvert à `mcp` | 2 | Pour `mailbox_overview` et pour trouver un groupe par son nom |
 | `set_group_member` : plusieurs adresses (`addrs`) en une transaction, et refus de créer le groupe sur demande (`create: false`) | 2 | Section 5, « Groupes » ; `create` vaut vrai par défaut, l'app garde son comportement |
 | Ligne de citation par défaut | 2 | Voir les questions ouvertes |
-| Vérification de la signature des clients | avant 3 | `architecture.md`, section 9 |
+| Vérification de la signature des clients | avant 3 | `architecture.md`, section 9 ; réalisée en novembre 2026 |
 | `send_request`, état `awaiting_confirmation` du brouillon | 3 | Section 6 |
 | `list_pending_confirmations`, `confirm_send` (app seulement), `get_send_request` | 3 | Section 6 |
 | Événement `SendConfirmationResolved {request_id, outcome}` | 3 | Séquencé ; à ajouter au catalogue d'`evenements.md` |
@@ -293,7 +295,7 @@ Chaque phase est livrable seule, avec ses tests et la page `docs/mcp.md` mise à
 
 1. **Lecture.** Binaire `nicemailer-mcp` dans le bundle, outils de lecture, liste des méthodes autorisées par source, `attachment_text`, installation depuis l'app. Utile seule : résumer, retrouver, répondre à « qu'est-ce qui m'attend ? ».
 2. **Brouillons et groupes.** Outils de brouillon. L'agent prépare, l'utilisateur relit et envoie depuis l'app. Outils de groupes et ajouts correspondants au contrat ; les deux moitiés sont indépendantes et peuvent être livrées séparément.
-3. **Envoi confirmé.** Après la vérification de signature : demandes, fenêtre de confirmation, limites de débit.
+3. **Envoi confirmé.** Demandes, fenêtre de confirmation, limites de débit. Son préalable, la vérification de signature, est fait.
 4. **Rangement.** Réglage protégé et outils de rangement.
 
 ## 11. Paramètres
@@ -360,7 +362,13 @@ App :
 - **Installation par le helper.** L'écriture de la configuration de Claude Desktop est faite par `nicemailer-mcp claude-desktop install|status|remove` (`nm-mcp/src/install.rs`), que l'app lance : les règles du fichier sont en Rust, testées une fois. Les clés du fichier sont réécrites triées (sans conséquence pour Claude Desktop).
 - **Un menu plutôt que les réglages.** L'app n'a pas encore de fenêtre de réglages : les trois gestes de la section 3 sont dans le menu de l'app, « Agents IA ». Ils iront dans la section « Agents IA » des réglages quand elle existera, avec l'état de chaque intégration.
 - **`agent_history` est vide en phases 1 et 2** : les brouillons ne sont pas inscrits dans `audit_log` (`tracabilite.md`), et l'agent ne fait rien d'autre. L'historique servira à partir de la phase 4.
-- **Liste des méthodes de `mcp`** : les lectures dont les outils ont besoin, `config_status` (les bornes de `[mcp]`), et les méthodes de brouillon ; `prepare_draft` n'y est pas (l'écran de l'app ; l'agent écrit tout de suite), ni `export_message`, `message_record`, `list_contacts`, `list_groups`. Une ouverture de plus est un changement de `rights.rs`.
+- **Liste des méthodes de `mcp`** : les lectures dont les outils ont besoin, `config_status` (les bornes de `[mcp]`), et les méthodes de brouillon ; `prepare_draft` n'y est pas (l'écran de l'app ; l'agent écrit tout de suite), ni `export_message`, `message_record`, `list_contacts`. `list_groups` n'y est pas encore : il y entre avec les outils de groupes, dont `mailbox_overview` et la recherche d'un groupe par son nom ont besoin. Une ouverture de plus est un changement de `rights.rs`.
 - **Filtre par source de `list_history`** sans index sur `created_by` : il parcourt l'index des dates ; un index exigerait une nouvelle version du schéma, donc la mise à niveau de chaque boîte, pour une liste rarement lue. `since` borne la lecture.
 - **`attachment_text`** garde en mémoire les quatre derniers textes lus : un agent qui lit un PDF page après page ne relance pas le lecteur à chaque page.
+- **Vérification de la signature des clients** (préalable de la phase 3, faite après les phases 1 et 2) : le noyau tient la source d'un client de sa signature (`nm-daemon/src/signing.rs`), et les clients vérifient le noyau à leur tour (`nm-mcp/src/core.rs`). Seuls les builds de développement, décidés à la compilation, prennent la source déclarée dans `hello` (section 4).
 
+## 15. Décisions préalables aux outils de groupes (décembre 2026)
+
+- **`update_group` et `rename_group`.** `rename_group {name, new_name}` existe déjà (`groupes.md`, section 6), désigne le groupe par son nom et sert à l'écran `;g` de l'app. `update_group {group_id, name?, color?, position?}` s'y ajoute plutôt que de le remplacer : l'outil `update_group` de l'agent change nom, couleur et position **en une seule transaction**, sans état intermédiaire si le nouveau nom est pris ou la couleur mal formée. Les deux méthodes passent par la même fonction du noyau, qui porte les règles du nom (refus d'un nom pris, sans casse) et le journal (`update`, avant et après). L'app pourra passer à `update_group` quand elle gérera couleur et ordre ; `rename_group` sera alors retiré.
+- **Nom déjà pris.** Pas de nouveau code d'erreur `ALREADY_EXISTS` : les erreurs du contrat portent une raison (`docs/contract.md`, « Errors »), et `group_exists` existe pour `rename_group`. `create_group` et `update_group` la renvoient avec, en plus du nom, l'identifiant du groupe existant (`group_id`), que l'agent peut reprendre.
+- **`list_groups` ouvert à `mcp`** avec les outils de groupes (section 8), comme les autres lectures : les groupes ne sont ni un secret ni une action, et `mailbox_overview` les liste.

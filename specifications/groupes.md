@@ -100,7 +100,7 @@ Implémenté :
 - `rename_group {name, new_name}` (ajouté en novembre 2026) : renomme le groupe, ses membres et sa place restent ; refusé si un autre groupe actif porte le nouveau nom, sans casse. Journalisé (`update`, avant et après).
 - `delete_group {name}` (ajouté en novembre 2026) : pierre tombale (section 3, « Règles »), aucun mail ne change ; rend le nombre de membres. Journalisé (`delete`). Le serveur MCP ne l'ouvre pas.
 
-Envisagé : `create_group` (nom, couleur ; refuse un nom pris), `update_group` (couleur, position), `list_group_members`, plusieurs adresses par `set_group_member` en une transaction, et un événement `GroupChanged {group_id}`. Le serveur MCP en a besoin, sauf `delete_group`, qu'il n'ouvre pas à l'agent (`mcp.md`, section 5, « Groupes »).
+Envisagé : `create_group` (nom, couleur ; refuse un nom pris par la raison `group_exists`, avec l'identifiant du groupe existant), `update_group {group_id, name?, color?, position?}` (nom, couleur et position en une transaction ; `rename_group` passe par la même fonction du noyau et reste pour l'app, `mcp.md`, section 15), `list_group_members`, plusieurs adresses par `set_group_member` en une transaction, et un événement `GroupChanged {group_id}`. Le serveur MCP en a besoin, sauf `delete_group`, qu'il n'ouvre pas à l'agent (`mcp.md`, section 5, « Groupes »).
 
 **Droits de l'agent MCP** : il crée, renomme et modifie les groupes et leurs membres sans réglage protégé, mais ne supprime pas de groupe (`mcp.md`, section 4). Un usage qui donnerait aux groupes un effet sur le tri (section 8, question 2) doit revoir ce droit.
 
