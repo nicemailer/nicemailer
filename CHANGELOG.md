@@ -14,11 +14,15 @@ How to write it:
 
 ## Unreleased
 
+## 0.3.3 — 2026-12-03
+
+The AI can now run on an API key of Anthropic, OpenAI, Google or Mistral, or on a local model (Ollama, LM Studio), chosen in a new AI tab of Settings. The Regular toolbar has been reworked and many fixes make sending, sync, screening and the reader more robust.
+
 ### Added
 
-- **AI:** Two example prompts to accept or decline what a mail asks for (an interview, an application, an invitation, extra work, a favour, an offer of a supplier or a partner): offered while editing a reply (`⌃I`), they propose three replies to choose from and insert the one you pick above the quotation; they are written once in your prompts folder, the first time Settings > AI opens it, commented, for you to adapt them and write your own.
 - **AI:** Settings has an AI tab: turn the AI on, choose the provider and the model used for each kind of work (fast, standard, powerful), save an API key (kept in the Keychain, never shown again), test the connection, and open your prompts folder. From the terminal: `nicemailer ai provider set`, `ai model set`, `ai models`, `ai key set | remove`, and `ai prompts examples`.
 - **AI:** Besides Claude by its Claude Code subscription, the AI can use an API key of Anthropic, OpenAI (ChatGPT), Google (Gemini) or Mistral, a model run by Ollama on your Mac or your network, or any server that speaks OpenAI's format (LM Studio, OpenRouter…); the Settings list the models each one offers. ChatGPT and Gemini subscriptions through their CLIs stay unavailable (neither CLI can be run without tools yet).
+- **AI:** Two example prompts to accept or decline what a mail asks for (an interview, an application, an invitation, extra work, a favour, an offer of a supplier or a partner): offered while editing a reply (`⌃I`), they propose three replies to choose from and insert the one you pick above the quotation; they are written once in your prompts folder, the first time Settings > AI opens it, commented, for you to adapt them and write your own.
 - **App:** NiceMailer > About NiceMailer shows the copyright and links to the website, nicemailer.org (its French pages when the app is in French), and to the licence, the GNU AGPL v3.
 
 ### Changed
@@ -29,16 +33,15 @@ How to write it:
 
 ### Fixed
 
+- **Security:** Incoming messages that claim to come from one of your own addresses now go through DMARC/DKIM authentication and are quarantined when authentication fails, instead of bypassing screening; attachment names also strip Unicode bidirectional override characters.
+- **Reader:** Stronger HTML/CSS and tracking-pixel filtering blocks `position: -webkit-sticky`, obfuscated remote image URLs and quoted-attribute link spoofing, preserves non-image inline parts in the attachment list, and avoids crashes on malformed encoded headers, unclosed UTF-8 tags or extreme list numbering.
+- **Reader:** A notice sent twice, word for word but for a name, a date or the greeting (the same bank statement for each of your companies, the same privacy notice for each of your addresses), is no longer taken for a signature: the reader shows it in full, where only its first line or its greeting was left.
+- **Reader:** A wide newsletter whose CSS forces `html { width: 100% !important }` (600–640 px templates) now also fits the HTML view, instead of clipping on the right with a horizontal scrollbar.
 - **Sending:** Large mails with attachments no longer time out over a slow upload connection, and SMTP servers advertising `AUTH=` (such as `AUTH=PLAIN LOGIN`) or internationalized addresses (`SMTPUTF8`) are now handled properly.
 - **Sync:** New mail arriving at the exact moment `IDLE` starts is now picked up at once instead of waiting for the next renewal, concurrent flag updates no longer drop a body being downloaded, and an unavailable message (`NIL`) is no longer saved truncated.
-- **Unsubscribe:** One-click unsubscribe now refuses unsafe local/private addresses and redirects that drop the one-click request (falling back to the browser instead), and reports errors in English rather than hard-coded French.
-- **Reader:** A notice a company sends you twice, word for word but for a name or a date (the same bank statement for each of your companies), is no longer taken for a signature: the reader shows it in full, where only its first line was left.
-- **Reader:** A notice sent to several of your addresses, word for word but for the greeting ("Bonjour Jean," / "Bonjour Marie,"), is no longer taken for a signature: the reader shows it in full, where only the greeting was left.
-- **Reader:** A wide newsletter whose CSS forces `html { width: 100% !important }` (600–640 px templates) now also fits the HTML view, instead of clipping on the right with a horizontal scrollbar.
-- **Reader:** Stronger HTML/CSS and tracking-pixel filtering blocks `position: -webkit-sticky`, obfuscated remote image URLs and quoted-attribute link spoofing, preserves non-image inline parts in the attachment list, and avoids crashes on malformed encoded headers, unclosed UTF-8 tags or extreme list numbering.
-- **Security:** Incoming messages that claim to come from one of your own addresses now go through DMARC/DKIM authentication and are quarantined when authentication fails, instead of bypassing screening; attachment names also strip Unicode bidirectional override characters.
-- **Search & Lists:** Full-text search now honours `-word` exclusions (including on privately titled conversations), pagination no longer emits empty trailing pages in History or panics on zero limits, and contact, file and tag listings are faster with new database indexes.
 - **Sync & Drafts:** Moving, flagging or deleting messages and drafts while actions are queued in the spool now keeps pending actions consistent, avoids dropping drafts during sync, preserves `undo` cleanly for first-time screening decisions, and uses safer atomic backups on schema upgrades.
+- **Unsubscribe:** One-click unsubscribe now refuses unsafe local/private addresses and redirects that drop the one-click request (falling back to the browser instead), and reports errors in English rather than hard-coded French.
+- **Search & Lists:** Full-text search now honours `-word` exclusions (including on privately titled conversations), pagination no longer emits empty trailing pages in History or panics on zero limits, and contact, file and tag listings are faster with new database indexes.
 
 ### Removed
 
