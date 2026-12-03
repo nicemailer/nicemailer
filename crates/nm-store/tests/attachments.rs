@@ -165,7 +165,7 @@ fn a_small_image_is_flagged_for_the_reader() {
 
 #[test]
 fn the_images_of_the_html_get_a_source_the_reader_can_load() {
-    let f = imported();
+    let mut f = imported();
     let thread: i64 = f.store.conn().query_row("SELECT thread_id FROM message WHERE subject = 'Lettre'", [], |r| r.get(0)).unwrap();
     let m = f.store.get_thread(thread, &[]).unwrap().1.remove(0);
     let logo: i64 = f.store.conn().query_row("SELECT id FROM attachment WHERE content_id = 'logo@x'", [], |r| r.get(0)).unwrap();
@@ -184,7 +184,7 @@ fn the_images_of_the_html_get_a_source_the_reader_can_load() {
 
 #[test]
 fn a_file_is_extracted_once_read_only_and_quarantined() {
-    let f = imported();
+    let mut f = imported();
     let pdf = &listed(&f.store, "Devis")[0];
     let file = f.store.get_attachment(&f.raw, &f.files, pdf.id).unwrap();
     assert_eq!(file.filename, "devis.pdf");
@@ -205,7 +205,7 @@ fn a_file_is_extracted_once_read_only_and_quarantined() {
 
 #[test]
 fn a_purged_file_is_extracted_again() {
-    let f = imported();
+    let mut f = imported();
     let png = &listed(&f.store, "Devis")[1];
     let first = f.store.get_attachment(&f.raw, &f.files, png.id).unwrap();
     // Purging the extracted files is allowed at any time.
@@ -218,7 +218,7 @@ fn a_purged_file_is_extracted_again() {
 
 #[test]
 fn a_name_chosen_by_the_sender_cannot_escape_the_directory() {
-    let f = imported();
+    let mut f = imported();
     let trap = &listed(&f.store, "Piege")[0];
     let file = f.store.get_attachment(&f.raw, &f.files, trap.id).unwrap();
     assert_eq!(file.filename, "zshrc");
@@ -228,7 +228,7 @@ fn a_name_chosen_by_the_sender_cannot_escape_the_directory() {
 
 #[test]
 fn unknown_attachments_and_mails_without_raw_are_errors() {
-    let f = imported();
+    let mut f = imported();
     assert!(matches!(f.store.get_attachment(&f.raw, &f.files, 9_999), Err(StoreError::NotFound(_))));
     // Generated mail has attachments listed but no raw file to read them from.
     let mut seeded = Store::open_in_memory().unwrap();

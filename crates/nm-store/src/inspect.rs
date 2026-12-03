@@ -71,7 +71,7 @@ fn read(path: &Path) -> Result<DatabaseState, rusqlite::Error> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("PRAGMA query_only = ON; PRAGMA busy_timeout = 2000;")?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    Ok(classify(&conn, version)?)
+    classify(&conn, version)
 }
 
 fn classify(conn: &Connection, version: i64) -> Result<DatabaseState, rusqlite::Error> {

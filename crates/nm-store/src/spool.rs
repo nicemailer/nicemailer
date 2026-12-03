@@ -183,7 +183,11 @@ pub(crate) fn enqueue_flag(conn: &Connection, message_id: i64, flag: &str, set: 
             .map(|(id, p)| (id, serde_json::from_str::<Value>(&p).unwrap_or(Value::Null)))
             .find(|(_, p)| p["flag"].as_str().is_some_and(|f| f.eq_ignore_ascii_case(flag)))
     };
-    if let Some((id, _)) = same {
+    if let Some((id, payload)) = same {
+        // Already queued with the same value: nothing new to record.
+        if payload["set"].as_bool() == Some(set) {
+            return Ok(());
+        }
         // Set then cleared before being sent (or the reverse): the server
         // never needs to know.
         conn.prepare_cached(
@@ -273,6 +277,7 @@ impl Store {
                    FROM pending_action a JOIN message m ON m.id = a.message_id
                   WHERE a.account_id = ?1 AND a.state = 'queued' AND a.date_run_after <= unixepoch()
                     AND a.kind IN ('move', 'set_flags')
+                    AND (a.kind <> 'set_flags' OR m.uid IS NOT NULL OR json_extract(a.payload, '$.uid') IS NOT NULL)
                     AND NOT EXISTS (SELECT 1 FROM pending_action b
                                      WHERE b.message_id = a.message_id AND b.state IN ('queued', 'running') AND b.id < a.id)
                   ORDER BY a.id LIMIT ?2",
@@ -329,7 +334,7 @@ impl Store {
     pub fn spool_done(&mut self, action_id: i64, new_uid: Option<u32>) -> Result<ChangeSet> {
         let tx = self.transaction()?;
         let changes = ChangeSet::default();
-        let row: Option<(i64, String, String)> = tx
+        let row: Option<(Option<i64>, String, String)> = tx
             .query_row("SELECT message_id, kind, payload FROM pending_action WHERE id = ?1", [action_id], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
@@ -338,36 +343,77 @@ impl Store {
             "UPDATE pending_action SET state = 'done', last_error = NULL, date_modified = unixepoch() WHERE id = ?1",
             [action_id],
         )?;
-        if let (Some((message_id, kind, payload)), Some(uid)) = (row, new_uid)
+        if let (Some((Some(message_id), kind, payload)), Some(uid)) = (row, new_uid)
             && kind == "move"
         {
             let p: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
-            let to = p["to_folder_id"].as_i64();
-            // Still in that folder: its UID there. Moved on locally since
-            // (a later move queued): the UID is the source of that move.
-            let here: Option<i64> = tx.query_row("SELECT folder_id FROM message WHERE id = ?1", [message_id], |r| r.get(0)).optional()?;
-            if here.is_some() && here == to {
-                // A row already at that UID (attached by a pass meanwhile)
-                // keeps it: never two rows for one UID.
-                tx.execute(
-                    "UPDATE message SET uid = ?2 WHERE id = ?1 AND uid IS NULL
-                       AND NOT EXISTS (SELECT 1 FROM message o WHERE o.folder_id = message.folder_id AND o.uid = ?2)",
-                    params![message_id, uid],
-                )?;
-            } else if let Some(to) = to {
-                let next: Option<(i64, String)> = tx
+            if let Some(to) = p["to_folder_id"].as_i64() {
+                // Check if another move is queued after this one (regardless of
+                // whether the message eventually returned to `to`, e.g. A->B->C->B).
+                let next_move: Option<(i64, String)> = tx
                     .query_row(
-                        "SELECT id, payload FROM pending_action WHERE message_id = ?1 AND kind = 'move' AND state = 'queued'
+                        "SELECT id, payload FROM pending_action
+                          WHERE message_id = ?1 AND kind = 'move' AND state = 'queued' AND id > ?2
                           ORDER BY id LIMIT 1",
-                        [message_id],
+                        params![message_id, action_id],
                         |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .optional()?;
-                if let Some((next_id, next_payload)) = next {
+                // Propagate `(to, uid)` to any queued `set_flags` actions that
+                // run in `to` before `next_move` so they do not wait forever on
+                // a missing UID and deadlock the queue.
+                let flag_rows: Vec<(i64, String)> = match &next_move {
+                    Some((next_id, _)) => tx
+                        .prepare(
+                            "SELECT id, payload FROM pending_action
+                              WHERE message_id = ?1 AND kind = 'set_flags' AND state = 'queued'
+                                AND id > ?2 AND id < ?3
+                              ORDER BY id",
+                        )?
+                        .query_map(params![message_id, action_id, next_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<std::result::Result<_, _>>()?,
+                    None => tx
+                        .prepare(
+                            "SELECT id, payload FROM pending_action
+                              WHERE message_id = ?1 AND kind = 'set_flags' AND state = 'queued'
+                                AND id > ?2
+                              ORDER BY id",
+                        )?
+                        .query_map(params![message_id, action_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<std::result::Result<_, _>>()?,
+                };
+                for (fid, fp_str) in flag_rows {
+                    let mut fp: Value = serde_json::from_str(&fp_str).unwrap_or(Value::Null);
+                    if fp["uid"].is_null() {
+                        fp["folder_id"] = json!(to);
+                        fp["uid"] = json!(uid);
+                        tx.execute(
+                            "UPDATE pending_action SET payload = ?2, date_modified = unixepoch() WHERE id = ?1",
+                            params![fid, fp.to_string()],
+                        )?;
+                    }
+                }
+                if let Some((next_id, next_payload)) = next_move {
                     let mut np: Value = serde_json::from_str(&next_payload).unwrap_or(Value::Null);
                     if np["from_folder_id"].as_i64() == Some(to) && np["from_uid"].is_null() {
                         np["from_uid"] = json!(uid);
-                        tx.execute("UPDATE pending_action SET payload = ?2 WHERE id = ?1", params![next_id, np.to_string()])?;
+                        tx.execute(
+                            "UPDATE pending_action SET payload = ?2, date_modified = unixepoch() WHERE id = ?1",
+                            params![next_id, np.to_string()],
+                        )?;
+                    }
+                } else {
+                    let here: Option<i64> = tx
+                        .query_row("SELECT folder_id FROM message WHERE id = ?1", [message_id], |r| r.get(0))
+                        .optional()?;
+                    if here == Some(to) {
+                        // A row already at that UID (attached by a pass meanwhile)
+                        // keeps it: never two rows for one UID.
+                        tx.execute(
+                            "UPDATE message SET uid = ?2 WHERE id = ?1 AND uid IS NULL
+                               AND NOT EXISTS (SELECT 1 FROM message o WHERE o.folder_id = message.folder_id AND o.uid = ?2)",
+                            params![message_id, uid],
+                        )?;
                     }
                 }
             }
@@ -382,6 +428,10 @@ impl Store {
         let attempts: i64 =
             self.conn.query_row("SELECT attempts + 1 FROM pending_action WHERE id = ?1", [action_id], |r| r.get(0))?;
         if attempts >= MAX_ATTEMPTS {
+            self.conn.execute(
+                "UPDATE pending_action SET attempts = ?2, date_modified = unixepoch() WHERE id = ?1",
+                params![action_id, attempts],
+            )?;
             return self.spool_revert(action_id, nm_api::reason::ATTEMPTS_FAILED.with("attempts", attempts).with("server_text", error));
         }
         let delay = (RETRY_FIRST_SECS << (attempts - 1).min(20)).min(RETRY_MAX_SECS);
@@ -404,14 +454,15 @@ impl Store {
         let reason = why.message();
         let tx = self.transaction()?;
         let mut changes = ChangeSet::default();
-        let first: Option<(i64, String)> = tx
+        let first: Option<(Option<i64>, String)> = tx
             .query_row("SELECT message_id, kind FROM pending_action WHERE id = ?1", [action_id], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
-        let Some((message_id, kind)) = first else { return Ok(changes) };
+        let Some((Some(message_id), kind)) = first else { return Ok(changes) };
         let actions: Vec<(i64, String, String, Option<String>)> = tx
             .prepare(
                 "SELECT id, kind, payload, undo FROM pending_action
-                  WHERE message_id = ?1 AND id >= ?2 AND state IN ('queued', 'running') ORDER BY id DESC",
+                  WHERE message_id = ?1 AND id >= ?2 AND kind IN ('move', 'set_flags') AND state IN ('queued', 'running')
+                  ORDER BY id DESC",
             )?
             .query_map(params![message_id, action_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<std::result::Result<_, _>>()?;
@@ -517,6 +568,7 @@ fn undo_one(
             match flag.to_ascii_lowercase().as_str() {
                 "\\seen" => tx.execute("UPDATE message SET is_seen = ?2 WHERE id = ?1", params![message_id, set])?,
                 "\\flagged" => tx.execute("UPDATE message SET is_flagged = ?2 WHERE id = ?1", params![message_id, set])?,
+                "\\answered" => tx.execute("UPDATE message SET is_answered = ?2 WHERE id = ?1", params![message_id, set])?,
                 _ if set => tx.execute("INSERT OR IGNORE INTO message_keyword (message_id, keyword) VALUES (?1, ?2)", params![message_id, flag])?,
                 _ => tx.execute("DELETE FROM message_keyword WHERE message_id = ?1 AND keyword = ?2 COLLATE NOCASE", params![message_id, flag])?,
             };

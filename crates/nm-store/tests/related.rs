@@ -52,7 +52,7 @@ impl Env {
     /// its id.
     fn mail(&mut self, account: i64, role: &str, date: i64, msgid: &str, from: &str, refs: &str) -> i64 {
         let folder = self.folder(account, role);
-        let refs = if refs.is_empty() { String::new() } else { format!("References: {refs}\r\nIn-Reply-To: {}\r\n", refs.split(' ').last().unwrap()) };
+        let refs = if refs.is_empty() { String::new() } else { format!("References: {refs}\r\nIn-Reply-To: {}\r\n", refs.split(' ').next_back().unwrap()) };
         let raw = format!("Message-ID: <{msgid}>\r\nFrom: {from}\r\nTo: me@example.org\r\n{refs}Subject: La Palme - offre\r\n\r\n");
         let h = parse_headers(raw.as_bytes());
         let uid = self.next_uid;

@@ -35,14 +35,14 @@
 //! connection downloads it again from the server. A message without server
 //! (archive account) cannot be repaired: it keeps its row, and the error.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use rusqlite::params;
 
-use crate::raw::{Hash, RawStore, hex};
+use crate::raw::{Hash, RawStore, hex, parse_hex};
 use crate::{Result, Store};
 
 /// What a collection did.
@@ -74,9 +74,9 @@ const SWEEP_CHUNK: usize = 500;
 pub fn collect_garbage(store: &Mutex<Store>, raw: &RawStore, attachments: Option<&Path>, grace: Duration) -> Result<GcReport> {
     let mut report = GcReport::default();
     // 1 and 2.
-    {
+    let deleted = {
         let mut st = store.lock().unwrap();
-        let deleted: Result<Vec<Hash>> = raw.with_pins_locked(|pinned| {
+        raw.with_pins_locked(|pinned| {
             let tx = st.transaction()?;
             let candidates: Vec<Vec<u8>> = tx
                 .prepare("SELECT hash FROM raw_blob b WHERE NOT EXISTS (SELECT 1 FROM message m WHERE m.raw_hash = b.hash)")?
@@ -95,16 +95,17 @@ pub fn collect_garbage(store: &Mutex<Store>, raw: &RawStore, attachments: Option
             for hash in &gone {
                 let _ = std::fs::remove_file(raw.path(hash));
             }
-            Ok(gone)
-        });
-        let deleted = deleted?;
-        report.blobs = deleted.len() as u64;
-        if let Some(root) = attachments {
-            for hash in &deleted {
-                let dir = root.join(hex(hash));
-                if dir.exists() && std::fs::remove_dir_all(&dir).is_ok() {
-                    report.attachment_dirs += 1;
-                }
+            Ok::<_, crate::StoreError>(gone)
+        })?
+    };
+    report.blobs = deleted.len() as u64;
+    // Remove extracted attachment directories outside the store lock: recursive
+    // deletion on disk can take noticeable time and needs no DB protection.
+    if let Some(root) = attachments {
+        for hash in &deleted {
+            let dir = root.join(hex(hash));
+            if dir.exists() && std::fs::remove_dir_all(&dir).is_ok() {
+                report.attachment_dirs += 1;
             }
         }
     }
@@ -112,7 +113,7 @@ pub fn collect_garbage(store: &Mutex<Store>, raw: &RawStore, attachments: Option
     // checked under the locks.
     let now = SystemTime::now();
     let old = |p: &Path, age: Duration| {
-        std::fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).unwrap_or_default() >= age)
+        std::fs::symlink_metadata(p).and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).unwrap_or_default() >= age)
     };
     if let Ok(entries) = std::fs::read_dir(raw.root().join(".tmp")) {
         for e in entries.flatten() {
@@ -167,17 +168,6 @@ pub fn collect_garbage(store: &Mutex<Store>, raw: &RawStore, attachments: Option
     Ok(report)
 }
 
-fn parse_hex(s: &str) -> Option<Hash> {
-    if s.len() != 64 {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(out)
-}
-
 /// What [`Store::raw_damaged`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Repair {
@@ -195,7 +185,7 @@ impl Store {
     /// A raw file was found corrupt or missing: set aside, and its messages
     /// of synchronized folders downloaded again (module documentation).
     pub fn raw_damaged(&mut self, raw: &RawStore, hash: &Hash) -> Result<Repair> {
-        let mut out = Repair { set_aside: raw.set_aside(hash).map_err(|e| crate::StoreError::Io(e.to_string()))?, ..Repair::default() };
+        let mut out = Repair::default();
         let tx = self.transaction()?;
         let rows: Vec<(i64, i64, Option<u32>)> = tx
             .prepare("SELECT id, account_id, uid FROM message WHERE raw_hash = ?1")?
@@ -209,7 +199,11 @@ impl Store {
             tx.execute("DELETE FROM message_body WHERE message_id = ?1", [id])?;
             tx.execute("DELETE FROM attachment WHERE message_id = ?1", [id])?;
             tx.execute("DELETE FROM message_unsubscribe WHERE message_id = ?1", [id])?;
-            tx.execute("UPDATE message SET raw_hash = NULL, body_state = 0 WHERE id = ?1", [id])?;
+            tx.execute(
+                "UPDATE message SET raw_hash = NULL, body_state = 0, has_attachments = 0, snippet = NULL WHERE id = ?1",
+                [id],
+            )?;
+            tx.execute("UPDATE message_fts SET body = '' WHERE rowid = ?1", [id])?;
             out.refetch += 1;
             out.accounts.insert(account);
         }
@@ -217,6 +211,10 @@ impl Store {
             "DELETE FROM raw_blob WHERE hash = ?1 AND NOT EXISTS (SELECT 1 FROM message WHERE raw_hash = ?1)",
             params![&hash[..]],
         )?;
+        // Set the corrupt file aside under the pins lock (preserving `store -> pins`
+        // lock order) before committing so we neither disrupt a fresh concurrent write
+        // nor leave a corrupt file behind after resetting `body_state = 0`.
+        out.set_aside = raw.set_aside_if_unpinned(hash).map_err(|e| crate::StoreError::Io(e.to_string()))?;
         tx.commit()?;
         Ok(out)
     }
@@ -227,46 +225,54 @@ impl Store {
 /// waiting to leave (`send` action queued or running) is made of it.
 ///
 /// 1. Under the store's lock, the rows of `outgoing_blob` nobody refers to
-///    are deleted, then their files.
-/// 2. The sweep, under the same lock (a file taken by
-///    `add_draft_attachment` gets its row in the same locked call, so it
-///    is never seen without one): files without a row, older than `grace`
-///    (a crash between writing a file and its row).
-/// 3. Files left in `incoming.noindex` for a day: an app that stopped
-///    between its copy and the core taking the file.
+///    are deleted and the set of remaining known hashes is read.
+/// 2. Outside the lock, the deleted files, orphan files older than `grace`,
+///    stale `.tmp` files and stale files in `incoming.noindex` are removed.
 pub fn collect_outgoing(store: &Mutex<Store>, outgoing: &crate::outgoing::OutgoingStore, grace: Duration) -> Result<u64> {
-    let st = store.lock().unwrap();
-    let tx = st.conn().unchecked_transaction()?;
-    let unused: Vec<Vec<u8>> = tx
-        .prepare(
-            "SELECT hash FROM outgoing_blob b
-              WHERE NOT EXISTS (SELECT 1 FROM draft_attachment a WHERE a.hash = b.hash)
-                AND NOT EXISTS (SELECT 1 FROM pending_action p
-                                 WHERE p.kind = 'send' AND p.state IN ('queued', 'running')
-                                   AND lower(hex(b.hash)) IN (json_extract(p.payload, '$.mime_blob'), json_extract(p.payload, '$.copy_blob')))",
-        )?
-        .query_map([], |r| r.get(0))?
-        .collect::<std::result::Result<_, _>>()?;
-    for h in &unused {
-        tx.execute("DELETE FROM outgoing_blob WHERE hash = ?1", [h])?;
-    }
-    tx.commit()?;
+    let (unused, known): (Vec<Hash>, HashSet<Hash>) = {
+        let mut st = store.lock().unwrap();
+        let tx = st.transaction()?;
+        let unused_rows: Vec<Vec<u8>> = tx
+            .prepare(
+                "SELECT hash FROM outgoing_blob b
+                  WHERE NOT EXISTS (SELECT 1 FROM draft_attachment a WHERE a.hash = b.hash)
+                    AND NOT EXISTS (SELECT 1 FROM pending_action p
+                                     WHERE p.kind = 'send' AND p.state IN ('queued', 'running')
+                                       AND lower(hex(b.hash)) IN (json_extract(p.payload, '$.mime_blob'), json_extract(p.payload, '$.copy_blob')))",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        for h in &unused_rows {
+            tx.execute("DELETE FROM outgoing_blob WHERE hash = ?1", [h])?;
+        }
+        let known_rows: Vec<Vec<u8>> = tx
+            .prepare("SELECT hash FROM outgoing_blob")?
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        tx.commit()?;
+        let unused = unused_rows.into_iter().filter_map(|h| Hash::try_from(h.as_slice()).ok()).collect();
+        let known = known_rows.into_iter().filter_map(|h| Hash::try_from(h.as_slice()).ok()).collect();
+        (unused, known)
+    };
     let mut n = 0;
-    for h in &unused {
-        if let Ok(hash) = <Hash>::try_from(h.as_slice()) {
-            outgoing.remove(&hash);
+    for hash in &unused {
+        if std::fs::remove_file(outgoing.path(hash)).is_ok() {
             n += 1;
         }
     }
     let now = SystemTime::now();
     for (hash, path) in outgoing.kept() {
-        let known: bool = st.conn().query_row("SELECT EXISTS (SELECT 1 FROM outgoing_blob WHERE hash = ?1)", [&hash[..]], |r| r.get(0))?;
-        let old = std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).unwrap_or_default() >= grace);
-        if !known && old && std::fs::remove_file(&path).is_ok() {
+        if known.contains(&hash) {
+            continue;
+        }
+        let old = std::fs::symlink_metadata(&path)
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| now.duration_since(t).unwrap_or_default() >= grace);
+        if old && std::fs::remove_file(&path).is_ok() {
             n += 1;
         }
     }
-    for path in outgoing.stale_incoming(TMP_GRACE) {
+    for path in outgoing.stale_tmp(TMP_GRACE).into_iter().chain(outgoing.stale_incoming(TMP_GRACE)) {
         if std::fs::remove_file(&path).is_ok() {
             n += 1;
         }

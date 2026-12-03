@@ -274,6 +274,7 @@ impl Store {
             change.created.push(l.path.clone());
             changes.folders.insert(id);
         }
+        let mut affected_threads = BTreeSet::new();
         for (path, (id, role, _)) in &existing {
             if listed_paths.contains(path.as_str()) || change.renamed.iter().any(|(old, _)| old == path) {
                 continue;
@@ -281,9 +282,18 @@ impl Store {
             if role.is_some() {
                 change.missing.push(path.clone());
             } else {
+                // Collect any threads that held messages in this deleted folder
+                // so their aggregates stay accurate after CASCADE deletion.
+                let mut stmt = tx.prepare("SELECT DISTINCT thread_id FROM message WHERE folder_id = ?1 AND thread_id IS NOT NULL")?;
+                for t in stmt.query_map([id], |r| r.get::<_, i64>(0))? {
+                    affected_threads.insert(t?);
+                }
                 tx.execute("DELETE FROM folder WHERE id = ?1", [id])?;
                 changes.folders.insert(*id);
             }
+        }
+        if !affected_threads.is_empty() {
+            refresh_threads_after_delete(&tx, &affected_threads, &mut changes)?;
         }
         let folders = role_folders(&tx, account_id, &listed_paths, &change)?;
         tx.commit()?;
@@ -440,6 +450,30 @@ impl Store {
             stmt.query_map([folder_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?
         };
         let threads: BTreeSet<i64> = ids.iter().filter_map(|(_, t)| *t).collect();
+        // Cancel queued/running spool actions for messages in this folder
+        // (their UIDs are invalid after a UIDVALIDITY change) and clear stale
+        // UIDs from queued actions referencing this folder for messages moved
+        // elsewhere locally.
+        tx.execute(
+            "UPDATE pending_action SET state = 'cancelled', last_error = 'folder UIDVALIDITY changed', date_modified = unixepoch()
+              WHERE kind IN ('move', 'set_flags') AND state IN ('queued', 'running')
+                AND message_id IN (SELECT id FROM message WHERE folder_id = ?1)",
+            [folder_id],
+        )?;
+        tx.execute(
+            "UPDATE pending_action SET payload = json_set(payload, '$.from_uid', NULL), date_modified = unixepoch()
+              WHERE kind = 'move' AND state = 'queued'
+                AND json_extract(payload, '$.from_folder_id') = ?1
+                AND json_extract(payload, '$.from_uid') IS NOT NULL",
+            [folder_id],
+        )?;
+        tx.execute(
+            "UPDATE pending_action SET payload = json_remove(payload, '$.uid', '$.folder_id'), date_modified = unixepoch()
+              WHERE kind = 'set_flags' AND state = 'queued'
+                AND json_extract(payload, '$.folder_id') = ?1
+                AND json_extract(payload, '$.uid') IS NOT NULL",
+            [folder_id],
+        )?;
         tx.execute("DELETE FROM message WHERE folder_id = ?1", [folder_id])?;
         // `uid_screening_start` too: what is there now counts as imported
         // (`import-initial.md`, section 5); the pass sets it again.
@@ -507,8 +541,8 @@ impl Store {
                 if let Some((id, thread)) = attach_here(&tx, folder_id, a)? {
                     tx.prepare_cached("UPDATE message SET uid = ?2, modseq = ?3 WHERE id = ?1")?
                         .execute(params![id, a.uid, a.modseq.map(|m| m as i64)])?;
-                    if !pending_flags(&tx, id)? {
-                        write_flags(&tx, id, &a.flags, false, keywords_local)?;
+                    if !pending_flags(&tx, id)? && write_flags(&tx, id, &a.flags, false, keywords_local)? {
+                        threads.extend(thread);
                     }
                     changes.messages.insert((id, thread));
                     arrived.attached += 1;
@@ -523,7 +557,9 @@ impl Store {
                     // No `audit_log` row: changes seen on the server are not
                     // journaled (`tracabilite.md`, "Ce qui n'est pas
                     // journalisé"); `modified_by = 'imap'` says where it came from.
-                    write_flags(&tx, id, &a.flags, false, keywords_local)?;
+                    if !pending_flags(&tx, id)? {
+                        write_flags(&tx, id, &a.flags, false, keywords_local)?;
+                    }
                     if let Some(set) = deletions.get_mut(&from) {
                         set.remove(&from_uid);
                     }
@@ -555,7 +591,9 @@ impl Store {
                     headers: &a.headers,
                 };
                 let id = inserter.insert(&tx, &m, None, &mut changes)?;
-                write_flags(&tx, id, &a.flags, true, false)?;
+                if !a.flags.keywords.is_empty() {
+                    write_flags(&tx, id, &a.flags, true, false)?;
+                }
                 // Screening, return of a conversation, effects of Sent
                 // (`reception.rs`), in this same transaction.
                 let to = crate::reception::after_insert(&tx, rc, account_id, folder_id, id, a, m.auth.0, &mut changes, &mut threads)?;
@@ -641,17 +679,40 @@ impl Store {
                 threads.extend(thread);
             }
         }
-        let mut gone = 0i64;
+        let folder_role: Option<String> = tx
+            .query_row("SELECT role FROM folder WHERE id = ?1", [folder_id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        // Identify vanished messages before deletion so we can both cancel
+        // their pending spool actions and match only drafts whose Drafts copy
+        // actually vanished on the server (never drafts whose row was cleared
+        // by a UIDVALIDITY purge or another folder).
+        let mut vanished: Vec<(i64, Option<i64>)> = Vec::new();
         for uid in deleted {
-            let row: Option<(i64, Option<i64>)> = tx
-                .prepare_cached("DELETE FROM message WHERE folder_id = ?1 AND uid = ?2 RETURNING id, thread_id")?
+            if let Some(row) = tx
+                .prepare_cached("SELECT id, thread_id FROM message WHERE folder_id = ?1 AND uid = ?2")?
                 .query_row(params![folder_id, uid], |r| Ok((r.get(0)?, r.get(1)?)))
-                .optional()?;
-            if let Some((id, thread)) = row {
-                changes.messages.insert((id, thread));
-                threads.extend(thread);
-                gone += 1;
+                .optional()?
+            {
+                vanished.push(row);
             }
+        }
+        let gone_drafts: Vec<i64> = if folder_role.as_deref() == Some("drafts") && !vanished.is_empty() {
+            let ids: Vec<i64> = vanished.iter().map(|(id, _)| *id).collect();
+            crate::draft_copies::drafts_matching_messages(&tx, &ids)?
+        } else {
+            Vec::new()
+        };
+        let gone = vanished.len() as i64;
+        for (id, thread) in vanished {
+            tx.prepare_cached(
+                "UPDATE pending_action SET state = 'cancelled', last_error = 'message vanished on server', date_modified = unixepoch()
+                  WHERE message_id = ?1 AND kind IN ('move', 'set_flags') AND state = 'queued'",
+            )?
+            .execute([id])?;
+            tx.prepare_cached("DELETE FROM message WHERE id = ?1")?.execute([id])?;
+            changes.messages.insert((id, thread));
+            threads.extend(thread);
         }
         // Rows of this folder still without UID and without action pending:
         // their move was done, but the message was not found here (moved
@@ -688,15 +749,13 @@ impl Store {
         refresh_threads_after_delete(&tx, &threads, &mut changes)?;
         // Drafts whose copy went from the server, not changed here since:
         // deleted or sent elsewhere (`draft_copies.rs`).
-        if gone > 0 {
-            crate::draft_copies::gone_elsewhere(&tx, &mut changes)?;
-        } else {
+        if !gone_drafts.is_empty() {
+            crate::draft_copies::drop_gone_drafts(&tx, &gone_drafts, &mut changes)?;
+        } else if gone == 0 {
             // Every thread whose flags changed is in `threads`, now in
             // `changes.threads`: the folders may be reloaded by
             // conversation (`ChangeSet::announced`). Not after mails
-            // vanished: the drafts above may change folders without
-            // naming their conversations, and an announced folder must
-            // hold no change left unsaid.
+            // vanished: an announced folder must hold no change left unsaid.
             changes.announce_threads();
         }
         tx.commit()?;

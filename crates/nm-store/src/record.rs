@@ -23,7 +23,6 @@ use mail_parser::MessageParser;
 use nm_api::{AddressView, MessageRecordView, RecordAttachmentView, RecordHeaderView};
 use rusqlite::OptionalExtension;
 
-use crate::ingest::ParsedAddress;
 use crate::raw::{Hash, RawStore};
 use crate::{Result, Store, StoreError};
 
@@ -55,26 +54,52 @@ impl Store {
     /// The record of `message_id`, read from its raw file when there is one
     /// (see the module comment).
     pub fn message_record(&self, raw: &RawStore, message_id: i64) -> Result<MessageRecordView> {
-        type Row = (String, Option<String>, Option<String>, Option<i64>, i64, Option<Vec<u8>>, Option<String>, Option<i64>);
-        let (subject, from_name, from_addr, date_sent, date_received, hash, text, size): Row = self
+        type Row = (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            i64,
+            Option<Vec<u8>>,
+            Option<String>,
+            Option<i64>,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+        );
+        let (subject, from_name, from_addr, date_sent, date_received, hash, text, size, account, folder, auth_result, message_id_hdr, in_reply_to): Row = self
             .conn
             .query_row(
                 "SELECT m.subject, m.from_name, m.from_addr, m.date_sent, m.date_received, m.raw_hash,
-                        b.text_plain, m.size
-                   FROM message m LEFT JOIN message_body b ON b.message_id = m.id WHERE m.id = ?1",
+                        b.text_plain, m.size, a.config_key, f.path, m.auth_result, m.message_id_hdr, m.in_reply_to
+                   FROM message m
+                   JOIN folder f ON f.id = m.folder_id
+                   JOIN account a ON a.id = m.account_id
+                   LEFT JOIN message_body b ON b.message_id = m.id
+                  WHERE m.id = ?1",
                 [message_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                        r.get(10)?,
+                        r.get(11)?,
+                        r.get(12)?,
+                    ))
+                },
             )
             .optional()?
             .ok_or_else(|| StoreError::NotFound(format!("message {message_id}")))?;
-        let (account, folder, auth_result, message_id_hdr, in_reply_to): (String, String, String, Option<String>, Option<String>) =
-            self.conn.query_row(
-                "SELECT a.config_key, f.path, m.auth_result, m.message_id_hdr, m.in_reply_to
-                   FROM message m JOIN folder f ON f.id = m.folder_id JOIN account a ON a.id = m.account_id
-                  WHERE m.id = ?1",
-                [message_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )?;
         // The body as the reader shows it, its paragraphs whole: the soft
         // line breaks a mail app puts every 72 characters would make ragged
         // lines in a proportional font. Only those breaks go; the words,
@@ -106,7 +131,7 @@ impl Store {
         };
 
         let Some(hash) = hash else { return Ok(record) };
-        let hash: Hash = hash.try_into().map_err(|_| StoreError::Io("hash de brut invalide".into()))?;
+        let hash: Hash = hash.try_into().map_err(|_| StoreError::Io("invalid raw hash".into()))?;
         let bytes = raw.read(&hash).map_err(|e| crate::raw_error(&hash, e))?;
         fill_from_raw(&mut record, &bytes);
         record.raw_size = Some(bytes.len() as i64);
@@ -147,50 +172,73 @@ impl Store {
     }
 }
 
-/// Replaces what the database gave by what the raw message says, and adds
-/// what only it holds. A message `mail-parser` cannot read at all keeps the
-/// database's fields.
-fn fill_from_raw(record: &mut MessageRecordView, bytes: &[u8]) {
-    let parsed = crate::ingest::parse(bytes);
-    if !parsed.parsed {
-        return;
+/// Normalizes one mailbox from a parsed header, decoding any leftover RFC 2047
+/// encoded words glued inside display names.
+fn normalize_mailbox(addr: Option<&str>, name: Option<&str>) -> Option<AddressView> {
+    let addr = addr?.trim().to_lowercase();
+    if !addr.contains('@') || addr.len() > 320 {
+        return None;
     }
-    let view = |a: ParsedAddress| AddressView { addr: a.addr, name: a.name };
-    let views = |list: Vec<ParsedAddress>| list.into_iter().map(view).collect::<Vec<_>>();
-    // Only replaced when the header gave something: a broken `From` should
-    // not erase what the database kept.
-    if let Some(from) = parsed.from {
-        record.from = vec![view(from)];
-    }
-    record.to = views(parsed.to);
-    record.cc = views(parsed.cc);
-    record.bcc = views(parsed.bcc);
-    record.reply_to = views(parsed.reply_to);
-    record.references = parsed.references;
+    let name = name
+        .map(|n| crate::encoded_words::decode_leftovers(n.trim().trim_matches('"').trim()).trim().to_string())
+        .filter(|n| !n.is_empty() && *n != addr);
+    Some(AddressView { addr, name })
+}
 
+fn normalize_list(list: Option<mail_parser::AddressList<'_>>) -> Vec<AddressView> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for mb in list.iter().flat_map(|l| l.mailboxes()) {
+        if let Some(v) = normalize_mailbox(mb.address(), mb.name())
+            && seen.insert(v.addr.clone())
+        {
+            out.push(v);
+        }
+    }
+    out
+}
+
+fn clean_id(s: &str) -> String {
+    s.trim().trim_start_matches('<').trim_end_matches('>').trim().to_string()
+}
+
+/// Replaces what the database gave by what the raw message says, and adds
+/// what only it holds. Parses `bytes` once (never running HTML sanitization or
+/// re-parsing per attachment). A message `mail-parser` cannot read at all keeps
+/// the database's fields.
+fn fill_from_raw(record: &mut MessageRecordView, bytes: &[u8]) {
     let Some(message) = MessageParser::default().parse(bytes) else { return };
     // Rust note: `root()` borrows `message`, which borrows `bytes`; the
     // values copied out below (`into_owned`, `to_string`) outlive both.
     let m = message.root();
-    // Every mailbox of `From` (rare, but a mail may have several authors):
-    // `ingest::parse` keeps only the first, the one rules apply to.
-    let all_from: Vec<AddressView> = m
-        .from()
-        .iter()
-        .flat_map(|l| l.mailboxes())
-        .filter_map(|mb| {
-            let addr = mb.address()?.trim().to_lowercase();
-            let name = mb.name().map(|n| n.trim().trim_matches('"').trim().to_string()).filter(|n| !n.is_empty() && *n != addr);
-            Some(AddressView { addr, name })
-        })
-        .collect();
-    if all_from.len() > 1 {
+    let all_from = normalize_list(m.from());
+    // Only replaced when the header gave something: a broken `From` should
+    // not erase what the database kept.
+    if !all_from.is_empty() {
         record.from = all_from;
     }
-    record.sender = m
-        .sender()
-        .and_then(|l| l.first())
-        .and_then(|mb| Some(AddressView { addr: mb.address()?.trim().to_lowercase(), name: mb.name().map(|n| n.trim().to_string()) }));
+    record.to = normalize_list(m.to());
+    record.cc = normalize_list(m.cc());
+    record.bcc = normalize_list(m.bcc());
+    record.reply_to = normalize_list(m.reply_to());
+    // Full raw `References` list (uncapped, preserving the complete thread
+    // trail for evidentiary records), plus `In-Reply-To` if not already listed.
+    let mut refs: Vec<String> = Vec::new();
+    if let Some(list) = m.references() {
+        for r in list.iter() {
+            let id = clean_id(r);
+            if !id.is_empty() && !refs.contains(&id) {
+                refs.push(id);
+            }
+        }
+    }
+    if let Some(irt) = m.in_reply_to().and_then(|l| l.first()).map(clean_id).filter(|s| !s.is_empty())
+        && !refs.contains(&irt)
+    {
+        refs.push(irt);
+    }
+    record.references = refs;
+    record.sender = m.sender().and_then(|l| l.first()).and_then(|mb| normalize_mailbox(mb.address(), mb.name()));
     let raw_value = |name: &str| -> Option<String> {
         m.headers().iter().find(|h| h.name().as_str().eq_ignore_ascii_case(name)).map(|h| unfold(&String::from_utf8_lossy(h.raw_value())))
     };
@@ -201,11 +249,12 @@ fn fill_from_raw(record: &mut MessageRecordView, bytes: &[u8]) {
         }
     }
     // Each attachment hashed as the file `get_attachment` gives: its
-    // transfer-decoded content (base64 undone). The person receiving the
-    // PDF hashes the file they were sent (`shasum -a 256 devis.pdf`) and
-    // finds the same value.
+    // transfer-decoded content (base64 undone), using the already-parsed MIME
+    // tree. The person receiving the PDF hashes the file they were sent
+    // (`shasum -a 256 devis.pdf`) and finds the same value.
+    let root_part = m.root_part();
     for a in &mut record.attachments {
-        if let Some(content) = crate::attachments::part_content(bytes, &a.part_id) {
+        if let Some(content) = crate::attachments::part_content_of(root_part, &a.part_id) {
             a.sha256 = Some(crate::raw::hex(&crate::raw::hash(&content)));
             a.size = content.len() as i64;
         }
@@ -213,16 +262,36 @@ fn fill_from_raw(record: &mut MessageRecordView, bytes: &[u8]) {
 }
 
 /// A header value on one line: the folding of RFC 5322 (a line break
-/// followed by spaces) becomes one space, and the value is cut beyond
-/// `MAX_HEADER_CHARS`.
+/// followed by spaces) becomes one space, streaming up to `MAX_HEADER_CHARS`
+/// so a multi-megabyte header never allocates more than a few kilobytes.
 fn unfold(v: &str) -> String {
-    let one_line = v.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one_line.chars().count() <= MAX_HEADER_CHARS {
-        return one_line;
+    let mut out = String::with_capacity(v.len().min(MAX_HEADER_CHARS + 4));
+    let mut count = 0usize;
+    let mut pending_space = false;
+    for c in v.chars() {
+        if c.is_whitespace() {
+            if count > 0 {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            if count >= MAX_HEADER_CHARS {
+                out.push('…');
+                return out;
+            }
+            out.push(' ');
+            count += 1;
+            pending_space = false;
+        }
+        if count >= MAX_HEADER_CHARS {
+            out.push('…');
+            return out;
+        }
+        out.push(c);
+        count += 1;
     }
-    let mut cut: String = one_line.chars().take(MAX_HEADER_CHARS).collect();
-    cut.push('…');
-    cut
+    out
 }
 
 #[cfg(test)]

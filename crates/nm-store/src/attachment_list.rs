@@ -537,7 +537,7 @@ fn sort_sql(sort: AttachmentSort, mine: &Mine) -> (String, char) {
         AttachmentSort::Sender => (
             format!(
                 "lower(CASE WHEN {} THEN coalesce({}, '')
-                            ELSE coalesce(ad.name, m.from_name, m.from_addr, '') END)",
+                            ELSE coalesce(nullif(trim(ad.name), ''), nullif(trim(m.from_name), ''), m.from_addr, '') END)",
                 mine.sql("m"),
                 first_recipient_sql("m.id", "coalesce(nullif(trim(ra.name), ''), ra.addr)")
             ),
@@ -627,15 +627,16 @@ impl Store {
             .prepare_cached("SELECT id FROM folder WHERE role IN (?1, ?2) ORDER BY id")?
             .query_map(rusqlite::params![FolderRole::Sent.as_str(), FolderRole::Drafts.as_str()], |r| r.get(0))?
             .collect::<std::result::Result<Vec<i64>, _>>()?;
-        // The rows of `address` of the mailbox's addresses, compared without
-        // case (an address is stored as a header wrote it).
+        // `address.addr` is stored trimmed and lowercase (`insert.rs`), and
+        // `own_addresses` returns lowercase trimmed strings, so direct equality
+        // uses the unique index on `address(addr)`.
         let own: Vec<String> = self.own_addresses(own)?.into_iter().collect();
         let addresses = if own.is_empty() {
             Vec::new()
         } else {
             let marks = (1..=own.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
             self.conn
-                .prepare(&format!("SELECT id FROM address WHERE lower(trim(addr)) IN ({marks})"))?
+                .prepare(&format!("SELECT id FROM address WHERE addr IN ({marks})"))?
                 .query_map(rusqlite::params_from_iter(own.iter()), |r| r.get(0))?
                 .collect::<std::result::Result<Vec<i64>, _>>()?
         };
@@ -744,7 +745,9 @@ impl Store {
         // Rust note: each query numbers its own parameters from ?1, so each
         // has its own `values` and its own `bind` closure pushing into it.
         let mut values: Vec<Value> = Vec::new();
-        let walk_dates = sort == AttachmentSort::Date && self.is_large(scope)?;
+        let large = self.is_large(scope)?;
+        let small_folders = matches!(scope, MessageScope::Folders(_)) && !large;
+        let walk_dates = sort == AttachmentSort::Date && large;
         let where_sql = where_for(if small_images { None } else { Some(false) }, walk_dates, &mut |v: Value| -> String {
             values.push(v);
             format!("?{}", values.len())
@@ -753,6 +756,8 @@ impl Store {
         // filters, capped at 1 000 (`fichiers.md`, section 3). Only with the
         // first page: the next pages have the same scope and filters, so the
         // same count, and a long scroll would otherwise run it once per page.
+        // For a small folder perimeter, drive from `message` so a tiny folder
+        // does not scan the global `attachment` index.
         let hidden: Option<i64> = if cursor.is_some() {
             None
         } else {
@@ -761,40 +766,41 @@ impl Store {
                 count_values.push(v);
                 format!("?{}", count_values.len())
             });
+            let count_from = if small_folders {
+                "FROM message m CROSS JOIN attachment a ON a.message_id = m.id"
+            } else {
+                "FROM attachment a JOIN message m ON m.id = a.message_id"
+            };
             Some(self.conn.query_row(
-            &format!(
-                "SELECT count(*) FROM (
-                   SELECT 1 FROM attachment a
-                     JOIN message m ON m.id = a.message_id
-                    WHERE {count_where}
-                    LIMIT 1000
-                 )"
-            ),
-            rusqlite::params_from_iter(count_values),
-            |r| r.get(0),
-        )?)
+                &format!(
+                    "SELECT count(*) FROM (
+                       SELECT 1 {count_from}
+                        WHERE {count_where}
+                        LIMIT 1000
+                     )"
+                ),
+                rusqlite::params_from_iter(count_values),
+                |r| r.get(0),
+            )?)
         };
+        if limit == 0 {
+            return Ok((Vec::new(), None, hidden.map(|h| h.min(1000) as u32)));
+        }
         // The page. The sender's name is the contact's (`address.name`), else
         // the display name of the header; the address is the fallback the
         // client shows.
         let (sort_expr, sort_letter) = sort_sql(sort, &mine);
         let dir = if ascending { "ASC" } else { "DESC" };
-        // The sort by date walks the messages in the order of
-        // `idx_message_received` and, for each, its attachments through
-        // `idx_attachment_cid` (whose first column is the message), stopping
-        // after the page. `CROSS JOIN` keeps that order: left free, the
-        // planner may start from an index of `attachment` and sort the whole
-        // table. The other sorts start from `attachment` and walk
-        // the index of their sort key.
-        let from = if sort == AttachmentSort::Date {
+        // The sort by date (or a small folder perimeter under any sort) walks
+        // `message` first and joins each message's attachments through
+        // `idx_attachment_cid`. Large scopes under non-Date sorts start from
+        // `attachment` to walk the sort-key index (`idx_attachment_size`,
+        // `idx_attachment_name`…) and stop after one page.
+        let from = if sort == AttachmentSort::Date || small_folders {
             "FROM message m
                CROSS JOIN attachment a ON a.message_id = m.id
                LEFT JOIN address ad ON ad.id = m.from_address_id"
         } else {
-            // Attachment first, so that the sort walks the index of the
-            // sort key (`idx_attachment_size`, `idx_attachment_name`…)
-            // and stops after the page, instead of sorting the whole table.
-            // `CROSS JOIN` keeps that order, as for the date sort above.
             "FROM attachment a
                CROSS JOIN message m ON m.id = a.message_id
                LEFT JOIN address ad ON ad.id = m.from_address_id"
@@ -820,7 +826,9 @@ impl Store {
             let op = if ascending { ">" } else { "<" };
             sql.push_str(&format!(" AND ({sort_expr}, a.id) {op} ({kp}, {ip})"));
         }
-        sql.push_str(&format!(" ORDER BY {sort_expr} {dir}, a.id {dir} LIMIT {}", i64::from(limit) + 1));
+        values.push(Value::Integer(i64::from(limit) + 1));
+        let lp = format!("?{}", values.len());
+        sql.push_str(&format!(" ORDER BY {sort_expr} {dir}, a.id {dir} LIMIT {lp}"));
         // The first recipient of a sent file, read for the rows of the page
         // only: a sort that is not a walk of an index (From / To) computes
         // every column of every row of the perimeter before sorting, and
@@ -839,7 +847,10 @@ impl Store {
             first_recipient_sql("page.mid", "nullif(trim(ra.name), '')"),
             first_recipient_sql("page.mid", "ra.addr"),
         );
-        let mut stmt = self.conn.prepare_cached(&sql)?;
+        // Prepared fresh rather than cached: the SQL embeds dynamic folder,
+        // kind and address `IN (...)` lists that would otherwise thrash the
+        // connection's statement cache.
+        let mut stmt = self.conn.prepare(&sql)?;
         // Each row comes with its sort key as SQLite computed it (the last
         // column): the cursor is made from it, never computed again in Rust,
         // whose `to_lowercase` folds every letter while SQLite's `lower`
@@ -875,14 +886,15 @@ impl Store {
         let mut items: Vec<AttachmentRow> = read.into_iter().map(|(row, _)| row).collect();
         let next_cursor = if has_more {
             items.truncate(limit as usize);
-            let last = items.last().expect("a full page has a last row");
-            let key = match last_key {
-                Some(Value::Integer(i)) => i.to_string(),
-                Some(Value::Text(t)) => t,
-                // The sort expressions give integers or texts, never NULL.
-                _ => String::new(),
-            };
-            Some(format!("{sort_letter}:{key}:{}", last.attachment_id))
+            items.last().map(|last| {
+                let key = match last_key {
+                    Some(Value::Integer(i)) => i.to_string(),
+                    Some(Value::Text(t)) => t,
+                    // The sort expressions give integers or texts, never NULL.
+                    _ => String::new(),
+                };
+                format!("{sort_letter}:{key}:{}", last.attachment_id)
+            })
         } else {
             None
         };

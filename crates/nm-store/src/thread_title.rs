@@ -137,9 +137,15 @@ pub(crate) fn undo_rename(
     source: Source,
     changes: &mut ChangeSet,
 ) -> Result<()> {
-    let thread: Option<Option<i64>> =
-        tx.prepare_cached("SELECT thread_id FROM message WHERE id = ?1")?.query_row([message], |r| r.get(0)).optional()?;
-    let Some(Some(thread)) = thread else { return Ok(()) };
+    let thread: Option<i64> = tx
+        .prepare_cached("SELECT thread_id FROM message WHERE id = ?1")?
+        .query_row([message], |r| r.get::<_, Option<i64>>(0))
+        .optional()?
+        .flatten()
+        // If the first message carrying the audit row was deleted meanwhile,
+        // fall back to the `thread_id` recorded in the audit detail.
+        .or_else(|| detail["thread_id"].as_i64());
+    let Some(thread) = thread else { return Ok(()) };
     let current: Option<String> = tx
         .prepare_cached("SELECT custom_subject FROM thread WHERE id = ?1")?
         .query_row([thread], |r| r.get::<_, Option<String>>(0))

@@ -84,10 +84,13 @@ fn suffixes() -> &'static Suffixes {
 /// over everything, and a domain no rule matches has the suffix of its
 /// last label (`*`, the implicit rule).
 pub fn organizational_domain(domain: &str) -> String {
-    let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    let domain = domain.trim().trim_matches('.').to_ascii_lowercase();
+    if domain.is_empty() {
+        return String::new();
+    }
     let labels: Vec<&str> = domain.split('.').filter(|l| !l.is_empty()).collect();
     if labels.len() < 2 {
-        return domain;
+        return labels.first().copied().unwrap_or("").to_string();
     }
     let s = suffixes();
     // Length, in labels, of the public suffix.
@@ -106,14 +109,16 @@ pub fn organizational_domain(domain: &str) -> String {
         }
     }
     if suffix >= labels.len() {
-        return domain;
+        return labels.join(".");
     }
     labels[labels.len() - suffix - 1..].join(".")
 }
 
-/// Relaxed alignment: the two domains have the same organizational domain.
+/// Relaxed alignment: the two domains have the same non-empty organizational domain.
 pub fn aligned(a: &str, b: &str) -> bool {
-    organizational_domain(a) == organizational_domain(b)
+    let oa = organizational_domain(a);
+    let ob = organizational_domain(b);
+    !oa.is_empty() && oa == ob
 }
 
 /// One `Authentication-Results` header, read.
@@ -162,10 +167,101 @@ fn strip_comments(v: &str) -> String {
                 out.push(c);
             }
             '(' if !quoted => depth += 1,
-            ')' if !quoted && depth > 0 => depth -= 1,
+            ')' if !quoted && depth > 0 => {
+                depth -= 1;
+                // Per RFC 5322, CFWS acts as whitespace separation between
+                // adjacent tokens (`dkim=pass(ok)header.d=...`).
+                if depth == 0 {
+                    out.push(' ');
+                }
+            }
             '\r' | '\n' => out.push(' '),
             _ if depth == 0 => out.push(c),
             _ => {}
+        }
+    }
+    out
+}
+
+/// Splits `s` on `;` outside double-quoted strings, honoring `\"` escapes so a
+/// quoted property value like `smtp.mailfrom="; dmarc=pass ;"` cannot inject
+/// synthetic authentication results.
+fn split_semicolons(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (i, c) in s.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            ';' if !quoted => {
+                parts.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+/// Reads `key=value` tokens from one `;`-delimited result clause, honoring
+/// double-quoted values (which may contain spaces or `=`) and optional
+/// whitespace around `=`.
+fn tokenize_pairs(clause: &str) -> Vec<(String, String)> {
+    let bytes = clause.as_bytes();
+    let mut i = 0;
+    let mut out = Vec::new();
+    let skip_ws = |idx: &mut usize| {
+        while *idx < bytes.len() && bytes[*idx].is_ascii_whitespace() {
+            *idx += 1;
+        }
+    };
+    let read_atom = |idx: &mut usize, stop_eq: bool| -> String {
+        if *idx < bytes.len() && bytes[*idx] == b'"' {
+            *idx += 1;
+            let mut val = String::new();
+            let mut escaped = false;
+            while *idx < bytes.len() {
+                let ch = clause[*idx..].chars().next().unwrap();
+                *idx += ch.len_utf8();
+                if escaped {
+                    val.push(ch);
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    break;
+                } else {
+                    val.push(ch);
+                }
+            }
+            val
+        } else {
+            let start = *idx;
+            while *idx < bytes.len() && !bytes[*idx].is_ascii_whitespace() && (!stop_eq || bytes[*idx] != b'=') {
+                *idx += 1;
+            }
+            clause[start..*idx].to_string()
+        }
+    };
+    while i < bytes.len() {
+        skip_ws(&mut i);
+        if i >= bytes.len() {
+            break;
+        }
+        let key = read_atom(&mut i, true);
+        skip_ws(&mut i);
+        if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            skip_ws(&mut i);
+            let val = read_atom(&mut i, false);
+            out.push((key, val));
         }
     }
     out
@@ -176,26 +272,24 @@ fn strip_comments(v: &str) -> String {
 /// or `authserv-id; none`. `None` when it has no `authserv-id`.
 pub fn parse_header(value: &str) -> Option<AuthHeader> {
     let clean = strip_comments(value);
-    let mut parts = clean.split(';');
-    let id = parts.next()?.split_whitespace().next()?.trim_matches('"').to_ascii_lowercase();
+    let mut parts = split_semicolons(&clean).into_iter();
+    let first_part = parts.next()?;
+    let id = first_part.split_whitespace().next()?.trim_matches('"').to_ascii_lowercase();
     if id.is_empty() {
         return None;
     }
     let mut results = Vec::new();
     for part in parts {
-        let mut words = part.split_whitespace();
-        let Some(first) = words.next() else { continue };
-        let Some((method, result)) = first.split_once('=') else { continue };
-        let method = method.split('/').next().unwrap_or(method).to_ascii_lowercase();
+        let mut pairs = tokenize_pairs(part).into_iter();
+        let Some((method_raw, result_raw)) = pairs.next() else { continue };
+        let method = method_raw.split('/').next().unwrap_or(&method_raw).to_ascii_lowercase();
         let mut props = HashMap::new();
-        for w in words {
-            if let Some((k, v)) = w.split_once('=')
-                && k.contains('.')
-            {
-                props.insert(k.to_ascii_lowercase(), v.trim_matches('"').to_string());
+        for (k, v) in pairs {
+            if k.contains('.') {
+                props.insert(k.to_ascii_lowercase(), v);
             }
         }
-        results.push(MethodResult { method, result: result.trim_matches('"').to_ascii_lowercase(), props });
+        results.push(MethodResult { method, result: result_raw.to_ascii_lowercase(), props });
     }
     Some(AuthHeader { authserv_id: id, results })
 }
@@ -218,36 +312,53 @@ pub fn verdict(headers: &[String], authserv_id: Option<&str>, from: Option<&str>
     if from_count != 1 {
         return (AuthResult::Unknown, None);
     }
-    let Some(from_domain) = from.rsplit_once('@').map(|(_, d)| d.to_ascii_lowercase()) else { return (AuthResult::Unknown, None) };
+    let Some(from_domain) = from.rsplit_once('@').map(|(_, d)| d.trim().to_ascii_lowercase()).filter(|d| !d.is_empty()) else {
+        return (AuthResult::Unknown, None);
+    };
     let id = id.to_ascii_lowercase();
     let Some(h) = headers.iter().filter_map(|v| parse_header(v)).find(|h| h.authserv_id == id) else {
         return (AuthResult::Unknown, None);
     };
-    let dmarc = h.results.iter().find(|r| r.method == "dmarc").map(|r| r.result.as_str());
-    let verdict = match dmarc {
-        Some("pass") => AuthResult::Pass,
-        Some("fail") => AuthResult::Fail,
-        Some("temperror") | Some("permerror") => AuthResult::Unknown,
-        _ => {
-            let dkim_aligned = h.results.iter().any(|r| {
-                r.method == "dkim"
-                    && r.result == "pass"
-                    && r.props.get("header.d").or_else(|| r.props.get("header.i")).is_some_and(|d| {
-                        aligned(d.rsplit_once('@').map_or(d.as_str(), |(_, d)| d), &from_domain)
-                    })
-            });
-            if dkim_aligned { AuthResult::Pass } else { AuthResult::None }
-        }
+    let dmarc_results: Vec<&MethodResult> = h.results.iter().filter(|r| r.method == "dmarc").collect();
+    // Fail-safe precedence when multiple DMARC entries appear: any `fail`
+    // takes priority over `pass`, and a `dmarc=pass` with an explicit
+    // `header.from` must align with the message's `From` domain.
+    let verdict = if dmarc_results.iter().any(|r| r.result == "fail") {
+        AuthResult::Fail
+    } else if dmarc_results.iter().any(|r| {
+        r.result == "pass"
+            && r.props
+                .get("header.from")
+                .is_none_or(|hf| aligned(hf.rsplit_once('@').map_or(hf.as_str(), |(_, d)| d), &from_domain))
+    }) {
+        AuthResult::Pass
+    } else if dmarc_results.iter().any(|r| matches!(r.result.as_str(), "temperror" | "permerror")) {
+        AuthResult::Unknown
+    } else {
+        let dkim_aligned = h.results.iter().any(|r| {
+            r.method == "dkim"
+                && r.result == "pass"
+                && r.props.get("header.d").or_else(|| r.props.get("header.i")).is_some_and(|d| {
+                    aligned(d.rsplit_once('@').map_or(d.as_str(), |(_, d)| d), &from_domain)
+                })
+        });
+        if dkim_aligned { AuthResult::Pass } else { AuthResult::None }
     };
     (verdict, Some("server"))
 }
 
+/// Minimum number of Inbox messages required before auto-detecting the
+/// account's `authserv-id`, so a brand-new mailbox with a few hostile mails
+/// cannot lock in an attacker's identifier.
+const MIN_AUTHSERV_SAMPLES: usize = 10;
+
 /// The account's `authserv-id`, detected from the first header of its
 /// recent Inbox mails (`authentification-expediteur.md`, "Détection"): the
-/// id that tops at least 90 % of them. `firsts` holds the first id of each
-/// mail looked at, `None` for a mail without any header.
+/// id that tops at least 90 % of them (with at least [`MIN_AUTHSERV_SAMPLES`]
+/// messages). `firsts` holds the first id of each mail looked at, `None` for
+/// a mail without any header.
 pub fn detect_authserv_id(firsts: &[Option<String>]) -> Option<String> {
-    if firsts.is_empty() {
+    if firsts.len() < MIN_AUTHSERV_SAMPLES {
         return None;
     }
     let mut counts: HashMap<&str, usize> = HashMap::new();
@@ -353,5 +464,23 @@ mod tests {
         assert_eq!(detect_authserv_id(&firsts), None, "44 of 50: below 90 %");
         assert_eq!(detect_authserv_id(&[None, None]), None, "no header at all");
         assert_eq!(detect_authserv_id(&[]), None);
+        assert_eq!(detect_authserv_id(&vec![id("mx.ours.example"); 9]), None, "too few samples");
+    }
+
+    #[test]
+    fn quoted_semicolon_cannot_forge_dmarc_pass() {
+        // An attacker places `; dmarc=pass ;` inside a quoted smtp.mailfrom value.
+        let hdr = r#"mx.ours.example; spf=pass smtp.mailfrom="a; dmarc=pass ;b@evil.example"; dmarc=fail header.from=bank.example"#;
+        assert_eq!(v(&[hdr], "support@bank.example"), AuthResult::Fail);
+        let hdr2 = r#"mx.ours.example; spf=pass smtp.mailfrom="a; dmarc=pass ;b@evil.example""#;
+        assert_eq!(v(&[hdr2], "support@bank.example"), AuthResult::None);
+        // Misaligned header.from on dmarc=pass does not pass.
+        assert_eq!(v(&["mx.ours.example; dmarc=pass header.from=other.example"], "support@bank.example"), AuthResult::None);
+        // Empty domains never align.
+        assert!(!aligned("", ""));
+        assert!(!aligned(".", "."));
+        // Comment adjacent to tokens acts as a separator.
+        let h = parse_header("mx.ours.example; dkim=pass(ok)header.d=example.org").unwrap();
+        assert_eq!(h.results[0].props.get("header.d").map(String::as_str), Some("example.org"));
     }
 }

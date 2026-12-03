@@ -472,26 +472,51 @@ impl Store {
         if filter.seen != Some(false) {
             return Ok(UnreadPlan::Walk);
         }
-        let unread: i64 = match folders {
+        // `UnreadPlan::Set` scans the whole partial index `idx_message_unread`
+        // across every folder, so we also cap on the global unread count: when
+        // another folder holds tens of thousands of unread mails, scanning the
+        // full unread index costs more than walking the target folder's index.
+        let (listed, total): (i64, i64) = match folders {
             // Integers from the store written into the SQL text.
             Some(ids) => {
                 let set = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-                self.conn.query_row(&format!("SELECT coalesce(sum(unread_count), 0) FROM folder WHERE id IN ({set})"), [], |r| r.get(0))?
+                self.conn.query_row(
+                    &format!(
+                        "SELECT coalesce(sum(CASE WHEN id IN ({set}) THEN unread_count ELSE 0 END), 0),
+                                coalesce(sum(unread_count), 0)
+                           FROM folder"
+                    ),
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?
             }
             None => self.conn.prepare_cached(
-                "SELECT coalesce(sum(unread_count), 0) FROM folder WHERE ?1 IS NULL OR account_id = ?1",
+                "SELECT coalesce(sum(CASE WHEN ?1 IS NULL OR account_id = ?1 THEN unread_count ELSE 0 END), 0),
+                        coalesce(sum(unread_count), 0)
+                   FROM folder",
             )?
-            .query_row([account_id], |r| r.get(0))?,
+            .query_row([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?,
         };
-        Ok(UnreadPlan::for_count(unread))
+        if total > UNREAD_SET_GLOBAL_MAX {
+            return Ok(UnreadPlan::Walk);
+        }
+        Ok(UnreadPlan::for_count(listed))
     }
 
     /// Runs a list query and reads its rows.
+    ///
+    /// Queries with a dynamic `t.id IN (...)` list (incremental refreshes for a
+    /// handful of changed threads) are prepared fresh instead of cached so they
+    /// never evict hot list queries from the prepared-statement cache.
     fn list_rows(&self, sql: &str, values: Vec<Value>) -> Result<Vec<ListRow>> {
         let map = |r: &Row| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
         };
-        Ok(self.conn.prepare_cached(sql)?.query_map(rusqlite::params_from_iter(values), map)?.collect::<std::result::Result<_, _>>()?)
+        if sql.contains("t.id IN (") {
+            Ok(self.conn.prepare(sql)?.query_map(rusqlite::params_from_iter(values), map)?.collect::<std::result::Result<_, _>>()?)
+        } else {
+            Ok(self.conn.prepare_cached(sql)?.query_map(rusqlite::params_from_iter(values), map)?.collect::<std::result::Result<_, _>>()?)
+        }
     }
 
     /// Turns the rows of a list (one more than `limit` when there is a next
@@ -867,7 +892,8 @@ impl Store {
                         coalesce(CASE WHEN f.role IN ('sent', 'drafts') THEN
                                    (SELECT o.folder_id FROM message o JOIN folder g ON g.id = o.folder_id
                                      WHERE o.thread_id = m.thread_id AND coalesce(g.role, '') NOT IN ('sent', 'drafts')
-                                     ORDER BY o.date_received DESC, o.id DESC LIMIT 1)
+                                     ORDER BY coalesce(g.role IN ('deleted', 'junk', 'banned', 'quarantine'), 0),
+                                              o.date_received DESC, o.id DESC LIMIT 1)
                                  END, m.folder_id),
                         m.account_id
                    FROM message m
@@ -994,33 +1020,37 @@ impl Store {
             }))
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
-        // Recipients of each message, in header order.
+        // Recipients of every message in the thread in a single query, in header
+        // order (replaces an N+1 query per message).
+        let by_id: HashMap<i64, usize> = messages.iter().enumerate().map(|(i, m)| (m.id, i)).collect();
         let mut addr_stmt = self.conn.prepare_cached(
-            "SELECT ma.role, a.addr, a.name FROM message_address ma
+            "SELECT ma.message_id, ma.role, a.addr, a.name
+               FROM message m
+               JOIN message_address ma ON ma.message_id = m.id
                JOIN address a ON a.id = ma.address_id
-              WHERE ma.message_id = ?1 AND ma.role IN ('to', 'cc', 'reply_to')
-              ORDER BY ma.role, ma.position",
+              WHERE m.thread_id = ?1 AND ma.role IN ('to', 'cc', 'reply_to')
+              ORDER BY ma.message_id, ma.role, ma.position",
         )?;
-        // `&mut messages` iterates with mutable references, so each `m` can
-        // be modified in place.
-        for m in &mut messages {
-            let mut rows = addr_stmt.query([m.id])?;
-            while let Some(r) = rows.next()? {
-                let role: String = r.get(0)?;
-                let view = AddressView { addr: r.get(1)?, name: r.get(2)? };
-                match role.as_str() {
-                    "to" => m.to.push(view),
-                    "cc" => m.cc.push(view),
-                    _ => m.reply_to.push(view),
-                }
+        let mut rows = addr_stmt.query([thread_id])?;
+        while let Some(r) = rows.next()? {
+            let message_id: i64 = r.get(0)?;
+            let Some(&idx) = by_id.get(&message_id) else { continue };
+            let role: String = r.get(1)?;
+            let view = AddressView { addr: r.get(2)?, name: r.get(3)? };
+            match role.as_str() {
+                "to" => messages[idx].to.push(view),
+                "cc" => messages[idx].cc.push(view),
+                _ => messages[idx].reply_to.push(view),
             }
         }
-        // Attachments of the whole thread in one query, then dealt out to
-        // their messages (`attachments.rs`).
-        let attachments = self.thread_attachments(thread_id)?;
+        // Attachments of the whole thread in one query, reusing the sanitized
+        // HTML already loaded above rather than re-reading `message_body`.
+        let html_by_msg: HashMap<i64, &str> =
+            messages.iter().filter_map(|m| m.body_html.as_deref().map(|h| (m.id, h))).collect();
+        let attachments = self.thread_attachments(thread_id, Some(&html_by_msg))?;
         for (message_id, a) in attachments.listed {
-            if let Some(m) = messages.iter_mut().find(|m| m.id == message_id) {
-                m.attachments.push(a);
+            if let Some(&idx) = by_id.get(&message_id) {
+                messages[idx].attachments.push(a);
             }
         }
         // The links of `l`, read from the HTML: the text the core makes
@@ -1105,19 +1135,39 @@ impl Store {
         // operators) and followed by `*` (prefix match). Double quotes typed
         // by the user are removed, as they would break the syntax.
         // Words separated by spaces are implicitly ANDed by FTS5.
-        let fts_query = fts_query(query);
-        if fts_query.is_empty() {
+        let (wanted, excluded) = fts_words(query);
+        if wanted.is_empty() {
             return Ok(vec![]);
         }
-        // Words with punctuation, confirmed as written (`is_literal`).
+        let fts_query = wanted.iter().map(|w| fts_phrase(w, "")).collect::<Vec<_>>().join(" ");
+        // Words with punctuation, confirmed as written (`is_literal`), plus
+        // `-word` exclusions matching `text_clause` semantics.
         let mut values: Vec<Value> = vec![Value::Text(fts_query), Value::Integer(i64::from(limit))];
-        let mut literal = String::new();
-        for w in fts_words(query).0.iter().filter(|w| is_literal(w)) {
+        let mut extra = String::new();
+        {
             let mut bind = |v: Value| {
                 values.push(v);
                 format!("?{}", values.len())
             };
-            literal.push_str(&format!(" AND {}", literal_condition(w, "", &mut bind)));
+            for w in wanted.iter().filter(|w| is_literal(w)) {
+                extra.push_str(&format!(" AND {}", literal_condition(w, "", &mut bind)));
+            }
+            if let Some(titled_ex) = titled_threads(&excluded, false, &mut bind) {
+                extra.push_str(&format!(" AND (m.thread_id IS NULL OR m.thread_id NOT IN ({titled_ex}))"));
+            }
+            let (literal_ex, plain_ex): (Vec<&String>, Vec<&String>) = excluded.iter().partition(|w| is_literal(w));
+            if !plain_ex.is_empty() {
+                let q = plain_ex.iter().map(|w| fts_phrase(w, "")).collect::<Vec<_>>().join(" OR ");
+                let p = bind(Value::Text(q));
+                extra.push_str(&format!(" AND m.id NOT IN (SELECT rowid FROM message_fts WHERE message_fts MATCH {p})"));
+            }
+            for w in literal_ex {
+                let p = bind(Value::Text(fts_phrase(w, "")));
+                let cond = literal_condition(w, "", &mut bind);
+                extra.push_str(&format!(
+                    " AND m.id NOT IN (SELECT rowid FROM message_fts WHERE message_fts MATCH {p} AND {cond})"
+                ));
+            }
         }
         // `snippet(...)` is an FTS5 function returning an excerpt around the
         // matches: column -1 means "best column", '[' and ']' wrap the
@@ -1130,7 +1180,7 @@ impl Store {
                FROM message_fts
                JOIN message m ON m.id = message_fts.rowid
                JOIN folder f ON f.id = m.folder_id
-              WHERE message_fts MATCH ?1{literal}
+              WHERE message_fts MATCH ?1{extra}
               ORDER BY rank
               LIMIT ?2"
         ))?;
@@ -1142,7 +1192,7 @@ impl Store {
         // name they gave it. Each is its latest mail, the one the list
         // opens on; its excerpt is the title. A mail the index found too
         // is not given twice.
-        let mut hits = self.titled_hits(query, limit)?;
+        let mut hits = self.titled_hits(&wanted, &excluded, limit)?;
         for h in found {
             if hits.len() >= limit as usize {
                 break;
@@ -1155,16 +1205,37 @@ impl Store {
     }
 
     /// The hits of `search` found by the private title of their thread: the
-    /// latest mail of each thread whose title holds every word typed,
-    /// latest first, `limit` at most.
-    fn titled_hits(&self, query: &str, limit: u32) -> Result<Vec<SearchHit>> {
-        let (wanted, _) = fts_words(query);
+    /// latest mail of each thread whose title holds every wanted word and
+    /// neither its title nor its messages hold an excluded word, latest first,
+    /// `limit` at most.
+    fn titled_hits(&self, wanted: &[String], excluded: &[String], limit: u32) -> Result<Vec<SearchHit>> {
         let mut values: Vec<Value> = vec![Value::Integer(i64::from(limit))];
         let mut bind = |v: Value| {
             values.push(v);
             format!("?{}", values.len())
         };
-        let Some(titled) = titled_threads(&wanted, true, &mut bind) else { return Ok(vec![]) };
+        let Some(titled) = titled_threads(wanted, true, &mut bind) else { return Ok(vec![]) };
+        let mut extra = String::new();
+        if let Some(titled_ex) = titled_threads(excluded, false, &mut bind) {
+            extra.push_str(&format!(" AND t.id NOT IN ({titled_ex})"));
+        }
+        let in_fts = |p: String| {
+            format!(
+                "SELECT mc.thread_id FROM message_fts JOIN message mc ON mc.id = message_fts.rowid
+                  WHERE message_fts MATCH {p} AND mc.thread_id IS NOT NULL"
+            )
+        };
+        let (literal_ex, plain_ex): (Vec<&String>, Vec<&String>) = excluded.iter().partition(|w| is_literal(w));
+        if !plain_ex.is_empty() {
+            let q = plain_ex.iter().map(|w| fts_phrase(w, "")).collect::<Vec<_>>().join(" OR ");
+            let p = bind(Value::Text(q));
+            extra.push_str(&format!(" AND t.id NOT IN ({})", in_fts(p)));
+        }
+        for w in literal_ex {
+            let p = bind(Value::Text(fts_phrase(w, "")));
+            let cond = literal_condition(w, "", &mut bind);
+            extra.push_str(&format!(" AND t.id NOT IN ({} AND {cond})", in_fts(p)));
+        }
         // The latest mail of each thread, by `idx_message_thread`.
         let sql = format!(
             "SELECT m.id, m.thread_id, m.folder_id, f.role, m.subject, m.from_name, m.from_addr,
@@ -1173,7 +1244,7 @@ impl Store {
                JOIN message m ON m.id = (SELECT id FROM message WHERE thread_id = t.id
                                           ORDER BY date_received DESC, id DESC LIMIT 1)
                JOIN folder f ON f.id = m.folder_id
-              WHERE t.id IN ({titled})
+              WHERE t.id IN ({titled}){extra}
               ORDER BY t.date_last_received DESC, t.id DESC
               LIMIT ?1"
         );
@@ -1573,23 +1644,17 @@ fn mark_html_tail(m: &mut MessageView) {
     }
 }
 
-/// An FTS5 query from words typed by the user: each word wrapped in double
-/// quotes (so characters like `-` or `:` are taken literally instead of as
-/// FTS operators) and followed by `*` (prefix match). Double quotes typed by
-/// the user are removed, as they would break the syntax. Words separated by
-/// spaces are implicitly ANDed by FTS5.
-fn fts_query(query: &str) -> String {
-    fts_words(query).0.into_iter().map(|w| fts_phrase(&w, "")).collect::<Vec<_>>().join(" ")
-}
-
 /// The words typed in a text criterion, split into the wanted ones and the
-/// excluded ones (written `-word`, `ui.md`, "Négation"), double quotes
-/// removed. A lone `-` is no word; a dash inside a word (`e-mail`) is part
-/// of it.
+/// excluded ones (written `-word`, `ui.md`, "Négation"), double quotes and
+/// control characters (including NUL) removed so they cannot break FTS5 syntax.
+/// A lone `-` is no word; a dash inside a word (`e-mail`) is part of it.
 pub(crate) fn fts_words(query: &str) -> (Vec<String>, Vec<String>) {
     let mut wanted = Vec::new();
     let mut excluded = Vec::new();
-    for w in query.split_whitespace().map(|w| w.replace('"', "")) {
+    for w in query
+        .split_whitespace()
+        .map(|w| w.chars().filter(|c| *c != '"' && !c.is_control()).collect::<String>())
+    {
         match w.strip_prefix('-') {
             Some(rest) if !rest.is_empty() => excluded.push(rest.to_string()),
             Some(_) => {}
@@ -1683,6 +1748,11 @@ enum UnreadPlan {
 /// the set of their conversations (`UnreadPlan`). Both plans cost a few
 /// milliseconds there.
 const UNREAD_SET_MAX: i64 = 2_000;
+
+/// Above this many total unread mails across the whole mailbox, scanning
+/// `idx_message_unread` costs more than walking even a folder with zero unread
+/// mails (measured on 400k messages: 50k unread takes 74 ms vs 64 ms walk).
+const UNREAD_SET_GLOBAL_MAX: i64 = 20_000;
 
 impl UnreadPlan {
     fn for_count(unread_mails: i64) -> UnreadPlan {

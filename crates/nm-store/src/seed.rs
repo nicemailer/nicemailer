@@ -26,7 +26,7 @@ use nm_core::{FolderRole, KW_WAS_TODO, KW_WAS_WAITING};
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
 use rand::{Rng, SeedableRng};
-use rusqlite::{Transaction, params};
+use rusqlite::{Transaction, TransactionBehavior, params};
 
 use crate::{Result, Store, StoreError};
 
@@ -71,50 +71,51 @@ const LAST: &[&str] = &[
     "Roux", "Fournier", "Girard", "Bonnet", "Lambert", "Fontaine", "Rousseau", "Mercier", "Blanc",
     "Guérin", "Benali", "Nguyen", "Perrin", "Morel", "Chevalier", "Faure", "André",
 ];
-/// Domains of contacts: professional ones, and public mailbox providers.
+/// Domains of contacts: invented `.example` professional domains, and
+/// well-known public mailbox providers (exercising public-domain rules).
 const WORK_DOMAINS: &[&str] = &[
-    "atelier-dupuis.fr", "studio-lumen.fr", "cabinet-arnaud.fr", "transports-vidal.fr",
-    "agence-hublot.fr", "coop-lesgraines.fr", "mairie-sainte-aude.fr", "editions-du-quai.fr",
+    "atelier-dupuis.example", "studio-lumen.example", "cabinet-arnaud.example", "transports-vidal.example",
+    "agence-hublot.example", "coop-lesgraines.example", "mairie-sainte-aude.example", "editions-du-quai.example",
 ];
 const PERSONAL_DOMAINS: &[&str] = &[
-    "gmail.com", "orange.fr", "free.fr", "laposte.net", "outlook.fr", "proton.me", "icloud.com",
+    "gmail.com", "outlook.com", "hey.com", "example.org", "example.com",
 ];
 
 /// Senders accepted into Newsletter: (name, address).
 const NEWSLETTERS: &[(&str, &str)] = &[
-    ("La Gazette du Code", "newsletter@gazette-du-code.fr"),
-    ("Hebdo Vélo", "bonjour@hebdovelo.fr"),
-    ("Les Carnets du Jardin", "lettre@carnets-jardin.fr"),
-    ("Ciné Quartier", "programme@cine-quartier.fr"),
-    ("Le Fil Tech", "news@lefiltech.io"),
-    ("Cuisine de Saison", "recettes@cuisine-saison.fr"),
-    ("Rando Alpes", "infos@rando-alpes.fr"),
-    ("Librairie des Halles", "nouveautes@librairie-des-halles.fr"),
-    ("Marché Bio Express", "promo@marchebio-express.fr"),
-    ("Digest Startups", "digest@digest-startups.fr"),
+    ("La Gazette du Code", "newsletter@gazette-du-code.example"),
+    ("Hebdo Vélo", "bonjour@hebdovelo.example"),
+    ("Les Carnets du Jardin", "lettre@carnets-jardin.example"),
+    ("Ciné Quartier", "programme@cine-quartier.example"),
+    ("Le Fil Tech", "news@lefiltech.example"),
+    ("Cuisine de Saison", "recettes@cuisine-saison.example"),
+    ("Rando Alpes", "infos@rando-alpes.example"),
+    ("Librairie des Halles", "nouveautes@librairie-des-halles.example"),
+    ("Marché Bio Express", "promo@marchebio-express.example"),
+    ("Digest Startups", "digest@digest-startups.example"),
 ];
 /// Senders accepted into Paperwork: (name, address, subject).
 const PAPERWORK: &[(&str, &str, &str)] = &[
-    ("Énergie Plus", "factures@energie-plus.fr", "Votre facture d'électricité"),
-    ("Banque Horizon", "noreply@banque-horizon.fr", "Votre relevé de compte"),
-    ("Mutuelle Sereine", "service@mutuelle-sereine.fr", "Remboursement de vos soins"),
-    ("Nova Télécom", "facture@nova-telecom.fr", "Votre facture mobile"),
-    ("Assur Prévoyance", "contrats@assur-prevoyance.fr", "Avis d'échéance"),
-    ("Train Express", "billets@train-express.fr", "Votre billet électronique"),
-    ("Livraison Rapide", "suivi@livraison-rapide.fr", "Votre colis est en route"),
-    ("Syndic Les Tilleuls", "gestion@syndic-tilleuls.fr", "Appel de charges"),
-    ("Cloudéo", "billing@cloudeo.net", "Invoice for your hosting plan"),
+    ("Énergie Plus", "factures@energie-plus.example", "Votre facture d'électricité"),
+    ("Banque Horizon", "noreply@banque-horizon.example", "Votre relevé de compte"),
+    ("Mutuelle Sereine", "service@mutuelle-sereine.example", "Remboursement de vos soins"),
+    ("Nova Télécom", "facture@nova-telecom.example", "Votre facture mobile"),
+    ("Assur Prévoyance", "contrats@assur-prevoyance.example", "Avis d'échéance"),
+    ("Train Express", "billets@train-express.example", "Votre billet électronique"),
+    ("Livraison Rapide", "suivi@livraison-rapide.example", "Votre colis est en route"),
+    ("Syndic Les Tilleuls", "gestion@syndic-tilleuls.example", "Appel de charges"),
+    ("Cloudéo", "billing@cloudeo.example", "Invoice for your hosting plan"),
 ];
 /// Domains of unknown senders, whose first message lands in Quarantine.
 const PROSPECT_DOMAINS: &[&str] = &[
-    "leadboost-agency.com", "growth-partners.io", "salon-pro-2026.fr", "recrutement-plus.fr",
-    "seo-magique.com", "formation-express.fr", "conseil-digital360.fr",
+    "leadboost-agency.example", "growth-partners.example", "salon-pro-2026.example", "recrutement-plus.example",
+    "seo-magique.example", "formation-express.example", "conseil-digital360.example",
 ];
 /// Senders the user has banned: (name, address).
 const BANNED: &[(&str, &str)] = &[
-    ("Matelas Promo", "deals@matelas-promo.fr"),
-    ("Vacances Flash", "offres@vacances-flash.fr"),
-    ("Sondages Express", "enquete@sondages-express.com"),
+    ("Matelas Promo", "deals@matelas-promo.example"),
+    ("Vacances Flash", "offres@vacances-flash.example"),
+    ("Sondages Express", "enquete@sondages-express.example"),
 ];
 
 /// Conversation topics, inserted into the templates below.
@@ -390,8 +391,8 @@ impl Generator<'_> {
             let message_id = self.tx.last_insert_rowid();
             self.tx.execute(
                 "INSERT INTO message_body (message_id, text_plain, parser_version, date_fetched)
-                 VALUES (?1, ?2, 1, ?3)",
-                params![message_id, m.body, m.date],
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![message_id, m.body, crate::ingest::PARSER_VERSION, m.date],
             )?;
             for (pos, r) in previous.iter().enumerate() {
                 self.tx.execute(
@@ -476,7 +477,7 @@ pub fn seed(store: &mut Store, opts: &SeedOptions) -> Result<SeedReport> {
     if existing > 0 {
         return Err(StoreError::Invalid(nm_api::reason::DATABASE_NOT_EMPTY.into()));
     }
-    let tx = store.conn.transaction()?;
+    let tx = store.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // One account, with one folder per workflow role. The Inbox is named
     // "INBOX" as IMAP requires. `uidvalidity` is an arbitrary distinct value
     // per folder (`role as i64` gives the variant's position in the enum).
@@ -569,7 +570,11 @@ pub fn seed(store: &mut Store, opts: &SeedOptions) -> Result<SeedReport> {
     // no insert trigger on message_fts: the code writes the rows itself).
     tx.execute_batch(
         "INSERT INTO message_fts (rowid, subject, sender, recipients, body)
-         SELECT m.id, m.subject, coalesce(m.from_name, '') || ' ' || coalesce(m.from_addr, ''), '',
+         SELECT m.id, m.subject,
+                trim(coalesce(m.from_name, '') || ' ' || coalesce(m.from_addr, '')),
+                coalesce((SELECT group_concat(trim(coalesce(a.name, '') || ' ' || a.addr), ' ')
+                            FROM message_address ma JOIN address a ON a.id = ma.address_id
+                           WHERE ma.message_id = m.id AND ma.role IN ('to', 'cc', 'bcc')), ''),
                 coalesce(b.text_plain, '')
            FROM message m LEFT JOIN message_body b ON b.message_id = m.id;",
     )?;
@@ -630,18 +635,27 @@ fn conversation(g: &mut Generator, contacts: &[Person], targets: &HashMap<String
     .map(|x| &x.0)
     .unwrap();
     let contact = contacts.choose(&mut g.rng).unwrap().clone();
-    let cc: Vec<Person> = if g.rng.random_bool(0.2) {
-        vec![contacts.choose(&mut g.rng).unwrap().clone()]
+    let cc: Vec<Person> = if g.rng.random_bool(0.2) && contacts.len() > 1 {
+        let mut other = contacts.choose(&mut g.rng).unwrap();
+        while other.addr == contact.addr {
+            other = contacts.choose(&mut g.rng).unwrap();
+        }
+        vec![other.clone()]
     } else {
         vec![]
     };
     let topic = *TOPICS.choose(&mut g.rng).unwrap();
     let subject = fill(SUBJECTS.choose(&mut g.rng).unwrap(), topic, "");
-    // Number of messages, weighted: mostly short exchanges.
-    let count = *[(1, 25), (2, 30), (3, 20), (4, 12), (5, 7), (6, 4), (8, 2)]
+    // Number of messages, weighted: mostly short exchanges. A thread in
+    // Waiting needs at least 2 messages so one received message sits in
+    // Waiting and the user's latest reply sits in Sent.
+    let mut count = *[(1, 25), (2, 30), (3, 20), (4, 12), (5, 7), (6, 4), (8, 2)]
         .choose_weighted(&mut g.rng, |x| x.1)
         .map(|x| &x.0)
         .unwrap();
+    if role == FolderRole::Waiting && count < 2 {
+        count = 2;
+    }
 
     // Age of the latest message, depending on the folder: the Inbox holds
     // recent mail, the Archive spans two years.
@@ -796,7 +810,7 @@ fn quarantine(g: &mut Generator, targets: &HashMap<String, &'static str>) -> Res
 fn junk(g: &mut Generator, targets: &HashMap<String, &'static str>) -> Result<()> {
     // Spam uses a new address for each message.
     let n: u32 = g.rng.random();
-    let from = person("Service Client", &format!("promo{n:x}@offres-{:x}.biz", n % 997));
+    let from = person("Service Client", &format!("promo{n:x}@offres-{:x}.example", n % 997));
     let subject = [
         "Félicitations ! Vous avez gagné un iPhone",
         "Dernier rappel : votre colis est bloqué",

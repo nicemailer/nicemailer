@@ -114,30 +114,36 @@ pub fn reindex(store: &Mutex<Store>, raw: &RawStore, batch_size: usize, on_batch
     // First mark the bodies that cannot change (`skip_unchanged`), by
     // ranges of ids: this reads their text, gigabytes on a large mailbox,
     // so the lock is released between two ranges (`RANGE`).
-    let max_id: i64 = store.lock().unwrap().conn.query_row("SELECT coalesce(max(id), 0) FROM message", [], |r| r.get(0))?;
-    let mut start = 0;
+    let (min_id, max_id): (i64, i64) = store
+        .lock()
+        .unwrap()
+        .conn
+        .query_row("SELECT coalesce(min(id), 1), coalesce(max(id), 0) FROM message", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let mut start = min_id;
     while start <= max_id {
-        let end = start + RANGE;
+        let end = start.saturating_add(RANGE);
         {
-            let guard = store.lock().unwrap();
+            let mut guard = store.lock().unwrap();
+            let tx = guard.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Each step brings what it can one version up, without the raw
             // files; a body goes through as many as apply, and stops where
             // a version needs its raw file (read below). What reached the
             // current version is counted once, by difference, whatever the
             // path it took.
-            let current = || -> Result<i64> {
-                Ok(guard.conn.prepare_cached(
+            let current = |conn: &rusqlite::Connection| -> Result<i64> {
+                Ok(conn.prepare_cached(
                     "SELECT count(*) FROM message_body WHERE message_id >= ?1 AND message_id < ?2 AND parser_version = ?3",
                 )?
                 .query_row(params![start, end, PARSER_VERSION], |r| r.get(0))?)
             };
-            let before = current()?;
-            skip_unchanged(&guard, start, end)?;
-            let (_, repaired) = repair_stored(&guard, start, end)?;
+            let before = current(&tx)?;
+            skip_unchanged(&tx, start, end)?;
+            let (_, repaired) = repair_stored(&tx, start, end)?;
             report.repaired += repaired;
-            skip_without_remote_images(&guard, start, end)?;
-            skip_without_html(&guard, start, end)?;
-            report.unchanged += (current()? - before) as u64;
+            skip_without_remote_images(&tx, start, end)?;
+            skip_without_html(&tx, start, end)?;
+            report.unchanged += (current(&tx)? - before).max(0) as u64;
+            tx.commit()?;
         }
         start = end;
         // Let a waiting request take the lock. A `Mutex` is not fair: a
@@ -196,10 +202,11 @@ pub fn reindex(store: &Mutex<Store>, raw: &RawStore, batch_size: usize, on_batch
                     None => report.missing_raw += 1,
                     Some(m) if !m.parsed => report.parse_errors += 1,
                     Some(m) => {
-                        let w = write(&tx, id, &m)?;
-                        report.names_filled += w.names_filled;
-                        written += w.bytes;
-                        report.reparsed += 1;
+                        if let Some(w) = write(&tx, id, &m)? {
+                            report.names_filled += w.names_filled;
+                            written += w.bytes;
+                            report.reparsed += 1;
+                        }
                     }
                 }
                 if written >= WRITE_BYTES {
@@ -234,8 +241,8 @@ pub fn reindex(store: &Mutex<Store>, raw: &RawStore, batch_size: usize, on_batch
 /// marks (any `&…;`, any `</`…; LIKE ignores ASCII case, as
 /// `has_html_markup` does), so no body that may change is skipped. On a
 /// real mailbox this leaves about one body in ten to read again.
-fn skip_unchanged(store: &Store, start: i64, end: i64) -> Result<u64> {
-    let n = store.conn.prepare_cached(
+fn skip_unchanged(conn: &rusqlite::Connection, start: i64, end: i64) -> Result<u64> {
+    let n = conn.prepare_cached(
         "UPDATE message_body SET parser_version = 6
           WHERE message_id >= ?1 AND message_id < ?2 AND parser_version = 5
             AND (text_plain IS NULL
@@ -254,11 +261,10 @@ fn skip_unchanged(store: &Store, start: i64, end: i64) -> Result<u64> {
 ///
 /// Every version 6 body of the range is read, text and HTML (the ranges are
 /// small, `RANGE`); only a body that changes is written, with its snippet
-/// and its row of the search index.
-fn repair_stored(store: &Store, start: i64, end: i64) -> Result<(u64, u64)> {
-    debug_assert!(PARSER_VERSION >= 7, "repair_stored brings bodies from version 6 to 7");
-    let rows: Vec<(i64, Option<String>, Option<String>)> = store
-        .conn
+/// and its row of the search index (via the `message_body_fts_au` trigger).
+fn repair_stored(conn: &rusqlite::Connection, start: i64, end: i64) -> Result<(u64, u64)> {
+    const { assert!(PARSER_VERSION >= 7, "repair_stored brings bodies from version 6 to 7"); }
+    let rows: Vec<(i64, Option<String>, Option<String>)> = conn
         .prepare_cached(
             "SELECT message_id, text_plain, html_sanitized FROM message_body
               WHERE message_id >= ?1 AND message_id < ?2 AND parser_version = 6",
@@ -273,23 +279,17 @@ fn repair_stored(store: &Store, start: i64, end: i64) -> Result<(u64, u64)> {
         let html_changed = matches!(new_html, Some(std::borrow::Cow::Owned(_)));
         if text_changed {
             let t = new_text.as_deref().unwrap_or("");
-            store
-                .conn
-                .prepare_cached("UPDATE message_body SET text_plain = ?2 WHERE message_id = ?1")?
+            // `message_body_fts_au` updates `message_fts.body` automatically.
+            conn.prepare_cached("UPDATE message_body SET text_plain = ?2 WHERE message_id = ?1")?
                 .execute(params![id, t])?;
             let snippet = Some(ingest::snippet(t)).filter(|s| !s.is_empty());
-            store.conn.prepare_cached("UPDATE message SET snippet = ?2 WHERE id = ?1")?.execute(params![id, snippet])?;
-            store.conn.prepare_cached("UPDATE message_fts SET body = ?2 WHERE rowid = ?1")?.execute(params![id, t])?;
+            conn.prepare_cached("UPDATE message SET snippet = ?2 WHERE id = ?1")?.execute(params![id, snippet])?;
         }
         if html_changed {
-            store
-                .conn
-                .prepare_cached("UPDATE message_body SET html_sanitized = ?2 WHERE message_id = ?1")?
+            conn.prepare_cached("UPDATE message_body SET html_sanitized = ?2 WHERE message_id = ?1")?
                 .execute(params![id, new_html.as_deref()])?;
         }
-        store
-            .conn
-            .prepare_cached("UPDATE message_body SET parser_version = 7 WHERE message_id = ?1")?
+        conn.prepare_cached("UPDATE message_body SET parser_version = 7 WHERE message_id = ?1")?
             .execute([id])?;
         if text_changed || html_changed { repaired += 1 } else { marked += 1 }
     }
@@ -304,9 +304,8 @@ fn repair_stored(store: &Store, start: i64, end: i64) -> Result<(u64, u64)> {
 /// the same, with no tracking pixel. On a real mailbox this leaves about
 /// two bodies in three to read again: most HTML mails have remote images.
 /// Returns how many were marked.
-fn skip_without_remote_images(store: &Store, start: i64, end: i64) -> Result<u64> {
-    let n = store
-        .conn
+fn skip_without_remote_images(conn: &rusqlite::Connection, start: i64, end: i64) -> Result<u64> {
+    let n = conn
         .prepare_cached(
             "UPDATE message_body SET parser_version = 8
               WHERE message_id >= ?1 AND message_id < ?2 AND parser_version = 7 AND has_remote_content = 0",
@@ -322,9 +321,8 @@ fn skip_without_remote_images(store: &Store, start: i64, end: i64) -> Result<u64
 /// only change what is made from the HTML part; a body without one comes
 /// out the same.
 /// Returns how many were marked.
-fn skip_without_html(store: &Store, start: i64, end: i64) -> Result<u64> {
-    let n = store
-        .conn
+fn skip_without_html(conn: &rusqlite::Connection, start: i64, end: i64) -> Result<u64> {
+    let n = conn
         .prepare_cached(
             "UPDATE message_body SET parser_version = ?3
               WHERE message_id >= ?1 AND message_id < ?2 AND parser_version >= 8 AND parser_version < ?3
@@ -350,13 +348,17 @@ struct Written {
     names_filled: u64,
 }
 
-/// Writes what the parser produced for the message `id`.
+/// Writes what the parser produced for the message `id`. Returns `Ok(None)` if
+/// the message was deleted concurrently while its raw file was being parsed.
 ///
 /// The body and its row of the search index are only rewritten when the
 /// text or the HTML changed: the bodies reread are chosen widely (any
 /// `&…;`, see `skip_unchanged`), many come out the same, and rewriting a row
 /// of the search index makes FTS5 tokenize the old text and the new one.
-fn write(tx: &rusqlite::Transaction, id: i64, m: &ParsedMessage) -> Result<Written> {
+fn write(tx: &rusqlite::Transaction, id: i64, m: &ParsedMessage) -> Result<Option<Written>> {
+    if !tx.prepare_cached("SELECT 1 FROM message WHERE id = ?1")?.exists([id])? {
+        return Ok(None);
+    }
     // `IS` compares with NULL too (two NULLs are the same).
     let same: Option<bool> = tx
         .prepare_cached("SELECT text_plain IS ?2 AND html_sanitized IS ?3 FROM message_body WHERE message_id = ?1")?
@@ -369,9 +371,11 @@ fn write(tx: &rusqlite::Transaction, id: i64, m: &ParsedMessage) -> Result<Writt
               WHERE message_id = ?1",
         )?
         .execute(params![id, PARSER_VERSION, m.has_remote_content, m.tracking_pixels])?;
+        tx.prepare_cached("UPDATE message SET snippet = ?2 WHERE id = ?1 AND snippet IS NOT ?2")?
+            .execute(params![id, m.snippet])?;
     } else {
         written.bytes = m.text.as_ref().map_or(0, String::len) + m.html.as_ref().map_or(0, String::len);
-        write_body(tx, id, m)?;
+        write_body(tx, id, m, same.is_none())?;
     }
     tx.prepare_cached("DELETE FROM message_unsubscribe WHERE message_id = ?1")?.execute([id])?;
     if let Some(u) = &m.unsubscribe {
@@ -382,7 +386,7 @@ fn write(tx: &rusqlite::Transaction, id: i64, m: &ParsedMessage) -> Result<Writt
     }
     // Names of addresses that have none, as at ingestion. The condition is
     // in SQL: a name set by the user is never replaced.
-    for a in m.from.iter().chain(&m.to).chain(&m.cc) {
+    for a in m.from.iter().chain(&m.to).chain(&m.cc).chain(&m.bcc).chain(&m.reply_to) {
         if let Some(name) = &a.name {
             written.names_filled += tx
                 .prepare_cached(
@@ -392,12 +396,13 @@ fn write(tx: &rusqlite::Transaction, id: i64, m: &ParsedMessage) -> Result<Writt
                 .execute(params![a.addr, name])? as u64;
         }
     }
-    Ok(written)
+    Ok(Some(written))
 }
 
-/// Rewrites the body of the message `id`, its snippet and the body of its
-/// row of the search index.
-fn write_body(tx: &rusqlite::Transaction, id: i64, m: &ParsedMessage) -> Result<()> {
+/// Rewrites the body of the message `id`, its snippet and (when inserting a
+/// brand-new `message_body` row) the body of its row of the search index.
+/// On an existing row, `ON CONFLICT DO UPDATE` fires `message_body_fts_au`.
+fn write_body(tx: &rusqlite::Transaction, id: i64, m: &ParsedMessage, inserted_new: bool) -> Result<()> {
     tx.prepare_cached(
         "INSERT INTO message_body (message_id, text_plain, html_sanitized, has_remote_content, tracking_pixels,
                                    parser_version)
@@ -409,13 +414,15 @@ fn write_body(tx: &rusqlite::Transaction, id: i64, m: &ParsedMessage) -> Result<
     )?
     .execute(params![id, m.text, m.html, m.has_remote_content, m.tracking_pixels, PARSER_VERSION])?;
     tx.prepare_cached("UPDATE message SET snippet = ?2 WHERE id = ?1")?.execute(params![id, m.snippet])?;
-    // The search index has one row per message (`import.rs`); only its body
-    // comes from the text.
-    let in_index: Option<i64> =
-        tx.prepare_cached("SELECT rowid FROM message_fts WHERE rowid = ?1")?.query_row([id], |r| r.get(0)).optional()?;
-    if in_index.is_some() {
-        tx.prepare_cached("UPDATE message_fts SET body = ?2 WHERE rowid = ?1")?
-            .execute(params![id, m.text.as_deref().unwrap_or("")])?;
+    // When `message_body` already existed, `message_body_fts_au` has already
+    // updated `message_fts.body`; only an insert needs an explicit update.
+    if inserted_new {
+        let in_index: Option<i64> =
+            tx.prepare_cached("SELECT rowid FROM message_fts WHERE rowid = ?1")?.query_row([id], |r| r.get(0)).optional()?;
+        if in_index.is_some() {
+            tx.prepare_cached("UPDATE message_fts SET body = ?2 WHERE rowid = ?1")?
+                .execute(params![id, m.text.as_deref().unwrap_or("")])?;
+        }
     }
     Ok(())
 }

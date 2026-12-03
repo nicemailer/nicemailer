@@ -1,9 +1,9 @@
 //! Write commands on a thread (`dossiers.md`, "Déplacer un mail").
 //!
-//! v1 limits: commands are only applied to the local database. There is no
-//! spool of actions to replay on the IMAP server (`pending_action`) since
-//! there is no server yet. Decisions on senders and the filing they trigger
-//! live in `screening.rs`.
+//! Commands apply immediately to the local database and, for synchronized IMAP
+//! accounts (`spool.rs`), queue matching actions in `pending_action` within
+//! the same transaction. Decisions on senders and the filing they trigger live
+//! in `screening.rs`.
 //!
 //! Every command follows the same pattern:
 //! 1. validate the parameters,
@@ -13,7 +13,7 @@
 //! 4. recompute the denormalized aggregates,
 //! 5. commit and return a `ChangeSet` describing what changed.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use nm_core::{FolderRole, ScreeningTarget, Source};
 // `OptionalExtension` adds `.optional()` to query results: it turns the
@@ -120,9 +120,10 @@ impl Store {
         source: Source,
     ) -> Result<MoveBatch> {
         let mut batch = MoveBatch::default();
+        let mut seen = HashSet::with_capacity(threads.len());
         let mut prepared = Vec::with_capacity(threads.len());
         for &(thread_id, from_folder_id) in threads {
-            if prepared.iter().any(|p: &PreparedMove| p.thread_id == thread_id) {
+            if !seen.insert(thread_id) {
                 continue;
             }
             match self.prepare_move(thread_id, target, from_folder_id, opts) {
@@ -144,7 +145,9 @@ impl Store {
         for p in &prepared {
             let (decision, filed) = apply_move(&tx, p, opts, source, &mut batch.outcome, &mut touched)?;
             batch.outcome.filed += filed;
-            if let Some(d) = decision {
+            if let Some(d) = decision
+                && (d.before != d.after || !batch.decisions.iter().any(|x| x.kind == d.kind && x.name == d.name))
+            {
                 batch.decisions.push(d);
             }
         }
@@ -169,7 +172,9 @@ impl Store {
     ) -> Result<PreparedMove> {
         let account_id = self.thread_account(thread_id)?;
 
-        // Role of the folder where the command is given, if any.
+        // Role of the folder where the command is given, if any. Require the
+        // folder to belong to the thread's own account so a stale or cross-account
+        // `from_folder_id` is rejected upfront.
         let from_role = match from_folder_id {
             Some(fid) => {
                 // `role` is nullable in the schema, hence `Option<String>`.
@@ -177,7 +182,7 @@ impl Store {
                 // followed by `ok_or_else`.
                 let role: Option<String> = self
                     .conn
-                    .query_row("SELECT role FROM folder WHERE id = ?1", [fid], |r| r.get(0))
+                    .query_row("SELECT role FROM folder WHERE id = ?1 AND account_id = ?2", params![fid, account_id], |r| r.get(0))
                     .optional()?
                     .ok_or_else(|| StoreError::NotFound(format!("folder {fid}")))?;
                 // `as_deref` turns `Option<String>` into `Option<&str>`;
@@ -197,6 +202,15 @@ impl Store {
                 nm_api::reason::MOVE_REFUSED.with("target", target.as_str()).with("from", from_role.map(|r| r.as_str()).unwrap_or("this folder")),
             ));
         }
+        let target_id: i64 = self
+            .conn
+            .query_row(
+                "SELECT id FROM folder WHERE account_id = ?1 AND role = ?2",
+                params![account_id, target.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("folder {}", target.as_str())))?;
 
         // The decision. A sender whose mail is suspected of spoofing:
         // - is not banned: Banned then concerns this mail only, so a forger
@@ -215,15 +229,14 @@ impl Store {
             },
             None => None,
         };
-        Ok(PreparedMove { thread_id, account_id, target, from_folder_id, from_role, decision })
+        Ok(PreparedMove { thread_id, target_id, from_folder_id, from_role, decision })
     }
 }
 
 /// A move checked by `prepare_move`, to apply in a transaction.
 struct PreparedMove {
     thread_id: i64,
-    account_id: i64,
-    target: FolderRole,
+    target_id: i64,
     from_folder_id: Option<i64>,
     from_role: Option<FolderRole>,
     /// The decision on the sender: (target, address id, address, the mail
@@ -307,14 +320,7 @@ fn apply_move(
     threads: &mut BTreeSet<i64>,
 ) -> Result<(Option<DecisionChange>, usize)> {
     let thread_id = p.thread_id;
-    let target_id: i64 = tx
-        .query_row(
-            "SELECT id FROM folder WHERE account_id = ?1 AND role = ?2",
-            params![p.account_id, p.target.as_str()],
-            |r| r.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| StoreError::NotFound(format!("folder {}", p.target.as_str())))?;
+    let target_id = p.target_id;
 
     // Messages to move, with their current folder (needed for the audit
     // log and to refresh the old folder's counters). The six roles of the
@@ -434,6 +440,10 @@ impl Store {
             };
             all.merge(finish_flag_change(&tx, thread_id, &changed, source, "set_flags", "is_seen", seen)?);
         }
+        // Refresh unread counts once per distinct folder touched by the batch.
+        for f in &all.folders {
+            refresh_folder_counts(&tx, *f)?;
+        }
         tx.commit()?;
         Ok(all)
     }
@@ -441,9 +451,10 @@ impl Store {
     /// The threads of `ids` that still exist, in their order and each once;
     /// `ReadOnly` if one belongs to a read-only account (nothing written).
     pub(crate) fn existing_threads(&self, ids: &[i64]) -> Result<Vec<i64>> {
+        let mut seen = HashSet::with_capacity(ids.len());
         let mut out = Vec::with_capacity(ids.len());
         for &id in ids {
-            if out.contains(&id) {
+            if !seen.insert(id) {
                 continue;
             }
             match self.thread_account(id) {
@@ -550,9 +561,6 @@ fn finish_flag_change(
         changes.messages.insert((*message_id, Some(thread_id)));
     }
     let thread_folders = refresh_thread(tx, thread_id)?;
-    for f in &folders {
-        refresh_folder_counts(tx, *f)?;
-    }
     changes.folders = folders;
     changes.threads.push((thread_id, thread_folders));
     // A flag changes this thread only, and it is listed above: a client

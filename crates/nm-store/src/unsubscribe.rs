@@ -94,17 +94,26 @@ pub fn from_header(value: &str, post: Option<&str>) -> Option<Unsubscribe> {
         // Some senders forget the brackets.
         items = value.split(',').map(|s| s.split_whitespace().collect()).collect();
     }
-    let url = items.iter().find(|u| is_web(u)).filter(|u| u.len() <= MAX_URL).cloned();
+    // Prefer an `https://` URL (required for RFC 8058 one-click) over `http://`,
+    // and keep scanning past overlong entries rather than discarding valid ones.
+    let url = items
+        .iter()
+        .find(|u| is_https(u) && u.len() <= MAX_URL)
+        .or_else(|| items.iter().find(|u| is_web(u) && u.len() <= MAX_URL))
+        .cloned();
     let mailto = items
         .iter()
-        .find(|u| u.len() > 7 && u[..7].eq_ignore_ascii_case("mailto:") && u.contains('@'))
-        .filter(|u| u.len() <= MAX_URL)
+        .find(|u| {
+            u.len() <= MAX_URL
+                && u.as_bytes().get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"mailto:"))
+                && u[7..].contains('@')
+        })
         .cloned();
     if url.is_none() && mailto.is_none() {
         return None;
     }
     let one_click = post.is_some_and(|p| p.to_ascii_lowercase().contains("list-unsubscribe=one-click"))
-        && url.as_deref().is_some_and(|u| u[..8].eq_ignore_ascii_case("https://"));
+        && url.as_deref().is_some_and(is_https);
     Some(Unsubscribe { url, mailto, one_click, source: Source::Header })
 }
 
@@ -138,9 +147,24 @@ pub fn from_text(text: &str) -> Option<String> {
     None
 }
 
+fn is_https(u: &str) -> bool {
+    u.as_bytes().get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://")) && has_host(&u[8..])
+}
+
 fn is_web(u: &str) -> bool {
-    let l = u.get(..8).unwrap_or(u).to_ascii_lowercase();
-    l.starts_with("https://") || l.starts_with("http://")
+    let rest = if u.as_bytes().get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://")) {
+        &u[8..]
+    } else if u.as_bytes().get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://")) {
+        &u[7..]
+    } else {
+        return false;
+    };
+    has_host(rest)
+}
+
+fn has_host(after_scheme: &str) -> bool {
+    let host = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty()
 }
 
 fn has_keyword(folded: &str) -> bool {
@@ -213,9 +237,16 @@ mod tests {
         assert_eq!(u.url.as_deref(), Some("https://x.org/very/long/path?id=1"));
         // No brackets at all.
         assert_eq!(from_header("https://x.org/u", None).unwrap().url.as_deref(), Some("https://x.org/u"));
-        // Nothing usable: other schemes, an address without @.
+        // Nothing usable: other schemes, an address without @, bare scheme without host, or multi-byte UTF-8.
         assert!(from_header("<ftp://x.org/u>, <mailto:nobody>", None).is_none());
+        assert!(from_header("<http://>", Some("List-Unsubscribe=One-Click")).is_none());
+        assert!(from_header("<https://>", Some("List-Unsubscribe=One-Click")).is_none());
+        assert!(from_header("<éééé@example.org>", None).is_none());
         assert!(from_header("", None).is_none());
+        // Prefers https:// over http:// so one-click works even when http:// comes first.
+        let u = from_header("<http://example.org/u>, <https://example.org/u>", Some("List-Unsubscribe=One-Click")).unwrap();
+        assert_eq!(u.url.as_deref(), Some("https://example.org/u"));
+        assert!(u.one_click);
     }
 
     #[test]
