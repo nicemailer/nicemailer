@@ -152,7 +152,9 @@ pub use rusqlite;
 ///     (`idx_message_body_pending`), active spool lookups
 ///     (`idx_pending_action_active`), and pending AI suggestions
 ///     (`idx_ai_suggestion_pending`).
-pub const SCHEMA_VERSION: i64 = 23;
+/// 24: `audit_log.entity` accepts `draft`: the drafts of an AI agent are
+///     journaled (`tracabilite.md`, section 5; `mcp.md`, section 12).
+pub const SCHEMA_VERSION: i64 = 24;
 
 /// Full text of the schema, at the latest version. `include_str!` reads the
 /// file at compile time and embeds it in the binary as a `&'static str`; the

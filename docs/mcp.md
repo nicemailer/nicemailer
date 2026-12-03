@@ -67,7 +67,7 @@ Every tool declares an input schema, an output schema and the annotations `readO
 | `get_message` | `message_id` or `link`, `offset?` | One message: header, its whole text in pages, attachments. `link` is a link to a mail the user pasted, `nicemailer://m/<key>` (from a note, say), or an old `nicemailer://m/<id>` | `locate_message`, `message_text`, `get_thread` |
 | `read_attachment` | `attachment_id`, `offset?` | The text of a PDF, DOCX, HTML, text or attached mail, in pages; for another file, `unreadable` and its local `path` | `attachment_text` |
 | `find_contacts` | `query`, `limit?` | Addresses exchanged with, the most written to first | `suggest_recipients` |
-| `agent_history` | `since?`, `cursor?` | What AI agents did (lines of the audit log of source `mcp`): the changes of contact groups | `list_history` |
+| `agent_history` | `since?`, `cursor?` | What AI agents did (lines of the audit log of source `mcp`): the changes of contact groups and of its drafts | `list_history` |
 | `list_group_members` | `group` (name or id), `cursor?`, `limit?` (100, at most 500) | The members of a group by address, with their names; `next_cursor` | `list_groups`, `list_group_members` |
 | `get_draft` | `draft_id` | A draft as it is now, body included | `open_draft` |
 
@@ -77,7 +77,7 @@ Every tool declares an input schema, an output schema and the annotations `readO
 
 A group given by the agent is a number for its id, a string for its name, compared without case as the core compares them (`Équipe` and `équipe` are one group).
 
-The agent's changes of contact groups are in the audit log, so `agent_history` lists them; its drafts are not logged there (`tracabilite.md`): they are in the Drafts folder.
+The agent's changes of contact groups are in the audit log, so `agent_history` lists them, and so are those of its drafts (below).
 
 ### Drafts
 
@@ -94,6 +94,7 @@ The agent's changes of contact groups are in the audit log, so `agent_history` l
 - **Addresses** are free text (`"Alice <alice@example.com>, bob@example.com"`), read by the core's `parse_addresses`. One that is not an address fails the tool, naming it, before anything is written.
 - **The quote line** ("On 16 Nov 2026 at 09:42, Alice wrote:") is `quote_header`, which the agent writes in the language of its reply. Without it, the server writes an English one from the date and the sender of the mail. (The contract leaves this line to the client, in its language; the server has no translations.)
 - **Attached files** are copied by the server into `incoming.noindex` of the data directory, where the core takes them, as the app does (a clone on APFS: instant). The agent attaches only documents: files under your home folder or on another volume (`/Volumes`), never a hidden file or one in a hidden folder (`~/.ssh`, `.env`, `.git`…), nothing under `~/Library`, nothing of NiceMailer's data, the rule applying to the real path, links resolved (`nm_mcp::tools::attachable`). Why: the draft goes to the server's Drafts at once and comes back by the synchronization as a mail the agent can read, so a mail that told the agent to attach a secret would make it readable. You attach anything from the app or the CLI.
+- **History of the drafts.** Each change the agent makes to a draft writes a line of the audit log (entity `draft`, `nm_store::drafts::draft_audit`), in the transaction of the change, so `agent_history` and the History of the app show it: `create` (the kind, the mail answered or forwarded, the subject, the recipients), `update` (what changed among `body`, `subject`, `recipients`, `from`, `format`, `attachments`; the recipients when they changed; the file attached or removed), `delete` (the subject, which names the line once the draft is gone). Never the text of the body: it can be long, and the draft holds it. A recipient the agent added is what a reader checks, so the recipients are written in full. `create_draft` with a body gives two lines, `create` then `update`: two commands of the core. The drafts of a person are not journaled: the app saves them every few seconds while you type (`tracabilite.md`, section 5).
 
 ### Contact groups
 

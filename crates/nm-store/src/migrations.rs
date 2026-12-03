@@ -53,6 +53,7 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             20 => to_21(&tx)?,
             21 => to_22(&tx)?,
             22 => to_23(&tx)?,
+            23 => to_24(&tx)?,
             _ => unreachable!("no migration from schema version {version}"),
         }
         version += 1;
@@ -616,6 +617,37 @@ fn to_23(conn: &Connection) -> Result<()> {
              ON pending_action (kind, id) WHERE state IN ('queued','running');
          CREATE INDEX IF NOT EXISTS idx_ai_suggestion_pending
              ON ai_suggestion (thread_id, run_id) WHERE decision IS NULL;",
+    )?;
+    Ok(())
+}
+
+/// Version 24: `audit_log.entity` accepts `draft`, for the lines of the
+/// drafts of an AI agent (`tracabilite.md`, section 5; `mcp.md`, section
+/// 12: every change made by the agent is in the history).
+///
+/// The `CHECK` cannot change in place: the table is made again (see
+/// `to_5`), its rows copied with their ids, which the undo tokens name
+/// (`screening::undo_token`). No table points to `audit_log`. The log holds
+/// a few MB a year (`tracabilite.md`, "Volume et purge"): a copy of one
+/// table, measured in the table of `docs/migrations.md`.
+fn to_24(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE audit_log_new (
+             id           INTEGER PRIMARY KEY,
+             date_created INTEGER NOT NULL DEFAULT (unixepoch()),
+             created_by   TEXT NOT NULL CHECK (created_by IN ('core','app','cli','tui','web','mcp','config_sync','imap')),
+             entity       TEXT NOT NULL CHECK (entity IN
+                          ('account','folder','address','domain','contact_group','tag','message','config','draft')),
+             entity_id    INTEGER NOT NULL,
+             action       TEXT NOT NULL,
+             detail       TEXT
+         ) STRICT;
+         INSERT INTO audit_log_new (id, date_created, created_by, entity, entity_id, action, detail)
+             SELECT id, date_created, created_by, entity, entity_id, action, detail FROM audit_log;
+         DROP TABLE audit_log;
+         ALTER TABLE audit_log_new RENAME TO audit_log;
+         CREATE INDEX idx_audit_log_entity ON audit_log (entity, entity_id, date_created);
+         CREATE INDEX idx_audit_log_date   ON audit_log (date_created);",
     )?;
     Ok(())
 }

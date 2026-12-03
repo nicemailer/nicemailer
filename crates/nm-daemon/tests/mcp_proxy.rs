@@ -576,6 +576,23 @@ async fn the_agent_drafts_its_replies_and_leaves_the_users_alone() {
     assert_eq!(gone["state"], "discarded");
     let e = a.fails("get_draft", json!({"draft_id": id})).await;
     assert!(e.starts_with("not found"), "{e}");
+
+    // What it did to its draft is in its history, newest first, named by
+    // the subject even once discarded (`tracabilite.md`, section 5); the
+    // user's draft is not.
+    let history = a.ok("agent_history", json!({})).await;
+    let drafts: Vec<(&str, &str)> = history["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["entity"] == "draft")
+        .map(|x| (x["action"].as_str().unwrap(), x["summary"].as_str().unwrap()))
+        .collect();
+    assert_eq!(drafts.first(), Some(&("delete", "Jeudi")), "{drafts:?}");
+    assert_eq!(drafts.last().map(|d| d.0), Some("create"), "{drafts:?}");
+    assert!(drafts.iter().any(|(_, s)| s.contains("(body, recipients)")), "{drafts:?}");
+    assert!(drafts.iter().any(|(_, s)| s.contains("+")), "the file attached: {drafts:?}");
+    assert!(history["actions"].as_array().unwrap().iter().all(|x| x["entity_id"] != user["id"]), "{history}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

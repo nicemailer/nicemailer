@@ -438,6 +438,13 @@ impl Store {
             "UPDATE draft SET revision = revision + 1, date_modified = unixepoch(), modified_by = ?2 WHERE id = ?1",
             params![id, source.as_str()],
         )?;
+        draft_audit(
+            &tx,
+            source,
+            id,
+            "update",
+            json!({"changed": ["attachments"], "after": {"subject": draft_subject(&tx, id)?, "attached": filename, "size": size}}),
+        )?;
         tx.commit()?;
         let weight = compose::encoded_size(total) + body_len as u64;
         let warning = (weight > compose::ATTACHMENTS_WARN).then(|| {
@@ -455,13 +462,23 @@ impl Store {
     pub fn remove_draft_attachment(&mut self, id: i64, revision: i64, attachment_id: i64, source: Source) -> Result<i64> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let rev = editable(&tx, id, revision)?;
-        let n = tx.execute("DELETE FROM draft_attachment WHERE id = ?1 AND draft_id = ?2", params![attachment_id, id])?;
-        if n == 0 {
+        let filename: Option<String> = tx
+            .query_row("SELECT filename FROM draft_attachment WHERE id = ?1 AND draft_id = ?2", params![attachment_id, id], |r| r.get(0))
+            .optional()?;
+        let Some(filename) = filename else {
             return Err(StoreError::NotFound(format!("attachment {attachment_id}")));
-        }
+        };
+        tx.execute("DELETE FROM draft_attachment WHERE id = ?1", [attachment_id])?;
         tx.execute(
             "UPDATE draft SET revision = revision + 1, date_modified = unixepoch(), modified_by = ?2 WHERE id = ?1",
             params![id, source.as_str()],
+        )?;
+        draft_audit(
+            &tx,
+            source,
+            id,
+            "update",
+            json!({"changed": ["attachments"], "after": {"subject": draft_subject(&tx, id)?, "detached": filename}}),
         )?;
         tx.commit()?;
         Ok(rev + 1)
@@ -790,9 +807,11 @@ impl Store {
                 .map_err(|bad| StoreError::InvalidParams(format!("not an address: {bad}")))?;
             recipients_json(&to, &cc, &bcc)
         } else {
-            recipients
+            recipients.clone()
         };
-        let new_subject = edit.subject.as_deref().map(compose::clean_subject).unwrap_or(subject);
+        // Rust note: `clone` keeps the values read for the comparison of
+        // the history below; a few short strings per save.
+        let new_subject = edit.subject.as_deref().map(compose::clean_subject).unwrap_or_else(|| subject.clone());
         let new_body = edit.body.as_deref().unwrap_or(&body);
         let new_format = edit.body_format.as_deref().unwrap_or(&body_format);
         check_body(new_format, new_body)?;
@@ -800,7 +819,7 @@ impl Store {
         // account sends, so that the column only says "another account".
         let (new_send, new_from) = match &edit.from {
             Some((a, m)) => ((*a != account_id).then_some(*a), m.clone()),
-            None => (send_account, Mailbox { addr: from_addr, name: from_name }),
+            None => (send_account, Mailbox { addr: from_addr.clone(), name: from_name }),
         };
         // Rust note: `params!` borrows each value; the `UPDATE` only
         // happens when something differs, so a save of what is already
@@ -815,6 +834,36 @@ impl Store {
                                  OR body_format <> ?9 OR ?10)",
             params![id, new_recipients, new_subject, new_body, source.as_str(), new_send, new_from.addr, new_from.name, new_format, moved],
         )?;
+        if n > 0 && journaled(source) {
+            // What changed, by name, and the new subject and recipients:
+            // what a reader of the history checks (a recipient added by an
+            // agent is the sign of a leak). Never the body: it can be long,
+            // and the draft holds it.
+            let mut changed = Vec::new();
+            let mut after = serde_json::Map::new();
+            if new_body != body {
+                changed.push("body");
+            }
+            if new_subject != subject {
+                changed.push("subject");
+            }
+            after.insert("subject".into(), json!(new_subject));
+            if new_recipients != recipients {
+                changed.push("recipients");
+                let (to, cc, bcc) = recipients_of(&new_recipients);
+                after.insert("to".into(), json!(addrs(&to)));
+                after.insert("cc".into(), json!(addrs(&cc)));
+                after.insert("bcc".into(), json!(addrs(&bcc)));
+            }
+            if moved || edit.from.is_some() && (new_send != send_account || new_from.addr != from_addr) {
+                changed.push("from");
+                after.insert("from".into(), json!(new_from.addr));
+            }
+            if new_format != body_format {
+                changed.push("format");
+            }
+            draft_audit(&tx, source, id, "update", json!({"changed": changed, "after": after}))?;
+        }
         tx.commit()?;
         Ok((if n > 0 { rev + 1 } else { rev }, changes))
     }
@@ -937,6 +986,8 @@ impl Store {
         let mut changes = ChangeSet::default();
         crate::draft_copies::forget_copies(&tx, id, source, &mut changes)?;
         tx.execute("DELETE FROM draft WHERE id = ?1", [id])?;
+        // The subject recorded: the line names the draft once it is gone.
+        draft_audit(&tx, source, id, "delete", json!({"before": {"subject": view.subject}}))?;
         tx.commit()?;
         Ok((view, changes))
     }
@@ -1615,6 +1666,41 @@ pub(crate) fn build_draft_mime(
     Ok(built.copy.unwrap_or(built.mime))
 }
 
+/// Whether the changes of a draft by `source` are written to `audit_log`
+/// (`tracabilite.md`, section 5; `mcp.md`, section 12): an AI agent's
+/// only. Each of its commands is a whole edit (`brouillons.md`, section 4,
+/// "Clients sans fenêtre"), a few lines a draft, and its history is how
+/// the user sees what it prepared. A person's client saves a draft every
+/// few seconds while they type: its lines would bury the rest of the log,
+/// and the draft itself is in front of them.
+pub(crate) fn journaled(source: Source) -> bool {
+    source == Source::Mcp
+}
+
+/// A line of `audit_log` on the draft `id` (entity `draft`), when
+/// [`journaled`]: in the caller's transaction, like every line of the log.
+fn draft_audit(tx: &Transaction, source: Source, id: i64, action: &str, detail: Value) -> Result<()> {
+    if !journaled(source) {
+        return Ok(());
+    }
+    tx.execute(
+        "INSERT INTO audit_log (created_by, entity, entity_id, action, detail) VALUES (?1, 'draft', ?2, ?3, ?4)",
+        params![source.as_str(), id, action, detail.to_string()],
+    )?;
+    Ok(())
+}
+
+/// The subject of the draft `id`, recorded in its lines of the log.
+fn draft_subject(tx: &Transaction, id: i64) -> Result<String> {
+    Ok(tx.query_row("SELECT subject FROM draft WHERE id = ?1", [id], |r| r.get(0))?)
+}
+
+/// The addresses of some mailboxes, without their names: what a line of
+/// the log keeps of recipients.
+fn addrs(list: &[Mailbox]) -> Vec<&str> {
+    list.iter().map(|m| m.addr.as_str()).collect()
+}
+
 /// The `send` row of `audit_log`, on the mail sent (or, without Sent
 /// folder, the mail answered).
 fn send_audit(tx: &Transaction, source: Source, entity: i64, p: &Value, refused: &[String]) -> Result<()> {
@@ -1674,7 +1760,20 @@ impl Plan {
                 (self.send_account != self.account_id).then_some(self.send_account)
             ],
         )?;
-        Ok(tx.last_insert_rowid())
+        let id = tx.last_insert_rowid();
+        let kind = if self.reply_to.is_some() {
+            "reply"
+        } else if self.forward_of.is_some() {
+            "forward"
+        } else {
+            "new"
+        };
+        let mut after = json!({"subject": self.subject, "to": addrs(&self.to), "cc": addrs(&self.cc)});
+        if let Some(m) = self.reply_to.or(self.forward_of) {
+            after["message_id"] = json!(m);
+        }
+        draft_audit(tx, source, id, "create", json!({"kind": kind, "after": after}))?;
+        Ok(id)
     }
 
     /// The draft proposed, as [`draft_view`] would show it once written:

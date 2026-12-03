@@ -622,10 +622,15 @@ impl Store {
             "contact_group" => one("SELECT name FROM contact_group WHERE id = ?1")?,
             "folder" => one("SELECT coalesce(role, path) FROM folder WHERE id = ?1")?,
             "tag" => one("SELECT name FROM tag WHERE id = ?1")?,
+            // A draft of an AI agent (`drafts.rs`, `draft_audit`); one sent
+            // or discarded since is named by the subject its lines recorded.
+            "draft" => one("SELECT subject FROM draft WHERE id = ?1")?,
             _ => None,
         };
         let recorded = || {
-            [&detail["before"]["name"], &detail["after"]["name"]].into_iter().find_map(|v| v.as_str().map(str::to_string))
+            [&detail["before"]["name"], &detail["after"]["name"], &detail["after"]["subject"], &detail["before"]["subject"]]
+                .into_iter()
+                .find_map(|v| v.as_str().map(str::to_string))
         };
         Ok(found.or_else(recorded))
     }
@@ -647,6 +652,25 @@ impl Store {
                 detail["tag"].as_str().or(detail["addr"].as_str()).map(|t| format!(" {t}")).unwrap_or_default()
             }
             "import_mbox" => format!(" {} imported", detail["imported"]),
+            // A draft: what changed, the recipients when they did, the file
+            // attached or removed.
+            "create" | "update" if entity == "draft" => {
+                let mut out = String::new();
+                if let Some(changed) = detail["changed"].as_array() {
+                    let names: Vec<&str> = changed.iter().filter_map(Value::as_str).collect();
+                    out.push_str(&format!(" ({})", names.join(", ")));
+                }
+                let to: Vec<&str> = detail["after"]["to"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                if !to.is_empty() {
+                    out.push_str(&format!(" → {}", to.join(", ")));
+                }
+                for (key, sign) in [("attached", "+"), ("detached", "−")] {
+                    if let Some(f) = detail["after"][key].as_str() {
+                        out.push_str(&format!(" {sign}{f}"));
+                    }
+                }
+                out
+            }
             // The private title of the thread (`thread_title.rs`): the new
             // one, quoted, or the subject given back.
             "rename_thread" => match detail["after"].as_str() {

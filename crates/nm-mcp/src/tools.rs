@@ -407,7 +407,8 @@ most first.",
             "agent_history",
             "What the agent did",
             "What AI agents did in the mailbox, newest first: action, what it was about, date. Pass `next_cursor` back as `cursor` for \
-more. The changes of contact groups are in it; drafts are not: they are in the Drafts folder.",
+more. The changes of contact groups and of the agent's drafts are in it (what changed, the recipients, the files; never the \
+text).",
             object(
                 json!({"since": {"type": "string", "description": "a date, 2026-11-16 or 2026-11-16T09:00:00+01:00"}, "cursor": {"type": "string"}}),
                 &[],

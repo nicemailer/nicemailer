@@ -459,3 +459,52 @@ fn version_23_deduplicates_case_differing_keywords() {
     let version: i64 = store.conn().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(version, SCHEMA_VERSION);
 }
+
+/// Version 24 lets `audit_log` hold the lines of the drafts of an AI agent
+/// (entity `draft`): the table is made again, its lines kept with their
+/// ids, which undo tokens name.
+#[test]
+fn version_24_lets_the_log_hold_drafts_and_keeps_its_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v23.db");
+    version_1(&path);
+    drop(Store::open(&path).unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        // The table of version 23, with two lines.
+        conn.execute_batch(
+            "DROP TABLE audit_log;
+             CREATE TABLE audit_log (
+                 id           INTEGER PRIMARY KEY,
+                 date_created INTEGER NOT NULL DEFAULT (unixepoch()),
+                 created_by   TEXT NOT NULL CHECK (created_by IN ('core','app','cli','tui','web','mcp','config_sync','imap')),
+                 entity       TEXT NOT NULL CHECK (entity IN
+                              ('account','folder','address','domain','contact_group','tag','message','config')),
+                 entity_id    INTEGER NOT NULL,
+                 action       TEXT NOT NULL,
+                 detail       TEXT
+             ) STRICT;
+             CREATE INDEX idx_audit_log_entity ON audit_log (entity, entity_id, date_created);
+             CREATE INDEX idx_audit_log_date   ON audit_log (date_created);
+             INSERT INTO audit_log (id, date_created, created_by, entity, entity_id, action, detail) VALUES
+                 (7, 100, 'app', 'message', 1, 'move', '{}'), (9, 200, 'mcp', 'contact_group', 3, 'create', '{}');
+             PRAGMA user_version = 23;",
+        )
+        .unwrap();
+        assert!(conn.execute("INSERT INTO audit_log (created_by, entity, entity_id, action) VALUES ('mcp', 'draft', 1, 'create')", []).is_err());
+    }
+    let store = Store::open(&path).unwrap();
+    let kept: Vec<(i64, i64, String)> = store
+        .conn()
+        .prepare("SELECT id, date_created, entity FROM audit_log ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(kept, [(7, 100, "message".to_string()), (9, 200, "contact_group".to_string())]);
+    store.conn().execute("INSERT INTO audit_log (created_by, entity, entity_id, action) VALUES ('mcp', 'draft', 1, 'create')", []).unwrap();
+    let version: i64 = store.conn().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+}
+

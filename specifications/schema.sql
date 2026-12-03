@@ -33,7 +33,7 @@ PRAGMA temp_store = MEMORY;
 -- Une base existante est mise à jour par les migrations du noyau
 -- (crates/nm-store/src/migrations.rs) ; ce fichier crée directement la
 -- dernière version.
-PRAGMA user_version = 23;   -- migrations : comparer à la version attendue au démarrage
+PRAGMA user_version = 24;   -- migrations : comparer à la version attendue au démarrage
 
 -- ------------------------------------------------------------
 -- Comptes : état seulement. Les paramètres (adresse, serveurs, identifiants,
@@ -832,8 +832,9 @@ CREATE TABLE audit_log (
     id           INTEGER PRIMARY KEY,
     date_created INTEGER NOT NULL DEFAULT (unixepoch()),
     created_by   TEXT NOT NULL CHECK (created_by IN ('core','app','cli','tui','web','mcp','config_sync','imap')),
+    -- 'draft' (version 24) : les brouillons d'un agent IA (source mcp) seulement
     entity       TEXT NOT NULL CHECK (entity IN
-                 ('account','folder','address','domain','contact_group','tag','message','config')),
+                 ('account','folder','address','domain','contact_group','tag','message','config','draft')),
     entity_id    INTEGER NOT NULL,        -- 'config' : 0 ; la clé est dans detail
     action       TEXT NOT NULL,           -- ex. screening, auth_policy, role, move, set_flags
     detail       TEXT                     -- JSON : {"before": …, "after": …, …}
