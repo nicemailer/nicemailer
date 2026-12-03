@@ -2007,6 +2007,7 @@ private final class Runner {
             "setup_oauth_url": s.oauthUrl ?? "",
             "setup_oauth_signed_in": "\(s.oauthSignedIn)",
             "setup_calls": (UIScript.setupCore?.calls ?? []).joined(separator: " | "),
+            "setup_opened": (UIScript.setupCore?.opened ?? []).joined(separator: " | "),
             "setup_look_only": "\(s.plan?.lookOnly == true)",
             "setup_created": s.plan?.created.joined(separator: ",") ?? "",
             "setup_roles": roles(s.plan),

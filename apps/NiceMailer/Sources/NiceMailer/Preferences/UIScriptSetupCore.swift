@@ -43,8 +43,19 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
     /// key.
     private var aiKeyRecorded: [String] = []
 
+    /// The pages the app asked to open outside it (the OAuth2 sign-in):
+    /// recorded, never opened, as the rest of the script mode keeps off the
+    /// user's screen.
+    private var openedURLs: [String] = []
+
     init(real: any CoreCalling) {
         self.real = real
+    }
+
+    var opened: [String] { lock.withLock { openedURLs } }
+
+    func openExternally(_ url: URL) {
+        lock.withLock { openedURLs.append(url.absoluteString) }
     }
 
     var calls: [String] { lock.withLock { recorded } }

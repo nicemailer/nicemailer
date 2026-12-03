@@ -347,7 +347,7 @@ final class AISettings {
                 openedPromptsFolder = d.path
                 return
             }
-            NSWorkspace.shared.open(URL(fileURLWithPath: d.path, isDirectory: true))
+            client.openExternally(URL(fileURLWithPath: d.path, isDirectory: true))
         } catch {
             self.error = AccountSetup.message(error)
         }

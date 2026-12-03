@@ -255,7 +255,9 @@ expect selected = 1
 # An OAuth2 account (Microsoft): the password field is replaced by the
 # "Sign in with Microsoft" button; the browser flow is answered by the
 # scripted core (`oauth_begin`) and the `event` command (`OAuthFinished`),
-# and the finished flow takes the password's place in every call.
+# and the finished flow takes the password's place in every call. The
+# flow's page is recorded by the scripted core, never opened in the
+# browser of the Mac running the scenario (`openExternally`).
 preferences
 click prefs:plus
 expect prefs_selection = add
@@ -276,6 +278,7 @@ expect prefs_focus != prefs-password
 click prefs:signin-microsoft
 expect setup_calls ~ oauth_begin email=me@outlook.test
 expect setup_oauth_flow = uiscript-flow
+expect setup_opened = http://127.0.0.1:1/authorize?fake=1
 expect setup_oauth_signed_in = false
 snap preferences-oauth2-waiting
 event OAuthFinished {"flow": "uiscript-flow", "ok": true, "account": null, "email": "me@outlook.test", "why": null}
@@ -295,6 +298,7 @@ expect prefs_selection = outlook
 expect prefs_focus != prefs-new-password
 click prefs:reconnect
 expect setup_calls ~ oauth_begin
+expect setup_opened = http://127.0.0.1:1/authorize?fake=1 | http://127.0.0.1:1/authorize?fake=1
 snap preferences-oauth2-account
 preferences close
 

@@ -759,7 +759,7 @@ final class AccountSetup {
             // the flow is running, even before it finished.
             oauthFlow = b.flow
             oauthUrl = b.url
-            if let u = URL(string: b.url) { NSWorkspace.shared.open(u) }
+            if let u = URL(string: b.url) { client.openExternally(u) }
             while let ev = await client.waitEvent("OAuthFinished") {
                 guard ev.params["flow"]?.string == b.flow else { continue }
                 if ev.params["ok"]?.bool == true {
@@ -803,7 +803,7 @@ final class AccountSetup {
     /// Reopens the authorization page ("Reopen the page").
     func reopenSignIn() {
         guard !oauthSignedIn else { return }
-        if let u = oauthUrl.flatMap({ URL(string: $0) }) { NSWorkspace.shared.open(u) }
+        if let u = oauthUrl.flatMap({ URL(string: $0) }) { client.openExternally(u) }
     }
 
     /// The `why` of an event (`{"reason": …, …values}`), as text with the
@@ -1273,7 +1273,7 @@ final class AccountOAuth {
         do {
             let b: OauthBeginResult = try await client.call("oauth_begin", ["account": key])
             flow = b.flow
-            if let u = URL(string: b.url) { NSWorkspace.shared.open(u) }
+            if let u = URL(string: b.url) { client.openExternally(u) }
             while let ev = await client.waitEvent("OAuthFinished") {
                 guard ev.params["flow"]?.string == b.flow else { continue }
                 flow = nil

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// What the app needs from the core: send a request, get a decoded result.
 ///
@@ -48,6 +48,15 @@ protocol CoreCalling: AnyObject {
     /// (`AppModel.listen`), so the client fans the events out to the
     /// waiters; a fake core in tests pushes them (`FakeCore.pushEvent`).
     func waitEvent(_ method: String) async -> CoreEvent?
+    /// Opens a page or a folder the core gave, outside the app: the
+    /// authorization page of an OAuth2 flow, the URL that `oauth_begin`
+    /// returned, in the user's browser (`specifications/oauth2.md`,
+    /// section 8), or the AI prompts folder in the Finder. Part of the
+    /// protocol, with no default, so that each implementation decides:
+    /// `CoreClient` opens it, the fake cores of the unit tests and of the
+    /// UI scripts only record the URL. A test can then never open a page
+    /// or a window on the screen of the developer running it.
+    @MainActor func openExternally(_ url: URL)
 }
 
 extension CoreCalling {
@@ -66,5 +75,11 @@ extension CoreClient: CoreCalling {
             eventWaiters.append((method, cont))
             lock.unlock()
         }
+    }
+
+    /// The real app: the default browser for a web page, the Finder for
+    /// a folder.
+    @MainActor func openExternally(_ url: URL) {
+        NSWorkspace.shared.open(url)
     }
 }
