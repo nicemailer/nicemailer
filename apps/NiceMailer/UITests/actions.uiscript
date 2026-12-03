@@ -85,10 +85,10 @@ expect flash ~ mz
 key j
 key ?
 expect overlay = help
-# Grouped keys, in columns. The mail open has attached files: Read lists
-# `i`, the images mode, whose long label widens the columns, and the keys
-# fit in two.
-expect help_columns = Navigate,Read,Select,Act on mails | Write,Find and go,Window
+# Grouped keys, in columns, the menus of the bar first. The mail open has
+# attached files: Read lists `i`, the images mode, whose long label widens
+# the columns, and the keys fit in two.
+expect help_columns = Menus of the bar,Navigate,Read,Select | Act on mails,Write,Find and go,Window
 snap help
 key j
 expect overlay = none

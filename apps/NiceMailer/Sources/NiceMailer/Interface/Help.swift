@@ -34,8 +34,9 @@ enum Help {
     /// as blocks, and the panel too wide to take in at a glance.
     static let maxColumns = 3
 
-    /// The keys, by group, in reading order: moving and reading first, then
-    /// what one does to mails, then finding them, then the window. One key
+    /// The keys, by group, in reading order: the menus of the bar first,
+    /// then moving and reading, what one does to mails, finding them, and
+    /// the window. One key
     /// (or one pair of opposite keys) per line, so the eye never has to
     /// match "u  *" with "read / unread, flag".
     ///
@@ -69,6 +70,21 @@ enum Help {
             .joined(separator: " ")
         let move = keymap.label(.menuMove, in: chain)
         var groups: [(String, [HelpEntry?])] = [
+            // First, the keys the others hang on: each opens a menu or a
+            // picker that has its block in the bar, in the bar's order
+            // (`ui.md`, "Barre de statut"), so that the help reads as the
+            // bar does. Each key is said once: here, not again in the
+            // group of what its menu does.
+            (L("Menus of the bar"), [
+                severalAccounts ? line([.pickerAccounts], L("go to an account")) : nil,
+                line([.menuGoto], L("go to a folder or a screen"), suffix: "…"),
+                line([.pickerAttributes], L("filter by attributes")),
+                line([.menuView], L("show"), suffix: "…"),
+                line([.menuMove], L("move to a folder"), suffix: "…"),
+                line([.menuSave], L("save"), suffix: "…"),
+                line([.aiMenu], L("AI menu of the mail: summary, translation, quick replies, security")),
+                line([.helpShow], L("this list of keys")),
+            ]),
             (L("Navigate"), [
                 line([.listDown, .listUp], L("next / previous mail"), arrows: .no),
                 line([.listHalfPageDown, .listHalfPageUp], L("half a page down / up in the list")),
@@ -93,7 +109,6 @@ enum Help {
             ]),
             (L("Act on mails"), [
                 line([.mailArchive], L("done (archive)")),
-                line([.menuMove], L("move to a folder"), suffix: "…"),
                 quarantine.isEmpty ? nil
                     : HelpEntry(key: quarantine, label: move.isEmpty ? L("in Quarantine: move")
                         : L("in Quarantine: move without %@", move)),
@@ -104,7 +119,6 @@ enum Help {
                 line([.pickerTag], L("add / remove a tag")),
                 line([.pickerGroup], L("add / remove a group")),
                 line([.mailRename], L("private title of the conversation")),
-                line([.menuSave], L("save"), suffix: "…"),
                 line([.undoLast], L("undo the last move or decision")),
                 line([.mailUnsubscribe], L("unsubscribe from the list")),
             ]),
@@ -115,20 +129,14 @@ enum Help {
                 line([.composeNew], L("write a new mail")),
                 line([.aiComposeMenu], L("in a reply: AI menu (proofread, rewrite, translate, subjects)"), in: compose),
                 line([.composeTogglePlain], L("in a reply: text only or formatted text"), in: compose),
-                line([.aiMenu], L("AI menu of the mail: summary, translation, quick replies, security")),
             ]),
             (L("Find and go"), [
                 line([.pickerSearch], L("search everywhere, in All Mail")),
-                line([.pickerAttributes], L("filter by attributes")),
                 line([.senderMails], L("mails of the sender")),
-                severalAccounts ? line([.pickerAccounts], L("go to an account")) : nil,
-                line([.menuGoto], L("go to a folder or a screen"), suffix: "…"),
             ]),
             (L("Window"), [
-                line([.menuView], L("show"), suffix: "…"),
                 line([.textBigger, .textSmaller, .textReset], L("text size: bigger, smaller, default")),
                 line([.windowFullScreen], L("full screen")),
-                line([.helpShow], L("this list of keys")),
             ]),
         ]
         // On the Files screen, its own group (`fichiers.md`, section 7).

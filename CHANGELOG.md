@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+### Changed
+
+- **Help:** The list of keys (`?`) starts with the menus of the bar, in the bar's order (`@` `;` `f` `v` `m` `s` `a` `?`): the keys the others depend on, together at the top.
+
 ## 0.3.3 — 2026-12-03
 
 The AI can now run on an API key of Anthropic, OpenAI, Google or Mistral, or on a local model (Ollama, LM Studio), chosen in a new AI tab of Settings. The Regular toolbar has been reworked and many fixes make sending, sync, screening and the reader more robust.
