@@ -4,19 +4,20 @@ An AI agent (Claude Desktop, Claude Code, or any client of the Model Context Pro
 
 It cannot send mail, move it, mark it, delete it or unsubscribe, nor delete a contact group. These rules are enforced by the core, not by the server: see [Rights](#rights).
 
-The specification, in French, is `specifications/mcp.md`. What is built today is its phases 1 (reading) and 2 (drafts and contact groups). Sending after a confirmation in the app (phase 3) is not built either: its prerequisite, the core checking the signature of its clients, is done. Filing behind a protected setting (phase 4) waits for protected settings.
+The specification, in French, is `specifications/mcp.md`. What is built today is its phases 1 (reading) and 2 (drafts and contact groups). Sending after a confirmation in the app (phase 3) is not built either: its prerequisite, the core checking the signature of its clients, is done. Filing (phase 4) is not built: its protected setting, `mcp.allow_filing`, exists and is switched in Settings > AI Agents, but no tool or method consults it yet.
 
 ## Connecting an agent
 
-In the app menu, **NiceMailer > AI Agents**:
+In **Settings > AI Agents** (⌘,), the tab of the AI agents ([In the app](#in-the-app)):
 
-| Item | Effect |
+| Control | Effect |
 | --- | --- |
-| Connect to Claude Desktop | Adds the entry `nicemailer` to `~/Library/Application Support/Claude/claude_desktop_config.json`, keeping the rest of the file. Restart Claude Desktop afterwards. |
+| Claude Desktop: Connect | Adds the entry `nicemailer` to `~/Library/Application Support/Claude/claude_desktop_config.json`, keeping the rest of the file. Restart Claude Desktop afterwards. |
+| Claude Desktop: Disconnect | Takes the entry out of that file, keeping the rest. |
 | Copy Command for Claude Code | Copies `claude mcp add --scope user nicemailer -- /Applications/NiceMailer.app/Contents/Helpers/nicemailer-mcp`: paste it in a terminal. |
 | Copy MCP Configuration | Copies `{"nicemailer": {"command": "<path>"}}` for another client. |
 
-The items are disabled in an app started by `swift run`, which has no helper. At each launch the app also repairs the Claude Desktop entry when it exists and names another binary (the app was moved).
+The app menu **NiceMailer > AI Agents** keeps the three gestures (connect, copy the command, copy the configuration) as a shortcut, saying the outcome in the status bar. Both are unavailable in an app started by `swift run`, which has no helper. At each launch the app also repairs the Claude Desktop entry when it exists and names another binary (the app was moved).
 
 Writing Claude Desktop's file is done by the helper, so that its rules live in one tested place (`crates/nm-mcp/src/install.rs`):
 
@@ -135,6 +136,15 @@ Every byte returned takes room in the model's context:
 
 `mcp.message_chars` and `mcp.response_chars` are keys of `config.toml` ([configuration.md](configuration.md)), sent to the server by `config_status`. Raising them gives longer answers, never a right.
 
+## In the app
+
+**Settings > AI Agents** (`Preferences/AgentsPane.swift`, [mcp.md](../specifications/mcp.md), section 9):
+
+- **Claude Desktop**: its state, read from the helper (`claude-desktop status --json`) each time the tab opens: *Not connected*, *Connected*, *Connected to another copy of NiceMailer* (the entry runs another binary: the app was moved, or another copy set it; *Connect Again* points it to this one), or the reason the file cannot be read. *Connect* and *Disconnect* run the helper (`install`, `remove`) and read the state again. The tab says the outcome itself: the status bar of the main window is out of sight.
+- **The other clients**: the command for Claude Code and the configuration block, copied.
+- **Rights: Allow agents to file mail**, the protected setting `mcp.allow_filing`, off by default ([configuration.md](configuration.md), "Protected settings"). The switch shows the core's answer to `set_protected_setting`, not what was clicked: a refusal leaves it as it was and says why. **For now it changes nothing an agent can do**: the filing tools (phase 4) are what will consult it.
+- **Show What Agents Did** opens the History of the main window filtered on AI agents (the chip *AI agent* of the status bar; `f` widens it again).
+
 ## Rights
 
 The core keeps, for the source `mcp`, a list of the methods an agent may call (`crates/nm-daemon/src/rights.rs`), and refuses every other one with `FORBIDDEN` before it runs, whatever the server asks. A list of what is allowed rather than of what is refused: a method added to the contract stays closed to agents until it is opened on purpose, and a test reads every method of `nm_api::method` to hold that.
@@ -145,7 +155,8 @@ The core keeps, for the source `mcp`, a list of the methods an agent may call (`
 | Drafts | create, change and discard its own (`draft.created_by = 'mcp'`); the user's are readable, never changed, and a reply the user already started to a mail is not handed to the agent |
 | Contact groups | create, rename, recolour, move, add and remove members; never delete one |
 | Sending | no: you send the draft from the app |
-| Filing (move, read/unread, flag, tag, undo) | no |
+| Filing (move, read/unread, flag, tag, undo) | no (phase 4, behind the protected setting `mcp.allow_filing`) |
+| Its own rights (`set_protected_setting`) | no: the app only, whatever the setting (`agent_cannot_change_rights`) |
 | Screening decisions, unsubscribing, remote images, `mark_viewed` | no |
 | Accounts, passwords, settings, import, synchronization, raw store | no |
 | The AI assistance of the app (`ai_*`) | no |
@@ -172,7 +183,9 @@ A refusal says what to do instead ("the draft is in Drafts, where the user can r
 | `crates/nm-daemon/src/drafts.rs` | `author`, `writer`: drafts limited to the agent's own |
 | `crates/nm-store/src/library.rs` | The contact groups: `create_group`, `update_group`, `list_group_members`, `set_group_members` |
 | `crates/nm-daemon/src/extract.rs` | `attachment_text`: pages of the text of an attachment, the last four texts read kept |
-| `apps/NiceMailer/Sources/NiceMailer/AgentSetup.swift` | The menu "AI Agents" |
+| `apps/NiceMailer/Sources/NiceMailer/AgentSetup.swift` | The helper run by the app: connect, disconnect, the state of Claude Desktop's entry; the menu "AI Agents" |
+| `apps/NiceMailer/Sources/NiceMailer/Preferences/AgentsPane.swift` | Settings > AI Agents |
+| `crates/nm-store/src/protected.rs` | The protected settings: their catalog, reading, the change by the app |
 
 ## Tests
 
@@ -186,3 +199,6 @@ A refusal says what to do instead ("the draft is in Drafts, where the user can r
 | `crates/nm-mcp/src/*.rs` (unit) | Dates both ways, reductions, folders and filters, argument refusals, tool definitions, the quote line, Claude Desktop's file (missing, other servers kept, moved app repaired, unreadable file never overwritten, no Claude Desktop) |
 | `apps/NiceMailer/Tests/NiceMailerTests/AgentSetupTests.swift` | The command for Claude Code (shell quoting), the configuration block, the helper's outcome, the arguments it is run with |
 | `apps/NiceMailer/UITests/agents.uiscript` | The menu "AI Agents" in the app, with the real helper and a Claude Desktop file of the scenario |
+| `apps/NiceMailer/UITests/preferences-agents.uiscript` | Settings > AI Agents: connect and disconnect Claude Desktop, the copies, the right to file kept by the core, the History of the agents |
+| `apps/NiceMailer/Tests/NiceMailerTests/AgentsSettingsTests.swift` | The right read and changed through the core, a refusal, an older core |
+| `crates/nm-daemon/tests/config_rpc.rs` (`only_the_app_changes_the_protected_settings`) | The app changes a protected setting; the CLI and the agent are refused; every client reads it; announced and journaled once |

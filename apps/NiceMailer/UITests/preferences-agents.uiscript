@@ -1,0 +1,49 @@
+# The AI Agents tab of the Preferences (docs/mcp.md, "In the app";
+# specifications/mcp.md, section 9): Claude Desktop's entry and its state,
+# the command and the block for the other clients, the right to file mail
+# (a protected setting, changed through the core and kept in the database,
+# configuration.md, section 7), and the History of the agents. Claude
+# Desktop's configuration is a file of the scenario's data directory, and
+# the copies go to the scenario's own pasteboard, never the user's.
+
+preferences agents
+expect prefs_tab = agents
+expect agents_desktop = absent
+expect agents_filing = false
+snap preferences-agents
+
+# Claude Desktop: connected, then disconnected; the file follows.
+click prefs:agents-desktop-connect
+expect agents_desktop = configured
+expect agents_message ~ restart Claude Desktop
+expect claude_desktop_entry ~ nicemailer-mcp
+click prefs:agents-desktop-disconnect
+expect agents_desktop = absent
+expect agents_message ~ disconnected
+expect claude_desktop_entry =
+
+# The other clients.
+click prefs:agents-claude-code
+expect agents_message ~ paste it in a terminal
+expect pasteboard ~ claude mcp add --scope user nicemailer -- /
+click prefs:agents-config
+expect agents_message ~ Configuration copied
+expect pasteboard ~ "command"
+
+# The right to file mail: given, kept by the core (read again on a new
+# opening of the tab), taken back.
+click prefs:agents-filing
+expect agents_filing = true
+expect agents_error =
+preferences close
+preferences agents
+expect agents_filing = true
+click prefs:agents-filing
+expect agents_filing = false
+
+# What the agents did: the History of the main window, filtered on them.
+click prefs:agents-history
+preferences close
+expect screen = history
+expect history_source = agent
+expect history_source_chip = AI agent

@@ -363,6 +363,19 @@ struct ConfigStatusView: Decodable {
     /// English unless the file names them. Absent from an older core (nil:
     /// the English names of `Role.names`).
     var folderNames: [String: String]? = nil
+    /// The protected settings (`configuration.md`, section 7), from the
+    /// database. Absent from an older core (nil: every right off).
+    var protected: ProtectedSettings? = nil
+}
+
+/// The protected settings: the rights of AI agents, changed by the app
+/// only (`set_protected_setting`), in Settings > AI Agents.
+struct ProtectedSettings: Decodable, Equatable {
+    struct MCP: Decodable, Equatable {
+        /// `mcp.allow_filing`: an agent may move, mark, flag, tag and undo.
+        var allowFiling: Bool
+    }
+    var mcp: MCP
 }
 
 /// `[unsubscribe]` of `config.toml` (`ui.md`, "Désabonnement").

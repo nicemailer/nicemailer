@@ -2592,8 +2592,28 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             let p: nm_api::ConfigSetComposeFormatParams = params(req.params)?;
             to_value(config_set_compose_format(core, p).await?)
         }
+        method::SET_PROTECTED_SETTING => {
+            // `configuration.md`, section 7: the app only (`rights.rs`
+            // refused the others; this is the second lock). The clients
+            // read the settings again on `ConfigChanged`, as for the files.
+            let p: nm_api::SetProtectedSettingParams = params(req.params)?;
+            rights::app(source)?;
+            let key = p.key.clone();
+            let (changed, now) = with_store(core, move |s| {
+                let changed = s.set_protected_setting(&p.key, &p.value, source)?;
+                Ok((changed, s.protected_settings()?))
+            })
+            .await?;
+            if changed {
+                core.events.lock().unwrap().push(Event::ConfigChanged { keys: vec![key] });
+            }
+            to_value(now)
+        }
         method::CONFIG_STATUS => {
             let as_of = as_of();
+            // The protected settings are in the database (`protected.rs`),
+            // read first, without the engine's lock held.
+            let protected = with_reader(core, |s| s.protected_settings()).await?;
             let engine = core.engine.lock().unwrap();
             to_value(ConfigStatus {
                 path: engine.path().display().to_string(),
@@ -2615,6 +2635,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                     response_chars: engine.config().mcp.response_chars,
                 },
                 unsubscribe: nm_api::UnsubscribeConfig { in_banned: engine.config().unsubscribe.in_banned },
+                protected,
                 folder_names: engine.config().folder_names.to_map(),
                 as_of,
             })

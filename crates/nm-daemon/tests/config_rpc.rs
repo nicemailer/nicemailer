@@ -343,3 +343,43 @@ fn a_password_saved_by_the_cli_goes_to_the_keychain() {
     assert!(history.contains("set_password"), "{history}");
     assert!(!history.contains("nicemailer\""), "the password is not in the history");
 }
+
+/// The protected settings (`configuration.md`, section 7; `mcp.md`,
+/// section 12): every client reads them in `config_status`, off by
+/// default; only the app changes them, the CLI and the agent are refused;
+/// a change is announced by `ConfigChanged` and written in the history,
+/// once (the same value again changes nothing).
+#[test]
+fn only_the_app_changes_the_protected_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = start(dir.path());
+    let mut app = Client::connect_as(dir.path(), "app");
+    let mut cli = Client::connect_as(dir.path(), "cli");
+    let mut agent = Client::connect_as(dir.path(), "mcp");
+    for c in [&mut app, &mut cli, &mut agent] {
+        assert_eq!(c.call("config_status", json!({})).unwrap()["protected"], json!({"mcp": {"allow_filing": false}}));
+    }
+    // The CLI and the agent are refused, with their reason.
+    let e = cli.call("set_protected_setting", json!({"key": "mcp.allow_filing", "value": true})).unwrap_err();
+    assert_eq!((e["code"].as_i64(), e["data"]["reason"].as_str()), (Some(1007), Some("protected_by_app")), "{e}");
+    let e = agent.call("set_protected_setting", json!({"key": "mcp.allow_filing", "value": true})).unwrap_err();
+    assert_eq!((e["code"].as_i64(), e["data"]["reason"].as_str()), (Some(1007), Some("agent_cannot_change_rights")), "{e}");
+    // The app: a key unknown, a value of the wrong kind, refused.
+    let e = app.call("set_protected_setting", json!({"key": "mcp.allow_sending", "value": true})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "protected_setting_unknown", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("mcp.allow_filing"), "the keys there are: {e}");
+    let e = app.call("set_protected_setting", json!({"key": "mcp.allow_filing", "value": "yes"})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "protected_setting_value", "{e}");
+    // Changed: answered, announced, read by the others.
+    cli.call("subscribe", json!({})).unwrap();
+    let now = app.call("set_protected_setting", json!({"key": "mcp.allow_filing", "value": true})).unwrap();
+    assert_eq!(now, json!({"mcp": {"allow_filing": true}}));
+    assert_eq!(cli.event("ConfigChanged", 15)["keys"], json!(["mcp.allow_filing"]));
+    assert_eq!(agent.call("config_status", json!({})).unwrap()["protected"]["mcp"]["allow_filing"], true);
+    // The same value: nothing written.
+    app.call("set_protected_setting", json!({"key": "mcp.allow_filing", "value": true})).unwrap();
+    let history = app.call("list_history", json!({"sources": ["app"]})).unwrap();
+    let lines: Vec<&Value> = history["items"].as_array().unwrap().iter().filter(|h| h["entity"] == "config").collect();
+    assert_eq!(lines.len(), 1, "{history}");
+    assert_eq!(lines[0]["detail"], json!({"key": "mcp.allow_filing", "before": false, "after": true, "protected": true}));
+}

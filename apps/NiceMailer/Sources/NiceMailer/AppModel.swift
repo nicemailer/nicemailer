@@ -293,6 +293,10 @@ final class AppModel {
     /// first list is shown, so that WebKit's start does not slow the
     /// launch down, or at the first reply opened before that.
     @ObservationIgnored var makeEditor: (() -> MailTextEditor)?
+    /// Shows the History filtered on AI agents, in the main window (the
+    /// window sets it at launch): Settings > AI Agents, "Show What Agents
+    /// Did" (`mcp.md`, section 9).
+    @ObservationIgnored var showAgentHistory: (() -> Void)?
 
     /// The editor, made now if it was not yet (`makeEditor`).
     func ensureEditor() {

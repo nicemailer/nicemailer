@@ -197,6 +197,19 @@ struct HistoryScreenTests {
         #expect(controller.historySourceChip == L("AI agent"))
     }
 
+    /// Settings > AI Agents, "Show What Agents Did" (`mcp.md`, section 9):
+    /// the History, from its top, filtered on the agents, the chip saying so.
+    @Test func theSettingsShowWhatAgentsDid() async {
+        let (controller, _, core) = await screen()
+        controller.screenIndex = 2
+        controller.showAgentHistory()
+        #expect(controller.screen == .history)
+        #expect(controller.screenIndex == 0)
+        #expect(controller.historySource == .agent)
+        #expect(controller.historySourceChip == L("AI agent"))
+        #expect(await eventually { core.calls("list_history_groups").last?["sources"] as? [String] == ["mcp"] })
+    }
+
     @Test func theTerminalIsTheCLIAndTheTUI() async {
         let (controller, _, core) = await screen()
         press(controller, "f")

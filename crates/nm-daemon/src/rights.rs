@@ -20,8 +20,12 @@
 //! in `hello`. That is why sending by an agent (phase 3 of `mcp.md`) is
 //! for release builds only.
 //!
-//! The update of NiceMailer (`prepare_update`, `cancel_update`) is reserved
-//! to the app, which Sparkle updates (`mise-a-jour.md`, section 3).
+//! Some methods are reserved to NiceMailer.app ([`APP_ONLY`]): the update
+//! of NiceMailer (`prepare_update`, `cancel_update`), which Sparkle
+//! installs (`mise-a-jour.md`, section 3), and the protected settings
+//! (`set_protected_setting`, `configuration.md`, section 7), the rights of
+//! AI agents, which neither an agent nor a script calling the CLI may
+//! give.
 //!
 //! Finer rules live with the methods they limit: an agent changes only its
 //! own drafts (`drafts.rs`, `writer`), never saves a password
@@ -128,18 +132,31 @@ pub(crate) fn check(source: Source, method: &str) -> Result<(), RpcError> {
     match source {
         Source::Mcp if !MCP_ALLOWED.contains(&method) => Err(RpcError::new(error_code::FORBIDDEN, refusal(method))),
         _ if !is_human(source) && PEOPLE_ONLY.contains(&method) => Err(RpcError::new(error_code::FORBIDDEN, reason::RESERVED_TO_PEOPLE)),
+        // The protected settings are the app's: a script given the CLI
+        // (or an agent with a terminal) must not grant an agent the right
+        // to file mail (`configuration.md`, section 7).
+        _ if source != Source::App && method == method::SET_PROTECTED_SETTING => {
+            Err(RpcError::new(error_code::FORBIDDEN, reason::PROTECTED_BY_APP))
+        }
         // The update of NiceMailer is the app's: it is the one Sparkle
         // replaces (`mise-a-jour.md`, section 3). Another client that put
         // the core in maintenance would only lock everyone out.
-        Source::Cli | Source::Tui | Source::Web if UPDATE_METHODS.contains(&method) => {
+        _ if source != Source::App && APP_ONLY.contains(&method) => {
             Err(RpcError::new(error_code::FORBIDDEN, reason::RESERVED_TO_APP.with("method", method)))
         }
         _ => Ok(()),
     }
 }
 
-/// The methods of the update (`update.rs`), reserved to the app.
-const UPDATE_METHODS: &[&str] = &[method::PREPARE_UPDATE, method::CANCEL_UPDATE];
+/// The methods reserved to NiceMailer.app: the update (`update.rs`) and
+/// the protected settings.
+pub(crate) const APP_ONLY: &[&str] = &[method::PREPARE_UPDATE, method::CANCEL_UPDATE, method::SET_PROTECTED_SETTING];
+
+/// `Ok` for the app, the refusal otherwise: the second lock of the
+/// handlers of [`APP_ONLY`], as [`human`] is for [`PEOPLE_ONLY`].
+pub(crate) fn app(source: Source) -> Result<(), RpcError> {
+    if source == Source::App { Ok(()) } else { Err(RpcError::new(error_code::FORBIDDEN, reason::PROTECTED_BY_APP)) }
+}
 
 /// Why an agent is refused, its English sentence written for the agent to
 /// act on or to tell the user: what it may do instead, where a right is
@@ -157,6 +174,7 @@ fn refusal(m: &str) -> nm_api::Why {
         method::UNSUBSCRIBE => reason::AGENT_CANNOT_UNSUBSCRIBE.into(),
         method::SET_PASSWORD => reason::AGENT_CANNOT_SET_PASSWORD.into(),
         method::SET_AI_KEY => reason::AGENT_CANNOT_SET_AI_KEY.into(),
+        method::SET_PROTECTED_SETTING => reason::AGENT_CANNOT_CHANGE_RIGHTS.into(),
         _ => reason::AGENT_NOT_ALLOWED.with("method", m),
     }
 }
@@ -201,10 +219,10 @@ mod tests {
                 }
             }
             // The app may call everything; the CLI and the TUI everything
-            // but the update.
+            // but what is the app's (`APP_ONLY`).
             assert!(check(Source::App, m).is_ok(), "{m} refused to the app");
             for source in [Source::Cli, Source::Tui] {
-                assert_eq!(check(source, m).is_ok(), !UPDATE_METHODS.contains(&m.as_str()), "{m} for {source:?}");
+                assert_eq!(check(source, m).is_ok(), !APP_ONLY.contains(&m.as_str()), "{m} for {source:?}");
             }
         }
         // Every method of the list exists: a typo would open nothing and
@@ -223,7 +241,7 @@ mod tests {
             if SESSION.contains(&m) {
                 continue;
             }
-            let update = UPDATE_METHODS.contains(&m);
+            let update = APP_ONLY.contains(&m);
             let people = PEOPLE_ONLY.contains(&m);
             let expected = [
                 (Source::App, true),
@@ -275,8 +293,8 @@ mod tests {
     }
 
     #[test]
-    fn only_the_app_prepares_or_cancels_an_update() {
-        for m in UPDATE_METHODS {
+    fn only_the_app_updates_and_changes_protected_settings() {
+        for m in APP_ONLY {
             assert!(check(Source::App, m).is_ok());
             for source in [Source::Cli, Source::Tui, Source::Web, Source::Mcp] {
                 assert_eq!(check(source, m).unwrap_err().code, error_code::FORBIDDEN, "{m} for {source:?}");

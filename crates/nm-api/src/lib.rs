@@ -148,6 +148,11 @@ pub mod method {
     /// State of `config.toml` and `accounts.toml`: paths, error refusing
     /// them, warnings (`ConfigStatus`).
     pub const CONFIG_STATUS: &str = "config_status";
+    /// Changes a protected setting (`configuration.md`, section 7): the
+    /// rights of AI agents, kept in the database rather than in a file an
+    /// agent could write. NiceMailer.app only; every client reads them in
+    /// `config_status` (`ProtectedSettings`).
+    pub const SET_PROTECTED_SETTING: &str = "set_protected_setting";
     /// The keys of the app: the defaults with `keymap.toml` applied, by
     /// context and by menu, and why the file is refused (`KeymapView`,
     /// `raccourcis.md`).
@@ -492,6 +497,13 @@ pub mod reason {
         RESERVED_TO_PEOPLE = "reserved_to_people": "only the app, the TUI and the CLI can do this";
         /// Reserved to NiceMailer.app, which installs the updates.
         RESERVED_TO_APP = "reserved_to_app": "{method} is reserved to NiceMailer.app, which installs the updates";
+        /// A protected setting changed by another client than the app
+        /// (`configuration.md`, section 7).
+        PROTECTED_BY_APP = "protected_by_app": "the protected settings are changed in the Settings of NiceMailer.app only";
+        /// A key that is not a protected setting.
+        PROTECTED_SETTING_UNKNOWN = "protected_setting_unknown": "{key} is not a protected setting (they are: {keys})";
+        /// A protected setting given a value of the wrong kind.
+        PROTECTED_SETTING_VALUE = "protected_setting_value": "{key} takes true or false";
         /// An AI agent may not send mail yet.
         AGENT_CANNOT_SEND = "agent_cannot_send": "AI agents cannot send mail yet: the draft is in Drafts, where the user can review and send it from NiceMailer";
         /// An AI agent may not file mail yet.
@@ -502,6 +514,8 @@ pub mod reason {
         AGENT_CANNOT_SET_PASSWORD = "agent_cannot_set_password": "passwords are given in NiceMailer only";
         /// An agent tried to give an API key.
         AGENT_CANNOT_SET_AI_KEY = "agent_cannot_set_ai_key": "API keys are given in NiceMailer only";
+        /// An agent tried to change its own rights.
+        AGENT_CANNOT_CHANGE_RIGHTS = "agent_cannot_change_rights": "the rights of AI agents are given by the user, in the Settings of NiceMailer";
         /// Any other method an AI agent may not call.
         AGENT_NOT_ALLOWED = "agent_not_allowed": "{method} is not available to AI agents";
         /// An AI agent may not change a draft the user wrote.
@@ -3964,6 +3978,11 @@ pub struct ConfigStatus {
     /// absent, for a client reading an older core.
     #[serde(default)]
     pub unsubscribe: UnsubscribeConfig,
+    /// The protected settings (`configuration.md`, section 7), from the
+    /// database, not the files: what every client reads; only the app
+    /// changes them (`set_protected_setting`). All off from an older core.
+    #[serde(default)]
+    pub protected: ProtectedSettings,
     /// `[folder_names]`: the name the app shows for each folder of the
     /// workflow, by role id (`inbox`, `waiting`…), and for the virtual
     /// folders of the app (`work`, `all_mail`, `everything`): always these
@@ -3986,6 +4005,36 @@ pub struct McpConfig {
     pub message_chars: u64,
     /// Characters of the text of a whole answer.
     pub response_chars: u64,
+}
+
+/// The protected settings (`configuration.md`, section 7): the rights of AI
+/// agents, which a file would let an agent give itself. In `config_status`
+/// for every client; changed by `set_protected_setting`, from the app only.
+///
+/// JSON: `{"mcp": {"allow_filing": false}}`, one object per section as in
+/// `config.toml`, so that the key `mcp.allow_filing` reads the same here,
+/// in `set_protected_setting` and in the history.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtectedSettings {
+    #[serde(default)]
+    pub mcp: ProtectedMcp,
+}
+
+/// The protected settings of the AI agents (`mcp.md`, section 4, "Droits").
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtectedMcp {
+    /// `mcp.allow_filing`: an agent may file mail (move, mark, flag, tag,
+    /// undo; `mcp.md`, section 5, "Rangement"). Off by default.
+    #[serde(default)]
+    pub allow_filing: bool,
+}
+
+/// `set_protected_setting`: a key (`mcp.allow_filing`) and its new value.
+/// Answers the protected settings as they now are (`ProtectedSettings`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetProtectedSettingParams {
+    pub key: String,
+    pub value: serde_json::Value,
 }
 
 impl Default for McpConfig {

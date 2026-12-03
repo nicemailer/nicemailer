@@ -184,7 +184,7 @@ enum UIScript {
         model.chooseFiles = { UIScript.chosenFiles }
         // ⌘V reads a private pasteboard filled by `clipboard`: the user's
         // clipboard is never read nor overwritten.
-        controller.pasteboard = NSPasteboard(name: NSPasteboard.Name("NiceMailer-UIScript-\(ProcessInfo.processInfo.processIdentifier)"))
+        controller.pasteboard = UIScript.privatePasteboard
         // Full screen would take the user's screen: only counted.
         controller.toggleFullScreen = { fullScreenToggles += 1 }
         // Switching the mailbox would write the user's choice file and
@@ -227,6 +227,21 @@ enum UIScript {
     static func preferencesAIOpened(_ s: AISettings) {
         guard isActive else { return }
         preferencesAI = s
+    }
+
+    /// The pasteboard of a scenario: its own, never the user's (the state
+    /// `pasteboard` reads it). The main window and the Settings share it.
+    static var privatePasteboard: NSPasteboard {
+        NSPasteboard(name: NSPasteboard.Name("NiceMailer-UIScript-\(ProcessInfo.processInfo.processIdentifier)"))
+    }
+
+    /// The model of the AI Agents tab, once it appeared.
+    static private(set) weak var preferencesAgents: AgentsSettings?
+
+    /// Called by `AgentsPane` when it appears.
+    static func preferencesAgentsOpened(_ s: AgentsSettings) {
+        guard isActive else { return }
+        preferencesAgents = s
     }
 
     /// The organizing of an account only looked at, once asked for.
@@ -600,7 +615,8 @@ private final class Runner {
             await model.makeDefaultMailApp()
         case "preferences":
             // `preferences` opens them, `preferences close` closes them,
-            // `preferences ai` opens them on the AI tab (or goes to it).
+            // `preferences ai` opens them on the AI tab (or goes to it),
+            // `preferences agents` on the AI Agents tab.
             if arg == "close" {
                 UIScript.closePreferences()
             } else if arg == "ai" {
@@ -608,6 +624,12 @@ private final class Runner {
                 UIScript.openPreferences()
                 if !(await waitUntil(seconds: 5, { UIScript.preferencesAI?.loaded == true })) {
                     fail(lineNumber, line, "the Preferences did not load the AI settings")
+                }
+            } else if arg == "agents" {
+                model.preferencesTab = .agents
+                UIScript.openPreferences()
+                if !(await waitUntil(seconds: 10, { UIScript.preferencesAgents?.loaded == true })) {
+                    fail(lineNumber, line, "the Preferences did not load the AI Agents tab")
                 }
             } else {
                 model.preferencesTab = .accounts
@@ -1882,7 +1904,7 @@ private final class Runner {
             "editor_messages": (m.editor as? EditorBridge).map { $0.received.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",") } ?? "",
             "editor_in_window": "\(controller.editorView.window != nil)",
         ]
-        return main.merging(preferencesState()) { $1 }.merging(aiPreferencesState()) { $1 }
+        return main.merging(preferencesState()) { $1 }.merging(aiPreferencesState()) { $1 }.merging(agentsPreferencesState()) { $1 }
     }
 
     /// `title_controls_order`: the controls of the title line shown, from
@@ -1910,6 +1932,35 @@ private final class Runner {
     private static let titleControlName = ["folder_name": "folder", "show_all": "show_all", "pixels": "pixels",
         "unsubscribed": "unsubscribed", "reply_all": "reply_all", "reply_sender": "reply_sender",
         "forward": "forward", "unsubscribe": "unsubscribe", "flag": "flag", "text_or_html": "format"]
+
+    /// The tab of the Preferences shown, as `prefs_tab` says it.
+    var prefsTab: String {
+        switch model.preferencesTab {
+        case .accounts: "accounts"
+        case .ai: "ai"
+        case .agents: "agents"
+        }
+    }
+
+    /// The AI Agents tab's state (`UITests/README.md`): empty until it
+    /// appeared.
+    func agentsPreferencesState() -> [String: String] {
+        guard let a = UIScript.preferencesAgents, a.loaded else { return [:] }
+        let desktop: String = switch a.desktop {
+        case .none: ""
+        case .absent: "absent"
+        case .configured: "configured"
+        case .elsewhere(let path): "elsewhere: \(path)"
+        case .failed(let reason): "failed: \(reason)"
+        }
+        return [
+            "prefs_tab": prefsTab,
+            "agents_desktop": desktop,
+            "agents_filing": a.allowFiling.map { $0 ? "true" : "false" } ?? "",
+            "agents_message": a.message ?? "",
+            "agents_error": a.error ?? "",
+        ]
+    }
 
     /// The AI tab's state (`UITests/README.md`): empty until it appeared.
     func aiPreferencesState() -> [String: String] {
@@ -1946,7 +1997,7 @@ private final class Runner {
             "ai_prompts_files": ai.openedPromptsFolder.map { dir in
                 ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix(".toml") }.sorted().joined(separator: ",")
             } ?? "",
-            "prefs_tab": model.preferencesTab == .ai ? "ai" : "accounts",
+            "prefs_tab": prefsTab,
         ]
     }
 

@@ -5,7 +5,8 @@ import Foundation
 /// (`specifications/mcp.md`, section 3, "Installation"; `docs/mcp.md`).
 ///
 /// The MCP server is the helper `Contents/Helpers/nicemailer-mcp` of the
-/// bundle. Three gestures, in the app menu "AI Agents":
+/// bundle. Three gestures, in Settings > AI Agents (`AgentsPane`), and in
+/// the app menu "AI Agents" as a shortcut:
 ///
 /// - "Connect to Claude Desktop" writes the entry `nicemailer` into Claude
 ///   Desktop's configuration. The helper does it
@@ -75,8 +76,52 @@ struct AgentSetup {
     /// What the helper did with Claude Desktop's configuration.
     enum Outcome: Equatable {
         case added, updated, unchanged, notInstalled
+        /// `remove`: the entry taken out of the file.
+        case removed
         /// The helper's message: a file it cannot read, no Claude Desktop.
         case failed(String)
+    }
+
+    /// NiceMailer's entry in Claude Desktop's configuration, as the helper
+    /// finds it (`claude-desktop status --json`; `nm-mcp/src/install.rs`,
+    /// `Status`): what Settings > AI Agents says (`mcp.md`, section 9,
+    /// "configurée, à réparer").
+    enum DesktopState: Equatable {
+        /// No file, or no entry `nicemailer`.
+        case absent
+        /// The entry runs this app's helper.
+        case configured
+        /// The entry runs another binary (the path): the app was moved, or
+        /// another copy of NiceMailer set it. Connecting repairs it.
+        case elsewhere(String)
+        /// The file cannot be read (the helper's message): never written.
+        case failed(String)
+    }
+
+    /// The state from the helper's JSON line (`{"outcome": "configured",
+    /// "message": …}`; for `elsewhere`, the message ends with the binary).
+    static func desktopState(fromJSON data: Data) -> DesktopState {
+        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return .failed(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        let message = o["message"] as? String ?? ""
+        switch o["outcome"] as? String {
+        case "absent": return .absent
+        case "configured": return .configured
+        // "NiceMailer's entry in <file> runs another binary: <path>".
+        case "elsewhere": return .elsewhere(message.components(separatedBy: "runs another binary: ").last ?? message)
+        default: return .failed(message)
+        }
+    }
+
+    /// What Settings says of the state.
+    static func describe(_ state: DesktopState) -> String {
+        switch state {
+        case .absent: return L("Not connected")
+        case .configured: return L("Connected")
+        case .elsewhere(let path): return L("Connected to another copy of NiceMailer (%@): connect again to use this one", path)
+        case .failed(let reason): return L("Claude Desktop's settings cannot be read: %@", reason)
+        }
     }
 
     /// The outcome from the helper's JSON line
@@ -90,6 +135,9 @@ struct AgentSetup {
         case "updated": return .updated
         case "unchanged": return .unchanged
         case "not_installed": return .notInstalled
+        case "removed": return .removed
+        // `remove` without an entry: nothing was there to take out.
+        case "absent": return .notInstalled
         default: return .failed(o["message"] as? String ?? "")
         }
     }
@@ -100,6 +148,7 @@ struct AgentSetup {
         case .added, .updated: return L("NiceMailer is connected to Claude Desktop: restart Claude Desktop to use it")
         case .unchanged: return L("NiceMailer is already connected to Claude Desktop")
         case .notInstalled: return ""
+        case .removed: return L("NiceMailer is disconnected from Claude Desktop: restart Claude Desktop")
         case .failed(let reason): return L("Claude Desktop could not be connected: %@", reason)
         }
     }
@@ -112,6 +161,38 @@ struct AgentSetup {
     func connectClaudeDesktop(repair: Bool) async -> Outcome {
         var args = ["claude-desktop", "install", "--json"]
         if repair { args.append("--repair") }
+        switch await run(args) {
+        case .success(let data): return AgentSetup.outcome(fromJSON: data)
+        case .failure(let e): return .failed(e.message)
+        }
+    }
+
+    /// Runs `nicemailer-mcp claude-desktop remove --json`: Settings'
+    /// "Disconnect".
+    func disconnectClaudeDesktop() async -> Outcome {
+        switch await run(["claude-desktop", "remove", "--json"]) {
+        case .success(let data): return AgentSetup.outcome(fromJSON: data)
+        case .failure(let e): return .failed(e.message)
+        }
+    }
+
+    /// Runs `nicemailer-mcp claude-desktop status --json`.
+    func claudeDesktopState() async -> DesktopState {
+        switch await run(["claude-desktop", "status", "--json"]) {
+        case .success(let data): return AgentSetup.desktopState(fromJSON: data)
+        case .failure(let e): return .failed(e.message)
+        }
+    }
+
+    /// Why the helper could not be started.
+    struct RunError: Error {
+        let message: String
+    }
+
+    /// Runs the helper with `args` (and the scenario's configuration file,
+    /// in UI script mode), and returns what it printed.
+    private func run(_ arguments: [String]) async -> Result<Data, RunError> {
+        var args = arguments
         if let c = desktopConfig { args += ["--config", c.path] }
         let helper = self.helper
         return await withCheckedContinuation { continuation in
@@ -125,12 +206,12 @@ struct AgentSetup {
                 do {
                     try p.run()
                 } catch {
-                    continuation.resume(returning: .failed(error.localizedDescription))
+                    continuation.resume(returning: .failure(RunError(message: error.localizedDescription)))
                     return
                 }
                 let data = out.fileHandleForReading.readDataToEndOfFile()
                 p.waitUntilExit()
-                continuation.resume(returning: AgentSetup.outcome(fromJSON: data))
+                continuation.resume(returning: .success(data))
             }
         }
     }

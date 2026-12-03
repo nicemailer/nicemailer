@@ -4,10 +4,12 @@ import SwiftUI
 enum PreferencesTab: Hashable {
     case accounts
     case ai
+    case agents
 }
 
 /// The Preferences window (the app menu's "Settings…", ⌘,): the accounts
-/// (`docs/accounts.md`, "In the app") and the AI (`docs/ai.md`, "Settings").
+/// (`docs/accounts.md`, "In the app"), the AI (`docs/ai.md`, "Settings")
+/// and the AI agents (`docs/mcp.md`, "In the app").
 ///
 /// Its controls are the Mac's standard ones in either theme: a window of
 /// settings is not a place for the geek theme's keys.
@@ -36,6 +38,10 @@ struct PreferencesView: View {
                         .navigationTitle(L("AI"))
                         .tabItem { Label(L("AI"), systemImage: "sparkles") }
                         .tag(PreferencesTab.ai)
+                    AgentsPane(client: core)
+                        .navigationTitle(L("AI Agents"))
+                        .tabItem { Label(L("AI Agents"), systemImage: "point.3.connected.trianglepath.dotted") }
+                        .tag(PreferencesTab.agents)
                 }
                 // A new connection (the core restarted) makes new panes:
                 // the old ones would keep calling a closed socket. The

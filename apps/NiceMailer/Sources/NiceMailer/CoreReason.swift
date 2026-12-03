@@ -44,6 +44,13 @@ enum CoreReason {
         // (`mcp.md`, section 5, "Groupes"): the app does neither yet.
         "group_color_invalid",
         "too_many_members",
+        // The protected settings (`configuration.md`, section 7): refused to
+        // the other clients and to agents, never to the app, which sends
+        // only the keys and values of its own switch.
+        "protected_by_app",
+        "protected_setting_unknown",
+        "protected_setting_value",
+        "agent_cannot_change_rights",
     ]
 
     static let log = Logger(subsystem: "eu.nicemailer.app", category: "core-reason")

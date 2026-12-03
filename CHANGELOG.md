@@ -17,6 +17,7 @@ How to write it:
 ### Added
 
 - **AI agents:** An agent connected by MCP (Claude Desktop, Claude Code) can keep your contact groups: create one, rename it, change its colour or place, add and remove people (by address or by conversation), list its members and the conversations of its members. It cannot delete a group, and its changes are in the History.
+- **AI agents:** Settings has an AI Agents tab: connect Claude Desktop or disconnect it, see whether it is connected (or still points to an old copy of NiceMailer), copy the command for Claude Code or the configuration for another client, and open the History of what agents did. From the terminal, `nicemailer config protected` shows the rights of the agents, which only the app changes.
 - **AI agents:** What an agent does to its drafts is in the History: each draft it creates, changes or discards, with the recipients and the files it attached (never the text), so you can check whom it prepared to write to.
 
 ## 0.3.3 — 2026-12-03

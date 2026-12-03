@@ -20,7 +20,7 @@ When adding a method, declare it in `nm_api::method` with its comment and add it
 
 ## What each client may call
 
-The core checks the source a client declared in `hello` before running a method (`crates/nm-daemon/src/rights.rs`). The app, the CLI and the TUI may call every method (sending is reserved to them), except the update's (`prepare_update`, `cancel_update`), reserved to the app. An AI agent, the source `mcp` (`nicemailer-mcp`, `mcp.md`), gets only an allowlist: the reading methods its tools use, `config_status`, and the draft methods, on its own drafts only (`created_by = 'mcp'`); every other method is refused with `FORBIDDEN` (1007), and a method added to the contract stays refused to agents until it is added to that list. The source is declared, not yet checked against the client's signature (`specifications/architecture.md`, section 9).
+The core checks the source of a client before running a method (`crates/nm-daemon/src/rights.rs`). The app, the CLI and the TUI may call every method (sending is reserved to them), except those reserved to the app: the update's (`prepare_update`, `cancel_update`) and `set_protected_setting`. An AI agent, the source `mcp` (`nicemailer-mcp`, `mcp.md`), gets only an allowlist: the reading methods its tools use, `config_status`, and the draft methods, on its own drafts only (`created_by = 'mcp'`); every other method is refused with `FORBIDDEN` (1007), and a method added to the contract stays refused to agents until it is added to that list. The source comes from the client's code signature, checked by the core at the connection (`crates/nm-daemon/src/signing.rs`); only a development build takes the source the client declares in `hello` (`specifications/architecture.md`, section 9).
 
 ## Calling any method from the CLI
 
@@ -108,7 +108,8 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | Method | What it does | CLI |
 | --- | --- | --- |
 | `list_accounts` | Every account (IMAP and archive) with its state, in display order, whether it is only looked at (`read_only`), whether it is declared in `accounts.toml` (`in_config`, true even when inactive), whether its Sent correspondents have already been accepted (`correspondents_accepted`), and how the core signs in to it (`auth`: `password` or `oauth2`; absent for an archive or an account no longer in `accounts.toml`). | `nicemailer accounts` |
-| `config_status` | The state of `config.toml` and `accounts.toml`: paths, the error that makes the core refuse them, warnings, and the settings the clients apply themselves (`ui`, `mcp`, `unsubscribe`, and `folder_names`, the names the app shows for the folders). | — (`nicemailer config check` checks the files itself, without the core.) |
+| `config_status` | The state of `config.toml` and `accounts.toml`: paths, the error that makes the core refuse them, warnings, and the settings the clients apply themselves (`ui`, `mcp`, `unsubscribe`, and `folder_names`, the names the app shows for the folders), and `protected`, the protected settings, from the database (`{"mcp": {"allow_filing": false}}`; `specifications/configuration.md`, section 7). | `nicemailer config protected` (`nicemailer config check` checks the files itself, without the core.) |
+| `set_protected_setting` | Changes a protected setting: `key` (`mcp.allow_filing`, whether an AI agent may file mail) and `value` (`true` or `false`). **NiceMailer.app only**: another client gets `FORBIDDEN` with `protected_by_app`, an agent `agent_cannot_change_rights`. Kept in the table `protected_setting`, not in a file, so that an agent able to write files cannot give itself the right. The change and its history line (entity `config`, `{"key", "before", "after", "protected": true}`) are one transaction; the same value writes nothing. Answers the protected settings as they are; `ConfigChanged` names the key. Refuses a key unknown (`protected_setting_unknown`, with the keys there are) and a value that is not a boolean (`protected_setting_value`). | — (Settings > AI Agents of the app) |
 | `keymap_get` | The keys of the app: the defaults with `keymap.toml` applied, by context and by menu, each key in its canonical spelling; the error that makes the core refuse the file (the previous keys then stay), and warnings. `KeymapChanged` says when to read it again (`keymap.md`). | — (`nicemailer keymap check` and `show` read the file themselves, without the core.) |
 | `theme_get` | The theme in effect, resolved: `ui.theme` of `config.toml`, its file of `themes/` and those it extends laid over a built-in theme; every key with its value (colors as light/dark pairs or colors of the system), the chain of inheritance, the error of a refused file (its last valid version then applies), and warnings, contrast included. `ThemeChanged` says when to read it again (`themes.md`). | — (`nicemailer theme show` and `check` read the files themselves, without the core.) |
 | `theme_list` | The themes that can be chosen: the built-in ones (marked when a file modifies them), then the files of `themes/`, each with its parent and the error that makes it unusable. | — (`nicemailer theme list` reads the folder itself.) |
@@ -232,11 +233,15 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `protocol_version` | `version`, `expected` | protocol {version} is not supported (expected {expected}) |
 | `reserved_to_people` | — | only the app, the TUI and the CLI can do this |
 | `reserved_to_app` | `method` | {method} is reserved to NiceMailer.app, which installs the updates |
+| `protected_by_app` | — | the protected settings are changed in the Settings of NiceMailer.app only |
+| `protected_setting_unknown` | `key`, `keys` | {key} is not a protected setting (they are: {keys}) |
+| `protected_setting_value` | `key` | {key} takes true or false |
 | `agent_cannot_send` | — | AI agents cannot send mail yet: the draft is in Drafts, where the user can review and send it from NiceMailer |
 | `agent_cannot_file` | — | AI agents cannot file mail yet (move, mark, flag, tag, give a private title): ask the user to do it in NiceMailer |
 | `agent_cannot_unsubscribe` | — | unsubscribing sends a request to an address the sender chose, which confirms the mail was read: only the user can do it, in NiceMailer |
 | `agent_cannot_set_password` | — | passwords are given in NiceMailer only |
 | `agent_cannot_set_ai_key` | — | API keys are given in NiceMailer only |
+| `agent_cannot_change_rights` | — | the rights of AI agents are given by the user, in the Settings of NiceMailer |
 | `agent_not_allowed` | `method` | {method} is not available to AI agents |
 | `draft_by_user` | `draft` | draft {draft} was written by the user: AI agents may read it, not change it; start a new draft instead |
 | `reply_started_by_user` | `draft` | the user has already started a reply to this mail (draft {draft}): AI agents may read it, not change it |

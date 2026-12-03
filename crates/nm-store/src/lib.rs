@@ -68,6 +68,7 @@ pub mod outgoing;
 pub mod paragraphs;
 mod migrations;
 pub mod pool;
+pub mod protected;
 mod queries;
 pub mod raw;
 pub mod reception;
