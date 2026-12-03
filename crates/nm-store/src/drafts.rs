@@ -1312,9 +1312,10 @@ impl Store {
         // Mail and Thunderbird set it: other mail clients show it, and the
         // "answered" attribute finds the thread through the flag too
         // (`ui.md`, "Sélecteur d'attributs"). Before (November 2026),
-        // nothing marked it.
+        // nothing marked it. And `\Seen`: answering it is reading it
+        // (December 2026).
         if let Some(r) = reply_to {
-            mark_answered(&tx, r, source, &mut changes, &mut threads)?;
+            mark_answered_and_seen(&tx, r, source, &mut changes, &mut threads)?;
         }
         // Its row of Drafts goes, and its copy on the server.
         crate::draft_copies::forget_copies(&tx, draft_id, source, &mut changes)?;
@@ -1980,32 +1981,58 @@ fn parent_ids(conn: &Connection, parent: i64) -> Result<(Option<String>, Vec<Str
     Ok((msgid, references))
 }
 
-/// Marks the mail `message_id` answered (`\Answered`) after a reply to it
-/// left: locally, and on the server through the spool (a mail of an
-/// account without a server, an archive, is marked locally only). Nothing
-/// for a mail already marked, gone, or of a read-only account (nothing is
-/// changed in one). Not in the history: the `send` row says the mail was
-/// answered, and a row here would fall in the undo range of the filing,
-/// which undoing must not touch.
-fn mark_answered(
+/// Marks the mail `message_id` answered (`\Answered`) and read (`\Seen`)
+/// after a reply to it left: locally, and on the server through the spool
+/// (a mail of an account without a server, an archive, is marked locally
+/// only). Each flag only when missing: a mail answered a second time may
+/// have been marked unread since. Nothing for a mail gone or of a
+/// read-only account (nothing is changed in one).
+///
+/// Read, because answering a mail is reading it (`reponse.md`, section 7, step 4 bis,
+/// "Mail répondu"): the app marks a mail read once shown for a second, and
+/// `r` right after the click took the reader's place before that second,
+/// so the mail answered stayed unread (December 2026). Here rather than in
+/// the app, so that a reply sent by the CLI or an agent marks it too.
+///
+/// Not in the history: the `send` row says the mail was answered, and a
+/// row here would fall in the undo range of the filing, which undoing must
+/// not touch.
+fn mark_answered_and_seen(
     tx: &rusqlite::Transaction,
     message_id: i64,
     source: Source,
     changes: &mut ChangeSet,
     threads: &mut BTreeSet<i64>,
 ) -> Result<()> {
-    let row: Option<(Option<i64>, i64)> = tx
+    // Rust note: `query_row` with `.optional()` gives `Ok(None)` when no
+    // row matches, rather than an error.
+    let row: Option<(Option<i64>, i64, bool, bool)> = tx
         .query_row(
-            "SELECT thread_id, folder_id FROM message m
-              WHERE id = ?1 AND is_answered = 0
+            "SELECT thread_id, folder_id, is_answered, is_seen FROM message m
+              WHERE id = ?1
                 AND NOT EXISTS (SELECT 1 FROM temp.read_only_account r WHERE r.id = m.account_id)",
             [message_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let Some((thread, folder)) = row else { return Ok(()) };
-    tx.execute("UPDATE message SET is_answered = 1 WHERE id = ?1", [message_id])?;
-    crate::spool::enqueue_flag(tx, message_id, "\\Answered", true, source.as_str(), changes)?;
+    let Some((thread, folder, answered, seen)) = row else { return Ok(()) };
+    if answered && seen {
+        return Ok(());
+    }
+    if !answered {
+        tx.execute("UPDATE message SET is_answered = 1 WHERE id = ?1", [message_id])?;
+        crate::spool::enqueue_flag(tx, message_id, "\\Answered", true, source.as_str(), changes)?;
+    }
+    if !seen {
+        tx.execute(
+            "UPDATE message SET is_seen = 1, date_modified = unixepoch(), modified_by = ?2 WHERE id = ?1",
+            rusqlite::params![message_id, source.as_str()],
+        )?;
+        crate::spool::enqueue_flag(tx, message_id, "\\Seen", true, source.as_str(), changes)?;
+    }
+    // The thread's aggregates (its unread count) and the folder's counts
+    // are refreshed with the others at the end of the send
+    // (`screening::refresh_all`, over `threads`).
     changes.messages.insert((message_id, thread));
     changes.folders.insert(folder);
     threads.extend(thread);

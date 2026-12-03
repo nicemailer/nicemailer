@@ -1764,6 +1764,61 @@ fn a_reply_marks_the_mail_answered_here_and_on_the_server() {
     assert!(answered(&e, true).contains(&thread));
 }
 
+/// The `\Seen` actions of the spool queued for `m`.
+fn seen_queued(e: &Env, m: i64) -> i64 {
+    e.int(&format!(
+        "SELECT count(*) FROM pending_action WHERE message_id = {m} AND kind = 'set_flags' AND state = 'queued'
+            AND json_extract(payload, '$.flag') = '\\Seen' AND json_extract(payload, '$.set') = 1"
+    ))
+}
+
+#[test]
+fn a_reply_marks_the_mail_read_here_and_on_the_server() {
+    // Answering a mail is reading it (`reponse.md`, section 7, step 4 bis).
+    // `r` right after the click took the reader's place before the app
+    // marked the mail read: it stayed unread (December 2026).
+    let mut e = env();
+    let m = e.deliver("inbox", &alice("m1@a.example"));
+    let other = e.deliver("inbox", &alice("m2@a.example"));
+    let inbox = folder(&e.s, "inbox");
+    assert_eq!(e.int(&format!("SELECT unread_count FROM folder WHERE id = {inbox}")), 2);
+    let d = e.reply(m);
+    let changes = e.send_now(&d, Some(AfterSend::Stay));
+    assert_eq!(e.int(&format!("SELECT is_seen FROM message WHERE id = {m}")), 1);
+    assert_eq!(e.int(&format!("SELECT is_seen FROM message WHERE id = {other}")), 0, "only the mail answered");
+    assert_eq!(seen_queued(&e, m), 1, "on the server too");
+    // The counts follow: the thread's and the Inbox's.
+    let thread = e.int(&format!("SELECT thread_id FROM message WHERE id = {m}"));
+    assert_eq!(e.int(&format!("SELECT unread_count FROM thread WHERE id = {thread}")), 0);
+    assert_eq!(e.int(&format!("SELECT unread_count FROM folder WHERE id = {inbox}")), 1);
+    assert!(changes.messages.iter().any(|(id, _)| *id == m));
+    assert!(changes.folders.contains(&inbox));
+
+    // Marked unread again, then answered a second time: read again, and
+    // `\Answered`, already there, is not queued twice.
+    e.s.conn().execute(&format!("UPDATE message SET is_seen = 0 WHERE id = {m}"), []).unwrap();
+    e.s.conn().execute("DELETE FROM pending_action", []).unwrap();
+    let d = e.reply(m);
+    e.send_now(&d, Some(AfterSend::Stay));
+    assert_eq!(e.int(&format!("SELECT is_seen FROM message WHERE id = {m}")), 1);
+    assert_eq!(seen_queued(&e, m), 1);
+    let answered_again = e.int(&format!(
+        "SELECT count(*) FROM pending_action WHERE message_id = {m} AND json_extract(payload, '$.flag') = '\\Answered'"
+    ));
+    assert_eq!(answered_again, 0);
+
+    // A forward answers nothing: the mail forwarded stays unread.
+    let raw = e.raw.clone();
+    let (f, _, _) = e.s.create_forward_draft(other, &e.sending(), "---------- Forwarded message ---------", None, &raw, Source::App).unwrap();
+    use nm_store::drafts::DraftEdit;
+    let rev = e.s.edit_draft(f.id, f.revision, &DraftEdit { to: Some(vec![mb("dan@d.example", None)]), ..Default::default() }, Source::App).unwrap();
+    e.s.send_draft(f.id, rev, &f.body, None, None, 0, "t", Source::App).unwrap();
+    let jobs = e.s.send_claim(e.acc).unwrap();
+    let written = e.raw.write(&jobs[0].copy).unwrap();
+    e.s.send_accepted(jobs[0].action_id, &written, &[], &e.ids.own()).unwrap();
+    assert_eq!(e.int(&format!("SELECT is_seen FROM message WHERE id = {other}")), 0);
+}
+
 #[test]
 fn a_reply_in_sent_answers_its_thread_without_the_flag() {
     // A reply sent by a client that does not set `\Answered` (or by
