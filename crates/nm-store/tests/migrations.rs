@@ -255,6 +255,83 @@ fn version_5_keeps_the_drafts_and_accepts_stay() {
     assert_eq!(integrity, "ok");
 }
 
+/// Version 24 makes `draft.id` `AUTOINCREMENT`: the drafts keep their ids
+/// and attachments, and a new draft takes an id above every one a draft
+/// had, here or in an action of the spool that still names it. Before, the
+/// next id was the largest one present plus one: the id of the latest
+/// draft that left came back.
+#[test]
+fn version_24_never_gives_a_draft_id_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    version_1(&path);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO draft (id, account_id, from_addr, message_id_hdr, created_by, modified_by)
+                  VALUES (3, 1, 'me@example.org', 'd3@example.org', 'app', 'app'),
+                         (5, 1, 'me@example.org', 'd5@example.org', 'app', 'app');
+             INSERT INTO outgoing_blob (hash, size) VALUES (x'00', 4);
+             INSERT INTO draft_attachment (id, draft_id, hash, filename, mime_type, position)
+                  VALUES (1, 5, x'00', 'a.pdf', 'application/pdf', 0);
+             -- Draft 9 was sent and its row is gone; the removal of its copy
+             -- from the server still names it.
+             INSERT INTO pending_action (account_id, kind, payload, state, created_by)
+                  VALUES (1, 'delete', '{\"draft_id\":9,\"folder_id\":2,\"message_id_hdr\":\"d9@example.org\"}', 'running', 'app');",
+        )
+        .unwrap();
+    let store = Store::open(&path).unwrap();
+    let conn = store.conn();
+    let int = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let sql: String = conn.query_row("SELECT sql FROM sqlite_master WHERE name = 'draft'", [], |r| r.get(0)).unwrap();
+    assert!(sql.contains("AUTOINCREMENT"), "{sql}");
+    let ids: String = conn.query_row("SELECT group_concat(id, ',') FROM (SELECT id FROM draft ORDER BY id)", [], |r| r.get(0)).unwrap();
+    assert_eq!(ids, "3,5");
+    assert_eq!(int("SELECT count(*) FROM draft_attachment WHERE draft_id = 5"), 1);
+    // Above the 9 of the action, not the 5 of the table.
+    let insert = |hdr: &str| -> i64 {
+        conn.execute(
+            "INSERT INTO draft (account_id, from_addr, message_id_hdr, created_by, modified_by) VALUES (1, 'me@example.org', ?1, 'app', 'app')",
+            [hdr],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    };
+    assert_eq!(insert("d10@example.org"), 10);
+    // The latest draft leaves: its id does not come back.
+    conn.execute("DELETE FROM draft WHERE id = 10", []).unwrap();
+    assert_eq!(insert("d11@example.org"), 11);
+    // The attachments still follow their draft.
+    conn.execute("DELETE FROM draft WHERE id = 5", []).unwrap();
+    assert_eq!(int("SELECT count(*) FROM draft_attachment"), 0);
+}
+
+/// A database created at the latest version never gives a draft id twice
+/// either: `schema.sql` creates `draft` with `AUTOINCREMENT`.
+#[test]
+fn a_new_database_never_gives_a_draft_id_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new.db");
+    let store = Store::open(&path).unwrap();
+    let conn = store.conn();
+    conn.execute_batch(
+        "INSERT INTO account (id, config_key, kind, address, created_by, modified_by)
+              VALUES (1, 'perso', 'archive', 'me@example.org', 'cli', 'cli');",
+    )
+    .unwrap();
+    let insert = |hdr: &str| -> i64 {
+        conn.execute(
+            "INSERT INTO draft (account_id, from_addr, message_id_hdr, created_by, modified_by) VALUES (1, 'me@example.org', ?1, 'app', 'app')",
+            [hdr],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    };
+    let first = insert("a@example.org");
+    conn.execute("DELETE FROM draft WHERE id = ?1", [first]).unwrap();
+    assert_ne!(insert("b@example.org"), first);
+}
+
 /// A migration that fails halfway (`mise-a-jour.md`, section 7): a version
 /// 1 database that already holds a table `ai_run`, which version 13
 /// creates. Versions 2 to 12 are committed, then 13 fails: without the

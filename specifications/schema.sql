@@ -33,7 +33,7 @@ PRAGMA temp_store = MEMORY;
 -- Une base existante est mise à jour par les migrations du noyau
 -- (crates/nm-store/src/migrations.rs) ; ce fichier crée directement la
 -- dernière version.
-PRAGMA user_version = 23;   -- migrations : comparer à la version attendue au démarrage
+PRAGMA user_version = 24;   -- migrations : comparer à la version attendue au démarrage
 
 -- ------------------------------------------------------------
 -- Comptes : état seulement. Les paramètres (adresse, serveurs, identifiants,
@@ -720,9 +720,12 @@ CREATE TABLE message_unsubscribe (
 -- message_id : la ligne message (une seule par brouillon) qui représente la
 -- copie sur le serveur ; NULL tant qu'aucune copie n'existe.
 -- Pas de journal des modifications dans audit_log, seulement l'envoi.
+-- id en AUTOINCREMENT (version 24) : jamais réutilisé. Les actions du spool
+-- retrouvent leur brouillon par le draft_id de leur payload ; un id repris
+-- par un nouveau brouillon les ferait agir sur lui.
 -- ------------------------------------------------------------
 CREATE TABLE draft (
-    id                  INTEGER PRIMARY KEY,
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id          INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
     from_addr           TEXT NOT NULL,
     from_name           TEXT,

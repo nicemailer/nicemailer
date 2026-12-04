@@ -23,6 +23,8 @@ How to write it:
 
 - **Accounts:** The first account added to NiceMailer shows its Inbox at once: the list no longer stays empty, with no folder chosen, while the status bar says the mail is coming in.
 - **Sending:** The mail you reply to is marked read when your reply leaves, here and on the server: it no longer stays unread when you pressed `r` right after opening it.
+- **Drafts:** Removing the copy of a sent or abandoned draft from the server is no longer done again at every start, nor counted for ever among the changes to send in `nicemailer sync status`.
+- **Drafts:** A new draft no longer takes the number of one just sent or abandoned, which could leave it out of the server's Drafts folder.
 
 ## 0.3.3 — 2026-12-03
 
