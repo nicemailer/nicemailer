@@ -309,7 +309,7 @@ They are all in `config.toml`; `nicemailer config defaults` prints them all. Ran
 
 ### Folder names
 
-`[folder_names]` gives the name the app shows for each folder of the workflow, by role, and for the three virtual folders that gather others (`ui.md`, "Dossiers virtuels"): `work` (Work: Inbox, Todo and Waiting), `all_mail` (All Mail) and `everything` (Everything), whose keys are those of their `goto.` actions. Without it, the folders keep their English names (Inbox, Todo, Waiting…). Each key is a role or a virtual folder, each value a name:
+`[folder_names]` gives the name the app shows for each folder of the workflow, by role, for the three virtual folders that gather others (`ui.md`, "Dossiers virtuels"): `work` (Work: Inbox, Todo and Waiting), `all_mail` (All Mail) and `everything` (Everything), and for the five screens of the menu `;`: `contacts`, `tags`, `groups`, `files` and `history`. The keys are those of their `goto.` actions. Without it, the folders keep their English names (Inbox, Todo, Waiting…) and the screens the names of the app's language. Each key is a role, a virtual folder or a screen, each value a name. Settings > Folders writes this table too:
 
 ```toml
 [folder_names]
@@ -320,10 +320,28 @@ all_mail = "Tous les mails"
 
 - **Display only.** The name replaces the English one wherever the app names a folder: the folder column and the menu `;`, the status bar, the move menu, the messages ("moved to En attente"), "After sending: …", the AI's suggestions, the contacts and History screens, and the sidebar of the classic theme. Everything else keeps the role and the English name: the folders on the server (named when the account was created, `nicemailer account roles`), `list_folders`, the CLI (English only), the keymap (`move.waiting`, whose letter is changed in `keymap.toml`, [keymap.md](keymap.md)), the MCP agent and the AI prompts. The "On the server" panel of the Preferences names the roles in English too, as the folders it creates.
 - **Each name on its own.** A role the file does not name keeps its English name; a partial table is valid.
-- **Refused, with the whole file:** an empty name, more than 24 characters, a control character (`"\n"`), or a name another folder already has, compared without case (`waiting = "Todo"` clashes with Todo, `archive = "Everything"` with Everything). Two folders with the same name could not be told apart.
+- **A screen's name** replaces its title, its row of the menu `;` and its block of the status bar; the other texts that mention it (the help, "add a tag") keep the words of the app's language. A screen named with its English name (`history = "History"`) shows the name of the app's language, as when it is not named.
+- **Refused, with the whole file:** an empty name, more than 24 characters, a control character (`"\n"`), or a name another folder or screen already has, compared without case (`waiting = "Todo"` clashes with Todo, `archive = "Everything"` with Everything, `history = "Archive"` with Archive). Two rows of `;` with the same name could not be told apart.
 - **A key that is neither a role nor a virtual folder** (`wating`) is an unknown key: a warning, ignored.
 - **The created file** proposes the French names, commented out (`FOLDER_NAMES_PROPOSED` in `config.rs`): removing the `# ` of a line gives that folder its French name. Its comment lists the English defaults.
-- **Applied at once:** `ConfigChanged` announces `folder_names.<role>`, and the app reads the names again with `config_status`, which always gives the 12 roles and the 3 virtual folders (an older core gives none, and the app keeps the English names).
+- **Applied at once:** `ConfigChanged` announces `folder_names.<role>`, and the app reads the names again with `config_status`, which always gives the 12 roles, the 3 virtual folders and the 5 screens (an older core gives none, and the app keeps its own names).
+
+### Folder order
+
+`[folder_order]` gives the order of the folders and of the screens wherever the app lists them: the folder column, the menu `;`, the move menu `m`, the targets of Quarantine (its keys and the buttons of the regular toolbar) and the help. One order for every account and for "all". `"|"` is a gap between two blocks:
+
+```toml
+[folder_order]
+folders = ["inbox", "todo", "waiting", "work", "|", "archive", "newsletter", "paperwork", "quarantine", "|", "sent", "drafts", "all_mail", "|", "deleted", "junk", "banned", "everything"]
+screens = ["contacts", "tags", "groups", "files", "|", "history"]
+```
+
+- `folders` holds the 12 roles and the 3 virtual folders, `screens` the 5 screens: the screens keep a zone of their own, after the folders. The values above are the defaults, the blocks of before.
+- **A folder left out** of a list goes at the end of it, without a warning: a folder a later NiceMailer adds is never lost.
+- **Refused, with the whole file:** an id that is not one of the list (`"wating"`, a screen in `folders`), an id twice, a `"|"` first, last or next to another one, a value that is not a list of strings.
+- **The user's own folders of the server** (without a role) are not in the lists. The app does not show them for now (December 2026); their mail is still in All Mail, Everything and the search.
+- **Settings > Folders** writes this table, by drag and drop. The created file shows the defaults, commented out, each list on one line.
+- **Applied at once:** `ConfigChanged` announces `folder_order.folders` or `folder_order.screens`, and `config_status` gives both lists, completed (an older core gives none, and the app keeps its order).
 
 The `[mcp]` keys only bound the length of the answers to an AI agent: what an agent may do is never a key of this file, which an agent able to write files could change ([mcp.md](mcp.md), "Rights").
 

@@ -86,6 +86,7 @@ pub struct Config {
     pub unsubscribe: UnsubscribeSettings,
     pub oauth: OauthSettings,
     pub folder_names: FolderNames,
+    pub folder_order: FolderOrder,
     /// Active IMAP accounts, by key (`[accounts.<key>]` of `accounts.toml`).
     ///
     /// Rust note: a `BTreeMap` is a map sorted by key, so accounts are
@@ -116,6 +117,7 @@ impl Default for Config {
             unsubscribe: UnsubscribeSettings::default(),
             oauth: OauthSettings::default(),
             folder_names: FolderNames::default(),
+            folder_order: FolderOrder::default(),
             accounts: BTreeMap::new(),
             inactive_accounts: BTreeMap::new(),
         }
@@ -405,8 +407,14 @@ pub fn is_client_id(s: &str) -> bool {
 /// the names chosen for their roles (`account roles`). A display name never
 /// renames an IMAP folder: the phone sees the server's name.
 ///
-/// Always holds the 12 roles and the 3 virtual folders (15 names), so that
-/// a client reads one complete map.
+/// Also names the five screens of the menu `;` (Contacts, Tags, Groups,
+/// Files, History, [`SCREENS`]): the Preferences rename them as the folders
+/// (`configuration.md`, "Folder names"). Their English name is their
+/// default too; the app, whose screens are named in the user's language
+/// otherwise, shows a screen's name only when it is not the English one.
+///
+/// Always holds the 12 roles, the 3 virtual folders and the 5 screens (20
+/// names), so that a client reads one complete map.
 ///
 /// Rust note: `#[serde(transparent)]` serializes the struct as its only
 /// field, a plain map: [`flatten`] then gives `folder_names.waiting`, the
@@ -448,14 +456,110 @@ impl FolderNames {
 /// a user who renames the folders can rename these too.
 pub const VIRTUAL_FOLDERS: [(&str, &str); 3] = [("work", "Work"), ("all_mail", "All Mail"), ("everything", "Everything")];
 
-/// Every folder `[folder_names]` names, as (id, English name): the 12
-/// roles in their order, then the 3 virtual folders.
+/// The screens of the menu `;` (`ui.md`), as (id, English name): the id is
+/// that of their key (`goto.contacts`). `[folder_names]` renames them, and
+/// `screens` of `[folder_order]` orders them.
+pub const SCREENS: [(&str, &str); 5] =
+    [("contacts", "Contacts"), ("tags", "Tags"), ("groups", "Groups"), ("files", "Files"), ("history", "History")];
+
+/// Every name `[folder_names]` holds, as (id, English name): the 12 roles
+/// in their order, the 3 virtual folders, then the 5 screens.
 ///
 /// Rust note: `impl Iterator<Item = …>` returns "some iterator" without
 /// naming its type (here a `Chain` of a `Map`), which the caller only
 /// walks; `'static` says the strings are constants of the program.
 pub fn named_folders() -> impl Iterator<Item = (&'static str, &'static str)> {
-    FolderRole::ALL.into_iter().map(|r| (r.as_str(), r.display_name())).chain(VIRTUAL_FOLDERS)
+    FolderRole::ALL.into_iter().map(|r| (r.as_str(), r.display_name())).chain(VIRTUAL_FOLDERS).chain(SCREENS)
+}
+
+/// `[folder_order]` (`configuration.md`, "Folder order"): the order of the
+/// folders and of the screens wherever the app lists them (the folder
+/// column, the menus `;` and `m`, the targets of Quarantine, the help), and
+/// the gaps between their blocks. One order for every account and for
+/// "all".
+///
+/// Each list holds ids and [`SEPARATOR`]s: `folders` the 12 roles and the
+/// 3 virtual folders, `screens` the 5 screens, which keep a zone of their
+/// own after the folders. Every id is always there once: an id the file
+/// leaves out (one a later NiceMailer adds) is put at the end, so that no
+/// folder is lost. The user's own folders of the server (without a role)
+/// are not listed, and the app does not show them for now.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FolderOrder {
+    pub folders: Vec<String>,
+    pub screens: Vec<String>,
+}
+
+/// The gap between two blocks in [`FolderOrder`]: the same spelling as the
+/// wide gap of the status bar's `blocks` (`themes.md`).
+pub const SEPARATOR: &str = "|";
+
+/// The order of the folders until November 2026 (`geek-ui.md`, "the `;`
+/// menu"): four blocks, each ended by the virtual folder that gathers it or
+/// more.
+pub const DEFAULT_FOLDER_ORDER: [&str; 18] = [
+    "inbox", "todo", "waiting", "work", SEPARATOR, //
+    "archive", "newsletter", "paperwork", "quarantine", SEPARATOR, //
+    "sent", "drafts", "all_mail", SEPARATOR, //
+    "deleted", "junk", "banned", "everything",
+];
+
+/// The order of the screens: History on its own, as before.
+pub const DEFAULT_SCREEN_ORDER: [&str; 6] = ["contacts", "tags", "groups", "files", SEPARATOR, "history"];
+
+impl Default for FolderOrder {
+    fn default() -> Self {
+        FolderOrder {
+            folders: DEFAULT_FOLDER_ORDER.iter().map(|s| s.to_string()).collect(),
+            screens: DEFAULT_SCREEN_ORDER.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+}
+
+impl FolderOrder {
+    /// The ids `folders` must hold: the roles and the virtual folders.
+    pub fn folder_ids() -> impl Iterator<Item = &'static str> {
+        FolderRole::ALL.into_iter().map(|r| r.as_str()).chain(VIRTUAL_FOLDERS.iter().map(|(id, _)| *id))
+    }
+
+    /// The ids `screens` must hold.
+    pub fn screen_ids() -> impl Iterator<Item = &'static str> {
+        SCREENS.iter().map(|(id, _)| *id)
+    }
+
+    /// Checks one list as written (`folders` or `screens`, whose ids are
+    /// `ids`) and completes it: the ids left out are added at the end.
+    /// `Err` gives the reason a list is refused: an unknown id, an id twice,
+    /// a separator first, last or next to another one (a gap with nothing
+    /// on one of its sides).
+    ///
+    /// Used by the reader of the file and by the Preferences before they
+    /// write ([`crate::config_write::set_folders`]).
+    pub fn complete(written: &[String], ids: impl Iterator<Item = &'static str>) -> Result<Vec<String>, String> {
+        let ids: Vec<&str> = ids.collect();
+        let mut out: Vec<String> = Vec::new();
+        for (i, id) in written.iter().enumerate() {
+            if id == SEPARATOR {
+                if i == 0 || i + 1 == written.len() {
+                    return Err("a separator cannot be first or last".into());
+                }
+                if written[i - 1] == SEPARATOR {
+                    return Err("two separators cannot follow each other".into());
+                }
+            } else if !ids.contains(&id.as_str()) {
+                return Err(format!("{id:?} is unknown; the ids are {}, and \"{SEPARATOR}\" for a gap", ids.join(", ")));
+            } else if out.contains(id) {
+                return Err(format!("{id:?} is listed twice"));
+            }
+            out.push(id.clone());
+        }
+        for id in ids {
+            if !out.iter().any(|x| x == id) {
+                out.push(id.to_string());
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// The longest folder name, in characters: the longest English one has 10,
@@ -471,7 +575,7 @@ pub const FOLDER_NAME_MAX_CHARS: usize = 24;
 /// are machine-translated and awaiting review (`localisation.md`).
 ///
 /// By id, in the order of [`named_folders`].
-pub const FOLDER_NAMES_PROPOSED: [(&str, &str); 15] = [
+pub const FOLDER_NAMES_PROPOSED: [(&str, &str); 20] = [
     ("inbox", "Réception"),
     ("todo", "À faire"),
     ("waiting", "En attente"),
@@ -488,6 +592,12 @@ pub const FOLDER_NAMES_PROPOSED: [(&str, &str); 15] = [
     ("work", "En cours"),
     ("all_mail", "Tous les mails"),
     ("everything", "Tout"),
+    // The screens, under the names the app gives them in French.
+    ("contacts", "Contacts"),
+    ("tags", "Tags"),
+    ("groups", "Groupes"),
+    ("files", "Fichiers"),
+    ("history", "Historique"),
 ];
 
 /// `[ai]` (`ia.md`, sections 3 and 13): the AI assistance, off by default.
@@ -1751,6 +1861,18 @@ impl<'t> Reader<'t> {
             }
         };
 
+        let folder_order = match self.table(&mut s, "folder_order")? {
+            None => d.folder_order,
+            Some(mut t) => {
+                let order = FolderOrder {
+                    folders: self.order_list(&mut t, "folders", FolderOrder::folder_ids(), d.folder_order.folders)?,
+                    screens: self.order_list(&mut t, "screens", FolderOrder::screen_ids(), d.folder_order.screens)?,
+                };
+                self.finish(t);
+                order
+            }
+        };
+
         // The accounts are in `accounts.toml`. Found here, they are an error
         // rather than a warning: ignoring them would start the core without
         // the user's accounts, and silently.
@@ -1780,9 +1902,31 @@ impl<'t> Reader<'t> {
             unsubscribe,
             oauth,
             folder_names,
+            folder_order,
             accounts: BTreeMap::new(),
             inactive_accounts: BTreeMap::new(),
         })
+    }
+
+    /// A list of `[folder_order]`: an array of strings, checked and
+    /// completed by [`FolderOrder::complete`]; `default` when the key is
+    /// absent.
+    fn order_list(
+        &self,
+        t: &mut Section,
+        key: &'static str,
+        ids: impl Iterator<Item = &'static str>,
+        default: Vec<String>,
+    ) -> R<Vec<String>> {
+        let Some(item) = t.get(key) else { return Ok(default) };
+        let err = |message: String| self.problem(Some(item), t.key(key), message);
+        let array = item.as_array().ok_or_else(|| err("expected a list of ids, [\"inbox\", \"todo\", …]".into()))?;
+        let written: Vec<String> = array
+            .iter()
+            .map(|v| v.as_str().map(|s| s.trim().to_string()))
+            .collect::<Option<_>>()
+            .ok_or_else(|| err("expected a list of strings".into()))?;
+        FolderOrder::complete(&written, ids).map_err(err)
     }
 
     /// `[folder_names]`: one optional name per role, starting from the
@@ -1822,8 +1966,8 @@ impl<'t> Reader<'t> {
         // Rust note: `std::cmp::Reverse` wraps a value to invert its order,
         // so `sort_by_key` sorts from the largest offset to the smallest.
         written.sort_by_key(|(_, item)| std::cmp::Reverse(item.span().map(|s| s.start).unwrap_or(0)));
-        // The virtual folders count: "Tout" for Everything and for Archive
-        // could not be told apart in the menu `;` either.
+        // The virtual folders and the screens count: "Tout" for Everything
+        // and for Archive could not be told apart in the menu `;` either.
         let name = |id: &str| names.name(id).unwrap_or_default().to_lowercase();
         for (id, item) in written {
             let mine = name(id);
@@ -2156,9 +2300,11 @@ pub fn template_value(dotted: &str) -> Option<String> {
         return Some(value.to_string());
     }
     let id = dotted.strip_prefix("folder_names.")?;
+    // A screen whose French name is the English one (Contacts, Tags) is
+    // shown with its default, as any other key.
     FOLDER_NAMES_PROPOSED
         .iter()
-        .find(|(r, _)| *r == id)
+        .find(|(r, name)| *r == id && named_folders().all(|(i, english)| i != id || english != *name))
         .map(|(_, name)| toml_edit::Value::from(*name).to_string())
 }
 
@@ -2385,12 +2531,22 @@ export_directory = "{export_directory}"
 # The names the app shows for the folders, by role. English by default:
 # {english_names_1},
 # {english_names_2},
-# and the views that gather folders: {english_names_3}.
+# the views that gather folders: {english_names_3},
+# and the screens: {english_names_4}.
 # A name here replaces the English one in the app only: the folders on
 # the server keep their names, and the command line, the keys, the MCP
 # agent and the AI keep the English ones. 1 to 24 characters, and two
-# folders cannot have the same name. Applied at once.
+# folders cannot have the same name. Applied at once. Settings > Folders
+# changes them too.
 {folder_name_lines}
+[folder_order]
+# The order of the folders, and of the screens after them, in the folder
+# column, the menus ; and m, Quarantine and the help. "|" is a gap
+# between two blocks. A folder left out goes at the end. Applied at once.
+# Settings > Folders changes it too, by drag and drop.
+folders = {folder_order_folders}
+screens = {folder_order_screens}
+
 [audit]
 # Days the history of changes is kept.
 retention_days = {retention_days}
@@ -2563,6 +2719,11 @@ in_banned = {unsubscribe_in_banned}
         english_names_1 = FolderRole::ALL[..6].iter().map(|r| r.display_name()).collect::<Vec<_>>().join(", "),
         english_names_2 = FolderRole::ALL[6..].iter().map(|r| r.display_name()).collect::<Vec<_>>().join(", "),
         english_names_3 = VIRTUAL_FOLDERS.iter().map(|(_, n)| *n).collect::<Vec<_>>().join(", "),
+        english_names_4 = SCREENS.iter().map(|(_, n)| *n).collect::<Vec<_>>().join(", "),
+        // On one line each, so that removing the `# ` of the line in the
+        // created file gives a valid list.
+        folder_order_folders = toml_edit::Value::from(toml_edit::Array::from_iter(d.folder_order.folders.iter().map(String::as_str))),
+        folder_order_screens = toml_edit::Value::from(toml_edit::Array::from_iter(d.folder_order.screens.iter().map(String::as_str))),
         // One `role = "Name"` line per role; TOML escapes from `toml_edit`,
         // so that a name with a quote would still give a valid line.
         folder_name_lines = named_folders()

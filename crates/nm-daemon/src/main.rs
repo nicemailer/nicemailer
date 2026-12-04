@@ -2582,6 +2582,10 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                 },
                 unsubscribe: nm_api::UnsubscribeConfig { in_banned: engine.config().unsubscribe.in_banned },
                 folder_names: engine.config().folder_names.to_map(),
+                folder_order: Some(nm_api::FolderOrderConfig {
+                    folders: engine.config().folder_order.folders.clone(),
+                    screens: engine.config().folder_order.screens.clone(),
+                }),
                 as_of,
             })
         }

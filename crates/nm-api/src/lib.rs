@@ -3852,14 +3852,31 @@ pub struct ConfigStatus {
     pub unsubscribe: UnsubscribeConfig,
     /// `[folder_names]`: the name the app shows for each folder of the
     /// workflow, by role id (`inbox`, `waiting`…), and for the virtual
-    /// folders of the app (`work`, `all_mail`, `everything`): always these
-    /// 15, English unless the file names it (`configuration.md`, "Noms des
-    /// dossiers"). For display only: `FolderView.name`, the CLI and the MCP
-    /// agent keep the English names. Empty from an older core: the client
-    /// then shows its own English names.
+    /// folders of the app (`work`, `all_mail`, `everything`), and for the
+    /// screens of the menu `;` (`contacts`, `tags`, `groups`, `files`,
+    /// `history`): always these 20, English unless the file names it
+    /// (`configuration.md`, "Folder names"). For display only:
+    /// `FolderView.name`, the CLI and the MCP agent keep the English names.
+    /// Empty from an older core: the client then shows its own names.
     #[serde(default)]
     pub folder_names: BTreeMap<String, String>,
+    /// `[folder_order]`: the order of the folders and of the screens, with
+    /// `"|"` for a gap between two blocks, every id present once
+    /// (`configuration.md`, "Folder order"). Absent from an older core: the
+    /// client keeps its own order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_order: Option<FolderOrderConfig>,
     pub as_of: Position,
+}
+
+/// `[folder_order]` of `config.toml` (`configuration.md`, "Folder order"),
+/// as `config_status` sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderOrderConfig {
+    /// The 12 roles and the 3 virtual folders, with `"|"` between blocks.
+    pub folders: Vec<String>,
+    /// The 5 screens, with `"|"` between blocks.
+    pub screens: Vec<String>,
 }
 
 /// The settings of `[mcp]` of `config.toml` (`mcp.md`, section 11): the

@@ -161,7 +161,7 @@ fn the_folder_names_reach_the_app_and_follow_the_file() {
     let _core = start(dir.path());
     let mut c = Client::connect(dir.path());
     let names = c.call("config_status", json!({})).unwrap()["folder_names"].clone();
-    assert_eq!(names.as_object().unwrap().len(), 15, "the 12 roles and the 3 virtual folders: {names}");
+    assert_eq!(names.as_object().unwrap().len(), 20, "the 12 roles, the 3 virtual folders and the 5 screens: {names}");
     assert_eq!((names["waiting"].clone(), names["inbox"].clone()), (json!("En attente"), json!("Inbox")));
     c.call("subscribe", json!({})).unwrap();
     std::thread::sleep(Duration::from_millis(500));
@@ -175,6 +175,26 @@ fn the_folder_names_reach_the_app_and_follow_the_file() {
     assert_eq!(e["key"], "folder_names.waiting", "{e}");
     let status = c.call("config_status", json!({})).unwrap();
     assert_eq!((status["folder_names"]["inbox"].clone(), status["folder_names"]["waiting"].clone()), (json!("Réception"), json!("En attente")));
+}
+
+/// `[folder_order]` reaches the app with `config_status`, completed, and a
+/// change of the file is announced (`configuration.md`, "Folder order").
+#[test]
+fn the_folder_order_reaches_the_app_and_follows_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = start(dir.path());
+    let mut c = Client::connect(dir.path());
+    let order = c.call("config_status", json!({})).unwrap()["folder_order"].clone();
+    assert_eq!(order["screens"], json!(["contacts", "tags", "groups", "files", "|", "history"]));
+    assert_eq!(order["folders"][0], "inbox");
+    c.call("subscribe", json!({})).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    save(&mut c, dir.path(), "config.toml", "[folder_order]\nfolders = [\"archive\", \"|\", \"inbox\"]\n");
+    let e = c.event("ConfigChanged", 15);
+    assert!(e["keys"].as_array().unwrap().iter().any(|k| k.as_str().unwrap().starts_with("folder_order")), "{e}");
+    let order = c.call("config_status", json!({})).unwrap()["folder_order"]["folders"].clone();
+    assert_eq!((order[0].clone(), order[1].clone(), order[2].clone()), (json!("archive"), json!("|"), json!("inbox")));
+    assert_eq!(order.as_array().unwrap().len(), 15 + 1);
 }
 
 #[test]
