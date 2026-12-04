@@ -53,6 +53,7 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             20 => to_21(&tx)?,
             21 => to_22(&tx)?,
             22 => to_23(&tx)?,
+            23 => to_24(&tx)?,
             _ => unreachable!("no migration from schema version {version}"),
         }
         version += 1;
@@ -616,6 +617,78 @@ fn to_23(conn: &Connection) -> Result<()> {
              ON pending_action (kind, id) WHERE state IN ('queued','running');
          CREATE INDEX IF NOT EXISTS idx_ai_suggestion_pending
              ON ai_suggestion (thread_id, run_id) WHERE decision IS NULL;",
+    )?;
+    Ok(())
+}
+
+/// Version 24: `draft.id` becomes `AUTOINCREMENT`, so that the id of a
+/// draft that left (sent, abandoned, deleted elsewhere) is never given to a
+/// new one.
+///
+/// Without it, SQLite gives a new row the largest id plus one: when the
+/// latest draft goes, the next one takes its id. The actions of the spool
+/// find their draft by the `draft_id` of their payload (`append_draft`,
+/// `send`, `delete`), and the app keeps the id of the draft it shows: an
+/// action of the draft that left could then act on the new one, for
+/// instance record as copied to the server a revision it never sent.
+///
+/// SQLite cannot add `AUTOINCREMENT` to a table: it is made again, as in
+/// version 5, its attachments kept aside since dropping `draft` deletes
+/// them (`ON DELETE CASCADE`). The ids of the rows do not change.
+///
+/// SQLite keeps the largest id ever given in `sqlite_sequence`. Copying the
+/// rows sets it to the largest id there now, but a draft that already left
+/// may have had a larger one, still named by an action: the counter starts
+/// above every `draft_id` of `pending_action` too.
+///
+/// Rust note: `conn.execute_batch` runs several statements separated by
+/// `;`, without parameters: everything here is fixed SQL.
+fn to_24(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE draft_new (
+             id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+             account_id          INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+             from_addr           TEXT NOT NULL,
+             from_name           TEXT,
+             recipients          TEXT NOT NULL DEFAULT '[]',
+             subject             TEXT NOT NULL DEFAULT '',
+             body                TEXT NOT NULL DEFAULT '',
+             body_format         TEXT NOT NULL DEFAULT 'text' CHECK (body_format IN ('text','html')),
+             reply_to_message_id INTEGER REFERENCES message(id) ON DELETE SET NULL,
+             after_send          TEXT CHECK (after_send IN ('archive','waiting','todo','stay')),
+             message_id_hdr      TEXT NOT NULL,
+             message_id          INTEGER REFERENCES message(id) ON DELETE SET NULL,
+             revision            INTEGER NOT NULL DEFAULT 1,
+             server_revision     INTEGER,
+             state               TEXT NOT NULL DEFAULT 'editing' CHECK (state IN ('editing','sending')),
+             date_created        INTEGER NOT NULL DEFAULT (unixepoch()),
+             date_modified       INTEGER NOT NULL DEFAULT (unixepoch()),
+             created_by          TEXT NOT NULL CHECK (created_by  IN ('core','app','cli','tui','web','mcp','config_sync','imap')),
+             modified_by         TEXT NOT NULL CHECK (modified_by IN ('core','app','cli','tui','web','mcp','config_sync','imap')),
+             forward_of_message_id INTEGER REFERENCES message(id) ON DELETE SET NULL,
+             send_account_id     INTEGER REFERENCES account(id) ON DELETE SET NULL,
+             UNIQUE (message_id_hdr)
+         ) STRICT;
+         INSERT INTO draft_new (id, account_id, from_addr, from_name, recipients, subject, body, body_format,
+                                reply_to_message_id, after_send, message_id_hdr, message_id, revision, server_revision,
+                                state, date_created, date_modified, created_by, modified_by, forward_of_message_id,
+                                send_account_id)
+             SELECT id, account_id, from_addr, from_name, recipients, subject, body, body_format,
+                    reply_to_message_id, after_send, message_id_hdr, message_id, revision, server_revision,
+                    state, date_created, date_modified, created_by, modified_by, forward_of_message_id,
+                    send_account_id
+               FROM draft;
+         CREATE TEMP TABLE draft_attachment_kept AS SELECT * FROM draft_attachment;
+         DROP TABLE draft;
+         ALTER TABLE draft_new RENAME TO draft;
+         CREATE INDEX idx_draft_message ON draft (message_id) WHERE message_id IS NOT NULL;
+         INSERT INTO draft_attachment SELECT * FROM temp.draft_attachment_kept;
+         DROP TABLE temp.draft_attachment_kept;
+         DELETE FROM sqlite_sequence WHERE name = 'draft';
+         INSERT INTO sqlite_sequence (name, seq)
+             SELECT 'draft', max(coalesce((SELECT max(id) FROM draft), 0),
+                                 coalesce((SELECT max(json_extract(payload, '$.draft_id')) FROM pending_action
+                                            WHERE json_valid(payload)), 0));",
     )?;
     Ok(())
 }
