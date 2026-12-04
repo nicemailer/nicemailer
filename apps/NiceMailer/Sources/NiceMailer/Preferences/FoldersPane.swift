@@ -441,14 +441,16 @@ struct FoldersPane: View {
             header
             List(selection: $s.selection) {
                 Section(L("Folders")) {
-                    ForEach(settings.folders) { row in rowView(row, problems[row.id]).tag(Optional(row.id)) }
+                    ForEach(settings.folders) { row in rowView(row, problems[row.id]).tag(Optional(row.id)).listRowSeparator(.hidden) }
                         .onMove { settings.move(screens: false, from: $0, to: $1) }
                 }
                 Section(L("Screens")) {
-                    ForEach(settings.screens) { row in rowView(row, problems[row.id]).tag(Optional(row.id)) }
+                    ForEach(settings.screens) { row in rowView(row, problems[row.id]).tag(Optional(row.id)).listRowSeparator(.hidden) }
                         .onMove { settings.move(screens: true, from: $0, to: $1) }
                 }
             }
+            // No line between the rows: the gaps alone draw one, so that
+            // the blocks show.
             .listStyle(.inset(alternatesRowBackgrounds: false))
             buttons
             if let e = settings.error {
