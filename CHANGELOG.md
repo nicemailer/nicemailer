@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+### Fixed
+
+- **Updates:** A new version installed by hand (dragged into Applications rather than installed by the updater) no longer opens on "is not NiceMailer's core": the app restarts the core of the previous version on the new one, upgrading the mailbox if needed.
+
 ## 0.3.4 — 2026-12-04
 
 Settings has a Folders tab to rename the folders, choose their keys and their order, and a reply now says where the conversation goes after sending. A folder now has a single key in the whole app: if you changed keys in the `[quarantine]` or `[menu.move]` tables of `keymap.toml`, set them in `[menu.goto]` instead.

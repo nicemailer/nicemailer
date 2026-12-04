@@ -83,6 +83,69 @@ struct MaintenanceTests {
         #expect(!restart("0.1.0", nil, .enabled, false), "no version: swift run")
     }
 
+    /// A core refused by the check of its signature is restarted only when
+    /// its program was replaced on disk (NiceMailer.app replaced by hand
+    /// while its core ran), only the agent's, and once a launch.
+    @Test func aCoreWhoseProgramWasReplacedIsRestartedOnce() {
+        let restart = AppModel.refusedCoreNeedsRestart
+        #expect(restart(true, .enabled, false))
+        #expect(!restart(false, .enabled, false), "another program on the socket")
+        #expect(!restart(true, .enabled, true), "once a launch")
+        #expect(!restart(true, .notBundled, false), "a core started by hand")
+        #expect(!restart(true, .requiresApproval, false))
+    }
+
+    /// The app, refused by the core still running the program of the
+    /// version replaced: restarted once, saying so while the new core
+    /// starts; refused again, the error and "Try Again", which restarts
+    /// it; another program: the error with its path, never a restart.
+    @Test func aRefusedCoreIsRestartedThenShown() async {
+        let model = AppModel()
+        var restarts = 0
+        let replaced = CoreSignature.Refusal(why: "signature refused (-67034)", programReplaced: true)
+        await model.handleRefusedCore(socket: "/tmp/nm/core.sock", refusal: replaced, agent: .enabled) { restarts += 1 }
+        #expect(restarts == 1)
+        #expect(model.startupPhase == .restartingCore)
+        #expect(model.startupPhase.message == L("Restarting the core on the new version…"))
+        #expect(!model.refusedReplacedCore)
+
+        await model.handleRefusedCore(socket: "/tmp/nm/core.sock", refusal: replaced, agent: .enabled) { restarts += 1 }
+        #expect(restarts == 1)
+        #expect(model.refusedReplacedCore)
+        #expect(model.status == .failed(L("The core still running is the one of the version of NiceMailer that was replaced: the app does not talk to it. Try Again restarts it on the new version.")))
+
+        let other = CoreSignature.Refusal(why: "signature refused (-67050)", programReplaced: false, program: "/tmp/other")
+        await model.handleRefusedCore(socket: "/tmp/nm/core.sock", refusal: other, agent: .enabled) { restarts += 1 }
+        #expect(restarts == 1)
+        #expect(!model.refusedReplacedCore)
+        #expect(model.status == .failed(L("The program at %@ is not NiceMailer's core (%@): the app does not talk to it.", "/tmp/nm/core.sock", "/tmp/other")))
+    }
+
+    /// Without the agent (a core started by hand), a core whose program was
+    /// replaced is not restarted: the error says so.
+    @Test func aRefusedCoreWithoutTheAgentIsShown() async {
+        let model = AppModel()
+        var restarts = 0
+        let replaced = CoreSignature.Refusal(why: "no code for the peer", programReplaced: true)
+        await model.handleRefusedCore(socket: "/tmp/nm/core.sock", refusal: replaced, agent: .notBundled) { restarts += 1 }
+        #expect(restarts == 0)
+        #expect(model.refusedReplacedCore)
+        if case .failed = model.status {} else { Issue.record("not failed: \(model.status)") }
+    }
+
+    /// The words of each refusal; without the path of the peer's program,
+    /// the sentence of before.
+    @Test func eachRefusalSaysWhatHappened() {
+        let socket = "/tmp/nm/core.sock"
+        typealias E = CoreClient.ConnectionError
+        let replaced = E.notOurCore(socket: socket, refusal: .init(why: "x", programReplaced: true)).localizedDescription
+        #expect(replaced.contains(L("Try Again")))
+        let unknown = E.notOurCore(socket: socket, refusal: .init(why: "x", programReplaced: false)).localizedDescription
+        #expect(unknown == L("The program at %@ is not NiceMailer's core: the app does not talk to it.", socket))
+        let named = E.notOurCore(socket: socket, refusal: .init(why: "x", programReplaced: false, program: "/tmp/p")).localizedDescription
+        #expect(named.contains("/tmp/p") && named.contains(socket))
+    }
+
     /// Sparkle starts only in a bundle that names its feed and key, never
     /// in a UI scenario.
     @Test func updatesNeedABundleAFeedAndAKey() {

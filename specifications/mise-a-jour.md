@@ -28,6 +28,8 @@ Pendant une mise à jour ou une migration, le noyau est en **mode maintenance**.
    - **reste en vie** en mode maintenance. S'il s'arrêtait, un client qui se connecte relancerait l'ancien binaire par `kickstart`.
 3. **Sparkle remplace le bundle** et relance l'app. Le noyau surveille son propre exécutable pendant la mise à jour : dès qu'il est remplacé, il se ferme proprement et sort avec le code 75, que launchd relance (`KeepAlive`) depuis le nouveau bundle. Cela couvre aussi l'installation à la fermeture de l'app, où Sparkle ne relance pas l'app.
 4. **L'app exécute `launchctl kickstart -k`** si le noyau n'a pas sa version (poignée de main) : l'ancien noyau reçoit SIGTERM et s'arrête, le nouveau démarre. Une fois par lancement de l'app.
+
+   **Installation à la main.** L'utilisateur peut aussi télécharger la nouvelle version et la placer lui-même dans Applications : il quitte l'app, le noyau continue de tourner (aucun `prepare_update`), il remplace le bundle et lance la nouvelle app. Le programme de l'ancien noyau a alors été remplacé sur le disque, et la vérification de sa signature par l'app échoue avant la poignée de main (le code qui tourne ne correspond plus au fichier, `architecture.md`, section 9). L'app reconnaît ce refus et redémarre le noyau de la même façon, sans rien demander, une fois par lancement (redémarrage pour une autre version compris). Si le refus persiste, elle l'explique et « Réessayer » redémarre le noyau. Tout autre refus de signature (un autre programme sur le socket) n'entraîne aucun redémarrage : l'app l'affiche, avec le chemin du programme. Le redémarrage ne fait confiance à rien : l'app ne parle pas au programme refusé, elle demande seulement à launchd de relancer son propre agent, dont le nouveau noyau est vérifié à son tour.
 5. **Le nouveau noyau** prend le verrou d'instance, se met à l'écoute, applique les migrations nécessaires (section 4) en mode maintenance (raison `migration`), puis sort du mode maintenance.
 6. **Les clients se reconnectent.** L'époque a changé : leur abonnement reçoit `ResyncRequired` et ils rechargent leurs vues (`evenements.md`).
 
@@ -78,6 +80,7 @@ Ces paramètres sont des clés de `config.toml` ; le catalogue complet est dans 
 
 - Mise à jour complète : aucun client servi entre `prepare_update` et la fin de la migration ; les clients se reconnectent et reçoivent `ResyncRequired`.
 - Client qui se connecte pendant la maintenance : erreur `Maintenance`, aucun `kickstart`.
+- Mise à jour installée à la main, l'ancien noyau toujours en marche : refusé par sa signature, redémarré une fois sans question ; refusé de nouveau, l'erreur et « Réessayer » ; un autre programme sur le socket n'est jamais redémarré.
 - Mise à jour abandonnée : sortie de maintenance par `cancel_update`, puis par expiration du délai.
 - Migration qui échoue à mi-parcours : base restaurée, raison `migration_failed`.
 - Base d'une version plus récente que le noyau : `newer_schema`, aucune écriture.

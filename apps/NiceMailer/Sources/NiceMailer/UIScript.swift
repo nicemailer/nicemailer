@@ -95,6 +95,9 @@ enum UIScript {
     /// read, as a bug of the core once made one (`AppModel.threadFailure`).
     static var failingThread: String?
     static var statusBeforeMaintenance: AppModel.Status?
+    /// The restarts of the core the app asked for in the scenario
+    /// (`refuse`): counted, never made.
+    static var coreRestarts = 0
     /// Lines of the reader's title line, 1 or 2 (`ReaderTitleBar`).
     static var titleLines = 0
     /// The controls of the reader's title line, in the order shown
@@ -524,6 +527,27 @@ private final class Runner {
                     Task { _ = await model.waitOutMaintenance(m, every: .milliseconds(100)) { UIScript.scriptedMaintenance } }
                 }
                 try? await Task.sleep(for: .milliseconds(300))
+            }
+        case "refuse":
+            // `refuse replaced`, `refuse other`: the next connection finds
+            // a core whose signature is refused (`CoreSignature`): ours,
+            // still running the program of a version replaced by hand, or
+            // another program. The app restarts the first once (counted in
+            // `core_restarts`, never made), and shows the error otherwise.
+            // `refuse off`: the status before it comes back.
+            if arg == "off" {
+                if let before = UIScript.statusBeforeMaintenance { model.showStatusForScript(before) }
+                UIScript.statusBeforeMaintenance = nil
+            } else if arg == "replaced" || arg == "other" {
+                if UIScript.statusBeforeMaintenance == nil { UIScript.statusBeforeMaintenance = model.status }
+                let refusal = CoreSignature.Refusal(why: "scripted", programReplaced: arg == "replaced",
+                                                    program: arg == "other" ? "/Applications/Other.app/Contents/MacOS/other" : nil)
+                await model.handleRefusedCore(socket: CoreClient.defaultSocketPath, refusal: refusal, agent: .enabled) {
+                    UIScript.coreRestarts += 1
+                }
+            } else {
+                fail(lineNumber, line, "refuse: replaced, other, or off")
+                return
             }
         case "fail":
             // `fail get_thread <message>`: the next loads of a conversation
@@ -1540,6 +1564,11 @@ private final class Runner {
             }(),
             // The maintenance that left the app without a core: its reason.
             "last_maintenance": m.lastMaintenance?.reason.rawValue ?? "",
+            // The restarts of the core asked in the scenario (`refuse`), and
+            // whether "Try Again" would restart a core refused because its
+            // program was replaced.
+            "core_restarts": "\(UIScript.coreRestarts)",
+            "refused_replaced_core": "\(m.refusedReplacedCore)",
             // "Check for Updates…" can be used (`Updater`).
             "updates_available": "\(Updater.shared.canCheck)",
             // Menu items that would open another window (`SingleWindow`),

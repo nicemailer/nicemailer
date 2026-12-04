@@ -126595,6 +126595,342 @@
           }
         }
       }
+    },
+    "Restarting the core on the new version…": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Redémarrage du noyau sur la nouvelle version…"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kern wird mit der neuen Version neu gestartet …"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reiniciando el núcleo con la nueva versión…"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Riavvio del nucleo con la nuova versione…"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reiniciando o núcleo na nova versão…"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A reiniciar o núcleo na nova versão…"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kern opnieuw starten met de nieuwe versie…"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startar om kärnan med den nya versionen…"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Genstarter kernen med den nye version…"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starter kjernen på nytt med den nye versjonen…"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Käynnistetään ydin uudelleen uudella versiolla…"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ponowne uruchamianie rdzenia w nowej wersji…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перезапуск ядра в новой версии…"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перезапуск ядра в новій версії…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しいバージョンでコアを再起動中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在以新版本重启内核…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在以新版本重新啟動核心…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 버전으로 코어를 다시 시작하는 중…"
+          }
+        }
+      }
+    },
+    "The core still running is the one of the version of NiceMailer that was replaced: the app does not talk to it. Try Again restarts it on the new version.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le noyau qui tourne encore est celui de la version de NiceMailer qui a été remplacée : l'app ne lui parle pas. Réessayer le redémarre sur la nouvelle version."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der noch laufende Kern gehört zur ersetzten Version von NiceMailer: Die App spricht nicht mit ihm. „Erneut versuchen“ startet ihn mit der neuen Version neu."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El núcleo que sigue en marcha es el de la versión de NiceMailer que se reemplazó: la app no se comunica con él. Reintentar lo reinicia con la nueva versión."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il nucleo ancora in esecuzione è quello della versione di NiceMailer che è stata sostituita: l'app non comunica con esso. Riprova lo riavvia con la nuova versione."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O núcleo ainda em execução é o da versão do NiceMailer que foi substituída: o app não se comunica com ele. Tentar de novo o reinicia na nova versão."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O núcleo ainda em execução é o da versão do NiceMailer que foi substituída: a app não comunica com ele. Tentar de novo reinicia-o na nova versão."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De kern die nog draait is die van de vervangen versie van NiceMailer: de app praat er niet mee. Probeer opnieuw start hem opnieuw met de nieuwe versie."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kärnan som fortfarande körs tillhör den version av NiceMailer som ersattes: appen pratar inte med den. Försök igen startar om den med den nya versionen."
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kernen, der stadig kører, hører til den version af NiceMailer, der blev erstattet: appen taler ikke med den. Prøv igen genstarter den med den nye version."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kjernen som fortsatt kjører, tilhører versjonen av NiceMailer som ble erstattet: appen snakker ikke med den. Prøv igjen starter den på nytt med den nye versjonen."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yhä käynnissä oleva ydin kuuluu korvattuun NiceMailer-versioon: sovellus ei keskustele sen kanssa. Yritä uudelleen käynnistää sen uudelleen uudella versiolla."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wciąż działający rdzeń należy do zastąpionej wersji NiceMailer: aplikacja się z nim nie komunikuje. Spróbuj ponownie uruchamia go ponownie w nowej wersji."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Всё ещё работающее ядро принадлежит заменённой версии NiceMailer: приложение с ним не общается. «Повторить» перезапустит его в новой версии."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ядро, що досі працює, належить до заміненої версії NiceMailer: застосунок з ним не спілкується. «Повторити» перезапустить його в новій версії."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "まだ動作しているコアは、置き換えられた NiceMailer のバージョンのものです。アプリはこのコアと通信しません。「再試行」で新しいバージョンのコアを再起動します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仍在运行的内核属于已被替换的 NiceMailer 版本：应用不与其通信。点按“重试”将以新版本重启内核。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仍在執行的核心屬於已被取代的 NiceMailer 版本：App 不與其通訊。按下「重試」會以新版本重新啟動核心。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아직 실행 중인 코어는 교체된 NiceMailer 버전의 것입니다. 앱은 이 코어와 통신하지 않습니다. 재시도를 누르면 새 버전으로 다시 시작합니다."
+          }
+        }
+      }
+    },
+    "The program at %@ is not NiceMailer's core (%@): the app does not talk to it.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le programme sur %@ n'est pas le noyau de NiceMailer (%@) : l'app ne lui parle pas."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Programm unter %@ ist nicht der Kern von NiceMailer (%@): Die App spricht nicht mit ihm."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El programa en %@ no es el núcleo de NiceMailer (%@): la app no se comunica con él."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il programma su %@ non è il nucleo di NiceMailer (%@): l'app non comunica con esso."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O programa em %@ não é o núcleo do NiceMailer (%@): o app não se comunica com ele."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O programa em %@ não é o núcleo do NiceMailer (%@): a app não comunica com ele."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Het programma op %@ is niet de kern van NiceMailer (%@): de app praat er niet mee."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Programmet på %@ är inte NiceMailers kärna (%@): appen pratar inte med det."
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Programmet på %@ er ikke NiceMailers kerne (%@): appen taler ikke med det."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Programmet på %@ er ikke NiceMailers kjerne (%@): appen snakker ikke med det."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ohjelma osoitteessa %@ ei ole NiceMailerin ydin (%@): sovellus ei keskustele sen kanssa."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Program pod %@ nie jest rdzeniem NiceMailer (%@): aplikacja się z nim nie komunikuje."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Программа по адресу %@ не является ядром NiceMailer (%@): приложение с ней не общается."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Програма за адресою %@ не є ядром NiceMailer (%@): застосунок з нею не спілкується."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ のプログラムは NiceMailer のコアではありません（%@）。アプリはこのプログラムと通信しません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上的程序不是 NiceMailer 的内核（%@）：应用不与其通信。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上的程式不是 NiceMailer 的核心（%@）：App 不與其通訊。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@의 프로그램은 NiceMailer의 코어가 아닙니다(%@). 앱은 이 프로그램과 통신하지 않습니다."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

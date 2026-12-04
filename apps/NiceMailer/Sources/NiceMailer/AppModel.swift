@@ -43,6 +43,10 @@ final class AppModel {
         case connecting
         /// No core answered: launchd is starting it (`openSocket`).
         case startingCore
+        /// The core still running was the one of the version before an
+        /// update: launchd restarts it from the new bundle
+        /// (`restartCore`).
+        case restartingCore
         /// Connected: the folders and the first list are loading.
         case loading
         /// The first list is shown.
@@ -54,6 +58,7 @@ final class AppModel {
             switch self {
             case .connecting: L("Connecting to the core…")
             case .startingCore: L("Starting the core…")
+            case .restartingCore: L("Restarting the core on the new version…")
             case .loading: L("Loading the mail…")
             case .ready: nil
             }
@@ -812,10 +817,21 @@ final class AppModel {
     /// (`newer_schema`, `migration_failed`): "Try Again" restarts the core
     /// after a failed migration (`retry`), and the screen offers its log.
     private(set) var lastMaintenance: CoreMaintenance?
-    /// The core was restarted once because its version was not the app's
-    /// (`coreNeedsRestart`): never twice in a launch, so that an app run
-    /// against another core (development) does not restart it in a loop.
-    @ObservationIgnored private var restartedCoreForVersion = false
+    /// The core was restarted once because it was the one of the version
+    /// before an update: of another version than the app
+    /// (`coreNeedsRestart`), or running a program replaced on disk
+    /// (`refusedCoreNeedsRestart`). Never twice in a launch, so that an app
+    /// run against another core (development) does not restart it in a
+    /// loop.
+    @ObservationIgnored private var restartedCore = false
+    /// When the app last asked launchd to restart the core: until the old
+    /// core has left, a connection may still reach it, and is refused for
+    /// the same reason; `openSocket` waits for the new one meanwhile.
+    @ObservationIgnored private var coreRestartedAt: Date?
+    /// The connection was refused because the core running is the one of
+    /// the version that was replaced, and the restart did not help (or
+    /// could not be made): "Try Again" restarts it (`retry`).
+    private(set) var refusedReplacedCore = false
     /// An update left over by an earlier launch was cancelled once
     /// (`connect`).
     @ObservationIgnored private var cancelledStaleUpdate = false
@@ -852,14 +868,13 @@ final class AppModel {
             // core that did not (an update installed by hand, an app copied
             // over the old one).
             if Self.coreNeedsRestart(coreVersion: hello.coreVersion, appVersion: Self.appVersion,
-                                     agent: agentState, alreadyRestarted: restartedCoreForVersion) {
-                restartedCoreForVersion = true
+                                     agent: agentState, alreadyRestarted: restartedCore) {
                 CoreAgent.log.notice("core \(hello.coreVersion, privacy: .public) is not the app's \(Self.appVersion ?? "?", privacy: .public): restarted")
                 c.disconnect()
-                CoreAgent.kickstart(restart: true)
-                await connect()
+                await restartCore()
                 return
             }
+            refusedReplacedCore = false
             // Subscribe *before* loading data (`evenements.md`, section 7):
             // a change happening during the loading will then be announced by
             // an event, instead of being silently missed.
@@ -870,6 +885,11 @@ final class AppModel {
             // connection lives, while this function goes on.
             Task { await listen(c) }
             await startSession()
+        } catch CoreClient.ConnectionError.notOurCore(let socket, let refusal) {
+            // Swift note: a `catch` followed by a pattern catches only the
+            // errors that match it, and binds their values; the plain
+            // `catch` below takes the others.
+            await handleRefusedCore(socket: socket, refusal: refusal)
         } catch {
             // Inside `catch`, the error is implicitly named `error`. A core
             // in maintenance says why (`CoreMaintenance`): waited for, or
@@ -904,17 +924,74 @@ final class AppModel {
         guard UIScript.isActive else { return }
         status = s
         lastMaintenance = nil
+        refusedReplacedCore = false
     }
 
     /// "Try Again" of the screen without a core. After a failed migration,
     /// the core stays in maintenance until it is restarted: restarted, it
     /// tries the migration again. Only on this button: the app never tries
     /// a migration again by itself (`mise-a-jour.md`, section 4).
+    ///
+    /// The same for a core refused because it runs the program of a version
+    /// that was replaced (`handleRefusedCore`): restarted, it runs the new
+    /// one.
     func retry() async {
-        if lastMaintenance?.reason == .migrationFailed, agentState == .enabled {
+        if lastMaintenance?.reason == .migrationFailed || refusedReplacedCore, agentState == .enabled {
+            coreRestartedAt = Date()
             CoreAgent.kickstart(restart: true)
         }
         await connect()
+    }
+
+    /// The program on the socket failed the check of its signature
+    /// (`CoreSignature`). When it is our own core still running the
+    /// program of the version that was replaced by hand (the user quit the
+    /// app, dragged the new one into Applications and opened it: the core
+    /// kept running, and the file it was started from is now the new
+    /// core), the core is restarted once, from the new bundle, and the
+    /// mailbox upgraded if it must be, with no question: the user has
+    /// nothing to decide (`mise-a-jour.md`, section 3, step 4). Otherwise
+    /// the error is shown.
+    ///
+    /// `agent` and `restart` are parameters for the tests and the UI
+    /// scenarios, which never restart a core.
+    func handleRefusedCore(socket: String, refusal: CoreSignature.Refusal,
+                           agent: CoreAgent.State? = nil, restart: (() async -> Void)? = nil) async {
+        if Self.refusedCoreNeedsRestart(programReplaced: refusal.programReplaced, agent: agent ?? agentState,
+                                        alreadyRestarted: restartedCore) {
+            CoreAgent.log.notice("core refused, its program was replaced (\(refusal.why, privacy: .public)): restarted")
+            if let restart {
+                restartedCore = true
+                if startupPhase != .ready { startupPhase = .restartingCore }
+                await restart()
+            } else {
+                await restartCore()
+            }
+            return
+        }
+        refusedReplacedCore = refusal.programReplaced
+        status = .failed(CoreClient.ConnectionError.notOurCore(socket: socket, refusal: refusal).localizedDescription)
+    }
+
+    /// Restarts the core from the bundle of this app (`launchctl kickstart
+    /// -k`: launchd stops the running core, which closes cleanly on
+    /// SIGTERM, then starts the program of the bundle), and connects
+    /// again. Once a launch (`restartedCore`).
+    private func restartCore() async {
+        restartedCore = true
+        if startupPhase != .ready { startupPhase = .restartingCore }
+        coreRestartedAt = Date()
+        CoreAgent.kickstart(restart: true)
+        await connect()
+    }
+
+    /// Whether a core refused by the check of its signature must be
+    /// restarted: only when its program was replaced on disk
+    /// (`CoreSignature.programReplaced`), only the agent's core, which the
+    /// app can restart, and once a launch. A pure function, tested.
+    nonisolated static func refusedCoreNeedsRestart(programReplaced: Bool, agent: CoreAgent.State,
+                                                    alreadyRestarted: Bool) -> Bool {
+        programReplaced && agent == .enabled && !alreadyRestarted
     }
 
     /// While the core is in a maintenance that ends by itself (an update,
@@ -1101,6 +1178,17 @@ final class AppModel {
         while true {
             do {
                 return try CoreClient()
+            } catch CoreClient.ConnectionError.notOurCore(let socket, let refusal) {
+                // A core refused by its signature is not started again:
+                // it runs. Just after a restart, though, the old core may
+                // not have left yet, and answers refused for the same
+                // reason: the new one is waited for, without starting
+                // anything (the restart is under way).
+                let restarting = coreRestartedAt.map { Date().timeIntervalSince($0) < 8 } ?? false
+                guard refusal.programReplaced, restarting, Date() < deadline else {
+                    throw CoreClient.ConnectionError.notOurCore(socket: socket, refusal: refusal)
+                }
+                try? await Task.sleep(for: .milliseconds(100))
             } catch {
                 guard agentState == .enabled, Date() < deadline else {
                     CoreAgent.log.error("no core: \(error.localizedDescription, privacy: .public)")
