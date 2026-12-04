@@ -195,6 +195,17 @@ extension AppModel {
         composerChanged()
     }
 
+    /// A filing chosen on the line "Filing" (`reponse.md`, section 8):
+    /// saved with the headers at once, not after the pause of typing, so
+    /// that the draft has it even if the reply is left right away. ⌘↩
+    /// applies it; ⇧⌘↩ still chooses and sends in one go.
+    func chooseFiling(_ afterSend: String) {
+        guard composer != nil else { return }
+        composer?.headers.afterSend = afterSend
+        composeSaveTask?.cancel()
+        Task { await saveComposer() }
+    }
+
     /// Opens the draft in the editor. A proposal of the core (written as
     /// text) opens in the formatted mode when `compose.format` says so,
     /// converted by the editor (`edition.md`, section 3): it stays a text

@@ -662,7 +662,7 @@ fn folder_names_are_english_unless_the_file_names_them() {
     for role in FolderRole::ALL {
         assert_eq!(d.get(role), role.display_name());
     }
-    assert_eq!(d.to_map().len(), 15, "every role and virtual folder, for the app");
+    assert_eq!(d.to_map().len(), 20, "every role, virtual folder and screen, for the app");
     assert_eq!((d.name("all_mail"), d.name("work"), d.name("everything")), (Some("All Mail"), Some("Work"), Some("Everything")));
     let text = "[folder_names]\nwaiting = \"En attente\"\ntodo = \"  À faire \"\n";
     let parsed = settings(text).unwrap();
@@ -759,12 +759,12 @@ fn the_virtual_folders_are_named_too() {
 fn the_proposed_french_names_are_valid() {
     let ids: Vec<_> = config::FOLDER_NAMES_PROPOSED.iter().map(|(r, _)| *r).collect();
     let expected: Vec<_> = config::named_folders().map(|(id, _)| id).collect();
-    assert_eq!(ids, expected, "one per role and virtual folder, in order");
+    assert_eq!(ids, expected, "one per role, virtual folder and screen, in order");
     let text = config_template();
     assert!(text.contains("\n[folder_names]\n"), "{text}");
     assert!(text.contains("\n# waiting = \"En attente\"\n"), "{text}");
     assert!(
-        text.contains("# Inbox, Todo, Waiting, Archive, Sent, Drafts,\n# Newsletter, Paperwork, Quarantine, Deleted, Junk, Banned,\n# and the views that gather folders: Work, All Mail, Everything.\n"),
+        text.contains("# Inbox, Todo, Waiting, Archive, Sent, Drafts,\n# Newsletter, Paperwork, Quarantine, Deleted, Junk, Banned,\n# the views that gather folders: Work, All Mail, Everything,\n# and the screens: Contacts, Tags, Groups, Files, History.\n"),
         "{text}"
     );
     assert!(text.contains("\n# all_mail = \"Tous les mails\"\n"), "{text}");
@@ -775,6 +775,64 @@ fn the_proposed_french_names_are_valid() {
     for (_, name) in config::FOLDER_NAMES_PROPOSED {
         assert!(name.chars().count() <= config::FOLDER_NAME_MAX_CHARS, "{name}");
     }
+}
+
+/// The screens of the menu `;` are named as the folders, and their names
+/// clash with the folders' (`configuration.md`, "Folder names").
+#[test]
+fn the_screens_are_named_too() {
+    let d = settings("").unwrap().config.folder_names;
+    assert_eq!((d.name("history"), d.name("files")), (Some("History"), Some("Files")));
+    let n = settings("[folder_names]\nhistory = \"Journal\"\n").unwrap().config.folder_names;
+    assert_eq!(n.name("history"), Some("Journal"));
+    // A screen against a folder, and a folder against a screen's English name.
+    let p = refused("[folder_names]\nhistory = \"Archive\"\n");
+    assert_eq!(p.key.as_deref(), Some("folder_names.history"));
+    let p = refused("[folder_names]\narchive = \"files\"\n");
+    assert_eq!(p.key.as_deref(), Some("folder_names.archive"));
+    // The French names the file proposes: Contacts and Tags are the
+    // English ones, shown as defaults.
+    let text = config_template();
+    assert!(text.contains("\n# history = \"Historique\"\n") && text.contains("\n# contacts = \"Contacts\"\n"), "{text}");
+}
+
+/// `[folder_order]` (`configuration.md`, "Folder order"): the blocks of
+/// before by default; a list checked, then completed.
+#[test]
+fn the_order_of_the_folders() {
+    let d = settings("").unwrap().config.folder_order;
+    assert_eq!(d.folders.join(" "), "inbox todo waiting work | archive newsletter paperwork quarantine | sent drafts all_mail | deleted junk banned everything");
+    assert_eq!(d.screens.join(" "), "contacts tags groups files | history");
+
+    // A folder left out goes at the end; the screens keep their default.
+    let text = "[folder_order]\nfolders = [\"todo\", \"inbox\", \"|\", \"everything\"]\n";
+    let o = settings(text).unwrap().config.folder_order;
+    assert_eq!(&o.folders[..4], ["todo", "inbox", "|", "everything"]);
+    // The 15 ids, and the one separator written.
+    assert_eq!(o.folders.len(), 15 + 1);
+    // In the order of the roles, then the virtual folders.
+    assert_eq!(o.folders.last().map(String::as_str), Some("all_mail"));
+    assert_eq!(o.screens, d.screens);
+
+    for (list, says) in [
+        ("[\"inbox\", \"inbox\"]", "twice"),
+        ("[\"inbox\", \"wating\"]", "unknown"),
+        ("[\"contacts\"]", "unknown"),
+        ("[\"|\", \"inbox\"]", "first or last"),
+        ("[\"inbox\", \"|\"]", "first or last"),
+        ("[\"inbox\", \"|\", \"|\", \"todo\"]", "follow each other"),
+        ("[\"inbox\", 3]", "strings"),
+        ("\"inbox\"", "list"),
+    ] {
+        let p = refused(&format!("[folder_order]\nfolders = {list}\n"));
+        assert_eq!(p.key.as_deref(), Some("folder_order.folders"), "{list}");
+        assert!(p.message.contains(says), "{list}: {}", p.message);
+    }
+    let p = refused("[folder_order]\nscreens = [\"inbox\"]\n");
+    assert_eq!(p.key.as_deref(), Some("folder_order.screens"));
+    // Uncommenting the lines of the created file gives the defaults.
+    let text = config_template().replace("\n# folders = ", "\nfolders = ").replace("\n# screens = ", "\nscreens = ");
+    assert_eq!(settings(&text).unwrap().config.folder_order, d);
 }
 
 /// The unsubscribe of the mails of Banned: closed unless asked

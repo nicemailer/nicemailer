@@ -423,6 +423,7 @@ pub async fn update(core: &Arc<Core>, p: UpdateDraftParams, source: Source) -> R
         bcc: list(p.bcc),
         from,
         body_format: p.body_format,
+        after_send: p.after_send,
     };
     // A new mail whose sender changed account moves to that account: its
     // row of Drafts and its copy on the old server go (`edit_draft_changes`).

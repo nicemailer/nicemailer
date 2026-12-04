@@ -14,8 +14,18 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **Folders:** Settings has a Folders tab: rename each folder and each screen of the `;` menu, choose its key, and drag the rows to change their order and the gaps between blocks, everywhere folders are listed. A key or a name already taken turns red as you type, and nothing is saved until it is fixed. It writes `config.toml` and `keymap.toml` for you, keeping your comments.
+- **Writing:** the headers of a reply have a line "Filing" saying where the conversation goes after sending; a click on it, ⌥⌘R, or Return once Tab reached it changes that folder without sending, so ⌘↩ then sends to it.
+- **Folders:** the order of the folders and screens can also be set by hand in `[folder_order]` of `config.toml`, and the screens (Contacts, Tags, Groups, Files, History) renamed in `[folder_names]`.
+
 ### Changed
 
+- **Reading:** the sender's line ends with four icons: the address book (struck out when the sender is not in Contacts; a click opens the card, or creates it), every mail of the sender, the address copied, and whether a person or a robot writes. Each tooltip gives its key. `ctrl-c` now creates the card of a sender who has none instead of copying the address: `ctrl-y` copies it.
+- **Writing:** the choices of ⇧⌘↩ use the keys and names of Settings > Folders for Archive, Waiting and Todo, and "leave it where it is" is no longer marked as a trial. The lines "From" and "Filing" of a reply say in a tooltip that a click changes them, with their key.
+- **Settings:** the window can be made taller, to see more of a long tab (Folders, AI) at once.
+- **Keys:** a folder now has a single key in the whole app, the one of the `;` menu: the move menu `m` and the direct moves of Quarantine use it too, so changing it in `[menu.goto]` of `keymap.toml` changes it everywhere. The `[quarantine]` and `[menu.move]` tables are no longer read.
 - **Accounts:** While a new account is first synchronized, its empty Inbox says what it waits for instead of "No mail": the old mail being moved to Archive on the server, then the mail being imported, with how far each has gone (the status bar says the moving too).
 - **Help:** The list of keys (`?`) starts with the menus of the bar, in the bar's order (`@` `;` `f` `v` `m` `s` `a` `?`): the keys the others depend on, together at the top.
 
@@ -25,6 +35,10 @@ How to write it:
 - **Sending:** The mail you reply to is marked read when your reply leaves, here and on the server: it no longer stays unread when you pressed `r` right after opening it.
 - **Drafts:** Removing the copy of a sent or abandoned draft from the server is no longer done again at every start, nor counted for ever among the changes to send in `nicemailer sync status`.
 - **Drafts:** A new draft no longer takes the number of one just sent or abandoned, which could leave it out of the server's Drafts folder.
+
+### Removed
+
+- **Folders:** the folders of your mail server that have no role in the workflow are no longer shown in the folder column and the `;` menu, for now; their mail is still in All Mail, Everything and the search.
 
 ## 0.3.3 — 2026-12-03
 

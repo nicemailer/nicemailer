@@ -6,7 +6,7 @@ The keys named in the other pages of this documentation, and in `ui.md`, are the
 
 ## The file
 
-The core creates the file at its first start, with every default key **commented out**, and never touches it again. To change a key, remove the `# ` in front of its line and change the action; to remove a default key, write `"none"`. A line needs to be there only when it differs from the defaults: a key that is not in the file keeps its default. In a context, a new key for an action is added to its default key, which still works (write `"none"` on it to remove it); the help, the status bar and the targets of Quarantine show your key. In a menu, it replaces it (see [Menus](#menus)).
+The core creates the file at its first start, with every default key **commented out**, and never touches it again. To change a key, remove the `# ` in front of its line and change the action; to remove a default key, write `"none"`. A line needs to be there only when it differs from the defaults: a key that is not in the file keeps its default. In a context, a new key for an action is added to its default key, which still works (write `"none"` on it to remove it); the help and the status bar show your key. In a menu, it replaces it (see [Menus](#menus)).
 
 ```toml
 version = 1
@@ -57,7 +57,6 @@ Each table is a context: where the key works. A key is looked for in the most pr
 | `everywhere` | always, even while a reply is written or a panel is open | — |
 | `normal` | on every screen, no panel open, no reply being written | `everywhere` |
 | `mail` | the mail screen (list and reader) | `normal` |
-| `quarantine` | a Quarantine folder is listed | `mail` |
 | `screen` | the Contacts, History, Tags, Groups and Files screens | `normal` |
 | `contacts`, `tags`, `groups`, `files` | that screen | `screen` |
 | `menu_navigation` | a menu is open | `everywhere` |
@@ -80,13 +79,13 @@ A `"none"` in a context also hides the key of its parents there: `"?" = "none"` 
 
 ## Actions
 
-Each action can be bound in its context and in the contexts under it (`move.inbox`, of `mail`, also in `quarantine`); elsewhere it is refused. `nicemailer keymap defaults` lists them all with their default keys; the main ones:
+Each action can be bound in its context and in the contexts under it (`goto.inbox`, of `normal`, also in `mail`); elsewhere it is refused. `nicemailer keymap defaults` lists them all with their default keys; the main ones:
 
 | Context | Actions |
 | --- | --- |
 | `everywhere` | `window.full_screen`, `text.bigger`, `text.smaller`, `text.reset`, `app.reload` |
 | `normal` | `menu.goto`, `help.show`, `undo.last`, `goto.<folder>` (`inbox`, `todo`, `waiting`, `work`, `archive`, `newsletter`, `paperwork`, `sent`, `drafts`, `all_mail`, `quarantine`, `deleted`, `junk`, `banned`, `everything`), `goto.contacts`, `goto.tags`, `goto.groups`, `goto.files`, `goto.history`, `menu.view`, `picker.attributes` (also on Files: `f` in `[files]`, `fichiers.md`, section 2) |
-| `mail` | `list.down`, `list.up`, `list.mark_down`, `list.mark_up`, `list.mark_all`, `list.half_page_down`, `list.half_page_up`, `message.next`, `message.previous`, `mail.open`, `reader.open_or_page_down`, `reader.page_down`, `reader.page_up`, `reader.toggle_all`, `reader.skip_quoted`, `sender.card_or_copy`, `sender.mails`, `mail.archive`, `mail.delete`, `mail.toggle_seen`, `mail.mark_seen`, `mail.toggle_flag`, `mail.rename`, `mail.unsubscribe`, `picker.links`, `picker.tag`, `picker.group`, `picker.search`, `picker.accounts`, `compose.reply_all`, `compose.reply_sender`, `compose.forward`, `compose.new`, `ai.menu`, `menu.move`, `menu.save`, `move.<folder>`, `save.*`, `view.*` |
+| `mail` | `list.down`, `list.up`, `list.mark_down`, `list.mark_up`, `list.mark_all`, `list.half_page_down`, `list.half_page_up`, `message.next`, `message.previous`, `mail.open`, `reader.open_or_page_down`, `reader.page_down`, `reader.page_up`, `reader.toggle_all`, `reader.skip_quoted`, `sender.card`, `sender.copy`, `sender.mails`, `mail.archive`, `mail.delete`, `mail.toggle_seen`, `mail.mark_seen`, `mail.toggle_flag`, `mail.rename`, `mail.unsubscribe`, `picker.links`, `picker.tag`, `picker.group`, `picker.search`, `picker.accounts`, `compose.reply_all`, `compose.reply_sender`, `compose.forward`, `compose.new`, `ai.menu`, `menu.move`, `menu.save`, `move.<folder>`, `save.*`, `view.*` |
 | `screen` | `screen.down`, `screen.up`, `screen.half_page_down`, `screen.half_page_up`, `screen.open`, `label.rename`, `label.delete` (Tags and Groups) |
 | `history` | `history.toggle_read`, `history.filter_source` |
 | `files` | `files.save`, `files.save_open`, `files.open_mail`, `files.preview`, `files.filter_name`, `files.mark_down`, `files.mark_up`, `menu.save` (`s`); the sorts `files.sort_date`, `files.sort_name`, `files.sort_sender`, `files.sort_size`, `files.sort_kind` are in the menu `v` (`normal`), and `files.save_all` (`f`) and `files.save_zip` (`z`) in the menu `s` — on Files only |
@@ -97,7 +96,7 @@ Each action can be bound in its context and in the contexts under it (`move.inbo
 | `line_edit` | `line.start`, `line.end`, `line.word_left`, `line.word_right`, `line.delete_word`, `line.delete_to_start`, `line.select_all`, `line.copy`, `line.cut`, `line.paste` |
 | `choice` | `choice.next`, `choice.previous`, `choice.choose` |
 | `ai_panel` | `ai.accept`, `ai.refuse`, `ai.copy`, `ai.confirm`, `ai.open`, `ai.next`, `ai.previous` |
-| `compose` | `compose.send`, `compose.file_and_send`, `compose.abandon`, `ai.compose_menu`, `compose.toggle_plain`, `compose.attach`, `compose.from`, `compose.bcc`, `compose.next_field`, `compose.previous_field`, `compose.paste`, `compose.paste_plain` |
+| `compose` | `compose.send`, `compose.file_and_send`, `compose.abandon`, `ai.compose_menu`, `compose.toggle_plain`, `compose.attach`, `compose.from`, `compose.filing`, `compose.bcc`, `compose.next_field`, `compose.previous_field`, `compose.paste`, `compose.paste_plain` |
 
 In Quarantine, the actions that would change a mail other than by moving or flagging it (`mail.toggle_seen`, `mail.mark_seen`, `picker.tag`, `picker.group`, the replies, the forward, `menu.save`) say why they do nothing, whatever their key.
 
@@ -107,16 +106,32 @@ In Quarantine, the actions that would change a mail other than by moving or flag
 
 A table `[menu.<name>]` is a menu: its keys are the second keys, after the key that opens it. The action `menu.<name>` opens it. The app has four:
 
-- `menu.move` (`m`): the move targets, only those allowed from the mail's folder;
+- `menu.move` (`m`): the move targets, only those allowed from the mail's folder, each with its key of `menu.goto` (see "Folder keys" below);
 - `menu.goto` (`;`): the folders of the view, in their blocks, then the screens; the folder column shows the key each folder has here;
 - `menu.save` (`s`): `save.text` and `save.text_open` (and the other `save.*` with their `_open` variant) make one row: the variant's key on its right ("T: and open"), and ⌘-Return on the row runs it. On the Files screen, its rows are instead `f` `files.save_all` (all the selected files) and `z` `files.save_zip` (as one zip); the mail's `save.*` rows never show there, and the files' rows never show on the mail list;
 - `menu.view` (`v`).
 
-A menu shows each action once, with one key: a key given to an action in a menu **replaces** the default key of that action there, and the row keeps the place of the action, whatever its key (with `c = "goto.deleted"` and `C = "goto.contacts"`, Contacts stays among the screens). With `f = "move.todo"` in `[menu.move]`, the menu shows `f` for Todo where it showed `t`, and `t` no longer moves to Todo. A key already in the menu gets the new action (`b = "goto.drafts"` takes the `b` of Banned, which is left without a key), `"none"` removes a row, and an action the menu did not have is added at the end. A menu left without a row is refused.
+A menu shows each action once, with one key: a key given to an action in a menu **replaces** the default key of that action there, and the row keeps the place of the action, whatever its key (with `c = "goto.deleted"` and `C = "goto.contacts"`, Contacts stays among the screens). With `x = "save.text"` in `[menu.save]`, the menu shows `x` for "As text file" where it showed `t`, and `t` no longer saves as text. A key already in the menu gets the new action (`b = "goto.drafts"` takes the `b` of Banned, which is left without a key), `"none"` removes a row, and an action the menu did not have is added at the end. A menu left without a row is refused.
 
 **Menus of your own**: a table `[menu.<name>]` with another name (`a-z`, `0-9`, `_`) creates a menu, which a key opens with `menu.<name>` from any screen. It shows its rows with the label of each action, has no block in the status bar, and the help lists it under "Your menus". A menu of your own that no key opens is refused. A menu cannot hold another menu.
 
 Taking the key of a built-in menu for something else (`m = "mail.archive"`) without giving `menu.move` another key is only a warning: its block of the status bar still opens it.
+
+### Folder keys
+
+A folder has **one key in the whole app**, the one `[menu.goto]` gives it: `;t` goes to Todo, `mt` moves a mail there, and in Quarantine the targets take the keys of their folders without `m` (`i` moves to the Inbox, `d` to Deleted). Changing the key of a folder in `[menu.goto]` changes it in the three places:
+
+```toml
+[menu.goto]
+f = "goto.todo"   # ;f goes to Todo, mf moves there
+```
+
+- **The move menu** has no table of its own: it lists the folders a mail can be moved to (`move.<folder>`), in the order of `;`, each with its keys there. A folder left without a key in `;` (`"none"`) has no row in `m`.
+- **In Quarantine**, the direct moves are the folders the core allows from there (`move_targets`: Inbox, Newsletter, Paperwork, Junk, Banned, Deleted), in the order of the folders (`[folder_order]`, [configuration.md](configuration.md), "Folder order"), as the status bar and the help show them: `i n p d x b` by default. They come before the keys of `[mail]` while a Quarantine folder is listed: by default `d` deletes there instead of archiving, `i` moves to the Inbox instead of showing remote images. A folder key that takes the key of a mail action does the same: give Newsletter `t`, and `t` no longer adds a tag in Quarantine (tags are refused there anyway).
+- **Older files**: the tables `[quarantine]` and `[menu.move]` of a file written before December 2026 are ignored, without a warning. The keys they gave no longer apply; write them in `[menu.goto]`.
+- `keymap_get` still sends a `quarantine` context, derived by the core: the app looks into it before `mail` while a Quarantine folder is listed. It is not a table of the file.
+- `move.<folder>` can still be bound to a key of its own in `[mail]` (`X = "move.todo"`), as `goto.<folder>` in `[normal]`.
+- **Settings > Folders** sets the key of each folder and screen in `;` without editing the file, and says at once when a key is taken ([configuration.md](configuration.md), "Settings > Folders"). It writes `[menu.goto]` line by line, keeping the rest of the file and its comments; the direct keys of `[normal]` are left to the file.
 
 ## Errors
 

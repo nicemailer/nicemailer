@@ -134,7 +134,9 @@ struct ListSendersResult: Decodable {
 /// line, the subject, or the text. Tab and ⇧Tab go from one to the next,
 /// in this order.
 enum ComposeField: String, CaseIterable {
-    case to, cc, bcc, subject, attachments, body
+    /// `filing`: the line "Filing", where the conversation goes after
+    /// sending (`reponse.md`, section 8), a field of Tab like the others.
+    case to, cc, bcc, subject, attachments, filing, body
 
     var isRecipients: Bool { self == .to || self == .cc || self == .bcc }
 }
@@ -149,6 +151,10 @@ struct ComposeHeaders: Equatable {
     /// Who sends: the address, and the account it belongs to.
     var from: AddressView
     var sendAccountId: Int
+    /// The filing chosen on the line "Filing" (`archive`, `waiting`,
+    /// `todo`, `stay`), saved with the other headers; nil: the core's
+    /// preselection.
+    var afterSend: String?
 
     init(_ d: DraftView) {
         to = d.to
@@ -157,6 +163,7 @@ struct ComposeHeaders: Equatable {
         subject = d.subject
         from = d.from
         sendAccountId = d.sendAccountId
+        afterSend = d.afterSend
     }
 
     subscript(field: ComposeField) -> [AddressView] {
@@ -289,7 +296,10 @@ struct Composer: Equatable {
     /// The fields Tab goes through, in order: Bcc only when shown, the
     /// line of files only when there are some.
     var fields: [ComposeField] {
-        ComposeField.allCases.filter { ($0 != .bcc || showsBcc) && ($0 != .attachments || !attachments.isEmpty) }
+        ComposeField.allCases.filter {
+            ($0 != .bcc || showsBcc) && ($0 != .attachments || !attachments.isEmpty)
+                && ($0 != .filing || Compose.offersFiling(draft))
+        }
     }
 
     /// Whether the Bcc line may be hidden: only with nothing in it. Hidden
@@ -487,6 +497,7 @@ enum Compose {
         if h.from != s.from || h.sendAccountId != s.sendAccountId {
             p["from"] = ["account_id": h.sendAccountId, "addr": h.from.addr]
         }
+        if h.afterSend != s.afterSend, let after = h.afterSend { p["after_send"] = after }
         return p
     }
 
@@ -614,38 +625,65 @@ enum Compose {
         d.kind == "new"
     }
 
-    /// The filing that will apply: the one chosen, else the preselection.
-    /// Nil when nothing moves: no filing is offered, the user chose
-    /// `stay`, or a new mail was left to Sent (its preselection).
-    static func afterSend(_ d: DraftView) -> String? {
+    /// The filing that will apply: `chosen` (the line "Filing", else the
+    /// one saved in the draft), else the preselection. Nil when nothing
+    /// moves: no filing is offered, the user chose `stay`, or a new mail
+    /// was left to Sent (its preselection).
+    static func afterSend(_ d: DraftView, chosen: String? = nil) -> String? {
         guard offersFiling(d) else { return nil }
-        let chosen = d.afterSend ?? (filesItself(d) ? "stay" : d.afterSendTarget)
-        return chosen == "stay" ? nil : chosen
+        let c = current(d, chosen: chosen)
+        return c == "stay" ? nil : c
     }
 
-    /// The line "After sending: Archive", "After sending: stays where it
-    /// is" when the user chose to leave a conversation where it is, or nil
-    /// when nothing moves (a new mail left to Sent says nothing: that is
-    /// what happens anyway).
+    /// The choice in effect, `stay` included: `chosen`, else the one saved,
+    /// else the preselection (`stay` for a new mail, which stays in Sent).
+    static func current(_ d: DraftView, chosen: String? = nil) -> String? {
+        chosen ?? d.afterSend ?? (filesItself(d) ? "stay" : d.afterSendTarget)
+    }
+
+    /// The value of the line "Filing" of the headers (`reponse.md`,
+    /// section 8): the folder, or that the conversation (a new mail: the
+    /// mail) stays where it is. Nil when nothing can be filed (a forward, a
+    /// conversation outside the Inbox, Todo and Waiting): no line then.
+    static func filingValue(_ d: DraftView, chosen: String? = nil, names: FolderNames = .english) -> String? {
+        guard offersFiling(d) else { return nil }
+        guard let c = current(d, chosen: chosen), c != "stay" else {
+            return filesItself(d) ? L("stays in %@", names.name("sent")) : L("stays where it is")
+        }
+        return names.name(c)
+    }
+
     /// The tooltip of the Bcc button of the Cc line: what a click does now.
     /// Hidden, it shows the line; shown and empty, it hides it; shown with
     /// addresses, it cannot hide it, so that a mail never leaves for a
     /// recipient the screen no longer shows (`reponse.md`, section 6).
+    /// The tooltips of the lines "From" and "Filing" of the headers: they
+    /// look like the other lines, so the tooltip says a click changes
+    /// them, and gives the key that does the same (`key`, as the keymap
+    /// writes it).
+    static func fromHelp(key: String) -> String {
+        L("Click to send from another address (%@)", key)
+    }
+
+    static func filingHelp(key: String) -> String {
+        L("Click to choose where it goes after sending, without sending (%@)", key)
+    }
+
+    /// Beside the value of the line "Filing" while it has the keys.
+    static var filingFocusHint: String { L("↩ to change · or the key of a folder") }
+
     static func bccHelp(shown: Bool, canHide: Bool) -> String {
         guard shown else { return L("Show the Bcc line: recipients the others do not see") }
         return canHide ? L("Hide the Bcc line") : L("The Bcc line holds addresses: it stays shown")
     }
 
-    static func afterSendLine(_ d: DraftView, names: FolderNames = .english) -> String? {
-        guard offersFiling(d) else { return nil }
-        if d.afterSend == "stay" { return filesItself(d) ? nil : L("After sending: stays where it is") }
-        return afterSend(d).map { L("After sending: %@", names.name($0)) }
-    }
 
     /// The answers of ⇧⌘↩ "Send, then…" (`reponse.md`, section 8): the
     /// three filings of `dossiers.md`, then the trial option `stay`, shown
     /// only here. `current` marks the one ⌘↩ would apply.
     struct SendChoice: Equatable {
+        /// The key as the keymap writes it (`w`, `T`), matched against the
+        /// key pressed; `KeyChord.display` shows it.
         let key: String
         /// What `send_draft` receives as `after_send`.
         let afterSend: String
@@ -653,14 +691,27 @@ enum Compose {
         let current: Bool
     }
 
-    static func sendChoices(_ d: DraftView, names: FolderNames = .english) -> [SendChoice] {
+    ///
+    /// Each folder has its key and its name of Settings > Folders: `keys`
+    /// gives the key of a role in the menu `;` (`goto.<role>`, a single key
+    /// per folder in the whole app, `keymap.md`, "Folder keys"), `names`
+    /// its name (`[folder_names]`). A folder without a key in `;` keeps
+    /// the letter of the defaults. `stay` takes `s`, or, when one of the
+    /// three folders has it, the first of `l` `-` left free.
+    static func sendChoices(_ d: DraftView, chosen: String? = nil, names: FolderNames = .english,
+                            keys: (String) -> String? = { _ in nil }) -> [SendChoice] {
         // A new mail is in Sent and stays there unless the user says
         // otherwise: `stay` is its preselection.
         let own = filesItself(d)
-        let current = d.afterSend ?? (own ? "stay" : d.afterSendTarget)
-        return [("a", "archive"), ("w", "waiting"), ("t", "todo"), ("s", "stay")].map { key, value in
+        let current = current(d, chosen: chosen)
+        let folders = [("a", "archive"), ("w", "waiting"), ("t", "todo")].map { fallback, role in
+            (keys(role) ?? fallback, role)
+        }
+        let taken = Set(folders.map(\.0))
+        let stayKey = ["s", "l", "-"].first { !taken.contains($0) } ?? "s"
+        return (folders + [(stayKey, "stay")]).map { key, value in
             let label = value == "stay"
-                ? (own ? L("leave it in Sent") : L("leave it where it is (trial)"))
+                ? (own ? L("leave it in Sent") : L("leave it where it is"))
                 : names.name(value)
             return SendChoice(key: key, afterSend: value, label: label, current: value == current)
         }

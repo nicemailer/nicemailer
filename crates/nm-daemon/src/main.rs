@@ -1770,6 +1770,42 @@ async fn config_set_compose_format(
     Ok(drafts::compose_formats(core))
 }
 
+/// `folders_set`: Settings > Folders (`configuration.md`, "Folder names").
+/// Both files are computed first, from what they say now, so that a
+/// refusal of either changes neither; then each is written, only when it
+/// changes, and applied at once, as `config_set_theme` does.
+async fn folders_set(core: &Arc<Core>, p: nm_api::FoldersSetParams) -> Result<nm_api::FoldersSetResult, RpcError> {
+    use nm_engine::{config_write, folder_settings};
+    let config_path = core.engine.lock().unwrap().path().to_path_buf();
+    let keymap_path = core.keymap.lock().unwrap().path().to_path_buf();
+    let settings = folder_settings::FolderSettings { names: p.names, keys: p.keys, folders: p.folders, screens: p.screens };
+    let core2 = core.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<nm_api::FoldersSetResult, String> {
+        let read = |path: &std::path::Path| match std::fs::read_to_string(path) {
+            Ok(t) => Ok(t),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        };
+        // A dry run of both: the errors before anything is written.
+        let config_before = read(&config_path)?;
+        let keymap_before = read(&keymap_path)?;
+        let config_changes = folder_settings::apply_config(&config_before, &settings)? != config_before;
+        let keymap_changes = folder_settings::apply_keymap(&keymap_before, &settings)? != keymap_before;
+        if config_changes {
+            config_write::update(&config_path, |t| folder_settings::apply_config(t, &settings))?;
+            reload_config(&core2);
+        }
+        if keymap_changes {
+            config_write::update(&keymap_path, |t| folder_settings::apply_keymap(t, &settings))?;
+            reload_keymap(&core2);
+        }
+        Ok(nm_api::FoldersSetResult { config_written: config_changes, keymap_written: keymap_changes })
+    })
+    .await
+    .map_err(RpcError::internal)?;
+    result.map_err(|e| RpcError::new(error_code::INVALID_PARAMS, nm_api::reason::FOLDERS_NOT_WRITTEN.with("detail", e)))
+}
+
 /// Reads the directory of the themes again after a change seen by its
 /// watch, and emits `ThemeChanged` or `ConfigError`. Like the keymap, it
 /// needs neither the store nor the engine.
@@ -2558,6 +2594,10 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             let p: nm_api::ConfigSetComposeFormatParams = params(req.params)?;
             to_value(config_set_compose_format(core, p).await?)
         }
+        method::FOLDERS_SET => {
+            let p: nm_api::FoldersSetParams = params(req.params)?;
+            to_value(folders_set(core, p).await?)
+        }
         method::CONFIG_STATUS => {
             let as_of = as_of();
             let engine = core.engine.lock().unwrap();
@@ -2582,6 +2622,10 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                 },
                 unsubscribe: nm_api::UnsubscribeConfig { in_banned: engine.config().unsubscribe.in_banned },
                 folder_names: engine.config().folder_names.to_map(),
+                folder_order: Some(nm_api::FolderOrderConfig {
+                    folders: engine.config().folder_order.folders.clone(),
+                    screens: engine.config().folder_order.screens.clone(),
+                }),
                 as_of,
             })
         }

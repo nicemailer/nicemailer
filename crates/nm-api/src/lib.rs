@@ -158,6 +158,11 @@ pub mod method {
     /// as it is: the mode ⇧⌘T converted a draft to becomes the mode of the
     /// next mails (`ConfigSetComposeFormatParams`, `edition.md`, section 3).
     pub const CONFIG_SET_COMPOSE_FORMAT: &str = "config_set_compose_format";
+    /// Settings > Folders: writes the names and the order of the folders
+    /// and of the screens in `config.toml`, and their keys in `[menu.goto]`
+    /// of `keymap.toml`, the rest of both files kept as it is
+    /// (`FoldersSetParams`, `configuration.md`, "Folder names").
+    pub const FOLDERS_SET: &str = "folders_set";
     /// Changes the display order of the accounts (account picker, sidebar).
     pub const SET_ACCOUNT_ORDER: &str = "set_account_order";
     /// Saves the IMAP password of an account in the Keychain, for the
@@ -528,6 +533,11 @@ pub mod reason {
         /// `config_set_theme` could not write `config.toml`: the file is
         /// refused as it is, or cannot be written.
         CONFIG_NOT_WRITTEN = "config_not_written": "config.toml was not changed: {detail}";
+        /// `folders_set` could not write `config.toml` or `keymap.toml`: a
+        /// file is refused as it is, the change would make it invalid (two
+        /// folders with the same name), or it cannot be written. Neither
+        /// file is changed then, unless the second one could not be written.
+        FOLDERS_NOT_WRITTEN = "folders_not_written": "the folders were not changed: {detail}";
         /// `config_set_compose_format` with a mode the editor does not have.
         COMPOSE_FORMAT_UNKNOWN = "compose_format_unknown": "no mode {format}: text or html";
         /// An empty password given.
@@ -2151,6 +2161,13 @@ pub struct MessageView {
     /// ([`deep_link::url`], `docs/deep-links.md`).
     #[serde(default)]
     pub link: String,
+    /// Who the sender's address is: a person or a robot, the user's choice
+    /// when they made one (`set_sender_kind`), else the core's verdict
+    /// (`expediteurs.md`, section 6), as the contacts screen shows it.
+    /// `None` before any mail of the address was counted. The reader shows
+    /// it as an icon at the end of the sender's line (`ui.md`, "Expéditeur").
+    #[serde(default)]
+    pub from_kind: Option<SenderKind>,
 }
 
 /// A link of a message (`MessageView.links`).
@@ -2692,6 +2709,12 @@ pub struct UpdateDraftParams {
     /// switches mode (`⇧⌘T`).
     #[serde(default)]
     pub body_format: Option<String>,
+    /// Where to file the conversation after sending, chosen on the line
+    /// "Filing" of the reply before sending (`reponse.md`, section 8):
+    /// saved in the draft as `send_draft`'s `after_send` is, and applied
+    /// by the next send. Absent: unchanged.
+    #[serde(default)]
+    pub after_send: Option<AfterSend>,
 }
 
 /// The address a draft is sent from, and the account it belongs to.
@@ -3806,6 +3829,38 @@ pub struct ConfigSetThemeParams {
     pub name: String,
 }
 
+/// Parameters of `folders_set` (`configuration.md`, "Folder names" and
+/// "Folder order"; `keymap.md`, "Folder keys"). What is left out is not
+/// changed; Settings > Folders sends its whole state at each change, and
+/// the core writes only what differs from the files.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FoldersSetParams {
+    /// The name of each folder, virtual folder or screen, by id (`waiting`,
+    /// `all_mail`, `history`); `null`, an empty name or the English name
+    /// go back to the English name.
+    #[serde(default)]
+    pub names: BTreeMap<String, Option<String>>,
+    /// The key of each folder or screen in the menu `;`, by id: one
+    /// character, without ctrl, alt or cmd; `null` or the default key go
+    /// back to the default key. The menu `m` and Quarantine follow.
+    #[serde(default)]
+    pub keys: BTreeMap<String, Option<String>>,
+    /// The order of the folders, `"|"` between blocks.
+    #[serde(default)]
+    pub folders: Option<Vec<String>>,
+    /// The order of the screens, `"|"` between blocks.
+    #[serde(default)]
+    pub screens: Option<Vec<String>>,
+}
+
+/// Result of `folders_set`: which files changed. The changes arrive as
+/// usual, `ConfigChanged` and `KeymapChanged`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FoldersSetResult {
+    pub config_written: bool,
+    pub keymap_written: bool,
+}
+
 /// Parameters of `config_set_compose_format`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigSetComposeFormatParams {
@@ -3865,14 +3920,31 @@ pub struct ConfigStatus {
     pub unsubscribe: UnsubscribeConfig,
     /// `[folder_names]`: the name the app shows for each folder of the
     /// workflow, by role id (`inbox`, `waiting`…), and for the virtual
-    /// folders of the app (`work`, `all_mail`, `everything`): always these
-    /// 15, English unless the file names it (`configuration.md`, "Noms des
-    /// dossiers"). For display only: `FolderView.name`, the CLI and the MCP
-    /// agent keep the English names. Empty from an older core: the client
-    /// then shows its own English names.
+    /// folders of the app (`work`, `all_mail`, `everything`), and for the
+    /// screens of the menu `;` (`contacts`, `tags`, `groups`, `files`,
+    /// `history`): always these 20, English unless the file names it
+    /// (`configuration.md`, "Folder names"). For display only:
+    /// `FolderView.name`, the CLI and the MCP agent keep the English names.
+    /// Empty from an older core: the client then shows its own names.
     #[serde(default)]
     pub folder_names: BTreeMap<String, String>,
+    /// `[folder_order]`: the order of the folders and of the screens, with
+    /// `"|"` for a gap between two blocks, every id present once
+    /// (`configuration.md`, "Folder order"). Absent from an older core: the
+    /// client keeps its own order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_order: Option<FolderOrderConfig>,
     pub as_of: Position,
+}
+
+/// `[folder_order]` of `config.toml` (`configuration.md`, "Folder order"),
+/// as `config_status` sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderOrderConfig {
+    /// The 12 roles and the 3 virtual folders, with `"|"` between blocks.
+    pub folders: Vec<String>,
+    /// The 5 screens, with `"|"` between blocks.
+    pub screens: Vec<String>,
 }
 
 /// The settings of `[mcp]` of `config.toml` (`mcp.md`, section 11): the

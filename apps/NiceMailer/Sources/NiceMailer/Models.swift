@@ -224,6 +224,11 @@ struct MessageView: Decodable, Identifiable, Hashable {
     /// with a default so that the tests can build messages without it; the
     /// app then falls back on the id (`DeepLink.url(of:)`).
     var link: String? = nil
+    /// Who the sender is: `person` or `robot`, the user's choice when they
+    /// made one, else the core's verdict; nil before it counted any mail
+    /// of the address. The last icon of the sender's line in the reader
+    /// (`SenderIcon`).
+    var fromKind: String? = nil
 }
 
 /// Where a message is (`locate_message`), to open a deep link.
@@ -367,9 +372,13 @@ struct ConfigStatusView: Decodable {
     /// Absent from an older core (nil: closed).
     var unsubscribe: UnsubscribeConfig? = nil
     /// `[folder_names]`: the name of each folder by role id, the 12 roles,
-    /// English unless the file names them. Absent from an older core (nil:
-    /// the English names of `Role.names`).
+    /// the virtual folders and the screens, English unless the file names
+    /// them. Absent from an older core (nil: the English names of
+    /// `Role.names`).
     var folderNames: [String: String]? = nil
+    /// `[folder_order]`: the order of the folders and of the screens.
+    /// Absent from an older core (nil: `FolderOrder.standard`).
+    var folderOrder: FolderOrder? = nil
 }
 
 /// `[unsubscribe]` of `config.toml` (`ui.md`, "Désabonnement").
@@ -946,6 +955,76 @@ struct FolderNames: Equatable, Sendable {
     /// the file's, else the English one.
     func name(of virtual: AppModel.Virtual) -> String {
         byRole[virtual.id] ?? virtual.name
+    }
+
+    /// The English names of the screens of the menu `;`, by id: the
+    /// default of `[folder_names]` (`SCREENS` in `config.rs`).
+    static let screenEnglish: [String: String] =
+        ["contacts": "Contacts", "tags": "Tags", "groups": "Groups", "files": "Files", "history": "History"]
+
+    /// The name shown for a screen (`history`): the file's, else `localized`,
+    /// the name in the app's language. The core sends every screen, with
+    /// its English name when the file does not name it: an English name
+    /// therefore reads as "not named", and a French user keeps
+    /// "Historique" (`configuration.md`, "Folder names").
+    func screenName(_ id: String, localized: String) -> String {
+        guard let name = byRole[id], name != Self.screenEnglish[id] else { return localized }
+        return name
+    }
+}
+
+/// The order of the folders and of the screens wherever the app lists them
+/// (`configuration.md`, "Folder order"): `[folder_order]` of `config.toml`,
+/// sent by the core with `config_status`. Each list holds ids (a role, a
+/// virtual folder's `id`, a screen) and `separator`s, the gaps between
+/// blocks; the core sends them complete, each id once.
+///
+/// Pure, held by the model (`AppModel.folderOrder`) like `FolderNames`, so
+/// that each test has its own.
+struct FolderOrder: Decodable, Equatable, Sendable {
+    var folders: [String]
+    var screens: [String]
+
+    /// The gap between two blocks.
+    static let separator = "|"
+
+    /// The order of before (`config.rs`, `DEFAULT_FOLDER_ORDER`): what an
+    /// older core, or none yet, gives.
+    static let standard = FolderOrder(
+        folders: ["inbox", "todo", "waiting", "work", "|", "archive", "newsletter", "paperwork", "quarantine", "|",
+                  "sent", "drafts", "all_mail", "|", "deleted", "junk", "banned", "everything"],
+        screens: ["contacts", "tags", "groups", "files", "|", "history"]
+    )
+
+    /// Where `id` is in `list`: its block (the separators before it) and
+    /// its rank among the ids; `nil` when the list does not have it.
+    static func position(of id: String, in list: [String]) -> (block: Int, rank: Int)? {
+        var block = 0
+        var rank = 0
+        for x in list {
+            if x == separator {
+                block += 1
+                continue
+            }
+            if x == id { return (block, rank) }
+            rank += 1
+        }
+        return nil
+    }
+
+    /// The place of a folder (a role or a virtual folder's id).
+    func folder(_ id: String) -> (block: Int, rank: Int)? { Self.position(of: id, in: folders) }
+
+    /// The place of a screen.
+    func screen(_ id: String) -> (block: Int, rank: Int)? { Self.position(of: id, in: screens) }
+
+    /// `roles` sorted as the folders are (`move.<role>` rows, the targets
+    /// of Quarantine); a role the order does not have keeps its place, at
+    /// the end.
+    func sorted(roles: [String]) -> [String] {
+        roles.enumerated().sorted { a, b in
+            (folder(a.element)?.rank ?? Int.max, a.offset) < (folder(b.element)?.rank ?? Int.max, b.offset)
+        }.map(\.element)
     }
 }
 

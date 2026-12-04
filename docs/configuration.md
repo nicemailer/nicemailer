@@ -309,7 +309,7 @@ They are all in `config.toml`; `nicemailer config defaults` prints them all. Ran
 
 ### Folder names
 
-`[folder_names]` gives the name the app shows for each folder of the workflow, by role, and for the three virtual folders that gather others (`ui.md`, "Dossiers virtuels"): `work` (Work: Inbox, Todo and Waiting), `all_mail` (All Mail) and `everything` (Everything), whose keys are those of their `goto.` actions. Without it, the folders keep their English names (Inbox, Todo, Waiting…). Each key is a role or a virtual folder, each value a name:
+`[folder_names]` gives the name the app shows for each folder of the workflow, by role, for the three virtual folders that gather others (`ui.md`, "Dossiers virtuels"): `work` (Work: Inbox, Todo and Waiting), `all_mail` (All Mail) and `everything` (Everything), and for the five screens of the menu `;`: `contacts`, `tags`, `groups`, `files` and `history`. The keys are those of their `goto.` actions. Without it, the folders keep their English names (Inbox, Todo, Waiting…) and the screens the names of the app's language. Each key is a role, a virtual folder or a screen, each value a name. Settings > Folders writes this table too:
 
 ```toml
 [folder_names]
@@ -318,12 +318,40 @@ waiting = "En attente"
 all_mail = "Tous les mails"
 ```
 
-- **Display only.** The name replaces the English one wherever the app names a folder: the folder column and the menu `;`, the status bar, the move menu, the messages ("moved to En attente"), "After sending: …", the AI's suggestions, the contacts and History screens, and the sidebar of the classic theme. Everything else keeps the role and the English name: the folders on the server (named when the account was created, `nicemailer account roles`), `list_folders`, the CLI (English only), the keymap (`move.waiting`, whose letter is changed in `keymap.toml`, [keymap.md](keymap.md)), the MCP agent and the AI prompts. The "On the server" panel of the Preferences names the roles in English too, as the folders it creates.
+- **Display only.** The name replaces the English one wherever the app names a folder: the folder column and the menu `;`, the status bar, the move menu, the messages ("moved to En attente"), the line "Filing" of a reply, the AI's suggestions, the contacts and History screens, and the sidebar of the classic theme. Everything else keeps the role and the English name: the folders on the server (named when the account was created, `nicemailer account roles`), `list_folders`, the CLI (English only), the keymap (`move.waiting`, whose letter is changed in `keymap.toml`, [keymap.md](keymap.md)), the MCP agent and the AI prompts. The "On the server" panel of the Preferences names the roles in English too, as the folders it creates.
 - **Each name on its own.** A role the file does not name keeps its English name; a partial table is valid.
-- **Refused, with the whole file:** an empty name, more than 24 characters, a control character (`"\n"`), or a name another folder already has, compared without case (`waiting = "Todo"` clashes with Todo, `archive = "Everything"` with Everything). Two folders with the same name could not be told apart.
+- **A screen's name** replaces its title, its row of the menu `;` and its block of the status bar; the other texts that mention it (the help, "add a tag") keep the words of the app's language. A screen named with its English name (`history = "History"`) shows the name of the app's language, as when it is not named.
+- **Refused, with the whole file:** an empty name, more than 24 characters, a control character (`"\n"`), or a name another folder or screen already has, compared without case (`waiting = "Todo"` clashes with Todo, `archive = "Everything"` with Everything, `history = "Archive"` with Archive). Two rows of `;` with the same name could not be told apart.
 - **A key that is neither a role nor a virtual folder** (`wating`) is an unknown key: a warning, ignored.
 - **The created file** proposes the French names, commented out (`FOLDER_NAMES_PROPOSED` in `config.rs`): removing the `# ` of a line gives that folder its French name. Its comment lists the English defaults.
-- **Applied at once:** `ConfigChanged` announces `folder_names.<role>`, and the app reads the names again with `config_status`, which always gives the 12 roles and the 3 virtual folders (an older core gives none, and the app keeps the English names).
+- **Applied at once:** `ConfigChanged` announces `folder_names.<role>`, and the app reads the names again with `config_status`, which always gives the 12 roles, the 3 virtual folders and the 5 screens (an older core gives none, and the app keeps its own names).
+
+### Folder order
+
+`[folder_order]` gives the order of the folders and of the screens wherever the app lists them: the folder column, the menu `;`, the move menu `m`, the targets of Quarantine (its keys and the buttons of the regular toolbar) and the help. One order for every account and for "all". `"|"` is a gap between two blocks:
+
+```toml
+[folder_order]
+folders = ["inbox", "todo", "waiting", "work", "|", "archive", "newsletter", "paperwork", "quarantine", "|", "sent", "drafts", "all_mail", "|", "deleted", "junk", "banned", "everything"]
+screens = ["contacts", "tags", "groups", "files", "|", "history"]
+```
+
+- `folders` holds the 12 roles and the 3 virtual folders, `screens` the 5 screens: the screens keep a zone of their own, after the folders. The values above are the defaults, the blocks of before.
+- **A folder left out** of a list goes at the end of it, without a warning: a folder a later NiceMailer adds is never lost.
+- **Refused, with the whole file:** an id that is not one of the list (`"wating"`, a screen in `folders`), an id twice, a `"|"` first, last or next to another one, a value that is not a list of strings.
+- **The user's own folders of the server** (without a role) are not in the lists. The app does not show them for now (December 2026); their mail is still in All Mail, Everything and the search.
+- **Settings > Folders** writes this table, by drag and drop. The created file shows the defaults, commented out, each list on one line.
+- **Applied at once:** `ConfigChanged` announces `folder_order.folders` or `folder_order.screens`, and `config_status` gives both lists, completed (an older core gives none, and the app keeps its order).
+
+### Settings > Folders
+
+The Folders tab of the Settings edits the three of them at once: each folder and screen in a row, with its English name, a field for its name, its key by default in `;` and its key chosen; the rows in order, moved by drag and drop or with ↑ ↓, the gaps as rows of their own ("Add a gap below", ⊖ to remove one).
+
+- **By keyboard:** the tab opens with the keyboard in the name of the first row. Tab goes from a row's name to its key, then to the next row's name; Shift-Tab goes back; the gaps are skipped and the list loops. In the key field, the key pressed is taken at once and the field keeps the keyboard; Delete goes back to the default key, Escape leaves the field. The row with the keyboard is the row ↑ ↓ move; a click on a row puts the keyboard in its name.
+
+- **Checked as typed:** a key another row of `;` has (a folder, a screen, or a row the user added to `[menu.goto]`), or a name another row shows (case ignored, or over 24 characters), turns the row red. The check is on what the tab shows, not on the files: nothing is written while a row is red, then everything is sent at once, so two folders swap their keys in two key presses. A key chosen for a target of Quarantine that is also a key of the mail screen is warned of in orange, without blocking ([keymap.md](keymap.md), "Folder keys").
+- **Written by the core:** the tab sends its whole state to `folders_set` ([contract.md](contract.md)), which writes `[folder_names]` and `[folder_order]` here and `[menu.goto]` in `keymap.toml`, line by line: comments and other lines stay, a value back to its default becomes again the commented line of the created file, and a key given to a folder is taken from the line of `[menu.goto]` that had it. Both files are checked before either is written; a refusal is shown under the list.
+- **Applied at once**, without Save or Reset buttons. The tab follows the files changed by hand, and is greyed out, with the reason, while one of them is refused.
 
 The `[mcp]` keys only bound the length of the answers to an AI agent: what an agent may do is never a key of this file, which an agent able to write files could change ([mcp.md](mcp.md), "Rights").
 

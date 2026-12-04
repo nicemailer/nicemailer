@@ -23,7 +23,9 @@ import SwiftUI
 // (`KeymapTests`).
 
 /// Where a key is looked for (`raccourcis.md`, section 5). The raw value is
-/// the name of the table in `keymap.toml`.
+/// the name of the table in `keymap.toml`, except `quarantine`: the core
+/// derives it from `[menu.goto]` (the key of each folder Quarantine can move
+/// to, `docs/keymap.md`, "Folder keys"), and the file has no such table.
 enum KeyContext: String, CaseIterable {
     case everywhere, normal, mail, quarantine, screen, contacts, tags, groups, history, files
     case menuNavigation = "menu_navigation"
@@ -97,7 +99,8 @@ enum KeyAction: String, CaseIterable {
     case readerToggleAll = "reader.toggle_all"
     case readerSkipQuoted = "reader.skip_quoted"
     case pickerLinks = "picker.links"
-    case senderCardOrCopy = "sender.card_or_copy"
+    case senderCard = "sender.card"
+    case senderCopy = "sender.copy"
     case senderMails = "sender.mails"
     case mailArchive = "mail.archive"
     case menuMove = "menu.move"
@@ -214,6 +217,7 @@ enum KeyAction: String, CaseIterable {
     case composeTogglePlain = "compose.toggle_plain"
     case composeAttach = "compose.attach"
     case composeFrom = "compose.from"
+    case composeFiling = "compose.filing"
     case composeBcc = "compose.bcc"
     case composeNextField = "compose.next_field"
     case composePreviousField = "compose.previous_field"
@@ -364,7 +368,8 @@ enum KeyAction: String, CaseIterable {
         case .readerToggleAll: return L("show / hide quotes, signatures, folded mails")
         case .readerSkipQuoted: return L("skip to the text after the next quote")
         case .pickerLinks: return L("links of the mail")
-        case .senderCardOrCopy: return L("sender's card in Contacts, or copy address")
+        case .senderCard: return L("sender's card in Contacts, created if missing")
+        case .senderCopy: return L("copy the sender's address")
         case .senderMails: return L("mails of the sender")
         case .mailArchive: return L("done (archive)")
         case .menuMove: return L("move to a folder")
@@ -410,6 +415,7 @@ enum KeyAction: String, CaseIterable {
         case .viewChooseTheme: return L("theme…")
         case .aiComposeMenu: return L("in a reply: AI menu (proofread, rewrite, translate, subjects)")
         case .composeTogglePlain: return L("in a reply: text only or formatted text")
+        case .composeFiling: return L("in a reply: where the conversation goes after sending")
         default: return rawValue
         }
     }
@@ -668,6 +674,14 @@ struct Keymap: Equatable {
     static let aiChain: [KeyContext] = [.aiPanel, .everywhere]
     static let pickerChain: [KeyContext] = [.picker, .lineEdit, .everywhere]
     static let mailChain: [KeyContext] = [.mail, .normal, .everywhere]
+
+    /// The keys the icons of the reader's sender line name in their
+    /// tooltips (`SenderIcon`), as this keymap binds them.
+    var senderIconKeys: SenderIcon.Keys {
+        SenderIcon.Keys(card: mention(.senderCard, in: Self.mailChain),
+                        mails: mention(.senderMails, in: Self.mailChain),
+                        copy: mention(.senderCopy, in: Self.mailChain))
+    }
 
     func menu(_ name: String) -> Menu? {
         menus.first { $0.name == name }

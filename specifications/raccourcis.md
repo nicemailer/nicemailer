@@ -68,7 +68,6 @@ Une touche est cherchée dans le contexte le plus précis actif, puis dans ses p
 | `everywhere` | toujours, même pendant l'écriture d'une réponse ou dans un panneau | — |
 | `normal` | aucun panneau ouvert, pas de réponse en cours, quel que soit l'écran | `everywhere` |
 | `mail` | écran des mails (liste et lecteur) | `normal` |
-| `quarantine` | un dossier Quarantine est listé (pas un tag, un groupe, un contact) | `mail` |
 | `screen` | écrans Contacts, Historique, Tags, Groupes | `normal` |
 | `contacts`, `tags`, `groups` | l'écran du même nom | `screen` |
 | `menu_navigation` | un menu est ouvert (section 7) | `everywhere` |
@@ -146,7 +145,8 @@ Ce tableau est l'inventaire des touches d'aujourd'hui. Il devient les valeurs pa
 | `h` | `view.toggle_html` | texte / HTML du mail affiché (aussi `v` `h`) |
 | `i` | `view.toggle_remote_images` | mode `images` : images distantes et aperçus des images et PDF joints (aussi `v` `i` ; dans Quarantine, `i` reste `move.inbox`) |
 | `l` | `picker.links` | liens du mail |
-| `ctrl-c` | `sender.card_or_copy` | fiche Contacts, ou adresse copiée |
+| `ctrl-c` | `sender.card` | fiche Contacts, créée si absente |
+| `ctrl-y` | `sender.copy` | adresse de l'expéditeur copiée |
 | `ctrl-shift-c` | `sender.mails` | mails de l'expéditeur |
 | `d` | `mail.archive` | fait (archiver) |
 | `m` | `menu.move` | menu de déplacement |
@@ -171,16 +171,7 @@ Ce tableau est l'inventaire des touches d'aujourd'hui. Il devient les valeurs pa
 
 `esc` (`mail.back`) garde sa cascade (`ui.md`) et n'est pas configurable.
 
-**`quarantine`** : les cibles en une touche, sans `m` (`ui.md`, « Quarantine »).
-
-| Touches | Action |
-| --- | --- |
-| `i` | `move.inbox` |
-| `n` | `move.newsletter` |
-| `p` | `move.paperwork` |
-| `x` | `move.junk` |
-| `b` | `move.banned` |
-| `d` | `move.deleted` |
+**Quarantine** : les cibles en une touche, sans `m` (`ui.md`, « Quarantine »). Ce n'est plus un contexte du fichier (décembre 2026) : chaque cible y a **la touche de son dossier dans `[menu.goto]`**, dans l'ordre des dossiers (`[folder_order]`), celui de la barre de statut et de l'aide (par défaut `i` Inbox, `n` Newsletter, `p` Paperwork, `d` Deleted, `x` Junk, `b` Banned). Les cibles sont celles que le cœur permet depuis Quarantine (`move_targets`). Ces touches passent avant celles de `mail` tant qu'un dossier Quarantine est listé (`d` y supprime au lieu d'archiver). Une table `[quarantine]` d'un fichier antérieur est ignorée, sans avertissement. L'app reçoit ces touches comme un contexte `quarantine` de `keymap_get`, dérivé par le cœur.
 
 Les actions refusées en Quarantine sont une propriété du catalogue, **pas des touches** : `mail.toggle_seen`, `mail.mark_seen`, `picker.tag`, `picker.group`, `compose.reply_all`, `compose.reply_sender`, `compose.forward` et `menu.save` y disent pourquoi elles ne font rien, quelle que soit leur touche. `menu.move` y rappelle les touches des cibles. `mail.rename` y reste permis : le titre privé ne change aucun mail.
 
@@ -225,6 +216,7 @@ Les actions refusées en Quarantine sont une propriété du catalogue, **pas des
 | `cmd-shift-t` | `compose.toggle_plain` | texte seul ↔ mis en forme |
 | `cmd-shift-a` | `compose.attach` | joindre des fichiers |
 | `cmd-alt-f` | `compose.from` | adresse et compte d'envoi |
+| `cmd-alt-r` | `compose.filing` | rangement après l'envoi, sans envoyer |
 | `cmd-alt-b` | `compose.bcc` | ligne Cci |
 | `tab` | `compose.next_field` | champ suivant (hors texte) |
 | `shift-tab` | `compose.previous_field` | champ précédent (hors texte) |
@@ -237,11 +229,11 @@ Les lignes des tableaux de cette section et le fichier des valeurs par défaut d
 
 Un menu est une table `[menu.<nom>]` : ses clés sont les secondes touches, ses valeurs des actions. Une action `menu.<nom>` l'ouvre, depuis n'importe quelle touche. Le menu affiche ses lignes avec le libellé de chaque action, dans l'ordre du fichier des valeurs par défaut, puis dans celui du fichier de l'utilisateur.
 
-**Une ligne par action** : dans un menu, une touche donnée à une action **remplace** la touche par défaut de cette action, et la ligne garde la place de l'action quelle que soit sa touche (avec `c = "goto.deleted"` et `C = "goto.contacts"`, Contacts reste parmi les écrans). `f = "move.todo"` dans `[menu.move]` met `f` sur la ligne de Todo, et `t` ne déplace plus vers Todo. Une touche déjà présente dans le menu prend la nouvelle action (`b = "goto.drafts"` prend le `b` de Banned, qui reste sans touche) ; `"none"` retire une ligne ; une action absente du menu s'ajoute à la fin. Dans un contexte au contraire, une action peut avoir plusieurs touches (`j` et `down`) : la nouvelle touche s'ajoute à celle par défaut, qui continue de marcher (`"none"` la retire), mais c'est elle que l'aide, la barre de statut et les cibles de la Quarantaine affichent.
+**Une ligne par action** : dans un menu, une touche donnée à une action **remplace** la touche par défaut de cette action, et la ligne garde la place de l'action quelle que soit sa touche (avec `c = "goto.deleted"` et `C = "goto.contacts"`, Contacts reste parmi les écrans). `f = "goto.todo"` dans `[menu.goto]` met `f` sur la ligne de Todo (et dans le menu de déplacement), et `t` ne va plus dans Todo. Une touche déjà présente dans le menu prend la nouvelle action (`b = "goto.drafts"` prend le `b` de Banned, qui reste sans touche) ; `"none"` retire une ligne ; une action absente du menu s'ajoute à la fin. Dans un contexte au contraire, une action peut avoir plusieurs touches (`j` et `down`) : la nouvelle touche s'ajoute à celle par défaut, qui continue de marcher (`"none"` la retire), mais c'est elle que l'aide, la barre de statut et les cibles de la Quarantaine affichent.
 
 Menus fournis :
 
-- **`menu.move`** : `i` `move.inbox`, `t` `move.todo`, `w` `move.waiting`, `a` `move.archive`, `n` `move.newsletter`, `p` `move.paperwork`, `q` `move.quarantine`, `d` `move.deleted`, `x` `move.junk`, `b` `move.banned`. Le menu ne montre que les cibles permises depuis le dossier du mail (`move_targets`, `dossiers.md`). Une cible permise sans touche n'apparaît pas.
+- **`menu.move`** : pas de table à lui. Chaque dossier y a **la touche qu'il a dans `[menu.goto]`** (`;t` va dans Todo, `mt` y déplace), dans l'ordre de `;` : par défaut `i` `move.inbox`, `t` `move.todo`, `w` `move.waiting`, `a` `move.archive`, `n` `move.newsletter`, `p` `move.paperwork`, `q` `move.quarantine`, `d` `move.deleted`, `x` `move.junk`, `b` `move.banned`. Le menu ne montre que les cibles permises depuis le dossier du mail (`move_targets`, `dossiers.md`). Une cible permise sans touche dans `;` n'apparaît pas. Une table `[menu.move]` (format antérieur à décembre 2026) est ignorée, sans avertissement : l'utilisateur veut la même touche partout, la mémoire des doigts ne s'apprend qu'une fois.
 - **`menu.goto`** :
   - les dossiers : `i` `goto.inbox`, `t` `goto.todo`, `w` `goto.waiting`, `o` `goto.work`, `a` `goto.archive`, `n` `goto.newsletter`, `p` `goto.paperwork`, `s` `goto.sent`, `r` `goto.drafts`, `m` `goto.all_mail`, `q` `goto.quarantine`, `d` `goto.deleted`, `x` `goto.junk`, `b` `goto.banned`, `e` `goto.everything` ;
   - les écrans : `c` `goto.contacts`, `T` `goto.tags`, `g` `goto.groups`, `F` `goto.files` (dernier du bloc, `fichiers.md`), `h` `goto.history` (à part, après).

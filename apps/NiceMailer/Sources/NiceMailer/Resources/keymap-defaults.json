@@ -44,7 +44,8 @@
     "reader.toggle_all",
     "reader.skip_quoted",
     "picker.links",
-    "sender.card_or_copy",
+    "sender.card",
+    "sender.copy",
     "sender.mails",
     "mail.archive",
     "menu.move",
@@ -161,6 +162,7 @@
     "compose.toggle_plain",
     "compose.attach",
     "compose.from",
+    "compose.filing",
     "compose.bcc",
     "compose.next_field",
     "compose.previous_field",
@@ -240,6 +242,10 @@
       {
         "action": "compose.from",
         "key": "cmd-alt-f"
+      },
+      {
+        "action": "compose.filing",
+        "key": "cmd-alt-r"
       },
       {
         "action": "compose.bcc",
@@ -534,8 +540,12 @@
         "key": "l"
       },
       {
-        "action": "sender.card_or_copy",
+        "action": "sender.card",
         "key": "ctrl-c"
+      },
+      {
+        "action": "sender.copy",
+        "key": "ctrl-y"
       },
       {
         "action": "sender.mails",

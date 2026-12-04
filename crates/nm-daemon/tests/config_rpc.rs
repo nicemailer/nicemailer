@@ -161,7 +161,7 @@ fn the_folder_names_reach_the_app_and_follow_the_file() {
     let _core = start(dir.path());
     let mut c = Client::connect(dir.path());
     let names = c.call("config_status", json!({})).unwrap()["folder_names"].clone();
-    assert_eq!(names.as_object().unwrap().len(), 15, "the 12 roles and the 3 virtual folders: {names}");
+    assert_eq!(names.as_object().unwrap().len(), 20, "the 12 roles, the 3 virtual folders and the 5 screens: {names}");
     assert_eq!((names["waiting"].clone(), names["inbox"].clone()), (json!("En attente"), json!("Inbox")));
     c.call("subscribe", json!({})).unwrap();
     std::thread::sleep(Duration::from_millis(500));
@@ -175,6 +175,26 @@ fn the_folder_names_reach_the_app_and_follow_the_file() {
     assert_eq!(e["key"], "folder_names.waiting", "{e}");
     let status = c.call("config_status", json!({})).unwrap();
     assert_eq!((status["folder_names"]["inbox"].clone(), status["folder_names"]["waiting"].clone()), (json!("Réception"), json!("En attente")));
+}
+
+/// `[folder_order]` reaches the app with `config_status`, completed, and a
+/// change of the file is announced (`configuration.md`, "Folder order").
+#[test]
+fn the_folder_order_reaches_the_app_and_follows_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = start(dir.path());
+    let mut c = Client::connect(dir.path());
+    let order = c.call("config_status", json!({})).unwrap()["folder_order"].clone();
+    assert_eq!(order["screens"], json!(["contacts", "tags", "groups", "files", "|", "history"]));
+    assert_eq!(order["folders"][0], "inbox");
+    c.call("subscribe", json!({})).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    save(&mut c, dir.path(), "config.toml", "[folder_order]\nfolders = [\"archive\", \"|\", \"inbox\"]\n");
+    let e = c.event("ConfigChanged", 15);
+    assert!(e["keys"].as_array().unwrap().iter().any(|k| k.as_str().unwrap().starts_with("folder_order")), "{e}");
+    let order = c.call("config_status", json!({})).unwrap()["folder_order"]["folders"].clone();
+    assert_eq!((order[0].clone(), order[1].clone(), order[2].clone()), (json!("archive"), json!("|"), json!("inbox")));
+    assert_eq!(order.as_array().unwrap().len(), 15 + 1);
 }
 
 #[test]
@@ -342,4 +362,54 @@ fn a_password_saved_by_the_cli_goes_to_the_keychain() {
     let history = c.call("list_history", json!({"limit": 50})).unwrap().to_string();
     assert!(history.contains("set_password"), "{history}");
     assert!(!history.contains("nicemailer\""), "the password is not in the history");
+}
+
+/// Settings > Folders (`folders_set`, `configuration.md`, "Folder names"):
+/// names and order in `config.toml`, keys in `keymap.toml`, applied at once;
+/// a refusal changes neither file.
+#[test]
+fn folders_set_writes_both_files_and_applies_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = start(dir.path());
+    let mut c = Client::connect(dir.path());
+    c.call("subscribe", json!({})).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let r = c
+        .call(
+            "folders_set",
+            json!({
+                "names": {"waiting": "Pending", "history": "Journal", "inbox": null},
+                "keys": {"todo": "f", "junk": null},
+                "folders": ["todo", "inbox", "|", "archive"],
+            }),
+        )
+        .unwrap();
+    assert_eq!((r["config_written"].clone(), r["keymap_written"].clone()), (json!(true), json!(true)), "{r}");
+    let status = c.call("config_status", json!({})).unwrap();
+    assert_eq!(status["folder_names"]["waiting"], "Pending");
+    assert_eq!(status["folder_names"]["history"], "Journal");
+    assert_eq!(status["folder_order"]["folders"][0], "todo");
+    // The key of Todo in `;`, in `m` and nowhere else.
+    let keymap = c.call("keymap_get", json!({})).unwrap();
+    let rows = |menu: &str| -> Vec<(String, String)> {
+        let m = keymap["menus"].as_array().unwrap().iter().find(|m| m["name"] == menu).unwrap().clone();
+        m["entries"].as_array().unwrap().iter().map(|e| (e["key"].as_str().unwrap().into(), e["action"].as_str().unwrap().into())).collect()
+    };
+    assert!(rows("goto").contains(&("f".into(), "goto.todo".into())));
+    assert!(rows("move").contains(&("f".into(), "move.todo".into())));
+    assert!(!rows("move").iter().any(|(k, _)| k == "t"));
+
+    // The same state again writes nothing.
+    let r = c.call("folders_set", json!({"names": {"waiting": "Pending"}, "keys": {"todo": "f"}})).unwrap();
+    assert_eq!((r["config_written"].clone(), r["keymap_written"].clone()), (json!(false), json!(false)), "{r}");
+
+    // A clash: neither file changes, the reason says why.
+    let config = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    let keymap = std::fs::read_to_string(dir.path().join("keymap.toml")).unwrap();
+    let e = c.call("folders_set", json!({"names": {"archive": "Pending"}, "keys": {"todo": "g"}})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "folders_not_written", "{e}");
+    assert_eq!(std::fs::read_to_string(dir.path().join("config.toml")).unwrap(), config);
+    assert_eq!(std::fs::read_to_string(dir.path().join("keymap.toml")).unwrap(), keymap);
+    let e = c.call("folders_set", json!({"keys": {"todo": "ctrl-x"}})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "folders_not_written", "{e}");
 }

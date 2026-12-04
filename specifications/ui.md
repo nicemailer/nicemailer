@@ -45,7 +45,7 @@ Les touches citées dans ce document sont celles par défaut ; l'utilisateur peu
 
 ### Préférences
 
-Ajouté en novembre 2026. Le menu de l'app « Réglages… » (⌘,) ouvre les Préférences, communes aux trois thèmes, avec les contrôles standard du Mac : une fenêtre de réglages n'est pas le lieu des touches du thème geek. Un onglet par sujet ; le premier est **Comptes** (`docs/accounts.md`, « In the app »).
+Ajouté en novembre 2026. Le menu de l'app « Réglages… » (⌘,) ouvre les Préférences, communes aux trois thèmes, avec les contrôles standard du Mac : une fenêtre de réglages n'est pas le lieu des touches du thème geek. Un onglet par sujet ; le premier est **Comptes** (`docs/accounts.md`, « In the app »). La fenêtre a une largeur fixe et se redimensionne en hauteur, à partir de 540 points : les longues listes (Dossiers) et le formulaire de l'onglet IA en profitent.
 
 - **Liste des comptes**, dans l'ordre d'affichage (celui du sélecteur `@` et de la colonne des dossiers), avec ce qui ne va pas (désactivé, connexion impossible, archive d'un import mbox) ou le fait qu'il soit seulement regardé. Un glisser-déposer ou les flèches ↑ ↓ sous la liste changent l'ordre ; la liste le montre aussitôt et l'envoie au noyau.
 - **Ajout d'un compte** : trois champs seulement, l'adresse, le mot de passe et le nom affiché dans « De ». Le nom est repris du premier compte qui en a un, dans l'ordre d'affichage, tant que l'utilisateur n'a pas tapé le sien. Le noyau trouve les serveurs (par le domaine, sinon par son MX) ; d'autres champs n'apparaissent, sous les trois premiers et avec leur raison, que si l'essai le demande : le serveur IMAP quand ni le domaine ni le MX ne le donnent (ou qu'il ne répond pas) ; le mot de passe du serveur SMTP quand il refuse celui de la boîte (mot de passe d'application) ou qu'il appartient à un autre fournisseur (le mot de passe de la boîte ne lui est jamais envoyé) ; le serveur SMTP quand aucun ne répond, ou l'ajout « sans envoi pour l'instant » ; l'écran d'import (`import-initial.md`, section 3) quand l'Inbox dépasse les seuils, avec les dates par défaut. La clé du compte n'est jamais demandée. Chaque étape réussie est gardée : un nouvel appui sur « Ajouter le compte » reprend là où l'essai s'était arrêté.
@@ -68,6 +68,21 @@ Ajouté en novembre 2026. Le menu de l'app « Réglages… » (⌘,) ouvre les P
 - **Prompts** : « Ouvrir le dossier des prompts », qui prépare le dossier via le noyau (`ai_prompts_dir` : le crée s'il manque et écrit les deux prompts d'exemple une première fois) puis l'ouvre dans le Finder ; le lien vers la documentation des prompts viendra quand celle-ci sera publiée hors du dépôt.
 
 Chaque changement est appliqué tout de suite (`config_set_ai`, `set_ai_key`), sans bouton « Enregistrer », comme dans les réglages du Mac. L'onglet suit `AiStatusChanged` : une modification de `config.toml` à la main s'y voit aussitôt.
+
+**Onglet Dossiers** (spécifié en décembre 2026 ; règles dans `docs/configuration.md`, « Folder names » et « Folder order », et `docs/keymap.md`, « Folder keys »). Icône `folder`. Une liste en deux zones, **Dossiers** (les 12 rôles et les 3 dossiers virtuels) puis **Écrans** (Contacts, Tags, Groupes, Fichiers, Historique), chaque ligne en quatre colonnes :
+
+- **le nom anglais**, non modifiable (un dossier virtuel dans la couleur d'accent) ; un clic sur la ligne la choisit et met aussitôt le curseur dans son champ nom ;
+- **le nom** choisi, un champ vide par défaut : vide, l'app montre le nom anglais (les écrans, le nom de la langue de l'app). 24 caractères au plus, et pas le nom d'une autre ligne, sans tenir compte de la casse ;
+- **la touche par défaut** dans le menu `;`, celle du keymap d'origine ;
+- **la touche choisie** : quand le champ a le clavier, la touche pressée est prise aussitôt (un caractère, majuscule comprise, sans ⌘ ⌥ ⌃) et le champ garde le clavier, pour la montrer, en rouge si elle est prise ; ⌫ revient à la touche par défaut, Échap quitte le champ. Le champ a l'aspect du champ nom (fond blanc, bordure, anneau de focus), sans bouton à côté ; quand Tab y arrive, sa touche est montrée sélectionnée, comme le texte du champ nom, et la touche suivante la remplace. La même touche vaut dans `;`, dans `m` et en Quarantaine.
+
+**Au clavier.** À l'ouverture, le clavier est dans le nom de la première ligne. Tab va du nom à la touche de la ligne, puis au nom de la ligne suivante, et ainsi de suite ; Maj-Tab revient en arrière. Les espaces sont sautés, on passe des dossiers aux écrans sans s'arrêter, et la liste boucle : Tab sur la touche de la dernière ligne revient au nom de la première. La ligne qui a le clavier est la ligne choisie, celle que déplacent ↑ ↓.
+
+Les lignes se déplacent par glisser-déposer, ou avec ↑ ↓ sous la liste ; un écran reste parmi les écrans. Les **espaces** entre blocs sont des lignes : « Ajouter un espace en dessous » en met un sous la ligne choisie, le bouton ⊖ de la ligne le retire ; jamais deux de suite, ni en premier ni en dernier (un glisser qui en laisserait un là le retire). On ne supprime ni ne masque un dossier. Les dossiers propres à l'utilisateur sur le serveur n'y sont pas : l'app ne les montre plus pour l'instant.
+
+**Vérification à la saisie.** Une touche qu'a une autre ligne du menu `;` (dossier, écran ou ligne ajoutée à la main dans `keymap.toml`), ou un nom qu'a une autre ligne, met la ligne en rouge avec la raison dessous. La vérification porte sur les valeurs affichées, pas sur celles des fichiers : rien n'est écrit tant qu'une ligne est rouge, puis tout part d'un coup. Échanger les touches de deux dossiers se fait donc en deux frappes. Une touche choisie pour une cible de la Quarantaine qui est aussi une touche de l'écran mail (`t`, ajouter un tag) est dite en orange, sans bloquer : en Quarantaine la touche du dossier l'emporte.
+
+Chaque changement est appliqué tout de suite (`folders_set`), sans bouton « Enregistrer » ni « Rétablir » : le noyau écrit `config.toml` (`[folder_names]`, `[folder_order]`) et `keymap.toml` (`[menu.goto]`) ligne à ligne, en gardant les commentaires, et une valeur revenue au défaut redevient la ligne commentée du fichier créé. L'onglet suit les fichiers modifiés à la main ; il est grisé, avec la raison, tant que l'un d'eux est refusé.
 
 ### Thème geek : choix retenus
 
@@ -219,8 +234,14 @@ Ajouté en novembre 2026. Une conversation n'est faite que des mails d'un compte
 - Alerte : l'adresse passe dans la couleur d'alerte quand le mail a échoué à l'authentification, ou quand le nom affiché montre une autre adresse ou un autre domaine que le vrai (« service@paypal.com » <x7@promo-mail.ru>, « PayPal.com »). Un domaine du nom dont le vrai domaine se termine par lui ne compte pas (« Le Monde.fr » depuis news.lemonde.fr).
 - Un clic sur l'adresse la copie (la barre de statut le dit) ; ⌘-clic filtre la liste sur cet expéditeur (pastille « de : »).
 - Les destinataires gardent leur nom seul.
-- Carnet d'adresses : au bout de la ligne d'un message déplié, après l'adresse, une icône dit si l'expéditeur est dans le carnet d'adresses du Mac (Contacts) : un carnet s'il y est, une silhouette avec un point d'interrogation sinon. Aucune icône pour les messages de l'utilisateur, ni tant que le carnet n'a pas pu être lu (pas d'accès) : mieux vaut rien qu'un « absent » faux. Un clic sur l'icône fait comme `ctrl-c`.
-- `ctrl-c` : sur l'expéditeur du message courant, ouvre sa fiche dans Contacts s'il y est, sinon copie son adresse. `ctrl-C` (avec Maj) : liste les mails de cet expéditeur, tous dossiers confondus, comme Entrée sur l'écran des contacts.
+- Icônes de l'expéditeur (décembre 2026) : au bout de la ligne d'un message déplié, après l'adresse, quatre icônes, dans cet ordre :
+  1. **Carnet d'adresses** : un carnet si l'expéditeur est dans Contacts, le même carnet barré sinon. Un clic ouvre la fiche, ou la crée (nom et adresse du mail, prénom = premier mot) puis l'ouvre pour la compléter : comme `ctrl-c`. Absente tant que le carnet n'a pas pu être lu (pas d'accès) : mieux vaut rien qu'un « absent » faux.
+  2. **Enveloppe** : tous les mails de l'expéditeur, comme `ctrl-C`.
+  3. **Deux feuilles** : son adresse copiée, comme `ctrl-y`.
+  4. **Personne ou roue dentée** : l'expéditeur est une personne ou un robot (`expediteurs.md`, le choix de l'utilisateur d'abord, sinon le verdict du noyau ; `MessageView.from_kind`). Information seule, non cliquable ; absente tant que le noyau n'a pas de verdict.
+
+  L'infobulle de chaque icône dit ce qu'un clic fait et rappelle sa touche (selon `keymap.toml`). Aucune icône sur les messages de l'utilisateur (Sent, Drafts). En texte comme en HTML.
+- `ctrl-c` : sur l'expéditeur du message courant, ouvre sa fiche dans Contacts s'il y est, sinon la crée et l'ouvre ; carnet illisible : la barre de statut dit où l'autoriser. `ctrl-y` : copie son adresse. `ctrl-C` (avec Maj) : liste les mails de cet expéditeur, tous dossiers confondus, comme Entrée sur l'écran des contacts.
 
 ### Images distantes
 

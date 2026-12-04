@@ -26,6 +26,7 @@
 pub mod config;
 pub mod config_write;
 pub mod discover;
+pub mod folder_settings;
 pub mod folders;
 pub mod keychain;
 pub mod keymap;

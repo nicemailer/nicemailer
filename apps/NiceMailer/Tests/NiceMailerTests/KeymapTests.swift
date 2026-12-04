@@ -203,7 +203,7 @@ struct KeymapTests {
         #expect(help.first { $0.label == L("the same, with the arrows") }?.key == "⇧↓ ⇧↑")
         #expect(help.first { $0.label == L("scroll the mail a page up") }?.key == "⇧space ⌃B")
         #expect(help.first { $0.label == L("move to a folder") }?.key == "m…")
-        #expect(help.first { $0.label == L("in Quarantine: move without %@", "m") }?.key == "i n p x b d")
+        #expect(help.first { $0.label == L("in Quarantine: move without %@", "m") }?.key == "i n p d x b")
 
         let mine = Keymap.defaults.binding("e", to: "mail.archive", in: .mail).binding("d", to: "none", in: .mail)
             .withMenu("mine", [("a", "save.attachments")]).binding("x", to: "menu.mine", in: .mail)

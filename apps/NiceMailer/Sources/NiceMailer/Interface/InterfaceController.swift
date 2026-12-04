@@ -81,6 +81,19 @@ final class InterfaceController {
     /// Full-window screens reached with `;` (`ui.md`, "changer d'écran").
     enum Screen: Equatable {
         case mail, contacts, history, tags, groups, files
+
+        /// Its id in `[folder_names]` and `[folder_order]` (`history`),
+        /// that of its key (`goto.history`); `nil` for the mail screen.
+        var id: String? {
+            switch self {
+            case .mail: nil
+            case .contacts: "contacts"
+            case .history: "history"
+            case .tags: "tags"
+            case .groups: "groups"
+            case .files: "files"
+            }
+        }
     }
 
     /// Filterable lists in a popup (Helix's "pickers").
@@ -156,6 +169,10 @@ final class InterfaceController {
         /// ⌥⌘F in the reply, or a click on "From": the address, and so the
         /// account, it is sent from (`reponse.md`, section 4 ter).
         case sendFrom
+        /// ⌥⌘R in the reply, Return on the line "Filing", or a click on it:
+        /// where the conversation goes after sending, chosen without
+        /// sending (`reponse.md`, section 8). ⇧⌘↩'s rows, applied by ⌘↩.
+        case filing
         /// `d` on the Tags or Groups screen: deleting cannot be undone (a
         /// tag leaves every mail, on the server too), so it is asked
         /// first. `count`: the mails of the tag, the members of the group.
@@ -656,11 +673,16 @@ final class InterfaceController {
                 senderClicked(address, command: command)
             }
             return true
-        case "book":
-            // The address book's icon: what `ctrl-c` does, for that message.
+        case "book", "mails", "copy":
+            // The icons of the sender's line (`SenderIcon`): what `ctrl-c`,
+            // `ctrl-C` and `ctrl-y` do, for that message.
             if let id = parts.first.flatMap(Int.init),
                let m = model.openThread?.messages.first(where: { $0.id == id }) {
-                Task { await cardOrCopy(m) }
+                switch url.host {
+                case "book": Task { await openOrCreateCard(m) }
+                case "mails": Task { await listSenderMails(m) }
+                default: copySenderAddress(m)
+                }
             }
             return true
         default:
@@ -709,35 +731,58 @@ final class InterfaceController {
         model.openThread.flatMap { ThreadDisplay.senderMessage($0, readerState) }
     }
 
-    /// `ctrl-c` (or a click on the address book's icon): opens the card of
-    /// the sender of `message` in Contacts when the address book holds it;
-    /// otherwise copies the address, to create the card or write to it
-    /// (`ui.md`, "Expéditeur"). An address book macOS has not asked about
-    /// yet is asked now, as `l` would: the answer decides between the two.
-    /// A book that cannot be read copies.
-    func cardOrCopy(_ message: MessageView? = nil) async {
+    /// `ctrl-c` (or a click on the address book's icon, `SenderIcon`):
+    /// opens the card of the sender of `message` in Contacts when the
+    /// address book holds it; otherwise creates it, with the name and the
+    /// address of the mail, and opens it to be completed (`ui.md`,
+    /// "Expéditeur"). An address book macOS has not asked about yet is
+    /// asked now, as `l` would. A book that cannot be read or written says
+    /// so: `ctrl-y` still copies the address.
+    func openOrCreateCard(_ message: MessageView? = nil) async {
         guard let m = message ?? senderMessage, let address = m.fromAddr, !address.isEmpty else {
             model.flash = L("No sender to look up")
             return
         }
         if model.addressBook.access == .notDetermined { await model.loadSenderCards(asking: true) }
+        guard model.addressBook.access == .authorized else {
+            model.flash = L("Contacts cannot be read: allow NiceMailer in System Settings > Privacy & Security > Contacts")
+            return
+        }
         if let card = model.senderCard(address), let url = ContactLinks.cardURL(card.id) {
             model.openFile(url)
             model.flash = L("Card of %@ opened in Contacts", card.name)
-        } else {
-            pasteboard.clearContents()
-            pasteboard.setString(address, forType: .string)
-            model.flash = L("Copied: %@", address)
+            return
         }
+        guard let id = await model.addressBook.create(name: m.fromName, email: address) else {
+            model.flash = L("The card of %@ could not be created in Contacts", address)
+            return
+        }
+        // The icon turns to the book: the cards of the thread read again.
+        await model.loadSenderCards(asking: false)
+        if let url = ContactLinks.cardURL(id) { model.openFile(url) }
+        model.flash = L("Card of %@ created in Contacts", m.fromName ?? address)
     }
 
-    /// `ctrl-C`: the mails of the sender of the current message, from every
-    /// folder, as Return on the contacts screen lists them (a "contact:"
-    /// list, Escape goes back). The core knows every sender of a mail it
-    /// holds: the contact is the row of `list_contacts` with this very
-    /// address (the query also matches longer addresses and names).
-    func listSenderMails() async {
-        guard let m = senderMessage, let address = m.fromAddr?.lowercased(), !address.isEmpty,
+    /// `ctrl-y` (or a click on the two sheets, `SenderIcon`): the address
+    /// of the sender of `message` copied.
+    func copySenderAddress(_ message: MessageView? = nil) {
+        guard let m = message ?? senderMessage, let address = m.fromAddr, !address.isEmpty else {
+            model.flash = L("No sender to look up")
+            return
+        }
+        pasteboard.clearContents()
+        pasteboard.setString(address, forType: .string)
+        model.flash = L("Copied: %@", address)
+    }
+
+    /// `ctrl-C` (or a click on the envelope, `SenderIcon`): the mails of the
+    /// sender of the current message (or of `message`), from every folder,
+    /// as Return on the contacts screen lists them (a "contact:" list,
+    /// Escape goes back). The core knows every sender of a mail it holds:
+    /// the contact is the row of `list_contacts` with this very address
+    /// (the query also matches longer addresses and names).
+    func listSenderMails(_ message: MessageView? = nil) async {
+        guard let m = message ?? senderMessage, let address = m.fromAddr?.lowercased(), !address.isEmpty,
               let client = model.core else {
             model.flash = L("No sender to look up")
             return
@@ -821,12 +866,15 @@ final class InterfaceController {
 
     /// "account · folder", or the tag, group or contact listed.
     var locationLabel: String {
+        // A screen by its name of `[folder_names]`, else in the app's
+        // language (`configuration.md`, "Folder names").
+        let names = model.folderNames
         switch screen {
-        case .contacts: return L("Contacts")
-        case .history: return L("History")
-        case .tags: return L("Tags")
-        case .groups: return L("Groups")
-        case .files: return L("Files")
+        case .contacts: return names.screenName("contacts", localized: L("Contacts"))
+        case .history: return names.screenName("history", localized: L("History"))
+        case .tags: return names.screenName("tags", localized: L("Tags"))
+        case .groups: return names.screenName("groups", localized: L("Groups"))
+        case .files: return names.screenName("files", localized: L("Files"))
         case .mail: break
         }
         switch model.listFilter {
@@ -856,7 +904,7 @@ final class InterfaceController {
         if let c = model.composer, screen == .mail, overlay == .none {
             if model.aiRun != nil { return [.aiPanel, .everywhere] }
             switch c.focus {
-            case .body, .attachments: return [.compose, .everywhere]
+            case .body, .attachments, .filing: return [.compose, .everywhere]
             case .subject, .to, .cc, .bcc: return [.lineEdit, .compose, .everywhere]
             }
         }
@@ -1100,7 +1148,8 @@ final class InterfaceController {
         case .pickerLinks: openPicker(.links)
         // The sender's card in Contacts, or their address copied when they
         // are not in it; the sender's mails (`ui.md`, "Expéditeur").
-        case .senderCardOrCopy: Task { await cardOrCopy() }
+        case .senderCard: Task { await openOrCreateCard() }
+        case .senderCopy: copySenderAddress()
         case .senderMails: Task { await listSenderMails() }
         case .mailArchive: model.moveTargets(to: "archive")
         case .menuMove:
@@ -1266,7 +1315,7 @@ final class InterfaceController {
         return true
     }
 
-    /// `move.<role>`, from a key of `[mail]`, `[quarantine]` or a menu: the
+    /// `move.<role>`, from a key of `[mail]`, of Quarantine or a menu: the
     /// marked mails (or the one under the cursor) go there, if the core
     /// allows it from their folder (`move_targets`, `dossiers.md`).
     func moveTo(_ role: String) {
@@ -1349,7 +1398,8 @@ final class InterfaceController {
     /// Junk, Banned, Deleted), so the status bar shows these targets at its
     /// right end, in place of the `m` and `s` blocks, and `i` does what `mi`
     /// does elsewhere: one key less for the most repeated gesture of the
-    /// folder. Their keys are those of `[quarantine]` in the keymap (by
+    /// folder. Their keys are those of the folders in the menu `;` (the
+    /// `quarantine` context the core derives from `[menu.goto]`, by
     /// default `i n p x b d`: free in the normal mode, except `d`, which
     /// archives elsewhere; Archive is not a target from Quarantine, so `d`
     /// takes the meaning `md` has there, Deleted, which `z` undoes).
@@ -1362,10 +1412,11 @@ final class InterfaceController {
     var directTargets: [String] {
         guard screen == .mail, quarantineListed else { return [] }
         let folderId = model.selectedThread?.folderId ?? model.selectedFolderId
-        return model.folders.first { $0.id == folderId }?.moveTargets ?? []
+        // In the order of the folders (`[folder_order]`), as everywhere.
+        return model.folderOrder.sorted(roles: model.folders.first { $0.id == folderId }?.moveTargets ?? [])
     }
 
-    /// Whether a Quarantine folder itself is listed: `[quarantine]` of the
+    /// Whether a Quarantine folder itself is listed: the `quarantine` context of the
     /// keymap applies (`raccourcis.md`, section 5.1).
     var quarantineListed: Bool { model.listFilter == nil && model.currentRole == "quarantine" }
 
@@ -1549,7 +1600,14 @@ final class InterfaceController {
             // in the menu is not offered.
             let folderId = model.selectedThread?.folderId ?? model.selectedFolderId
             let targets = model.folders.first { $0.id == folderId }?.moveTargets ?? []
-            return rows.compactMap { row -> Entry? in
+            // In the order of the folders (`[folder_order]`), as everywhere.
+            let order = model.folderOrder
+            let sorted = rows.enumerated().sorted { a, b in
+                let ra = KeyAction(rawValue: a.element.action)?.moveRole.flatMap { order.folder($0)?.rank } ?? Int.max
+                let rb = KeyAction(rawValue: b.element.action)?.moveRole.flatMap { order.folder($0)?.rank } ?? Int.max
+                return (ra, a.offset) < (rb, b.offset)
+            }.map(\.element)
+            return sorted.compactMap { row -> Entry? in
                 guard let action = KeyAction(rawValue: row.action) else { return nil }
                 if let role = action.moveRole, !targets.contains(role) { return nil }
                 return entry(row, action)
@@ -1573,15 +1631,32 @@ final class InterfaceController {
                 ) { [weak self] in self?.open(f) })
                 group = f.group
             }
-            // The screens, then whatever else the user put in the menu.
-            var gap = true
+            // The screens, in the order of `[folder_order]` with its gaps,
+            // then whatever else the user put in the menu, after a gap.
+            let order = model.folderOrder
+            var screens: [(Keymap.Binding, KeyAction, (block: Int, rank: Int))] = []
+            var others: [(Keymap.Binding, KeyAction)] = []
             for row in rows {
                 guard let action = KeyAction(rawValue: row.action), !shown.contains(row.action) else { continue }
                 // A folder the view does not have is not offered.
                 if action.gotoRole != nil || action.gotoVirtual != nil { continue }
+                if let id = action.gotoScreen?.id {
+                    screens.append((row, action, order.screen(id) ?? (Int.max, Int.max)))
+                } else {
+                    others.append((row, action))
+                }
+            }
+            screens.sort { ($0.2.block, $0.2.rank) < ($1.2.block, $1.2.rank) }
+            var block: Int?
+            for (row, action, place) in screens {
                 var e = entry(row, action)
-                e.gapBefore = gap || action == .gotoHistory
-                gap = false
+                e.gapBefore = block != place.block
+                block = place.block
+                entries.append(e)
+            }
+            for (i, (row, action)) in others.enumerated() {
+                var e = entry(row, action)
+                e.gapBefore = i == 0
                 entries.append(e)
             }
             return entries
@@ -1658,6 +1733,7 @@ final class InterfaceController {
     func label(of action: KeyAction) -> String {
         if let role = action.moveRole ?? action.gotoRole { return model.folderNames.name(role) }
         if let v = action.gotoVirtual { return model.folderNames.name(of: v) }
+        if let id = action.gotoScreen?.id { return model.folderNames.screenName(id, localized: action.label) }
         // The rows of the Show and Save menus start with a capital, as the
         // blocks of the bar do ("Filter", "Show"…): "Text / HTML",
         // "As PDF" (`ThreadFilter.capitalizedFirst`). The files' rows of the
@@ -1720,16 +1796,12 @@ final class InterfaceController {
         /// A virtual folder (Work, All Mail, Everything), shown apart in
         /// the lists (`ui.md`, "Dossiers virtuels").
         var virtual: AppModel.Virtual? = nil
-        /// Block of the folder in the lists (`folderGroup`): a virtual
-        /// folder ends the block of what it gathers.
-        var group: Int {
-            switch virtual {
-            case .work: 0
-            case .allMail: 4
-            case .everything: 6
-            case nil: InterfaceController.folderGroup(role)
-            }
-        }
+        /// Block of the folder in the lists: the gaps of `[folder_order]`
+        /// before it (`ordered`).
+        var group: Int = 0
+        /// Its id in `[folder_order]` and `[folder_names]`: the role, or
+        /// the virtual folder's id; `nil` for a folder of the user.
+        var orderId: String? { virtual?.id ?? role }
         var id: String { virtual.map { $0.rawValue } ?? folderId.map { "f\($0)" } ?? "r\(role ?? "")" }
         /// Its key in the menu `;`: the folder's letter in lower case.
         var key: String { letter.lowercased() }
@@ -1741,47 +1813,36 @@ final class InterfaceController {
     /// listed there.
     var scopeFolders: [ScopeFolder] {
         let names = model.folderNames
-        return Self.ordered(realScopeFolders + AppModel.Virtual.allCases.map { Self.virtualFolder($0, names: names) })
+        return Self.ordered(
+            realScopeFolders + AppModel.Virtual.allCases.map { Self.virtualFolder($0, names: names) },
+            by: model.folderOrder
+        )
     }
 
-    /// Blocks of the folder lists (`ui.md`, "Thème geek"), in order: what
-    /// is to deal with, what is filed, what was written, what was thrown
-    /// away. Folders of other roles, and the user's own folders, form a
-    /// block of their own after the filed ones.
+    /// The folders in the order of `[folder_order]` (`configuration.md`,
+    /// "Folder order"), each given its block (`group`), the gaps of the
+    /// list: the folder column, the menu `;` and the UI scenarios read it.
     ///
-    /// Swift note: `nonisolated` lets code outside the main actor (here the
-    /// `group` property of `ScopeFolder`) use these constant rules.
-    /// Quarantine is with the filed folders: what it holds waits for a
-    /// decision on its sender, not for work. Each block ends with the
-    /// virtual folder that gathers it or more (`virtualFolder`).
-    nonisolated static let folderGroups: [[String]] = [
-        ["inbox", "todo", "waiting"],
-        ["archive", "newsletter", "paperwork", "quarantine"],
-        ["sent", "drafts"],
-        ["deleted", "junk", "banned"],
-    ]
-
-    /// Block number of a role: its index in `folderGroups` × 2, so that
-    /// the other folders (1 + 2 = 3) fall between the filed folders (2)
-    /// and the sent ones (4).
-    nonisolated static func folderGroup(_ role: String?) -> Int {
-        guard let role, let i = folderGroups.firstIndex(where: { $0.contains(role) }) else { return 3 }
-        return i * 2
-    }
-
-    /// Folders sorted by block, then by their place in the block; folders
-    /// outside the blocks keep the core's order.
-    static func ordered(_ folders: [ScopeFolder]) -> [ScopeFolder] {
-        func rank(_ f: ScopeFolder) -> Int {
-            // A virtual folder after the folders of its block.
-            if f.virtual != nil { return Int.max }
-            return f.role.flatMap { r in folderGroups.lazy.compactMap { $0.firstIndex(of: r) }.first } ?? 0
+    /// The user's own folders of the server (without a role) are left out:
+    /// the order has no place for them, and the owner chose not to show
+    /// them for now (December 2026). Their mail stays in All Mail,
+    /// Everything and the search. A role the order does not have (a newer
+    /// core) goes at the end, in the core's order.
+    ///
+    /// Swift note: `enumerated()` pairs each element with its index; the
+    /// index breaks ties, which makes the sort stable.
+    static func ordered(_ folders: [ScopeFolder], by order: FolderOrder = .standard) -> [ScopeFolder] {
+        let placed: [(ScopeFolder, (block: Int, rank: Int))] = folders.compactMap { f in
+            guard let id = f.orderId else { return nil }
+            return (f, order.folder(id) ?? (Int.max, Int.max))
         }
-        // Swift note: `enumerated()` pairs each element with its index; the
-        // index breaks ties, which makes the sort stable.
-        return folders.enumerated().sorted { a, b in
-            (a.element.group, rank(a.element), a.offset) < (b.element.group, rank(b.element), b.offset)
-        }.map(\.element)
+        return placed.enumerated().sorted { a, b in
+            (a.element.1.block, a.element.1.rank, a.offset) < (b.element.1.block, b.element.1.rank, b.offset)
+        }.map { _, item in
+            var f = item.0
+            f.group = item.1.block
+            return f
+        }
     }
 
     /// A virtual folder of the view (`ui.md`, "Dossiers virtuels"), at the
@@ -2794,6 +2855,10 @@ final class InterfaceController {
             // ⌥⌘F: the address, and the account, the mail is sent from.
             runComposeCommand(.from)
             return true
+        case .composeFiling?:
+            // ⌥⌘R: where the conversation goes after sending.
+            chooseFiling()
+            return true
         case .composeBcc?:
             // ⌥⌘B: the Bcc line, shown and focused (as in Mail).
             model.composer?.showsBcc = true
@@ -2838,6 +2903,9 @@ final class InterfaceController {
             return true
         case .attachments:
             handleAttachmentKey(event)
+            return true
+        case .filing:
+            handleFilingKey(event, key: key)
             return true
         case .to, .cc, .bcc:
             handleRecipientKey(event, key: key, action: action, mods: mods)
@@ -3380,6 +3448,10 @@ final class InterfaceController {
                 ? L("Send, then file this mail in")
                 : L("Send, then file the conversation in")
         case .sendFrom: L("Send from")
+        case .filing:
+            model.composer.map { Compose.filesItself($0.draft) } == true
+                ? L("After sending, file this mail in")
+                : L("After sending, file the conversation in")
         case .historySource: L("Show the actions of")
         case .deleteLabel(.tag, let name, _, let count):
             L("Delete the tag %@ (taken off its %lld mails)?", name, count)
@@ -3445,8 +3517,8 @@ final class InterfaceController {
             ]
         case .sendThen:
             guard let d = model.composer?.draft else { return [] }
-            var entries = Compose.sendChoices(d, names: model.folderNames).map { choice in
-                Entry(key: choice.key, label: choice.label, detail: choice.current ? "•" : nil) { [model] in
+            var entries = filingChoices(d, chosen: model.composer?.headers.afterSend).map { choice in
+                Entry(key: KeyChord.display(choice.key), label: choice.label, detail: choice.current ? "•" : nil, chord: choice.key) { [model] in
                     Task { await model.sendComposer(afterSend: choice.afterSend) }
                 }
             }
@@ -3454,6 +3526,17 @@ final class InterfaceController {
             // filings of the workflow (`dossiers.md`).
             if let i = entries.firstIndex(where: { $0.key == "s" }) { entries[i].gapBefore = true }
             entries.append(Entry(key: "esc", label: L("cancel: back to the reply")) {})
+            return entries
+        case .filing:
+            // ⇧⌘↩'s rows, but nothing is sent: the choice is the line's.
+            guard let c = model.composer else { return [] }
+            var entries = filingChoices(c.draft, chosen: c.headers.afterSend).map { choice in
+                Entry(key: KeyChord.display(choice.key), label: choice.label, detail: choice.current ? "•" : nil, chord: choice.key) { [model] in
+                    model.chooseFiling(choice.afterSend)
+                }
+            }
+            if let i = entries.firstIndex(where: { $0.key == "s" }) { entries[i].gapBefore = true }
+            entries.append(Entry(key: "esc", label: L("cancel: keep the filing")) {})
             return entries
         case .sendFrom:
             guard let h = model.composer?.headers else { return [] }
@@ -3702,6 +3785,46 @@ final class InterfaceController {
     /// ⌥⌘F or a click on "From": the choice of the address to send from,
     /// among those of every account that can send. With a single one,
     /// there is nothing to choose, and the status bar says so.
+    /// The line "Filing" has the keys: Return or Space open its panel, and
+    /// the keys of the panel's rows choose at once (`a` Archive, `w`
+    /// Waiting, `t` Todo, `s` stays where it is). Tab goes on, as from any
+    /// line (`compose.next_field`).
+    private func handleFilingKey(_ event: NSEvent, key: String) {
+        if event.keyCode == KeyCode.returnKey || key == "space" {
+            chooseFiling()
+            return
+        }
+        guard let c = model.composer,
+              let choice = filingChoices(c.draft, chosen: c.headers.afterSend).first(where: { $0.key == key }) else { return }
+        model.chooseFiling(choice.afterSend)
+    }
+
+    /// The rows of ⇧⌘↩ and of the line "Filing", with the keys and the
+    /// names of Settings > Folders (the menu `;` and `[folder_names]`).
+    func filingChoices(_ d: DraftView, chosen: String?) -> [Compose.SendChoice] {
+        Compose.sendChoices(d, chosen: chosen, names: model.folderNames) { [keymap] role in
+            KeyAction(rawValue: "goto." + role).flatMap { keymap.menuKey("goto", $0) }
+        }
+    }
+
+    /// Opens "Filing", in place of its line (⌥⌘R, Return on the line, a
+    /// click on it): only when there is something to file, as ⇧⌘↩
+    /// (`Compose.offersFiling`). The keys stay where they were: after the
+    /// choice, or Escape, the user goes on typing where they were. The
+    /// title of the line turns to the accent only when Tab gave it the
+    /// keys, as every line of the headers.
+    func chooseFiling() {
+        guard let c = model.composer else { return }
+        guard Compose.offersFiling(c.draft) else {
+            model.flash = c.draft.kind == "forward"
+                ? L("A forward files nothing")
+                : L("This conversation stays where it is: nothing to choose")
+            return
+        }
+        choiceIndex = nil
+        overlay = .choice(.filing)
+    }
+
     func chooseSender() {
         guard model.composer != nil else { return }
         guard model.canChooseSender else {

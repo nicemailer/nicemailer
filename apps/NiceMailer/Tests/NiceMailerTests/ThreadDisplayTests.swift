@@ -59,7 +59,8 @@ struct ThreadDisplayTests {
         // One line: arrow, name · date, then the address in full; the
         // recipients below, only when the core says they changed.
         #expect(blocks.contains(.header(messageId: 2, folded: false, title: "▾ Bob · \(Format.geekMessageDate(1_700_000_000))",
-                                        detail: L("To: %@", "me@x.org"), address: "Bob@x.org", alert: false, foldable: true)))
+                                        detail: L("To: %@", "me@x.org"), address: "Bob@x.org", alert: false, foldable: true,
+                                        icons: SenderIcon.icons(thread.messages[1], book: nil))))
     }
 
     @Test func aSingleMailHasNoArrowAndASenderWithoutNameItsAddressOnce() {

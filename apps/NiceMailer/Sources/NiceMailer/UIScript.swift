@@ -229,6 +229,15 @@ enum UIScript {
         preferencesAI = s
     }
 
+    /// The model of the Folders tab, once it appeared.
+    static private(set) weak var preferencesFolders: FoldersSettings?
+
+    /// Called by `FoldersPane` when it appears.
+    static func preferencesFoldersOpened(_ s: FoldersSettings) {
+        guard isActive else { return }
+        preferencesFolders = s
+    }
+
     /// The organizing of an account only looked at, once asked for.
     static private(set) weak var preferencesActivation: AccountActivation?
 
@@ -275,7 +284,9 @@ enum UIScript {
         setupCore = fake
         model.accountsCoreOverride = fake
         let host = NSHostingView(rootView: PreferencesView().environment(model))
-        let w = ScriptWindow(contentRect: NSRect(x: -30_000, y: -32_000, width: 720, height: 540),
+        // Taller than a tab's least height (`PreferencesWindow.minHeight`):
+        // the tabs' bar above it, as in the window of the `Settings` scene.
+        let w = ScriptWindow(contentRect: NSRect(x: -30_000, y: -32_000, width: 720, height: 600),
                              styleMask: [.borderless], backing: .buffered, defer: false)
         w.contentView = host
         w.isReleasedWhenClosed = false
@@ -636,6 +647,12 @@ private final class Runner {
             // `preferences ai` opens them on the AI tab (or goes to it).
             if arg == "close" {
                 UIScript.closePreferences()
+            } else if arg == "folders" {
+                model.preferencesTab = .folders
+                UIScript.openPreferences()
+                if !(await waitUntil(seconds: 5, { UIScript.preferencesFolders?.loaded == true })) {
+                    fail(lineNumber, line, "the Preferences did not load the folders")
+                }
             } else if arg == "ai" {
                 model.preferencesTab = .ai
                 UIScript.openPreferences()
@@ -783,6 +800,7 @@ private final class Runner {
         case "shift-tab": chars = "\u{19}"; code = KeyCode.tab; mods = .shift
         case "alt-cmd-b": chars = "b"; code = 11; mods = [.command, .option]
         case "alt-cmd-f": chars = "f"; code = 3; mods = [.command, .option]
+        case "alt-cmd-r": chars = "r"; code = 15; mods = [.command, .option]
         case "shift-cmd-a": chars = "A"; code = 0; mods = [.command, .shift]
         // Editing keys of a typed line (`LineEdit`).
         case "left": chars = "\u{F702}"; code = KeyCode.left; mods = .function
@@ -1031,7 +1049,7 @@ private final class Runner {
     func locate(_ target: String) async -> CGPoint? {
         let parts = target.split(separator: ":", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return nil }
-        if ["attachment", "reader-link", "reader-sender", "reader-book"].contains(parts[0]) {
+        if ["attachment", "reader-link", "reader-sender", "reader-book", "reader-mails", "reader-copy"].contains(parts[0]) {
             UIScript.remeasureReader?()
         }
         if parts[0] == "preview", let i = Int(parts[1]) { return await previewPoint(i) }
@@ -1217,7 +1235,7 @@ private final class Runner {
             // The lines of the help, `key label`, ` | ` between (while it
             // is open).
             "help_rows": c.overlay == .help
-                ? Help.groups(c.keymap, chain: c.helpChain, severalAccounts: c.hasSeveralAccounts, imagesOffered: m.imagesOffered).flatMap(\.entries).map { "\($0.key) \($0.label)" }.joined(separator: " | ") : "",
+                ? Help.groups(c.keymap, chain: c.helpChain, severalAccounts: c.hasSeveralAccounts, imagesOffered: m.imagesOffered, order: m.folderOrder).flatMap(\.entries).map { "\($0.key) \($0.label)" }.joined(separator: " | ") : "",
             // Why config.toml / accounts.toml or keymap.toml is refused, empty when applied.
             "config_problem": m.configProblem?.text ?? "",
             "keymap_problem": m.keymapProblem?.text ?? "",
@@ -1632,9 +1650,27 @@ private final class Runner {
             // book ("bob@example.org known | news@example.net unknown").
             "reader_books": m.openThread.map { thread in
                 ThreadDisplay.blocks(thread, c.readerState, book: m.senderBook).compactMap { block -> String? in
-                    guard case .header(let id, _, _, _, _, _, _, _, let book?) = block else { return nil }
-                    return "\(thread.messages.first { $0.id == id }?.fromAddr ?? "") \(book.name)"
+                    guard case .header(let id, _, _, _, _, _, _, _, let icons) = block,
+                          let book = icons.first(where: { $0.role == .book }) else { return nil }
+                    return "\(thread.messages.first { $0.id == id }?.fromAddr ?? "") \(book.struck ? "unknown" : "known")"
                 }.joined(separator: " | ")
+            } ?? "",
+            // Every icon of the sender's line of each unfolded message
+            // (`SenderIcon.name`), "bob@example.org book,mails,copy,person | …".
+            "reader_sender_icons": m.openThread.map { thread in
+                ThreadDisplay.blocks(thread, c.readerState, book: m.senderBook).compactMap { block -> String? in
+                    guard case .header(let id, _, _, _, _, _, _, _, let icons) = block, !icons.isEmpty else { return nil }
+                    let addr = thread.messages.first { $0.id == id }?.fromAddr ?? ""
+                    return "\(addr) " + icons.map(\.name).joined(separator: ",")
+                }.joined(separator: " | ")
+            } ?? "",
+            // The tooltips of those icons of the first unfolded message,
+            // " | " between.
+            "reader_sender_tips": m.openThread.flatMap { thread in
+                ThreadDisplay.blocks(thread, c.readerState, book: m.senderBook, keys: m.keymap.senderIconKeys).lazy.compactMap { block -> String? in
+                    guard case .header(_, _, _, _, _, _, _, _, let icons) = block, !icons.isEmpty else { return nil }
+                    return icons.map(\.label).joined(separator: " | ")
+                }.first
             } ?? "",
             "filters": m.attributes.chips.map(\.label).joined(separator: ", "),
             // Position of the first row of the open menu, in window
@@ -1889,8 +1925,11 @@ private final class Runner {
             "compose_attachments": m.composer.map { $0.attachments.map(\.filename).joined(separator: ",") } ?? "",
             "compose_attachment_index": m.composer.map { String($0.attachmentIndex) } ?? "",
             "compose_suggestion_index": m.composer?.suggestionIndex.map(String.init) ?? "",
-            "compose_after": m.composer.flatMap { Compose.afterSend($0.draft) } ?? "",
-            "compose_after_line": m.composer.flatMap { Compose.afterSendLine($0.draft, names: m.folderNames) } ?? "",
+            "compose_after": m.composer.flatMap { Compose.afterSend($0.draft, chosen: $0.headers.afterSend) } ?? "",
+            "compose_from_help": m.composer == nil ? "" : Compose.fromHelp(key: m.keymap.mention(.composeFrom, in: Keymap.composeChain)),
+            "compose_filing_help": m.composer.flatMap { Compose.offersFiling($0.draft) ? $0 : nil } == nil ? "" : Compose.filingHelp(key: m.keymap.mention(.composeFiling, in: Keymap.composeChain)),
+            "compose_filing_hint": m.composer?.focus == .filing ? Compose.filingFocusHint : "",
+            "compose_filing": m.composer.flatMap { Compose.filingValue($0.draft, chosen: $0.headers.afterSend, names: m.folderNames) } ?? "",
             // The text as the editor last reported it, `|` at the cursor in
             // text only (its offsets are UTF-16 units, as `NSString`'s).
             "compose_text": m.composer.map { c in
@@ -1924,7 +1963,7 @@ private final class Runner {
             "editor_messages": (m.editor as? EditorBridge).map { $0.received.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",") } ?? "",
             "editor_in_window": "\(controller.editorView.window != nil)",
         ]
-        return main.merging(preferencesState()) { $1 }.merging(aiPreferencesState()) { $1 }
+        return main.merging(preferencesState()) { $1 }.merging(aiPreferencesState()) { $1 }.merging(preferencesFoldersState()) { $1 }
     }
 
     /// `title_controls_order`: the controls of the title line shown, from
@@ -1988,7 +2027,39 @@ private final class Runner {
             "ai_prompts_files": ai.openedPromptsFolder.map { dir in
                 ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix(".toml") }.sorted().joined(separator: ",")
             } ?? "",
-            "prefs_tab": model.preferencesTab == .ai ? "ai" : "accounts",
+            "prefs_tab": model.preferencesTab == .ai ? "ai" : model.preferencesTab == .folders ? "folders" : "accounts",
+        ]
+    }
+
+    /// The Folders tab (`UITests/README.md`): empty while closed. The rows
+    /// as `id`, a gap as `|`; the names and keys chosen as `id=value`; the
+    /// problems as `id: message`.
+    func preferencesFoldersState() -> [String: String] {
+        guard let f = UIScript.preferencesFolders else { return [:] }
+        let rows = { (rows: [FolderRow]) in rows.map { $0.isSeparator ? "|" : $0.id }.joined(separator: ",") }
+        let all = f.folders + f.screens
+        let problems = f.problems
+        return [
+            // Also given by the AI tab, which may not have appeared.
+            "prefs_tab": model.preferencesTab == .ai ? "ai" : model.preferencesTab == .folders ? "folders" : "accounts",
+            "prefs_folders": rows(f.folders),
+            "prefs_screens": rows(f.screens),
+            "prefs_folder_names": all.filter { !$0.name.isEmpty }.map { "\($0.id)=\($0.name)" }.joined(separator: ","),
+            "prefs_folder_keys": all.compactMap { r in r.key.map { "\(r.id)=\($0)" } }.joined(separator: ","),
+            "prefs_folder_problems": all.compactMap { r in
+                problems[r.id].map { p in "\(r.id): " + [p.conflict, p.name, p.warning].compactMap { $0 }.joined(separator: "; ") }
+            }.joined(separator: " | "),
+            "prefs_folders_selection": f.selection ?? "",
+            "prefs_folders_focus": f.focus.map { f in
+                switch f {
+                case .name(let id): "name:\(id)"
+                case .key(let id): "key:\(id)"
+                }
+            } ?? "",
+            "prefs_folders_saves": "\(f.saves)",
+            // The window can be resized (its style, `PreferencesWindow`).
+            "prefs_resizable": "\(UIScript.preferencesWindow?.styleMask.contains(.resizable) ?? false)",
+            "prefs_folders_error": f.error ?? "",
         ]
     }
 

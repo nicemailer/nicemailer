@@ -66,6 +66,21 @@ protocol AddressBook: Sendable {
     /// addresses (the cards of the first address first); each card lists
     /// the addresses of `emails` it holds (`ContactCard.emails`).
     func cards(matching emails: [String]) async -> [ContactCard]
+    /// Adds a card for a sender who is not in the book (a click on the
+    /// struck-out book of the reader, or `ctrl-c`): `name` as written in
+    /// their mails, and `email`. Returns the new card's identifier, to
+    /// open it in Contacts; nil when the book cannot be written.
+    func create(name: String?, email: String) async -> String?
+}
+
+/// A sender's name split for a card: the first word is the given name,
+/// the rest the family name ("Anne de Villiers" → "Anne", "de Villiers").
+/// The user corrects it in Contacts if needed: better than the whole name
+/// as a given name, which sorts the card on its first letter.
+func cardName(_ name: String?) -> (given: String, family: String) {
+    let words = (name ?? "").split(separator: " ").map(String.init)
+    guard let first = words.first else { return ("", "") }
+    return (first, words.dropFirst().joined(separator: " "))
 }
 
 extension Array where Element == ContactCard {
@@ -153,6 +168,24 @@ final class SystemAddressBook: AddressBook, @unchecked Sendable {
             return out
         }.value
     }
+
+    func create(name: String?, email: String) async -> String? {
+        guard access == .authorized else { return nil }
+        let store = self.store
+        return await Task.detached {
+            // Swift note: `CNMutableContact` is the writable card; a
+            // `CNSaveRequest` gathers the changes, `execute` writes them.
+            let contact = CNMutableContact()
+            let (given, family) = cardName(name)
+            contact.givenName = given
+            contact.familyName = family
+            contact.emailAddresses = [CNLabeledValue(label: nil, value: email as NSString)]
+            let request = CNSaveRequest()
+            request.add(contact, toContainerWithIdentifier: nil)
+            guard (try? store.execute(request)) != nil else { return nil }
+            return contact.identifier
+        }.value
+    }
 }
 
 /// A book given by the code: the unit tests and the UI scenarios, which
@@ -185,6 +218,21 @@ final class FixtureAddressBook: AddressBook, @unchecked Sendable {
             guard state == .notDetermined else { return state == .authorized }
             state = grant ? .authorized : .denied
             return grant
+        }
+    }
+
+    /// The cards created, for the tests.
+    private(set) var created: [(name: String?, email: String)] = []
+
+    func create(name: String?, email: String) async -> String? {
+        lock.withLock {
+            guard state == .authorized else { return nil }
+            let id = "card-new-\(created.count + 1)"
+            created.append((name, email))
+            let (given, family) = cardName(name)
+            let full = [given, family].filter { !$0.isEmpty }.joined(separator: " ")
+            byEmail[email.lowercased(), default: []].append(ContactCard(id: id, name: full.isEmpty ? email : full, phones: []))
+            return id
         }
     }
 
@@ -280,20 +328,18 @@ enum SenderBook: Hashable, Sendable {
     case known
     case unknown
 
-    /// The SF Symbol drawn: an address book for a sender in it; a person
-    /// with a question mark otherwise (SF Symbols has no struck-out book).
-    var symbol: String {
-        switch self {
-        case .known: "book.closed.fill"
-        case .unknown: "person.crop.circle.badge.questionmark"
-        }
-    }
+    /// The SF Symbol drawn: the same book in both cases, struck out for a
+    /// sender who is not in it (`struck`; SF Symbols has no struck-out
+    /// book, so the reader draws the line, `SenderIcon.image`).
+    var symbol: String { "book.closed" }
+    var struck: Bool { self == .unknown }
 
-    /// The tooltip, and what VoiceOver reads.
-    var label: String {
+    /// The tooltip, and what VoiceOver reads: what a click does, and the
+    /// key that does the same (`key`, as the keymap writes it).
+    func label(key: String) -> String {
         switch self {
-        case .known: L("In Contacts (ctrl-c opens the card)")
-        case .unknown: L("Not in Contacts (ctrl-c copies the address)")
+        case .known: L("In Contacts: click to open the card (%@)", key)
+        case .unknown: L("Not in Contacts: click to create the card (%@)", key)
         }
     }
 

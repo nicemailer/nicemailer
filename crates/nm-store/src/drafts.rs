@@ -198,6 +198,10 @@ pub struct DraftEdit {
     /// `text` (text only) or `html` (formatted, the editor's HTML in
     /// `body`), `edition.md`, section 3. Anything else is refused.
     pub body_format: Option<String>,
+    /// The filing chosen on the line "Filing" of the reply, before sending
+    /// (`reponse.md`, section 8): saved in `draft.after_send`, as `⇧⌘↩`
+    /// saves it, and applied by the next `⌘↩`.
+    pub after_send: Option<AfterSend>,
 }
 
 /// Checks a draft's format and the size of its body: `text` or `html`,
@@ -761,14 +765,15 @@ impl Store {
         let mut changes = ChangeSet::default();
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let rev = editable(&tx, id, revision)?;
-        type Row = (String, String, String, i64, String, Option<String>, Option<i64>, String, bool);
-        let (recipients, subject, body, mut account_id, from_addr, from_name, send_account, body_format, new_mail): Row = tx.query_row(
-            "SELECT recipients, subject, body, account_id, from_addr, from_name, send_account_id, body_format,
-                    reply_to_message_id IS NULL AND forward_of_message_id IS NULL
-               FROM draft WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
-        )?;
+        type Row = (String, String, String, i64, String, Option<String>, Option<i64>, String, bool, Option<String>);
+        let (recipients, subject, body, mut account_id, from_addr, from_name, send_account, body_format, new_mail, after_send): Row = tx
+            .query_row(
+                "SELECT recipients, subject, body, account_id, from_addr, from_name, send_account_id, body_format,
+                        reply_to_message_id IS NULL AND forward_of_message_id IS NULL, after_send
+                   FROM draft WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
+            )?;
         let moved = match &edit.from {
             Some((a, _)) if new_mail && *a != account_id => {
                 crate::draft_copies::forget_copies(&tx, id, source, &mut changes)?;
@@ -802,6 +807,8 @@ impl Store {
             Some((a, m)) => ((*a != account_id).then_some(*a), m.clone()),
             None => (send_account, Mailbox { addr: from_addr, name: from_name }),
         };
+        // The filing chosen, else the one saved (NULL: the preselection).
+        let new_after = edit.after_send.map(|a| a.as_str().to_string()).or(after_send);
         // Rust note: `params!` borrows each value; the `UPDATE` only
         // happens when something differs, so a save of what is already
         // there keeps the revision (and the draft is not "changed here").
@@ -809,11 +816,23 @@ impl Store {
         let n = tx.execute(
             "UPDATE draft SET recipients = ?2, subject = ?3, body = ?4, revision = revision + 1,
                     date_modified = unixepoch(), modified_by = ?5,
-                    send_account_id = ?6, from_addr = ?7, from_name = ?8, body_format = ?9
+                    send_account_id = ?6, from_addr = ?7, from_name = ?8, body_format = ?9, after_send = ?11
               WHERE id = ?1 AND (recipients <> ?2 OR subject <> ?3 OR body <> ?4
                                  OR send_account_id IS NOT ?6 OR from_addr <> ?7 OR from_name IS NOT ?8
-                                 OR body_format <> ?9 OR ?10)",
-            params![id, new_recipients, new_subject, new_body, source.as_str(), new_send, new_from.addr, new_from.name, new_format, moved],
+                                 OR body_format <> ?9 OR ?10 OR after_send IS NOT ?11)",
+            params![
+                id,
+                new_recipients,
+                new_subject,
+                new_body,
+                source.as_str(),
+                new_send,
+                new_from.addr,
+                new_from.name,
+                new_format,
+                moved,
+                new_after
+            ],
         )?;
         tx.commit()?;
         Ok((if n > 0 { rev + 1 } else { rev }, changes))

@@ -67,6 +67,7 @@ struct ComposerView: View {
                         }
                         .contentShape(Rectangle())
                         .onTapGesture { controller.chooseSender() }
+                        .help(Compose.fromHelp(key: model.keymap.mention(.composeFrom, in: Keymap.composeChain)))
                         .uiTarget("compose-from")
                     }
                     recipientLine(.to, L("To"), c)
@@ -111,11 +112,20 @@ struct ComposerView: View {
                     // in a corner of the window: its panel takes the place
                     // of the line "After sending: …", which is what it
                     // changes (`reponse.md`, section 8).
-                    if controller.activeChoice == .sendThen {
-                        ChoicePanel(controller: controller, choice: .sendThen)
+                    if controller.activeChoice == .sendThen || controller.activeChoice == .filing {
+                        ChoicePanel(controller: controller, choice: controller.activeChoice ?? .filing)
                             .padding(.top, scaled(2))
-                    } else if let after = Compose.afterSendLine(c.draft, names: model.folderNames) {
-                        Text(after).foregroundStyle(Palette.accentText).lineLimit(1)
+                    } else if let value = Compose.filingValue(c.draft, chosen: c.headers.afterSend, names: model.folderNames) {
+                        // Where the conversation goes after sending, as the
+                        // other lines: a click, ⌥⌘R or Return on it (Tab
+                        // reaches it) opens the choice, without sending.
+                        headerLine(L("Filing"), focused: c.focus == .filing) {
+                            filingValue(value, focused: c.focus == .filing)
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture { controller.chooseFiling() }
+                        .help(Compose.filingHelp(key: model.keymap.mention(.composeFiling, in: Keymap.composeChain)))
+                        .uiTarget("compose-filing")
                     }
                 }
                 .font(.interface(12))
@@ -151,10 +161,40 @@ struct ComposerView: View {
         HStack(alignment: .firstTextBaseline, spacing: scaled(6)) {
             Text(label)
                 .foregroundStyle(focused ? Palette.accentText : Palette.muted)
-                .frame(width: scaled(52), alignment: .leading)
+                .lineLimit(1)
+                .frame(width: Self.labelWidth(), alignment: .leading)
             content()
             Spacer(minLength: 0)
         }
+    }
+
+    /// The value of the line "Filing". The line has no caret to show it
+    /// has the keys (Tab reaches it from the text or the subject): while
+    /// it has them, its value is framed in the accent, as a field with
+    /// the focus ring, and a muted hint says what the keys do there.
+    @ViewBuilder private func filingValue(_ value: String, focused: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: scaled(8)) {
+            Text(value)
+                .lineLimit(1)
+                .padding(.horizontal, scaled(4))
+                .overlay(RoundedRectangle(cornerRadius: 3)
+                    .stroke(focused ? Palette.accentText : Color.clear, lineWidth: 1.5))
+            if focused {
+                Text(Compose.filingFocusHint).foregroundStyle(Palette.muted).lineLimit(1)
+            }
+        }
+    }
+
+    /// The width of the titles' column: the widest title of the headers in
+    /// the language and font in effect, at least 52 points at the default
+    /// size, so that a long title ("Rangement", "Destinataires") is never
+    /// cut or wrapped and every value still starts at the same place.
+    @MainActor static func labelWidth() -> CGFloat {
+        let font = Fonts.scaled(12)
+        let widest = [L("From"), L("To"), L("Cc"), L("Bcc"), L("Subject"), L("Files"), L("Filing")]
+            .map { ($0 as NSString).size(withAttributes: [.font: font]).width.rounded(.up) }
+            .max() ?? 0
+        return max(scaled(52), widest + scaled(2))
     }
 
     /// To, Cc or Bcc: an address per tag, then, while the line has the

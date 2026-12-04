@@ -12,7 +12,7 @@ expect status_folder_whole = true
 key ;
 key q
 expect folder = Quarantine
-expect status_targets = inbox,newsletter,paperwork,junk,banned,deleted
+expect status_targets = inbox,newsletter,paperwork,deleted,junk,banned
 wait 300
 expect status_fit = full
 expect status_folder_whole = true
