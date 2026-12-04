@@ -97,11 +97,10 @@ enum ThreadDisplay {
         /// second line if worth showing (`detail`). The arrow, and folding
         /// by a click (`foldable`), only in a conversation: a single mail
         /// has nothing to fold. `files`: attachments of a folded message,
-        /// shown as a paperclip and their number. `book`: whether the
-        /// sender of an unfolded message is in the address book, an icon at
-        /// the end of the line; nil when not known (`SenderBook`).
+        /// shown as a paperclip and their number. `icons`: the icons at
+        /// the end of the line of an unfolded message (`SenderIcon`).
         case header(messageId: Int, folded: Bool, title: String, detail: String?, files: Int = 0,
-                    address: String? = nil, alert: Bool = false, foldable: Bool = true, book: SenderBook? = nil)
+                    address: String? = nil, alert: Bool = false, foldable: Bool = true, icons: [SenderIcon] = [])
         /// A visible segment.
         case segment(messageId: Int, index: Int, kind: String, text: String, depth: Int)
         /// A hidden segment, replaced by a "···" line that opens it.
@@ -116,8 +115,9 @@ enum ThreadDisplay {
     }
 
     /// `book`: the senders found or not in the address book, by message id
-    /// (`AppModel.senderBook`).
-    static func blocks(_ thread: ThreadView, _ state: State, book: [Int: SenderBook] = [:]) -> [Block] {
+    /// (`AppModel.senderBook`); `keys`: the keys the icons' tooltips name.
+    static func blocks(_ thread: ThreadView, _ state: State, book: [Int: SenderBook] = [:],
+                       keys: SenderIcon.Keys = SenderIcon.Keys()) -> [Block] {
         var out: [Block] = []
         // A conversation: each message folds, and shows an arrow.
         let conversation = thread.messages.count > 1
@@ -140,7 +140,7 @@ enum ThreadDisplay {
             let address = m.fromName != nil ? m.fromAddr.flatMap { $0.isEmpty ? nil : $0 } : nil
             out.append(.header(messageId: m.id, folded: false, title: "\(conversation ? "▾ " : "")\(who) · \(date)",
                                detail: recipients, address: address, alert: senderAlert(m), foldable: conversation,
-                               book: book[m.id]))
+                               icons: SenderIcon.icons(m, book: book[m.id], keys: keys)))
             if m.onlyQuotes && !state.showAll {
                 out.append(.note(messageId: m.id, text: L("only quotes earlier messages")))
             } else if m.noText && !state.showAll {

@@ -2148,6 +2148,13 @@ pub struct MessageView {
     /// ([`deep_link::url`], `docs/deep-links.md`).
     #[serde(default)]
     pub link: String,
+    /// Who the sender's address is: a person or a robot, the user's choice
+    /// when they made one (`set_sender_kind`), else the core's verdict
+    /// (`expediteurs.md`, section 6), as the contacts screen shows it.
+    /// `None` before any mail of the address was counted. The reader shows
+    /// it as an icon at the end of the sender's line (`ui.md`, "Expéditeur").
+    #[serde(default)]
+    pub from_kind: Option<SenderKind>,
 }
 
 /// A link of a message (`MessageView.links`).

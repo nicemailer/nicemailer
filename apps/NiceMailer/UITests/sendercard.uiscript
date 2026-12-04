@@ -43,10 +43,24 @@ key k
 key k
 expect selected_subject = La lettre de novembre
 expect reader_books = news@example.net unknown
-key ctrl-c
+# Its four icons: the book struck out, the mails, the copy, a robot; each
+# tooltip gives its key.
+expect reader_sender_icons ~ news@example.net book-struck,mails,copy
+expect reader_sender_tips ~ (⌃C)
+expect reader_sender_tips ~ (⌃⇧C)
+expect reader_sender_tips ~ (⌃Y)
+snap unknown
+# A click on the two sheets copies the address; ctrl-y too.
+click reader-copy:0
 expect pasteboard = news@example.net
 expect flash ~ news@example.net
-snap unknown
+key ctrl-y
+expect pasteboard = news@example.net
+# ctrl-c creates the card, opens it, and the book is no longer struck.
+key ctrl-c
+expect opened_file = addressbook://card-new-1
+expect flash ~ created in Contacts
+expect reader_books = news@example.net known
 # The same icon in the HTML reader.
 key v
 key h

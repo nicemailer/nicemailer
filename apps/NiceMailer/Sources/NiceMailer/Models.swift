@@ -217,6 +217,11 @@ struct MessageView: Decodable, Identifiable, Hashable {
     /// with a default so that the tests can build messages without it; the
     /// app then falls back on the id (`DeepLink.url(of:)`).
     var link: String? = nil
+    /// Who the sender is: `person` or `robot`, the user's choice when they
+    /// made one, else the core's verdict; nil before it counted any mail
+    /// of the address. The last icon of the sender's line in the reader
+    /// (`SenderIcon`).
+    var fromKind: String? = nil
 }
 
 /// Where a message is (`locate_message`), to open a deep link.

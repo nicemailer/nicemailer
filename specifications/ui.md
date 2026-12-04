@@ -234,8 +234,14 @@ Ajouté en novembre 2026. Une conversation n'est faite que des mails d'un compte
 - Alerte : l'adresse passe dans la couleur d'alerte quand le mail a échoué à l'authentification, ou quand le nom affiché montre une autre adresse ou un autre domaine que le vrai (« service@paypal.com » <x7@promo-mail.ru>, « PayPal.com »). Un domaine du nom dont le vrai domaine se termine par lui ne compte pas (« Le Monde.fr » depuis news.lemonde.fr).
 - Un clic sur l'adresse la copie (la barre de statut le dit) ; ⌘-clic filtre la liste sur cet expéditeur (pastille « de : »).
 - Les destinataires gardent leur nom seul.
-- Carnet d'adresses : au bout de la ligne d'un message déplié, après l'adresse, une icône dit si l'expéditeur est dans le carnet d'adresses du Mac (Contacts) : un carnet s'il y est, une silhouette avec un point d'interrogation sinon. Aucune icône pour les messages de l'utilisateur, ni tant que le carnet n'a pas pu être lu (pas d'accès) : mieux vaut rien qu'un « absent » faux. Un clic sur l'icône fait comme `ctrl-c`.
-- `ctrl-c` : sur l'expéditeur du message courant, ouvre sa fiche dans Contacts s'il y est, sinon copie son adresse. `ctrl-C` (avec Maj) : liste les mails de cet expéditeur, tous dossiers confondus, comme Entrée sur l'écran des contacts.
+- Icônes de l'expéditeur (décembre 2026) : au bout de la ligne d'un message déplié, après l'adresse, quatre icônes, dans cet ordre :
+  1. **Carnet d'adresses** : un carnet si l'expéditeur est dans Contacts, le même carnet barré sinon. Un clic ouvre la fiche, ou la crée (nom et adresse du mail, prénom = premier mot) puis l'ouvre pour la compléter : comme `ctrl-c`. Absente tant que le carnet n'a pas pu être lu (pas d'accès) : mieux vaut rien qu'un « absent » faux.
+  2. **Enveloppe** : tous les mails de l'expéditeur, comme `ctrl-C`.
+  3. **Deux feuilles** : son adresse copiée, comme `ctrl-y`.
+  4. **Personne ou roue dentée** : l'expéditeur est une personne ou un robot (`expediteurs.md`, le choix de l'utilisateur d'abord, sinon le verdict du noyau ; `MessageView.from_kind`). Information seule, non cliquable ; absente tant que le noyau n'a pas de verdict.
+
+  L'infobulle de chaque icône dit ce qu'un clic fait et rappelle sa touche (selon `keymap.toml`). Aucune icône sur les messages de l'utilisateur (Sent, Drafts). En texte comme en HTML.
+- `ctrl-c` : sur l'expéditeur du message courant, ouvre sa fiche dans Contacts s'il y est, sinon la crée et l'ouvre ; carnet illisible : la barre de statut dit où l'autoriser. `ctrl-y` : copie son adresse. `ctrl-C` (avec Maj) : liste les mails de cet expéditeur, tous dossiers confondus, comme Entrée sur l'écran des contacts.
 
 ### Images distantes
 

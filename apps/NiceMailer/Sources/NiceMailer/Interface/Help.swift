@@ -88,7 +88,8 @@ enum Help {
                 line([.readerSkipQuoted], L("skip to the text after the next quote")),
                 imagesOffered ? line([.viewToggleRemoteImages], L("images of the mail: remote, attached images and PDFs")) : nil,
                 line([.pickerLinks], L("links of the mail")),
-                line([.senderCardOrCopy], L("sender's card in Contacts, or copy address")),
+                line([.senderCard], L("sender's card in Contacts, created if missing")),
+                line([.senderCopy], L("copy the sender's address")),
             ]),
             (L("Select"), [
                 line([.listMarkDown, .listMarkUp], L("mark and move (multiple selection)"), arrows: .no),

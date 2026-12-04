@@ -1016,7 +1016,7 @@ private final class Runner {
     func locate(_ target: String) async -> CGPoint? {
         let parts = target.split(separator: ":", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return nil }
-        if ["attachment", "reader-link", "reader-sender", "reader-book"].contains(parts[0]) {
+        if ["attachment", "reader-link", "reader-sender", "reader-book", "reader-mails", "reader-copy"].contains(parts[0]) {
             UIScript.remeasureReader?()
         }
         if parts[0] == "preview", let i = Int(parts[1]) { return await previewPoint(i) }
@@ -1608,9 +1608,27 @@ private final class Runner {
             // book ("bob@example.org known | news@example.net unknown").
             "reader_books": m.openThread.map { thread in
                 ThreadDisplay.blocks(thread, c.readerState, book: m.senderBook).compactMap { block -> String? in
-                    guard case .header(let id, _, _, _, _, _, _, _, let book?) = block else { return nil }
-                    return "\(thread.messages.first { $0.id == id }?.fromAddr ?? "") \(book.name)"
+                    guard case .header(let id, _, _, _, _, _, _, _, let icons) = block,
+                          let book = icons.first(where: { $0.role == .book }) else { return nil }
+                    return "\(thread.messages.first { $0.id == id }?.fromAddr ?? "") \(book.struck ? "unknown" : "known")"
                 }.joined(separator: " | ")
+            } ?? "",
+            // Every icon of the sender's line of each unfolded message
+            // (`SenderIcon.name`), "bob@example.org book,mails,copy,person | …".
+            "reader_sender_icons": m.openThread.map { thread in
+                ThreadDisplay.blocks(thread, c.readerState, book: m.senderBook).compactMap { block -> String? in
+                    guard case .header(let id, _, _, _, _, _, _, _, let icons) = block, !icons.isEmpty else { return nil }
+                    let addr = thread.messages.first { $0.id == id }?.fromAddr ?? ""
+                    return "\(addr) " + icons.map(\.name).joined(separator: ",")
+                }.joined(separator: " | ")
+            } ?? "",
+            // The tooltips of those icons of the first unfolded message,
+            // " | " between.
+            "reader_sender_tips": m.openThread.flatMap { thread in
+                ThreadDisplay.blocks(thread, c.readerState, book: m.senderBook, keys: m.keymap.senderIconKeys).lazy.compactMap { block -> String? in
+                    guard case .header(_, _, _, _, _, _, _, _, let icons) = block, !icons.isEmpty else { return nil }
+                    return icons.map(\.label).joined(separator: " | ")
+                }.first
             } ?? "",
             "filters": m.attributes.chips.map(\.label).joined(separator: ", "),
             // Position of the first row of the open menu, in window

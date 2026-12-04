@@ -44,7 +44,8 @@
     "reader.toggle_all",
     "reader.skip_quoted",
     "picker.links",
-    "sender.card_or_copy",
+    "sender.card",
+    "sender.copy",
     "sender.mails",
     "mail.archive",
     "menu.move",
@@ -539,8 +540,12 @@
         "key": "l"
       },
       {
-        "action": "sender.card_or_copy",
+        "action": "sender.card",
         "key": "ctrl-c"
+      },
+      {
+        "action": "sender.copy",
+        "key": "ctrl-y"
       },
       {
         "action": "sender.mails",

@@ -22,6 +22,7 @@ How to write it:
 
 ### Changed
 
+- **Reading:** the sender's line ends with four icons: the address book (struck out when the sender is not in Contacts; a click opens the card, or creates it), every mail of the sender, the address copied, and whether a person or a robot writes. Each tooltip gives its key. `ctrl-c` now creates the card of a sender who has none instead of copying the address: `ctrl-y` copies it.
 - **Writing:** the choices of ⇧⌘↩ use the keys and names of Settings > Folders for Archive, Waiting and Todo, and "leave it where it is" is no longer marked as a trial. The lines "From" and "Filing" of a reply say in a tooltip that a click changes them, with their key.
 - **Settings:** the window can be made taller, to see more of a long tab (Folders, AI) at once.
 - **Keys:** a folder now has a single key in the whole app, the one of the `;` menu: the move menu `m` and the direct moves of Quarantine use it too, so changing it in `[menu.goto]` of `keymap.toml` changes it everywhere. The `[quarantine]` and `[menu.move]` tables are no longer read.

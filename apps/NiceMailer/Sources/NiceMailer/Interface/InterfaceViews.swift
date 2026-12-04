@@ -2558,7 +2558,7 @@ struct ReaderColumn: View {
             let state = preview?.1 ?? controller.readerState
             // The address book's icons are part of the blocks: the text is
             // rebuilt when the cards arrive (`TextReader.refresh`).
-            let blocks = ThreadDisplay.blocks(thread, state, book: model.senderBook)
+            let blocks = ThreadDisplay.blocks(thread, state, book: model.senderBook, keys: model.keymap.senderIconKeys)
             // The controls of the title line, in the order the theme lists
             // them (`reader.title_actions`).
             let actions = ReaderTitleAction.shown(configured: ThemeStore.active.reader.titleActions, titleContext(state))
@@ -2871,8 +2871,8 @@ struct ReaderColumn: View {
         /* Previews of the attached images and PDFs (images mode). */
         \(AttachmentPreviews.css)
         summary img { width: 11px; height: 11px; vertical-align: -1px; }
-        /* The address book's icon keeps its own proportions. */
-        summary a.book img { width: auto; }
+        /* The icons of the sender keep their own proportions. */
+        summary .book img { width: auto; }
         /* No scroll bar in the geek theme (ui.md). */
         html { scrollbar-width: none; }
         ::-webkit-scrollbar { display: none; }
@@ -2902,11 +2902,17 @@ struct ReaderColumn: View {
                 let alert = ThreadDisplay.senderAlert(m) ? " alert" : ""
                 address = " · <a class=\"addr\(alert)\" href=\"nm://sender/\(m.id)\">\(esc(addr))</a>"
             }
-            // The address book's icon at the end of the line, as in the text
-            // reader: a link that does what `ctrl-c` does.
-            if unfolded, let book = model.senderBook[m.id] {
-                address += " &nbsp;<a class=\"book\" href=\"nm://book/\(m.id)\" title=\"\(esc(book.label))\">"
-                    + "<img src=\"\(Self.symbolDataURI(book.symbol))\" alt=\"\(esc(book.label))\"></a>"
+            // The icons at the end of the line, as in the text reader
+            // (`SenderIcon`): links that do what their keys do, but the
+            // person / robot, which only says.
+            if unfolded {
+                let icons = SenderIcon.icons(m, book: model.senderBook[m.id], keys: model.keymap.senderIconKeys)
+                for (i, icon) in icons.enumerated() {
+                    let img = "<img src=\"\(Self.iconDataURI(icon))\" alt=\"\(esc(icon.label))\">"
+                    address += i == 0 ? " &nbsp;" : " "
+                    address += icon.link.map { "<a class=\"book\" href=\"\($0)\" title=\"\(esc(icon.label))\">\(img)</a>" }
+                        ?? "<span class=\"book\" title=\"\(esc(icon.label))\">\(img)</span>"
+                }
             }
             var summary = unfolded ? "\(arrow)\(who) · \(date)\(address)"
                 : "\(arrow)\(who) · \(date)\(domain) — \(esc(ThreadDisplay.snippet(m)))"
@@ -3000,6 +3006,20 @@ struct ReaderColumn: View {
     /// cannot draw SF Symbols), gray like the page's muted text. Rendered
     /// once per symbol.
     private static var symbolURIs: [String: String] = [:]
+    /// An icon of the sender's line as a PNG, cached by its symbol and
+    /// whether it is struck out (the tooltip is the `title` of its tag).
+    private static func iconDataURI(_ icon: SenderIcon) -> String {
+        guard icon.struck else { return symbolDataURI(icon.symbol) }
+        let key = icon.symbol + "/struck"
+        if let uri = symbolURIs[key] { return uri }
+        guard let image = icon.image(size: 32, color: NSColor(white: 0.53, alpha: 1)),
+              let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else { return "" }
+        let uri = "data:image/png;base64," + png.base64EncodedString()
+        symbolURIs[key] = uri
+        return uri
+    }
+
     private static func symbolDataURI(_ name: String) -> String {
         if let uri = symbolURIs[name] { return uri }
         let config = NSImage.SymbolConfiguration(pointSize: 32, weight: .regular)
@@ -3177,7 +3197,7 @@ private struct TextReader: NSViewRepresentable {
             switch b {
             case .separator:
                 add("\n", small)
-            case .header(let id, let folded, let title, let detail, let files, let address, let alert, let foldable, let book):
+            case .header(let id, let folded, let title, let detail, let files, let address, let alert, let foldable, let icons):
                 let titleAttrs: [NSAttributedString.Key: Any] = [
                     .font: Fonts.scaled(12, weight: folded ? .regular : .semibold),
                     .foregroundColor: folded ? muted : NSColor(Palette.text),
@@ -3196,13 +3216,12 @@ private struct TextReader: NSViewRepresentable {
                     add(" · ", small)
                     add(address, addressAttrs, link: "nm://sender/\(id)")
                 }
-                if let book {
-                    // At the end of the line: the sender is in the address
-                    // book, or not. A click does what `ctrl-c` does (opens
-                    // the card, or copies the address).
-                    add("  ", small)
-                    out.append(Self.symbol(book.symbol, size: scaled(11), color: muted, link: "nm://book/\(id)",
-                                           label: book.label))
+                // At the end of the line: the address book, the sender's
+                // mails, the address copied, a person or a robot
+                // (`SenderIcon`); a click on one does what its key does.
+                for (i, icon) in icons.enumerated() {
+                    add(i == 0 ? "  " : " ", small)
+                    out.append(Self.icon(icon, size: scaled(11), color: muted))
                 }
                 if folded && files > 0 {
                     // A paperclip and the number of files of the folded mail.
@@ -3246,6 +3265,22 @@ private struct TextReader: NSViewRepresentable {
     /// An SF Symbol as a character of the text, in `color`, aligned on the
     /// text around it.
     /// `label`: the tooltip, and what VoiceOver reads.
+    /// An icon of the sender's line (`SenderIcon`), as `symbol` draws one:
+    /// a link when it has one, its tooltip always.
+    static func icon(_ icon: SenderIcon, size: CGFloat, color: NSColor) -> NSAttributedString {
+        guard let image = icon.image(size: size, color: color, background: NSColor(Palette.background)) else {
+            return NSAttributedString()
+        }
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = CGRect(x: 0, y: -size * 0.2, width: image.size.width, height: image.size.height)
+        let s = NSMutableAttributedString(attachment: attachment)
+        let all = NSRange(location: 0, length: s.length)
+        if let link = icon.link, let url = URL(string: link) { s.addAttribute(.link, value: url, range: all) }
+        s.addAttribute(.toolTip, value: icon.label, range: all)
+        return s
+    }
+
     static func symbol(_ name: String, size: CGFloat, color: NSColor, link: String? = nil, label: String? = nil)
         -> NSAttributedString {
         let config = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
@@ -3344,13 +3379,16 @@ private struct TextReader: NSViewRepresentable {
         }
         guard UIScript.isActive, let storage = text.textStorage else { return }
         UIScript.readerText = storage.string
-        var n = 0, files = 0, senders = 0, books = 0
+        var n = 0, files = 0, senders = 0
+        var icons: [String: Int] = [:]
         storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
             guard let url = value as? URL, url.scheme == "nm" else { return }
-            if url.host == "book" {
-                // The address book's icon of an unfolded message.
-                UIScript.frames["reader-book-\(books)"] = text.convert(rect(range), to: nil)
-                books += 1
+            if let host = url.host, ["book", "mails", "copy"].contains(host) {
+                // An icon of the sender's line of an unfolded message
+                // (`SenderIcon`): `reader-book-0`, `reader-mails-0`…
+                let i = icons[host, default: 0]
+                UIScript.frames["reader-\(host)-\(i)"] = text.convert(rect(range), to: nil)
+                icons[host] = i + 1
                 return
             }
             if url.host == "sender" {

@@ -673,11 +673,16 @@ final class InterfaceController {
                 senderClicked(address, command: command)
             }
             return true
-        case "book":
-            // The address book's icon: what `ctrl-c` does, for that message.
+        case "book", "mails", "copy":
+            // The icons of the sender's line (`SenderIcon`): what `ctrl-c`,
+            // `ctrl-C` and `ctrl-y` do, for that message.
             if let id = parts.first.flatMap(Int.init),
                let m = model.openThread?.messages.first(where: { $0.id == id }) {
-                Task { await cardOrCopy(m) }
+                switch url.host {
+                case "book": Task { await openOrCreateCard(m) }
+                case "mails": Task { await listSenderMails(m) }
+                default: copySenderAddress(m)
+                }
             }
             return true
         default:
@@ -726,35 +731,58 @@ final class InterfaceController {
         model.openThread.flatMap { ThreadDisplay.senderMessage($0, readerState) }
     }
 
-    /// `ctrl-c` (or a click on the address book's icon): opens the card of
-    /// the sender of `message` in Contacts when the address book holds it;
-    /// otherwise copies the address, to create the card or write to it
-    /// (`ui.md`, "Expéditeur"). An address book macOS has not asked about
-    /// yet is asked now, as `l` would: the answer decides between the two.
-    /// A book that cannot be read copies.
-    func cardOrCopy(_ message: MessageView? = nil) async {
+    /// `ctrl-c` (or a click on the address book's icon, `SenderIcon`):
+    /// opens the card of the sender of `message` in Contacts when the
+    /// address book holds it; otherwise creates it, with the name and the
+    /// address of the mail, and opens it to be completed (`ui.md`,
+    /// "Expéditeur"). An address book macOS has not asked about yet is
+    /// asked now, as `l` would. A book that cannot be read or written says
+    /// so: `ctrl-y` still copies the address.
+    func openOrCreateCard(_ message: MessageView? = nil) async {
         guard let m = message ?? senderMessage, let address = m.fromAddr, !address.isEmpty else {
             model.flash = L("No sender to look up")
             return
         }
         if model.addressBook.access == .notDetermined { await model.loadSenderCards(asking: true) }
+        guard model.addressBook.access == .authorized else {
+            model.flash = L("Contacts cannot be read: allow NiceMailer in System Settings > Privacy & Security > Contacts")
+            return
+        }
         if let card = model.senderCard(address), let url = ContactLinks.cardURL(card.id) {
             model.openFile(url)
             model.flash = L("Card of %@ opened in Contacts", card.name)
-        } else {
-            pasteboard.clearContents()
-            pasteboard.setString(address, forType: .string)
-            model.flash = L("Copied: %@", address)
+            return
         }
+        guard let id = await model.addressBook.create(name: m.fromName, email: address) else {
+            model.flash = L("The card of %@ could not be created in Contacts", address)
+            return
+        }
+        // The icon turns to the book: the cards of the thread read again.
+        await model.loadSenderCards(asking: false)
+        if let url = ContactLinks.cardURL(id) { model.openFile(url) }
+        model.flash = L("Card of %@ created in Contacts", m.fromName ?? address)
     }
 
-    /// `ctrl-C`: the mails of the sender of the current message, from every
-    /// folder, as Return on the contacts screen lists them (a "contact:"
-    /// list, Escape goes back). The core knows every sender of a mail it
-    /// holds: the contact is the row of `list_contacts` with this very
-    /// address (the query also matches longer addresses and names).
-    func listSenderMails() async {
-        guard let m = senderMessage, let address = m.fromAddr?.lowercased(), !address.isEmpty,
+    /// `ctrl-y` (or a click on the two sheets, `SenderIcon`): the address
+    /// of the sender of `message` copied.
+    func copySenderAddress(_ message: MessageView? = nil) {
+        guard let m = message ?? senderMessage, let address = m.fromAddr, !address.isEmpty else {
+            model.flash = L("No sender to look up")
+            return
+        }
+        pasteboard.clearContents()
+        pasteboard.setString(address, forType: .string)
+        model.flash = L("Copied: %@", address)
+    }
+
+    /// `ctrl-C` (or a click on the envelope, `SenderIcon`): the mails of the
+    /// sender of the current message (or of `message`), from every folder,
+    /// as Return on the contacts screen lists them (a "contact:" list,
+    /// Escape goes back). The core knows every sender of a mail it holds:
+    /// the contact is the row of `list_contacts` with this very address
+    /// (the query also matches longer addresses and names).
+    func listSenderMails(_ message: MessageView? = nil) async {
+        guard let m = message ?? senderMessage, let address = m.fromAddr?.lowercased(), !address.isEmpty,
               let client = model.core else {
             model.flash = L("No sender to look up")
             return
@@ -1120,7 +1148,8 @@ final class InterfaceController {
         case .pickerLinks: openPicker(.links)
         // The sender's card in Contacts, or their address copied when they
         // are not in it; the sender's mails (`ui.md`, "Expéditeur").
-        case .senderCardOrCopy: Task { await cardOrCopy() }
+        case .senderCard: Task { await openOrCreateCard() }
+        case .senderCopy: copySenderAddress()
         case .senderMails: Task { await listSenderMails() }
         case .mailArchive: model.moveTargets(to: "archive")
         case .menuMove:

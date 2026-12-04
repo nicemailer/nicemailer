@@ -963,7 +963,10 @@ impl Store {
                     -- (schema.sql, table address).
                     CASE WHEN a.body_format = 'html' AND a.remote_images = 1 THEN 'images' ELSE a.body_format END,
                     u.url, u.mailto, u.one_click, u.source, a.unsubscribed_at,
-                    coalesce(b.tracking_pixels, 0), m.link_key, m.from_address_id
+                    coalesce(b.tracking_pixels, 0), m.link_key, m.from_address_id,
+                    -- The user's choice wins over the verdict, as on the
+                    -- contacts screen (`list_contacts`).
+                    coalesce(a.sender_kind_user, a.sender_kind)
                FROM message m
                JOIN folder f ON f.id = m.folder_id
                LEFT JOIN message_body b ON b.message_id = m.id
@@ -1012,6 +1015,7 @@ impl Store {
                     links: vec![],
                     verification_code: None,
                     link: nm_api::deep_link::url(r.get(0)?, r.get(23)?),
+                    from_kind: r.get::<_, Option<String>>(25)?.as_deref().and_then(SenderKind::parse),
                 }))
             })?
             .map(|row| row.map(|(sender, m)| {
