@@ -216,6 +216,7 @@ enum KeyAction: String, CaseIterable {
     case composeTogglePlain = "compose.toggle_plain"
     case composeAttach = "compose.attach"
     case composeFrom = "compose.from"
+    case composeFiling = "compose.filing"
     case composeBcc = "compose.bcc"
     case composeNextField = "compose.next_field"
     case composePreviousField = "compose.previous_field"
@@ -412,6 +413,7 @@ enum KeyAction: String, CaseIterable {
         case .viewChooseTheme: return L("theme…")
         case .aiComposeMenu: return L("in a reply: AI menu (proofread, rewrite, translate, subjects)")
         case .composeTogglePlain: return L("in a reply: text only or formatted text")
+        case .composeFiling: return L("in a reply: where the conversation goes after sending")
         default: return rawValue
         }
     }

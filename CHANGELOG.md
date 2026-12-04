@@ -17,10 +17,12 @@ How to write it:
 ### Added
 
 - **Folders:** Settings has a Folders tab: rename each folder and each screen of the `;` menu, choose its key, and drag the rows to change their order and the gaps between blocks, everywhere folders are listed. A key or a name already taken turns red as you type, and nothing is saved until it is fixed. It writes `config.toml` and `keymap.toml` for you, keeping your comments.
+- **Writing:** the headers of a reply have a line "Filing" saying where the conversation goes after sending; a click on it, ⌥⌘R, or Return once Tab reached it changes that folder without sending, so ⌘↩ then sends to it.
 - **Folders:** the order of the folders and screens can also be set by hand in `[folder_order]` of `config.toml`, and the screens (Contacts, Tags, Groups, Files, History) renamed in `[folder_names]`.
 
 ### Changed
 
+- **Writing:** the choices of ⇧⌘↩ use the keys and names of Settings > Folders for Archive, Waiting and Todo, and "leave it where it is" is no longer marked as a trial. The lines "From" and "Filing" of a reply say in a tooltip that a click changes them, with their key.
 - **Settings:** the window can be made taller, to see more of a long tab (Folders, AI) at once.
 - **Keys:** a folder now has a single key in the whole app, the one of the `;` menu: the move menu `m` and the direct moves of Quarantine use it too, so changing it in `[menu.goto]` of `keymap.toml` changes it everywhere. The `[quarantine]` and `[menu.move]` tables are no longer read.
 

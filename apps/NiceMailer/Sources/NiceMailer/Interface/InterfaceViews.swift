@@ -186,7 +186,7 @@ private struct WindowContent: View {
     /// and ⇧⌘↩ the line "After sending: …" (`reponse.md`, sections 4 ter
     /// and 8), so the corner leaves them alone.
     private func drawnInPlace(_ choice: InterfaceController.Choice) -> Bool {
-        (choice == .sendFrom || choice == .sendThen) && model.composer != nil
+        (choice == .sendFrom || choice == .sendThen || choice == .filing) && model.composer != nil
     }
 
     @ViewBuilder private var menusAndPickers: some View {

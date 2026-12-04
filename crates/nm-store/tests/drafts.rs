@@ -403,6 +403,30 @@ fn the_filing_follows_the_folder_and_its_marks() {
     assert_eq!(e.role_of(k), "archive");
 }
 
+/// The line "Filing" of the reply (`reponse.md`, section 8): the filing
+/// chosen before sending is saved in the draft with a new revision, kept by
+/// the edits that do not name it, and applied by the next send.
+#[test]
+fn the_filing_chosen_before_sending_is_saved_and_applied() {
+    let mut e = env();
+    let m = e.deliver("inbox", &alice("f@a.example"));
+    let d = e.reply(m);
+    let choose = |a| nm_store::drafts::DraftEdit { after_send: Some(a), ..Default::default() };
+    let rev = e.s.edit_draft(d.id, d.revision, &choose(AfterSend::Todo), Source::App).unwrap();
+    assert_eq!(rev, d.revision + 1);
+    assert_eq!(e.s.get_draft(d.id).unwrap().after_send, Some(AfterSend::Todo));
+    // The same choice again: nothing changes, not even the revision.
+    assert_eq!(e.s.edit_draft(d.id, rev, &choose(AfterSend::Todo), Source::App).unwrap(), rev);
+    // An edit of the text keeps it.
+    let rev = e.s.edit_draft(d.id, rev, &nm_store::drafts::DraftEdit { body: Some("Merci".into()), ..Default::default() }, Source::App).unwrap();
+    let v = e.s.get_draft(d.id).unwrap();
+    assert_eq!(v.after_send, Some(AfterSend::Todo));
+    assert_eq!(v.revision, rev);
+    // `⌘↩` applies it.
+    e.send_now(&v, None);
+    assert_eq!(e.role_of(m), "todo");
+}
+
 /// `⇧⌘↩` (`reponse.md`, section 8): the filing chosen is saved with the
 /// draft, survives a send cancelled with `z`, and wins over the
 /// preselection when the server accepts the mail.

@@ -11,6 +11,8 @@ key r
 expect composing = true
 expect compose_focus = body
 key shift-tab
+expect compose_focus = filing
+key shift-tab
 expect compose_focus = subject
 key shift-tab
 expect compose_focus = cc

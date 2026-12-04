@@ -236,6 +236,7 @@ expect composing = true
 key shift-tab
 key shift-tab
 key shift-tab
+key shift-tab
 expect compose_focus = to
 type luc
 expect compose_suggestions ~ @

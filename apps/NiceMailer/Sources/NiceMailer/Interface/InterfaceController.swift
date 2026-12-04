@@ -169,6 +169,10 @@ final class InterfaceController {
         /// ⌥⌘F in the reply, or a click on "From": the address, and so the
         /// account, it is sent from (`reponse.md`, section 4 ter).
         case sendFrom
+        /// ⌥⌘R in the reply, Return on the line "Filing", or a click on it:
+        /// where the conversation goes after sending, chosen without
+        /// sending (`reponse.md`, section 8). ⇧⌘↩'s rows, applied by ⌘↩.
+        case filing
         /// `d` on the Tags or Groups screen: deleting cannot be undone (a
         /// tag leaves every mail, on the server too), so it is asked
         /// first. `count`: the mails of the tag, the members of the group.
@@ -872,7 +876,7 @@ final class InterfaceController {
         if let c = model.composer, screen == .mail, overlay == .none {
             if model.aiRun != nil { return [.aiPanel, .everywhere] }
             switch c.focus {
-            case .body, .attachments: return [.compose, .everywhere]
+            case .body, .attachments, .filing: return [.compose, .everywhere]
             case .subject, .to, .cc, .bcc: return [.lineEdit, .compose, .everywhere]
             }
         }
@@ -2822,6 +2826,10 @@ final class InterfaceController {
             // ⌥⌘F: the address, and the account, the mail is sent from.
             runComposeCommand(.from)
             return true
+        case .composeFiling?:
+            // ⌥⌘R: where the conversation goes after sending.
+            chooseFiling()
+            return true
         case .composeBcc?:
             // ⌥⌘B: the Bcc line, shown and focused (as in Mail).
             model.composer?.showsBcc = true
@@ -2866,6 +2874,9 @@ final class InterfaceController {
             return true
         case .attachments:
             handleAttachmentKey(event)
+            return true
+        case .filing:
+            handleFilingKey(event, key: key)
             return true
         case .to, .cc, .bcc:
             handleRecipientKey(event, key: key, action: action, mods: mods)
@@ -3408,6 +3419,10 @@ final class InterfaceController {
                 ? L("Send, then file this mail in")
                 : L("Send, then file the conversation in")
         case .sendFrom: L("Send from")
+        case .filing:
+            model.composer.map { Compose.filesItself($0.draft) } == true
+                ? L("After sending, file this mail in")
+                : L("After sending, file the conversation in")
         case .historySource: L("Show the actions of")
         case .deleteLabel(.tag, let name, _, let count):
             L("Delete the tag %@ (taken off its %lld mails)?", name, count)
@@ -3473,8 +3488,8 @@ final class InterfaceController {
             ]
         case .sendThen:
             guard let d = model.composer?.draft else { return [] }
-            var entries = Compose.sendChoices(d, names: model.folderNames).map { choice in
-                Entry(key: choice.key, label: choice.label, detail: choice.current ? "•" : nil) { [model] in
+            var entries = filingChoices(d, chosen: model.composer?.headers.afterSend).map { choice in
+                Entry(key: KeyChord.display(choice.key), label: choice.label, detail: choice.current ? "•" : nil, chord: choice.key) { [model] in
                     Task { await model.sendComposer(afterSend: choice.afterSend) }
                 }
             }
@@ -3482,6 +3497,17 @@ final class InterfaceController {
             // filings of the workflow (`dossiers.md`).
             if let i = entries.firstIndex(where: { $0.key == "s" }) { entries[i].gapBefore = true }
             entries.append(Entry(key: "esc", label: L("cancel: back to the reply")) {})
+            return entries
+        case .filing:
+            // ⇧⌘↩'s rows, but nothing is sent: the choice is the line's.
+            guard let c = model.composer else { return [] }
+            var entries = filingChoices(c.draft, chosen: c.headers.afterSend).map { choice in
+                Entry(key: KeyChord.display(choice.key), label: choice.label, detail: choice.current ? "•" : nil, chord: choice.key) { [model] in
+                    model.chooseFiling(choice.afterSend)
+                }
+            }
+            if let i = entries.firstIndex(where: { $0.key == "s" }) { entries[i].gapBefore = true }
+            entries.append(Entry(key: "esc", label: L("cancel: keep the filing")) {})
             return entries
         case .sendFrom:
             guard let h = model.composer?.headers else { return [] }
@@ -3730,6 +3756,46 @@ final class InterfaceController {
     /// ⌥⌘F or a click on "From": the choice of the address to send from,
     /// among those of every account that can send. With a single one,
     /// there is nothing to choose, and the status bar says so.
+    /// The line "Filing" has the keys: Return or Space open its panel, and
+    /// the keys of the panel's rows choose at once (`a` Archive, `w`
+    /// Waiting, `t` Todo, `s` stays where it is). Tab goes on, as from any
+    /// line (`compose.next_field`).
+    private func handleFilingKey(_ event: NSEvent, key: String) {
+        if event.keyCode == KeyCode.returnKey || key == "space" {
+            chooseFiling()
+            return
+        }
+        guard let c = model.composer,
+              let choice = filingChoices(c.draft, chosen: c.headers.afterSend).first(where: { $0.key == key }) else { return }
+        model.chooseFiling(choice.afterSend)
+    }
+
+    /// The rows of ⇧⌘↩ and of the line "Filing", with the keys and the
+    /// names of Settings > Folders (the menu `;` and `[folder_names]`).
+    func filingChoices(_ d: DraftView, chosen: String?) -> [Compose.SendChoice] {
+        Compose.sendChoices(d, chosen: chosen, names: model.folderNames) { [keymap] role in
+            KeyAction(rawValue: "goto." + role).flatMap { keymap.menuKey("goto", $0) }
+        }
+    }
+
+    /// Opens "Filing", in place of its line (⌥⌘R, Return on the line, a
+    /// click on it): only when there is something to file, as ⇧⌘↩
+    /// (`Compose.offersFiling`). The keys stay where they were: after the
+    /// choice, or Escape, the user goes on typing where they were. The
+    /// title of the line turns to the accent only when Tab gave it the
+    /// keys, as every line of the headers.
+    func chooseFiling() {
+        guard let c = model.composer else { return }
+        guard Compose.offersFiling(c.draft) else {
+            model.flash = c.draft.kind == "forward"
+                ? L("A forward files nothing")
+                : L("This conversation stays where it is: nothing to choose")
+            return
+        }
+        choiceIndex = nil
+        overlay = .choice(.filing)
+    }
+
     func chooseSender() {
         guard model.composer != nil else { return }
         guard model.canChooseSender else {

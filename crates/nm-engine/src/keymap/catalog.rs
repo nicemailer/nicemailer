@@ -353,6 +353,7 @@ pub const ACTIONS: &[Action] = &[
     a("compose.toggle_plain", Compose),
     a("compose.attach", Compose),
     a("compose.from", Compose),
+    a("compose.filing", Compose),
     a("compose.bcc", Compose),
     a("compose.next_field", Compose),
     a("compose.previous_field", Compose),

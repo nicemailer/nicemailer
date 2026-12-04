@@ -2689,6 +2689,12 @@ pub struct UpdateDraftParams {
     /// switches mode (`⇧⌘T`).
     #[serde(default)]
     pub body_format: Option<String>,
+    /// Where to file the conversation after sending, chosen on the line
+    /// "Filing" of the reply before sending (`reponse.md`, section 8):
+    /// saved in the draft as `send_draft`'s `after_send` is, and applied
+    /// by the next send. Absent: unchanged.
+    #[serde(default)]
+    pub after_send: Option<AfterSend>,
 }
 
 /// The address a draft is sent from, and the account it belongs to.

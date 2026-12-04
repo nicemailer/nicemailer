@@ -215,6 +215,7 @@ Les actions refusées en Quarantine sont une propriété du catalogue, **pas des
 | `cmd-shift-t` | `compose.toggle_plain` | texte seul ↔ mis en forme |
 | `cmd-shift-a` | `compose.attach` | joindre des fichiers |
 | `cmd-alt-f` | `compose.from` | adresse et compte d'envoi |
+| `cmd-alt-r` | `compose.filing` | rangement après l'envoi, sans envoyer |
 | `cmd-alt-b` | `compose.bcc` | ligne Cci |
 | `tab` | `compose.next_field` | champ suivant (hors texte) |
 | `shift-tab` | `compose.previous_field` | champ précédent (hors texte) |

@@ -95,6 +95,14 @@ fn the_filing_chosen_goes_through_the_socket() {
     let v = c.call("cancel_send", json!({"id": d["id"]})).unwrap();
     assert_eq!(v["after_send"], "stay");
     assert_eq!(v["state"], "editing");
+    // Chosen before sending, on the line "Filing": `update_draft` saves it,
+    // and refuses what is not a filing.
+    let r = c.call("update_draft", json!({"id": d["id"], "revision": v["revision"], "after_send": "waiting"})).unwrap();
+    let v = c.call("open_draft", json!({"id": d["id"]})).unwrap();
+    assert_eq!(v["after_send"], "waiting");
+    assert_eq!(v["revision"], r["revision"]);
+    let e = c.call("update_draft", json!({"id": d["id"], "revision": r["revision"], "after_send": "inbox"})).unwrap_err();
+    assert_eq!(e["code"], -32602, "{e}");
 }
 
 /// The recipient lines through the socket (`reponse.md`, section 6): a

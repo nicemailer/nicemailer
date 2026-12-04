@@ -767,6 +767,7 @@ private final class Runner {
         case "shift-tab": chars = "\u{19}"; code = KeyCode.tab; mods = .shift
         case "alt-cmd-b": chars = "b"; code = 11; mods = [.command, .option]
         case "alt-cmd-f": chars = "f"; code = 3; mods = [.command, .option]
+        case "alt-cmd-r": chars = "r"; code = 15; mods = [.command, .option]
         case "shift-cmd-a": chars = "A"; code = 0; mods = [.command, .shift]
         // Editing keys of a typed line (`LineEdit`).
         case "left": chars = "\u{F702}"; code = KeyCode.left; mods = .function
@@ -1864,8 +1865,11 @@ private final class Runner {
             "compose_attachments": m.composer.map { $0.attachments.map(\.filename).joined(separator: ",") } ?? "",
             "compose_attachment_index": m.composer.map { String($0.attachmentIndex) } ?? "",
             "compose_suggestion_index": m.composer?.suggestionIndex.map(String.init) ?? "",
-            "compose_after": m.composer.flatMap { Compose.afterSend($0.draft) } ?? "",
-            "compose_after_line": m.composer.flatMap { Compose.afterSendLine($0.draft, names: m.folderNames) } ?? "",
+            "compose_after": m.composer.flatMap { Compose.afterSend($0.draft, chosen: $0.headers.afterSend) } ?? "",
+            "compose_from_help": m.composer == nil ? "" : Compose.fromHelp(key: m.keymap.mention(.composeFrom, in: Keymap.composeChain)),
+            "compose_filing_help": m.composer.flatMap { Compose.offersFiling($0.draft) ? $0 : nil } == nil ? "" : Compose.filingHelp(key: m.keymap.mention(.composeFiling, in: Keymap.composeChain)),
+            "compose_filing_hint": m.composer?.focus == .filing ? Compose.filingFocusHint : "",
+            "compose_filing": m.composer.flatMap { Compose.filingValue($0.draft, chosen: $0.headers.afterSend, names: m.folderNames) } ?? "",
             // The text as the editor last reported it, `|` at the cursor in
             // text only (its offsets are UTF-16 units, as `NSString`'s).
             "compose_text": m.composer.map { c in

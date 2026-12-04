@@ -146,7 +146,7 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | `prepare_draft` | What a reply or forward key opens, without writing anything: the draft already started, or the one the core proposes. | — |
 | `create_draft` | Writes a draft (reply to all by default) with recipients, subject and quotation prepared by the core, or returns the one already started. | — |
 | `open_draft` | The latest version of a draft, marked open. | Used by `nicemailer ai run`. |
-| `update_draft` | Saves what was typed: the body, and the recipients or subject when they changed. | — |
+| `update_draft` | Saves what was typed: the body, and the recipients, subject, sending address or filing after sending (`after_send`) when they changed. | — |
 | `add_draft_attachment` | Attaches a file the app put in `incoming.noindex`. | — |
 | `remove_draft_attachment` | Removes an attachment from a draft. | — |
 | `parse_addresses` | Reads the addresses typed or pasted in a recipient line: the valid ones and the pieces that are not addresses. | — |

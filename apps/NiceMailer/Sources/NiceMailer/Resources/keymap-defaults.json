@@ -161,6 +161,7 @@
     "compose.toggle_plain",
     "compose.attach",
     "compose.from",
+    "compose.filing",
     "compose.bcc",
     "compose.next_field",
     "compose.previous_field",
@@ -240,6 +241,10 @@
       {
         "action": "compose.from",
         "key": "cmd-alt-f"
+      },
+      {
+        "action": "compose.filing",
+        "key": "cmd-alt-r"
       },
       {
         "action": "compose.bcc",

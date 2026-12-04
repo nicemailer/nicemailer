@@ -96,7 +96,7 @@ Each action can be bound in its context and in the contexts under it (`goto.inbo
 | `line_edit` | `line.start`, `line.end`, `line.word_left`, `line.word_right`, `line.delete_word`, `line.delete_to_start`, `line.select_all`, `line.copy`, `line.cut`, `line.paste` |
 | `choice` | `choice.next`, `choice.previous`, `choice.choose` |
 | `ai_panel` | `ai.accept`, `ai.refuse`, `ai.copy`, `ai.confirm`, `ai.open`, `ai.next`, `ai.previous` |
-| `compose` | `compose.send`, `compose.file_and_send`, `compose.abandon`, `ai.compose_menu`, `compose.toggle_plain`, `compose.attach`, `compose.from`, `compose.bcc`, `compose.next_field`, `compose.previous_field`, `compose.paste`, `compose.paste_plain` |
+| `compose` | `compose.send`, `compose.file_and_send`, `compose.abandon`, `ai.compose_menu`, `compose.toggle_plain`, `compose.attach`, `compose.from`, `compose.filing`, `compose.bcc`, `compose.next_field`, `compose.previous_field`, `compose.paste`, `compose.paste_plain` |
 
 In Quarantine, the actions that would change a mail other than by moving or flagging it (`mail.toggle_seen`, `mail.mark_seen`, `picker.tag`, `picker.group`, the replies, the forward, `menu.save`) say why they do nothing, whatever their key.
 
