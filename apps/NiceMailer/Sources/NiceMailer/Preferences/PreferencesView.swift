@@ -1,4 +1,3 @@
-import OSLog
 import SwiftUI
 
 /// The tabs of the Preferences, one per subject (`ui.md`, "Préférences").
@@ -93,12 +92,6 @@ struct PreferencesWindow: NSViewRepresentable {
     func makeNSView(context: Context) -> ResizerView { ResizerView() }
     func updateNSView(_ view: ResizerView, context: Context) { view.apply() }
 
-    /// What the window is, in the app's log (`log show --predicate
-    /// 'subsystem == "eu.nicemailer.app" AND category == "preferences"'`):
-    /// the window of a `Settings` scene is SwiftUI's, and its handle cannot
-    /// be seen in a UI scenario (a window of their own, without border).
-    static let log = Logger(subsystem: "eu.nicemailer.app", category: "preferences")
-
     final class ResizerView: NSView {
         private var observers: [NSObjectProtocol] = []
 
@@ -136,18 +129,9 @@ struct PreferencesWindow: NSViewRepresentable {
             // Only what differs: setting the style or the bounds would
             // send the notifications above again.
             guard !window.styleMask.contains(.resizable) || window.contentMinSize != min || window.contentMaxSize != max else { return }
-            PreferencesWindow.log.info("""
-                before: resizable \(window.styleMask.contains(.resizable)) \
-                min \(window.contentMinSize.debugDescription) max \(window.contentMaxSize.debugDescription) \
-                frame \(window.frame.debugDescription)
-                """)
             window.styleMask.insert(.resizable)
             window.contentMinSize = min
             window.contentMaxSize = max
-            PreferencesWindow.log.info("""
-                after: resizable \(window.styleMask.contains(.resizable)) \
-                min \(window.contentMinSize.debugDescription) max \(window.contentMaxSize.debugDescription)
-                """)
         }
     }
 }
