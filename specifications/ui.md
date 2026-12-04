@@ -69,6 +69,19 @@ Ajouté en novembre 2026. Le menu de l'app « Réglages… » (⌘,) ouvre les P
 
 Chaque changement est appliqué tout de suite (`config_set_ai`, `set_ai_key`), sans bouton « Enregistrer », comme dans les réglages du Mac. L'onglet suit `AiStatusChanged` : une modification de `config.toml` à la main s'y voit aussitôt.
 
+**Onglet Dossiers** (spécifié en décembre 2026 ; règles dans `docs/configuration.md`, « Folder names » et « Folder order », et `docs/keymap.md`, « Folder keys »). Icône `folder`. Une liste en deux zones, **Dossiers** (les 12 rôles et les 3 dossiers virtuels) puis **Écrans** (Contacts, Tags, Groupes, Fichiers, Historique), chaque ligne en quatre colonnes :
+
+- **le nom anglais**, non modifiable (un dossier virtuel dans la couleur d'accent) ; un clic dessus choisit la ligne ;
+- **le nom** choisi, un champ vide par défaut : vide, l'app montre le nom anglais (les écrans, le nom de la langue de l'app). 24 caractères au plus, et pas le nom d'une autre ligne, sans tenir compte de la casse ;
+- **la touche par défaut** dans le menu `;`, celle du keymap d'origine ;
+- **la touche choisie** : un clic sur le champ, puis la touche (un caractère, majuscule comprise, sans ⌘ ⌥ ⌃ ; Échap renonce) ; le bouton ⌫ à côté revient à la touche par défaut. La même touche vaut dans `;`, dans `m` et en Quarantaine.
+
+Les lignes se déplacent par glisser-déposer, ou avec ↑ ↓ sous la liste ; un écran reste parmi les écrans. Les **espaces** entre blocs sont des lignes : « Ajouter un espace en dessous » en met un sous la ligne choisie, le bouton ⊖ de la ligne le retire ; jamais deux de suite, ni en premier ni en dernier (un glisser qui en laisserait un là le retire). On ne supprime ni ne masque un dossier. Les dossiers propres à l'utilisateur sur le serveur n'y sont pas : l'app ne les montre plus pour l'instant.
+
+**Vérification à la saisie.** Une touche qu'a une autre ligne du menu `;` (dossier, écran ou ligne ajoutée à la main dans `keymap.toml`), ou un nom qu'a une autre ligne, met la ligne en rouge avec la raison dessous. La vérification porte sur les valeurs affichées, pas sur celles des fichiers : rien n'est écrit tant qu'une ligne est rouge, puis tout part d'un coup. Échanger les touches de deux dossiers se fait donc en deux frappes. Une touche choisie pour une cible de la Quarantaine qui est aussi une touche de l'écran mail (`t`, ajouter un tag) est dite en orange, sans bloquer : en Quarantaine la touche du dossier l'emporte.
+
+Chaque changement est appliqué tout de suite (`folders_set`), sans bouton « Enregistrer » ni « Rétablir » : le noyau écrit `config.toml` (`[folder_names]`, `[folder_order]`) et `keymap.toml` (`[menu.goto]`) ligne à ligne, en gardant les commentaires, et une valeur revenue au défaut redevient la ligne commentée du fichier créé. L'onglet suit les fichiers modifiés à la main ; il est grisé, avec la raison, tant que l'un d'eux est refusé.
+
 ### Thème geek : choix retenus
 
 - Police à chasse fixe **iA Writer Mono V**, livrée avec l'app (licence SIL OFL), pour l'interface comme pour le corps des mails.

@@ -229,6 +229,15 @@ enum UIScript {
         preferencesAI = s
     }
 
+    /// The model of the Folders tab, once it appeared.
+    static private(set) weak var preferencesFolders: FoldersSettings?
+
+    /// Called by `FoldersPane` when it appears.
+    static func preferencesFoldersOpened(_ s: FoldersSettings) {
+        guard isActive else { return }
+        preferencesFolders = s
+    }
+
     /// The organizing of an account only looked at, once asked for.
     static private(set) weak var preferencesActivation: AccountActivation?
 
@@ -603,6 +612,12 @@ private final class Runner {
             // `preferences ai` opens them on the AI tab (or goes to it).
             if arg == "close" {
                 UIScript.closePreferences()
+            } else if arg == "folders" {
+                model.preferencesTab = .folders
+                UIScript.openPreferences()
+                if !(await waitUntil(seconds: 5, { UIScript.preferencesFolders?.loaded == true })) {
+                    fail(lineNumber, line, "the Preferences did not load the folders")
+                }
             } else if arg == "ai" {
                 model.preferencesTab = .ai
                 UIScript.openPreferences()
@@ -1184,7 +1199,7 @@ private final class Runner {
             // The lines of the help, `key label`, ` | ` between (while it
             // is open).
             "help_rows": c.overlay == .help
-                ? Help.groups(c.keymap, chain: c.helpChain, severalAccounts: c.hasSeveralAccounts, imagesOffered: m.imagesOffered).flatMap(\.entries).map { "\($0.key) \($0.label)" }.joined(separator: " | ") : "",
+                ? Help.groups(c.keymap, chain: c.helpChain, severalAccounts: c.hasSeveralAccounts, imagesOffered: m.imagesOffered, order: m.folderOrder).flatMap(\.entries).map { "\($0.key) \($0.label)" }.joined(separator: " | ") : "",
             // Why config.toml / accounts.toml or keymap.toml is refused, empty when applied.
             "config_problem": m.configProblem?.text ?? "",
             "keymap_problem": m.keymapProblem?.text ?? "",
@@ -1882,7 +1897,7 @@ private final class Runner {
             "editor_messages": (m.editor as? EditorBridge).map { $0.received.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",") } ?? "",
             "editor_in_window": "\(controller.editorView.window != nil)",
         ]
-        return main.merging(preferencesState()) { $1 }.merging(aiPreferencesState()) { $1 }
+        return main.merging(preferencesState()) { $1 }.merging(aiPreferencesState()) { $1 }.merging(preferencesFoldersState()) { $1 }
     }
 
     /// `title_controls_order`: the controls of the title line shown, from
@@ -1946,7 +1961,31 @@ private final class Runner {
             "ai_prompts_files": ai.openedPromptsFolder.map { dir in
                 ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix(".toml") }.sorted().joined(separator: ",")
             } ?? "",
-            "prefs_tab": model.preferencesTab == .ai ? "ai" : "accounts",
+            "prefs_tab": model.preferencesTab == .ai ? "ai" : model.preferencesTab == .folders ? "folders" : "accounts",
+        ]
+    }
+
+    /// The Folders tab (`UITests/README.md`): empty while closed. The rows
+    /// as `id`, a gap as `|`; the names and keys chosen as `id=value`; the
+    /// problems as `id: message`.
+    func preferencesFoldersState() -> [String: String] {
+        guard let f = UIScript.preferencesFolders else { return [:] }
+        let rows = { (rows: [FolderRow]) in rows.map { $0.isSeparator ? "|" : $0.id }.joined(separator: ",") }
+        let all = f.folders + f.screens
+        let problems = f.problems
+        return [
+            // Also given by the AI tab, which may not have appeared.
+            "prefs_tab": model.preferencesTab == .ai ? "ai" : model.preferencesTab == .folders ? "folders" : "accounts",
+            "prefs_folders": rows(f.folders),
+            "prefs_screens": rows(f.screens),
+            "prefs_folder_names": all.filter { !$0.name.isEmpty }.map { "\($0.id)=\($0.name)" }.joined(separator: ","),
+            "prefs_folder_keys": all.compactMap { r in r.key.map { "\(r.id)=\($0)" } }.joined(separator: ","),
+            "prefs_folder_problems": all.compactMap { r in
+                problems[r.id].map { p in "\(r.id): " + [p.conflict, p.name, p.warning].compactMap { $0 }.joined(separator: "; ") }
+            }.joined(separator: " | "),
+            "prefs_folders_selection": f.selection ?? "",
+            "prefs_folders_saves": "\(f.saves)",
+            "prefs_folders_error": f.error ?? "",
         ]
     }
 

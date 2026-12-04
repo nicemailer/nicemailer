@@ -54,7 +54,8 @@ enum Help {
     /// images mode's key, which then does nothing.
     static func groups(_ keymap: Keymap = .defaults,
                        chain: [KeyContext] = [.mail, .normal, .everywhere],
-                       severalAccounts: Bool = true, imagesOffered: Bool = true) -> [HelpGroup] {
+                       severalAccounts: Bool = true, imagesOffered: Bool = true,
+                       order: FolderOrder = .standard) -> [HelpGroup] {
         let compose: [KeyContext] = [.compose, .everywhere]
         // Swift note: a nested function, used as a shorthand below.
         func line(_ actions: [KeyAction], _ label: String, arrows: Arrows = .yes, suffix: String = "",
@@ -62,10 +63,13 @@ enum Help {
             let key = keys(keymap, actions, in: c ?? chain, arrows: arrows)
             return key.isEmpty ? nil : HelpEntry(key: key + suffix, label: label)
         }
-        // The direct moves of Quarantine: its own keys, in file order.
-        let quarantine = (keymap.contexts[.quarantine] ?? [])
-            .filter { KeyAction(rawValue: $0.action)?.moveRole != nil }
-            .map { KeyChord.display($0.key) }
+        // The direct moves of Quarantine: their keys, in the order of the
+        // folders (`[folder_order]`), as the status bar shows the targets.
+        let direct = (keymap.contexts[.quarantine] ?? []).compactMap { b -> (String, String)? in
+            KeyAction(rawValue: b.action)?.moveRole.map { ($0, b.key) }
+        }
+        let quarantine = order.sorted(roles: direct.map(\.0))
+            .compactMap { role in direct.first { $0.0 == role }.map { KeyChord.display($0.1) } }
             .joined(separator: " ")
         let move = keymap.label(.menuMove, in: chain)
         var groups: [(String, [HelpEntry?])] = [

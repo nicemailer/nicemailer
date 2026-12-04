@@ -1,0 +1,80 @@
+# The Folders tab of the Preferences (docs/configuration.md, "Folder names"
+# and "Folder order"; docs/keymap.md, "Folder keys"): every folder and
+# screen with its English name, its name, its default key and its key; the
+# order with its gaps. Every change goes through the core (folders_set),
+# which writes this scenario's config.toml and keymap.toml; the main window
+# follows.
+
+preferences folders
+expect prefs_tab = folders
+expect prefs_folders = inbox,todo,waiting,work,|,archive,newsletter,paperwork,quarantine,|,sent,drafts,all_mail,|,deleted,junk,banned,everything
+expect prefs_screens = contacts,tags,groups,files,|,history
+expect prefs_folder_problems = 
+snap preferences-folders
+
+# Todo and Junk swap their keys: the first key makes both rows red and
+# nothing is written; the second makes both right, written together.
+click prefs:folder-key-todo
+key x
+expect prefs_folder_problems ~ todo: 
+expect prefs_folder_problems ~ junk: 
+snap preferences-folders-conflict
+expect prefs_folders_saves = 0
+click prefs:folder-key-junk
+key t
+expect prefs_folder_problems !~ todo: 
+# Junk moves out of Quarantine with t, which tags there otherwise: said in
+# orange, not a mistake.
+expect prefs_folder_problems = junk: In Quarantine, this key no longer does: add / remove a tag
+expect prefs_folder_keys = todo=x,junk=t
+expect prefs_folders_saves = 1
+
+# A key of the mail screen given to a target of Quarantine: a warning only.
+click prefs:folder-key-newsletter
+key u
+expect prefs_folder_problems ~ newsletter: 
+expect prefs_folders_saves = 2
+# Back to its default key with the button.
+click prefs:folder-key-clear-newsletter
+expect prefs_folder_problems !~ newsletter: 
+expect prefs_folder_keys = todo=x,junk=t
+
+# A name, and a screen's name; one two rows would share is red.
+click prefs:folder-name-waiting
+type Pending
+key ret
+expect prefs_folder_names = waiting=Pending
+click prefs:folder-name-history
+type pending
+expect prefs_folder_problems ~ history: 
+key del
+key del
+key del
+key del
+key del
+key del
+key del
+type Journal
+# Leaving the field sends the name, as Return does.
+key tab
+expect prefs_folder_problems !~ history: 
+expect prefs_folder_names = waiting=Pending,history=Journal
+
+# Todo first, then a gap after it, then that gap removed.
+click prefs:folder-todo
+expect prefs_folders_selection = todo
+click prefs:folders-up
+expect prefs_folders ~ todo,inbox,waiting,work,|
+click prefs:folders-add-gap
+expect prefs_folders ~ todo,|,inbox,waiting,work,|
+click prefs:folder-gap-remove-5
+expect prefs_folders ~ todo,inbox,waiting,work,|
+
+# The main window follows: the menu ;, its keys and its names.
+preferences close
+expect folder_keys ~ x Todo, i Inbox, w Pending
+key ;
+expect menu_rows ~ x Todo | i Inbox | w Pending | o Work* ||
+expect menu_rows ~ h Journal
+expect menu_rows ~ t Junk
+key esc

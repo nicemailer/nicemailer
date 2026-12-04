@@ -195,6 +195,9 @@ final class AppModel {
     /// in `config.toml`, English by default. Observed: a new name in the
     /// file redraws the sidebar, the status bar and the menus at once.
     var folderNames: FolderNames = .english
+    /// The order of the folders and of the screens (`[folder_order]`,
+    /// `configuration.md`, "Folder order").
+    var folderOrder: FolderOrder = .standard
 
     /// The synchronizations in progress, by account and stage, from the
     /// core's `SyncProgress` (`AppModel+Sync.swift`): what the status bar
@@ -1062,6 +1065,8 @@ final class AppModel {
             // view that shows a folder, even with the same names.
             let names = FolderNames(byRole: status.folderNames ?? [:])
             if names != folderNames { folderNames = names }
+            let order = status.folderOrder ?? .standard
+            if order != folderOrder { folderOrder = order }
         }
         // The lists of the formatted mode and the mode a draft starts in
         // (`edition.md`, section 5): an older core without them leaves the

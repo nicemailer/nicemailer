@@ -81,6 +81,19 @@ final class InterfaceController {
     /// Full-window screens reached with `;` (`ui.md`, "changer d'écran").
     enum Screen: Equatable {
         case mail, contacts, history, tags, groups, files
+
+        /// Its id in `[folder_names]` and `[folder_order]` (`history`),
+        /// that of its key (`goto.history`); `nil` for the mail screen.
+        var id: String? {
+            switch self {
+            case .mail: nil
+            case .contacts: "contacts"
+            case .history: "history"
+            case .tags: "tags"
+            case .groups: "groups"
+            case .files: "files"
+            }
+        }
     }
 
     /// Filterable lists in a popup (Helix's "pickers").
@@ -821,12 +834,15 @@ final class InterfaceController {
 
     /// "account · folder", or the tag, group or contact listed.
     var locationLabel: String {
+        // A screen by its name of `[folder_names]`, else in the app's
+        // language (`configuration.md`, "Folder names").
+        let names = model.folderNames
         switch screen {
-        case .contacts: return L("Contacts")
-        case .history: return L("History")
-        case .tags: return L("Tags")
-        case .groups: return L("Groups")
-        case .files: return L("Files")
+        case .contacts: return names.screenName("contacts", localized: L("Contacts"))
+        case .history: return names.screenName("history", localized: L("History"))
+        case .tags: return names.screenName("tags", localized: L("Tags"))
+        case .groups: return names.screenName("groups", localized: L("Groups"))
+        case .files: return names.screenName("files", localized: L("Files"))
         case .mail: break
         }
         switch model.listFilter {
@@ -1363,7 +1379,8 @@ final class InterfaceController {
     var directTargets: [String] {
         guard screen == .mail, quarantineListed else { return [] }
         let folderId = model.selectedThread?.folderId ?? model.selectedFolderId
-        return model.folders.first { $0.id == folderId }?.moveTargets ?? []
+        // In the order of the folders (`[folder_order]`), as everywhere.
+        return model.folderOrder.sorted(roles: model.folders.first { $0.id == folderId }?.moveTargets ?? [])
     }
 
     /// Whether a Quarantine folder itself is listed: the `quarantine` context of the
@@ -1550,7 +1567,14 @@ final class InterfaceController {
             // in the menu is not offered.
             let folderId = model.selectedThread?.folderId ?? model.selectedFolderId
             let targets = model.folders.first { $0.id == folderId }?.moveTargets ?? []
-            return rows.compactMap { row -> Entry? in
+            // In the order of the folders (`[folder_order]`), as everywhere.
+            let order = model.folderOrder
+            let sorted = rows.enumerated().sorted { a, b in
+                let ra = KeyAction(rawValue: a.element.action)?.moveRole.flatMap { order.folder($0)?.rank } ?? Int.max
+                let rb = KeyAction(rawValue: b.element.action)?.moveRole.flatMap { order.folder($0)?.rank } ?? Int.max
+                return (ra, a.offset) < (rb, b.offset)
+            }.map(\.element)
+            return sorted.compactMap { row -> Entry? in
                 guard let action = KeyAction(rawValue: row.action) else { return nil }
                 if let role = action.moveRole, !targets.contains(role) { return nil }
                 return entry(row, action)
@@ -1574,15 +1598,32 @@ final class InterfaceController {
                 ) { [weak self] in self?.open(f) })
                 group = f.group
             }
-            // The screens, then whatever else the user put in the menu.
-            var gap = true
+            // The screens, in the order of `[folder_order]` with its gaps,
+            // then whatever else the user put in the menu, after a gap.
+            let order = model.folderOrder
+            var screens: [(Keymap.Binding, KeyAction, (block: Int, rank: Int))] = []
+            var others: [(Keymap.Binding, KeyAction)] = []
             for row in rows {
                 guard let action = KeyAction(rawValue: row.action), !shown.contains(row.action) else { continue }
                 // A folder the view does not have is not offered.
                 if action.gotoRole != nil || action.gotoVirtual != nil { continue }
+                if let id = action.gotoScreen?.id {
+                    screens.append((row, action, order.screen(id) ?? (Int.max, Int.max)))
+                } else {
+                    others.append((row, action))
+                }
+            }
+            screens.sort { ($0.2.block, $0.2.rank) < ($1.2.block, $1.2.rank) }
+            var block: Int?
+            for (row, action, place) in screens {
                 var e = entry(row, action)
-                e.gapBefore = gap || action == .gotoHistory
-                gap = false
+                e.gapBefore = block != place.block
+                block = place.block
+                entries.append(e)
+            }
+            for (i, (row, action)) in others.enumerated() {
+                var e = entry(row, action)
+                e.gapBefore = i == 0
                 entries.append(e)
             }
             return entries
@@ -1659,6 +1700,7 @@ final class InterfaceController {
     func label(of action: KeyAction) -> String {
         if let role = action.moveRole ?? action.gotoRole { return model.folderNames.name(role) }
         if let v = action.gotoVirtual { return model.folderNames.name(of: v) }
+        if let id = action.gotoScreen?.id { return model.folderNames.screenName(id, localized: action.label) }
         // The rows of the Show and Save menus start with a capital, as the
         // blocks of the bar do ("Filter", "Show"…): "Text / HTML",
         // "As PDF" (`ThreadFilter.capitalizedFirst`). The files' rows of the
@@ -1721,16 +1763,12 @@ final class InterfaceController {
         /// A virtual folder (Work, All Mail, Everything), shown apart in
         /// the lists (`ui.md`, "Dossiers virtuels").
         var virtual: AppModel.Virtual? = nil
-        /// Block of the folder in the lists (`folderGroup`): a virtual
-        /// folder ends the block of what it gathers.
-        var group: Int {
-            switch virtual {
-            case .work: 0
-            case .allMail: 4
-            case .everything: 6
-            case nil: InterfaceController.folderGroup(role)
-            }
-        }
+        /// Block of the folder in the lists: the gaps of `[folder_order]`
+        /// before it (`ordered`).
+        var group: Int = 0
+        /// Its id in `[folder_order]` and `[folder_names]`: the role, or
+        /// the virtual folder's id; `nil` for a folder of the user.
+        var orderId: String? { virtual?.id ?? role }
         var id: String { virtual.map { $0.rawValue } ?? folderId.map { "f\($0)" } ?? "r\(role ?? "")" }
         /// Its key in the menu `;`: the folder's letter in lower case.
         var key: String { letter.lowercased() }
@@ -1742,47 +1780,36 @@ final class InterfaceController {
     /// listed there.
     var scopeFolders: [ScopeFolder] {
         let names = model.folderNames
-        return Self.ordered(realScopeFolders + AppModel.Virtual.allCases.map { Self.virtualFolder($0, names: names) })
+        return Self.ordered(
+            realScopeFolders + AppModel.Virtual.allCases.map { Self.virtualFolder($0, names: names) },
+            by: model.folderOrder
+        )
     }
 
-    /// Blocks of the folder lists (`ui.md`, "Thème geek"), in order: what
-    /// is to deal with, what is filed, what was written, what was thrown
-    /// away. Folders of other roles, and the user's own folders, form a
-    /// block of their own after the filed ones.
+    /// The folders in the order of `[folder_order]` (`configuration.md`,
+    /// "Folder order"), each given its block (`group`), the gaps of the
+    /// list: the folder column, the menu `;` and the UI scenarios read it.
     ///
-    /// Swift note: `nonisolated` lets code outside the main actor (here the
-    /// `group` property of `ScopeFolder`) use these constant rules.
-    /// Quarantine is with the filed folders: what it holds waits for a
-    /// decision on its sender, not for work. Each block ends with the
-    /// virtual folder that gathers it or more (`virtualFolder`).
-    nonisolated static let folderGroups: [[String]] = [
-        ["inbox", "todo", "waiting"],
-        ["archive", "newsletter", "paperwork", "quarantine"],
-        ["sent", "drafts"],
-        ["deleted", "junk", "banned"],
-    ]
-
-    /// Block number of a role: its index in `folderGroups` × 2, so that
-    /// the other folders (1 + 2 = 3) fall between the filed folders (2)
-    /// and the sent ones (4).
-    nonisolated static func folderGroup(_ role: String?) -> Int {
-        guard let role, let i = folderGroups.firstIndex(where: { $0.contains(role) }) else { return 3 }
-        return i * 2
-    }
-
-    /// Folders sorted by block, then by their place in the block; folders
-    /// outside the blocks keep the core's order.
-    static func ordered(_ folders: [ScopeFolder]) -> [ScopeFolder] {
-        func rank(_ f: ScopeFolder) -> Int {
-            // A virtual folder after the folders of its block.
-            if f.virtual != nil { return Int.max }
-            return f.role.flatMap { r in folderGroups.lazy.compactMap { $0.firstIndex(of: r) }.first } ?? 0
+    /// The user's own folders of the server (without a role) are left out:
+    /// the order has no place for them, and the owner chose not to show
+    /// them for now (December 2026). Their mail stays in All Mail,
+    /// Everything and the search. A role the order does not have (a newer
+    /// core) goes at the end, in the core's order.
+    ///
+    /// Swift note: `enumerated()` pairs each element with its index; the
+    /// index breaks ties, which makes the sort stable.
+    static func ordered(_ folders: [ScopeFolder], by order: FolderOrder = .standard) -> [ScopeFolder] {
+        let placed: [(ScopeFolder, (block: Int, rank: Int))] = folders.compactMap { f in
+            guard let id = f.orderId else { return nil }
+            return (f, order.folder(id) ?? (Int.max, Int.max))
         }
-        // Swift note: `enumerated()` pairs each element with its index; the
-        // index breaks ties, which makes the sort stable.
-        return folders.enumerated().sorted { a, b in
-            (a.element.group, rank(a.element), a.offset) < (b.element.group, rank(b.element), b.offset)
-        }.map(\.element)
+        return placed.enumerated().sorted { a, b in
+            (a.element.1.block, a.element.1.rank, a.offset) < (b.element.1.block, b.element.1.rank, b.offset)
+        }.map { _, item in
+            var f = item.0
+            f.group = item.1.block
+            return f
+        }
     }
 
     /// A virtual folder of the view (`ui.md`, "Dossiers virtuels"), at the

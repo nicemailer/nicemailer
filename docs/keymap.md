@@ -127,10 +127,11 @@ f = "goto.todo"   # ;f goes to Todo, mf moves there
 ```
 
 - **The move menu** has no table of its own: it lists the folders a mail can be moved to (`move.<folder>`), in the order of `;`, each with its keys there. A folder left without a key in `;` (`"none"`) has no row in `m`.
-- **In Quarantine**, the direct moves are the folders the core allows from there (`move_targets`: Inbox, Newsletter, Paperwork, Junk, Banned, Deleted), in that order, as the status bar shows them. They come before the keys of `[mail]` while a Quarantine folder is listed: by default `d` deletes there instead of archiving, `i` moves to the Inbox instead of showing remote images. A folder key that takes the key of a mail action does the same: give Newsletter `t`, and `t` no longer adds a tag in Quarantine (tags are refused there anyway).
+- **In Quarantine**, the direct moves are the folders the core allows from there (`move_targets`: Inbox, Newsletter, Paperwork, Junk, Banned, Deleted), in the order of the folders (`[folder_order]`, [configuration.md](configuration.md), "Folder order"), as the status bar and the help show them: `i n p d x b` by default. They come before the keys of `[mail]` while a Quarantine folder is listed: by default `d` deletes there instead of archiving, `i` moves to the Inbox instead of showing remote images. A folder key that takes the key of a mail action does the same: give Newsletter `t`, and `t` no longer adds a tag in Quarantine (tags are refused there anyway).
 - **Older files**: the tables `[quarantine]` and `[menu.move]` of a file written before December 2026 are ignored, without a warning. The keys they gave no longer apply; write them in `[menu.goto]`.
 - `keymap_get` still sends a `quarantine` context, derived by the core: the app looks into it before `mail` while a Quarantine folder is listed. It is not a table of the file.
 - `move.<folder>` can still be bound to a key of its own in `[mail]` (`X = "move.todo"`), as `goto.<folder>` in `[normal]`.
+- **Settings > Folders** sets the key of each folder and screen in `;` without editing the file, and says at once when a key is taken ([configuration.md](configuration.md), "Settings > Folders"). It writes `[menu.goto]` line by line, keeping the rest of the file and its comments; the direct keys of `[normal]` are left to the file.
 
 ## Errors
 

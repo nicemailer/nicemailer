@@ -241,7 +241,8 @@ private struct WindowContent: View {
         case .help:
             HelpPanel(groups: Help.groups(controller.keymap, chain: controller.helpChain,
                                           severalAccounts: controller.hasSeveralAccounts,
-                                          imagesOffered: controller.model.imagesOffered))
+                                          imagesOffered: controller.model.imagesOffered,
+                                          order: controller.model.folderOrder))
         case .picker(let kind):
             // Swift note: a `GeometryReader` gives its content the size it
             // is offered, here the window's content: the links panel takes

@@ -343,6 +343,14 @@ screens = ["contacts", "tags", "groups", "files", "|", "history"]
 - **Settings > Folders** writes this table, by drag and drop. The created file shows the defaults, commented out, each list on one line.
 - **Applied at once:** `ConfigChanged` announces `folder_order.folders` or `folder_order.screens`, and `config_status` gives both lists, completed (an older core gives none, and the app keeps its order).
 
+### Settings > Folders
+
+The Folders tab of the Settings edits the three of them at once: each folder and screen in a row, with its English name, a field for its name, its key by default in `;` and its key chosen; the rows in order, moved by drag and drop or with ↑ ↓, the gaps as rows of their own ("Add a gap below", ⊖ to remove one).
+
+- **Checked as typed:** a key another row of `;` has (a folder, a screen, or a row the user added to `[menu.goto]`), or a name another row shows (case ignored, or over 24 characters), turns the row red. The check is on what the tab shows, not on the files: nothing is written while a row is red, then everything is sent at once, so two folders swap their keys in two key presses. A key chosen for a target of Quarantine that is also a key of the mail screen is warned of in orange, without blocking ([keymap.md](keymap.md), "Folder keys").
+- **Written by the core:** the tab sends its whole state to `folders_set` ([contract.md](contract.md)), which writes `[folder_names]` and `[folder_order]` here and `[menu.goto]` in `keymap.toml`, line by line: comments and other lines stay, a value back to its default becomes again the commented line of the created file, and a key given to a folder is taken from the line of `[menu.goto]` that had it. Both files are checked before either is written; a refusal is shown under the list.
+- **Applied at once**, without Save or Reset buttons. The tab follows the files changed by hand, and is greyed out, with the reason, while one of them is refused.
+
 The `[mcp]` keys only bound the length of the answers to an AI agent: what an agent may do is never a key of this file, which an agent able to write files could change ([mcp.md](mcp.md), "Rights").
 
 "At start": the value is read when the core starts; a change is accepted and announced, and applies at the next start. Every key is validated today, so a file valid now stays valid when the key starts being used.

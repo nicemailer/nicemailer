@@ -4,10 +4,12 @@ import SwiftUI
 enum PreferencesTab: Hashable {
     case accounts
     case ai
+    case folders
 }
 
 /// The Preferences window (the app menu's "Settings…", ⌘,): the accounts
-/// (`docs/accounts.md`, "In the app") and the AI (`docs/ai.md`, "Settings").
+/// (`docs/accounts.md`, "In the app"), the AI (`docs/ai.md`, "Settings")
+/// and the folders (`docs/configuration.md`, "Folder names").
 ///
 /// Its controls are the Mac's standard ones in either theme: a window of
 /// settings is not a place for the geek theme's keys.
@@ -36,6 +38,11 @@ struct PreferencesView: View {
                         .navigationTitle(L("AI"))
                         .tabItem { Label(L("AI"), systemImage: "sparkles") }
                         .tag(PreferencesTab.ai)
+                    // The icon of the folder block of the status bar.
+                    FoldersPane(client: core)
+                        .navigationTitle(L("Folders"))
+                        .tabItem { Label(L("Folders"), systemImage: "folder") }
+                        .tag(PreferencesTab.folders)
                 }
                 // A new connection (the core restarted) makes new panes:
                 // the old ones would keep calling a closed socket. The
