@@ -1266,7 +1266,7 @@ final class InterfaceController {
         return true
     }
 
-    /// `move.<role>`, from a key of `[mail]`, `[quarantine]` or a menu: the
+    /// `move.<role>`, from a key of `[mail]`, of Quarantine or a menu: the
     /// marked mails (or the one under the cursor) go there, if the core
     /// allows it from their folder (`move_targets`, `dossiers.md`).
     func moveTo(_ role: String) {
@@ -1349,7 +1349,8 @@ final class InterfaceController {
     /// Junk, Banned, Deleted), so the status bar shows these targets at its
     /// right end, in place of the `m` and `s` blocks, and `i` does what `mi`
     /// does elsewhere: one key less for the most repeated gesture of the
-    /// folder. Their keys are those of `[quarantine]` in the keymap (by
+    /// folder. Their keys are those of the folders in the menu `;` (the
+    /// `quarantine` context the core derives from `[menu.goto]`, by
     /// default `i n p x b d`: free in the normal mode, except `d`, which
     /// archives elsewhere; Archive is not a target from Quarantine, so `d`
     /// takes the meaning `md` has there, Deleted, which `z` undoes).
@@ -1365,7 +1366,7 @@ final class InterfaceController {
         return model.folders.first { $0.id == folderId }?.moveTargets ?? []
     }
 
-    /// Whether a Quarantine folder itself is listed: `[quarantine]` of the
+    /// Whether a Quarantine folder itself is listed: the `quarantine` context of the
     /// keymap applies (`raccourcis.md`, section 5.1).
     var quarantineListed: Bool { model.listFilter == nil && model.currentRole == "quarantine" }
 

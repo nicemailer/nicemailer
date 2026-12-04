@@ -17,7 +17,6 @@ pub enum Context {
     Everywhere,
     Normal,
     Mail,
-    Quarantine,
     Screen,
     Contacts,
     Tags,
@@ -35,11 +34,10 @@ pub enum Context {
 
 impl Context {
     /// Every context, in the order of the file of defaults.
-    pub const ALL: [Context; 17] = [
+    pub const ALL: [Context; 16] = [
         Context::Everywhere,
         Context::Normal,
         Context::Mail,
-        Context::Quarantine,
         Context::Screen,
         Context::Contacts,
         Context::Tags,
@@ -61,7 +59,6 @@ impl Context {
             Context::Everywhere => "everywhere",
             Context::Normal => "normal",
             Context::Mail => "mail",
-            Context::Quarantine => "quarantine",
             Context::Screen => "screen",
             Context::Contacts => "contacts",
             Context::Tags => "tags",
@@ -89,7 +86,6 @@ impl Context {
             Everywhere => None,
             Normal | MenuNavigation | LineEdit | Choice | AiPanel | Compose => Some(Everywhere),
             Mail | Screen => Some(Normal),
-            Quarantine => Some(Mail),
             Contacts | Tags | Groups | History | Files => Some(Screen),
             Picker | ContactFilter => Some(LineEdit),
         }
@@ -117,7 +113,7 @@ pub struct Action {
     /// Its name in the file, e.g. `mail.archive`.
     pub id: &'static str,
     /// The highest context it can be bound in: it can be bound there and
-    /// in every descendant (`move.inbox`, of `mail`, also in `quarantine`),
+    /// in every descendant (`goto.inbox`, of `normal`, also in `mail`),
     /// nowhere else (`compose.send` makes no sense in `contacts`).
     pub scope: Context,
 }
@@ -392,7 +388,10 @@ mod tests {
         for c in Context::ALL {
             assert!(c.within(Context::Everywhere), "{c:?}");
         }
-        assert!(Context::Quarantine.within(Context::Normal));
+        assert!(Context::Mail.within(Context::Normal));
+        // `[quarantine]` is no longer a context: its keys are those of the
+        // menu `;` (`docs/keymap.md`, "Folder keys").
+        assert_eq!(Context::from_name("quarantine"), None);
         assert!(Context::Tags.within(Context::Screen));
         assert!(!Context::Screen.within(Context::Mail));
         assert!(!Context::Compose.within(Context::Normal));

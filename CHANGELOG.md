@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+### Changed
+
+- **Keys:** a folder now has a single key in the whole app, the one of the `;` menu: the move menu `m` and the direct moves of Quarantine use it too, so changing it in `[menu.goto]` of `keymap.toml` changes it everywhere. The `[quarantine]` and `[menu.move]` tables are no longer read.
+
 ## 0.3.3 — 2026-12-03
 
 The AI can now run on an API key of Anthropic, OpenAI, Google or Mistral, or on a local model (Ollama, LM Studio), chosen in a new AI tab of Settings. The Regular toolbar has been reworked and many fixes make sending, sync, screening and the reader more robust.

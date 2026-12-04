@@ -15,7 +15,9 @@
 //! [`parse`] reads a file, checks it, and merges it into the defaults: a key
 //! of the file replaces the same key of the defaults, `"none"` removes it,
 //! a new key is added; in a menu, a new key for an action replaces the
-//! default key of that action ([`merge`]). The result, a [`Keymap`], is what the app receives
+//! default key of that action ([`merge`]). The keys of the folders are
+//! written once, in `[menu.goto]`: the move menu `m` and the direct moves of
+//! Quarantine take theirs from it ([`derive_folder_keys`]). The result, a [`Keymap`], is what the app receives
 //! (`keymap_get`), already resolved: the app never sees the file.
 //!
 //! Like `config.toml` (`config.rs`), the file is read with `toml_edit`
@@ -39,6 +41,7 @@ use toml_edit::TableLike;
 
 use crate::config::{self, Problem};
 use catalog::{BUILTIN_MENUS, Context};
+use nm_core::FolderRole;
 pub use notation::Chord;
 
 /// Name of the file, always next to `config.toml`.
@@ -89,8 +92,16 @@ pub struct Keymap {
     /// `BTreeMap` iterates in key order (here the order of `Context`), so
     /// the JSON sent to the app is the same from one run to the next.
     pub contexts: BTreeMap<Context, Vec<Binding>>,
-    /// The menus, the built-in ones first.
+    /// The menus, the built-in ones first. The move menu is derived from
+    /// the menu `;` ([`derive_folder_keys`]).
     pub menus: Vec<Menu>,
+    /// The direct moves of Quarantine (`i` = `move.inbox`, without `m`),
+    /// derived from the menu `;` too: the key of each folder Quarantine can
+    /// move to, in the order of `FolderRole::move_targets`. Not
+    /// a context of the file: the app receives it as the `quarantine`
+    /// context of `keymap_get`, looked into before `mail` while a
+    /// Quarantine folder is listed.
+    pub quarantine: Vec<(Chord, String)>,
 }
 
 impl Keymap {
@@ -144,6 +155,7 @@ pub fn defaults() -> &'static Keymap {
         assert!(layer.warnings.is_empty(), "defaults.toml has warnings: {:?}", layer.warnings);
         let mut keymap = Keymap::default();
         merge(&mut keymap, layer, true);
+        derive_folder_keys(&mut keymap);
         keymap
     })
 }
@@ -156,6 +168,7 @@ pub fn parse(text: &str) -> Result<Parsed, Problem> {
     let menu_lines = layer.menu_lines.clone();
     let mut keymap = defaults().clone();
     merge(&mut keymap, layer, false);
+    derive_folder_keys(&mut keymap);
     let mut parsed = Parsed { keymap, warnings };
     check_menus(&mut parsed, &menu_lines)?;
     Ok(parsed)
@@ -174,6 +187,19 @@ struct Layer {
     menu_lines: BTreeMap<String, Option<u32>>,
     warnings: Vec<Problem>,
 }
+
+/// The tables of an older format, ignored without a word (`docs/keymap.md`,
+/// "Folder keys"): `[quarantine]` and `[menu.move]` gave the folders keys of
+/// their own, now those of `[menu.goto]`. A file written for an older
+/// NiceMailer stays valid; the keys it gave there no longer apply.
+///
+/// Silent rather than a warning, by choice of the owner: the user meant
+/// the same keys in the three places, and the menu `;` has them.
+///
+/// The names stay in use: `move` is the menu `m`, derived from `[menu.goto]`,
+/// and `quarantine` the context the app receives for the direct moves.
+const QUARANTINE_TABLE: &str = "quarantine";
+const MOVE_MENU: &str = "move";
 
 fn problem(line: Option<u32>, key: Option<String>, message: impl Into<String>) -> Problem {
     Problem { file: KEYMAP_FILE.into(), line, key, message: message.into() }
@@ -200,6 +226,9 @@ fn read_layer(text: &str) -> Result<Layer, Problem> {
             .as_table_like()
             .ok_or_else(|| problem(line(item.span()), Some("menu".into()), "expected tables [menu.<name>]"))?;
         for (name, item) in table.iter() {
+            if name == MOVE_MENU {
+                continue;
+            }
             let key_line = line(table.get_key_value(name).and_then(|(k, _)| k.span())).or(line(item.span()));
             if !catalog::valid_menu_name(name) {
                 return Err(problem(key_line, Some(format!("menu.{name}")), "a menu name is made of a-z, 0-9 and _, 32 at most"));
@@ -218,10 +247,14 @@ fn read_layer(text: &str) -> Result<Layer, Problem> {
                 Some(FORMAT_VERSION) => {}
                 _ => return Err(problem(key_line, Some("version".into()), format!("expected {FORMAT_VERSION}"))),
             },
+            QUARANTINE_TABLE => {}
             "menu" => {
                 // Checked above to be a table of tables.
                 let table = item.as_table_like().expect("checked above");
                 for (menu, item) in table.iter() {
+                    if menu == MOVE_MENU {
+                        continue;
+                    }
                     let path = format!("menu.{menu}");
                     let rows = item
                         .as_table_like()
@@ -348,8 +381,8 @@ fn read_table(
 ///
 /// In a menu, a row is an action, shown once with its key: a key the file
 /// gives an action **replaces** the default key of that action in that
-/// menu, at its place (`f = "move.todo"` in `[menu.move]` takes the row of
-/// `t`, and `t` no longer moves to Todo). A key already in the menu gets the
+/// menu, at its place (`f = "save.text"` in `[menu.save]` takes the row of
+/// `t`, and `t` no longer saves as text). A key already in the menu gets the
 /// new action in place, `"none"` removes the row, and a row for an action
 /// the menu did not have is added at the end. `defaults`: the layer is the
 /// file of defaults (its menus are the built-in ones).
@@ -432,6 +465,49 @@ fn merge_menu(rows: Vec<(Chord, String)>, bindings: &[Binding]) -> Vec<(Chord, S
     out
 }
 
+/// Gives the move menu and the direct moves of Quarantine the keys of the
+/// folders in the menu `;` (`docs/keymap.md`, "Folder keys"): one key per
+/// folder in the whole app, so that the hand learns it once. `;t` goes to
+/// Todo, `mt` moves there; in Quarantine, `i` moves to the Inbox as `;i`
+/// goes there.
+///
+/// The move menu lists the folders a mail can be moved to (`move.<role>`
+/// exists in the catalogue), in the order of the menu `;`, each with its
+/// keys there; a folder `[menu.goto]` leaves without a key (`"none"`) has no
+/// row. The app then offers only the targets the core allows from the
+/// mail's folder (`move_targets`). Quarantine takes, from these rows, those
+/// of the folders it can move to, in the core's list and order: no list
+/// written twice.
+///
+/// Run after every merge: the defaults' and the file's.
+fn derive_folder_keys(keymap: &mut Keymap) {
+    let goto = keymap.menu("goto").map(|m| m.entries.clone()).unwrap_or_default();
+    let moves: Vec<(Chord, String)> = goto
+        .iter()
+        .filter_map(|(chord, action)| {
+            let id = format!("move.{}", action.strip_prefix("goto.")?);
+            catalog::action(&id).map(|_| (*chord, id))
+        })
+        .collect();
+    // In the core's order of the targets, the one the status bar and the
+    // messages of Quarantine use (`directTargets` in the app), so that the
+    // help lists them the same way.
+    keymap.quarantine = FolderRole::Quarantine
+        .move_targets()
+        .iter()
+        .flat_map(|role| {
+            let id = format!("move.{}", role.as_str());
+            moves.iter().filter(move |(_, a)| *a == id).cloned().collect::<Vec<_>>()
+        })
+        .collect();
+    let menu = Menu { name: MOVE_MENU.to_string(), builtin: true, entries: moves };
+    // At its place among the built-in menus, the first (`BUILTIN_MENUS`).
+    match keymap.menus.iter().position(|m| m.name == menu.name) {
+        Some(i) => keymap.menus[i] = menu,
+        None => keymap.menus.insert(0, menu),
+    }
+}
+
 /// The checks that need the whole keymap (`raccourcis.md`, section 7): a
 /// menu left without a row, or a menu of the user that no key opens, is an
 /// error; a built-in menu that no key opens any more is a warning (a click
@@ -440,7 +516,10 @@ fn check_menus(parsed: &mut Parsed, menu_lines: &BTreeMap<String, Option<u32>>) 
     for menu in &parsed.keymap.menus {
         let line = menu_lines.get(&menu.name).copied().flatten();
         let key = Some(format!("menu.{}", menu.name));
-        if menu.entries.is_empty() {
+        // The move menu has no table of its own: it is empty only when
+        // `[menu.goto]` removed the key of every folder, which that table
+        // already says; the app then opens an empty menu.
+        if menu.entries.is_empty() && menu.name != MOVE_MENU {
             return Err(problem(line, key, "this menu has no row left"));
         }
         if !parsed.keymap.opens(&menu.name) {
@@ -507,11 +586,14 @@ pub fn view(keymap: &Keymap) -> (BTreeMap<String, Vec<nm_api::KeyBinding>>, Vec<
         key: chord.canonical(),
         action: action.unwrap_or("none").to_string(),
     };
-    let contexts = keymap
+    let mut contexts: BTreeMap<String, Vec<nm_api::KeyBinding>> = keymap
         .contexts
         .iter()
         .map(|(c, list)| (c.name().to_string(), list.iter().map(|b| binding(&b.chord, b.action.as_deref())).collect()))
         .collect();
+    // The direct moves of Quarantine, as the context the app has always
+    // received (`derive_folder_keys`): the app needs no change of shape.
+    contexts.insert(QUARANTINE_TABLE.to_string(), keymap.quarantine.iter().map(|(c, a)| binding(c, Some(a))).collect());
     let menus = keymap
         .menus
         .iter()

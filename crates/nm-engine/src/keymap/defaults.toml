@@ -61,14 +61,6 @@ f = "picker.attributes"                       # filter by attributes
 "@" = "picker.accounts"                       # go to an account
 v = "menu.view"                               # display
 
-[quarantine]
-i = "move.inbox"                              # move to Inbox, without `m`
-n = "move.newsletter"                         # move to Newsletter
-p = "move.paperwork"                          # move to Paperwork
-x = "move.junk"                               # move to Junk
-b = "move.banned"                             # move to Banned
-d = "move.deleted"                            # move to Deleted
-
 [screen]
 j = "screen.down"                             # next row
 down = "screen.down"                          # next row
@@ -174,19 +166,11 @@ tab = "compose.next_field"                    # next field (outside the text)
 "cmd-v" = "compose.paste"                     # files of the Finder attached, else the text pasted
 "cmd-alt-shift-v" = "compose.paste_plain"     # paste the text alone
 
-[menu.move]
-i = "move.inbox"                              # Inbox
-t = "move.todo"                               # Todo
-w = "move.waiting"                            # Waiting
-a = "move.archive"                            # Archive
-n = "move.newsletter"                         # Newsletter
-p = "move.paperwork"                          # Paperwork
-q = "move.quarantine"                         # Quarantine
-d = "move.deleted"                            # Deleted
-x = "move.junk"                               # Junk
-b = "move.banned"                             # Banned
-
 [menu.goto]
+# The keys of the folders, for the whole app: the move menu `m` gives each
+# folder its key here (`mt` moves to Todo as `;t` goes there), and so do the
+# direct moves of Quarantine (`i` moves to Inbox). There is no table of
+# its own for either (docs/keymap.md, "Folder keys").
 i = "goto.inbox"                              # Inbox
 t = "goto.todo"                               # Todo
 w = "goto.waiting"                            # Waiting

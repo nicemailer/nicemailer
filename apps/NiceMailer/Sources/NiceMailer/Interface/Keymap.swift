@@ -23,7 +23,9 @@ import SwiftUI
 // (`KeymapTests`).
 
 /// Where a key is looked for (`raccourcis.md`, section 5). The raw value is
-/// the name of the table in `keymap.toml`.
+/// the name of the table in `keymap.toml`, except `quarantine`: the core
+/// derives it from `[menu.goto]` (the key of each folder Quarantine can move
+/// to, `docs/keymap.md`, "Folder keys"), and the file has no such table.
 enum KeyContext: String, CaseIterable {
     case everywhere, normal, mail, quarantine, screen, contacts, tags, groups, history, files
     case menuNavigation = "menu_navigation"
