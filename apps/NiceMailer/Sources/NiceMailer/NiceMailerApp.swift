@@ -147,6 +147,9 @@ struct NiceMailerApp: App {
                 PreferencesView().environment(model)
             }
         }
+        // The window takes the bounds of its content: a width fixed, a
+        // height from 540 points up (`PreferencesView`).
+        .windowResizability(.contentSize)
     }
 }
 

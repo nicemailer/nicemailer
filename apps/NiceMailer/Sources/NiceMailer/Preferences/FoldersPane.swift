@@ -52,6 +52,19 @@ struct FolderRow: Identifiable, Equatable {
     }
 }
 
+/// A field of the tab that takes the keyboard: the name or the key of a
+/// row, by the row's id.
+enum FolderField: Hashable {
+    case name(String)
+    case key(String)
+
+    var row: String {
+        switch self {
+        case .name(let id), .key(let id): id
+        }
+    }
+}
+
 /// What is wrong with a row, in the user's language: `conflict` and `name`
 /// keep the tab from sending anything (red), `warning` does not (orange).
 struct FolderRowProblems: Equatable {
@@ -77,6 +90,16 @@ final class FoldersSettings {
     var screens: [FolderRow] = []
     /// The row chosen in the list: the buttons under it act on it.
     var selection: String?
+    /// The field that has the keyboard. The tab keeps it rather than
+    /// SwiftUI's focus: Tab and Shift-Tab go from field to field in the
+    /// order of the rows (`field(after:)`), which AppKit's own loop of
+    /// fields does not know, the rows of the list being made as they come
+    /// into view. The row of the field is the row chosen.
+    var focus: FolderField? {
+        didSet {
+            if let row = focus?.row, row != selection { selection = row }
+        }
+    }
     /// Why the last change was refused, in the user's language.
     private(set) var error: String?
     /// The keys of the menu `;` and of the mail screen, for the checks.
@@ -238,6 +261,7 @@ final class FoldersSettings {
     /// The key captured for a row; the default key or `nil` goes back to
     /// the default.
     func setKey(_ id: String, _ key: String?) {
+        // A key typed for a row is the default one: nothing to keep.
         update(id) { $0.key = key == $0.standardKey ? nil : key }
         scheduleSave()
     }
@@ -246,11 +270,19 @@ final class FoldersSettings {
     /// the field is left or Return is pressed (`commitName`).
     func setName(_ id: String, _ name: String) {
         update(id) { $0.name = name }
+        namesTyped = true
     }
 
+    /// Sends the names typed, if any was since the last call: leaving a
+    /// field by Tab without typing writes nothing.
     func commitName() {
+        guard namesTyped else { return }
         scheduleSave()
     }
+
+    /// A name was typed and not sent yet (the whole state, names included,
+    /// goes with each call).
+    private var namesTyped = false
 
     private func update(_ id: String, _ change: (inout FolderRow) -> Void) {
         if let i = folders.firstIndex(where: { $0.id == id }) {
@@ -286,6 +318,33 @@ final class FoldersSettings {
         let rows = screens.contains { $0.id == id } ? screens : folders
         guard let i = rows.firstIndex(where: { $0.id == id }) else { return false }
         return rows.indices.contains(i + step)
+    }
+
+    // MARK: Focus
+
+    /// The field after `field` (`backward`: before), in the order of the
+    /// rows: the name then the key of each, the gaps left out, the screens
+    /// after the folders; after the last, the first again, and the other
+    /// way round. The first field when `field` is no longer there.
+    static func field(after field: FolderField, in rows: [FolderRow], backward: Bool) -> FolderField? {
+        let fields = rows.filter { !$0.isSeparator }.flatMap { [FolderField.name($0.id), .key($0.id)] }
+        guard !fields.isEmpty else { return nil }
+        guard let i = fields.firstIndex(of: field) else { return fields.first }
+        return fields[(i + (backward ? fields.count - 1 : 1)) % fields.count]
+    }
+
+    /// The first field: the name of the first row.
+    var firstField: FolderField? {
+        (folders + screens).first { !$0.isSeparator }.map { .name($0.id) }
+    }
+
+    /// Tab (`backward`: Shift-Tab) in a field of the tab.
+    func advance(backward: Bool) {
+        guard let f = focus else {
+            focus = firstField
+            return
+        }
+        focus = Self.field(after: f, in: folders + screens, backward: backward)
     }
 
     /// A gap after the selected row: not after the last row, nor next to
@@ -370,6 +429,7 @@ final class FoldersSettings {
     /// Sends the state of the tab, unless a row is red.
     func save() async {
         guard !hasBlockingProblem else { return }
+        namesTyped = false
         saves += 1
         do {
             let _: FoldersSetResult = try await client.call("folders_set", Self.params(folders: folders, screens: screens))
@@ -399,10 +459,6 @@ extension Keymap {
 struct FoldersPane: View {
     @Environment(AppModel.self) private var model
     @State private var settings: FoldersSettings
-    /// The name field being edited, by row: leaving it sends the name, as
-    /// Return does. Swift note: `@FocusState` follows which field has the
-    /// keyboard; SwiftUI sets it, and the view reads it.
-    @FocusState private var editedName: String?
 
     init(client: any CoreCalling) {
         _settings = State(initialValue: FoldersSettings(client: client))
@@ -412,8 +468,11 @@ struct FoldersPane: View {
     private enum Column {
         static let english: CGFloat = 130
         static let name: CGFloat = 170
-        static let standard: CGFloat = 80
+        static let standard: CGFloat = 90
         static let key: CGFloat = 110
+        /// The room between the name and the two key columns: the default
+        /// key reads with the key chosen next to it, not with the name.
+        static let keysGap: CGFloat = 32
     }
 
     /// Why the tab cannot change anything: a file the core refuses. The
@@ -439,19 +498,27 @@ struct FoldersPane: View {
                     .uiTarget("prefs-folders-blocked")
             }
             header
-            List(selection: $s.selection) {
-                Section(L("Folders")) {
-                    ForEach(settings.folders) { row in rowView(row, problems[row.id]).tag(Optional(row.id)).listRowSeparator(.hidden) }
-                        .onMove { settings.move(screens: false, from: $0, to: $1) }
+            // Swift note: `ScrollViewReader` gives a proxy that scrolls the
+            // list to a row by its id: the row of the field Tab goes to is
+            // brought into view, so that its fields exist to take the keys.
+            ScrollViewReader { proxy in
+                List(selection: $s.selection) {
+                    Section(L("Folders")) {
+                        ForEach(settings.folders) { row in rowView(row, problems[row.id]).tag(Optional(row.id)).listRowSeparator(.hidden) }
+                            .onMove { settings.move(screens: false, from: $0, to: $1) }
+                    }
+                    Section(L("Screens")) {
+                        ForEach(settings.screens) { row in rowView(row, problems[row.id]).tag(Optional(row.id)).listRowSeparator(.hidden) }
+                            .onMove { settings.move(screens: true, from: $0, to: $1) }
+                    }
                 }
-                Section(L("Screens")) {
-                    ForEach(settings.screens) { row in rowView(row, problems[row.id]).tag(Optional(row.id)).listRowSeparator(.hidden) }
-                        .onMove { settings.move(screens: true, from: $0, to: $1) }
+                // No line between the rows: the gaps alone draw one, so
+                // that the blocks show.
+                .listStyle(.inset(alternatesRowBackgrounds: false))
+                .onChange(of: settings.focus) { _, f in
+                    if let f { proxy.scrollTo(f.row) }
                 }
             }
-            // No line between the rows: the gaps alone draw one, so that
-            // the blocks show.
-            .listStyle(.inset(alternatesRowBackgrounds: false))
             buttons
             if let e = settings.error {
                 Text(e).foregroundStyle(.red).textSelection(.enabled).uiTarget("prefs-folders-error")
@@ -464,6 +531,8 @@ struct FoldersPane: View {
         .disabled(blockingFile != nil)
         .task {
             reload()
+            // The keyboard starts in the name of the first row.
+            if settings.focus == nil { settings.focus = settings.firstField }
             UIScript.preferencesFoldersOpened(settings)
         }
         // A change made elsewhere (the files by hand, this tab's own once
@@ -471,9 +540,14 @@ struct FoldersPane: View {
         .onChange(of: model.folderNames) { reload() }
         .onChange(of: model.folderOrder) { reload() }
         .onChange(of: model.keymap) { reload() }
-        // A name field left, by a click elsewhere or Tab: its name is sent.
-        .onChange(of: editedName) { old, _ in
-            if old != nil { settings.commitName() }
+        // A row clicked: its name field takes the keyboard at once, the
+        // usual reason to click it, unless a field of that row has it
+        // already (the selection follows the focus too). A gap has no
+        // field.
+        .onChange(of: settings.selection) { _, id in
+            guard let id, settings.focus?.row != id,
+                  (settings.folders + settings.screens).contains(where: { $0.id == id && !$0.isSeparator }) else { return }
+            settings.focus = .name(id)
         }
     }
 
@@ -485,7 +559,8 @@ struct FoldersPane: View {
         HStack(spacing: 8) {
             Text(L("Folder")).frame(width: Column.english, alignment: .leading)
             Text(L("Name")).frame(width: Column.name, alignment: .leading)
-            Text(L("Default key")).frame(width: Column.standard, alignment: .leading)
+            Text(L("Default key")).frame(width: Column.standard, alignment: .center)
+                .padding(.leading, Column.keysGap)
             Text(L("Key")).frame(width: Column.key, alignment: .leading)
         }
         .font(.callout.weight(.semibold))
@@ -520,32 +595,30 @@ struct FoldersPane: View {
                         .lineLimit(1)
                         .frame(width: Column.english, alignment: .leading)
                         .uiTarget("prefs-folder-\(row.id)")
-                    TextField("", text: Binding(get: { row.name }, set: { settings.setName(row.id, $0) }))
-                        .textFieldStyle(.roundedBorder)
-                        .focused($editedName, equals: row.id)
-                        .onSubmit { settings.commitName() }
-                        .frame(width: Column.name)
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.red, lineWidth: p?.name != nil ? 1.5 : 0))
-                        .uiTarget("prefs-folder-name-\(row.id)")
+                    FolderNameField(
+                        text: row.name, invalid: p?.name != nil, focused: settings.focus == .name(row.id),
+                        onChange: { settings.setName(row.id, $0) },
+                        onCommit: { settings.commitName() },
+                        onFocus: { settings.focus = .name(row.id) },
+                        onTab: { settings.advance(backward: $0) }
+                    )
+                    .frame(width: Column.name)
+                    .uiTarget("prefs-folder-name-\(row.id)")
                     Text(row.standardKey.map(KeyChord.display) ?? "—")
                         .foregroundStyle(.secondary)
-                        .frame(width: Column.standard, alignment: .leading)
-                    HStack(spacing: 4) {
-                        KeyCaptureField(key: row.key, conflict: p?.conflict != nil) { settings.setKey(row.id, $0) }
-                            .frame(width: 70, height: 22)
-                            .uiTarget("prefs-folder-key-\(row.id)")
-                        if row.key != nil {
-                            Button {
-                                settings.setKey(row.id, nil)
-                            } label: {
-                                Image(systemName: "delete.left")
-                            }
-                            .buttonStyle(.borderless)
-                            .help(L("Back to the default key"))
-                            .uiTarget("prefs-folder-key-clear-\(row.id)")
-                        }
-                    }
-                    .frame(width: Column.key, alignment: .leading)
+                        .frame(width: Column.standard, alignment: .center)
+                        .padding(.leading, Column.keysGap)
+                    // Drawn as the name field: Delete in it goes back to
+                    // the default key.
+                    KeyCaptureField(
+                        key: row.key, conflict: p?.conflict != nil, focused: settings.focus == .key(row.id),
+                        onCapture: { settings.setKey(row.id, $0) },
+                        onFocus: { settings.focus = .key(row.id) },
+                        onTab: { settings.advance(backward: $0) },
+                        onEscape: { settings.focus = nil }
+                    )
+                    .frame(width: Column.key)
+                    .uiTarget("prefs-folder-key-\(row.id)")
                 }
                 ForEach([p?.conflict, p?.name].compactMap { $0 }, id: \.self) { message in
                     Text(message).font(.callout).foregroundStyle(.red)
@@ -584,54 +657,186 @@ struct FoldersPane: View {
     }
 }
 
-// MARK: - The key field
+// MARK: - The fields
 
-/// A field that takes the next key pressed as a folder's key: a click on
-/// it, then the key. Escape gives up; a key that cannot be a folder's
-/// (with ⌘, ⌥ or ⌃, an arrow, Return) is refused with the system's beep.
+/// Gives the keyboard to `view` once it is in a window, if it still wants
+/// it then: a row brought into view by Tab is made after the focus moved
+/// to it. Later, on the next turn of the main loop, so that SwiftUI is not
+/// in the middle of an update.
+@MainActor
+private func takeFocus(_ view: NSView, wanted: @escaping () -> Bool, has: @escaping () -> Bool) {
+    guard wanted(), !has() else { return }
+    DispatchQueue.main.async {
+        guard wanted(), !has(), let w = view.window else { return }
+        w.makeFirstResponder(view)
+    }
+}
+
+/// The name field of a row. AppKit rather than SwiftUI's `TextField`, for
+/// Tab: an `NSTextField`'s delegate is told of it (`insertTab`) before the
+/// window moves the keyboard, and sends it to the tab (`onTab`), which
+/// knows the next field.
+struct FolderNameField: NSViewRepresentable {
+    let text: String
+    let invalid: Bool
+    let focused: Bool
+    let onChange: (String) -> Void
+    let onCommit: () -> Void
+    let onFocus: () -> Void
+    /// `true` for Shift-Tab.
+    let onTab: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> FolderNameTextField {
+        let f = FolderNameTextField()
+        f.isBezeled = true
+        f.bezelStyle = .roundedBezel
+        f.isEditable = true
+        f.lineBreakMode = .byTruncatingTail
+        f.cell?.isScrollable = true
+        f.wantsLayer = true
+        f.layer?.cornerRadius = 5
+        f.delegate = context.coordinator
+        return f
+    }
+
+    func updateNSView(_ f: FolderNameTextField, context: Context) {
+        context.coordinator.field = self
+        f.onFocus = onFocus
+        // Not while it is typed in: the text is the user's there.
+        if f.currentEditor() == nil, f.stringValue != text { f.stringValue = text }
+        f.layer?.borderColor = NSColor.systemRed.cgColor
+        f.layer?.borderWidth = invalid ? 1.5 : 0
+        f.wantsFocus = focused
+        f.takeFocusIfWanted()
+    }
+
+    /// The field's delegate. Swift note: AppKit calls an object conforming
+    /// to `NSTextFieldDelegate` for the field's events; SwiftUI keeps one
+    /// per field (`makeCoordinator`) for as long as the field lives.
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var field: FolderNameField?
+
+        func controlTextDidChange(_ n: Notification) {
+            if let f = n.object as? NSTextField { field?.onChange(f.stringValue) }
+        }
+
+        /// Left by a click elsewhere: the name is sent, as with Return.
+        func controlTextDidEndEditing(_ n: Notification) {
+            field?.onCommit()
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            switch selector {
+            case #selector(NSResponder.insertTab(_:)):
+                field?.onCommit()
+                field?.onTab(false)
+                return true
+            case #selector(NSResponder.insertBacktab(_:)):
+                field?.onCommit()
+                field?.onTab(true)
+                return true
+            case #selector(NSResponder.insertNewline(_:)):
+                field?.onCommit()
+                return true
+            default:
+                return false
+            }
+        }
+    }
+}
+
+/// The view of `FolderNameField`.
+final class FolderNameTextField: NSTextField {
+    var onFocus: (() -> Void)?
+    var wantsFocus = false
+
+    /// Typing in it: the window's field editor has the keyboard for it.
+    var hasFocus: Bool {
+        guard let editor = currentEditor() else { return false }
+        return window?.firstResponder === editor
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onFocus?() }
+        return ok
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        takeFocusIfWanted()
+    }
+
+    func takeFocusIfWanted() {
+        takeFocus(self, wanted: { [weak self] in self?.wantsFocus == true }, has: { [weak self] in self?.hasFocus ?? true })
+    }
+}
+
+/// The key field of a row: while it has the keyboard, the key pressed is
+/// the folder's (one character, with or without Shift, `isFolderKey`), and
+/// the field keeps the keyboard, to show it, in red if another row has it.
+/// Delete goes back to the default key (no button for it: the field looks
+/// as the name field), Escape leaves the field, Tab and
+/// Shift-Tab go to the next and previous field; another key (with ⌘, ⌥ or
+/// ⌃, an arrow, Return) is refused with the system's beep.
 ///
 /// AppKit rather than SwiftUI: SwiftUI has no view that takes a key
 /// press as such, and a text field would show and keep a character typed.
 struct KeyCaptureField: NSViewRepresentable {
     let key: String?
     let conflict: Bool
-    let onCapture: (String) -> Void
+    let focused: Bool
+    /// The key pressed, or `nil` for Delete (back to the default key).
+    let onCapture: (String?) -> Void
+    let onFocus: () -> Void
+    /// `true` for Shift-Tab.
+    let onTab: (Bool) -> Void
+    let onEscape: () -> Void
 
     func makeNSView(context: Context) -> KeyCaptureView {
-        let v = KeyCaptureView()
-        v.onCapture = onCapture
-        return v
+        KeyCaptureView()
     }
 
     func updateNSView(_ v: KeyCaptureView, context: Context) {
         v.onCapture = onCapture
+        v.onFocus = onFocus
+        v.onTab = onTab
+        v.onEscape = onEscape
         v.key = key
         v.conflict = conflict
+        v.wantsFocus = focused
         v.refresh()
+        v.takeFocusIfWanted()
     }
 }
 
-/// The view of `KeyCaptureField`.
-final class KeyCaptureView: NSView {
+/// The view of `KeyCaptureField`: a text field that cannot be typed in,
+/// so that it looks as the name field next to it (white, its border, the
+/// focus ring), but takes each key press itself.
+final class KeyCaptureView: NSTextField {
     var key: String?
     var conflict = false
-    var onCapture: ((String) -> Void)?
+    var wantsFocus = false
+    var onCapture: ((String?) -> Void)?
+    var onFocus: (() -> Void)?
+    var onTab: ((Bool) -> Void)?
+    var onEscape: (() -> Void)?
     private(set) var capturing = false
-    private let label = NSTextField(labelWithString: "")
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        isEditable = false
+        isSelectable = false
+        isBezeled = true
+        bezelStyle = .roundedBezel
+        drawsBackground = true
+        backgroundColor = .textBackgroundColor
+        focusRingType = .exterior
         wantsLayer = true
         layer?.cornerRadius = 5
-        layer?.borderWidth = 1
-        label.alignment = .center
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
-        NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
-            label.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 4),
-        ])
+        layer?.borderColor = NSColor.systemRed.cgColor
         setAccessibilityRole(.button)
         refresh()
     }
@@ -639,9 +844,9 @@ final class KeyCaptureView: NSView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override var acceptsFirstResponder: Bool { true }
+    override var canBecomeKeyView: Bool { true }
 
-    /// The whole field takes the click, its label included (a label would
-    /// keep it otherwise).
+    /// The whole field takes the click.
     override func hitTest(_ point: NSPoint) -> NSView? {
         frame.contains(point) ? self : nil
     }
@@ -650,43 +855,83 @@ final class KeyCaptureView: NSView {
         window?.makeFirstResponder(self)
     }
 
+    // The focus ring of a field that cannot be typed in: AppKit draws it
+    // around the shape given here, as around the name field.
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
+    }
+
+    override var focusRingMaskBounds: NSRect { bounds }
+
     override func becomeFirstResponder() -> Bool {
         capturing = true
         refresh()
+        noteFocusRingMaskChanged()
+        onFocus?()
         return true
     }
 
     override func resignFirstResponder() -> Bool {
         capturing = false
         refresh()
+        noteFocusRingMaskChanged()
         return true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        takeFocusIfWanted()
+    }
+
+    func takeFocusIfWanted() {
+        takeFocus(self, wanted: { [weak self] in self?.wantsFocus == true },
+                  has: { [weak self] in self.map { $0.window?.firstResponder === $0 } ?? true })
     }
 
     override func keyDown(with event: NSEvent) {
         guard capturing else { return super.keyDown(with: event) }
-        if event.keyCode == KeyCode.escape {
+        switch event.keyCode {
+        case KeyCode.tab:
+            onTab?(event.modifierFlags.contains(.shift))
+        case KeyCode.escape:
             window?.makeFirstResponder(nil)
-            return
+            onEscape?()
+        case KeyCode.delete:
+            onCapture?(nil)
+        default:
+            let spelling = KeyChord.of(event)
+            guard FoldersSettings.isFolderKey(spelling) else {
+                NSSound.beep()
+                return
+            }
+            onCapture?(spelling)
         }
-        let spelling = KeyChord.of(event)
-        guard FoldersSettings.isFolderKey(spelling) else {
-            NSSound.beep()
-            return
+    }
+
+    /// The text of the field. While it has the keyboard, its key is shown
+    /// selected, as the text of the name field is when Tab arrives there:
+    /// the next key pressed replaces it. A key another row has is red.
+    static func value(key: String?, capturing: Bool, conflict: Bool, font: NSFont) -> NSAttributedString {
+        guard let key else { return NSAttributedString(string: "") }
+        var attributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: conflict ? NSColor.systemRed : NSColor.labelColor,
+        ]
+        if capturing {
+            attributes[.backgroundColor] = NSColor.selectedTextBackgroundColor
+            if !conflict { attributes[.foregroundColor] = NSColor.selectedTextColor }
         }
-        window?.makeFirstResponder(nil)
-        onCapture?(spelling)
+        return NSAttributedString(string: KeyChord.display(key), attributes: attributes)
     }
 
     func refresh() {
-        if capturing {
-            label.stringValue = L("Press a key")
-            label.textColor = .secondaryLabelColor
-        } else {
-            label.stringValue = key.map(KeyChord.display) ?? ""
-            label.textColor = conflict ? .systemRed : .labelColor
-        }
-        layer?.borderColor = (conflict ? NSColor.systemRed : capturing ? NSColor.controlAccentColor : NSColor.separatorColor).cgColor
-        layer?.borderWidth = conflict || capturing ? 2 : 1
-        setAccessibilityLabel(capturing ? L("Press a key") : (key.map(KeyChord.display) ?? L("Default key")))
+        // Without a key of its own, the field says what it waits for while
+        // it has the keyboard.
+        attributedStringValue = Self.value(key: key, capturing: capturing, conflict: conflict,
+                                           font: font ?? .systemFont(ofSize: NSFont.systemFontSize))
+        placeholderString = capturing ? L("Press a key") : nil
+        // A key another row has: the red border of a name another row has.
+        layer?.borderWidth = conflict ? 1.5 : 0
+        setAccessibilityLabel(key.map(KeyChord.display) ?? (capturing ? L("Press a key") : L("Default key")))
     }
 }

@@ -21,6 +21,7 @@ How to write it:
 
 ### Changed
 
+- **Settings:** the window can be made taller, to see more of a long tab (Folders, AI) at once.
 - **Keys:** a folder now has a single key in the whole app, the one of the `;` menu: the move menu `m` and the direct moves of Quarantine use it too, so changing it in `[menu.goto]` of `keymap.toml` changes it everywhere. The `[quarantine]` and `[menu.move]` tables are no longer read.
 
 ### Removed

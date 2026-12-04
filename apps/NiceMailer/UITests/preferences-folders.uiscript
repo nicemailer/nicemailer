@@ -1,26 +1,44 @@
-# The Folders tab of the Preferences (docs/configuration.md, "Folder names"
-# and "Folder order"; docs/keymap.md, "Folder keys"): every folder and
-# screen with its English name, its name, its default key and its key; the
-# order with its gaps. Every change goes through the core (folders_set),
-# which writes this scenario's config.toml and keymap.toml; the main window
-# follows.
+# The Folders tab of the Preferences (docs/configuration.md, "Folder names",
+# "Folder order" and "Settings > Folders"; docs/keymap.md, "Folder keys"):
+# every folder and screen with its English name, its name, its default key
+# and its key; the order with its gaps. Tab and Shift-Tab go from the name
+# to the key of a row, then to the next row. Every change goes through the
+# core (folders_set), which writes this scenario's config.toml and
+# keymap.toml; the main window follows.
 
 preferences folders
 expect prefs_tab = folders
 expect prefs_folders = inbox,todo,waiting,work,|,archive,newsletter,paperwork,quarantine,|,sent,drafts,all_mail,|,deleted,junk,banned,everything
 expect prefs_screens = contacts,tags,groups,files,|,history
 expect prefs_folder_problems = 
+# The keyboard starts in the name of the first row.
+expect prefs_folders_focus = name:inbox
 snap preferences-folders
 
+# Tab: Inbox's key, then Todo's name, then Todo's key, where a key pressed
+# is taken at once and the field keeps the keyboard.
+key tab
+expect prefs_folders_focus = key:inbox
+snap preferences-folders-key-focus
+key tab
+expect prefs_folders_focus = name:todo
+expect prefs_folders_selection = todo
+key tab
+expect prefs_folders_focus = key:todo
 # Todo and Junk swap their keys: the first key makes both rows red and
 # nothing is written; the second makes both right, written together.
-click prefs:folder-key-todo
 key x
+expect prefs_folders_focus = key:todo
+# Back to Todo's name and to its key again: its key is shown selected.
+key shift-tab
+key tab
+snap preferences-folders-key-selected
 expect prefs_folder_problems ~ todo: 
 expect prefs_folder_problems ~ junk: 
 snap preferences-folders-conflict
 expect prefs_folders_saves = 0
 click prefs:folder-key-junk
+expect prefs_folders_focus = key:junk
 key t
 expect prefs_folder_problems !~ todo: 
 # Junk moves out of Quarantine with t, which tags there otherwise: said in
@@ -28,16 +46,30 @@ expect prefs_folder_problems !~ todo:
 expect prefs_folder_problems = junk: In Quarantine, this key no longer does: add / remove a tag
 expect prefs_folder_keys = todo=x,junk=t
 expect prefs_folders_saves = 1
+# Shift-Tab: back to Junk's name.
+key shift-tab
+expect prefs_folders_focus = name:junk
 
 # A key of the mail screen given to a target of Quarantine: a warning only.
+# Delete goes back to the default key.
 click prefs:folder-key-newsletter
 key u
 expect prefs_folder_problems ~ newsletter: 
 expect prefs_folders_saves = 2
-# Back to its default key with the button.
-click prefs:folder-key-clear-newsletter
+key del
 expect prefs_folder_problems !~ newsletter: 
 expect prefs_folder_keys = todo=x,junk=t
+# Escape leaves the field.
+click prefs:folder-key-newsletter
+key esc
+expect prefs_folders_focus = 
+
+# Both ends loop: Tab on History's key goes to Inbox's name, Shift-Tab back.
+click prefs:folder-key-history
+key tab
+expect prefs_folders_focus = name:inbox
+key shift-tab
+expect prefs_folders_focus = key:history
 
 # A name, and a screen's name; one two rows would share is red.
 click prefs:folder-name-waiting
@@ -55,20 +87,28 @@ key del
 key del
 key del
 type Journal
-# Leaving the field sends the name, as Return does.
+# Tab sends the name and goes to the key.
 key tab
+expect prefs_folders_focus = key:history
 expect prefs_folder_problems !~ history: 
 expect prefs_folder_names = waiting=Pending,history=Journal
 
-# Todo first, then a gap after it, then that gap removed.
+# A click on a row puts the keyboard in its name. Todo first, then a gap
+# after it, then that gap removed.
 click prefs:folder-todo
 expect prefs_folders_selection = todo
+expect prefs_folders_focus = name:todo
 click prefs:folders-up
 expect prefs_folders ~ todo,inbox,waiting,work,|
 click prefs:folders-add-gap
 expect prefs_folders ~ todo,|,inbox,waiting,work,|
 click prefs:folder-gap-remove-5
 expect prefs_folders ~ todo,inbox,waiting,work,|
+
+# The window has a handle to grow down, the list with it.
+expect prefs_resizable = true
+resize 720x900
+snap preferences-folders-tall
 
 # The main window follows: the menu ;, its keys and its names.
 preferences close

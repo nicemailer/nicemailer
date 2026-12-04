@@ -284,7 +284,9 @@ enum UIScript {
         setupCore = fake
         model.accountsCoreOverride = fake
         let host = NSHostingView(rootView: PreferencesView().environment(model))
-        let w = ScriptWindow(contentRect: NSRect(x: -30_000, y: -32_000, width: 720, height: 540),
+        // Taller than a tab's least height (`PreferencesWindow.minHeight`):
+        // the tabs' bar above it, as in the window of the `Settings` scene.
+        let w = ScriptWindow(contentRect: NSRect(x: -30_000, y: -32_000, width: 720, height: 600),
                              styleMask: [.borderless], backing: .buffered, defer: false)
         w.contentView = host
         w.isReleasedWhenClosed = false
@@ -1984,7 +1986,15 @@ private final class Runner {
                 problems[r.id].map { p in "\(r.id): " + [p.conflict, p.name, p.warning].compactMap { $0 }.joined(separator: "; ") }
             }.joined(separator: " | "),
             "prefs_folders_selection": f.selection ?? "",
+            "prefs_folders_focus": f.focus.map { f in
+                switch f {
+                case .name(let id): "name:\(id)"
+                case .key(let id): "key:\(id)"
+                }
+            } ?? "",
             "prefs_folders_saves": "\(f.saves)",
+            // The window can be resized (its style, `PreferencesWindow`).
+            "prefs_resizable": "\(UIScript.preferencesWindow?.styleMask.contains(.resizable) ?? false)",
             "prefs_folders_error": f.error ?? "",
         ]
     }

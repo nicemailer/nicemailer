@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import NiceMailer
@@ -167,6 +168,59 @@ struct FoldersSettingsTests {
         s.selection = "history"
         s.moveSelection(by: -1)
         #expect(ids(s.screens) == "contacts tags groups files history")
+    }
+
+    // MARK: Focus
+
+    /// Tab goes from the name to the key of a row, then to the name of the
+    /// next, the gaps left out, the screens after the folders, and loops;
+    /// Shift-Tab the other way.
+    @Test func tabGoesNameKeyNextRowAndLoops() {
+        let (s, _) = tab()
+        let rows = s.folders + s.screens
+        #expect(s.firstField == .name("inbox"))
+        #expect(FoldersSettings.field(after: .name("inbox"), in: rows, backward: false) == .key("inbox"))
+        #expect(FoldersSettings.field(after: .key("inbox"), in: rows, backward: false) == .name("todo"))
+        // Over a gap.
+        #expect(FoldersSettings.field(after: .key("work"), in: rows, backward: false) == .name("archive"))
+        // From the folders to the screens.
+        #expect(FoldersSettings.field(after: .key("everything"), in: rows, backward: false) == .name("contacts"))
+        // Both ends.
+        #expect(FoldersSettings.field(after: .key("history"), in: rows, backward: false) == .name("inbox"))
+        #expect(FoldersSettings.field(after: .name("inbox"), in: rows, backward: true) == .key("history"))
+        #expect(FoldersSettings.field(after: .name("archive"), in: rows, backward: true) == .key("work"))
+        // A field no longer there: the first.
+        #expect(FoldersSettings.field(after: .name("gone"), in: rows, backward: false) == .name("inbox"))
+    }
+
+    /// The selection follows the focus, for the buttons under the list.
+    @Test func theSelectionFollowsTheFocus() {
+        let (s, _) = tab()
+        s.focus = .name("waiting")
+        s.advance(backward: false)
+        #expect(s.focus == .key("waiting") && s.selection == "waiting")
+        s.advance(backward: false)
+        #expect(s.focus == .name("work") && s.selection == "work")
+        s.focus = nil
+        s.advance(backward: true)
+        #expect(s.focus == .name("inbox"))
+    }
+
+    /// A key field reached by Tab shows its key selected, as the name
+    /// field shows its text; not without the keyboard, nor without a key.
+    @Test func theKeyIsSelectedWhileTheFieldHasTheKeyboard() {
+        let font = NSFont.systemFont(ofSize: 13)
+        func background(_ v: NSAttributedString) -> NSColor? {
+            v.length == 0 ? nil : v.attribute(.backgroundColor, at: 0, effectiveRange: nil) as? NSColor
+        }
+        let focused = KeyCaptureView.value(key: "x", capturing: true, conflict: false, font: font)
+        #expect(focused.string == "x")
+        #expect(background(focused) == NSColor.selectedTextBackgroundColor)
+        #expect(background(KeyCaptureView.value(key: "x", capturing: false, conflict: false, font: font)) == nil)
+        #expect(KeyCaptureView.value(key: nil, capturing: true, conflict: false, font: font).length == 0)
+        // Red stays red when selected.
+        let red = KeyCaptureView.value(key: "x", capturing: true, conflict: true, font: font)
+        #expect(red.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == NSColor.systemRed)
     }
 
     // MARK: Writing
