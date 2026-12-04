@@ -158,6 +158,11 @@ pub mod method {
     /// as it is: the mode ⇧⌘T converted a draft to becomes the mode of the
     /// next mails (`ConfigSetComposeFormatParams`, `edition.md`, section 3).
     pub const CONFIG_SET_COMPOSE_FORMAT: &str = "config_set_compose_format";
+    /// Settings > Folders: writes the names and the order of the folders
+    /// and of the screens in `config.toml`, and their keys in `[menu.goto]`
+    /// of `keymap.toml`, the rest of both files kept as it is
+    /// (`FoldersSetParams`, `configuration.md`, "Folder names").
+    pub const FOLDERS_SET: &str = "folders_set";
     /// Changes the display order of the accounts (account picker, sidebar).
     pub const SET_ACCOUNT_ORDER: &str = "set_account_order";
     /// Saves the IMAP password of an account in the Keychain, for the
@@ -528,6 +533,11 @@ pub mod reason {
         /// `config_set_theme` could not write `config.toml`: the file is
         /// refused as it is, or cannot be written.
         CONFIG_NOT_WRITTEN = "config_not_written": "config.toml was not changed: {detail}";
+        /// `folders_set` could not write `config.toml` or `keymap.toml`: a
+        /// file is refused as it is, the change would make it invalid (two
+        /// folders with the same name), or it cannot be written. Neither
+        /// file is changed then, unless the second one could not be written.
+        FOLDERS_NOT_WRITTEN = "folders_not_written": "the folders were not changed: {detail}";
         /// `config_set_compose_format` with a mode the editor does not have.
         COMPOSE_FORMAT_UNKNOWN = "compose_format_unknown": "no mode {format}: text or html";
         /// An empty password given.
@@ -3791,6 +3801,38 @@ pub struct ThemeEntry {
 pub struct ConfigSetThemeParams {
     /// The name of a theme `theme_list` gives.
     pub name: String,
+}
+
+/// Parameters of `folders_set` (`configuration.md`, "Folder names" and
+/// "Folder order"; `keymap.md`, "Folder keys"). What is left out is not
+/// changed; Settings > Folders sends its whole state at each change, and
+/// the core writes only what differs from the files.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FoldersSetParams {
+    /// The name of each folder, virtual folder or screen, by id (`waiting`,
+    /// `all_mail`, `history`); `null`, an empty name or the English name
+    /// go back to the English name.
+    #[serde(default)]
+    pub names: BTreeMap<String, Option<String>>,
+    /// The key of each folder or screen in the menu `;`, by id: one
+    /// character, without ctrl, alt or cmd; `null` or the default key go
+    /// back to the default key. The menu `m` and Quarantine follow.
+    #[serde(default)]
+    pub keys: BTreeMap<String, Option<String>>,
+    /// The order of the folders, `"|"` between blocks.
+    #[serde(default)]
+    pub folders: Option<Vec<String>>,
+    /// The order of the screens, `"|"` between blocks.
+    #[serde(default)]
+    pub screens: Option<Vec<String>>,
+}
+
+/// Result of `folders_set`: which files changed. The changes arrive as
+/// usual, `ConfigChanged` and `KeymapChanged`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FoldersSetResult {
+    pub config_written: bool,
+    pub keymap_written: bool,
 }
 
 /// Parameters of `config_set_compose_format`.

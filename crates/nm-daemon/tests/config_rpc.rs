@@ -363,3 +363,53 @@ fn a_password_saved_by_the_cli_goes_to_the_keychain() {
     assert!(history.contains("set_password"), "{history}");
     assert!(!history.contains("nicemailer\""), "the password is not in the history");
 }
+
+/// Settings > Folders (`folders_set`, `configuration.md`, "Folder names"):
+/// names and order in `config.toml`, keys in `keymap.toml`, applied at once;
+/// a refusal changes neither file.
+#[test]
+fn folders_set_writes_both_files_and_applies_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = start(dir.path());
+    let mut c = Client::connect(dir.path());
+    c.call("subscribe", json!({})).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let r = c
+        .call(
+            "folders_set",
+            json!({
+                "names": {"waiting": "Pending", "history": "Journal", "inbox": null},
+                "keys": {"todo": "f", "junk": null},
+                "folders": ["todo", "inbox", "|", "archive"],
+            }),
+        )
+        .unwrap();
+    assert_eq!((r["config_written"].clone(), r["keymap_written"].clone()), (json!(true), json!(true)), "{r}");
+    let status = c.call("config_status", json!({})).unwrap();
+    assert_eq!(status["folder_names"]["waiting"], "Pending");
+    assert_eq!(status["folder_names"]["history"], "Journal");
+    assert_eq!(status["folder_order"]["folders"][0], "todo");
+    // The key of Todo in `;`, in `m` and nowhere else.
+    let keymap = c.call("keymap_get", json!({})).unwrap();
+    let rows = |menu: &str| -> Vec<(String, String)> {
+        let m = keymap["menus"].as_array().unwrap().iter().find(|m| m["name"] == menu).unwrap().clone();
+        m["entries"].as_array().unwrap().iter().map(|e| (e["key"].as_str().unwrap().into(), e["action"].as_str().unwrap().into())).collect()
+    };
+    assert!(rows("goto").contains(&("f".into(), "goto.todo".into())));
+    assert!(rows("move").contains(&("f".into(), "move.todo".into())));
+    assert!(!rows("move").iter().any(|(k, _)| k == "t"));
+
+    // The same state again writes nothing.
+    let r = c.call("folders_set", json!({"names": {"waiting": "Pending"}, "keys": {"todo": "f"}})).unwrap();
+    assert_eq!((r["config_written"].clone(), r["keymap_written"].clone()), (json!(false), json!(false)), "{r}");
+
+    // A clash: neither file changes, the reason says why.
+    let config = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    let keymap = std::fs::read_to_string(dir.path().join("keymap.toml")).unwrap();
+    let e = c.call("folders_set", json!({"names": {"archive": "Pending"}, "keys": {"todo": "g"}})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "folders_not_written", "{e}");
+    assert_eq!(std::fs::read_to_string(dir.path().join("config.toml")).unwrap(), config);
+    assert_eq!(std::fs::read_to_string(dir.path().join("keymap.toml")).unwrap(), keymap);
+    let e = c.call("folders_set", json!({"keys": {"todo": "ctrl-x"}})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "folders_not_written", "{e}");
+}
