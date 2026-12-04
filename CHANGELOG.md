@@ -16,10 +16,12 @@ How to write it:
 
 ### Changed
 
+- **Accounts:** While a new account is first synchronized, its empty Inbox says what it waits for instead of "No mail": the old mail being moved to Archive on the server, then the mail being imported, with how far each has gone (the status bar says the moving too).
 - **Help:** The list of keys (`?`) starts with the menus of the bar, in the bar's order (`@` `;` `f` `v` `m` `s` `a` `?`): the keys the others depend on, together at the top.
 
 ### Fixed
 
+- **Accounts:** The first account added to NiceMailer shows its Inbox at once: the list no longer stays empty, with no folder chosen, while the status bar says the mail is coming in.
 - **Sending:** The mail you reply to is marked read when your reply leaves, here and on the server: it no longer stays unread when you pressed `r` right after opening it.
 
 ## 0.3.3 — 2026-12-03

@@ -1350,6 +1350,13 @@ final class AppModel {
                 accountErrorEvent(e.params)
             } else {
                 Task { await loadAccountAlerts() }
+                // An account added has its folders already (`add_account`
+                // writes them), but no `FolderChanged` until its first
+                // mails come in, which may take minutes (an Inbox waiting
+                // for the archiving of its old mail): the folder column
+                // shows them now, and the Inbox of a first account is
+                // chosen at once.
+                scheduleRefresh(full: false)
             }
             return
         case "DraftSent", "SendFailed", "SendPartial":
@@ -1476,12 +1483,20 @@ final class AppModel {
             dirtyFolders = []; dirtyThreads = []; refreshFull = false; unannouncedFolders = []
             // Counters are cheap to reload: always refresh the sidebar.
             await reloadFolders()
+            // The folders of a first account have just appeared (the app
+            // was launched without any): nothing was selected, so no list
+            // would ever load, and the Inbox stayed empty while the status
+            // bar said the mail was being imported. The Inbox is chosen
+            // now, as at launch; its `didSet` loads the list, so the reload
+            // below is skipped.
+            let chosen = nothingListed && !self.folders.isEmpty
+            if chosen { selectFirstList() }
             // The open thread first: the list refresh reads its new state to
             // keep it in place if it no longer matches (`keepingSelected`).
             if let open = openThread?.id, full || threads.contains(open) {
                 await loadOpenThread(markSeen: false)
             }
-            if !listedFolderIds.isEmpty, full || !folders.isDisjoint(with: listedFolderIds) {
+            if !chosen, !listedFolderIds.isEmpty, full || !folders.isDisjoint(with: listedFolderIds) {
                 // Only the conversations that changed when the core named
                 // them all (every listed folder announced), else the whole
                 // list, which is always right.
@@ -1507,18 +1522,33 @@ final class AppModel {
     /// first time).
     func reloadAll() async {
         await reloadFolders()
-        if selectedFolderId == nil && unifiedRole == nil && everything == nil {
-            if startUnified && hasSeveralAccounts {
-                selectUnified("inbox")
-            } else {
-                // Setting the selection triggers `didSet`, which loads the list.
-                selectedFolderId = folders.first { $0.role == "inbox" }?.id ?? folders.first?.id
-            }
+        if nothingListed {
+            selectFirstList()
             // No folder at all (no account yet): no list will load, and
             // the launch is over all the same; the list says "No mail".
             if listedFolderIds.isEmpty && listFilter == nil { firstListShown() }
         } else {
             await reloadThreads(keepDepth: true)
+        }
+    }
+
+    /// Nothing is chosen to be listed: no folder, no unified view, no
+    /// "Everything", no tag, group or contact list. The state of a first
+    /// launch without any account.
+    var nothingListed: Bool {
+        selectedFolderId == nil && unifiedRole == nil && everything == nil && listFilter == nil
+    }
+
+    /// Chooses the list shown when nothing is: the Inbox (the unified one
+    /// at launch when `startUnified` asks for it and there are several
+    /// accounts), else the first folder. Does nothing when there is no
+    /// folder yet. Setting the selection triggers `didSet`, which loads the
+    /// list.
+    func selectFirstList() {
+        if startUnified && hasSeveralAccounts {
+            selectUnified("inbox")
+        } else {
+            selectedFolderId = folders.first { $0.role == "inbox" }?.id ?? folders.first?.id
         }
     }
 

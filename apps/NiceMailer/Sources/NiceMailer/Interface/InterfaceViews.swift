@@ -2006,8 +2006,25 @@ private struct ThreadRows: View {
                         // During the launch, what is happening (the core
                         // starting, the list loading) rather than "No
                         // mail", which an empty list would otherwise say
-                        // of a full mailbox.
-                        Text(model.startupPhase.message ?? L("No mail")).foregroundStyle(Palette.muted)
+                        // of a full mailbox. Then, while a first
+                        // synchronization fills the folders, how far it is
+                        // (`AppModel.emptyListText`).
+                        if let starting = model.startupPhase.message {
+                            Text(starting).foregroundStyle(Palette.muted)
+                        } else if let waiting = model.emptyListText {
+                            VStack(spacing: 6) {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text(waiting.title)
+                                }
+                                if let detail = waiting.detail { Text(detail) }
+                            }
+                            .foregroundStyle(Palette.muted)
+                            .multilineTextAlignment(.center)
+                            .padding(24)
+                        } else {
+                            Text(L("No mail")).foregroundStyle(Palette.muted)
+                        }
                     }
                 }
             }

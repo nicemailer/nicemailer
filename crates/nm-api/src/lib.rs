@@ -1062,9 +1062,13 @@ pub enum Event {
     /// turns into a notification. Not sent for the first synchronization
     /// of a folder, whose every mail would be "new".
     MessageArrived { message_id: i64, folder_id: i64 },
-    /// Progress of a synchronization: `done` of `total` (messages whose
-    /// headers or bodies are fetched). Transient: without sequence number,
-    /// never replayed (`evenements.md`), at most a few per second.
+    /// Progress of a synchronization: `done` of `total` messages, by
+    /// `stage`: `headers` (of the folder `folder_id`), `bodies` (of the
+    /// account, `folder_id` null), or `archiving` (the old mail of the
+    /// Inbox moved to Archive on the server at the initial import, before
+    /// the Inbox is synchronized; `folder_id` null). Transient: without
+    /// sequence number, never replayed (`evenements.md`), at most a few per
+    /// second.
     SyncProgress { account_id: i64, folder_id: Option<i64>, stage: String, done: u64, total: u64 },
     /// The server refused for good a change made in NiceMailer (`kind`:
     /// `move`, `set_flags`): it was undone locally, with the later changes
@@ -1953,6 +1957,15 @@ pub struct FolderView {
     /// `"imap"`, or `"archive"` for an account created by an mbox import,
     /// which never has a server.
     pub account_kind: String,
+    /// A folder of an IMAP account not synchronized completely yet
+    /// (`folder.date_last_sync` empty): an account just added, an Inbox
+    /// waiting for the archiving of its old mail, a folder fetched again
+    /// after its `UIDVALIDITY` changed. A client says so rather than "No
+    /// mail" while its list is empty (`docs/sync.md`, "Progress").
+    /// Rust note: `#[serde(default)]` reads a missing key as `false`, so a
+    /// client built against an older core still decodes the answer.
+    #[serde(default)]
+    pub first_sync_pending: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

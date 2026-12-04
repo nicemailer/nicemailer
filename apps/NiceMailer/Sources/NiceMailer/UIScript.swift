@@ -552,6 +552,39 @@ private final class Runner {
             // sign-in in the Preferences), then handled as the stream would.
             (model.core as? CoreClient)?.notifyWaiters(ev)
             model.handle(ev)
+        case "cli":
+            // The real CLI of the scenario (`NICEMAILER_CLI`) on the
+            // scenario's core, while the app runs: what another client
+            // does meanwhile, such as an account added. A word starting
+            // with `fixtures/` names a file of `UITests/fixtures`. Waits
+            // for the CLI to end; its failure fails the line.
+            guard let cli = DevEnvironment.value("NICEMAILER_CLI") else {
+                fail(lineNumber, line, "no NICEMAILER_CLI")
+                return
+            }
+            let fixtures = URL(fileURLWithPath: UIScript.path ?? "").deletingLastPathComponent().appendingPathComponent("fixtures")
+            let args = arg.split(separator: " ").map { w in
+                w.hasPrefix("fixtures/") ? fixtures.appendingPathComponent(String(w.dropFirst("fixtures/".count))).path : String(w)
+            }
+            // Swift note: `Process` runs another program; waited for on a
+            // queue of its own, through a continuation, so that the main
+            // actor keeps drawing the app meanwhile.
+            let status: Int32 = await withCheckedContinuation { cont in
+                DispatchQueue.global().async {
+                    let p = Process()
+                    p.executableURL = URL(fileURLWithPath: cli)
+                    p.arguments = args
+                    p.standardOutput = FileHandle.nullDevice
+                    do {
+                        try p.run()
+                        p.waitUntilExit()
+                        cont.resume(returning: p.terminationStatus)
+                    } catch {
+                        cont.resume(returning: -1)
+                    }
+                }
+            }
+            if status != 0 { fail(lineNumber, line, "the CLI ended with \(status)") }
         case "mailbox":
             // "Change Mailbox…" with this folder, as the panel would give
             // it: a path relative to the scenario's data directory
@@ -1205,6 +1238,15 @@ private final class Runner {
             // What the status bar says of the synchronization in progress,
             // empty when there is none (`AppModel+Sync.swift`).
             "sync_line": m.syncLine ?? "",
+            // What the empty list says: "No mail", the launch, or how far a
+            // first synchronization is (`AppModel.emptyListText`), title
+            // and detail separated by " | "; empty while the list has rows.
+            "list_empty": {
+                guard m.threads.isEmpty else { return "" }
+                if let starting = m.startupPhase.message { return starting }
+                guard let w = m.emptyListText else { return L("No mail") }
+                return w.detail.map { w.title + " | " + $0 } ?? w.title
+            }(),
             "account_alert": m.accountAlertLine ?? "",
             // The keys of the folders in the folder column (`;` menu), as
             // `i Inbox, t Todo…`.

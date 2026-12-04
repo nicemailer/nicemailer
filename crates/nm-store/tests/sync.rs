@@ -295,6 +295,54 @@ fn arrivals_advance_uidnext_and_announce_only_after_the_first_sync() {
     assert_eq!(known.iter().map(|k| k.uid).collect::<Vec<_>>(), [1, 5, 6]);
 }
 
+/// `list_folders` says which folders of an IMAP account wait for their
+/// first complete synchronization, so that the app says so rather than
+/// "No mail": every role folder of a new account, until its first pass
+/// ends; again after its `UIDVALIDITY` changed. Never a folder without
+/// role (never synchronized), nor an archive account's (no server).
+#[test]
+fn list_folders_says_which_folders_wait_for_their_first_synchronization() {
+    let (mut s, acc) = store();
+    s.sync_folder_list(acc, &standard()).unwrap();
+    let pending = |s: &Store| -> Vec<(String, bool)> {
+        let mut v: Vec<(String, bool)> = s
+            .list_folders()
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.account_id == acc)
+            .map(|f| (f.name, f.first_sync_pending))
+            .collect();
+        v.sort();
+        v
+    };
+    let before = pending(&s);
+    assert!(before.iter().filter(|(n, _)| n != "Clients").all(|(_, p)| *p), "{before:?}");
+    assert!(before.iter().any(|(n, p)| n == "Clients" && !p), "no role, never synchronized: {before:?}");
+
+    let inbox = folder_id(&s, "INBOX");
+    let state = FolderState { uidvalidity: 1, uidnext: Some(1), highestmodseq: None };
+    s.finish_folder(inbox, &[], &BTreeSet::new(), state, false).unwrap();
+    let inbox_name = s.list_folders().unwrap().into_iter().find(|f| f.id == inbox).unwrap().name;
+    assert!(pending(&s).iter().any(|(n, p)| *n == inbox_name && !p), "the Inbox synchronized");
+    assert!(pending(&s).iter().filter(|(n, _)| *n != inbox_name && n != "Clients").all(|(_, p)| *p));
+
+    // Its UIDVALIDITY changed: fetched again from the start.
+    s.purge_folder(inbox, 7).unwrap();
+    assert!(pending(&s).iter().any(|(n, p)| *n == inbox_name && *p));
+
+    // An archive account is never synchronized.
+    s.conn()
+        .execute("INSERT INTO account (config_key, kind, created_by, modified_by) VALUES ('old', 'archive', 'core', 'core')", [])
+        .unwrap();
+    let old = s.conn().last_insert_rowid();
+    s.conn()
+        .execute("INSERT INTO folder (account_id, path, role, created_by, modified_by) VALUES (?1, 'Inbox', 'inbox', 'core', 'core')", [old])
+        .unwrap();
+    let archive = s.list_folders().unwrap().into_iter().filter(|f| f.account_id == old).collect::<Vec<_>>();
+    assert_eq!(archive.len(), 1);
+    assert!(!archive[0].first_sync_pending);
+}
+
 #[test]
 fn a_new_uidvalidity_purges_the_folder() {
     let (mut s, _, inbox, _, _) = with_one_mail();

@@ -45,6 +45,13 @@ struct FolderView: Decodable, Identifiable, Hashable {
     let accountName: String
     /// "imap", or "archive" for an account created by an mbox import.
     let accountKind: String
+    /// A folder of an IMAP account not synchronized completely yet: an
+    /// account just added, an Inbox waiting for the archiving of its old
+    /// mail. Its empty list says so rather than "No mail"
+    /// (`AppModel.emptyListText`). Optional so that a core that does not
+    /// send it (an older one, the fake core of the tests) still decodes:
+    /// missing reads as not pending.
+    let firstSyncPending: Bool?
 }
 
 struct FolderList: Decodable {

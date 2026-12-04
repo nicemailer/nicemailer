@@ -167,7 +167,8 @@ impl Store {
         // (`synchronisation-configuration.md`); it is technical and hidden.
         let mut stmt = self.conn.prepare_cached(
             "SELECT f.id, f.role, f.path, f.total_count, f.unread_count,
-                    a.id, a.config_key, a.kind, a.position
+                    a.id, a.config_key, a.kind, a.position,
+                    a.kind = 'imap' AND f.role IS NOT NULL AND f.date_last_sync IS NULL
                FROM folder f JOIN account a ON a.id = f.account_id
               WHERE f.subscribed = 1 AND (f.role IS NULL OR f.role <> 'config')",
         )?;
@@ -192,6 +193,10 @@ impl Store {
                     account_id: r.get(5)?,
                     account_name: r.get(6)?,
                     account_kind: r.get(7)?,
+                    // Only the role folders of an IMAP account are
+                    // synchronized: an archive (mbox import) and a folder
+                    // without role never have a `date_last_sync`.
+                    first_sync_pending: r.get(9)?,
                 }))
             })?
             .collect::<std::result::Result<Vec<(i64, FolderView)>, _>>()?;

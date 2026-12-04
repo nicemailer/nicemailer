@@ -1267,6 +1267,7 @@ mod tests {
             account_id,
             account_name: format!("a{account_id}"),
             account_kind: "imap".into(),
+            first_sync_pending: false,
         }
     }
 
