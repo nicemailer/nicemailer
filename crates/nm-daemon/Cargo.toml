@@ -28,6 +28,9 @@ libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# Builds the messages of the configuration sync that the tests put on the
+# server themselves (`tests/config_sync_rpc.rs`).
+nm-sync.workspace = true
 # The MCP server, run in the tests against this core (`tests/mcp_proxy.rs`).
 nm-mcp = { path = "../nm-mcp" }
 # Builds the DOCX attached to the mails of the MCP tests.

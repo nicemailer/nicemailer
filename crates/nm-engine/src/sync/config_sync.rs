@@ -1,0 +1,725 @@
+//! The configuration sync between Macs, on the server side
+//! (`synchronisation-configuration.md`, section 7): the folder
+//! `nicemailer-sync` is read, the local changes are written to it as
+//! updates, and the updates are compacted into a stock.
+//!
+//! # Where it runs
+//!
+//! On the **work connection** of the account (`account.rs`), between two
+//! passes: a read is one `STATUS` when nothing changed, and an update is a
+//! single small `APPEND`. The worker wakes for it at the earliest of
+//! [`ConfigSync::until_due`]: the next read (`config_sync.poll_interval_secs`),
+//! the send of the outbox, a compaction. Such a wake runs no pass of the
+//! mail.
+//!
+//! # What lives where
+//!
+//! - The format, the merge and the checks: `nm-sync`, no network, no
+//!   database.
+//! - The outbox, the application of received entries, the authors and the
+//!   state of the reads: `nm-store` (`config_sync.rs`).
+//! - Here: the IMAP commands and their order, so that a connection cut at
+//!   any point loses nothing (each step is safe to repeat, section 5).
+//!
+//! # The send
+//!
+//! The spec put the send in the spool, as an action `push_config`. The
+//! outbox already is a persistent queue, one per account, that holds every
+//! change until it is sent: a spool action on top would be a second queue
+//! to keep in step with the first. The send runs from the outbox alone,
+//! with the same guarantees: an entry leaves the outbox only once its
+//! update is on the server and its date checked.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use nm_api::Event;
+use nm_proto::imap::{FetchItems, ImapError, MailboxName, MailboxStatus, Namespace, Session, StoreOp, UidSet, Uids};
+use nm_store::ChangeSet;
+use nm_store::config_sync::{OutboxRow, SyncState};
+use nm_sync::check::{self, Reason};
+use nm_sync::merge::merge;
+use nm_sync::message::{self, Unreadable};
+use nm_sync::split::split;
+use nm_sync::{Document, Kind, Subject};
+use serde_json::{Value, json};
+
+use super::pass::PassError;
+use super::{SyncHost, clock, read, unix_now, write};
+use crate::config::ConfigSyncSettings;
+
+/// The name of the folder, at the top of the personal namespace (section 4,
+/// "Le dossier").
+pub(crate) const FOLDER: &str = "nicemailer-sync";
+
+/// The longest the send at the stop of the core may take: the core does
+/// not wait longer to stop for a slow server (plan, question 3).
+pub(crate) const FLUSH_MAX: Duration = Duration::from_secs(5);
+
+/// The random wait before a compaction: two Macs that read the same folder
+/// at the same time rarely compact together (section 7, "Compaction").
+const COMPACT_JITTER_SECS: u64 = 60;
+
+/// The date written in a subject: now, by this Mac's clock. Tests only:
+/// `NICEMAILER_TEST_CLOCK_AHEAD=<seconds>` puts it that far ahead, as a Mac
+/// whose clock is wrong would (section 5, "Mac en avance").
+fn created_now() -> i64 {
+    let ahead = std::env::var("NICEMAILER_TEST_CLOCK_AHEAD").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    unix_now() + ahead
+}
+
+/// The random wait before a compaction. Tests only:
+/// `NICEMAILER_TEST_COMPACT_AT_ONCE` makes it zero.
+fn compaction_wait() -> Duration {
+    if std::env::var_os("NICEMAILER_TEST_COMPACT_AT_ONCE").is_some() {
+        return Duration::ZERO;
+    }
+    Duration::from_secs(rand::random_range(0..=COMPACT_JITTER_SECS))
+}
+
+/// The problems recorded in `config_sync_state.problem`, shown by the app.
+pub(crate) mod problem {
+    /// The folder is gone from the server: stopped for this account.
+    pub const FOLDER_GONE: &str = "folder_gone";
+    /// The server's clock is behind this Mac's: updates are refused.
+    pub const CLOCK_AHEAD: &str = "clock_ahead";
+    /// A message of a newer format: no compaction until an update.
+    pub const FORMAT_NEWER: &str = "format_newer";
+    /// The stock would pass its size limit: no compaction.
+    pub const STOCK_TOO_BIG: &str = "stock_too_big";
+}
+
+/// One message of the folder, from its header alone.
+struct Listed {
+    uid: u32,
+    internal_date: i64,
+    size: u32,
+    /// Ours and readable, or why not.
+    header: Result<(Subject, u32), Unreadable>,
+}
+
+/// What a listing of the folder learnt, kept in `config_sync_state.status`
+/// with the `STATUS`: a read whose `STATUS` did not change still knows
+/// whether a compaction is due.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Seen {
+    updates: u64,
+    oldest_update: Option<i64>,
+    newer_format: bool,
+}
+
+/// The sync of one account, held by its work connection.
+pub(crate) struct ConfigSync {
+    key: String,
+    account_id: i64,
+    author: String,
+    settings: ConfigSyncSettings,
+    /// On the continuous clock (`clock::now`): when the folder was last
+    /// read; `None`: never by this worker.
+    last_read: Option<Duration>,
+    /// When a compaction is due, after its random wait.
+    compact_at: Option<Duration>,
+    /// The folder was given the role `config` by this worker.
+    marked: bool,
+    /// Stopped until the account's settings change: folder gone.
+    stopped: bool,
+}
+
+impl ConfigSync {
+    /// The sync of the account, if its settings turn it on. Off, a sync
+    /// left from before is turned off in the database (section 7,
+    /// "Désactivation"): its outbox and pending entries go.
+    pub(crate) fn start(host: &dyn SyncHost, key: &str, account_id: i64, cfg: &crate::config::AccountConfig, settings: &ConfigSyncSettings) -> Option<ConfigSync> {
+        let author = cfg.config_sync_author.clone().filter(|_| cfg.config_sync && !cfg.read_only);
+        let Some(author) = author else {
+            if cfg.config_sync && cfg.read_only {
+                eprintln!("config sync {key}: the account is read-only, its settings are not shared");
+            }
+            let on = read(host, |st| st.config_sync_state(account_id)).ok().flatten().is_some();
+            if on {
+                let r = write(host, |st| Ok((st.config_sync_disable(account_id)?, ChangeSet { accounts: [account_id].into(), ..ChangeSet::default() })));
+                if let Err(e) = r {
+                    eprintln!("config sync {key}: cannot turn it off: {e}");
+                }
+            }
+            return None;
+        };
+        Some(ConfigSync {
+            key: key.to_string(),
+            account_id,
+            author,
+            settings: settings.clone(),
+            last_read: None,
+            compact_at: None,
+            marked: false,
+            stopped: false,
+        })
+    }
+
+    /// How long until the next thing to do: a read, the send of the
+    /// outbox, a compaction. Zero when one is due.
+    pub(crate) fn until_due(&self, host: &dyn SyncHost) -> Duration {
+        if self.stopped {
+            return Duration::MAX;
+        }
+        let now = clock::now();
+        let poll = Duration::from_secs(self.settings.poll_interval_secs);
+        let mut until = self.last_read.map_or(Duration::ZERO, |t| (t + poll).saturating_sub(now));
+        if let Some(at) = self.compact_at {
+            until = until.min(at.saturating_sub(now));
+        }
+        if let Some(due) = self.push_due(host) {
+            until = until.min(Duration::from_secs(due.saturating_sub(unix_now()).max(0) as u64));
+        }
+        until
+    }
+
+    /// When the outbox is to be sent, in Unix seconds: `push_delay_secs`
+    /// after the last change, at the latest `push_max_delay_secs` after
+    /// the first (section 7, "Écriture des updates"). `None`: empty.
+    fn push_due(&self, host: &dyn SyncHost) -> Option<i64> {
+        let o = read(host, |st| st.config_sync_outbox_status(self.account_id)).ok()?;
+        if o.count == 0 {
+            return None;
+        }
+        // The dates of the outbox are those of the changes, by this Mac's
+        // clock, and may be ahead of it by a second per change in a burst
+        // (`max(now, previous + 1)`): never later than the max delay.
+        let quiet = o.last.unwrap_or(0).saturating_add(self.settings.push_delay_secs as i64);
+        let latest = o.first.unwrap_or(0).saturating_add(self.settings.push_max_delay_secs as i64);
+        Some(quiet.min(latest).min(unix_now() + self.settings.push_max_delay_secs as i64))
+    }
+
+    /// Does what is due. `force`: `sync_now`, everything now (a read
+    /// whatever the `STATUS`, the outbox whatever its timers). `after_pass`:
+    /// the mail was just synchronized, the entries waiting for a
+    /// conversation or a folder are tried again.
+    pub(crate) async fn tick(&mut self, s: &mut Session, host: &dyn SyncHost, namespace: Option<&Namespace>, force: bool, after_pass: bool) -> Result<(), PassError> {
+        if self.stopped {
+            return Ok(());
+        }
+        if after_pass {
+            self.apply_pending(host)?;
+        }
+        let now = clock::now();
+        let poll = Duration::from_secs(self.settings.poll_interval_secs);
+        let read_due = force || self.last_read.is_none_or(|t| now >= t + poll);
+        let push_due = self.push_due(host).is_some_and(|due| force || due <= unix_now());
+        let compact_due = self.compact_at.is_some_and(|t| now >= t);
+        if !(read_due || push_due || compact_due) {
+            return Ok(());
+        }
+        // Activation (section 7): the state row, and the user's past
+        // choices in the outbox, for the first stock.
+        let state = match read(host, |st| st.config_sync_state(self.account_id))? {
+            Some(st) => st,
+            None => {
+                write(host, |st| Ok((st.config_sync_enable(self.account_id)?, ChangeSet::default())))?;
+                read(host, |st| st.config_sync_state(self.account_id))?.unwrap_or_default()
+            }
+        };
+        let path = self.folder_path(host, namespace)?;
+        let first = state.uidvalidity.is_none();
+        let Some(status) = self.status_or_create(s, host, &path, first).await? else { return Ok(()) };
+        if !self.marked {
+            // Its role hides it from the folder lists: announced.
+            let delimiter = namespace.and_then(|n| n.delimiter).map(String::from);
+            write(host, |st| Ok(((), st.config_sync_folder(self.account_id, &path, delimiter.as_deref())?)))?;
+            self.marked = true;
+        }
+        let mut seen = None;
+        if read_due || first {
+            seen = Some(self.read(s, host, &path, &state, &status, force).await?);
+            self.last_read = Some(clock::now());
+        }
+        if first {
+            // The first write of a mailbox is a stock, whatever the number
+            // of local entries (section 7, "Activation").
+            self.compact(s, host, &path, true).await?;
+            return Ok(());
+        }
+        if let Some(seen) = seen {
+            self.plan_compaction(seen);
+        }
+        if push_due {
+            self.push(s, host, &path).await?;
+        }
+        if self.compact_at.is_some_and(|t| clock::now() >= t) {
+            self.compact_at = None;
+            self.compact(s, host, &path, false).await?;
+        }
+        Ok(())
+    }
+
+    /// The send at the stop of the core: what waits in the outbox goes
+    /// now, within [`FLUSH_MAX`], so that a change made just before
+    /// quitting reaches the other Macs without waiting for the next start.
+    pub(crate) async fn flush(&mut self, s: &mut Session, host: &dyn SyncHost, namespace: Option<&Namespace>) {
+        if self.stopped || self.push_due(host).is_none() {
+            return;
+        }
+        let r = tokio::time::timeout(FLUSH_MAX, async {
+            let path = self.folder_path(host, namespace)?;
+            if read(host, |st| st.config_sync_state(self.account_id))?.and_then(|st| st.uidvalidity).is_none() {
+                // Never read: the activation, not a flush, writes first.
+                return Ok(());
+            }
+            self.push(s, host, &path).await
+        })
+        .await;
+        match r {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => eprintln!("config sync {}: send at stop: {e}", self.key),
+            Err(_) => eprintln!("config sync {}: send at stop: no answer within {} s, sent at the next start", self.key, FLUSH_MAX.as_secs()),
+        }
+    }
+
+    fn apply_pending(&self, host: &dyn SyncHost) -> Result<(), PassError> {
+        let applied = write(host, |st| {
+            let mut a = st.apply_config_sync_pending(self.account_id)?;
+            let changes = std::mem::take(&mut a.changes);
+            Ok((a, changes))
+        })?;
+        if applied.applied > 0 {
+            eprintln!("config sync {}: {} waiting entries applied", self.key, applied.applied);
+        }
+        Ok(())
+    }
+
+    /// The folder's path: the one with the role `config`, or
+    /// `nicemailer-sync` under the prefix of the personal namespace.
+    fn folder_path(&self, host: &dyn SyncHost, namespace: Option<&Namespace>) -> Result<String, PassError> {
+        if let Some(p) = read(host, |st| st.config_sync_folder_path(self.account_id))? {
+            return Ok(p);
+        }
+        Ok(format!("{}{FOLDER}", namespace.map(|n| n.prefix.as_str()).unwrap_or("")))
+    }
+
+    /// `STATUS` of the folder. A folder missing is created at the
+    /// activation only (`first`); later, it means someone deleted it to
+    /// stop the sync on every Mac: this worker stops, without creating it
+    /// again (section 7, "Désactivation").
+    async fn status_or_create(&mut self, s: &mut Session, host: &dyn SyncHost, path: &str, first: bool) -> Result<Option<MailboxStatus>, PassError> {
+        let name = MailboxName::new(path);
+        match s.status(&name).await {
+            Ok(st) => Ok(Some(st)),
+            Err(e) if e.is_fatal() => Err(e.into()),
+            Err(ImapError::No { .. }) if first => {
+                match s.create(&name).await {
+                    Ok(()) => eprintln!("config sync {}: folder {path} created", self.key),
+                    Err(e) if e.is_fatal() => return Err(e.into()),
+                    // Created by another Mac in the meantime: fine.
+                    Err(ImapError::No { .. }) => {}
+                    Err(e) => return Err(e.into()),
+                }
+                Ok(Some(s.status(&name).await?))
+            }
+            Err(ImapError::No { .. }) => {
+                eprintln!("config sync {}: folder {path} gone from the server: the sync of this account stops", self.key);
+                self.set_problem(host, Some(problem::FOLDER_GONE))?;
+                self.stopped = true;
+                Ok(None)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn set_problem(&self, host: &dyn SyncHost, p: Option<&str>) -> Result<(), PassError> {
+        let account = self.account_id;
+        write(host, |st| {
+            let changed = st.config_sync_set_problem(account, p)?;
+            let mut c = ChangeSet::default();
+            if changed {
+                c.accounts.insert(account);
+            }
+            Ok(((), c))
+        })?;
+        Ok(())
+    }
+
+    /// The headers of every message of the selected folder.
+    async fn list(s: &mut Session, messages: u32) -> Result<Vec<Listed>, ImapError> {
+        if messages == 0 {
+            // `UID FETCH 1:*` on an empty folder is an error on some
+            // servers.
+            return Ok(Vec::new());
+        }
+        let items = FetchItems { internal_date: true, size: true, header: true, ..FetchItems::default() };
+        let got = s.uid_fetch(&Uids::From(1), &items).await?;
+        Ok(got
+            .into_iter()
+            .filter_map(|f| {
+                Some(Listed {
+                    uid: f.uid?,
+                    internal_date: f.internal_date.unwrap_or(0),
+                    size: f.size.unwrap_or(0),
+                    header: f.header.as_deref().map_or(Err(Unreadable::NotMime), message::read_header),
+                })
+            })
+            .collect())
+    }
+
+    /// Downloads and reads one message; `None` when it vanished.
+    async fn fetch(s: &mut Session, l: &Listed) -> Result<Option<Result<message::Message, Unreadable>>, ImapError> {
+        if l.size as usize > message::MAX_MESSAGE_BYTES {
+            return Ok(Some(Err(Unreadable::TooBig)));
+        }
+        let mut raw = Vec::with_capacity(l.size as usize);
+        let got = s
+            .fetch_body(l.uid, l.size.max(1), &mut |chunk: &[u8]| {
+                if raw.len() + chunk.len() > message::MAX_MESSAGE_BYTES {
+                    return Err(());
+                }
+                raw.extend_from_slice(chunk);
+                Ok(())
+            })
+            .await?;
+        Ok(match got {
+            Ok(None) => None,
+            Ok(Some(_)) => Some(message::read(&raw)),
+            Err(()) => Some(Err(Unreadable::TooBig)),
+        })
+    }
+
+    /// The read (section 7, "Lecture"): the messages never applied are
+    /// downloaded, checked one by one, merged, and applied in one
+    /// transaction.
+    async fn read(&mut self, s: &mut Session, host: &dyn SyncHost, path: &str, state: &SyncState, status: &MailboxStatus, force: bool) -> Result<Seen, PassError> {
+        let uidvalidity = status.uid_validity.unwrap_or(0);
+        let same_folder = state.uidvalidity == Some(uidvalidity);
+        let saved = state.status.as_ref();
+        let unchanged = same_folder
+            && saved.is_some_and(|v| {
+                v["uidnext"] == json!(status.uid_next) && v["messages"] == json!(status.messages) && v["highestmodseq"] == json!(status.highest_modseq)
+            });
+        if unchanged && !force {
+            return Ok(seen_of(saved));
+        }
+        s.examine(&MailboxName::new(path), None).await?;
+        let listed = Self::list(s, status.messages.unwrap_or(1)).await?;
+        // A new UIDVALIDITY: the UIDs mean other messages, all are read
+        // again, which is harmless (section 5).
+        let applied: BTreeSet<u32> = if same_folder { state.applied.iter().copied().collect() } else { BTreeSet::new() };
+        let mut now_applied: Vec<u32> = Vec::new();
+        let mut incoming = Document::new();
+        let mut seen = Seen::default();
+        for l in &listed {
+            match &l.header {
+                Ok((subject, format)) => {
+                    if subject.kind == Kind::Update {
+                        seen.updates += 1;
+                        seen.oldest_update = Some(seen.oldest_update.map_or(l.internal_date, |o| o.min(l.internal_date)));
+                    }
+                    if *format > nm_sync::FORMAT {
+                        seen.newer_format = true;
+                    }
+                }
+                // Not ours: left alone, never logged.
+                Err(Unreadable::NotOurs) => continue,
+                Err(_) => {}
+            }
+            if applied.contains(&l.uid) {
+                now_applied.push(l.uid);
+                continue;
+            }
+            let m = match &l.header {
+                Err(why) => Err(why.clone()),
+                Ok(_) => match Self::fetch(s, l).await? {
+                    None => continue,
+                    Some(m) => m,
+                },
+            };
+            // Read once: an unreadable message is logged, then not read
+            // again, and never deleted (section 9).
+            now_applied.push(l.uid);
+            let m = match m {
+                Ok(m) => m,
+                Err(why) => {
+                    eprintln!("config sync {}: message {} unreadable, ignored: {why}", self.key, l.uid);
+                    continue;
+                }
+            };
+            if check::subject_in_future(&m.subject, l.internal_date) {
+                eprintln!("config sync {}: message {} ({}) dated in the future, refused", self.key, l.uid, m.subject);
+                continue;
+            }
+            let mut doc = m.document;
+            for r in check::check(&mut doc, check::not_after(l.internal_date)) {
+                eprintln!("config sync {}: {}: entry refused: {r}", self.key, m.subject);
+            }
+            for r in check::refuse(&mut doc) {
+                eprintln!("config sync {}: {}: entry not applied here: {r}", self.key, m.subject);
+            }
+            // An update holds its author's entries only: the subject says
+            // who, whatever its JSON claims. A stock keeps each entry's.
+            doc.stamp_author(&m.subject.author, m.subject.kind == Kind::Update);
+            merge(&mut incoming, &doc);
+        }
+        if !incoming.is_empty() {
+            let (account, own) = (self.account_id, self.author.clone());
+            let applied = write(host, |st| {
+                let mut a = st.apply_config_sync(account, &incoming, &own)?;
+                let mut changes = std::mem::take(&mut a.changes);
+                let p = st.apply_config_sync_pending(account)?;
+                super::spool::merge(&mut changes, p.changes);
+                Ok((a, changes))
+            })?;
+            if applied.applied + applied.refused + applied.pending > 0 {
+                eprintln!(
+                    "config sync {}: {} applied, {} of refused authors, {} waiting",
+                    self.key, applied.applied, applied.refused, applied.pending
+                );
+            }
+            for name in &applied.new_authors {
+                eprintln!("config sync {}: new author: {name}", self.key);
+                host.event(Event::AccountChanged { account_id: self.account_id });
+            }
+        }
+        let status_json = json!({
+            "uidnext": status.uid_next,
+            "messages": status.messages,
+            "highestmodseq": status.highest_modseq,
+            "updates": seen.updates,
+            "oldest_update": seen.oldest_update,
+            "newer_format": seen.newer_format,
+        });
+        let account = self.account_id;
+        write(host, |st| Ok((st.config_sync_save_read(account, uidvalidity, &now_applied, &status_json)?, ChangeSet::default())))?;
+        // A newer format only limits this Mac: said once, cleared when
+        // the messages of that format are gone (compacted by a newer Mac).
+        let current = read(host, |st| st.config_sync_state(account))?.and_then(|st| st.problem);
+        if seen.newer_format {
+            if current.is_none() {
+                eprintln!("config sync {}: a message has a newer format: no compaction until NiceMailer is updated", self.key);
+                self.set_problem(host, Some(problem::FORMAT_NEWER))?;
+            }
+        } else if current.as_deref() == Some(problem::FORMAT_NEWER) {
+            self.set_problem(host, None)?;
+        }
+        Ok(seen)
+    }
+
+    /// After a read: a compaction is planned, after a random wait, when the
+    /// updates are too many or too old (section 7, "Compaction").
+    fn plan_compaction(&mut self, seen: Seen) {
+        if seen.newer_format || self.compact_at.is_some() {
+            return;
+        }
+        let too_many = seen.updates > self.settings.compact_max_updates;
+        let max_age = self.settings.compact_max_age_days as i64 * 86_400;
+        let too_old = seen.oldest_update.is_some_and(|t| unix_now() - t > max_age);
+        if too_many || too_old {
+            let wait = compaction_wait();
+            eprintln!("config sync {}: {} updates, compaction in {} s", self.key, seen.updates, wait.as_secs());
+            self.compact_at = Some(clock::now() + wait);
+        }
+    }
+
+    /// The send of the outbox (section 7, "Écriture des updates").
+    async fn push(&mut self, s: &mut Session, host: &dyn SyncHost, path: &str) -> Result<(), PassError> {
+        let account = self.account_id;
+        // 1. The current value of each entry of the outbox.
+        let outgoing = write(host, |st| Ok((st.config_sync_outgoing(account)?, ChangeSet::default())))?;
+        if outgoing.document.is_empty() {
+            return Ok(());
+        }
+        // 2. Pieces of 100 entries at most. An entry too big for an update
+        // alone cannot exist with the checks of the clients; if one did,
+        // it is dropped rather than blocking every send after it.
+        let mut doc = outgoing.document;
+        let pieces = loop {
+            match split(&doc, nm_sync::UPDATE_MAX_ENTRIES, nm_sync::UPDATE_MAX_BYTES) {
+                Ok(p) => break p,
+                Err(too_big) => {
+                    eprintln!("config sync {}: entry {} too big for an update, not sent", self.key, too_big.0);
+                    doc.remove_entry(&too_big.0);
+                }
+            }
+        };
+        // 3. One APPEND each, then the check of its date by the server.
+        let name = MailboxName::new(path);
+        for piece in &pieces {
+            let subject = Subject::new(created_now(), Kind::Update, &self.author);
+            if !self.append_checked(s, host, &name, &subject, piece).await? {
+                // The other Macs would refuse it: the entries stay in the
+                // outbox, sent again later (section 5, "Mac en avance").
+                return Ok(());
+            }
+        }
+        // 4. Out of the outbox, unless changed since step 1.
+        let sent = write(host, |st| Ok((st.config_sync_sent(account, &outgoing.rows)?, ChangeSet::default())))?;
+        eprintln!("config sync {}: {} entries sent in {} update(s)", self.key, sent, pieces.len());
+        Ok(())
+    }
+
+    /// `APPEND` of one message, then the check of its `INTERNALDATE`: the
+    /// date the other Macs compare its dates with. Ahead of it, the message
+    /// is deleted and `false` returned.
+    async fn append_checked(&mut self, s: &mut Session, host: &dyn SyncHost, name: &MailboxName, subject: &Subject, doc: &Document) -> Result<bool, PassError> {
+        let before = if s.capabilities().has("UIDPLUS") { None } else { s.status(name).await?.uid_next };
+        let raw = message::build(subject, doc);
+        let appended = s.append(name, &["\\Seen"], None, raw).await?;
+        s.select(name, None).await?;
+        let uid = match appended {
+            Some(a) => Some(a.uid),
+            // Without UIDPLUS: the new messages from the UIDNEXT seen
+            // before, and among them the one with this subject. No
+            // `SEARCH HEADER`, whose support varies (section 7, "Lecture").
+            None => {
+                let items = FetchItems { internal_date: true, header: true, ..FetchItems::default() };
+                let got = s.uid_fetch(&Uids::From(before.unwrap_or(1)), &items).await?;
+                got.into_iter()
+                    .filter(|f| f.header.as_deref().and_then(|h| message::read_header(h).ok()).is_some_and(|(sj, _)| sj == *subject))
+                    .filter_map(|f| f.uid)
+                    .max()
+            }
+        };
+        let Some(uid) = uid else {
+            // Not found again (deleted at once by another client): its
+            // entries stay in the outbox, sent again later.
+            return Ok(false);
+        };
+        let got = s.uid_fetch(&Uids::Set(UidSet::from_uids([uid])), &FetchItems { internal_date: true, ..FetchItems::default() }).await?;
+        let Some(internal) = got.first().and_then(|f| f.internal_date) else { return Ok(false) };
+        let mut probe = doc.clone();
+        let future = check::subject_in_future(subject, internal)
+            || check::check(&mut probe, check::not_after(internal)).iter().any(|r| r.reason == Reason::Future);
+        if future {
+            eprintln!(
+                "config sync {}: this Mac's clock is ahead of the server's ({} s): {subject} deleted, sent again later",
+                self.key,
+                subject.created_at - internal
+            );
+            self.delete(s, host, &[uid]).await?;
+            self.set_problem(host, Some(problem::CLOCK_AHEAD))?;
+            return Ok(false);
+        }
+        let current = read(host, |st| st.config_sync_state(self.account_id))?.and_then(|st| st.problem);
+        if current.as_deref() == Some(problem::CLOCK_AHEAD) {
+            self.set_problem(host, None)?;
+        }
+        Ok(true)
+    }
+
+    /// Deletes messages of the selected folder (opened with `SELECT`). On
+    /// Gmail an expunge only takes the label away and the message stays in
+    /// All Mail: they go to the trash instead.
+    async fn delete(&self, s: &mut Session, host: &dyn SyncHost, uids: &[u32]) -> Result<(), PassError> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        let set = Uids::Set(UidSet::from_uids(uids.iter().copied()));
+        if s.capabilities().has("X-GM-EXT-1")
+            && let Some(trash) = read(host, |st| st.trash_path(self.account_id))?
+        {
+            s.uid_move(&set, &MailboxName::new(&trash)).await?;
+            return Ok(());
+        }
+        s.uid_store(&set, StoreOp::Add, &["\\Deleted"], true, None).await?;
+        if s.capabilities().has("UIDPLUS") {
+            s.uid_expunge(&set).await?;
+        } else {
+            // Expunges every message flagged `\Deleted` in the folder: in
+            // this folder, only NiceMailer deletes.
+            s.expunge().await?;
+        }
+        Ok(())
+    }
+
+    /// The compaction (section 7, "Compaction"). `with_local`: the
+    /// activation, which adds the user's local choices to the stock.
+    async fn compact(&mut self, s: &mut Session, host: &dyn SyncHost, path: &str, with_local: bool) -> Result<(), PassError> {
+        let name = MailboxName::new(path);
+        let selected = s.select(&name, None).await?;
+        let listed = Self::list(s, selected.exists).await?;
+        let updates = listed.iter().filter(|l| matches!(&l.header, Ok((sj, _)) if sj.kind == Kind::Update)).count() as u64;
+        let oldest = listed.iter().filter(|l| matches!(&l.header, Ok((sj, _)) if sj.kind == Kind::Update)).map(|l| l.internal_date).min();
+        let max_age = self.settings.compact_max_age_days as i64 * 86_400;
+        let due = updates > self.settings.compact_max_updates || oldest.is_some_and(|t| unix_now() - t > max_age);
+        if !with_local && !due {
+            // Another Mac compacted during the random wait.
+            return Ok(());
+        }
+        // 1. Every stock and update, with its UID.
+        let mut merged = Document::new();
+        let mut read_uids: Vec<u32> = Vec::new();
+        for l in &listed {
+            let Ok((_, format)) = &l.header else { continue };
+            if *format > nm_sync::FORMAT {
+                // A stock written here would lose what this Mac cannot
+                // read (section 9).
+                self.set_problem(host, Some(problem::FORMAT_NEWER))?;
+                return Ok(());
+            }
+            let Some(m) = Self::fetch(s, l).await? else { continue };
+            let Ok(m) = m else { continue };
+            // A message refused for a date in the future goes with the
+            // others, its entries left out.
+            read_uids.push(l.uid);
+            if check::subject_in_future(&m.subject, l.internal_date) {
+                continue;
+            }
+            let mut doc = m.document;
+            // 2. The structural checks only: the entries of refused
+            // authors, and the rules this Mac does not apply, stay in the
+            // stock, which is everybody's.
+            check::check(&mut doc, check::not_after(l.internal_date));
+            doc.stamp_author(&m.subject.author, m.subject.kind == Kind::Update);
+            merge(&mut merged, &doc);
+        }
+        let mut rows: Vec<OutboxRow> = Vec::new();
+        if with_local {
+            let account = self.account_id;
+            let outgoing = write(host, |st| Ok((st.config_sync_outgoing(account)?, ChangeSet::default())))?;
+            let mut local = outgoing.document;
+            local.stamp_author(&self.author, true);
+            merge(&mut merged, &local);
+            rows = outgoing.rows;
+        }
+        if read_uids.len() <= 1 && rows.is_empty() && !with_local {
+            return Ok(());
+        }
+        if merged.to_json().len() > nm_sync::STOCK_MAX_BYTES {
+            eprintln!("config sync {}: the stock would pass {} bytes: no compaction", self.key, nm_sync::STOCK_MAX_BYTES);
+            self.set_problem(host, Some(problem::STOCK_TOO_BIG))?;
+            return Ok(());
+        }
+        // 3. The new stock, checked like an update.
+        let subject = Subject::new(created_now(), Kind::Stock, &self.author);
+        if !self.append_checked(s, host, &name, &subject, &merged).await? {
+            return Ok(());
+        }
+        // 4. Only what step 1 read: an update put there in the meantime
+        // stays an update.
+        self.delete(s, host, &read_uids).await?;
+        if !rows.is_empty() {
+            let account = self.account_id;
+            write(host, |st| Ok((st.config_sync_sent(account, &rows)?, ChangeSet::default())))?;
+        }
+        eprintln!("config sync {}: {} message(s) compacted into {subject}", self.key, read_uids.len());
+        Ok(())
+    }
+}
+
+/// What a listing learnt, back from `config_sync_state.status`.
+fn seen_of(status: Option<&Value>) -> Seen {
+    let Some(v) = status else { return Seen::default() };
+    Seen {
+        updates: v["updates"].as_u64().unwrap_or(0),
+        oldest_update: v["oldest_update"].as_i64(),
+        newer_format: v["newer_format"].as_bool().unwrap_or(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_listing_learnt_survives_its_json() {
+        let seen = Seen { updates: 12, oldest_update: Some(1_765_000_000), newer_format: true };
+        let v = json!({"uidnext": 4, "updates": seen.updates, "oldest_update": seen.oldest_update, "newer_format": seen.newer_format});
+        assert_eq!(seen_of(Some(&v)), seen);
+        assert_eq!(seen_of(None), Seen::default());
+    }
+}

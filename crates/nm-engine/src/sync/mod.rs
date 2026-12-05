@@ -51,6 +51,7 @@
 mod account;
 mod bodies;
 mod clock;
+mod config_sync;
 mod drafts;
 mod pace;
 mod pass;
@@ -129,6 +130,13 @@ pub(crate) fn read<T>(host: &dyn SyncHost, f: impl FnOnce(&Store) -> Result<T, S
     Ok(out.expect("read ran"))
 }
 
+/// How long the core waits for its workers when it stops: a little more
+/// than the send of the configuration outbox at the stop
+/// (`config_sync.rs`, `FLUSH_MAX`), so that a change made just before
+/// quitting reaches the other Macs. A worker that stops at once costs
+/// nothing more.
+pub const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(config_sync::FLUSH_MAX.as_secs() + 1);
+
 /// One IMAP account to synchronize.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountSpec {
@@ -136,6 +144,10 @@ pub struct AccountSpec {
     pub key: String,
     pub account_id: i64,
     pub config: AccountConfig,
+    /// The pace of the configuration sync, `[config_sync]` of
+    /// `config.toml`: the same for every account, copied here so that a
+    /// change restarts the workers like any change of their settings.
+    pub config_sync: crate::config::ConfigSyncSettings,
 }
 
 /// Signals between the daemon and the threads of one worker.
@@ -145,6 +157,10 @@ pub(crate) struct Control {
     stop: AtomicBool,
     /// A pass is asked for now (`sync_now`).
     now: AtomicBool,
+    /// The configuration sync is asked for now (`sync_now`): a read
+    /// whatever the `STATUS`, the outbox whatever its timers. Apart from
+    /// `now`, which the pass takes.
+    config_now: AtomicBool,
     /// Something changed that may unblock a worker waiting without retry
     /// (a password saved after an authentication failure).
     kick: AtomicBool,
@@ -207,6 +223,15 @@ impl Control {
     /// Takes the "now" request, if any.
     pub(crate) fn take_now(&self) -> bool {
         self.now.swap(false, Ordering::SeqCst)
+    }
+
+    pub(crate) fn take_config_now(&self) -> bool {
+        self.config_now.swap(false, Ordering::SeqCst)
+    }
+
+    /// Whether a pass is asked for, without taking the request.
+    pub(crate) fn now_pending(&self) -> bool {
+        self.now.load(Ordering::SeqCst)
     }
 
     pub(crate) fn take_kick(&self) -> bool {
@@ -313,6 +338,7 @@ impl Syncer {
         for (k, w) in workers.iter() {
             if key.is_none_or(|key| key == k) {
                 w.control.now.store(true, Ordering::SeqCst);
+                w.control.config_now.store(true, Ordering::SeqCst);
                 w.control.kick.store(true, Ordering::SeqCst);
                 w.control.work.notify_one();
                 found = true;
@@ -470,7 +496,7 @@ mod tests {
                     [[accounts.outlook.identities]]\nemail = \"acelin@bertes.example\"\n";
         let accounts = crate::config::parse_accounts(text).unwrap();
         let specs: Vec<AccountSpec> =
-            accounts.into_iter().enumerate().map(|(i, (key, config))| AccountSpec { key, account_id: i as i64 + 1, config }).collect();
+            accounts.into_iter().enumerate().map(|(i, (key, config))| AccountSpec { key, account_id: i as i64 + 1, config, config_sync: Default::default() }).collect();
         assert_eq!(own_addresses(&specs), ["acelin@bertes.example", "acelin@outlook.example", "contact@bertes.example"]);
     }
 }

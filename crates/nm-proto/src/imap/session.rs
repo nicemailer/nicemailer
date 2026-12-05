@@ -1346,6 +1346,17 @@ impl Session {
         Ok(())
     }
 
+    /// `EXPUNGE`: expunges **every** message of the selected mailbox
+    /// flagged `\Deleted`, also those another client flagged. For a server
+    /// without UIDPLUS only, where [`Session::uid_expunge`] is refused.
+    pub async fn expunge(&mut self) -> Result<()> {
+        self.need_writable("EXPUNGE")?;
+        self.need_selected()?;
+        let (_, untagged) = self.exec(Command::new("EXPUNGE")).await?;
+        self.absorb(untagged);
+        Ok(())
+    }
+
     /// `APPEND`: adds a message to a mailbox. `internal_date`: Unix
     /// seconds, the date of arrival to give it (the server's clock
     /// otherwise). Returns its UID, with UIDPLUS.

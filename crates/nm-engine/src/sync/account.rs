@@ -83,6 +83,7 @@ use nm_store::insert::Inserter;
 
 use super::bodies::Bodies;
 use super::clock;
+use super::config_sync::ConfigSync;
 use super::pace::{self, IdleHold, Learnt, LoginPace, Signal};
 use super::pass::{self, Ctx, Mode, PassError};
 use super::spool;
@@ -585,6 +586,9 @@ async fn work_loop(w: &Shared) {
     let mut keywords: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
     let cfg = &w.spec.config;
     let mut detect_tried: Option<Instant> = None;
+    // The configuration sync between Macs, when the account shares its
+    // settings (`config_sync.rs`).
+    let mut csync = ConfigSync::start(w.host.as_ref(), &w.spec.key, w.spec.account_id, cfg, &w.spec.config_sync);
     'connect: loop {
         if w.control.stopped() {
             return;
@@ -742,6 +746,19 @@ async fn work_loop(w: &Shared) {
                     continue 'connect;
                 }
             }
+            // The configuration sync, right after the pass: its waiting
+            // entries may have found their conversation or their folder.
+            if let Some(c) = csync.as_mut()
+                && let Err(e) = config_tick(w, c, &mut s, namespace.as_ref(), true).await
+            {
+                if matches!(e, PassError::Stopped) {
+                    return;
+                }
+                let error = e.to_string();
+                announced.error(w, &error);
+                retry_later(w, &mut backoff, error).await;
+                continue 'connect;
+            }
             // One connection only (configured, or learnt from the server),
             // or a body connection without session: the bodies are this
             // connection's, a slice after each pass.
@@ -794,53 +811,89 @@ async fn work_loop(w: &Shared) {
                 // for the next pass, within the pace of the logins.
                 s.logout().await;
                 set(&w.status, "idle", None);
-                let d = poll.max(pace::POLL_FLOOR).saturating_sub(since(last_full));
+                let mut d = poll.max(pace::POLL_FLOOR).saturating_sub(since(last_full));
+                if let Some(c) = &csync {
+                    d = d.min(c.until_due(w.host.as_ref()).max(pace::POLL_FLOOR));
+                }
                 pause(&w.control, d).await;
                 if w.control.stopped() {
                     return;
                 }
                 continue 'connect;
             }
-            set(&w.status, "idle", None);
-            let until_full = last_full.map_or(Duration::ZERO, |_| poll.saturating_sub(since(last_full)));
-            let woken = match wait(&mut s, &w.control, until_full, hold.renew_every()).await {
-                Ok(woken) => woken,
-                Err(WaitError { error, idled }) => {
-                    // Cut by the server while in IDLE, after a pass that
-                    // worked: its limit on idle connections, not a failure
-                    // to announce. Learnt, and the connection is not
-                    // counted as a good one (`connected_at`), so the delay
-                    // still grows if it happens again.
-                    if let Some(idled) = idled.filter(|_| error.is_fatal() && !matches!(error, ImapError::Timeout(_))) {
-                        hold = hold.after_cut(idled);
-                        w.control.one_connection.store(true, Ordering::SeqCst);
-                        w.status.lock().unwrap().hold = Some(match hold {
-                            IdleHold::Renew(d) => format!("renew {}", d.as_secs()),
-                            _ => format!("poll {}", poll.max(pace::POLL_FLOOR).as_secs()),
-                        });
-                        w.control.bodies.notify_one();
-                        let next = match hold {
-                            IdleHold::Renew(d) => format!("IDLE renewed every {} s from now on", d.as_secs()),
-                            _ => format!(
-                                "the account is polled from now on, one connection per {} min at most",
-                                poll.max(pace::POLL_FLOOR).as_secs() / 60
-                            ),
-                        };
-                        eprintln!("sync {}: the server closed the connection after {} s in IDLE ({error}); {next}", w.spec.key, idled.as_secs());
-                        retry_later_quietly(w, &mut backoff).await;
+            // Rust note: a `loop` is an expression; `break value` ends it
+            // with that value. The configuration sync may wake the
+            // connection without any pass of the mail to run: it does its
+            // part, and the connection waits again.
+            let woken = loop {
+                set(&w.status, "idle", None);
+                let until_full = last_full.map_or(Duration::ZERO, |_| poll.saturating_sub(since(last_full)));
+                let until = match &csync {
+                    Some(c) => until_full.min(c.until_due(w.host.as_ref()).max(Duration::from_secs(1))),
+                    None => until_full,
+                };
+                let woken = match wait(&mut s, &w.control, until, hold.renew_every()).await {
+                    Ok(woken) => woken,
+                    Err(WaitError { error, idled }) => {
+                        // Cut by the server while in IDLE, after a pass that
+                        // worked: its limit on idle connections, not a failure
+                        // to announce. Learnt, and the connection is not
+                        // counted as a good one (`connected_at`), so the delay
+                        // still grows if it happens again.
+                        if let Some(idled) = idled.filter(|_| error.is_fatal() && !matches!(error, ImapError::Timeout(_))) {
+                            hold = hold.after_cut(idled);
+                            w.control.one_connection.store(true, Ordering::SeqCst);
+                            w.status.lock().unwrap().hold = Some(match hold {
+                                IdleHold::Renew(d) => format!("renew {}", d.as_secs()),
+                                _ => format!("poll {}", poll.max(pace::POLL_FLOOR).as_secs()),
+                            });
+                            w.control.bodies.notify_one();
+                            let next = match hold {
+                                IdleHold::Renew(d) => format!("IDLE renewed every {} s from now on", d.as_secs()),
+                                _ => format!(
+                                    "the account is polled from now on, one connection per {} min at most",
+                                    poll.max(pace::POLL_FLOOR).as_secs() / 60
+                                ),
+                            };
+                            eprintln!("sync {}: the server closed the connection after {} s in IDLE ({error}); {next}", w.spec.key, idled.as_secs());
+                            retry_later_quietly(w, &mut backoff).await;
+                            continue 'connect;
+                        }
+                        let error = error.to_string();
+                        announced.error(w, &error);
+                        if clock::now().saturating_sub(connected_at) >= pace::STABLE {
+                            backoff.reset();
+                            w.pace.lock().unwrap().stable();
+                        }
+                        retry_later(w, &mut backoff, error).await;
                         continue 'connect;
                     }
-                    let error = error.to_string();
-                    announced.error(w, &error);
-                    if clock::now().saturating_sub(connected_at) >= pace::STABLE {
-                        backoff.reset();
-                        w.pace.lock().unwrap().stable();
+                };
+                if matches!(woken, Woken::Timeout)
+                    && !due(last_full, poll)
+                    && !w.control.now_pending()
+                    && let Some(c) = csync.as_mut()
+                {
+                    set(&w.status, "syncing", None);
+                    if let Err(e) = config_tick(w, c, &mut s, namespace.as_ref(), false).await {
+                        if matches!(e, PassError::Stopped) {
+                            return;
+                        }
+                        let error = e.to_string();
+                        announced.error(w, &error);
+                        retry_later(w, &mut backoff, error).await;
+                        continue 'connect;
                     }
-                    retry_later(w, &mut backoff, error).await;
-                    continue 'connect;
+                    continue;
                 }
+                break woken;
             };
             if w.control.stopped() {
+                // What waits in the outbox leaves before the core stops
+                // (`synchronisation-configuration.md`, section 7).
+                if let Some(c) = csync.as_mut() {
+                    c.flush(&mut s, w.host.as_ref(), namespace.as_ref()).await;
+                }
                 s.logout().await;
                 return;
             }
@@ -868,6 +921,23 @@ async fn work_loop(w: &Shared) {
                     w.control.take_now() || (due(last_full, poll) && !w.control.spool.load(Ordering::SeqCst))
                 }
             };
+        }
+    }
+}
+
+/// One step of the configuration sync. A failure of the server for this
+/// folder alone (a `NO`), or of the database, is logged and tried again at
+/// the next step: the mail goes on. Only a dead connection, or the stop,
+/// is an error for the caller.
+async fn config_tick(w: &Shared, c: &mut ConfigSync, s: &mut Session, namespace: Option<&Namespace>, after_pass: bool) -> Result<(), PassError> {
+    let force = w.control.take_config_now();
+    match c.tick(s, w.host.as_ref(), namespace, force, after_pass).await {
+        Ok(()) => Ok(()),
+        Err(PassError::Imap(e)) if e.is_fatal() => Err(PassError::Imap(e)),
+        Err(PassError::Stopped) => Err(PassError::Stopped),
+        Err(e) => {
+            eprintln!("config sync {}: {e}", w.spec.key);
+            Ok(())
         }
     }
 }

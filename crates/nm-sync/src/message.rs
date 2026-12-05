@@ -137,6 +137,21 @@ fn push_base64(out: &mut String, bytes: &[u8]) {
     }
 }
 
+/// Reads the header of a message (`BODY.PEEK[HEADER]`), for the listing
+/// of the folder: whether the message is ours, its format and its subject,
+/// without downloading its attachment. A stock of several megabytes is
+/// downloaded only when it was never applied.
+pub fn read_header(header: &[u8]) -> Result<(Subject, u32), Unreadable> {
+    let parsed = MessageParser::default().parse_headers(header).ok_or(Unreadable::NotMime)?;
+    let version = parsed.headers().get(HEADER).map(|h| String::from_utf8_lossy(h.raw_value()).into_owned()).ok_or(Unreadable::NotOurs)?;
+    let format: u32 = version.trim().parse().map_err(|_| Unreadable::BadVersion)?;
+    if format == 0 {
+        return Err(Unreadable::BadVersion);
+    }
+    let subject = parsed.subject().and_then(|s| Subject::parse(s.trim())).ok_or(Unreadable::BadSubject)?;
+    Ok((subject, format))
+}
+
 /// Reads a message fetched from the folder. The entries are not checked
 /// yet: that is [`crate::check`], which needs the `INTERNALDATE`.
 pub fn read(raw: &[u8]) -> Result<Message, Unreadable> {
@@ -191,6 +206,16 @@ mod tests {
             assert_eq!(m.format, 1);
             assert_eq!(m.document, sample());
         }
+    }
+
+    #[test]
+    fn the_header_alone_gives_the_subject_and_the_format() {
+        let subject = Subject::new(1_765_000_000, Kind::Stock, "jean_martin");
+        let raw = build(&subject, &sample());
+        let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        assert_eq!(read_header(&raw[..end]), Ok((subject, 1)));
+        assert_eq!(read_header(b"Subject: hello\r\n\r\n"), Err(Unreadable::NotOurs));
+        assert_eq!(read_header(b"Subject: hello\r\nX-NiceMailer-Config: 1\r\n\r\n"), Err(Unreadable::BadSubject));
     }
 
     #[test]

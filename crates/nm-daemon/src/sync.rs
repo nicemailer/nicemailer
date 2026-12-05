@@ -65,7 +65,7 @@ pub fn apply(core: &Core, store: &mut Store) {
     let mut specs = Vec::new();
     for (key, account) in &engine.config().accounts {
         if let Some(id) = engine.account_id(key) {
-            specs.push(AccountSpec { key: key.clone(), account_id: id, config: account.clone() });
+            specs.push(AccountSpec { key: key.clone(), account_id: id, config: account.clone(), config_sync: engine.config().config_sync.clone() });
         }
     }
     // A read-only account gets no action in the spool, and its mail no

@@ -75,6 +75,36 @@ pub struct SyncAuthor {
     pub date_refused: Option<i64>,
 }
 
+/// The outbox of an account, for the timers of the send (section 7,
+/// "Écriture des updates").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OutboxStatus {
+    pub count: usize,
+    /// Date of the oldest change waiting: the send leaves at the latest
+    /// `push_max_delay_secs` after it.
+    pub first: Option<i64>,
+    /// Date of the newest: the send leaves `push_delay_secs` after it.
+    pub last: Option<i64>,
+}
+
+/// What the engine remembers of the folder of an account between two
+/// reads (`config_sync_state`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SyncState {
+    /// The folder's UIDVALIDITY at the last read; `None`: never read, the
+    /// activation is not finished.
+    pub uidvalidity: Option<u32>,
+    /// The UIDs already applied, still in the folder.
+    pub applied: Vec<u32>,
+    /// The last `STATUS` seen, and what the engine learnt from the listing
+    /// (count of updates, date of the oldest), as JSON: a read is skipped
+    /// while it does not change.
+    pub status: Option<Value>,
+    /// Why the sync of this account is stopped or limited, for the app:
+    /// `folder_gone`, `clock_ahead`, `format_newer`, `stock_too_big`.
+    pub problem: Option<String>,
+}
+
 /// One change to apply: one entry, or one attribute of an address or a
 /// domain.
 #[derive(Debug, Clone, PartialEq)]
@@ -789,14 +819,115 @@ impl Store {
             .collect::<std::result::Result<_, _>>()?)
     }
 
-    /// How many entries wait in the outbox of `account`, and the date of
-    /// the oldest: the engine sends after a quiet delay, or at the latest a
-    /// while after the first change (section 7, "Écriture des updates").
-    pub fn config_sync_outbox_status(&self, account: i64) -> Result<(usize, Option<i64>)> {
-        Ok(self.conn.prepare_cached("SELECT count(*), min(date_modified) FROM config_sync_outbox WHERE account_id = ?1")?.query_row(
-            [account],
-            |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)),
-        )?)
+    /// How many entries wait in the outbox of `account`, and the dates of
+    /// the oldest and the newest: the engine sends after a quiet delay, or
+    /// at the latest a while after the first change (section 7, "Écriture
+    /// des updates").
+    pub fn config_sync_outbox_status(&self, account: i64) -> Result<OutboxStatus> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT count(*), min(date_modified), max(date_modified) FROM config_sync_outbox WHERE account_id = ?1")?
+            .query_row([account], |r| Ok(OutboxStatus { count: r.get::<_, i64>(0)? as usize, first: r.get(1)?, last: r.get(2)? }))?)
+    }
+
+    /// The state of the sync of `account`; `None` when its sync is off.
+    pub fn config_sync_state(&self, account: i64) -> Result<Option<SyncState>> {
+        type Row = (Option<i64>, String, Option<String>, Option<String>);
+        let row: Option<Row> = self
+            .conn
+            .prepare_cached("SELECT uidvalidity, applied, status, problem FROM config_sync_state WHERE account_id = ?1")?
+            .query_row([account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .optional()?;
+        Ok(row.map(|(uidvalidity, applied, status, problem)| SyncState {
+            uidvalidity: uidvalidity.and_then(|u| u32::try_from(u).ok()),
+            // A damaged list is an empty one: the folder is read again,
+            // which is harmless (section 5).
+            applied: serde_json::from_str(&applied).unwrap_or_default(),
+            status: status.and_then(|s| serde_json::from_str(&s).ok()),
+            problem,
+        }))
+    }
+
+    /// Records a read of the folder of `account`: its UIDVALIDITY, the UIDs
+    /// applied (only those still present) and the status seen. Does
+    /// nothing when the sync of the account is off.
+    pub fn config_sync_save_read(&mut self, account: i64, uidvalidity: u32, applied: &[u32], status: &Value) -> Result<()> {
+        let mut applied = applied.to_vec();
+        applied.sort_unstable();
+        applied.dedup();
+        // A list of numbers: written by hand, it cannot fail.
+        let applied = format!("[{}]", applied.iter().map(u32::to_string).collect::<Vec<_>>().join(","));
+        self.conn
+            .prepare_cached("UPDATE config_sync_state SET uidvalidity = ?2, applied = ?3, status = ?4 WHERE account_id = ?1")?
+            .execute(params![account, uidvalidity, applied, status.to_string()])?;
+        Ok(())
+    }
+
+    /// Records why the sync of `account` is stopped or limited (`None`:
+    /// all is well). Returns whether it changed, so that the engine
+    /// announces the account only then.
+    pub fn config_sync_set_problem(&mut self, account: i64, problem: Option<&str>) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached("UPDATE config_sync_state SET problem = ?2 WHERE account_id = ?1 AND problem IS NOT ?2")?
+            .execute(params![account, problem])?
+            > 0)
+    }
+
+    /// Gives the role `config` to the folder `path` of `account`, created
+    /// if the folder list does not have it yet: the folder then stays out
+    /// of the lists, of the passes and of the screening (section 4, "Le
+    /// dossier"). A role `config` elsewhere in the account is removed.
+    /// Dated 0, by the core: a role nobody publishes.
+    pub fn config_sync_folder(&mut self, account: i64, path: &str, delimiter: Option<&str>) -> Result<ChangeSet> {
+        let tx = self.transaction()?;
+        let mut changes = ChangeSet::default();
+        let old: Vec<i64> = tx
+            .prepare_cached("SELECT id FROM folder WHERE account_id = ?1 AND role = 'config' AND path <> ?2")?
+            .query_map(params![account, path], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        for id in old {
+            tx.execute("UPDATE folder SET role = NULL, modified_by = 'core', date_modified = unixepoch() WHERE id = ?1", [id])?;
+            changes.folders.insert(id);
+        }
+        let id: Option<(i64, Option<String>)> =
+            tx.query_row("SELECT id, role FROM folder WHERE account_id = ?1 AND path = ?2", params![account, path], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        match id {
+            Some((_, Some(role))) if role == "config" => {}
+            Some((id, _)) => {
+                tx.execute("UPDATE folder SET role = 'config', date_role_modified = 0, modified_by = 'core', date_modified = unixepoch() WHERE id = ?1", [id])?;
+                changes.folders.insert(id);
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO folder (account_id, path, delimiter, role, date_role_modified, subscribed, created_by, modified_by)
+                     VALUES (?1, ?2, ?3, 'config', 0, 0, 'core', 'core')",
+                    params![account, path, delimiter],
+                )?;
+                changes.folders.insert(tx.last_insert_rowid());
+            }
+        }
+        tx.commit()?;
+        Ok(changes)
+    }
+
+    /// The path of the folder with the role `config` in `account`.
+    pub fn config_sync_folder_path(&self, account: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT path FROM folder WHERE account_id = ?1 AND role = 'config' LIMIT 1")?
+            .query_row([account], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// The path of the trash of `account` (role `deleted`): on Gmail, the
+    /// compaction moves its old messages there (section 7, "Compaction").
+    pub fn trash_path(&self, account: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT path FROM folder WHERE account_id = ?1 AND role = 'deleted' LIMIT 1")?
+            .query_row([account], |r| r.get(0))
+            .optional()?)
     }
 
     /// What `account` has to publish: the **current** value of each entry

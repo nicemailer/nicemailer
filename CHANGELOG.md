@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **Accounts:** a mailbox used from several Macs can share its settings between them (`config_sync = true` and `config_sync_author` in `accounts.toml`): screening decisions, folder roles, tags, contact groups and conversation titles reach the other Macs within about two minutes, through a folder `nicemailer-sync` on the server.
+
 ### Changed
 
 - **Conversations:** when two conversations that both have a private title become one, the title given most recently is kept, instead of the older conversation's.

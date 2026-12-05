@@ -144,7 +144,7 @@ pub async fn prepare(core: &Arc<Core>) -> Result<PrepareUpdateResult, RpcError> 
     let c = core.clone();
     tokio::task::spawn_blocking(move || {
         if let Some(syncer) = c.syncer.get() {
-            syncer.stop_all(Duration::from_secs(5));
+            syncer.stop_all(nm_engine::sync::STOP_WAIT);
         }
         drop(c.lock_store("update"));
     })

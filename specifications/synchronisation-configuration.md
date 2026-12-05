@@ -191,7 +191,7 @@ Sur un compte existant, ou à l'ajout d'un compte dont la boîte n'est pas encor
 
 ### Lecture
 
-Toutes les `config_sync.poll_interval_secs` (120 s par défaut), le moteur contrôle le dossier par `STATUS` (`UIDVALIDITY`, `UIDNEXT`, `MESSAGES`, et `HIGHESTMODSEQ` si CONDSTORE est disponible). S'il n'a pas changé depuis la dernière lecture, rien n'est fait.
+Toutes les `config_sync.poll_interval_secs` (120 s par défaut), le moteur contrôle le dossier par `STATUS` (`UIDVALIDITY`, `UIDNEXT`, `MESSAGES`, et `HIGHESTMODSEQ` si CONDSTORE est disponible). S'il n'a pas changé depuis la dernière lecture, rien n'est fait : le décompte des updates et la date du plus ancien, appris à la lecture précédente, sont gardés avec le `STATUS` (`config_sync_state.status`), et suffisent à décider d'une compaction. Un `STATUS` refusé (`NO`) sur un compte déjà lu signifie que le dossier a été supprimé (section « Désactivation »).
 
 Sinon :
 
@@ -214,11 +214,11 @@ L'application d'entrées reçues ne déclenche aucune écriture : seules les mod
 
 Une modification locale d'un élément synchronisé (décision, `auth_policy`, provenance forcée, rôle, tag, groupe, appartenance, titre de conversation) par une source autre que `core` est inscrite, dans la même transaction, dans la file de publication de chaque compte synchronisé dont elle passe le filtre de confidentialité (section 6). Ce sont des **triggers SQLite** qui l'inscrivent (`schema.sql`, `config_sync_*`), et non chaque fonction qui écrit : un point d'écriture ajouté plus tard publie sans qu'on y pense. Ils ignorent les sources `core` et `config_sync` et la date `0`. Une première décision annulée (date NULL) part comme une pierre tombale datée de l'annulation : sans elle, les autres Mac garderaient la décision.
 
-L'envoi est regroupé : il part `config_sync.push_delay_secs` (60 s) après la dernière modification, et au plus tard `config_sync.push_max_delay_secs` (300 s) après la première. Un tri de Quarantine en série produit ainsi un message, et un long tri ne retient pas tout jusqu'à la fin. La file est aussi envoyée sans attendre à l'arrêt du noyau.
+L'envoi est regroupé : il part `config_sync.push_delay_secs` (60 s) après la dernière modification, et au plus tard `config_sync.push_max_delay_secs` (300 s) après la première. Un tri de Quarantine en série produit ainsi un message, et un long tri ne retient pas tout jusqu'à la fin. La file est aussi envoyée sans attendre à l'arrêt du noyau, en 5 s au plus : un serveur lent ne retarde pas l'arrêt, et ce qui n'est pas parti part au démarrage suivant. `sync_now` (`nicemailer sync now`) lit le dossier et envoie la file tout de suite, sans tenir compte des délais.
 
 Les autres Mac ne lisent qu'à leur interrogation suivante : le délai moyen avant qu'ils voient une décision est d'environ `push_delay_secs` + `poll_interval_secs` / 2, soit 2 min avec les valeurs par défaut. Envoyer plus tôt ne ferait presque rien gagner.
 
-L'envoi passe par le spool, comme tout ordre envoyé au serveur : action `push_config`, sans message, une seule en attente par compte. Son contenu est calculé **au moment de l'exécution** :
+L'envoi part de la file de publication elle-même, et non d'une action du spool : la file est déjà une file d'attente persistante, une par compte, qui garde chaque modification jusqu'à son envoi ; une action `push_config` en plus serait une seconde file à tenir en accord avec la première. L'envoi tourne sur la connexion de travail du compte, entre deux passes de synchronisation des mails : le réveil pour la configuration ne lance pas de passe. Son contenu est calculé **au moment de l'envoi** :
 
 1. Lire la file de publication du compte ; prendre la valeur **actuelle** de chaque entrée en base (une entrée modifiée trois fois part une fois).
 2. Découper en messages de 100 entrées au plus.
@@ -330,7 +330,9 @@ custom_subject_by            TEXT,     -- source du titre (thread n'a pas de mod
 CREATE INDEX idx_thread_custom_subject_key ON thread (account_id, custom_subject_key)
     WHERE custom_subject_key IS NOT NULL;
 
--- pending_action : kind 'push_config' (message_id NULL)
+-- pending_action : kind 'push_config' prévu à l'origine, inutilisé (section 7,
+-- « Écriture des updates ») ; laissé dans la contrainte pour ne pas
+-- reconstruire la table.
 
 -- audit_log : auteur d'une modification reçue par la synchronisation
 author TEXT,                         -- NULL = modification faite sur ce Mac
@@ -341,7 +343,7 @@ CREATE TABLE config_sync_state (
     uidvalidity INTEGER,
     applied     TEXT NOT NULL DEFAULT '[]', -- JSON : UID appliqués, encore présents
     status      TEXT,                -- JSON : dernier STATUS vu (UIDNEXT, MESSAGES, HIGHESTMODSEQ)
-    problem     TEXT                 -- format trop récent, horloge en avance, dossier disparu
+    problem     TEXT                 -- folder_gone, clock_ahead, format_newer, stock_too_big
 ) STRICT;
 
 -- File de publication : entrées modifiées localement, à publier par compte,

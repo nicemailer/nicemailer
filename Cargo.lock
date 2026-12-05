@@ -1545,6 +1545,7 @@ dependencies = [
  "nm-proto",
  "nm-signing",
  "nm-store",
+ "nm-sync",
  "rand 0.9.5",
  "rustls-pki-types",
  "serde",

@@ -139,6 +139,17 @@ But : lire, écrire et compacter contre un vrai serveur. Dans `nm-engine/src/syn
 
 Tests contre Dovecot, deux noyaux sur la même boîte : décision propagée ; pierre tombale ; écritures simultanées ; deux compactions simultanées (deux stocks, puis un) ; update déposé pendant une compaction conservé ; noyau resté arrêté pendant une compaction qui retrouve tout dans le stock ; horloge en avance simulée (fausse horloge du noyau) ; message illisible ignoré et jamais supprimé ; format plus récent ; `UIDVALIDITY` changé ; dossier supprimé ; configuration minimale sans UIDPLUS ni CONDSTORE. Pannes injectées : coupure pendant l'`APPEND` et entre l'`APPEND` et l'`EXPUNGE`.
 
+**Réalisé** (branche `config-sync-4`) :
+
+- `nm-engine/src/sync/config_sync.rs` : lecture (`STATUS`, liste des en-têtes, téléchargement des seuls UID non appliqués, contrôles message par message, application en une transaction), envoi, compaction, activation (création du dossier, lecture, premier stock avec les choix locaux), désactivation au démarrage du worker, envoi à l'arrêt (5 s au plus ; le démon attend ses workers `STOP_WAIT` = 6 s au lieu de 2). Le dossier reçoit le rôle `config` en base.
+- Branchement dans la boucle de la connexion de travail : après chaque passe, et sur un réveil propre (`until_due`) qui ne lance pas de passe des mails. `sync_now` force la lecture et l'envoi.
+- **Écart 1** : pas d'action de spool `push_config`. La file de publication est déjà la file d'attente persistante ; l'envoi en part directement (spec mise à jour, section 7).
+- **Écart 2** : la commande `nicemailer config-sync verify` est reportée à la phase 6, avec les autres méthodes du contrat. Les tests vérifient l'état directement en base.
+- Problèmes signalés dans `config_sync_state.problem` : `folder_gone`, `clock_ahead`, `format_newer`, `stock_too_big` ; un `AccountChanged` à chaque changement.
+- Tests (`crates/nm-daemon/tests/config_sync_rpc.rs`, 9 tests, ajoutés à `make imap-test`) : décision, titre et pierre tombale dans les deux sens, sur les deux serveurs ; compaction et Mac arrivé plus tard ; envoi à l'arrêt ; horloge en avance (fausse horloge `NICEMAILER_TEST_CLOCK_AHEAD`) ; dossier supprimé ; messages étrangers, illisibles et de format plus récent conservés ; deux stocks lus ensemble puis remplacés par un ; `UIDVALIDITY` changé.
+- **Non couvert** : un serveur sans UIDPLUS (les deux serveurs de test l'annoncent) et la corbeille de Gmail ; les coupures réseau injectées pendant l'`APPEND` et entre l'`APPEND` et l'`EXPUNGE`. Le cas « coupure entre l'`APPEND` du stock et l'`EXPUNGE` » laisse deux stocks et les anciens updates, état couvert par le test des deux stocks.
+- Question 3 : la proposition (5 s) est appliquée, en attendant une décision.
+
 ### Phase 5 : ajout d'un compte, activation, désactivation
 
 But : le parcours de la section 7 de la spec, « Ajout d'un compte ».
@@ -195,5 +206,5 @@ Phase 1 ──► Phase 2 ──► Phase 3 ──► Phase 4 ──► Phase 5 
 
 1. ~~`proptest`~~ : retenu, comme dépendance de test (2026-12-05).
 2. ~~Emplacement du code de format et de fusion~~ : crate à part, `nm-sync` (2026-12-05).
-3. **Envoi à l'arrêt du noyau** : quel délai maximal accepter avant d'abandonner (un serveur lent ne doit pas bloquer la mise à jour de l'app) ? Proposition : 5 s.
+3. **Envoi à l'arrêt du noyau** : quel délai maximal accepter avant d'abandonner (un serveur lent ne doit pas bloquer la mise à jour de l'app) ? Proposition : 5 s. *Appliquée en phase 4, à confirmer.*
 4. **Nom de la commande CLI** : `config-sync` ou `sync config` ?

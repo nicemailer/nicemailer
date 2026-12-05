@@ -598,9 +598,10 @@ async fn run(args: Args, data_dir: &Path) -> anyhow::Result<()> {
             _ = sigterm.recv() => break,
         }
     }
-    // A batch in progress ends; the workers stop at their next check.
+    // A batch in progress ends; the workers stop at their next check, after
+    // sending what waits in the configuration outbox.
     if let Some(syncer) = core.syncer.get() {
-        syncer.stop_all(std::time::Duration::from_secs(2));
+        syncer.stop_all(nm_engine::sync::STOP_WAIT);
     }
     // Both files emptied of their logs and marked, under the store lock so
     // that nothing writes in between: the next start skips the

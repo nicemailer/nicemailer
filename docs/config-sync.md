@@ -1,0 +1,88 @@
+# Settings shared between Macs
+
+A mailbox used from several Macs, by one person or by a team, keeps its decisions the same on each of them: what the user decides on one Mac reaches the others through the mailbox itself, without any other service. The rules are in `specifications/synchronisation-configuration.md`; this page says what the core does today.
+
+## Turning it on
+
+In `accounts.toml`, for the account ([configuration.md](configuration.md)):
+
+```toml
+[accounts.work]
+email = "contact@company.example"
+config_sync = true
+config_sync_author = "alice"
+```
+
+`config_sync_author` is the name the other Macs see in their history for the changes of this Mac. People who share a mailbox choose their names together; one person with two Macs may give both the same name.
+
+At the next start of the account's worker, the core creates the folder `nicemailer-sync` on the server if it does not exist, reads what other Macs wrote there, then writes a **stock** with the user's own past choices. The setup screens of the app (adding an account to a mailbox that is already shared) come with a later version.
+
+A `read_only` account never shares its settings.
+
+## What is shared
+
+| Shared | Scope |
+| --- | --- |
+| Screening decisions of addresses and domains, the authentication policy, a forced person / robot | All accounts of the Mac. An address is published in a mailbox only if it wrote to it or received mail from it there |
+| Folder roles | The mailbox |
+| Tags (name, color) | The mailbox |
+| Contact groups and their members | All accounts. A group is published in a mailbox only if one of its members was seen there |
+| Private titles of conversations ([thread-titles.md](thread-titles.md)) | The mailbox: anyone who uses it sees them |
+
+Automatic decisions of the core (a correspondent accepted at the import, or because the user wrote to them) are never published: each Mac takes them by itself, and any decision of a user wins over them.
+
+A decision received from another Mac files no mail: the Mac that took it already moved the mail on the server, and the synchronization brings those moves.
+
+## The folder `nicemailer-sync`
+
+At the top of the personal namespace of the server (`INBOX.nicemailer-sync` on some servers). It holds two kinds of messages, each with a short text that explains it and a JSON attachment `nicemailer-config.json`:
+
+- **updates**, `<date>_update_<author>`: the changes of one Mac, 100 entries at most;
+- **one stock**, `<date>_stock_<author>`: everything before, compacted.
+
+The core hides the folder: it has no conversation, no screening, no search, and it is not in the folder lists of the app. Messages that do not carry the header `X-NiceMailer-Config` (put there by someone else) are left alone.
+
+Each entry carries its date: when two Macs changed the same thing, the most recent change wins, whatever the order in which the messages are read.
+
+## When changes leave and arrive
+
+- A change waits in an outbox, in the database, in the same transaction as the change itself: a crash loses nothing. Changing one thing three times sends it once.
+- It leaves **60 s after the last change**, so that a series (cleaning the Quarantine) makes one message, and **at most 300 s after the first**. Quitting the core sends what waits, within 5 s.
+- The other Macs read the folder **every 120 s**: one `STATUS` when nothing changed, which costs almost nothing. A decision reaches them in about two minutes.
+- `nicemailer sync now` (or `sync_now`) reads the folder and sends the outbox at once, whatever the delays.
+
+These delays are the `[config_sync]` settings of `config.toml` ([configuration.md](configuration.md)).
+
+The configuration sync runs on the work connection of the account, between two passes of the mail ([sync.md](sync.md)): waking up for it runs no pass.
+
+## Compaction
+
+When the folder holds more than 200 updates, or an update older than 14 days, the Mac that notices it waits a random time (up to a minute, so that two Macs rarely do it together), reads every stock and update again, merges them, writes a new stock, then deletes **only the messages it read**. An update written meanwhile stays. If two Macs compact at once, two stocks remain for a while; the next read merges them and the next compaction leaves one.
+
+On Gmail, where deleting from a folder only removes a label, the old messages go to the trash instead.
+
+## Problems
+
+The state of each account is in `config_sync_state.problem`:
+
+| Problem | What happens | What to do |
+| --- | --- | --- |
+| `folder_gone` | The folder was deleted on the server (from a webmail, for example). The Mac stops sharing for this account and does not create the folder again. | Deleting the folder is the way to stop sharing on every Mac. To start again, turn `config_sync` off then on. |
+| `clock_ahead` | This Mac's clock is more than 5 minutes ahead of the server's: the other Macs would refuse its messages. Each one is deleted at once; its changes stay in the outbox and leave once the clock is right. | Set the Mac's clock. |
+| `format_newer` | A message was written by a newer NiceMailer. This Mac applies what it understands and keeps sending its changes, but no longer compacts, which would lose what it cannot read. | Update NiceMailer. |
+| `stock_too_big` | The stock would pass 8 MB. No compaction. | Report it: it should not happen. |
+
+The app shows them with a later version; until then they are in the database and in the core's log (`config sync <account>: …`).
+
+## Stopping
+
+- `config_sync = false`: this Mac stops reading and writing. Its outbox is emptied; what it received stays. The folder stays on the server for the others.
+- Deleting the folder on the server: every Mac stops (`folder_gone`).
+
+## Tests
+
+- `crates/nm-sync`: the format, the merge (property tests: any order, any repetition, the same result) and the checks.
+- `crates/nm-store/tests/config_sync.rs`: the outbox filled by the triggers, the privacy filter, the application of received entries, the entries waiting for their conversation, folder or group, the authors.
+- `crates/nm-daemon/tests/config_sync_rpc.rs`, against the test Dovecot (`make imap-up`, `make imap-test`): two or three real cores on one mailbox. A decision, a title and a tombstone travel both ways; updates are compacted and a Mac that arrives later finds everything; the outbox leaves when the core stops; a clock ahead keeps its changes; a folder deleted elsewhere stops the sync for good; foreign, unreadable and newer messages are kept; two stocks are read together then replaced by one; a new UIDVALIDITY reads the folder again.
+
+Not covered by the test servers: a server without UIDPLUS (both test servers have it; the core then finds its message by its subject and expunges the whole folder, where only NiceMailer deletes) and Gmail's trash.
