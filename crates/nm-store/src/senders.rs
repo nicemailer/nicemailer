@@ -202,7 +202,10 @@ pub(crate) fn force_sender_kind(
         return Ok(Some(false));
     }
     tx.prepare_cached(
-        "UPDATE address SET sender_kind_user = ?2, date_sender_kind_modified = unixepoch(),
+        // `max(now, previous + 1)`: a change made here wins over what this
+        // Mac knew (`synchronisation-configuration.md`, section 5, "Dates").
+        "UPDATE address SET sender_kind_user = ?2,
+                date_sender_kind_modified = max(unixepoch(), coalesce(date_sender_kind_modified, 0) + 1),
                 date_modified = unixepoch(), modified_by = ?3 WHERE id = ?1",
     )?
     .execute(params![address_id, after, source.as_str()])?;

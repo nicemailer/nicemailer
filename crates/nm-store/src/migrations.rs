@@ -54,6 +54,7 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             21 => to_22(&tx)?,
             22 => to_23(&tx)?,
             23 => to_24(&tx)?,
+            24 => to_25(&tx)?,
             _ => unreachable!("no migration from schema version {version}"),
         }
         version += 1;
@@ -689,6 +690,55 @@ fn to_24(conn: &Connection) -> Result<()> {
              SELECT 'draft', max(coalesce((SELECT max(id) FROM draft), 0),
                                  coalesce((SELECT max(json_extract(payload, '$.draft_id')) FROM pending_action
                                             WHERE json_valid(payload)), 0));",
+    )?;
+    Ok(())
+}
+
+/// Version 25: what the configuration sync between Macs needs from the
+/// local data (`synchronisation-configuration.md`, section 5, and
+/// "Titres de conversation"):
+///
+/// - the private title of a thread gets its key (the Message-ID of its
+///   first mail that has one) and its date (that of its last
+///   `rename_thread` line, or now);
+/// - an automatic decision (a correspondent given `inbox`) is dated 0, so
+///   that any decision of the user, here or on another Mac, wins over it;
+/// - a role proposed at the discovery of a folder is dated 0 for the same
+///   reason.
+///
+/// Only the rows concerned are read: the titled threads (a few dozen), and
+/// the journal lines of addresses and folders, through
+/// `idx_audit_log_entity`.
+fn to_25(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE thread ADD COLUMN custom_subject_key TEXT;
+         ALTER TABLE thread ADD COLUMN date_custom_subject_modified INTEGER;
+         UPDATE thread SET
+             custom_subject_key = (SELECT m.message_id_hdr FROM message m
+                                    WHERE m.thread_id = thread.id AND m.message_id_hdr IS NOT NULL
+                                    ORDER BY m.date_received, m.id LIMIT 1),
+             date_custom_subject_modified = coalesce(
+                 (SELECT max(a.date_created) FROM message m
+                    JOIN audit_log a ON a.entity = 'message' AND a.entity_id = m.id AND a.action = 'rename_thread'
+                   WHERE m.thread_id = thread.id),
+                 unixepoch())
+          WHERE custom_subject IS NOT NULL;
+         UPDATE address SET date_screening_modified = 0
+          WHERE screening_target IS NOT NULL
+            AND id IN (SELECT a.entity_id FROM audit_log a
+                        WHERE a.entity = 'address' AND a.action = 'screening'
+                          AND json_extract(a.detail, '$.reason') IN ('sent_to', 'sent_correspondent')
+                          AND a.id = (SELECT max(b.id) FROM audit_log b
+                                       WHERE b.entity = 'address' AND b.entity_id = a.entity_id
+                                         AND b.action = 'screening'));
+         UPDATE folder SET date_role_modified = 0
+          WHERE role IS NOT NULL
+            AND id IN (SELECT a.entity_id FROM audit_log a
+                        WHERE a.entity = 'folder' AND a.action = 'role'
+                          AND json_extract(a.detail, '$.reason') = 'proposed'
+                          AND a.id = (SELECT max(b.id) FROM audit_log b
+                                       WHERE b.entity = 'folder' AND b.entity_id = a.entity_id
+                                         AND b.action = 'role'));",
     )?;
     Ok(())
 }

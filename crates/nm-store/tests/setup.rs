@@ -52,6 +52,34 @@ fn correspondents_get_inbox_unless_decided_or_own() {
     assert_eq!(count(&s, "SELECT count(*) FROM address WHERE addr = 'gone@g.example' AND screening_target IS NULL"), 1);
     assert_eq!(count(&s, "SELECT count(*) FROM address WHERE addr = 'me@hey.example'"), 0);
     assert_eq!(count(&s, "SELECT count(*) FROM audit_log WHERE json_extract(detail, '$.reason') = 'sent_correspondent' AND created_by = 'core'"), 1);
+    // An automatic decision is dated 0: any decision of the user wins over
+    // it, here or on another Mac (`synchronisation-configuration.md`, section 5).
+    assert_eq!(count(&s, "SELECT date_screening_modified FROM address WHERE addr = 'bob@b.example'"), 0);
+    assert!(count(&s, "SELECT date_screening_modified FROM address WHERE addr = 'news@n.example'") > 0);
+    // The user deciding on Bob later gets a real date.
+    s.set_address_screening("bob@b.example", Some(nm_core::ScreeningTarget::Paperwork), Source::Cli).unwrap();
+    assert!(count(&s, "SELECT date_screening_modified FROM address WHERE addr = 'bob@b.example'") > 0);
+}
+
+#[test]
+fn a_proposed_role_is_dated_0_and_a_chosen_one_wins_over_a_date_ahead() {
+    let mut s = Store::open_in_memory().unwrap();
+    let id = s.prepare_imap_account("perso", Source::Cli).unwrap();
+    // Found on the server with a special-use attribute: proposed, dated 0.
+    let listed = [nm_store::sync::ListedFolder {
+        path: "Archives".into(),
+        delimiter: Some("/".into()),
+        proposed_role: Some("archive"),
+        uidvalidity: Some(1),
+    }];
+    s.sync_folder_list(id, &listed).unwrap();
+    assert_eq!(count(&s, "SELECT date_role_modified FROM folder WHERE path = 'Archives' AND role = 'archive'"), 0);
+    // Another Mac's clock was ahead: the date it gave is far in the future.
+    // A role the user chooses here still gets a later one.
+    s.set_folder_roles(id, &[assign("Archives", FolderRole::Archive)], Source::Cli).unwrap();
+    s.conn().execute("UPDATE folder SET date_role_modified = 4000000000 WHERE path = 'Archives'", []).unwrap();
+    s.set_folder_roles(id, &[assign("Archives", FolderRole::Paperwork)], Source::Cli).unwrap();
+    assert_eq!(count(&s, "SELECT date_role_modified FROM folder WHERE path = 'Archives'"), 4_000_000_001);
 }
 
 fn criteria() -> ArchiveCriteria {

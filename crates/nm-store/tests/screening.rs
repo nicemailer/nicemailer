@@ -345,6 +345,35 @@ fn undo_restores_the_policy_chosen_with_a_confirmation() {
     assert_eq!(b.decision("crm@pme.fr"), None);
 }
 
+/// The dates that order a decision against the same one taken on another
+/// Mac (`synchronisation-configuration.md`, section 5, "Dates").
+#[test]
+fn a_decision_made_here_wins_over_a_date_ahead_and_undo_dates_it_anew() {
+    let mut b = mailbox();
+    let date = |b: &Box| -> Option<i64> {
+        b.store.conn().query_row("SELECT date_screening_modified FROM address WHERE addr = 'jean@pme.fr'", [], |r| r.get(0)).unwrap()
+    };
+    // First decision: undoing it gives "no decision ever" back (NULL), so
+    // that an automatic decision may still come.
+    let first = b.store.set_address_screening("jean@pme.fr", Some(ScreeningTarget::Inbox), Source::Cli).unwrap();
+    assert!(date(&b).unwrap() > 1_700_000_000);
+    b.store.undo(first.undo.as_deref().unwrap(), Source::Cli).unwrap();
+    assert_eq!(date(&b), None);
+
+    // A decision received from a Mac whose clock is ahead.
+    b.store.set_address_screening("jean@pme.fr", Some(ScreeningTarget::Inbox), Source::ConfigSync).unwrap();
+    b.store.conn().execute("UPDATE address SET date_screening_modified = 4000000000 WHERE addr = 'jean@pme.fr'", []).unwrap();
+    // A change made here still comes after it, and so does its undoing.
+    let out = b.store.set_address_screening("jean@pme.fr", Some(ScreeningTarget::Paperwork), Source::Cli).unwrap();
+    assert_eq!(date(&b), Some(4_000_000_001));
+    b.store.undo(out.undo.as_deref().unwrap(), Source::Cli).unwrap();
+    assert_eq!(b.decision("jean@pme.fr").as_deref(), Some("inbox"));
+    assert_eq!(date(&b), Some(4_000_000_002));
+    // Removing a decision too: the tombstone gets the next date.
+    b.store.set_address_screening("jean@pme.fr", None, Source::Cli).unwrap();
+    assert_eq!(date(&b), Some(4_000_000_003));
+}
+
 #[test]
 fn setting_an_address_decision_creates_records_and_removes() {
     let mut b = mailbox();

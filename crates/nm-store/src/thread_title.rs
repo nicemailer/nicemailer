@@ -8,11 +8,19 @@
 //! - It is stored on the thread (`thread.custom_subject`, schema version
 //!   20), never on a message: the subject of every mail stays as it was
 //!   received, and `thread.subject` stays the one of the first mail.
-//! - It is local to this Mac's database: no IMAP keyword, no spool action,
-//!   no line in the configuration message (`synchronisation-configuration.md`).
-//!   Nothing of it ever reaches a server or a mail. The places that write a
-//!   mail (`compose.rs`, `drafts.rs`) read the subject of the mail, never
-//!   this column; tests check it (`tests/thread_title.rs`).
+//! - It never reaches a mail: no IMAP keyword, no spool action. The places
+//!   that write a mail (`compose.rs`, `drafts.rs`) read the subject of the
+//!   mail, never this column; tests check it (`tests/thread_title.rs`).
+//! - It is shared with the other Macs by the configuration sync
+//!   (`synchronisation-configuration.md`, "Titres de conversation"). Thread
+//!   ids differ from one Mac to the other, so the title is known there by
+//!   `thread.custom_subject_key`: the Message-ID of a mail of the thread,
+//!   chosen at the first title and never computed again (a mail older than
+//!   the first one may arrive later; the key must not change). Its date,
+//!   `thread.date_custom_subject_modified`, orders it against the same
+//!   title changed elsewhere; removing the title keeps the date, a
+//!   tombstone. When two threads merge, the most recent title wins
+//!   (`insert.rs`).
 //! - It is journaled like any change the user makes (`tracabilite.md`), so
 //!   that `z` undoes it through the core's token like a move. The line is
 //!   on the thread's first message (entity `message`, action
@@ -100,8 +108,20 @@ pub(crate) fn set_title(
         return Ok(Some(false));
     }
     let norm = title.map(nm_api::fold_name);
-    tx.prepare_cached("UPDATE thread SET custom_subject = ?2, custom_subject_norm = ?3 WHERE id = ?1")?
-        .execute(params![thread_id, title, norm])?;
+    // The key is chosen once: the Message-ID of the first mail that has
+    // one (`idx_message_thread`, then the few mails of the thread). The date
+    // takes `max(now, previous + 1)`, so a change made here always wins over
+    // what this Mac knew (`synchronisation-configuration.md`, section 5).
+    tx.prepare_cached(
+        "UPDATE thread SET custom_subject = ?2, custom_subject_norm = ?3,
+                custom_subject_key = coalesce(custom_subject_key,
+                    (SELECT message_id_hdr FROM message
+                      WHERE thread_id = ?1 AND message_id_hdr IS NOT NULL
+                      ORDER BY date_received, id LIMIT 1)),
+                date_custom_subject_modified = max(unixepoch(), coalesce(date_custom_subject_modified, 0) + 1)
+          WHERE id = ?1",
+    )?
+    .execute(params![thread_id, title, norm])?;
     // A thread always has a message (an empty one is deleted with its last
     // mail); without one, there is nothing to journal on, nor to undo.
     if let Some(message) = first {

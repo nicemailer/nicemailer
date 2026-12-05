@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+### Changed
+
+- **Conversations:** when two conversations that both have a private title become one, the title given most recently is kept, instead of the older conversation's.
+
 ## 0.3.4 — 2026-12-04
 
 Settings has a Folders tab to rename the folders, choose their keys and their order, and a reply now says where the conversation goes after sending. A folder now has a single key in the whole app: if you changed keys in the `[quarantine]` or `[menu.move]` tables of `keymap.toml`, set them in `[menu.goto]` instead.

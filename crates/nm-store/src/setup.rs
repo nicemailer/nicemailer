@@ -130,8 +130,10 @@ impl Store {
             "INSERT INTO address (addr, imported_from, created_by, modified_by) VALUES (?1, 'imap_initial', 'core', 'core')
              ON CONFLICT (addr) DO NOTHING",
         )?;
+        // Dated 0: an automatic decision loses against any decision of the
+        // user (`synchronisation-configuration.md`, section 5).
         let mut upd = tx.prepare(
-            "UPDATE address SET screening_target = 'inbox', date_screening_modified = unixepoch(),
+            "UPDATE address SET screening_target = 'inbox', date_screening_modified = 0,
                     date_modified = unixepoch(), modified_by = 'core'
               WHERE addr = ?1 AND screening_target IS NULL AND date_screening_modified IS NULL",
         )?;
@@ -379,7 +381,11 @@ impl Store {
 /// configuration, may recompute a whole folder, once.
 fn set_role(tx: &rusqlite::Transaction, folder: i64, role: Option<&str>, before: Option<&str>, source: Source) -> Result<()> {
     tx.execute(
-        "UPDATE folder SET role = ?2, date_role_modified = unixepoch(), date_modified = unixepoch(), modified_by = ?3 WHERE id = ?1",
+        // `max(now, previous + 1)`: a change made here always wins over what
+        // this Mac knew, even a date set ahead by another Mac's clock
+        // (`synchronisation-configuration.md`, section 5, "Dates").
+        "UPDATE folder SET role = ?2, date_role_modified = max(unixepoch(), coalesce(date_role_modified, 0) + 1),
+                date_modified = unixepoch(), modified_by = ?3 WHERE id = ?1",
         params![folder, role, source.as_str()],
     )?;
     let threads: Vec<i64> = tx

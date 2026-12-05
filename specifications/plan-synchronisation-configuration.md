@@ -67,6 +67,17 @@ But : que les données locales soient justes **avant** qu'on les publie.
 
 Tests : une décision du noyau ne remplace jamais une décision existante et porte la date `0` ; la migration ; dates locales strictement croissantes même après une date en avance ; titre : clé stable, fusion de deux conversations titrées ; validation des nouvelles clés.
 
+Réalisé (5 décembre 2026, branche `config-sync-1`) :
+
+- Schéma version 25 (`to_25`) : `thread.custom_subject_key` et `date_custom_subject_modified`, remplis pour les conversations déjà titrées (clé : premier mail qui a un `Message-ID` ; date : dernière ligne `rename_thread`, sinon maintenant) ; décisions automatiques et rôles proposés remis à `0` d'après la dernière ligne d'`audit_log` de chaque adresse ou dossier.
+- Décisions automatiques à `0` : `reception.rs` (destinataires d'un mail envoyé, raison `sent_to`), `import.rs` et `setup.rs` (raison `sent_correspondent`) ; rôle proposé à la découverte d'un dossier (`sync.rs`). Écart avec la spec d'origine : la raison `sent_to` a la source `imap` ou celle du client qui a envoyé, pas `core` ; c'est donc la date `0` qui désigne une décision automatique (spec, section 5, corrigée).
+- `max(maintenant, date_existante + 1)` écrit en SQL dans chaque requête concernée : décision d'adresse et de domaine, `auth_policy`, provenance forcée, rôle, tags (`date_modified`), groupes, membres, titre. Annuler une première décision rend NULL ; annuler une décision datée la redate.
+- Titres : `set_title` choisit la clé une fois et date chaque changement, retrait compris ; à la fusion de deux conversations, le titre le plus récent l'emporte (`insert.rs`), avec sa clé.
+- Normalisation des clés : rien à changer en base (adresses déjà en minuscules) ; la conversion des domaines internationalisés se fera à l'entrée et à la sortie du format (phase 2).
+- Pierres tombales : vérifiées pour les tags, groupes, membres et décisions ; le titre retiré garde sa date.
+- Réglages : `[config_sync]` complet (`poll_interval_secs` 120, `push_delay_secs` 60, `push_max_delay_secs` 300, `compact_max_updates` 200, `compact_max_age_days` 14), clé de compte `config_sync_author` (obligatoire si `config_sync`, une ligne, 64 caractères au plus).
+- Tests : `tests/migrations.rs` (version 25), `tests/screening.rs`, `tests/setup.rs`, `tests/reception.rs`, `tests/library.rs`, `tests/thread_title.rs`, `nm-engine/tests/config.rs` ; scénario `mailbox.uiscript` à la version 25.
+
 ### Phase 2 : format et fusion (code pur)
 
 But : tout ce qui ne dépend ni de la base ni du réseau. Module `nm-store/src/config_sync/` (ou crate à part si la taille le justifie).

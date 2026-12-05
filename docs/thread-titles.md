@@ -17,8 +17,8 @@ A conversation can be given a **private title**: a name of the user's own, shown
 | --- | --- |
 | The rows of every mail list, after a small pencil (the tooltip gives the mail's subject) | The reply, the reply to the sender, the forward (`Re:`, `Fwd:`), and the mail sent |
 | The reader, small above the subject (which stays the mail's) | The evidence PDF (`s` `i`) and `message_record` |
-| The Subject column of the Files screen | The IMAP server: no keyword, no spool action, nothing in the configuration message |
-| The status bar after a move, the Markdown link of a mail (`DeepLink.markdown`) | Another Mac: the title is local to this database |
+| The Subject column of the Files screen | The mails on the IMAP server: no keyword, no spool action |
+| The status bar after a move, the Markdown link of a mail (`DeepLink.markdown`) | |
 | The MCP tools (`private_title`, described to the agent as never to be written in a draft) | The AI inputs of a draft (`replied_mail`): its answer becomes a mail |
 | The AI inputs of a received mail and of a batch (`message.headers`, `selection.items`), with the rule not to write it in a mail | |
 
@@ -27,7 +27,8 @@ The contract keeps the two apart: `ThreadSummary.subject`, `ThreadView.subject`,
 ## Storage
 
 - `thread.custom_subject`, NULL without a title, and `thread.custom_subject_norm`, the same folded (`nm_api::fold_name`: lowercase, no accents), schema version 20. A partial index, `idx_thread_custom_subject`, holds only the threads that have one.
-- A new mail in the conversation keeps the title. When two conversations merge (JWZ, into the oldest), the kept one keeps its title, or takes the absorbed one's when it has none.
+- `thread.custom_subject_key` and `thread.date_custom_subject_modified` (schema version 25) name and date the title for the configuration sync between Macs, which will share it with the mailbox (`synchronisation-configuration.md`, "Titres de conversation"; the sync itself is not implemented yet). The key is the Message-ID of the first mail of the thread that has one, chosen at the first title and never computed again: a mail older than the first one may arrive later, and the other Macs must keep finding the thread. The date takes `max(now, previous + 1)` at each change, removal included: a removed title keeps its date, a tombstone, so that another Mac cannot bring it back.
+- A new mail in the conversation keeps the title. When two conversations merge (JWZ, into the oldest), the **most recent title wins**, with its key and its date, removals included; ties go to the greater title. Unlike "the oldest thread's", this gives the same title on every Mac whatever the order their mails came in.
 - The title is lost if the conversation is created again (an account removed and imported again, a database rebuilt): accepted, it is a convenience, not a record.
 
 ## Search and filters

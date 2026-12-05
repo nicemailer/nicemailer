@@ -3,6 +3,12 @@
 //! file, history (audit log), tags, contact groups and contacts. The
 //! threads of a tag, a group or a contact are criteria of the thread lists
 //! (`ThreadFilter`, `queries.rs`).
+//!
+//! Tags, groups and members are shared with the other Macs by the
+//! configuration sync, entry by entry, and `date_modified` is the date of
+//! the entry (`synchronisation-configuration.md`, section 5). A change made
+//! here sets it to `max(now, previous + 1)`: it always wins over what this
+//! Mac knew, even a date set ahead by another Mac's clock.
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -765,7 +771,7 @@ impl Store {
                 params![t.account_id, new_name],
             )?;
             tx.execute(
-                "UPDATE tag SET name = ?2, date_modified = unixepoch(), modified_by = ?3 WHERE id = ?1",
+                "UPDATE tag SET name = ?2, date_modified = max(unixepoch(), date_modified + 1), modified_by = ?3 WHERE id = ?1",
                 params![t.id, new_name, source.as_str()],
             )?;
             audit(
@@ -822,7 +828,7 @@ impl Store {
                 all.merge(tag_one(&tx, thread_id, &t.name, true, source)?);
             }
             tx.execute(
-                "UPDATE tag SET date_deleted = unixepoch(), date_modified = unixepoch(), modified_by = ?2 WHERE id = ?1",
+                "UPDATE tag SET date_deleted = unixepoch(), date_modified = max(unixepoch(), date_modified + 1), modified_by = ?2 WHERE id = ?1",
                 params![t.id, source.as_str()],
             )?;
             audit(&tx, source, "tag", t.id, "delete", serde_json::json!({"before": {"name": t.name}}))?;
@@ -880,7 +886,7 @@ fn tag_one(tx: &rusqlite::Transaction, thread_id: i64, name: &str, remove: bool,
             Some(_) if remove => return Ok(ChangeSet::default()),
             Some((id, kw, Some(_))) => {
                 tx.execute(
-                    "UPDATE tag SET date_deleted = NULL, date_modified = unixepoch(), modified_by = ?2 WHERE id = ?1",
+                    "UPDATE tag SET date_deleted = NULL, date_modified = max(unixepoch(), date_modified + 1), modified_by = ?2 WHERE id = ?1",
                     params![id, source.as_str()],
                 )?;
                 audit(tx, source, "tag", id, "create", serde_json::json!({"after": {"name": name}}))?;
@@ -981,7 +987,7 @@ impl Store {
             return Err(StoreError::Invalid(nm_api::reason::GROUP_EXISTS.with("group", new_name)));
         }
         tx.execute(
-            "UPDATE contact_group SET name = ?2, date_modified = unixepoch(), modified_by = ?3 WHERE id = ?1",
+            "UPDATE contact_group SET name = ?2, date_modified = max(unixepoch(), date_modified + 1), modified_by = ?3 WHERE id = ?1",
             params![id, new_name, source.as_str()],
         )?;
         audit(&tx, source, "contact_group", id, "update", serde_json::json!({"before": {"name": old}, "after": {"name": new_name}}))?;
@@ -1003,7 +1009,7 @@ impl Store {
             |r| r.get(0),
         )?;
         tx.execute(
-            "UPDATE contact_group SET date_deleted = unixepoch(), date_modified = unixepoch(), modified_by = ?2 WHERE id = ?1",
+            "UPDATE contact_group SET date_deleted = unixepoch(), date_modified = max(unixepoch(), date_modified + 1), modified_by = ?2 WHERE id = ?1",
             params![id, source.as_str()],
         )?;
         audit(&tx, source, "contact_group", id, "delete", serde_json::json!({"before": {"name": old, "members": members}}))?;
@@ -1104,7 +1110,7 @@ impl Store {
             .collect::<std::result::Result<_, _>>()?;
         for (group_id, address_id, addr) in &found {
             tx.execute(
-                "UPDATE contact_group_member SET date_removed = unixepoch(), date_modified = unixepoch(), modified_by = ?3
+                "UPDATE contact_group_member SET date_removed = unixepoch(), date_modified = max(unixepoch(), date_modified + 1), modified_by = ?3
                   WHERE group_id = ?1 AND address_id = ?2",
                 params![group_id, address_id, source.as_str()],
             )?;
@@ -1192,12 +1198,12 @@ impl Store {
             Some(_) | None if remove => return Ok((0, addr, false)),
             Some((id, Some(_))) => {
                 tx.execute(
-                    "UPDATE contact_group SET date_deleted = NULL, name = ?2, date_modified = unixepoch(), modified_by = ?3
+                    "UPDATE contact_group SET date_deleted = NULL, name = ?2, date_modified = max(unixepoch(), date_modified + 1), modified_by = ?3
                       WHERE id = ?1",
                     params![id, group, source.as_str()],
                 )?;
                 tx.execute(
-                    "UPDATE contact_group_member SET date_removed = unixepoch(), date_modified = unixepoch(), modified_by = ?2
+                    "UPDATE contact_group_member SET date_removed = unixepoch(), date_modified = max(unixepoch(), date_modified + 1), modified_by = ?2
                       WHERE group_id = ?1 AND date_removed IS NULL",
                     params![id, source.as_str()],
                 )?;
@@ -1229,7 +1235,7 @@ impl Store {
             (Some(None), false) | (Some(Some(_)), true) | (None, true) => false,
             (Some(Some(_)), false) => {
                 tx.execute(
-                    "UPDATE contact_group_member SET date_removed = NULL, date_modified = unixepoch(), modified_by = ?3
+                    "UPDATE contact_group_member SET date_removed = NULL, date_modified = max(unixepoch(), date_modified + 1), modified_by = ?3
                       WHERE group_id = ?1 AND address_id = ?2",
                     params![group_id, address_id, source.as_str()],
                 )?;
@@ -1244,7 +1250,7 @@ impl Store {
             }
             (Some(None), true) => {
                 tx.execute(
-                    "UPDATE contact_group_member SET date_removed = unixepoch(), date_modified = unixepoch(), modified_by = ?3
+                    "UPDATE contact_group_member SET date_removed = unixepoch(), date_modified = max(unixepoch(), date_modified + 1), modified_by = ?3
                       WHERE group_id = ?1 AND address_id = ?2",
                     params![group_id, address_id, source.as_str()],
                 )?;

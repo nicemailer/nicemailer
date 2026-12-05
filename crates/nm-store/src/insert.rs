@@ -494,14 +494,24 @@ impl Inserter {
                 changes.messages.insert((id, Some(keep)));
             }
             tx.prepare_cached("UPDATE message SET thread_id = ?1 WHERE thread_id = ?2")?.execute(params![keep, other])?;
-            // The private title (`thread_title.rs`): the kept thread's, or
-            // the absorbed one's when the kept thread has none, so that a
-            // merge never loses the name the user gave. Two titles: the
-            // oldest thread's wins, the simple rule (a rare case).
+            // The private title (`thread_title.rs`): the most recent one
+            // wins, with its key and its date, removals included (a title
+            // removed after the other was given stays removed). Ties go to
+            // the greater title. Every Mac gets the same result, whatever
+            // the order its mails arrived in (`synchronisation-configuration.md`,
+            // "Titres de conversation"); with "the oldest thread's", it
+            // would depend on local ids. A thread never titled (no date)
+            // takes the other's.
+            //
+            // SQL note: `(a, b) > (c, d)` compares row values in order, like
+            // a tuple; `coalesce(…, -1)` puts "never titled" below any date.
             tx.prepare_cached(
-                "UPDATE thread SET (custom_subject, custom_subject_norm) =
-                        (SELECT custom_subject, custom_subject_norm FROM thread WHERE id = ?2)
-                  WHERE id = ?1 AND custom_subject IS NULL",
+                "UPDATE thread SET (custom_subject, custom_subject_norm, custom_subject_key, date_custom_subject_modified) =
+                        (SELECT custom_subject, custom_subject_norm, custom_subject_key, date_custom_subject_modified
+                           FROM thread WHERE id = ?2)
+                  WHERE id = ?1
+                    AND (SELECT coalesce(date_custom_subject_modified, -1), coalesce(custom_subject, '') FROM thread WHERE id = ?2)
+                        > (coalesce(date_custom_subject_modified, -1), coalesce(custom_subject, ''))",
             )?
             .execute(params![keep, other])?;
             tx.prepare_cached("DELETE FROM thread WHERE id = ?1")?.execute([other])?;

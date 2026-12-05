@@ -156,15 +156,40 @@ impl Default for SyncSettings {
     }
 }
 
-/// `[config_sync]` (`synchronisation-configuration.md`).
+/// `[config_sync]` (`synchronisation-configuration.md`, section 12): the
+/// pace of the configuration sync between Macs.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ConfigSyncSettings {
+    /// Seconds between two reads of the folder `nicemailer-sync`. A read
+    /// is one `STATUS` when nothing changed, so it can be more frequent
+    /// than `sync.poll_interval_secs`.
+    pub poll_interval_secs: u64,
+    /// Seconds without a new local change before an update is written: a
+    /// series of decisions (cleaning the Quarantine) makes one message.
     pub push_delay_secs: u64,
+    /// Seconds at most between the first change waiting and the update,
+    /// so that a long series does not hold everything back until its end.
+    pub push_max_delay_secs: u64,
+    /// Updates in the folder beyond which a Mac compacts them into the stock.
+    pub compact_max_updates: u64,
+    /// Age in days of the oldest update beyond which a Mac compacts.
+    pub compact_max_age_days: u64,
 }
 
 impl Default for ConfigSyncSettings {
+    /// The other Macs read every `poll_interval_secs`: a decision reaches
+    /// them about `push_delay_secs + poll_interval_secs / 2` after it was
+    /// taken, two minutes on average with these values. Writing sooner
+    /// would gain almost nothing (`synchronisation-configuration.md`,
+    /// section 7, "Écriture des updates").
     fn default() -> Self {
-        ConfigSyncSettings { push_delay_secs: 5 }
+        ConfigSyncSettings {
+            poll_interval_secs: 120,
+            push_delay_secs: 60,
+            push_max_delay_secs: 300,
+            compact_max_updates: 200,
+            compact_max_age_days: 14,
+        }
     }
 }
 
@@ -567,6 +592,10 @@ impl FolderOrder {
 /// the status bar block or the folder column of "Everything" at the usual
 /// text sizes, and it is more likely a mistake than a name.
 pub const FOLDER_NAME_MAX_CHARS: usize = 24;
+
+/// Longest `config_sync_author`: a name read in a history column, not a
+/// sentence (`synchronisation-configuration.md`, section 8).
+pub const SYNC_AUTHOR_MAX_CHARS: usize = 64;
 
 /// The French names the created `config.toml` proposes, commented out
 /// (`configuration.md`, "Noms des dossiers"): removing the `# ` of a line
@@ -1087,6 +1116,11 @@ pub struct AccountConfig {
     /// Whether this account carries the synchronized configuration
     /// (`synchronisation-configuration.md`; not implemented yet).
     pub config_sync: bool,
+    /// The name this Mac signs its changes with in the synchronized
+    /// configuration, shown in the other Macs' history
+    /// (`synchronisation-configuration.md`, section 8). Required when
+    /// `config_sync` is true.
+    pub config_sync_author: Option<String>,
     /// Never change anything on this account's server: the mail is
     /// synchronized and screened "dry" (where each mail would go is
     /// journaled, nothing moves), and the commands that change mail are
@@ -1431,6 +1465,28 @@ impl<'t> Reader<'t> {
         }
     }
 
+    /// `config_sync_author`: the name in the subject of the sync messages,
+    /// after the second `_` (`synchronisation-configuration.md`, section 4).
+    /// One line, no control character, 64 characters at most; required
+    /// when `config_sync` is on, since every change carries it.
+    fn sync_author(&self, s: &mut Section, config_sync: bool) -> R<Option<String>> {
+        let item = s.table.get("config_sync_author");
+        let Some(name) = self.string(s, "config_sync_author")? else {
+            return if config_sync { Err(self.missing(s, "config_sync_author")) } else { Ok(None) };
+        };
+        if name.chars().any(char::is_control) {
+            return Err(self.problem(item, s.key("config_sync_author"), "must be on one line, without control characters"));
+        }
+        if name.chars().count() > SYNC_AUTHOR_MAX_CHARS {
+            return Err(self.problem(
+                item,
+                s.key("config_sync_author"),
+                format!("must be at most {SYNC_AUTHOR_MAX_CHARS} characters"),
+            ));
+        }
+        Ok(Some(name))
+    }
+
     /// A string, trimmed; an empty one is refused (a key set to `""` is
     /// more likely a mistake than a wish for "nothing", which is said by
     /// leaving the key out).
@@ -1705,8 +1761,13 @@ impl<'t> Reader<'t> {
         let config_sync = match self.table(&mut s, "config_sync")? {
             None => d.config_sync,
             Some(mut t) => {
+                let dc = &d.config_sync;
                 let c = ConfigSyncSettings {
-                    push_delay_secs: self.int(&mut t, "push_delay_secs", d.config_sync.push_delay_secs, 0..=3_600)?,
+                    poll_interval_secs: self.int(&mut t, "poll_interval_secs", dc.poll_interval_secs, 30..=86_400)?,
+                    push_delay_secs: self.int(&mut t, "push_delay_secs", dc.push_delay_secs, 0..=3_600)?,
+                    push_max_delay_secs: self.int(&mut t, "push_max_delay_secs", dc.push_max_delay_secs, 0..=86_400)?,
+                    compact_max_updates: self.int(&mut t, "compact_max_updates", dc.compact_max_updates, 10..=100_000)?,
+                    compact_max_age_days: self.int(&mut t, "compact_max_age_days", dc.compact_max_age_days, 1..=3_650)?,
                 };
                 self.finish(t);
                 c
@@ -2063,6 +2124,7 @@ impl<'t> Reader<'t> {
             _ => AuthMethod::Password,
         };
         let config_sync = self.bool(&mut s, "config_sync", false)?;
+        let config_sync_author = self.sync_author(&mut s, config_sync)?;
         let read_only = self.bool(&mut s, "read_only", false)?;
         let authserv_id = self.string(&mut s, "authserv_id")?;
         let imap = match self.table(&mut s, "imap")? {
@@ -2095,6 +2157,7 @@ impl<'t> Reader<'t> {
                 display_name,
                 auth,
                 config_sync,
+                config_sync_author,
                 read_only,
                 authserv_id,
                 imap,
@@ -2396,6 +2459,9 @@ version = {FORMAT_VERSION}
 # # the passwords nor these two files are ever shared that way.
 # # Not implemented yet: true is accepted and does nothing.
 # config_sync = false
+# # The name the other Macs see on the changes of this one, in their
+# # history; required when config_sync is true.
+# config_sync_author = "bob"
 # read_only = false              # true: never change anything on the server
 # authserv_id = "mx.example.com"   # only to replace the detected one
 # save_sent = "auto"           # copy sent mail to Sent: auto (not on Gmail
@@ -2466,8 +2532,17 @@ poll_interval_secs = {poll_interval_secs}
 max_connections = {max_connections}
 
 [config_sync]
-# Seconds of grouping before writing the synchronized configuration.
+# The configuration sync between Macs, for the accounts where config_sync
+# is on. Seconds between two reads of the folder nicemailer-sync.
+poll_interval_secs = {config_sync_poll_interval_secs}
+# A change made here is written after push_delay_secs without a new one,
+# and at most push_max_delay_secs after the first one waiting.
 push_delay_secs = {push_delay_secs}
+push_max_delay_secs = {push_max_delay_secs}
+# The small update messages are merged into one when there are more than
+# compact_max_updates of them, or when the oldest is compact_max_age_days old.
+compact_max_updates = {compact_max_updates}
+compact_max_age_days = {compact_max_age_days}
 
 [events]
 # Events kept in memory, replayed to a client that reconnects.
@@ -2667,7 +2742,11 @@ in_banned = {unsubscribe_in_banned}
         update_timeout_secs = d.core.update_timeout_secs,
         poll_interval_secs = d.sync.poll_interval_secs,
         max_connections = d.sync.max_connections,
+        config_sync_poll_interval_secs = d.config_sync.poll_interval_secs,
         push_delay_secs = d.config_sync.push_delay_secs,
+        push_max_delay_secs = d.config_sync.push_max_delay_secs,
+        compact_max_updates = d.config_sync.compact_max_updates,
+        compact_max_age_days = d.config_sync.compact_max_age_days,
         replay_buffer = d.events.replay_buffer,
         client_queue = d.events.client_queue,
         threshold_total = d.import.threshold_total,

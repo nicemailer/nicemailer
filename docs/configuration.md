@@ -75,6 +75,7 @@ poll_interval_secs = 60
 
 - **`email` and `identities`.** `email` is the main address: required, the login name unless `username` is set, and the default sender. `[[accounts.<key>.identities]]` (double brackets: an item of a list, repeated once per address) are the other addresses the mailbox sends from, aliases or other domains. They are never used to log in; with the main address they are the only senders a draft accepts, a reply goes from the one the mail was sent to, and they count as the user's own addresses (writing from one does not make it a correspondent). NiceMailer does not check that the SMTP server allows them: an address it refuses fails at sending.
 - **`config_sync`** (default `false`) will share the decisions of the mailbox (screening, folder roles, tags, groups) with the other Macs or people using it, through a folder `nicemailer-sync` on its server (`synchronisation-configuration.md`). Off by default because anyone who can open the mailbox can read that folder. Not implemented yet: the key is validated and has no effect.
+- **`config_sync_author`** is the name this Mac signs its changes with in the synchronized configuration, shown in the history of the other Macs. Required when `config_sync` is `true`; one line, 64 characters at most.
 - **`security = "none"`** is refused unless the host is `localhost`, `127.0.0.1` or `::1`: elsewhere it would send the password in clear text.
 - **`ca_file`** adds an authority to the system's, for a self-hosted server or the test servers (`dev/dovecot/tls/ca.crt`). There is no way to turn certificate checks off. Certificates are checked by macOS, with its own rules (at most 825 days, "server authentication" usage): see [imap.md](imap.md), "Connecting".
 - **Per-account overrides.** `[accounts.<key>.sync]` and `[accounts.<key>.import]` start from the general `[sync]` and `[import]` of `config.toml` and replace the keys they set. The other tables are global. A `[sync]` at the root of `accounts.toml` is an unknown key (a warning): it has no effect.
@@ -267,7 +268,11 @@ They are all in `config.toml`; `nicemailer config defaults` prints them all. Ran
 | `core.update_timeout_secs` | 900 | 1 to 86400 | yes, at each `prepare_update` ([updates.md](updates.md)) |
 | `sync.poll_interval_secs` | 300 | 30 to 86400 | yes, when a worker starts ([sync.md](sync.md)) |
 | `sync.max_connections` | 2 | 1 to 2 | yes, when a worker starts: connections per account ([sync.md](sync.md)) |
-| `config_sync.push_delay_secs` | 5 | 0 to 3600 | no |
+| `config_sync.poll_interval_secs` | 120 | 30 to 86400 | no (configuration sync, not implemented yet) |
+| `config_sync.push_delay_secs` | 60 | 0 to 3600 | no |
+| `config_sync.push_max_delay_secs` | 300 | 0 to 86400 | no |
+| `config_sync.compact_max_updates` | 200 | 10 to 100000 | no |
+| `config_sync.compact_max_age_days` | 14 | 1 to 3650 | no |
 | `events.replay_buffer` | 10000 | 100 to 1000000 | at start |
 | `events.client_queue` | 1000 | 10 to 100000 | at start |
 | `import.threshold_total` | 100 | 0 to 1000000 | no (phase 7) |

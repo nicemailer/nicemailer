@@ -257,9 +257,12 @@ impl Store {
                 continue;
             }
             let role = if has_roles { None } else { l.proposed_role };
+            // A role proposed here is dated 0: a role the user chose, here
+            // or on another Mac, wins over it (`synchronisation-configuration.md`,
+            // section 5).
             tx.execute(
                 "INSERT INTO folder (account_id, path, delimiter, role, date_role_modified, created_by, modified_by)
-                 VALUES (?1, ?2, ?3, ?4, CASE WHEN ?4 IS NULL THEN NULL ELSE unixepoch() END, 'imap', 'imap')",
+                 VALUES (?1, ?2, ?3, ?4, CASE WHEN ?4 IS NULL THEN NULL ELSE 0 END, 'imap', 'imap')",
                 params![account_id, l.path, l.delimiter, role],
             )?;
             let id = tx.last_insert_rowid();

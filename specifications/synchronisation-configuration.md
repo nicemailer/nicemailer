@@ -47,7 +47,7 @@ Le produit s'adresse à des individus et à de petites structures. La synchronis
 
 | Non synchronisé | Raison |
 | --- | --- |
-| Décisions prises par le noyau (`created_by = 'core'`, par exemple `inbox` pour un correspondant, `import-initial.md`) | Chaque Mac voit les mêmes mails et prend les mêmes décisions automatiques ; publiées, elles écraseraient à tort les décisions de l'utilisateur (section 5) |
+| Décisions automatiques, datées `0` : `inbox` pour un correspondant, à l'import (`import-initial.md`) comme pour un mail envoyé, même depuis le téléphone ; rôle proposé à la découverte d'un dossier | Chaque Mac voit les mêmes mails et prend les mêmes décisions automatiques ; publiées, elles écraseraient à tort les décisions de l'utilisateur (section 5) |
 | Identifiants, serveurs, références Keychain | Secrets et paramètres propres au poste |
 | Réglages de `config.toml` et d'`accounts.toml` (généraux et par compte) | Le noyau ne modifie jamais ces fichiers de lui-même : un fichier que l'utilisateur versionne dans Git ne doit pas changer sans lui. Seules les commandes du contrat les écrivent (`configuration.md`, section 10). Les mêmes réglages sur plusieurs Mac s'obtiennent en versionnant `config.toml` (`configuration.md`, section 8) |
 | `auth_seen` | Se recalcule à partir des messages, qui sont les mêmes sur tous les Mac |
@@ -129,14 +129,14 @@ Règles du format :
 - **Adresses et domaines** : la fusion se fait **attribut par attribut**. Tout attribut `foo` va avec `foo_at`, `foo_by` et, dans le stock, `foo_author`. Un attribut inconnu qui suit ce modèle se fusionne donc comme les autres.
 - **Autres sections** : l'entrée est remplacée **en bloc**. `value` porte tous ses champs, connus ou non ; `at`, `by` et `author` valent pour toute l'entrée.
 - **Une valeur `null` est une suppression** (une « pierre tombale ») : la décision, le rôle, le tag, le groupe ou le titre a été retiré à cette date. Sans elle, une entrée supprimée sur un Mac reviendrait depuis un autre. Les pierres tombales ne sont jamais purgées : leur taille est négligeable.
-- **Les clés sont normalisées** avant d'être écrites ou comparées : adresses et domaines en minuscules, domaines internationalisés en Unicode NFC (pas en punycode). Un `Message-ID` est écrit sans chevrons, tel quel (`message.message_id_hdr`) : il se compare à la casse près.
+- **Les clés sont normalisées** avant d'être écrites ou comparées : adresses et domaines en minuscules, domaines internationalisés en Unicode NFC (pas en punycode). La normalisation se fait à l'entrée et à la sortie du format : la base garde ses adresses telles que l'ingestion les écrit (en minuscules). Un `Message-ID` est écrit sans chevrons, tel quel (`message.message_id_hdr`) : il se compare à la casse près.
 - **Les champs et sections inconnus** sont conservés tels quels par la compaction.
 
 ## 5. Fusion
 
 La fusion porte sur chaque entrée indépendamment, et pour une adresse ou un domaine sur chaque attribut.
 
-1. **Une décision de l'utilisateur l'emporte toujours sur une décision du noyau.** En base, une décision prise par le noyau porte la date `0` (`date_screening_modified = 0`) : elle perd donc contre toute décision datée, locale ou reçue. Le noyau ne prend jamais de décision sur une adresse qui en a déjà une, pierre tombale comprise (`import-initial.md`).
+1. **Une décision de l'utilisateur l'emporte toujours sur une décision automatique.** En base, une décision automatique porte la date `0` (`date_screening_modified = 0`, de même `date_role_modified = 0` pour un rôle proposé) : elle perd donc contre toute décision datée, locale ou reçue, et n'est jamais publiée. C'est la date, et non la source, qui la reconnaît : un correspondant accepté parce qu'on lui a écrit depuis le téléphone a la source `imap`, ou celle du client qui a envoyé. Le noyau ne prend jamais de décision automatique sur une adresse qui en a déjà une, pierre tombale comprise (`import-initial.md`). Annuler (`z`) une première décision rend « aucune décision » (date NULL) ; annuler une décision de l'utilisateur est une nouvelle modification, datée comme telle.
 2. L'entrée la plus récente l'emporte.
 3. À date égale, la plus grande valeur l'emporte, comparée sur sa sérialisation JSON canonique (clés triées, sans espaces), `null` étant la plus petite. À valeur égale, le plus grand auteur dans l'ordre lexicographique. Ce départage arbitraire est déterministe : tous les Mac aboutissent au même résultat.
 

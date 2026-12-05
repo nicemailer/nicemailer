@@ -33,7 +33,7 @@ PRAGMA temp_store = MEMORY;
 -- Une base existante est mise à jour par les migrations du noyau
 -- (crates/nm-store/src/migrations.rs) ; ce fichier crée directement la
 -- dernière version.
-PRAGMA user_version = 24;   -- migrations : comparer à la version attendue au démarrage
+PRAGMA user_version = 25;   -- migrations : comparer à la version attendue au démarrage
 
 -- ------------------------------------------------------------
 -- Comptes : état seulement. Les paramètres (adresse, serveurs, identifiants,
@@ -108,7 +108,8 @@ CREATE TABLE folder (
     role           TEXT CHECK (role IN
                    ('inbox','todo','waiting','archive','sent','newsletter','paperwork',
                     'quarantine','deleted','junk','banned','drafts','config')),
-    date_role_modified INTEGER,           -- dernière attribution du rôle (synchro de la config)
+    date_role_modified INTEGER,           -- dernière attribution du rôle (synchro de la config) ;
+                                          -- 0 : rôle proposé automatiquement à la découverte du dossier
     uidvalidity    INTEGER,               -- si change : purger le dossier et resynchroniser
     uidnext        INTEGER,
     highestmodseq  INTEGER,               -- CONDSTORE/QRESYNC
@@ -142,6 +143,11 @@ CREATE TABLE folder (
 -- screening_target : jamais 'quarantine' (un mail sorti de Quarantine n'y retourne pas).
 -- screening_target NULL avec date_screening_modified renseigné = décision retirée
 -- (pierre tombale, voir synchronisation-configuration.md).
+-- Version 25 : date_screening_modified = 0 pour une décision automatique (un
+-- correspondant reçoit inbox, import-initial.md) : elle perd contre toute
+-- décision de l'utilisateur, locale ou reçue d'un autre Mac. Une décision de
+-- l'utilisateur prend max(maintenant, date précédente + 1), comme toutes les
+-- dates d'éléments synchronisés (synchronisation-configuration.md, section 5).
 -- Adresses et domaines sont stockés en minuscules.
 -- ------------------------------------------------------------
 CREATE TABLE address (
@@ -325,14 +331,22 @@ CREATE TABLE thread (
     -- Version 20 : le titre privé que l'utilisateur donne à la conversation
     -- (ui.md, « Titre privé d'une conversation »), affiché à la place du
     -- sujet dans les listes. NULL : pas de titre, la liste montre subject.
-    -- Local au Mac : jamais écrit dans un mail, jamais envoyé au serveur,
-    -- jamais synchronisé. subject reste celui du premier mail.
+    -- Jamais écrit dans un mail ni sur un mail du serveur ; partagé par la
+    -- synchronisation de la configuration (synchronisation-configuration.md,
+    -- « Titres de conversation »). subject reste celui du premier mail.
     -- custom_subject_norm : le même, en minuscules et sans accents
     -- (nm_api::fold_name), pour que la recherche et les filtres de texte le
     -- trouvent comme l'index plein texte trouve les mots (« reunion » trouve
     -- « Réunion »). Les deux sont NULL ensemble.
     custom_subject      TEXT,
-    custom_subject_norm TEXT CHECK ((custom_subject IS NULL) = (custom_subject_norm IS NULL))
+    custom_subject_norm TEXT CHECK ((custom_subject IS NULL) = (custom_subject_norm IS NULL)),
+    -- Version 25 : ce qui identifie le titre entre Mac. custom_subject_key :
+    -- Message-ID (sans chevrons) d'un mail de la conversation, choisi au
+    -- premier titre et jamais recalculé. date_custom_subject_modified : titre
+    -- donné ou retiré ; avec custom_subject NULL, une pierre tombale. Quand
+    -- deux conversations fusionnent, le titre le plus récent l'emporte.
+    custom_subject_key           TEXT,
+    date_custom_subject_modified INTEGER
 ) STRICT;
 
 -- Version 20 : les conversations qui ont un titre privé, et seulement elles

@@ -154,7 +154,7 @@ pub use rusqlite;
 ///     (`idx_ai_suggestion_pending`).
 /// 24: `draft.id` is `AUTOINCREMENT`: a new draft never takes the id of one
 ///     that left, which the actions of the spool may still name.
-pub const SCHEMA_VERSION: i64 = 24;
+pub const SCHEMA_VERSION: i64 = 25;
 
 /// Full text of the schema, at the latest version. `include_str!` reads the
 /// file at compile time and embeds it in the binary as a `&'static str`; the
