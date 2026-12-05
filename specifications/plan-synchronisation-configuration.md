@@ -1,0 +1,169 @@
+# NiceMailer : plan de réalisation de la synchronisation de la configuration
+
+Statut : proposé (2026-12-05). Met en œuvre `synchronisation-configuration.md` (révision du 2026-12-05).
+
+## 1. Périmètre
+
+Tout ce que décrit `synchronisation-configuration.md` :
+
+- dossier `nicemailer-sync`, messages update et stock, format version 1 ;
+- fusion « la plus récente l'emporte », avec la priorité de l'utilisateur sur le noyau et le rejet des dates futures ;
+- publication des modifications locales (file, regroupement, spool), lecture périodique, compaction ;
+- auteurs : nom par Mac, alerte, refus, annulation, historique ;
+- ajout d'un compte dont la boîte est déjà synchronisée, activation, désactivation ;
+- titres de conversation ;
+- contrat, CLI, app, documentation.
+
+Hors périmètre : tout ce que la spec écarte (section 1, « Ce qui reste hors périmètre »).
+
+## 2. Décisions déjà prises
+
+Toutes celles de la spec et de `revue-synchronisation-configuration.md`, « Suite donnée ». Ce plan n'en ajoute pas ; les choix qu'il laisse ouverts sont à la section 7.
+
+## 3. Analyse de l'existant
+
+Ce qui existe déjà et sert de base :
+
+| Élément | Où | État |
+| --- | --- | --- |
+| Rôle de dossier `config`, exclu des listes et des passes | `schema.sql`, `queries.rs:173`, `sync.rs:838` | Fait |
+| `folder.date_role_modified`, `address.date_auth_policy_modified`, `date_sender_kind_modified`, `tag.date_deleted`, `contact_group.sync_key`, `date_deleted`, `contact_group_member.date_removed` | `schema.sql` (version 24) | Colonnes présentes ; à vérifier qu'elles sont toutes renseignées par les commandes |
+| Action de spool sans message | `initial_archive` (`nm-engine/src/sync/spool.rs:356`) | Modèle à suivre pour `push_config` |
+| `kind = 'push_config'` dans `pending_action` | `schema.sql` | Prévu, jamais créé |
+| Client IMAP : `STATUS`, `CREATE`, `APPEND` (avec `APPENDUID`), `UID FETCH` (dont `INTERNALDATE`), `UID STORE`, `UID EXPUNGE`, `UID MOVE` | `nm-proto/src/imap/session.rs` | Fait ; vérifier `BODY.PEEK[HEADER.FIELDS (…)]` dans `FetchItems` |
+| Réglages `[config_sync]` (`push_delay_secs` = 5) et clé de compte `config_sync` | `nm-engine/src/config.rs` | À aligner sur la spec |
+| Points d'écriture des éléments synchronisés | `screening.rs` (`set_address_screening`, `set_domain_screening`, `record_auth_policy`, `undo`), `senders.rs` (`set_sender_kind`), `setup.rs` (`set_folder_roles`), `library.rs` (tags, groupes, membres), `thread_title.rs` (`set_title`) | Chacun devra alimenter la file de publication |
+| Décisions automatiques datées par `unixepoch()` | `reception.rs:390`, `import.rs:638`, `setup.rs:134` | À passer à la date `0` |
+| Journal, filtre par source, écran Historique | `library.rs:457` (`list_history_groups`), `HistoryDisplay.swift` | Ajouter `author` |
+| Index pour le filtre « vue dans la boîte » | `idx_message_from (from_address_id, folder_id)`, `idx_message_address_address` | Suffisent pour un test par entrée (une recherche indexée, puis le compte par `folder`) |
+| Index pour retrouver une conversation par `Message-ID` | `idx_message_msgid (account_id, message_id_hdr)`, `idx_message_reference_ref` | Faits |
+
+## 4. Stratégie de test
+
+Les mêmes trois niveaux que `plan-imap.md`, section 4 :
+
+1. **Tests unitaires sans réseau** : format, fusion, validation, filtre, file de publication, application d'entrées reçues, recherche de conversation. La fusion est testée par propriétés : commutativité, associativité, idempotence, sur des ensembles d'entrées générés (dépendance de test `proptest` à ajouter, sinon toutes les permutations de petits ensembles).
+2. **Tests d'intégration contre Dovecot** (`make imap-test`), configurations complète et minimale (sans UIDPLUS, sans CONDSTORE) : **deux noyaux sur la même boîte**, chacun avec sa base, comme les tests de déplacements concurrents de la phase 5 de `plan-imap.md`.
+3. **Pannes injectées** (mandataire TCP) : coupure pendant l'`APPEND`, entre l'`APPEND` et l'`EXPUNGE` de la compaction, pendant le téléchargement d'un stock.
+
+Critère de convergence : une commande `nicemailer config-sync verify <compte>` compare l'état fusionné du serveur et la base locale (entrées filtrées) ; les tests d'intégration l'exécutent après chaque scénario, sur les deux noyaux.
+
+App : chaque écran a son test unitaire (Swift Testing, `FakeCore`) et son scénario `.uiscript`, selon `CLAUDE.md`.
+
+## 5. Phases
+
+Chaque phase se termine par `make test` vert, sa documentation et, si l'utilisateur peut la remarquer, une ligne dans `CHANGELOG.md`. Les phases 1 à 3 ne touchent pas au réseau et peuvent être livrées sans que la synchronisation soit active.
+
+### Phase 1 : préalables dans le code existant
+
+But : que les données locales soient justes **avant** qu'on les publie.
+
+- **Décisions du noyau à la date `0`** : `reception.rs`, `import.rs`, `setup.rs`. Migration : remettre à `0` la date des décisions dont la dernière ligne `screening` d'`audit_log` vient de `core`. Vérifier que l'affichage d'une date de décision (historique, panneau expéditeur) ne montre jamais « 1970 ».
+- **Dates locales `max(maintenant, date_existante + 1)`** : une seule fonction SQL ou Rust, utilisée par toutes les écritures d'un élément synchronisé (screening, `auth_policy`, provenance forcée, rôle, tag, groupe, membre, titre).
+- **Titres** : colonnes `thread.custom_subject_key` et `date_custom_subject_modified` ; `set_title` les renseigne (clé choisie au premier titre, jamais recalculée) ; à la fusion de deux conversations, le titre le plus récent l'emporte (remplace la règle actuelle de `thread_title.rs`) ; `docs/thread-titles.md` mis à jour.
+- **Pierres tombales** : vérifier que chaque suppression pose sa date (`tag.date_deleted`, groupes, membres, retrait de décision, retrait de titre) et qu'une recréation suit la spec (`groupes.md`, `modele de donnees.md`).
+- **Normalisation des clés** : adresses et domaines en minuscules, domaines en Unicode NFC ; vérifier ce que fait l'ingestion aujourd'hui et corriger si besoin, avec migration des doublons.
+- **Réglages** : `ConfigSyncSettings` (`poll_interval_secs` 120, `push_delay_secs` 60, `push_max_delay_secs` 300, `compact_max_updates` 200, `compact_max_age_days` 14) ; clé de compte `config_sync_author` (obligatoire si `config_sync`, une ligne, sans caractère de contrôle, 64 caractères au plus) ; gabarit de `config.toml` et `docs/configuration.md`.
+
+Tests : une décision du noyau ne remplace jamais une décision existante et porte la date `0` ; la migration ; dates locales strictement croissantes même après une date en avance ; titre : clé stable, fusion de deux conversations titrées ; validation des nouvelles clés.
+
+### Phase 2 : format et fusion (code pur)
+
+But : tout ce qui ne dépend ni de la base ni du réseau. Module `nm-store/src/config_sync/` (ou crate à part si la taille le justifie).
+
+- Types du document (serde) : sections connues, **champs et sections inconnus conservés** (`serde_json::Value` à côté des champs typés).
+- Objet du message : lecture et écriture de `<horodatage>_<type>_<auteur>` (auteur = tout après le deuxième `_`, RFC 2047 pour le non-ASCII).
+- Construction et lecture du message MIME : en-tête `X-NiceMailer-Config: 1`, texte d'explication (anglais et français), pièce jointe JSON.
+- Fusion : par attribut (adresses, domaines), en bloc (autres sections) ; départage par JSON canonique puis auteur ; une fonction `merge(a, b)`.
+- Validation d'une entrée : énumérations, adresse, domaine (dont domaines publics, `domaines-publics.md`), tag, couleur, titre (`nm_api::thread_title`), dates futures par rapport à l'`INTERNALDATE`.
+- Limites : 100 entrées et 64 Ko par update, 8 Mo par stock ; découpage d'une liste d'entrées en updates.
+
+Tests : propriétés de la fusion ; aller-retour du format ; champs inconnus conservés ; objets d'auteur avec `_`, accents, espaces ; chaque règle de validation ; limites et découpage.
+
+### Phase 3 : côté base
+
+But : la base sait produire ce qu'il faut publier et appliquer ce qu'elle reçoit. Toujours sans réseau.
+
+- **Migration** (version suivante) : `audit_log.author`, tables `config_sync_outbox`, `config_sync_state`, `config_sync_pending`, `sync_author` ; `schema.sql` et ses commentaires (dont celui du titre « jamais synchronisé »).
+- **File de publication** : chaque point d'écriture de la section 3 inscrit l'entrée, dans sa transaction, pour chaque compte synchronisé dont elle passe le filtre (section 6 de la spec). Jamais pour la source `core`, ni pour une modification reçue (`config_sync`).
+- **Filtre de confidentialité** : adresse vue (expéditeur ou destinataire d'un message du compte) ; domaine (adresse du domaine ou d'un sous-domaine) ; groupe (un membre, actuel ou retiré, vu) ; mesurer sur la grande boîte de référence (`make bench`).
+- **Lecture de la file** : valeurs actuelles de la base, au format de la phase 2 ; retrait des entrées envoyées non modifiées depuis.
+- **Application d'entrées reçues**, en une transaction : auteur refusé ignoré, `by = 'core'` ignoré, fusion avec la valeur locale, création d'une adresse ou d'un domaine inconnu, rôle différé si le dossier manque, `modified_by = 'config_sync'` avec la date reçue, ligne `audit_log` avec `author` et la source distante dans `detail`, auteur nouveau enregistré, événements (`AccountChanged`, conversations et dossiers annoncés).
+- **Titres** : recherche de la conversation par `Message-ID` puis `References`, sinon `config_sync_pending` ; application à l'insertion d'un message (`insert.rs`) par une recherche indexée.
+- **Auteurs** : refuser, accepter (vide `applied` pour forcer une relecture complète), « Annuler ses décisions » à partir d'`audit_log`, entrée par entrée, si l'entrée n'a pas été modifiée depuis.
+- **Activation** : liste des entrées locales de l'utilisateur, filtrées, pour le premier stock.
+
+Tests : chaque point d'écriture alimente la file (et pas pour `core`) ; filtre ; application (plus récent, plus ancien, égalité, pierre tombale, adresse inconnue, rôle différé) ; aucune écriture déclenchée par une application ; titre en attente puis appliqué ; refus, acceptation, annulation ; journal avec auteur.
+
+### Phase 4 : moteur IMAP
+
+But : lire, écrire et compacter contre un vrai serveur. Dans `nm-engine/src/sync/`, un module `config_sync.rs`.
+
+- **Dossier** : repéré par la liste des dossiers (préfixe et séparateur de l'espace de noms personnel) ; rôle `config` ; disparition constatée = arrêt pour ce compte, sans recréation, problème dans `config_sync_state`.
+- **Lecture** toutes les `config_sync.poll_interval_secs`, sur la connexion de travail, en dehors des passes : `STATUS` ; si changement, `UID FETCH 1:* (UID INTERNALDATE BODY.PEEK[HEADER.FIELDS (SUBJECT X-NICEMAILER-CONFIG)])` ; téléchargement des UID non appliqués ; contrôles ; application (phase 3) ; `UIDVALIDITY` changé = relecture complète.
+- **Écriture** : action `push_config` sans message, une seule en attente par compte (comme `initial_archive`) ; minuteries de regroupement (60 s de calme, 300 s au plus) ; envoi à l'arrêt du noyau (borné dans le temps, pour ne pas retarder l'arrêt) ; `APPEND` `\Seen` ; contrôle de l'`INTERNALDATE` par `APPENDUID` (sans UIDPLUS : `UID SEARCH` sur l'objet) ; horloge en avance = suppression du message, entrées gardées, problème signalé, nouvel essai.
+- **Compaction** : déclenchement (200 updates ou 14 jours), délai aléatoire, relecture, fusion, `APPEND` du stock, suppression des seuls UID lus et des messages rejetés pour date future ; sans UIDPLUS, `EXPUNGE` simple ; sur Gmail, déplacement dans `[Gmail]/Trash` ; jamais si un message a un format plus récent.
+- **Format plus récent** : sections connues appliquées, updates permis, compaction interdite, problème signalé.
+- **Activation** : création du dossier, lecture, compaction avec les entrées locales.
+- Commande de diagnostic `nicemailer config-sync verify <compte>`.
+
+Tests contre Dovecot, deux noyaux sur la même boîte : décision propagée ; pierre tombale ; écritures simultanées ; deux compactions simultanées (deux stocks, puis un) ; update déposé pendant une compaction conservé ; noyau resté arrêté pendant une compaction qui retrouve tout dans le stock ; horloge en avance simulée (fausse horloge du noyau) ; message illisible ignoré et jamais supprimé ; format plus récent ; `UIDVALIDITY` changé ; dossier supprimé ; configuration minimale sans UIDPLUS ni CONDSTORE. Pannes injectées : coupure pendant l'`APPEND` et entre l'`APPEND` et l'`EXPUNGE`.
+
+### Phase 5 : ajout d'un compte, activation, désactivation
+
+But : le parcours de la section 7 de la spec, « Ajout d'un compte ».
+
+- `test_account` : repère `nicemailer-sync`, lit stock et updates sans rien écrire, renvoie les auteurs et les rôles reçus.
+- `add_account` : nouvel ordre. La configuration lue est appliquée en premier, puis viennent les dossiers manquants, les rôles, les décisions des correspondants, l'archivage initial et le premier screening. Écrit `config_sync = true` et `config_sync_author`.
+- Activation et désactivation d'un compte existant : par `set_config` sur la clé du compte ; l'activation lance la séquence de la spec au rechargement.
+- Valeur par défaut du nom d'auteur : nom court de l'utilisateur macOS, fourni par l'app (le noyau n'a pas à le deviner).
+
+Tests (Dovecot) : nouveau noyau sur une boîte déjà synchronisée : rôles repris, aucun dossier du workflow en double, aucun expéditeur décidé en Quarantine, aucune décision `inbox` automatique qui l'emporte ; activation sur une boîte neuve : premier écrit = stock ; désactivation.
+
+### Phase 6 : contrat et CLI
+
+- Méthodes (noms à confirmer à l'écriture) : `config_sync_status(account)` (état, problème, auteurs, entrées en attente), `list_sync_authors(account)`, `set_sync_author_refused(account, name, refused)`, `revert_sync_author(account, name)`, `push_config_now(account)` ; paramètre `authors` de `list_history` et `list_history_groups`.
+- Événements : nouvel auteur, problème de synchronisation (format, horloge, dossier disparu).
+- Droits : rien pour l'agent MCP au-delà de la lecture de l'état ; refus et annulation réservés à l'app et au CLI.
+- CLI : `nicemailer config-sync status | authors | refuse | accept | revert | push | verify`.
+- `docs/contract.md` et `crates/nm-cli/src/contract_doc.rs`.
+
+Tests : chaque méthode dans `nm-daemon/tests` ; droits ; documentation du contrat à jour (tests existants).
+
+### Phase 7 : app
+
+- **Ajout d'un compte**, écran « Sur le serveur » : interrupteur de synchronisation, nom d'auteur prérempli, boîte déjà synchronisée (interrupteur verrouillé, auteurs listés, rôles reçus préremplis).
+- **Réglages du compte** : état, problème (format, horloge, dossier disparu), auteurs avec Refuser, Accepter et « Annuler ses décisions ».
+- **Alerte** pour un nouvel auteur.
+- **Historique** : filtre « Synchronisation » puis par auteur ; colonne auteur.
+- **Panneau `ctrl-r`** : mention « visible par les autres utilisateurs de la boîte » quand le compte est synchronisé avec d'autres auteurs.
+- Toutes les chaînes dans le String Catalog, en anglais et en français.
+
+Tests : unitaires contre `FakeCore` (états, actions) et un scénario `.uiscript` par écran ; `make test` et `make ui-test` ; captures examinées.
+
+### Phase 8 : documentation, essai réel, publication
+
+- `docs/config-sync.md` (nouveau) : fonctionnement, limites, Gmail, diagnostic ; mises à jour de `docs/configuration.md`, `docs/thread-titles.md`, `docs/contract.md`.
+- `CHANGELOG.md`, `## Unreleased` : une ligne par changement visible (synchronisation, nom d'auteur, historique par auteur, titres partagés).
+- **Essai réel**, deux Mac sur une boîte de test : un serveur Dovecot ou un hébergeur classique, puis Gmail (mot de passe d'application) pour vérifier qu'aucune copie ne s'accumule dans All Mail.
+- Mise à jour de `plan-imap.md` (ligne « Synchronisation de la configuration entre Mac » du périmètre).
+
+## 6. Ordre et dépendances
+
+```
+Phase 1 ──► Phase 2 ──► Phase 3 ──► Phase 4 ──► Phase 5 ──► Phase 8
+                                      │
+                                      └──► Phase 6 ──► Phase 7
+```
+
+- Les phases 1 et 2 peuvent avancer en parallèle : la phase 2 ne lit pas la base.
+- Les phases 1 à 3 sont livrables seules : elles corrigent des données locales et préparent la synchronisation sans rien envoyer.
+- La synchronisation reste inactive pour l'utilisateur (`config_sync` sans effet, comme aujourd'hui) jusqu'à la fin de la phase 5. Les phases 6 et 7 la rendent visible.
+- Une branche par phase, fusionnée dans `master` quand sa phase est terminée.
+
+## 7. Questions ouvertes
+
+1. **`proptest`** : accepter cette dépendance de test pour la fusion, ou se contenter de permutations exhaustives sur de petits ensembles ?
+2. **Emplacement du code de format et de fusion** : un module de `nm-store`, ou un crate `nm-config-sync` sans dépendance à la base, plus facile à tester seul ?
+3. **Envoi à l'arrêt du noyau** : quel délai maximal accepter avant d'abandonner (un serveur lent ne doit pas bloquer la mise à jour de l'app) ? Proposition : 5 s.
+4. **Nom de la commande CLI** : `config-sync` ou `sync config` ?
