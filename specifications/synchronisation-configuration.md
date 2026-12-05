@@ -176,6 +176,8 @@ Conséquence assumée de la portée globale : sur une boîte partagée, les coll
 - La synchronisation est activée : `add_account` écrit `config_sync = true` pour ce compte. L'écran d'ajout ne propose pas de la désactiver ; il dit que la boîte est synchronisée et par quels auteurs. L'utilisateur avancé peut la désactiver en modifiant `accounts.toml` (section « Désactivation »).
 - `test_account` lit déjà le stock et les updates, sans rien écrire : les rôles de dossiers reçus préremplissent les choix de l'écran « Sur le serveur » (`ui.md`).
 - `add_account` applique la configuration lue **avant** toute autre étape : création des dossiers manquants, rôles, décisions des correspondants, archivage initial et premier screening. Ainsi un nouveau Mac ne crée pas de dossiers du workflow en double, et ne met pas en Quarantine des expéditeurs déjà décidés.
+- Un rôle laissé tel que l'écran le montrait (rôle reçu, ou proposition du noyau) est un choix du noyau, daté 0, jamais publié : un rôle reçu l'emporte sur lui. Seul un rôle que l'utilisateur a changé dans l'écran est daté et publié. L'app envoie tous les rôles, changés ou non : sans cette règle, chaque nouveau Mac republierait tous ses rôles et l'emporterait sur ceux des autres. La même règle vaut pour un compte ajouté sans synchronisation.
+- La lecture faite par `add_account` est enregistrée (`config_sync_state`) : le worker ne relit pas les mêmes messages et n'écrit pas de premier stock, puisque la boîte en a un.
 
 **Le dossier n'existe pas** : la synchronisation est désactivée par défaut. L'écran « Sur le serveur » la propose, avec le choix des dossiers du workflow. Si l'utilisateur l'active, la section « Activation » s'applique à la fin d'`add_account`.
 
@@ -183,7 +185,7 @@ Dans les deux cas, l'écran demande le **nom d'auteur** (`config_sync_author`), 
 
 ### Activation
 
-Sur un compte existant, ou à l'ajout d'un compte dont la boîte n'est pas encore synchronisée :
+Sur un compte existant (`update_account` avec `config_sync`, `nicemailer account set <clé> --share`, ou `accounts.toml` modifié à la main), ou à l'ajout d'un compte dont la boîte n'est pas encore synchronisée. Le fichier modifié relance le worker du compte, qui fait :
 
 1. Création du dossier `nicemailer-sync` s'il n'existe pas.
 2. Lecture (section « Lecture »).
@@ -264,7 +266,7 @@ Le titre reçu est contrôlé comme une saisie locale (`nm_api::thread_title` : 
 
 ### Désactivation
 
-- **Par `accounts.toml`** (`config_sync = false`) : le Mac cesse de lire et d'écrire. Le dossier et ses messages restent sur le serveur pour les autres Mac.
+- **Par `accounts.toml`** (`config_sync = false`, écrit aussi par `update_account` et `nicemailer account set <clé> --no-share`) : le Mac cesse de lire et d'écrire. `config_sync_author` reste dans le fichier, pour une activation ultérieure. Le dossier et ses messages restent sur le serveur pour les autres Mac.
 - **Suppression du dossier** (par exemple depuis un webmail) : un Mac qui ne trouve plus le dossier cesse de lire et d'écrire pour ce compte, sans le recréer, et le signale dans les réglages du compte. C'est le moyen d'arrêter la synchronisation pour tous. Seule une nouvelle activation recrée le dossier.
 
 ## 8. Auteurs

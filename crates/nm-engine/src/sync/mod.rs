@@ -51,7 +51,7 @@
 mod account;
 mod bodies;
 mod clock;
-mod config_sync;
+pub mod config_sync;
 mod drafts;
 mod pace;
 mod pass;

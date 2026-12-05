@@ -126595,6 +126595,342 @@
           }
         }
       }
+    },
+    "This mailbox shares its settings between Macs: give the name the other Macs will see": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cette boîte partage ses réglages entre Mac : donnez le nom que les autres Mac verront"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieses Postfach teilt seine Einstellungen zwischen Macs: Geben Sie den Namen an, den die anderen Macs sehen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este buzón comparte sus ajustes entre Mac: indica el nombre que verán los otros Mac"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questa casella condivide le sue impostazioni tra Mac: indica il nome che vedranno gli altri Mac"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta caixa compartilha seus ajustes entre Macs: informe o nome que os outros Macs verão"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta caixa partilha as suas definições entre Macs: indique o nome que os outros Macs verão"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deze mailbox deelt zijn instellingen tussen Macs: geef de naam op die de andere Macs zien"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Den här brevlådan delar sina inställningar mellan Mac-datorer: ange namnet som de andra Mac-datorerna ser"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Denne postkasse deler sine indstillinger mellem Mac'er: angiv det navn, de andre Mac'er skal se"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Denne postkassen deler innstillingene sine mellom Mac-er: oppgi navnet de andre Mac-ene skal se"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tämä postilaatikko jakaa asetuksensa Macien välillä: anna nimi, jonka muut Macit näkevät"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ta skrzynka udostępnia swoje ustawienia między komputerami Mac: podaj nazwę, którą zobaczą inne komputery Mac"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот ящик делится настройками между Mac: укажите имя, которое увидят другие Mac"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ця скринька ділиться налаштуваннями між Mac: вкажіть ім’я, яке бачитимуть інші Mac"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このメールボックスは設定を複数の Mac で共有しています。ほかの Mac に表示される名前を入力してください"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此邮箱在多台 Mac 之间共享设置：请填写其他 Mac 将看到的名称"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此郵箱在多台 Mac 之間共享設定：請填寫其他 Mac 將看到的名稱"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 메일함은 여러 Mac에서 설정을 공유합니다. 다른 Mac에 표시될 이름을 입력하세요"
+          }
+        }
+      }
+    },
+    "The name %@ must be on one line, 64 characters at most": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le nom %@ doit tenir sur une ligne, 64 caractères au plus"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Name %@ muss in eine Zeile passen, höchstens 64 Zeichen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El nombre %@ debe ocupar una línea, 64 caracteres como máximo"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il nome %@ deve stare su una riga, al massimo 64 caratteri"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O nome %@ deve caber em uma linha, com no máximo 64 caracteres"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O nome %@ deve caber numa linha, com no máximo 64 caracteres"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De naam %@ moet op één regel passen, hoogstens 64 tekens"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Namnet %@ måste rymmas på en rad, högst 64 tecken"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Navnet %@ skal stå på én linje, højst 64 tegn"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Navnet %@ må stå på én linje, høyst 64 tegn"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nimen %@ on mahduttava yhdelle riville, enintään 64 merkkiä"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nazwa %@ musi mieścić się w jednym wierszu, maksymalnie 64 znaki"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Имя %@ должно умещаться в одну строку, не более 64 символов"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ім’я %@ має вміщатися в один рядок, не більше 64 символів"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名前 %@ は 1 行、64 文字以内にしてください"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名称 %@ 必须在一行内，最多 64 个字符"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名稱 %@ 必須在一行內，最多 64 個字元"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이름 %@은(는) 한 줄, 최대 64자여야 합니다"
+          }
+        }
+      }
+    },
+    "An account only looked at does not share its settings": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un compte seulement consulté ne partage pas ses réglages"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein nur angesehenes Konto teilt seine Einstellungen nicht"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Una cuenta que solo se consulta no comparte sus ajustes"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un account solo consultato non condivide le sue impostazioni"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uma conta apenas consultada não compartilha seus ajustes"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uma conta apenas consultada não partilha as suas definições"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Een account dat alleen wordt bekeken, deelt zijn instellingen niet"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ett konto som bara visas delar inte sina inställningar"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En konto, der kun ses på, deler ikke sine indstillinger"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En konto som bare vises, deler ikke innstillingene sine"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vain katseltava tili ei jaa asetuksiaan"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Konto tylko do podglądu nie udostępnia swoich ustawień"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Учётная запись только для просмотра не делится настройками"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обліковий запис лише для перегляду не ділиться налаштуваннями"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示のみのアカウントは設定を共有しません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅查看的账户不共享其设置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅檢視的帳號不共享其設定"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보기 전용 계정은 설정을 공유하지 않습니다"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

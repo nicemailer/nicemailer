@@ -161,6 +161,16 @@ But : le parcours de la section 7 de la spec, « Ajout d'un compte ».
 
 Tests (Dovecot) : nouveau noyau sur une boîte déjà synchronisée : rôles repris, aucun dossier du workflow en double, aucun expéditeur décidé en Quarantine, aucune décision `inbox` automatique qui l'emporte ; activation sur une boîte neuve : premier écrit = stock ; désactivation.
 
+**Réalisé** (branche `config-sync-5`) :
+
+- `test_account` lit le dossier sans rien écrire (`nm_engine::sync::config_sync::read_folder`, même contrôle message par message que le worker) et renvoie `shared` (auteurs, nombre d'entrées, format plus récent). Les rôles reçus passent avant les propositions dans `roles`.
+- `add_account` relit le dossier, choisit les dossiers d'après les rôles reçus, puis en base : compte, rôles, **configuration reçue appliquée**, correspondants, archivage. La lecture est enregistrée (`config_sync_state`) : le worker ne relit pas les mêmes messages et n'écrit pas de premier stock. Paramètres `config_sync` et `config_sync_author` ; résultat `config_sync` et `shared_applied`.
+- **Écart 1** : l'activation et la désactivation passent par `update_account` (`config_sync`, `config_sync_author`), et non par `set_config` : `accounts.toml` est écrit par les méthodes des comptes, `config.toml` par `set_config`. Désactiver garde `config_sync_author` dans le fichier.
+- **Écart 2** : un rôle laissé tel que l'écran le montrait (rôle reçu ou proposition) est un choix du noyau, daté 0 et non publié ; seul un rôle changé par l'utilisateur est daté et publié. L'app envoie tous les rôles, changés ou non : sans cette règle, chaque nouveau Mac republiait tous ses rôles et l'emportait sur ceux des autres. Les rôles d'un compte ajouté sans synchronisation sont donc aussi datés 0, comme ceux découverts au fil de l'eau (phase 1).
+- **Écart 3** : le CLI reçoit dès maintenant `account add --share --author` et `account set --share/--no-share --author` : sans eux, `account add` était refusé sur une boîte partagée. Nom par défaut : `$USER`. `list_accounts` donne `config_sync` et `config_sync_author`.
+- Raisons de refus : `config_sync_author_missing`, `config_sync_author_invalid`, `config_sync_read_only`.
+- Tests : `config_write` (écriture des deux clés, arrêt qui garde le nom) ; Dovecot (`config_sync_rpc.rs`) : nouveau Mac sur une boîte partagée (auteurs et rôle reçus dans `test_account`, refus sans nom, décisions reçues qui l'emportent sur l'acceptation des correspondants, mail d'un expéditeur décidé jamais en Quarantine, pas de dossier Todo en double, rôle reçu avec son auteur, aucun envoi propre, décision suivante reçue par l'autre Mac) ; activation depuis les réglages (premier écrit = stock, reçu par un autre Mac) puis désactivation (plus rien dans la file ni sur le serveur, dossier conservé).
+
 ### Phase 6 : contrat et CLI
 
 - Méthodes (noms à confirmer à l'écriture) : `config_sync_status(account)` (état, problème, auteurs, entrées en attente), `list_sync_authors(account)`, `set_sync_author_refused(account, name, refused)`, `revert_sync_author(account, name)`, `push_config_now(account)` ; paramètre `authors` de `list_history` et `list_history_groups`.

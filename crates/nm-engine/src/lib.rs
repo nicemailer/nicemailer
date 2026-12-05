@@ -339,6 +339,8 @@ impl Engine {
                     auth: active.map(|a| auth_str(a.auth)).or_else(|| inactive.map(|a| auth_str(a.auth))),
                     in_config: active.is_some() || inactive.is_some(),
                     correspondents_accepted: row.correspondents_accepted,
+                    config_sync: active.is_some_and(|a| a.config_sync),
+                    config_sync_author: active.and_then(|a| a.config_sync_author.clone()),
                     key: row.config_key,
                     kind: row.kind,
                 }

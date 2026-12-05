@@ -84,7 +84,10 @@ impl Store {
     /// them (`dossiers.md`, "A la création du compte"). A folder not known
     /// yet gets a row; a role moves from the folder that had it; a folder
     /// listed with `None` loses its role. Each change has a `role` row in
-    /// `audit_log` with the client's source.
+    /// `audit_log` with the client's source. With `Source::Core` (a role
+    /// the user kept as proposed), the role is dated 0: an automatic
+    /// choice, never published, which any user's choice wins over
+    /// (`synchronisation-configuration.md`, section 5, "Dates").
     pub fn set_folder_roles(&mut self, account_id: i64, folders: &[RoleAssignment], source: Source) -> Result<ChangeSet> {
         let tx = self.transaction()?;
         let mut changes = ChangeSet::default();
@@ -384,7 +387,8 @@ fn set_role(tx: &rusqlite::Transaction, folder: i64, role: Option<&str>, before:
         // `max(now, previous + 1)`: a change made here always wins over what
         // this Mac knew, even a date set ahead by another Mac's clock
         // (`synchronisation-configuration.md`, section 5, "Dates").
-        "UPDATE folder SET role = ?2, date_role_modified = max(unixepoch(), coalesce(date_role_modified, 0) + 1),
+        "UPDATE folder SET role = ?2,
+                date_role_modified = CASE WHEN ?3 = 'core' THEN 0 ELSE max(unixepoch(), coalesce(date_role_modified, 0) + 1) END,
                 date_modified = unixepoch(), modified_by = ?3 WHERE id = ?1",
         params![folder, role, source.as_str()],
     )?;

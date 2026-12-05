@@ -16,7 +16,7 @@ How to write it:
 
 ### Added
 
-- **Accounts:** a mailbox used from several Macs can share its settings between them (`config_sync = true` and `config_sync_author` in `accounts.toml`): screening decisions, folder roles, tags, contact groups and conversation titles reach the other Macs within about two minutes, through a folder `nicemailer-sync` on the server.
+- **Accounts:** a mailbox used from several Macs can share its settings between them (`config_sync = true` and `config_sync_author` in `accounts.toml`): screening decisions, folder roles, tags, contact groups and conversation titles reach the other Macs within about two minutes, through a folder `nicemailer-sync` on the server. Turn it on with `nicemailer account add --share` or `nicemailer account set <key> --share`; adding an account to a mailbox shared already applies its settings first.
 
 ### Changed
 

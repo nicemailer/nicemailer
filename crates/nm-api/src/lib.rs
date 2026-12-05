@@ -542,6 +542,14 @@ pub mod reason {
         COMPOSE_FORMAT_UNKNOWN = "compose_format_unknown": "no mode {format}: text or html";
         /// An empty password given.
         PASSWORD_EMPTY = "password_empty": "empty password";
+        /// Sharing settings asked, or the mailbox shares them already, and
+        /// no author name given (`synchronisation-configuration.md`,
+        /// section 7, "Ajout d'un compte").
+        CONFIG_SYNC_AUTHOR_MISSING = "config_sync_author_missing": "the settings of this mailbox are shared between Macs: give the name the other Macs will see (config_sync_author)";
+        /// An author name of several lines, or too long.
+        CONFIG_SYNC_AUTHOR_INVALID = "config_sync_author_invalid": "author name {author}: one line, 64 characters at most";
+        /// Sharing settings asked for an account only looked at.
+        CONFIG_SYNC_READ_ONLY = "config_sync_read_only": "a read-only account does not share its settings";
         /// An empty SMTP password given.
         SMTP_PASSWORD_EMPTY = "smtp_password_empty": "empty SMTP password";
         /// An SMTP password for an account without SMTP server.
@@ -3532,6 +3540,15 @@ pub struct AccountView {
     /// this is `false`.
     #[serde(default)]
     pub correspondents_accepted: bool,
+    /// `config_sync = true` in `accounts.toml`: the settings of the mailbox
+    /// are shared with the other Macs (`synchronisation-configuration.md`).
+    #[serde(default)]
+    pub config_sync: bool,
+    /// `config_sync_author` of an active account, kept in the file even
+    /// when the sharing is off: the name a client proposes when it is
+    /// turned on again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_sync_author: Option<String>,
 }
 
 /// Params of `set_password`. The password is never logged nor stored
@@ -4607,9 +4624,30 @@ pub struct TestAccountReport {
     pub archive_unread: u64,
     /// The folder each workflow role would get, in sidebar order, Inbox
     /// first: what `add_account` does without `roles` (`dossiers.md`, "A
-    /// la création du compte IMAP dans niceMailer").
+    /// la création du compte IMAP dans niceMailer"). In a mailbox whose
+    /// settings are shared, the roles the other Macs set come first.
     #[serde(default)]
     pub roles: Vec<RolePlan>,
+    /// The mailbox shares its settings between Macs already (folder
+    /// `nicemailer-sync`): `add_account` turns the sharing on and applies
+    /// them first (`synchronisation-configuration.md`, section 7, "Ajout
+    /// d'un compte"). `None`: not shared.
+    #[serde(default)]
+    pub shared: Option<SharedSettings>,
+}
+
+/// What `test_account` read in the folder `nicemailer-sync` of a mailbox,
+/// without writing anything.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedSettings {
+    /// The authors of its messages, by name: the screen says who shares
+    /// the mailbox.
+    pub authors: Vec<String>,
+    /// Entries read (decisions, roles, tags, groups, titles).
+    pub entries: u64,
+    /// A message was written by a newer NiceMailer: this one reads what it
+    /// understands.
+    pub newer_format: bool,
 }
 
 /// The folder of a workflow role, as planned.
@@ -4730,6 +4768,16 @@ pub struct AddAccountParams {
     /// `set_password` with `smtp` would. Refused without `smtp`.
     #[serde(default)]
     pub smtp_password: Option<String>,
+    /// Share the settings of the mailbox with the other Macs
+    /// (`config_sync = true`). Turned on whatever this says when the
+    /// mailbox shares them already.
+    #[serde(default)]
+    pub config_sync: bool,
+    /// The name the other Macs see for this one's changes
+    /// (`config_sync_author`); the app proposes the short name of the
+    /// macOS user. Required when the settings are shared.
+    #[serde(default)]
+    pub config_sync_author: Option<String>,
 }
 
 fn yes() -> bool {
@@ -4747,6 +4795,12 @@ pub struct AddAccountResult {
     pub correspondents: u64,
     /// The server-side archiving is queued; `sync status` follows it.
     pub archive_queued: bool,
+    /// The account shares its settings with the other Macs.
+    #[serde(default)]
+    pub config_sync: bool,
+    /// Entries of the shared settings applied before anything else.
+    #[serde(default)]
+    pub shared_applied: u64,
 }
 
 /// Params of `accept_correspondents`.
@@ -4784,6 +4838,15 @@ pub struct UpdateAccountParams {
     /// `None` leaves the state unchanged.
     #[serde(default)]
     pub active: Option<bool>,
+    /// `Some(true)` shares the settings of the mailbox with the other Macs
+    /// (`config_sync = true`, with `config_sync_author`), `Some(false)`
+    /// stops sharing on this Mac, `None` leaves it unchanged.
+    #[serde(default)]
+    pub config_sync: Option<bool>,
+    /// The author name, with `config_sync: true`; omitted: the one already
+    /// in the file.
+    #[serde(default)]
+    pub config_sync_author: Option<String>,
 }
 
 /// What `update_account` left in place.
@@ -4793,6 +4856,9 @@ pub struct UpdateAccountResult {
     pub key: String,
     /// Resulting active state (`true` if active in `accounts.toml`, `false` if inactive).
     pub active: bool,
+    /// Whether the account shares its settings after the update.
+    #[serde(default)]
+    pub config_sync: bool,
 }
 
 /// Params of `discover_account`.

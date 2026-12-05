@@ -4,7 +4,7 @@ A mailbox used from several Macs, by one person or by a team, keeps its decision
 
 ## Turning it on
 
-In `accounts.toml`, for the account ([configuration.md](configuration.md)):
+When adding the account (`nicemailer account add … --share [--author NAME]`, [accounts.md](accounts.md)), on an account that exists (`nicemailer account set <key> --share [--author NAME]`), or in `accounts.toml`, for the account ([configuration.md](configuration.md)):
 
 ```toml
 [accounts.work]
@@ -13,11 +13,20 @@ config_sync = true
 config_sync_author = "alice"
 ```
 
-`config_sync_author` is the name the other Macs see in their history for the changes of this Mac. People who share a mailbox choose their names together; one person with two Macs may give both the same name.
+`config_sync_author` is the name the other Macs see in their history for the changes of this Mac. People who share a mailbox choose their names together; one person with two Macs may give both the same name. The CLI proposes the short name of the macOS user (`$USER`); `account set --share` keeps the name already in the file.
 
-At the next start of the account's worker, the core creates the folder `nicemailer-sync` on the server if it does not exist, reads what other Macs wrote there, then writes a **stock** with the user's own past choices. The setup screens of the app (adding an account to a mailbox that is already shared) come with a later version.
+At the next start of the account's worker (the file changed restarts it), the core creates the folder `nicemailer-sync` on the server if it does not exist, reads what other Macs wrote there, then writes a **stock** with the user's own past choices. The screens of the app come with a later version.
 
-A `read_only` account never shares its settings.
+A `read_only` account never shares its settings: `--share` is refused with `--read-only` (`config_sync_read_only`).
+
+## Adding an account to a shared mailbox
+
+The folder `nicemailer-sync` on the server says that other Macs share the settings of the mailbox already. Then:
+
+- `test_account` reads the folder, writing nothing, and says who shares it (`shared.authors`); the roles the other Macs set come first in the plan of the folders, so that the screen shows their folders;
+- `add_account` shares the settings too, whatever it was asked: it needs an author name (`config_sync_author_missing` without one; the CLI gives `$USER`). It reads the folder again and applies its settings **before** the decisions of the correspondents and the first screening: a sender another Mac decided is neither accepted automatically over that decision nor put in the Quarantine, and no workflow folder is created twice;
+- a role kept as the screen showed it is the core's choice, dated 0, and never sent; a role the user changed is theirs and goes to the other Macs;
+- the read is recorded: the worker does not read the same messages again, and writes no first stock (the mailbox has one). It sends only what the user changes from then on.
 
 ## What is shared
 
@@ -76,13 +85,13 @@ The app shows them with a later version; until then they are in the database and
 
 ## Stopping
 
-- `config_sync = false`: this Mac stops reading and writing. Its outbox is emptied; what it received stays. The folder stays on the server for the others.
+- `config_sync = false` (`nicemailer account set <key> --no-share`): this Mac stops reading and writing. Its outbox is emptied; what it received stays, and so does `config_sync_author`, for a later start. The folder stays on the server for the others. Adding the account again later on this Mac turns the sharing on again, since the folder is there.
 - Deleting the folder on the server: every Mac stops (`folder_gone`).
 
 ## Tests
 
 - `crates/nm-sync`: the format, the merge (property tests: any order, any repetition, the same result) and the checks.
 - `crates/nm-store/tests/config_sync.rs`: the outbox filled by the triggers, the privacy filter, the application of received entries, the entries waiting for their conversation, folder or group, the authors.
-- `crates/nm-daemon/tests/config_sync_rpc.rs`, against the test Dovecot (`make imap-up`, `make imap-test`): two or three real cores on one mailbox. A decision, a title and a tombstone travel both ways; updates are compacted and a Mac that arrives later finds everything; the outbox leaves when the core stops; a clock ahead keeps its changes; a folder deleted elsewhere stops the sync for good; foreign, unreadable and newer messages are kept; two stocks are read together then replaced by one; a new UIDVALIDITY reads the folder again.
+- `crates/nm-daemon/tests/config_sync_rpc.rs`, against the test Dovecot (`make imap-up`, `make imap-test`): two or three real cores on one mailbox. A new Mac added to a shared mailbox gets its roles and decisions before its correspondents and its first screening, needs an author, and sends nothing of its own; sharing turned on from the account settings writes a stock first, and turned off sends nothing more. A decision, a title and a tombstone travel both ways; updates are compacted and a Mac that arrives later finds everything; the outbox leaves when the core stops; a clock ahead keeps its changes; a folder deleted elsewhere stops the sync for good; foreign, unreadable and newer messages are kept; two stocks are read together then replaced by one; a new UIDVALIDITY reads the folder again.
 
 Not covered by the test servers: a server without UIDPLUS (both test servers have it; the core then finds its message by its subject and expunges the whole folder, where only NiceMailer deletes) and Gmail's trash.

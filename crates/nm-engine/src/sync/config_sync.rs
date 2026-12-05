@@ -30,14 +30,16 @@
 //! with the same guarantees: an entry leaves the outbox only once its
 //! update is on the server and its date checked.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use nm_api::Event;
-use nm_proto::imap::{FetchItems, ImapError, MailboxName, MailboxStatus, Namespace, Session, StoreOp, UidSet, Uids};
+use nm_core::FolderRole;
+use nm_proto::imap::{BodyRange, FetchItems, ImapError, MailboxName, MailboxStatus, Namespace, Session, StoreOp, UidSet, Uids};
 use nm_store::ChangeSet;
 use nm_store::config_sync::{OutboxRow, SyncState};
 use nm_sync::check::{self, Reason};
+use nm_sync::document::section;
 use nm_sync::merge::merge;
 use nm_sync::message::{self, Unreadable};
 use nm_sync::split::split;
@@ -51,6 +53,10 @@ use crate::config::ConfigSyncSettings;
 /// The name of the folder, at the top of the personal namespace (section 4,
 /// "Le dossier").
 pub(crate) const FOLDER: &str = "nicemailer-sync";
+
+// A message of the folder fits in one response of the IMAP client
+// (`ConfigSync::fetch`): checked when the code is compiled.
+const _: () = assert!(message::MAX_MESSAGE_BYTES < nm_proto::imap::MAX_RESPONSE as usize);
 
 /// The longest the send at the stop of the core may take: the core does
 /// not wait longer to stop for a slow server (plan, question 3).
@@ -359,26 +365,19 @@ impl ConfigSync {
             .collect())
     }
 
-    /// Downloads and reads one message; `None` when it vanished.
+    /// Downloads and reads one message; `None` when it vanished. In one
+    /// response: a message of the folder is at most
+    /// [`message::MAX_MESSAGE_BYTES`] (about 11 MB), below the largest
+    /// response the client keeps (`MAX_RESPONSE`, 16 MiB). No chunks, and
+    /// so no callback held across the network wait: the future can move
+    /// between threads, as the daemon's `add_account` needs.
     async fn fetch(s: &mut Session, l: &Listed) -> Result<Option<Result<message::Message, Unreadable>>, ImapError> {
         if l.size as usize > message::MAX_MESSAGE_BYTES {
             return Ok(Some(Err(Unreadable::TooBig)));
         }
-        let mut raw = Vec::with_capacity(l.size as usize);
-        let got = s
-            .fetch_body(l.uid, l.size.max(1), &mut |chunk: &[u8]| {
-                if raw.len() + chunk.len() > message::MAX_MESSAGE_BYTES {
-                    return Err(());
-                }
-                raw.extend_from_slice(chunk);
-                Ok(())
-            })
-            .await?;
-        Ok(match got {
-            Ok(None) => None,
-            Ok(Some(_)) => Some(message::read(&raw)),
-            Err(()) => Some(Err(Unreadable::TooBig)),
-        })
+        let items = FetchItems { body: Some(BodyRange::Whole), ..FetchItems::default() };
+        let got = s.uid_fetch(&Uids::Set(UidSet::from_uids([l.uid])), &items).await?;
+        Ok(got.into_iter().find(|f| f.uid == Some(l.uid)).and_then(|f| f.body).map(|raw| message::read(&raw)))
     }
 
     /// The read (section 7, "Lecture"): the messages never applied are
@@ -405,15 +404,7 @@ impl ConfigSync {
         let mut seen = Seen::default();
         for l in &listed {
             match &l.header {
-                Ok((subject, format)) => {
-                    if subject.kind == Kind::Update {
-                        seen.updates += 1;
-                        seen.oldest_update = Some(seen.oldest_update.map_or(l.internal_date, |o| o.min(l.internal_date)));
-                    }
-                    if *format > nm_sync::FORMAT {
-                        seen.newer_format = true;
-                    }
-                }
+                Ok((subject, format)) => seen.count(subject, *format, l.internal_date),
                 // Not ours: left alone, never logged.
                 Err(Unreadable::NotOurs) => continue,
                 Err(_) => {}
@@ -439,21 +430,9 @@ impl ConfigSync {
                     continue;
                 }
             };
-            if check::subject_in_future(&m.subject, l.internal_date) {
-                eprintln!("config sync {}: message {} ({}) dated in the future, refused", self.key, l.uid, m.subject);
-                continue;
+            if let Some(doc) = accepted(m, l, &self.key) {
+                merge(&mut incoming, &doc);
             }
-            let mut doc = m.document;
-            for r in check::check(&mut doc, check::not_after(l.internal_date)) {
-                eprintln!("config sync {}: {}: entry refused: {r}", self.key, m.subject);
-            }
-            for r in check::refuse(&mut doc) {
-                eprintln!("config sync {}: {}: entry not applied here: {r}", self.key, m.subject);
-            }
-            // An update holds its author's entries only: the subject says
-            // who, whatever its JSON claims. A stock keeps each entry's.
-            doc.stamp_author(&m.subject.author, m.subject.kind == Kind::Update);
-            merge(&mut incoming, &doc);
         }
         if !incoming.is_empty() {
             let (account, own) = (self.account_id, self.author.clone());
@@ -475,14 +454,7 @@ impl ConfigSync {
                 host.event(Event::AccountChanged { account_id: self.account_id });
             }
         }
-        let status_json = json!({
-            "uidnext": status.uid_next,
-            "messages": status.messages,
-            "highestmodseq": status.highest_modseq,
-            "updates": seen.updates,
-            "oldest_update": seen.oldest_update,
-            "newer_format": seen.newer_format,
-        });
+        let status_json = status_json(status, &seen);
         let account = self.account_id;
         write(host, |st| Ok((st.config_sync_save_read(account, uidvalidity, &now_applied, &status_json)?, ChangeSet::default())))?;
         // A newer format only limits this Mac: said once, cleared when
@@ -698,6 +670,135 @@ impl ConfigSync {
         }
         eprintln!("config sync {}: {} message(s) compacted into {subject}", self.key, read_uids.len());
         Ok(())
+    }
+}
+
+/// The folder among the names the server listed: `nicemailer-sync` under
+/// the prefix of the personal namespace, or at the very top (a server
+/// whose namespace has no prefix).
+pub fn find_folder<'a>(names: impl IntoIterator<Item = &'a str>, prefix: &str) -> Option<String> {
+    let wanted = format!("{prefix}{FOLDER}");
+    let names: Vec<&str> = names.into_iter().collect();
+    names.iter().find(|n| **n == wanted).or_else(|| names.iter().find(|n| **n == FOLDER)).map(|n| n.to_string())
+}
+
+/// What a reading of the whole folder found, before the account exists in
+/// the database (`test_account`, `add_account`).
+#[derive(Debug, Clone, Default)]
+pub struct Received {
+    /// Every readable stock and update, checked and merged, ready for
+    /// `Store::apply_config_sync`.
+    pub document: Document,
+    /// The authors of the messages, by name.
+    pub authors: BTreeSet<String>,
+    pub newer_format: bool,
+    pub uidvalidity: u32,
+    /// The UIDs read, for `config_sync_state`: the worker does not read
+    /// them again.
+    pub uids: Vec<u32>,
+    /// The `STATUS` and what the listing learnt, as the worker keeps them.
+    pub status: Value,
+}
+
+impl Received {
+    /// The workflow roles the other Macs set, as `role → path`: they come
+    /// first in the plan of the folders (`setup::plan_roles`), so that a
+    /// new Mac creates no workflow folder twice.
+    pub fn roles(&self) -> BTreeMap<FolderRole, String> {
+        let mut out = BTreeMap::new();
+        if let Some(Value::Object(roles)) = self.document.section(section::FOLDER_ROLES) {
+            for (role, entry) in roles {
+                if let (Some(role), Some(path)) = (FolderRole::parse(role), entry["value"]["path"].as_str())
+                    && role != FolderRole::Inbox
+                {
+                    out.insert(role, path.to_string());
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Reads every message of the folder, with nothing in the database yet:
+/// `STATUS`, `EXAMINE`, the headers, then each stock and update. Writes
+/// nothing on the server. `key`: the account, for the log.
+pub async fn read_folder(s: &mut Session, path: &str, key: &str) -> Result<Received, ImapError> {
+    let name = MailboxName::new(path);
+    let status = s.status(&name).await?;
+    s.examine(&name, None).await?;
+    let listed = ConfigSync::list(s, status.messages.unwrap_or(1)).await?;
+    let mut out = Received { uidvalidity: status.uid_validity.unwrap_or(0), ..Received::default() };
+    let mut seen = Seen::default();
+    for l in &listed {
+        match &l.header {
+            Ok((subject, format)) => {
+                seen.count(subject, *format, l.internal_date);
+                out.authors.insert(subject.author.clone());
+            }
+            Err(Unreadable::NotOurs) => continue,
+            Err(_) => {}
+        }
+        out.uids.push(l.uid);
+        if l.header.is_err() {
+            continue;
+        }
+        let Some(m) = ConfigSync::fetch(s, l).await? else { continue };
+        match m {
+            Ok(m) => {
+                if let Some(doc) = accepted(m, l, key) {
+                    merge(&mut out.document, &doc);
+                }
+            }
+            Err(why) => eprintln!("config sync {key}: message {} unreadable, ignored: {why}", l.uid),
+        }
+    }
+    out.newer_format = seen.newer_format;
+    out.status = status_json(&status, &seen);
+    Ok(out)
+}
+
+/// A message read, checked for this Mac (section 9): its document, or
+/// `None` when the whole message is refused (a subject in the future).
+fn accepted(m: message::Message, l: &Listed, key: &str) -> Option<Document> {
+    if check::subject_in_future(&m.subject, l.internal_date) {
+        eprintln!("config sync {key}: message {} ({}) dated in the future, refused", l.uid, m.subject);
+        return None;
+    }
+    let mut doc = m.document;
+    for r in check::check(&mut doc, check::not_after(l.internal_date)) {
+        eprintln!("config sync {key}: {}: entry refused: {r}", m.subject);
+    }
+    for r in check::refuse(&mut doc) {
+        eprintln!("config sync {key}: {}: entry not applied here: {r}", m.subject);
+    }
+    // An update holds its author's entries only: the subject says who,
+    // whatever its JSON claims. A stock keeps each entry's.
+    doc.stamp_author(&m.subject.author, m.subject.kind == Kind::Update);
+    Some(doc)
+}
+
+/// What the worker keeps of a read in `config_sync_state.status`.
+fn status_json(status: &MailboxStatus, seen: &Seen) -> Value {
+    json!({
+        "uidnext": status.uid_next,
+        "messages": status.messages,
+        "highestmodseq": status.highest_modseq,
+        "updates": seen.updates,
+        "oldest_update": seen.oldest_update,
+        "newer_format": seen.newer_format,
+    })
+}
+
+impl Seen {
+    /// Counts one message of ours in the listing.
+    fn count(&mut self, subject: &Subject, format: u32, internal_date: i64) {
+        if subject.kind == Kind::Update {
+            self.updates += 1;
+            self.oldest_update = Some(self.oldest_update.map_or(internal_date, |o| o.min(internal_date)));
+        }
+        if format > nm_sync::FORMAT {
+            self.newer_format = true;
+        }
     }
 }
 

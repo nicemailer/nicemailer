@@ -426,3 +426,183 @@ fn a_new_uidvalidity_reads_the_folder_again() {
     assert_eq!(screening(a_dir.path(), "back@again.example").as_deref(), Some("inbox"));
     assert_eq!(problem(a_dir.path()), None);
 }
+
+// --- Adding an account, turning the sharing on and off (phase 5) ---
+
+/// A core with no account yet: the user adds one from the app.
+fn empty_core(dir: &Path) -> (common::Core, Client) {
+    std::fs::write(dir.join("accounts.toml"), "").unwrap();
+    common::write_config(dir, "[config_sync]\ncompact_max_updates = 10\n");
+    let core = start_with(dir, &[]);
+    let c = Client::connect(dir);
+    (core, c)
+}
+
+fn imap(port: u16, user: &str) -> Value {
+    json!({ "host": "127.0.0.1", "port": port, "security": "tls", "username": user, "ca_file": ca().display().to_string() })
+}
+
+impl Phone {
+    /// A mail the owner sent to `to`, in Sent: `to` is a correspondent,
+    /// whom `add_account` accepts automatically.
+    fn sent(&mut self, to: &str, id: &str) {
+        let _ = self.rt.block_on(self.s.create(&MailboxName::new("Sent")));
+        let mail = format!(
+            "From: owner@example.com\r\nTo: {to}\r\nSubject: Re {id}\r\nMessage-ID: <{id}@test.nicemailer>\r\n\
+             Date: Thu, 05 Nov 2026 10:00:00 +0000\r\n\r\nBody of {id}.\r\n"
+        );
+        self.rt.block_on(self.s.append(&MailboxName::new("Sent"), &["\\Seen"], None, mail.into_bytes())).unwrap();
+    }
+
+    fn in_folder(&mut self, folder: &str, id: &str) -> bool {
+        self.rt.block_on(self.s.examine(&MailboxName::new(folder), None)).unwrap();
+        let key = nm_proto::imap::SearchKey::Header("Message-ID".into(), format!("<{id}@test.nicemailer>"));
+        !self.rt.block_on(self.s.uid_search(&key)).unwrap().is_empty()
+    }
+
+    fn folders(&mut self) -> Vec<String> {
+        self.rt.block_on(self.s.list()).unwrap().into_iter().map(|e| e.name.name).collect()
+    }
+}
+
+#[test]
+#[ignore = "needs the test servers: make imap-up, then make imap-test"]
+fn a_new_mac_on_a_shared_mailbox_applies_the_settings_first() {
+    let user = new_user();
+    let me = format!("{user}@example.com");
+    let mut phone = Phone::open(FULL, &user);
+    phone.deliver("News <news@shop.example>", "n1");
+    // The owner once wrote to the shop: a correspondent, accepted
+    // automatically at the import, unless a decision says otherwise.
+    phone.sent("news@shop.example", "s1");
+    phone.sent("partner@firm.example", "s2");
+
+    // Mac A shares the mailbox; its user decided, and gave Todo a folder
+    // of their own.
+    let a_dir = tempfile::tempdir().unwrap();
+    let (_a, mut a) = core(a_dir.path(), FULL, &user, "alice", &[]);
+    settled(&mut a, 0);
+    a.call("set_folder_roles", json!({"account": "dovecot", "roles": {"todo": "Suivi"}, "create_missing": true})).unwrap();
+    a.call("set_address_screening", json!({"addr": "news@shop.example", "target": "newsletter"})).unwrap();
+    a.call("set_address_screening", json!({"addr": "partner@firm.example", "target": "paperwork"})).unwrap();
+    sync(&mut a);
+    assert_eq!(outbox(a_dir.path()), 0);
+    let before = phone.subjects();
+
+    // Mac B: the import screen says the mailbox is shared, by whom, and
+    // proposes A's folder for Todo.
+    let b_dir = tempfile::tempdir().unwrap();
+    let (_b, mut b) = empty_core(b_dir.path());
+    let r = b.call("test_account", json!({"email": me, "imap": imap(FULL, &user), "password": "nicemailer"})).unwrap();
+    assert_eq!(r["shared"]["authors"], json!(["alice"]), "{r:#}");
+    assert!(r["shared"]["entries"].as_u64().unwrap() >= 3, "{r:#}");
+    let todo = r["roles"].as_array().unwrap().iter().find(|p| p["role"] == "todo").cloned().unwrap();
+    assert_eq!((todo["path"].as_str(), todo["exists"].as_bool()), (Some("Suivi"), Some(true)), "{r:#}");
+    assert_eq!(phone.subjects(), before, "test_account writes nothing");
+
+    // Without an author name, the account is refused, nothing written.
+    let params = json!({"key": "dovecot", "email": me, "imap": imap(FULL, &user), "password": "nicemailer", "uidnext": r["inbox_uidnext"]});
+    let e = b.call("add_account", params.clone()).unwrap_err();
+    assert_eq!(e["data"]["reason"], "config_sync_author_missing", "{e}");
+    assert_eq!(std::fs::read_to_string(b_dir.path().join("accounts.toml")).unwrap(), "");
+
+    // A mail of the partner arrives while the screen is open: B screens it
+    // with A's decision, never into the Quarantine.
+    phone.deliver("Partner <partner@firm.example>", "p1");
+    let mut params = params;
+    params["config_sync_author"] = json!("bob");
+    let res = b.call("add_account", params).unwrap();
+    assert_eq!(res["config_sync"], true, "{res:#}");
+    // The two decisions and the role Todo: the screen showed A's folder,
+    // kept as is, so A's role wins over B's automatic one.
+    assert_eq!(res["shared_applied"], 3, "{res:#}");
+    assert_eq!(res["correspondents"], 0, "both correspondents were decided by A: {res:#}");
+    assert_eq!(res["roles"]["todo"], "Suivi", "{res:#}");
+    let created: Vec<&str> = res["created"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert!(!created.contains(&"Todo"), "no second Todo folder: {created:?}");
+    let file = std::fs::read_to_string(b_dir.path().join("accounts.toml")).unwrap();
+    assert!(file.contains("config_sync = true") && file.contains("config_sync_author = \"bob\""), "{file}");
+    settled(&mut b, 0);
+
+    // A's decisions won over B's automatic acceptance of correspondents.
+    assert_eq!(screening(b_dir.path(), "news@shop.example").as_deref(), Some("newsletter"));
+    assert_eq!(screening(b_dir.path(), "partner@firm.example").as_deref(), Some("paperwork"));
+    assert!(!phone.in_folder("Quarantine", "p1"), "a decided sender is not quarantined");
+    assert!(!phone.folders().iter().any(|f| f == "Todo"), "{:?}", phone.folders());
+    let (by, author): (String, String) = db(b_dir.path())
+        .query_row(
+            "SELECT modified_by, (SELECT author FROM audit_log WHERE entity = 'folder' AND entity_id = folder.id AND action = 'role' ORDER BY id DESC LIMIT 1)
+               FROM folder WHERE role = 'todo'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((by.as_str(), author.as_str()), ("config_sync", "alice"));
+    // The read was recorded: B wrote no first stock, and nothing back.
+    sync(&mut b);
+    let after = phone.subjects();
+    assert!(!after.iter().any(|s| s.ends_with("_bob")), "B had nothing of its own to send: {after:?}");
+    assert_eq!(outbox(b_dir.path()), 0);
+    assert_eq!(problem(b_dir.path()), None);
+
+    // And B is a Mac like the others: its next decision reaches A.
+    b.call("set_address_screening", json!({"addr": "news@shop.example", "target": "banned"})).unwrap();
+    sync(&mut b);
+    sync(&mut a);
+    assert_eq!(screening(a_dir.path(), "news@shop.example").as_deref(), Some("banned"));
+}
+
+#[test]
+#[ignore = "needs the test servers: make imap-up, then make imap-test"]
+fn sharing_is_turned_on_then_off_from_the_account_settings() {
+    let user = new_user();
+    let me = format!("{user}@example.com");
+    let mut phone = Phone::open(FULL, &user);
+    phone.deliver("Bank <statements@bank.example>", "b1");
+    let dir = tempfile::tempdir().unwrap();
+    let (_core, mut c) = empty_core(dir.path());
+    let r = c.call("test_account", json!({"email": me, "imap": imap(FULL, &user), "password": "nicemailer"})).unwrap();
+    assert!(r["shared"].is_null(), "a mailbox not shared yet: {r:#}");
+    let res = c
+        .call("add_account", json!({"key": "dovecot", "email": me, "imap": imap(FULL, &user), "password": "nicemailer", "uidnext": r["inbox_uidnext"]}))
+        .unwrap();
+    assert_eq!(res["config_sync"], false);
+    settled(&mut c, 0);
+    // A decision taken before the sharing: published by the first stock.
+    c.call("set_address_screening", json!({"addr": "statements@bank.example", "target": "paperwork"})).unwrap();
+    assert!(!phone.folder_exists());
+
+    // Without a name, turning it on is refused.
+    let e = c.call("update_account", json!({"account": "dovecot", "config_sync": true})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "config_sync_author_missing", "{e}");
+    let u = c.call("update_account", json!({"account": "dovecot", "config_sync": true, "config_sync_author": "alice"})).unwrap();
+    assert_eq!(u["config_sync"], true);
+    // The worker restarts with the file, creates the folder and writes a
+    // stock first.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !phone.folder_exists() || !phone.subjects().iter().any(|s| s.ends_with("_stock_alice")) {
+        assert!(Instant::now() < deadline, "no stock");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let other = tempfile::tempdir().unwrap();
+    let (_o, mut o) = core(other.path(), FULL, &user, "bob", &[]);
+    settled(&mut o, 0);
+    assert_eq!(screening(other.path(), "statements@bank.example").as_deref(), Some("paperwork"));
+
+    // Turned off: the name stays in the file, changes stop leaving.
+    let u = c.call("update_account", json!({"account": "dovecot", "config_sync": false})).unwrap();
+    assert_eq!(u["config_sync"], false);
+    let file = std::fs::read_to_string(dir.path().join("accounts.toml")).unwrap();
+    assert!(file.contains("config_sync = false") && file.contains("config_sync_author = \"alice\""), "{file}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while db(dir.path()).query_row("SELECT count(*) FROM config_sync_state", [], |r| r.get::<_, i64>(0)).unwrap() > 0 {
+        assert!(Instant::now() < deadline, "still on");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let before = phone.subjects();
+    c.call("set_address_screening", json!({"addr": "statements@bank.example", "target": "banned"})).unwrap();
+    assert_eq!(outbox(dir.path()), 0, "nothing queued once off");
+    sync(&mut c);
+    assert_eq!(phone.subjects(), before);
+    assert!(phone.folder_exists(), "the folder stays for the others");
+}

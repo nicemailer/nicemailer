@@ -593,6 +593,13 @@ impl FolderOrder {
 /// text sizes, and it is more likely a mistake than a name.
 pub const FOLDER_NAME_MAX_CHARS: usize = 24;
 
+/// Whether `name` can be the `config_sync_author` of an account, as the
+/// file would accept it once trimmed: the rule of `nm_sync`, for a client
+/// that gives the name (`add_account`, `update_account`).
+pub fn valid_sync_author(name: &str) -> bool {
+    nm_sync::valid_author(name.trim())
+}
+
 /// Longest `config_sync_author`: a name read in a history column, not a
 /// sentence (`synchronisation-configuration.md`, section 8). The sync
 /// format holds the rule (`nm-sync`), so a name this file accepts is one

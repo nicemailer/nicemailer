@@ -70,8 +70,21 @@ pub async fn test_account(
     let unread_before = day(today - import.unseen_default_age_days as i64 * 86_400);
     let offer = messages > import.threshold_total || unseen > import.threshold_unseen;
     let count = if offer { count_archive(&mut s, uidnext, Some(&read_before), Some(&unread_before)).await? } else { ArchiveCount { read: 0, unread: 0 } };
+    // A mailbox whose settings other Macs share already: read, nothing
+    // written (`synchronisation-configuration.md`, section 7, "Ajout d'un
+    // compte"). Its roles come first in the plan of the folders.
+    let prefix = report.namespace.as_ref().map(|n| n.prefix.clone()).unwrap_or_default();
+    let received = match crate::sync::config_sync::find_folder(report.folders.iter().map(|f| f.name.as_str()), &prefix) {
+        Some(path) => Some(crate::sync::config_sync::read_folder(&mut s, &path, username).await?),
+        None => None,
+    };
     s.logout().await;
-    let roles = role_plan(&report);
+    let roles = role_plan(&report, &received.as_ref().map(|r| r.roles()).unwrap_or_default());
+    let shared = received.map(|r| nm_api::SharedSettings {
+        authors: r.authors.into_iter().collect(),
+        entries: r.document.entry_count() as u64,
+        newer_format: r.newer_format,
+    });
     Ok(TestAccountReport {
         roles,
         probe: report,
@@ -84,6 +97,7 @@ pub async fn test_account(
         unread_before,
         archive_read: count.read,
         archive_unread: count.unread,
+        shared,
     })
 }
 
@@ -114,14 +128,15 @@ pub fn plan_roles(chosen: &BTreeMap<FolderRole, String>, proposed: &[(&str, Opti
     out
 }
 
-/// The plan of `test_account`: [`plan_roles`] without choice, each folder
-/// marked with whether the server has it.
-fn role_plan(report: &nm_api::ProbeReport) -> Vec<RolePlan> {
+/// The plan of `test_account`: [`plan_roles`] with the roles received from
+/// the other Macs as the only choice, each folder marked with whether the
+/// server has it.
+fn role_plan(report: &nm_api::ProbeReport, received: &BTreeMap<FolderRole, String>) -> Vec<RolePlan> {
     let proposed: Vec<(&str, Option<&str>)> = report.folders.iter().map(|f| (f.name.as_str(), f.proposed_role.as_deref())).collect();
     let prefix = report.namespace.as_ref().map(|n| n.prefix.as_str()).unwrap_or("");
     // Listed in the order of `FolderRole::ALL` (the sidebar's), each role
     // read back from the map by `plan[&role]`.
-    let plan = plan_roles(&BTreeMap::new(), &proposed, prefix);
+    let plan = plan_roles(received, &proposed, prefix);
     FolderRole::ALL
         .into_iter()
         .map(|role| {

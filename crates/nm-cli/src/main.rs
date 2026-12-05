@@ -420,6 +420,15 @@ enum AccountAction {
         /// production you want to look at only.
         #[arg(long)]
         read_only: bool,
+        /// Share the settings of this mailbox (decisions, roles, tags,
+        /// groups, titles) with the other Macs that use it. Always on when
+        /// the mailbox shares them already.
+        #[arg(long, conflicts_with = "read_only")]
+        share: bool,
+        /// The name the other Macs see for this one's changes. Default: the
+        /// short name of the macOS user.
+        #[arg(long, value_name = "NAME")]
+        author: Option<String>,
         /// Do not ask for confirmation.
         #[arg(long)]
         yes: bool,
@@ -482,6 +491,16 @@ enum AccountAction {
         /// Deactivate the account (comment out its IMAP and SMTP sections).
         #[arg(long, conflicts_with = "active")]
         inactive: bool,
+        /// Share the settings of the mailbox with the other Macs.
+        #[arg(long, conflicts_with = "no_share")]
+        share: bool,
+        /// Stop sharing them on this Mac; the other Macs go on.
+        #[arg(long, conflicts_with = "share")]
+        no_share: bool,
+        /// With --share: the name the other Macs see. Default: the one in
+        /// accounts.toml, else the short name of the macOS user.
+        #[arg(long, value_name = "NAME", requires = "share")]
+        author: Option<String>,
     },
     /// Delete an account: its mail in NiceMailer, its password, its table
     /// of accounts.toml. The mail on the server is not touched.
@@ -1023,6 +1042,8 @@ fn run() -> anyhow::Result<()> {
                     no_archive,
                     no_correspondents,
                     read_only,
+                    share,
+                    author,
                     no_smtp,
                     yes,
                     no_browser,
@@ -1090,6 +1111,19 @@ fn run() -> anyhow::Result<()> {
             )?)?;
             print_probe(&r.probe);
             println!();
+            // A mailbox shared already is shared from this Mac too
+            // (`synchronisation-configuration.md`, section 7, "Ajout d'un
+            // compte"): its settings come first.
+            let shared = r.shared.is_some() && !read_only;
+            let author = (share || shared).then(|| author.clone().unwrap_or_else(default_author));
+            if let (Some(sh), Some(a)) = (&r.shared, &author) {
+                println!("The settings of this mailbox are shared between Macs, by {}.", sh.authors.join(", "));
+                println!("This Mac will share them too, as {a} (--author to choose another name).");
+                println!();
+            } else if let Some(a) = &author {
+                println!("The settings will be shared with the other Macs, as {a}.");
+                println!();
+            }
             if !read_only {
                 for line in plan_lines(&r, &roles) {
                     println!("{line}");
@@ -1197,12 +1231,15 @@ fn run() -> anyhow::Result<()> {
                         "oauth": oauth_json(),
                         "roles": roles, "uidnext": r.inbox_uidnext, "archive_read_before": read_before,
                         "archive_unread_before": unread_before, "correspondents": !no_correspondents, "read_only": read_only,
-                        "smtp": smtp.as_ref().map(|s| &s.0) }),
+                        "smtp": smtp.as_ref().map(|s| &s.0), "config_sync": share, "config_sync_author": author }),
             )?)?;
             if !res.created.is_empty() {
                 println!("Folders created on the server: {}", res.created.join(", "));
             }
             println!("Account {key} created; {} correspondents accepted.", res.correspondents);
+            if res.shared_applied > 0 {
+                println!("{} shared settings applied.", res.shared_applied);
+            }
             if smtp.as_ref().is_some_and(|s| s.1) {
                 println!("Save the password of its SMTP server with: nicemailer account password {key} --smtp");
             }
@@ -1283,7 +1320,7 @@ fn run() -> anyhow::Result<()> {
             println!("Account {from} is now {to}.");
             Ok(())
         }
-        Command::Account { action: AccountAction::Set { key, name, rename, active, inactive } } => {
+        Command::Account { action: AccountAction::Set { key, name, rename, active, inactive, share, no_share, author } } => {
             let state = if active {
                 Some(true)
             } else if inactive {
@@ -1291,9 +1328,25 @@ fn run() -> anyhow::Result<()> {
             } else {
                 None
             };
-            if name.is_none() && rename.is_none() && state.is_none() {
-                bail!("nothing to change: pass --name, --rename, --active or --inactive");
+            let sharing = if share {
+                Some(true)
+            } else if no_share {
+                Some(false)
+            } else {
+                None
+            };
+            if name.is_none() && rename.is_none() && state.is_none() && sharing.is_none() {
+                bail!("nothing to change: pass --name, --rename, --active, --inactive, --share or --no-share");
             }
+            // The name of the file first; the macOS user's only if it has none.
+            let author = match (share, author) {
+                (true, None) => {
+                    let list = Client::connect(&data_dir)?.call(method::LIST_ACCOUNTS, json!({}))?;
+                    let has = list["items"].as_array().is_some_and(|a| a.iter().any(|a| a["key"] == key.as_str() && a["config_sync_author"].is_string()));
+                    (!has).then(default_author)
+                }
+                (_, given) => given,
+            };
             let mut client = Client::connect(&data_dir)?;
             let res: nm_api::UpdateAccountResult = serde_json::from_value(client.call(
                 method::UPDATE_ACCOUNT,
@@ -1302,9 +1355,12 @@ fn run() -> anyhow::Result<()> {
                     "display_name": name,
                     "new_key": rename,
                     "active": state,
+                    "config_sync": sharing,
+                    "config_sync_author": author,
                 }),
             )?)?;
-            println!("Account {} updated ({}).", res.key, if res.active { "active" } else { "inactive" });
+            let shared = if res.config_sync { ", settings shared" } else { "" };
+            println!("Account {} updated ({}{shared}).", res.key, if res.active { "active" } else { "inactive" });
             Ok(())
         }
         Command::Account { action: AccountAction::Remove { key, yes } } => {
@@ -1504,6 +1560,13 @@ fn oauth_sign_in(client: &mut Client, data_dir: &Path, params: Value, no_browser
     SIGINT_SEEN.store(false, Ordering::SeqCst);
     let _ = watcher.join();
     waited
+}
+
+/// The author name proposed when the settings are shared: the short name
+/// of the macOS user (`$USER`, what `whoami` prints;
+/// `synchronisation-configuration.md`, section 7, "Ajout d'un compte").
+fn default_author() -> String {
+    std::env::var("USER").ok().map(|u| u.trim().to_string()).filter(|u| !u.is_empty()).unwrap_or_else(|| "mac".to_string())
 }
 
 /// Reads a password: from the terminal without echo, or a line of the
