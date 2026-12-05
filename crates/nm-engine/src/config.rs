@@ -594,8 +594,10 @@ impl FolderOrder {
 pub const FOLDER_NAME_MAX_CHARS: usize = 24;
 
 /// Longest `config_sync_author`: a name read in a history column, not a
-/// sentence (`synchronisation-configuration.md`, section 8).
-pub const SYNC_AUTHOR_MAX_CHARS: usize = 64;
+/// sentence (`synchronisation-configuration.md`, section 8). The sync
+/// format holds the rule (`nm-sync`), so a name this file accepts is one
+/// a message subject accepts too.
+pub const SYNC_AUTHOR_MAX_CHARS: usize = nm_sync::AUTHOR_MAX_CHARS;
 
 /// The French names the created `config.toml` proposes, commented out
 /// (`configuration.md`, "Noms des dossiers"): removing the `# ` of a line

@@ -77,7 +77,8 @@ Chaque message :
 
 - porte l'en-tête `X-NiceMailer-Config: 1`, où `1` est la **version du format**. C'est le seul endroit où figure la version ;
 - a pour objet `<horodatage>_<type>_<auteur>`, par exemple `1765000000_update_bob` ou `1765000000_stock_alice`. L'horodatage est la date de création du message, en secondes Unix UTC ; le type est `update` ou `stock` ; l'auteur est le `config_sync_author` du Mac qui l'écrit. L'horodatage et le type ne contiennent jamais de `_` : l'auteur est tout ce qui suit le deuxième `_`, et peut lui-même en contenir (`1765000000_update_jean_martin`). Un auteur non ASCII est encodé selon la RFC 2047, comme tout objet ;
-- contient un court texte expliquant ce qu'est ce message, et une pièce jointe `nicemailer-config.json` (`application/json`) ;
+- contient un court texte expliquant ce qu'est ce message, en anglais puis en français, et une pièce jointe `nicemailer-config.json` (`application/json`) ;
+- a pour expéditeur `NiceMailer <sync@nicemailer.invalid>` : un domaine `.invalid` (RFC 2606) ne peut pas exister, aucune réponse ne peut partir ;
 - est marqué `\Seen`, pour ne pas compter dans les non-lus d'un autre client ;
 - n'est jamais envoyé : il est déposé par `APPEND`.
 
@@ -126,11 +127,13 @@ Dans un stock, la même structure, chaque attribut ou entrée portant en plus `_
 
 Règles du format :
 
-- **Adresses et domaines** : la fusion se fait **attribut par attribut**. Tout attribut `foo` va avec `foo_at`, `foo_by` et, dans le stock, `foo_author`. Un attribut inconnu qui suit ce modèle se fusionne donc comme les autres.
+- **Adresses et domaines** : la fusion se fait **attribut par attribut**. Tout attribut `foo` va avec `foo_at`, `foo_by` et, dans le stock, `foo_author`. Un attribut inconnu qui suit ce modèle se fusionne donc comme les autres. Un nom d'attribut ne se termine donc jamais par `_at`, `_by` ou `_author`. La provenance forcée (`address.sender_kind_user`) s'appelle `sender_kind` dans le JSON.
 - **Autres sections** : l'entrée est remplacée **en bloc**. `value` porte tous ses champs, connus ou non ; `at`, `by` et `author` valent pour toute l'entrée.
 - **Une valeur `null` est une suppression** (une « pierre tombale ») : la décision, le rôle, le tag, le groupe ou le titre a été retiré à cette date. Sans elle, une entrée supprimée sur un Mac reviendrait depuis un autre. Les pierres tombales ne sont jamais purgées : leur taille est négligeable.
 - **Les clés sont normalisées** avant d'être écrites ou comparées : adresses et domaines en minuscules, domaines internationalisés en Unicode NFC (pas en punycode). La normalisation se fait à l'entrée et à la sortie du format : la base garde ses adresses telles que l'ingestion les écrit (en minuscules). Un `Message-ID` est écrit sans chevrons, tel quel (`message.message_id_hdr`) : il se compare à la casse près.
 - **Les champs et sections inconnus** sont conservés tels quels par la compaction.
+- **Toute section future suit la même forme** : une table clé → entrée, où une entrée qui porte `at` se fusionne en bloc et toute autre attribut par attribut. Un Mac plus ancien fusionne ainsi correctement une section qu'il ne comprend pas.
+- **Auteur d'un update** : à la lecture, chaque entrée reçoit l'auteur de l'objet, même si le JSON en annonce un autre. Une entrée de stock sans auteur reçoit celui de l'objet du stock.
 
 ## 5. Fusion
 
@@ -138,7 +141,7 @@ La fusion porte sur chaque entrée indépendamment, et pour une adresse ou un do
 
 1. **Une décision de l'utilisateur l'emporte toujours sur une décision automatique.** En base, une décision automatique porte la date `0` (`date_screening_modified = 0`, de même `date_role_modified = 0` pour un rôle proposé) : elle perd donc contre toute décision datée, locale ou reçue, et n'est jamais publiée. C'est la date, et non la source, qui la reconnaît : un correspondant accepté parce qu'on lui a écrit depuis le téléphone a la source `imap`, ou celle du client qui a envoyé. Le noyau ne prend jamais de décision automatique sur une adresse qui en a déjà une, pierre tombale comprise (`import-initial.md`). Annuler (`z`) une première décision rend « aucune décision » (date NULL) ; annuler une décision de l'utilisateur est une nouvelle modification, datée comme telle.
 2. L'entrée la plus récente l'emporte.
-3. À date égale, la plus grande valeur l'emporte, comparée sur sa sérialisation JSON canonique (clés triées, sans espaces), `null` étant la plus petite. À valeur égale, le plus grand auteur dans l'ordre lexicographique. Ce départage arbitraire est déterministe : tous les Mac aboutissent au même résultat.
+3. À date égale, la plus grande valeur l'emporte, comparée sur sa sérialisation JSON canonique (clés triées, sans espaces), `null` étant la plus petite. À valeur égale, le plus grand auteur dans l'ordre lexicographique, puis la plus grande source (`_by`), puis la plus grande entrée entière en JSON canonique. Ce départage arbitraire rend l'ordre total : deux versions différentes d'une entrée ne sont jamais à égalité, et tous les Mac aboutissent au même résultat.
 
 La fusion donne le même résultat quel que soit l'ordre dans lequel on fusionne les messages, et fusionner deux fois le même message ne change rien. C'est ce qui permet de relire un stock à tout moment, et de laisser coexister deux stocks.
 
@@ -277,7 +280,12 @@ L'auteur est déclaratif : rien n'empêche un Mac d'écrire sous un autre nom. R
 
 ## 9. Robustesse et validation
 
-À la réception, chaque entrée passe les **mêmes contrôles qu'une modification locale** : valeur dans l'énumération (`inbox`, `newsletter`, `paperwork`, `banned` pour le screening, jamais `quarantine`), adresse et domaine valides, pas de règle sur un domaine public (`domaines-publics.md`), couleur et nom de tag valides. Une entrée refusée est ignorée et journalisée ; les autres entrées du message s'appliquent.
+À la réception, chaque entrée passe les **mêmes contrôles qu'une modification locale** : valeur dans l'énumération (`inbox`, `newsletter`, `paperwork`, `banned` pour le screening, jamais `quarantine`), adresse et domaine valides, pas de règle sur un domaine public (`domaines-publics.md`, sous-domaines compris), couleur et nom de tag valides. Une entrée refusée est ignorée et journalisée ; les autres entrées du message s'appliquent. Pour une adresse ou un domaine, seul l'attribut fautif est écarté.
+
+Les contrôles se font **message par message, avant la fusion** : une entrée datée dans le futur qui gagnerait la fusion effacerait sinon une entrée valide. Ils sont de deux niveaux :
+
+- **Format** : entrée mal formée, datée dans le futur, datée `0` ou faite par `core`. Aucun Mac ne l'applique, et la compaction ne la reporte pas dans le stock.
+- **Règles du Mac** : règle sur un domaine public. Le Mac ne l'applique pas, mais la compaction la garde : la liste des domaines publics change d'une version de l'app à l'autre, et le stock est commun à toutes.
 
 - **Message illisible** (objet hors modèle, JSON invalide, pièce jointe absente, taille dépassée) : ignoré et journalisé. Il n'est jamais supprimé.
 - **Date dans le futur** : section 5.

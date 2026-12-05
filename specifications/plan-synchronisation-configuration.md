@@ -80,7 +80,7 @@ Réalisé (5 décembre 2026, branche `config-sync-1`) :
 
 ### Phase 2 : format et fusion (code pur)
 
-But : tout ce qui ne dépend ni de la base ni du réseau. Module `nm-store/src/config_sync/` (ou crate à part si la taille le justifie).
+But : tout ce qui ne dépend ni de la base ni du réseau. Crate `nm-sync`, sans base ni réseau.
 
 - Types du document (serde) : sections connues, **champs et sections inconnus conservés** (`serde_json::Value` à côté des champs typés).
 - Objet du message : lecture et écriture de `<horodatage>_<type>_<auteur>` (auteur = tout après le deuxième `_`, RFC 2047 pour le non-ASCII).
@@ -90,6 +90,16 @@ But : tout ce qui ne dépend ni de la base ni du réseau. Module `nm-store/src/c
 - Limites : 100 entrées et 64 Ko par update, 8 Mo par stock ; découpage d'une liste d'entrées en updates.
 
 Tests : propriétés de la fusion ; aller-retour du format ; champs inconnus conservés ; objets d'auteur avec `_`, accents, espaces ; chaque règle de validation ; limites et découpage.
+
+**Réalisé** (branche `config-sync-2`) :
+
+- Crate `nm-sync` : `canonical` (JSON canonique), `document` (sections, entrées, auteurs), `merge`, `normalize` (minuscules, punycode décodé, NFC), `check` (format, puis règles du Mac), `split`, `subject`, `message` (MIME).
+- La fusion travaille sur le JSON lui-même (`serde_json::Value`) : les champs et sections inconnus sont conservés sans code particulier.
+- La liste des domaines publics passe de `nm-store` à `nm-core` (`public_domains.rs`), avec le test des sous-domaines ; `nm-store` la réexporte.
+- `nm-core::compose::unstructured` devient public : l'objet RFC 2047 des messages de synchronisation l'utilise.
+- La limite du nom d'auteur de `config.rs` vient de `nm-sync`.
+- Tests : 23 tests unitaires, et 5 propriétés `proptest` sur 2 000 cas chacune (commutativité, associativité, idempotence, ordre quelconque de plusieurs messages, découpage puis fusion).
+- Précisions reportées dans la spec : forme imposée aux sections futures, départage complet (source, puis entrée entière), contrôles message par message avant la fusion, deux niveaux de contrôle, expéditeur `.invalid`.
 
 ### Phase 3 : côté base
 
@@ -174,7 +184,7 @@ Phase 1 ──► Phase 2 ──► Phase 3 ──► Phase 4 ──► Phase 5 
 
 ## 7. Questions ouvertes
 
-1. **`proptest`** : accepter cette dépendance de test pour la fusion, ou se contenter de permutations exhaustives sur de petits ensembles ?
-2. **Emplacement du code de format et de fusion** : un module de `nm-store`, ou un crate `nm-config-sync` sans dépendance à la base, plus facile à tester seul ?
+1. ~~`proptest`~~ : retenu, comme dépendance de test (2026-12-05).
+2. ~~Emplacement du code de format et de fusion~~ : crate à part, `nm-sync` (2026-12-05).
 3. **Envoi à l'arrêt du noyau** : quel délai maximal accepter avant d'abandonner (un serveur lent ne doit pas bloquer la mise à jour de l'app) ? Proposition : 5 s.
 4. **Nom de la commande CLI** : `config-sync` ou `sync config` ?
