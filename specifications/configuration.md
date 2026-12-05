@@ -71,6 +71,7 @@ email = "prenom@exemple.fr"
 display_name = "Prénom Nom"
 auth = "password"            # ou "oauth2"
 config_sync = false          # synchronisation-configuration.md
+config_sync_author = "bob"   # nom d'auteur dans la synchronisation, obligatoire si config_sync
 read_only = false            # true : ne jamais rien modifier sur le serveur
 
 [accounts.perso.imap]
@@ -209,7 +210,11 @@ Les paramètres sont définis dans les spécifications qui les utilisent. Ce tab
 | `core.update_timeout_secs` | Durée maximale du mode maintenance | 900 | `mise-a-jour.md` |
 | `sync.poll_interval_secs` | Intervalle d'interrogation des dossiers hors Inbox | 300 | `dossiers.md` |
 | `sync.max_connections` | Connexions IMAP par compte : 2 (dossiers et IDLE sur l'une, corps sur l'autre) ou 1 (tout sur une seule, pour un serveur qui en permet peu) | 2 | `plan-imap.md`, phase 4 |
-| `config_sync.push_delay_secs` | Regroupement des modifications avant écriture de la configuration synchronisée | 5 | `synchronisation-configuration.md` |
+| `config_sync.poll_interval_secs` | Intervalle de lecture du dossier `nicemailer-sync` | 120 | `synchronisation-configuration.md` |
+| `config_sync.push_delay_secs` | Envoi d'un update de la configuration synchronisée après ce délai sans nouvelle modification | 60 | `synchronisation-configuration.md` |
+| `config_sync.push_max_delay_secs` | Délai maximal entre la première modification en attente et l'envoi | 300 | `synchronisation-configuration.md` |
+| `config_sync.compact_max_updates` | Nombre d'updates au-delà duquel un Mac compacte le dossier de synchronisation | 200 | `synchronisation-configuration.md` |
+| `config_sync.compact_max_age_days` | Âge du plus ancien update au-delà duquel un Mac compacte | 14 | `synchronisation-configuration.md` |
 | `events.replay_buffer` | Événements gardés pour le rejeu | 10 000 | `evenements.md` |
 | `events.client_queue` | Taille maximale de la file d'un client | 1 000 | `evenements.md` |
 | `import.threshold_total` | Seuil de mails de l'Inbox au-delà duquel l'archivage est proposé | 100 | `import-initial.md` |

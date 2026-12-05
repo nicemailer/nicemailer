@@ -82,7 +82,7 @@ Création d'un message :
 - message apparu dans un autre dossier, sans action locale correspondante (envoyé depuis le téléphone, déplacé ailleurs) : `imap` ;
 - brouillon ou mail envoyé depuis NiceMailer : le client qui l'a rédigé.
 
-Pour une modification reçue par `config_sync`, les dates prennent l'horodatage de l'entrée reçue, pas l'heure locale (`synchronisation-configuration.md`, section 10).
+Pour une modification reçue par `config_sync`, les dates prennent l'horodatage de l'entrée reçue, pas l'heure locale (`synchronisation-configuration.md`, section 11). L'auteur déclaré par le Mac qui l'a publiée est inscrit dans la colonne `author` d'`audit_log` (section 5).
 
 ## 4. Dernière consultation : `date_last_viewed`
 
@@ -108,6 +108,7 @@ CREATE TABLE audit_log (
     id           INTEGER PRIMARY KEY,
     date_created INTEGER NOT NULL DEFAULT (unixepoch()),
     created_by   TEXT NOT NULL,           -- source (section 3)
+    author       TEXT,                    -- config_sync : auteur déclaré par l'autre Mac ; NULL sinon
     entity       TEXT NOT NULL,           -- account, folder, address, domain, tag, message
     entity_id    INTEGER NOT NULL,
     action       TEXT NOT NULL,
@@ -118,6 +119,7 @@ CREATE TABLE audit_log (
 - **Ajout seul** : une ligne n'est jamais modifiée.
 - **Pas de clé étrangère** : l'historique survit à la suppression de l'entité. `detail` contient de quoi l'afficher sans elle (adresse, objet du mail, nom du dossier).
 - Inscrit **dans la même transaction** que la modification.
+- **Auteur d'une modification reçue.** Pour `created_by = 'config_sync'`, `author` porte le nom d'auteur du Mac qui l'a publiée (`synchronisation-configuration.md`, section 8), et `detail` sa source interne sur ce Mac (`"source": "app"`, `cli`…). Ce nom est déclaré, pas vérifié : contrairement à `created_by`, il ne garantit pas l'identité.
 
 ### Ce qui est journalisé
 
@@ -170,6 +172,7 @@ L'écran `;h` lit le journal par `list_history_groups`, du plus récent au plus 
 - **Lots.** Des lignes consécutives de même source, même entité, même action et même cible, écrites à moins de 2 s d'écart, forment un seul groupe : une action sur 300 mails tient sur une ligne. Retour chariot la déplie pour voir chaque mail. Le regroupement est fait par le noyau pendant la lecture du journal, pour ne jamais transférer les lignes d'un lot au client.
 - **Mails marqués comme lus.** Masqués par défaut, car ils forment l'essentiel du journal ; `u` les affiche.
 - **Qui l'a fait.** `f` ne garde que les actions d'un auteur : moi (`app`), NiceMailer (`core`), le terminal (`cli` et `tui`) ou un agent IA (`mcp`) ; `-` les montre toutes. Le noyau filtre avant de faire les lots (`sources`), si bien qu'une ligne d'un autre auteur entre deux séries les garde séparées, comme sans filtre. Le filtre reste quand on quitte l'écran ; une pastille de la barre d'état le rappelle et le retire d'un clic.
+- **Synchronisation.** Le même filtre propose la synchronisation entre Mac (`config_sync`), puis chacun de ses auteurs (`authors`) : « les décisions reçues de bob ». La colonne auteur affiche alors le nom de l'auteur distant.
 - **Aller au mail.** Retour chariot sur une ligne de mail l'ouvre dans son dossier actuel, et Échap ramène à la même ligne, pour corriger une action. Sur un expéditeur, il liste ses mails.
 - **Mots.** Le noyau donne un code stable (`kind`) et sa valeur (`value`) ; l'app les traduit.
 
@@ -180,8 +183,8 @@ L'écran `;h` lit le journal par `list_history_groups`, du plus récent au plus 
 | `list_messages(order, sources?, cursor, limit)` | requête | `order` : `received`, `modified` ou `viewed` ; `sources` filtre `modified_by` |
 | `mark_viewed(message_id)` | commande | Met à jour `date_last_viewed` ; app, TUI et web seulement |
 | `get_history(entity, entity_id, cursor, limit)` | requête | Historique d'une entité tiré de `audit_log` |
-| `list_history(since?, sources?, cursor, limit)` | requête | Journal global, par exemple « tout ce qu'a fait l'agent aujourd'hui » |
-| `list_history_groups(include_read?, sources?, first_id?, last_id?, cursor, limit)` | requête | Journal de l'écran Historique, par lots ; `first_id` et `last_id` donnent les lignes d'un lot |
+| `list_history(since?, sources?, authors?, cursor, limit)` | requête | Journal global, par exemple « tout ce qu'a fait l'agent aujourd'hui » |
+| `list_history_groups(include_read?, sources?, authors?, first_id?, last_id?, cursor, limit)` | requête | Journal de l'écran Historique, par lots ; `first_id` et `last_id` donnent les lignes d'un lot ; `authors` filtre `author` |
 
 ## 7. Limites
 
