@@ -36,6 +36,23 @@ pub fn address(a: &str) -> String {
     }
 }
 
+/// A domain in ASCII, its Unicode labels in punycode (`xn--…`): how most
+/// mail headers write it, and so how the ingestion often stored it. A
+/// received key is looked up in both forms.
+pub fn domain_ascii(d: &str) -> String {
+    let d = domain(d);
+    idna::domain_to_ascii(&d).unwrap_or(d)
+}
+
+/// An address with its domain in ASCII ([`domain_ascii`]).
+pub fn address_ascii(a: &str) -> String {
+    let a = address(a);
+    match a.rsplit_once('@') {
+        Some((local, d)) => format!("{local}@{}", domain_ascii(d)),
+        None => a,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,5 +71,7 @@ mod tests {
         assert_eq!(address("Info@XN--CAF-DMA.example"), "info@café.example");
         assert_eq!(address("Zoé@Example.org"), "zoé@example.org");
         assert_eq!(address("no-at-sign"), "no-at-sign");
+        assert_eq!(address_ascii("Info@Café.example"), "info@xn--caf-dma.example");
+        assert_eq!(domain_ascii("banque.example"), "banque.example");
     }
 }

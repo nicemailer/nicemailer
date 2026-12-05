@@ -33,7 +33,7 @@ PRAGMA temp_store = MEMORY;
 -- Une base existante est mise à jour par les migrations du noyau
 -- (crates/nm-store/src/migrations.rs) ; ce fichier crée directement la
 -- dernière version.
-PRAGMA user_version = 25;   -- migrations : comparer à la version attendue au démarrage
+PRAGMA user_version = 26;   -- migrations : comparer à la version attendue au démarrage
 
 -- ------------------------------------------------------------
 -- Comptes : état seulement. Les paramètres (adresse, serveurs, identifiants,
@@ -346,7 +346,11 @@ CREATE TABLE thread (
     -- donné ou retiré ; avec custom_subject NULL, une pierre tombale. Quand
     -- deux conversations fusionnent, le titre le plus récent l'emporte.
     custom_subject_key           TEXT,
-    date_custom_subject_modified INTEGER
+    date_custom_subject_modified INTEGER,
+    -- Version 26 : la source qui a donné ou retiré le titre. La table n'a
+    -- pas de modified_by ; sans elle, la file de publication ne saurait pas
+    -- distinguer un titre donné ici d'un titre reçu ('config_sync').
+    custom_subject_by TEXT CHECK (custom_subject_by IN ('core','app','cli','tui','web','mcp','config_sync','imap'))
 ) STRICT;
 
 -- Version 20 : les conversations qui ont un titre privé, et seulement elles
@@ -355,6 +359,11 @@ CREATE TABLE thread (
 -- parcourir toute la table.
 CREATE INDEX idx_thread_custom_subject ON thread (custom_subject_norm)
     WHERE custom_subject_norm IS NOT NULL;
+-- Version 26 : la conversation d'une clé de titre (synchronisation de la
+-- configuration) : lecture de la file de publication. Partiel, comme le
+-- précédent : seules les conversations titrées une fois ont une clé.
+CREATE INDEX idx_thread_custom_subject_key ON thread (account_id, custom_subject_key)
+    WHERE custom_subject_key IS NOT NULL;
 
 -- Version 19 : les adresses de la boîte (celles de accounts.toml, écrites
 -- par le noyau à son démarrage et à chaque relecture du fichier, et celles
@@ -853,7 +862,12 @@ CREATE TABLE audit_log (
                  ('account','folder','address','domain','contact_group','tag','message','config')),
     entity_id    INTEGER NOT NULL,        -- 'config' : 0 ; la clé est dans detail
     action       TEXT NOT NULL,           -- ex. screening, auth_policy, role, move, set_flags
-    detail       TEXT                     -- JSON : {"before": …, "after": …, …}
+    detail       TEXT,                    -- JSON : {"before": …, "after": …, …}
+    -- Version 26 : l'auteur (config_sync_author d'un autre Mac) d'une
+    -- modification reçue par la synchronisation de la configuration, avec
+    -- created_by = 'config_sync' et la source distante dans detail.by.
+    -- NULL : une modification faite sur ce Mac.
+    author       TEXT
 ) STRICT;
 
 CREATE INDEX idx_audit_log_entity ON audit_log (entity, entity_id, date_created);
@@ -919,6 +933,202 @@ CREATE INDEX idx_ai_suggestion_thread ON ai_suggestion (thread_id);
 -- Version 23 : suggestion en attente la plus récente d'une conversation
 -- (ai_suggestions_for), sans tri temporaire ni lecture de l'historique résolu.
 CREATE INDEX idx_ai_suggestion_pending ON ai_suggestion (thread_id, run_id) WHERE decision IS NULL;
+
+-- ------------------------------------------------------------
+-- Synchronisation de la configuration entre Mac (version 26 ;
+-- synchronisation-configuration.md, section 11).
+-- ------------------------------------------------------------
+
+-- État de lecture du dossier nicemailer-sync, par compte. Une ligne existe
+-- exactement pour les comptes dont la synchronisation est active : le moteur
+-- la crée à l'activation et la supprime à la désactivation. Les triggers de
+-- la file de publication la lisent pour savoir à quels comptes publier.
+CREATE TABLE config_sync_state (
+    account_id  INTEGER PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
+    uidvalidity INTEGER,
+    applied     TEXT NOT NULL DEFAULT '[]', -- JSON : UID appliqués, encore présents
+    status      TEXT,                -- JSON : dernier STATUS vu (UIDNEXT, MESSAGES, HIGHESTMODSEQ)
+    problem     TEXT                 -- format trop récent, horloge en avance, dossier disparu
+) STRICT;
+
+-- File de publication : les entrées modifiées sur ce Mac, à publier par
+-- compte. Remplie par les triggers config_sync_* ci-dessous, jamais pour une
+-- source 'core' ou 'config_sync' ni pour une date 0 (décision automatique).
+-- La valeur publiée est lue en base au moment de l'envoi ; modified_by est la
+-- source de la modification (address.modified_by, commun à plusieurs
+-- attributs, pourrait avoir changé depuis). entry_key : adresse, domaine,
+-- rôle, mot-clé, sync_key, « sync_key adresse » ou Message-ID ; attribute :
+-- screening, auth_policy, sender_kind, '' pour une entrée en bloc.
+CREATE TABLE config_sync_outbox (
+    account_id    INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+    section       TEXT NOT NULL,
+    entry_key     TEXT NOT NULL,
+    attribute     TEXT NOT NULL,
+    date_modified INTEGER NOT NULL,
+    modified_by   TEXT NOT NULL,
+    PRIMARY KEY (account_id, section, entry_key, attribute)
+) STRICT, WITHOUT ROWID;
+
+-- Entrées reçues qui ne peuvent pas encore s'appliquer : titre dont la
+-- conversation n'est pas en base, rôle dont le dossier manque, appartenance
+-- dont le groupe est inconnu. Réessayées à l'arrivée d'un message (titres),
+-- et à chaque lecture du dossier. entry : l'entrée reçue, en JSON.
+CREATE TABLE config_sync_pending (
+    account_id  INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+    section     TEXT NOT NULL,
+    entry_key   TEXT NOT NULL,
+    entry       TEXT NOT NULL,
+    PRIMARY KEY (account_id, section, entry_key)
+) STRICT, WITHOUT ROWID;
+
+-- Auteurs vus dans les messages de synchronisation, par compte (section 8).
+CREATE TABLE sync_author (
+    account_id       INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+    name             TEXT NOT NULL,
+    date_first_seen  INTEGER NOT NULL,
+    date_refused     INTEGER,         -- NULL = accepté
+    PRIMARY KEY (account_id, name)
+) STRICT, WITHOUT ROWID;
+
+-- Les triggers de la file de publication. Un trigger plutôt qu'un appel dans
+-- chaque fonction qui écrit : un point d'écriture ajouté plus tard publie
+-- sans qu'on y pense. Filtre de confidentialité (section 6) : une adresse
+-- n'est publiée que si elle est expéditeur ou destinataire d'un message du
+-- compte (idx_message_from, idx_message_address_address) ; un domaine, si
+-- une adresse du domaine ou d'un sous-domaine l'est ; un groupe, si l'un de
+-- ses membres, actuels ou retirés, l'est. Publier un membre publie aussi son
+-- groupe, qui n'avait pas encore de membre à sa création. Une date NULL (une
+-- première décision annulée) est publiée comme une pierre tombale datée de
+-- l'annulation. La migration 26 reprend ce texte tel quel (migrations.rs).
+CREATE TRIGGER config_sync_address_screening
+AFTER UPDATE OF date_screening_modified ON address
+WHEN NEW.date_screening_modified IS NOT OLD.date_screening_modified AND coalesce(NEW.date_screening_modified, -1) <> 0 AND NEW.modified_by NOT IN ('core','config_sync')
+BEGIN
+    INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
+    SELECT s.account_id, 'addresses', NEW.addr, 'screening', coalesce(NEW.date_screening_modified, unixepoch()), NEW.modified_by
+      FROM config_sync_state s
+     WHERE (EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = NEW.id AND m.account_id = s.account_id)
+              OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
+                          WHERE ma.address_id = NEW.id AND m.account_id = s.account_id));
+END;
+CREATE TRIGGER config_sync_address_auth_policy
+AFTER UPDATE OF date_auth_policy_modified ON address
+WHEN NEW.date_auth_policy_modified IS NOT OLD.date_auth_policy_modified AND coalesce(NEW.date_auth_policy_modified, -1) <> 0 AND NEW.modified_by NOT IN ('core','config_sync')
+BEGIN
+    INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
+    SELECT s.account_id, 'addresses', NEW.addr, 'auth_policy', coalesce(NEW.date_auth_policy_modified, unixepoch()), NEW.modified_by
+      FROM config_sync_state s
+     WHERE (EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = NEW.id AND m.account_id = s.account_id)
+              OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
+                          WHERE ma.address_id = NEW.id AND m.account_id = s.account_id));
+END;
+CREATE TRIGGER config_sync_address_sender_kind
+AFTER UPDATE OF date_sender_kind_modified ON address
+WHEN NEW.date_sender_kind_modified IS NOT OLD.date_sender_kind_modified AND coalesce(NEW.date_sender_kind_modified, -1) <> 0 AND NEW.modified_by NOT IN ('core','config_sync')
+BEGIN
+    INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
+    SELECT s.account_id, 'addresses', NEW.addr, 'sender_kind', coalesce(NEW.date_sender_kind_modified, unixepoch()), NEW.modified_by
+      FROM config_sync_state s
+     WHERE (EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = NEW.id AND m.account_id = s.account_id)
+              OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
+                          WHERE ma.address_id = NEW.id AND m.account_id = s.account_id));
+END;
+CREATE TRIGGER config_sync_domain_screening
+AFTER UPDATE OF date_screening_modified ON domain
+WHEN NEW.date_screening_modified IS NOT OLD.date_screening_modified
+     AND coalesce(NEW.date_screening_modified, -1) <> 0 AND NEW.modified_by NOT IN ('core','config_sync')
+BEGIN
+    INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
+    SELECT s.account_id, 'domains', NEW.domain, 'screening', coalesce(NEW.date_screening_modified, unixepoch()), NEW.modified_by
+      FROM config_sync_state s
+     WHERE EXISTS (SELECT 1 FROM address a
+                    WHERE (a.addr LIKE '%@' || NEW.domain OR a.addr LIKE '%.' || NEW.domain)
+                      AND (EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = a.id AND m.account_id = s.account_id)
+              OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
+                          WHERE ma.address_id = a.id AND m.account_id = s.account_id)));
+END;
+CREATE TRIGGER config_sync_folder_role
+AFTER UPDATE OF date_role_modified ON folder
+WHEN NEW.date_role_modified IS NOT OLD.date_role_modified AND coalesce(NEW.date_role_modified, -1) <> 0
+     AND NEW.modified_by NOT IN ('core','config_sync') AND EXISTS (SELECT 1 FROM config_sync_state s WHERE s.account_id = NEW.account_id)
+BEGIN
+    INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
+    SELECT NEW.account_id, 'folder_roles', NEW.role, '', coalesce(NEW.date_role_modified, unixepoch()), NEW.modified_by
+     WHERE NEW.role IS NOT NULL AND NEW.role <> 'config';
+    INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
+    SELECT NEW.account_id, 'folder_roles', OLD.role, '', coalesce(NEW.date_role_modified, unixepoch()), NEW.modified_by
+     WHERE OLD.role IS NOT NULL AND OLD.role <> 'config' AND OLD.role IS NOT NEW.role;
+END;
+CREATE TRIGGER config_sync_tag_insert
+AFTER INSERT ON tag
+WHEN NEW.modified_by NOT IN ('core','config_sync') AND EXISTS (SELECT 1 FROM config_sync_state s WHERE s.account_id = NEW.account_id)
+BEGIN
+    INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
+    VALUES (NEW.account_id, 'tags', NEW.keyword, '', NEW.date_modified, NEW.modified_by);
+END;
+CREATE TRIGGER config_sync_tag_update
+AFTER UPDATE OF date_modified ON tag
+WHEN NEW.date_modified IS NOT OLD.date_modified AND NEW.modified_by NOT IN ('core','config_sync') AND EXISTS (SELECT 1 FROM config_sync_state s WHERE s.account_id = NEW.account_id)
+BEGIN
+    INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
+    VALUES (NEW.account_id, 'tags', NEW.keyword, '', NEW.date_modified, NEW.modified_by);
+END;
+CREATE TRIGGER config_sync_group_update
+AFTER UPDATE OF date_modified ON contact_group
+WHEN NEW.date_modified IS NOT OLD.date_modified AND NEW.modified_by NOT IN ('core','config_sync')
+BEGIN
+    INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
+    SELECT s.account_id, 'groups', NEW.sync_key, '', NEW.date_modified, NEW.modified_by
+      FROM config_sync_state s
+     WHERE EXISTS (SELECT 1 FROM contact_group_member gm
+                    WHERE gm.group_id = NEW.id AND (EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = gm.address_id AND m.account_id = s.account_id)
+              OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
+                          WHERE ma.address_id = gm.address_id AND m.account_id = s.account_id)));
+END;
+CREATE TRIGGER config_sync_member_insert
+AFTER INSERT ON contact_group_member
+WHEN NEW.modified_by NOT IN ('core','config_sync')
+BEGIN
+    INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
+    SELECT s.account_id, 'group_members', g.sync_key || ' ' || a.addr, '', NEW.date_modified, NEW.modified_by
+      FROM config_sync_state s, contact_group g, address a
+     WHERE g.id = NEW.group_id AND a.id = NEW.address_id AND (EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = NEW.address_id AND m.account_id = s.account_id)
+              OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
+                          WHERE ma.address_id = NEW.address_id AND m.account_id = s.account_id));
+    INSERT OR IGNORE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
+    SELECT s.account_id, 'groups', g.sync_key, '', g.date_modified, NEW.modified_by
+      FROM config_sync_state s, contact_group g
+     WHERE g.id = NEW.group_id AND (EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = NEW.address_id AND m.account_id = s.account_id)
+              OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
+                          WHERE ma.address_id = NEW.address_id AND m.account_id = s.account_id));
+END;
+CREATE TRIGGER config_sync_member_update
+AFTER UPDATE OF date_modified ON contact_group_member
+WHEN NEW.date_modified IS NOT OLD.date_modified AND NEW.modified_by NOT IN ('core','config_sync')
+BEGIN
+    INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
+    SELECT s.account_id, 'group_members', g.sync_key || ' ' || a.addr, '', NEW.date_modified, NEW.modified_by
+      FROM config_sync_state s, contact_group g, address a
+     WHERE g.id = NEW.group_id AND a.id = NEW.address_id AND (EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = NEW.address_id AND m.account_id = s.account_id)
+              OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
+                          WHERE ma.address_id = NEW.address_id AND m.account_id = s.account_id));
+    INSERT OR IGNORE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
+    SELECT s.account_id, 'groups', g.sync_key, '', g.date_modified, NEW.modified_by
+      FROM config_sync_state s, contact_group g
+     WHERE g.id = NEW.group_id AND (EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = NEW.address_id AND m.account_id = s.account_id)
+              OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
+                          WHERE ma.address_id = NEW.address_id AND m.account_id = s.account_id));
+END;
+CREATE TRIGGER config_sync_thread_title
+AFTER UPDATE OF date_custom_subject_modified ON thread
+WHEN NEW.date_custom_subject_modified IS NOT OLD.date_custom_subject_modified
+     AND NEW.custom_subject_key IS NOT NULL
+     AND coalesce(NEW.custom_subject_by, 'core') NOT IN ('core','config_sync') AND EXISTS (SELECT 1 FROM config_sync_state s WHERE s.account_id = NEW.account_id)
+BEGIN
+    INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
+    VALUES (NEW.account_id, 'thread_titles', NEW.custom_subject_key, '',
+            coalesce(NEW.date_custom_subject_modified, unixepoch()), NEW.custom_subject_by);
+END;
 
 -- ------------------------------------------------------------
 -- Réglages protégés : hors de config.toml et d'accounts.toml, modifiables seulement par l'app

@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 nm-core.workspace = true
 nm-api.workspace = true
+nm-sync.workspace = true
 rusqlite.workspace = true
 thiserror.workspace = true
 rand.workspace = true
@@ -27,5 +28,6 @@ zip.workspace = true
 encoding_rs.workspace = true
 
 [dev-dependencies]
+nm-sync.workspace = true
 zstd.workspace = true
 tempfile.workspace = true

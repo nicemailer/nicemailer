@@ -388,18 +388,26 @@ fn set_role(tx: &rusqlite::Transaction, folder: i64, role: Option<&str>, before:
                 date_modified = unixepoch(), modified_by = ?3 WHERE id = ?1",
         params![folder, role, source.as_str()],
     )?;
-    let threads: Vec<i64> = tx
-        .prepare("SELECT DISTINCT thread_id FROM message WHERE folder_id = ?1 AND thread_id IS NOT NULL")?
-        .query_map([folder], |r| r.get(0))?
-        .collect::<std::result::Result<_, _>>()?;
-    for t in threads {
-        crate::refresh_thread(tx, t)?;
-    }
+    refresh_folder_threads(tx, folder)?;
     tx.execute(
         "INSERT INTO audit_log (created_by, entity, entity_id, action, detail)
          VALUES (?1, 'folder', ?2, 'role', json_object('before', ?3, 'after', ?4))",
         params![source.as_str(), folder, before, role],
     )?;
+    Ok(())
+}
+
+/// Recomputes every thread with a mail in `folder`, after its role changed:
+/// the folder of a conversation follows from the roles of its mails'
+/// folders (`dossiers.md`, "Dossier d'une conversation").
+pub(crate) fn refresh_folder_threads(tx: &rusqlite::Transaction, folder: i64) -> Result<()> {
+    let threads: Vec<i64> = tx
+        .prepare_cached("SELECT DISTINCT thread_id FROM message WHERE folder_id = ?1 AND thread_id IS NOT NULL")?
+        .query_map([folder], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    for t in threads {
+        crate::refresh_thread(tx, t)?;
+    }
     Ok(())
 }
 

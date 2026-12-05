@@ -506,8 +506,8 @@ impl Inserter {
             // SQL note: `(a, b) > (c, d)` compares row values in order, like
             // a tuple; `coalesce(…, -1)` puts "never titled" below any date.
             tx.prepare_cached(
-                "UPDATE thread SET (custom_subject, custom_subject_norm, custom_subject_key, date_custom_subject_modified) =
-                        (SELECT custom_subject, custom_subject_norm, custom_subject_key, date_custom_subject_modified
+                "UPDATE thread SET (custom_subject, custom_subject_norm, custom_subject_key, date_custom_subject_modified, custom_subject_by) =
+                        (SELECT custom_subject, custom_subject_norm, custom_subject_key, date_custom_subject_modified, custom_subject_by
                            FROM thread WHERE id = ?2)
                   WHERE id = ?1
                     AND (SELECT coalesce(date_custom_subject_modified, -1), coalesce(custom_subject, '') FROM thread WHERE id = ?2)

@@ -118,10 +118,11 @@ pub(crate) fn set_title(
                     (SELECT message_id_hdr FROM message
                       WHERE thread_id = ?1 AND message_id_hdr IS NOT NULL
                       ORDER BY date_received, id LIMIT 1)),
-                date_custom_subject_modified = max(unixepoch(), coalesce(date_custom_subject_modified, 0) + 1)
+                date_custom_subject_modified = max(unixepoch(), coalesce(date_custom_subject_modified, 0) + 1),
+                custom_subject_by = ?4
           WHERE id = ?1",
     )?
-    .execute(params![thread_id, title, norm])?;
+    .execute(params![thread_id, title, norm, source.as_str()])?;
     // A thread always has a message (an empty one is deleted with its last
     // mail); without one, there is nothing to journal on, nor to undo.
     if let Some(message) = first {
@@ -136,6 +137,14 @@ pub(crate) fn set_title(
     // (`idx_message_thread`). No counter changes, so the folders are only
     // announced (`FolderChanged.threads_announced`): the clients reload the
     // row of this thread, not their whole list.
+    announce(tx, thread_id, changes)?;
+    Ok(Some(true))
+}
+
+/// Announces a thread whose title changed: its folders are announced with
+/// it (`FolderChanged.threads_announced`), so the clients reload this row
+/// alone; no counter changes.
+pub(crate) fn announce(tx: &Transaction, thread_id: i64, changes: &mut ChangeSet) -> Result<()> {
     let folders: Vec<i64> = tx
         .prepare_cached("SELECT DISTINCT folder_id FROM message WHERE thread_id = ?1")?
         .query_map([thread_id], |r| r.get(0))?
@@ -143,7 +152,7 @@ pub(crate) fn set_title(
     changes.folders.extend(folders.iter().copied());
     changes.announced.extend(folders.iter().copied());
     changes.threads.push((thread_id, folders));
-    Ok(Some(true))
+    Ok(())
 }
 
 /// Undoes one `rename_thread` line (`Store::undo`): the thread the message

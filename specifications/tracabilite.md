@@ -119,7 +119,7 @@ CREATE TABLE audit_log (
 - **Ajout seul** : une ligne n'est jamais modifiée.
 - **Pas de clé étrangère** : l'historique survit à la suppression de l'entité. `detail` contient de quoi l'afficher sans elle (adresse, objet du mail, nom du dossier).
 - Inscrit **dans la même transaction** que la modification.
-- **Auteur d'une modification reçue.** Pour `created_by = 'config_sync'`, `author` porte le nom d'auteur du Mac qui l'a publiée (`synchronisation-configuration.md`, section 8), et `detail` sa source interne sur ce Mac (`"source": "app"`, `cli`…). Ce nom est déclaré, pas vérifié : contrairement à `created_by`, il ne garantit pas l'identité.
+- **Auteur d'une modification reçue.** Pour `created_by = 'config_sync'`, `author` porte le nom d'auteur du Mac qui l'a publiée (`synchronisation-configuration.md`, section 8), et `detail.sync` l'entrée reçue : section, clé, attribut, date, sa source interne sur ce Mac (`"by": "app"`, `cli`…), valeurs d'avant et d'après. Ce nom est déclaré, pas vérifié : contrairement à `created_by`, il ne garantit pas l'identité.
 
 ### Ce qui est journalisé
 

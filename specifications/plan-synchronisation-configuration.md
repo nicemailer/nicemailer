@@ -105,7 +105,7 @@ Tests : propriétés de la fusion ; aller-retour du format ; champs inconnus con
 
 But : la base sait produire ce qu'il faut publier et appliquer ce qu'elle reçoit. Toujours sans réseau.
 
-- **Migration** (version suivante) : `audit_log.author`, tables `config_sync_outbox`, `config_sync_state`, `config_sync_pending`, `sync_author` ; `schema.sql` et ses commentaires (dont celui du titre « jamais synchronisé »).
+- **Migration** (version suivante) : `audit_log.author`, tables `config_sync_outbox`, `config_sync_state`, `config_sync_pending`, `sync_author` ; `schema.sql` et ses commentaires.
 - **File de publication** : chaque point d'écriture de la section 3 inscrit l'entrée, dans sa transaction, pour chaque compte synchronisé dont elle passe le filtre (section 6 de la spec). Jamais pour la source `core`, ni pour une modification reçue (`config_sync`).
 - **Filtre de confidentialité** : adresse vue (expéditeur ou destinataire d'un message du compte) ; domaine (adresse du domaine ou d'un sous-domaine) ; groupe (un membre, actuel ou retiré, vu) ; mesurer sur la grande boîte de référence (`make bench`).
 - **Lecture de la file** : valeurs actuelles de la base, au format de la phase 2 ; retrait des entrées envoyées non modifiées depuis.
@@ -115,6 +115,15 @@ But : la base sait produire ce qu'il faut publier et appliquer ce qu'elle reçoi
 - **Activation** : liste des entrées locales de l'utilisateur, filtrées, pour le premier stock.
 
 Tests : chaque point d'écriture alimente la file (et pas pour `core`) ; filtre ; application (plus récent, plus ancien, égalité, pierre tombale, adresse inconnue, rôle différé) ; aucune écriture déclenchée par une application ; titre en attente puis appliqué ; refus, acceptation, annulation ; journal avec auteur.
+
+**Réalisé** (branche `config-sync-3`) :
+
+- Schéma version 26 : `thread.custom_subject_by`, `audit_log.author`, l'index partiel `idx_thread_custom_subject_key`, les quatre tables et les triggers `config_sync_*`. La migration reprend le texte des triggers dans `schema.sql`, pour n'en avoir qu'une copie.
+- La file est remplie par des **triggers** plutôt qu'à chaque point d'écriture : toutes les écritures posent déjà `modified_by` (ou `custom_subject_by`) dans la même requête que leur date. Une ligne de `config_sync_state` marque un compte synchronisé.
+- `nm-store/src/config_sync.rs` : activation (file remplie avec les choix passés de l'utilisateur), désactivation, lecture de la file au format de `nm-sync`, retrait après envoi, application (avec journal et auteur), entrées en attente (titres, rôles, membres), auteurs (liste, refus, acceptation, annulation).
+- Écart avec le plan : les titres en attente ne sont pas appliqués à l'insertion d'un message, mais réessayés après chaque synchronisation des mails et chaque lecture du dossier (`apply_config_sync_pending`). L'insertion reste sans coût supplémentaire.
+- Mesure sur 100 000 conversations (`seed`, release) : environ 1,4 ms par décision avec ou sans synchronisation (le trigger ne se voit pas), décision de domaine < 1 ms, lecture de la file < 1 ms (test `the_triggers_stay_cheap_on_a_big_mailbox`, ignoré par défaut).
+- Tests : 17 tests (`crates/nm-store/tests/config_sync.rs`).
 
 ### Phase 4 : moteur IMAP
 

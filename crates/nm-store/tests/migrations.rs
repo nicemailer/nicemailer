@@ -13,6 +13,18 @@ use nm_store::{SCHEMA_VERSION, Store, StoreError};
 
 const SCHEMA_V1: &str = include_str!("fixtures/schema_v1.sql");
 
+/// What version 26 adds, removed from a database at the latest version:
+/// the tests below build an older version by taking things away, newest
+/// first. The triggers go before the columns they read.
+const UNDO_26: &str = "DROP TRIGGER config_sync_address_screening; DROP TRIGGER config_sync_address_auth_policy;
+     DROP TRIGGER config_sync_address_sender_kind; DROP TRIGGER config_sync_domain_screening;
+     DROP TRIGGER config_sync_folder_role; DROP TRIGGER config_sync_tag_insert; DROP TRIGGER config_sync_tag_update;
+     DROP TRIGGER config_sync_group_update; DROP TRIGGER config_sync_member_insert;
+     DROP TRIGGER config_sync_member_update; DROP TRIGGER config_sync_thread_title;
+     DROP INDEX idx_thread_custom_subject_key; DROP TABLE config_sync_state; DROP TABLE config_sync_outbox; DROP TABLE config_sync_pending; DROP TABLE sync_author;
+     ALTER TABLE thread DROP COLUMN custom_subject_by; ALTER TABLE audit_log DROP COLUMN author;
+     PRAGMA user_version = 25;";
+
 /// A version 1 database at `path`, with one account, two folders (Inbox
 /// and Sent), and one thread of two mails across them:
 /// - mail 1, received, Message-ID `abc@x.org`, from "Albin Merc=?ISO-8859-1?B?6A==?=r" (an
@@ -403,6 +415,7 @@ fn version_21_computes_the_categories_again() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_26).unwrap();
         // As version 20 left them.
         conn.execute_batch(
             "INSERT INTO attachment (id, message_id, part_id, filename, mime_type, size, kind, name_norm) VALUES
@@ -444,6 +457,7 @@ fn version_18_folds_again_the_decomposed_names() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_26).unwrap();
         // As version 17 left them: the decomposed name kept its combining
         // accent once folded; a precomposed one was right already.
         conn.execute(
@@ -489,6 +503,7 @@ fn version_22_adds_correspondents_accepted_flag() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_26).unwrap();
         conn.execute_batch(
             "ALTER TABLE thread DROP COLUMN custom_subject_key; ALTER TABLE thread DROP COLUMN date_custom_subject_modified;
              ALTER TABLE account DROP COLUMN correspondents_accepted;
@@ -516,6 +531,7 @@ fn version_25_keys_the_titles_and_dates_the_automatic_choices_0() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_26).unwrap();
         conn.execute_batch(
             "ALTER TABLE thread DROP COLUMN custom_subject_key; ALTER TABLE thread DROP COLUMN date_custom_subject_modified;
              UPDATE thread SET custom_subject = 'Titre', custom_subject_norm = 'titre' WHERE id = 1;
@@ -569,6 +585,7 @@ fn version_23_deduplicates_case_differing_keywords() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_26).unwrap();
         // Recreate v22's BINARY `message_keyword` with case-differing duplicates.
         conn.execute_batch(
             "DROP TABLE message_keyword;

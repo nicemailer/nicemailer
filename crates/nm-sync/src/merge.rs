@@ -74,6 +74,17 @@ fn attribute_rank(base: &str, keys: &[(&String, &Value)]) -> Rank {
     )
 }
 
+/// Whether a received version `(at, value)` beats the local one, by the
+/// same order as the merge, minus the author and the source: a Mac compares
+/// a received entry with what its database holds, which records neither.
+/// They only break ties between equal values, where nothing would change.
+/// `local_at` is `None` for an entry never set here: anything beats it.
+pub fn newer(at: i64, value: &Value, local_at: Option<i64>, local_value: &Value) -> bool {
+    let Some(local_at) = local_at else { return true };
+    let key = |at: i64, v: &Value| (at, !v.is_null(), canonical::to_string(v));
+    key(at, value) > key(local_at, local_value)
+}
+
 /// Merges `other` into `doc`.
 pub fn merge(doc: &mut Document, other: &Document) {
     for (name, theirs) in other.sections() {
@@ -217,6 +228,17 @@ mod tests {
         let mut bc = b.clone();
         merge(&mut bc, &c);
         assert_eq!(bc.entry(&tag).unwrap()["author"], "bob");
+    }
+
+    #[test]
+    fn a_received_version_beats_an_older_or_smaller_one() {
+        assert!(newer(5, &json!("inbox"), None, &Value::Null));
+        assert!(newer(5, &json!("inbox"), Some(0), &json!("inbox")));
+        assert!(newer(5, &json!("inbox"), Some(4), &json!("banned")));
+        assert!(!newer(5, &json!("inbox"), Some(6), &json!("banned")));
+        assert!(newer(5, &json!("inbox"), Some(5), &Value::Null));
+        assert!(!newer(5, &Value::Null, Some(5), &json!("inbox")));
+        assert!(!newer(5, &json!("inbox"), Some(5), &json!("inbox")));
     }
 
     #[test]

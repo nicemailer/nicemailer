@@ -212,7 +212,7 @@ L'application d'entrées reçues ne déclenche aucune écriture : seules les mod
 
 ### Écriture des updates
 
-Une modification locale d'un élément synchronisé (décision, `auth_policy`, provenance forcée, rôle, tag, groupe, appartenance, titre de conversation) par une source autre que `core` est inscrite, dans la même transaction, dans la file de publication de chaque compte synchronisé dont elle passe le filtre de confidentialité (section 6).
+Une modification locale d'un élément synchronisé (décision, `auth_policy`, provenance forcée, rôle, tag, groupe, appartenance, titre de conversation) par une source autre que `core` est inscrite, dans la même transaction, dans la file de publication de chaque compte synchronisé dont elle passe le filtre de confidentialité (section 6). Ce sont des **triggers SQLite** qui l'inscrivent (`schema.sql`, `config_sync_*`), et non chaque fonction qui écrit : un point d'écriture ajouté plus tard publie sans qu'on y pense. Ils ignorent les sources `core` et `config_sync` et la date `0`. Une première décision annulée (date NULL) part comme une pierre tombale datée de l'annulation : sans elle, les autres Mac garderaient la décision.
 
 L'envoi est regroupé : il part `config_sync.push_delay_secs` (60 s) après la dernière modification, et au plus tard `config_sync.push_max_delay_secs` (300 s) après la première. Un tri de Quarantine en série produit ainsi un message, et un long tri ne retient pas tout jusqu'à la fin. La file est aussi envoyée sans attendre à l'arrêt du noyau.
 
@@ -254,7 +254,7 @@ Le titre qu'un utilisateur donne à une conversation (`ctrl-r`, `ui.md`) est syn
 
 1. le mail dont le `Message-ID` est `K` (index `idx_message_msgid`) ;
 2. à défaut, un mail qui cite `K` dans `References` (`idx_message_reference_ref`) : c'est le parent fantôme du threading, qui retrouve la conversation même si le mail qui sert de clé a été supprimé ;
-3. à défaut, l'entrée est **mise en attente** (`config_sync_pending`) : elle est appliquée quand un mail correspondant arrive, par une recherche indexée à l'insertion de chaque message, sur une table presque toujours vide. Une entrée plus récente de même clé remplace celle qui attend.
+3. à défaut, l'entrée est **mise en attente** (`config_sync_pending`) : elle est réessayée après chaque synchronisation des mails du compte et à chaque lecture du dossier, sur une table presque toujours vide. Une entrée plus récente de même clé remplace celle qui attend, jamais une plus ancienne. L'insertion d'un message, chemin le plus chargé du noyau, n'est pas alourdie : le titre attend au plus la fin du lot de mails en cours.
 
 Le titre reçu est contrôlé comme une saisie locale (`nm_api::thread_title` : 200 caractères au plus, une ligne), sa copie de recherche `custom_subject_norm` est recalculée, la conversation prend la clé reçue, et la conversation et ses dossiers sont annoncés. Le journal est inscrit sur le premier mail de la conversation, comme en local (`rename_thread`, `created_by = 'config_sync'`, avec l'auteur).
 
@@ -274,7 +274,7 @@ Chaque Mac garde, par compte, la liste des auteurs vus dans les messages de sync
 - **Nouvel auteur.** Un auteur jamais vu sur ce compte (hors son propre nom) déclenche une alerte : « Nouvel auteur dans la synchronisation de <compte> : <nom> ». Les auteurs présents à l'ajout du compte sont montrés dans l'écran d'ajout et ne déclenchent pas d'alerte.
 - **Refuser un auteur.** Dans les réglages du compte, l'utilisateur peut refuser les modifications d'un auteur. Ce Mac ignore alors ses entrées, à partir des prochaines lectures. Les décisions déjà appliquées restent en place ; une action distincte, « Annuler ses décisions », rétablit pour chaque entrée la valeur d'avant la dernière modification de cet auteur, lue dans `audit_log`, si l'entrée n'a pas été modifiée depuis. Ces rétablissements sont des modifications locales, publiées comme les autres.
 - **Accepter à nouveau** un auteur relit tout le dossier (l'ensemble des UID appliqués est vidé) : ses entrées présentes dans le stock et les updates s'appliquent alors.
-- **Historique.** Une modification reçue est journalisée dans `audit_log` avec `created_by = 'config_sync'`, l'auteur dans la colonne `author`, et la source interne distante (`app`, `cli`…) dans `detail`. L'écran Historique peut n'afficher que les modifications reçues par la synchronisation, et celles d'un auteur donné (`tracabilite.md`).
+- **Historique.** Une modification reçue est journalisée dans `audit_log` avec `created_by = 'config_sync'`, l'auteur dans la colonne `author`, et dans `detail.sync` l'entrée au format des messages : compte, section, clé, attribut, date, source distante (`by`), valeur d'avant et d'après. « Annuler ses décisions » relit ces lignes. L'écran Historique peut n'afficher que les modifications reçues par la synchronisation, et celles d'un auteur donné (`tracabilite.md`).
 
 L'auteur est déclaratif : rien n'empêche un Mac d'écrire sous un autre nom. Refuser un auteur protège des erreurs d'un collègue, pas d'un accès malveillant à la boîte (section 1, « Ce qui reste hors périmètre »).
 
@@ -305,10 +305,12 @@ Plusieurs Mac peuvent trier la même Inbox en même temps.
 ```sql
 -- account : l'activation et le nom d'auteur sont les clés config_sync et
 -- config_sync_author du compte dans accounts.toml, pas des colonnes
--- (configuration.md).
+-- (configuration.md). En base, le moteur crée la ligne config_sync_state
+-- d'un compte à l'activation et la supprime à la désactivation : elle
+-- marque les comptes synchronisés pour les triggers.
 
 -- folder : rôle 'config' (dossier nicemailer-sync) ;
-date_role_modified INTEGER,          -- horodatage de l'attribution du rôle
+date_role_modified INTEGER,          -- horodatage de l'attribution du rôle ; 0 = rôle proposé
 
 -- address : date_screening_modified existe déjà ; target NULL avec une date =
 -- décision retirée ; date 0 = décision du noyau (perd toujours, section 5).
@@ -321,26 +323,19 @@ date_deleted INTEGER,                -- pierre tombale : tag supprimé, masqué 
 -- date_deleted (pierre tombale) ; contact_group_member : date_modified,
 -- date_removed (pierre tombale). Voir groupes.md.
 
--- thread : clé et date du titre (custom_subject existe depuis la version 20)
+-- thread : clé, date et source du titre (custom_subject existe depuis la version 20)
 custom_subject_key           TEXT,     -- Message-ID qui identifie la conversation entre Mac
 date_custom_subject_modified INTEGER,  -- titre donné ou retiré ; avec custom_subject NULL = pierre tombale
+custom_subject_by            TEXT,     -- source du titre (thread n'a pas de modified_by)
+CREATE INDEX idx_thread_custom_subject_key ON thread (account_id, custom_subject_key)
+    WHERE custom_subject_key IS NOT NULL;
 
 -- pending_action : kind 'push_config' (message_id NULL)
 
 -- audit_log : auteur d'une modification reçue par la synchronisation
 author TEXT,                         -- NULL = modification faite sur ce Mac
 
--- File de publication : entrées modifiées localement, à publier par compte.
-CREATE TABLE config_sync_outbox (
-    account_id    INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    section       TEXT NOT NULL,     -- addresses, domains, folder_roles, tags, groups, group_members, thread_titles
-    entry_key     TEXT NOT NULL,     -- adresse, domaine, rôle, mot-clé, sync_key, "sync_key adresse" ou Message-ID
-    attribute     TEXT NOT NULL,     -- screening, auth_policy, sender_kind ; '' pour une entrée en bloc
-    date_modified INTEGER NOT NULL,  -- pour l'étape 4 de l'écriture
-    PRIMARY KEY (account_id, section, entry_key, attribute)
-) STRICT, WITHOUT ROWID;
-
--- État de lecture par compte.
+-- État de lecture par compte ; sa présence active la synchronisation du compte.
 CREATE TABLE config_sync_state (
     account_id  INTEGER PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
     uidvalidity INTEGER,
@@ -349,12 +344,26 @@ CREATE TABLE config_sync_state (
     problem     TEXT                 -- format trop récent, horloge en avance, dossier disparu
 ) STRICT;
 
--- Titres reçus dont la conversation n'est pas encore en base.
+-- File de publication : entrées modifiées localement, à publier par compte,
+-- remplie par les triggers config_sync_*.
+CREATE TABLE config_sync_outbox (
+    account_id    INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+    section       TEXT NOT NULL,     -- addresses, domains, folder_roles, tags, groups, group_members, thread_titles
+    entry_key     TEXT NOT NULL,     -- adresse, domaine, rôle, mot-clé, sync_key, "sync_key adresse" ou Message-ID
+    attribute     TEXT NOT NULL,     -- screening, auth_policy, sender_kind ; '' pour une entrée en bloc
+    date_modified INTEGER NOT NULL,  -- pour l'étape 4 de l'écriture
+    modified_by   TEXT NOT NULL,     -- source de la modification : address.modified_by est commun à plusieurs attributs
+    PRIMARY KEY (account_id, section, entry_key, attribute)
+) STRICT, WITHOUT ROWID;
+
+-- Entrées reçues qui attendent leur conversation (titre), leur dossier
+-- (rôle) ou leur groupe (appartenance).
 CREATE TABLE config_sync_pending (
     account_id  INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    msgid       TEXT NOT NULL,       -- clé du titre (Message-ID)
+    section     TEXT NOT NULL,
+    entry_key   TEXT NOT NULL,
     entry       TEXT NOT NULL,       -- JSON : l'entrée reçue (value, at, by, author)
-    PRIMARY KEY (account_id, msgid)
+    PRIMARY KEY (account_id, section, entry_key)
 ) STRICT, WITHOUT ROWID;
 
 -- Auteurs vus, par compte.
