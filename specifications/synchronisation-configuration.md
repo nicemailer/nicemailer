@@ -1,6 +1,6 @@
 # NiceMailer : synchronisation de la configuration entre Mac
 
-Statut : validé (révision du 2026-12-05 : journal de mises à jour et stock, auteurs, priorité de l'utilisateur sur le noyau ; voir `revue-synchronisation-configuration.md`). Complète `dossiers.md` (screening) et `modele de donnees.md`.
+Statut : validé (révision du 2026-12-05 : journal de mises à jour et stock, auteurs, priorité de l'utilisateur sur le noyau, titres de conversation ; voir `revue-synchronisation-configuration.md`). Complète `dossiers.md` (screening) et `modele de donnees.md`.
 
 ## 1. Objet
 
@@ -41,6 +41,7 @@ Le produit s'adresse à des individus et à de petites structures. La synchronis
 | Provenance forcée d'une adresse (`sender_kind_user`, `expediteurs.md`) | adresse | Choix de l'utilisateur ; même filtre. Le verdict calculé ne l'est pas : il se recalcule à partir des messages |
 | Rôle des dossiers (Archive → « Archives », Junk → « Spam »…), dont les dossiers du workflow créés par NiceMailer | rôle | Propre à la boîte |
 | Tags : nom et couleur associés à un mot-clé IMAP | mot-clé | Propre à la boîte (`tag.account_id`) |
+| Titre d'une conversation (`thread.custom_subject`, `ui.md`, « Titre privé d'une conversation ») | `Message-ID` d'un mail de la conversation | Propre à la boîte ; visible de tous ceux qui la partagent (section 7, « Titres de conversation ») |
 | Groupes de contacts : nom, couleur, position | `sync_key` du groupe | Commun à tous les comptes ; soumis au filtre (section 6, `groupes.md`) |
 | Appartenance d'une adresse à un groupe | `sync_key` et adresse | Soumis au filtre de confidentialité |
 
@@ -113,6 +114,10 @@ Un update :
     "g_3fa9c2d41b0e7a55": {
       "patron@entreprise.example": {"value": {"member": true}, "at": 1765000800, "by": "app"}
     }
+  },
+  "thread_titles": {
+    "a1b2c3@mail.example.com": {"value": {"title": "Payer la facture de mars"}, "at": 1765000900, "by": "app"},
+    "d4e5f6@mail.example.org": {"value": null, "at": 1765001000, "by": "app"}
   }
 }
 ```
@@ -123,8 +128,8 @@ Règles du format :
 
 - **Adresses et domaines** : la fusion se fait **attribut par attribut**. Tout attribut `foo` va avec `foo_at`, `foo_by` et, dans le stock, `foo_author`. Un attribut inconnu qui suit ce modèle se fusionne donc comme les autres.
 - **Autres sections** : l'entrée est remplacée **en bloc**. `value` porte tous ses champs, connus ou non ; `at`, `by` et `author` valent pour toute l'entrée.
-- **Une valeur `null` est une suppression** (une « pierre tombale ») : la décision, le rôle, le tag ou le groupe a été retiré à cette date. Sans elle, une entrée supprimée sur un Mac reviendrait depuis un autre. Les pierres tombales ne sont jamais purgées : leur taille est négligeable.
-- **Les clés sont normalisées** avant d'être écrites ou comparées : adresses et domaines en minuscules, domaines internationalisés en Unicode NFC (pas en punycode).
+- **Une valeur `null` est une suppression** (une « pierre tombale ») : la décision, le rôle, le tag, le groupe ou le titre a été retiré à cette date. Sans elle, une entrée supprimée sur un Mac reviendrait depuis un autre. Les pierres tombales ne sont jamais purgées : leur taille est négligeable.
+- **Les clés sont normalisées** avant d'être écrites ou comparées : adresses et domaines en minuscules, domaines internationalisés en Unicode NFC (pas en punycode). Un `Message-ID` est écrit sans chevrons, tel quel (`message.message_id_hdr`) : il se compare à la casse près.
 - **Les champs et sections inconnus** sont conservés tels quels par la compaction.
 
 ## 5. Fusion
@@ -151,7 +156,7 @@ Une entrée de domaine n'est publiée que si au moins une adresse de ce domaine 
 
 Une appartenance à un groupe n'est publiée que si l'adresse a été vue dans la boîte. Un groupe (création, renommage, couleur, suppression) n'est publié que si au moins un de ses membres, actuel ou retiré, a été vu dans la boîte : les collègues d'une boîte partagée ne voient pas un groupe « Famille » sans rapport avec elle (`groupes.md`, section 4).
 
-Les rôles de dossiers et les tags sont propres à la boîte et ne sont pas filtrés.
+Les rôles de dossiers, les tags et les titres de conversation sont propres à la boîte et ne sont pas filtrés.
 
 **Pas de republication d'une boîte à l'autre.** Une décision reçue par la boîte A s'applique à toutes les boîtes du Mac (portée globale), mais n'est jamais republiée dans la boîte B. Chaque message ne contient ainsi que des entrées de son auteur. Limite assumée : un Mac qui ne synchronise pas la boîte A ne reçoit pas les décisions prises sur A. Une décision n'est publiée qu'au moment où elle est prise : une adresse vue pour la première fois dans une boîte plus tard n'y déclenche pas la publication de sa décision.
 
@@ -195,6 +200,7 @@ Sinon :
    - une entrée distante qui l'emporte sur l'entrée locale la remplace ; une adresse ou un domaine inconnu est créé ;
    - le rôle d'un dossier n'est appliqué que si ce chemin existe dans la liste des dossiers du compte ; sinon il est réessayé après la prochaine synchronisation de la liste ;
    - un auteur jamais vu sur ce compte est enregistré et signalé (section 8) ;
+   - un titre de conversation est appliqué à la conversation que désigne sa clé, ou mis en attente (section « Titres de conversation ») ;
    - un `AccountChanged` est émis pour le compte si ses rôles ou ses tags ont changé.
 
 Une décision de screening reçue ne déclenche pas le rangement des anciens mails de l'expéditeur (`dossiers.md`, « Décision sur un expéditeur ») : le Mac qui a pris la décision les a déjà rangés sur le serveur, et la synchronisation IMAP rapporte ces déplacements. Sur une adresse vue uniquement localement, les mails restent où ils sont.
@@ -203,7 +209,7 @@ L'application d'entrées reçues ne déclenche aucune écriture : seules les mod
 
 ### Écriture des updates
 
-Une modification locale d'un élément synchronisé (décision, `auth_policy`, provenance forcée, rôle, tag, groupe, appartenance) par une source autre que `core` est inscrite, dans la même transaction, dans la file de publication de chaque compte synchronisé dont elle passe le filtre de confidentialité (section 6).
+Une modification locale d'un élément synchronisé (décision, `auth_policy`, provenance forcée, rôle, tag, groupe, appartenance, titre de conversation) par une source autre que `core` est inscrite, dans la même transaction, dans la file de publication de chaque compte synchronisé dont elle passe le filtre de confidentialité (section 6).
 
 L'envoi est regroupé : il part `config_sync.push_delay_secs` (60 s) après la dernière modification, et au plus tard `config_sync.push_max_delay_secs` (300 s) après la première. Un tri de Quarantine en série produit ainsi un message, et un long tri ne retient pas tout jusqu'à la fin. La file est aussi envoyée sans attendre à l'arrêt du noyau.
 
@@ -230,6 +236,28 @@ Si deux Mac compactent en même temps, chacun ne supprime que ce qu'il a lu : il
 Un Mac qui n'avait pas encore lu les updates compactés les retrouve dans le nouveau stock.
 
 Un Mac dont le format est plus ancien que l'un des messages présents ne compacte pas (section 9).
+
+### Titres de conversation
+
+Le titre qu'un utilisateur donne à une conversation (`ctrl-r`, `ui.md`) est synchronisé comme un tag : il est propre à la boîte, et tous ceux qui la partagent le voient. « Privé » veut dire qu'il n'est jamais écrit dans un mail ni envoyé à un correspondant, pas qu'il est caché aux autres utilisateurs de la boîte. Le panneau `ctrl-r` le rappelle quand le compte est synchronisé et que d'autres auteurs y écrivent : « visible par les autres utilisateurs de la boîte ».
+
+**Clé.** `thread.id` diffère d'un Mac à l'autre, et une conversation n'est que le résultat du threading sur les mails présents localement, qui peuvent différer (import mbox sur un seul Mac, dossier pas encore synchronisé, mail supprimé). La clé d'un titre est donc le `Message-ID` d'un mail de la conversation :
+
+- elle est choisie au premier titre : le `Message-ID` du premier mail de la conversation (celui qui porte la ligne `rename_thread` d'`audit_log`), ou du suivant si celui-ci n'en a pas ;
+- elle est **mémorisée** sur la conversation (`thread.custom_subject_key`) et n'est plus recalculée : un mail plus ancien arrivé ensuite change le premier mail, pas la clé. Un titre modifié ou retiré garde la même clé, ce qui fait fonctionner la pierre tombale ;
+- une conversation dont aucun mail n'a de `Message-ID` garde son titre localement, sans le publier.
+
+**Retrouver la conversation.** À la réception d'un titre de clé `K`, le noyau cherche dans le compte :
+
+1. le mail dont le `Message-ID` est `K` (index `idx_message_msgid`) ;
+2. à défaut, un mail qui cite `K` dans `References` (`idx_message_reference_ref`) : c'est le parent fantôme du threading, qui retrouve la conversation même si le mail qui sert de clé a été supprimé ;
+3. à défaut, l'entrée est **mise en attente** (`config_sync_pending`) : elle est appliquée quand un mail correspondant arrive, par une recherche indexée à l'insertion de chaque message, sur une table presque toujours vide. Une entrée plus récente de même clé remplace celle qui attend.
+
+Le titre reçu est contrôlé comme une saisie locale (`nm_api::thread_title` : 200 caractères au plus, une ligne), sa copie de recherche `custom_subject_norm` est recalculée, la conversation prend la clé reçue, et la conversation et ses dossiers sont annoncés. Le journal est inscrit sur le premier mail de la conversation, comme en local (`rename_thread`, `created_by = 'config_sync'`, avec l'auteur).
+
+**Fusion de deux conversations titrées.** Deux conversations qui fusionnent, localement ou parce que deux titres reçus désignent la même conversation, gardent **le titre le plus récent** (`thread.date_custom_subject_modified`, puis le départage de la section 5), avec sa clé. Cette règle remplace « celui de la plus ancienne » : elle donne le même résultat sur tous les Mac, quel que soit l'ordre d'arrivée des mails. L'autre clé ne désigne plus aucune conversation ; son entrée reste dans le stock sans effet. Une conversation qui se scinde (mail supprimé) laisse le titre à la partie qui contient la clé ou la cite.
+
+**Inchangé.** L'agent MCP ne peut toujours pas donner de titre : aucune entrée `by = 'mcp'`. `z` annule un titre comme une modification locale, publiée comme les autres. Les entrées dont la conversation a disparu de tous les Mac restent dans le stock : moins de 300 octets chacune, pour quelques dizaines de conversations titrées.
 
 ### Désactivation
 
@@ -285,6 +313,10 @@ date_deleted INTEGER,                -- pierre tombale : tag supprimé, masqué 
 -- date_deleted (pierre tombale) ; contact_group_member : date_modified,
 -- date_removed (pierre tombale). Voir groupes.md.
 
+-- thread : clé et date du titre (custom_subject existe depuis la version 20)
+custom_subject_key           TEXT,     -- Message-ID qui identifie la conversation entre Mac
+date_custom_subject_modified INTEGER,  -- titre donné ou retiré ; avec custom_subject NULL = pierre tombale
+
 -- pending_action : kind 'push_config' (message_id NULL)
 
 -- audit_log : auteur d'une modification reçue par la synchronisation
@@ -293,8 +325,8 @@ author TEXT,                         -- NULL = modification faite sur ce Mac
 -- File de publication : entrées modifiées localement, à publier par compte.
 CREATE TABLE config_sync_outbox (
     account_id    INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    section       TEXT NOT NULL,     -- addresses, domains, folder_roles, tags, groups, group_members
-    entry_key     TEXT NOT NULL,     -- adresse, domaine, rôle, mot-clé, sync_key ou "sync_key adresse"
+    section       TEXT NOT NULL,     -- addresses, domains, folder_roles, tags, groups, group_members, thread_titles
+    entry_key     TEXT NOT NULL,     -- adresse, domaine, rôle, mot-clé, sync_key, "sync_key adresse" ou Message-ID
     attribute     TEXT NOT NULL,     -- screening, auth_policy, sender_kind ; '' pour une entrée en bloc
     date_modified INTEGER NOT NULL,  -- pour l'étape 4 de l'écriture
     PRIMARY KEY (account_id, section, entry_key, attribute)
@@ -308,6 +340,14 @@ CREATE TABLE config_sync_state (
     status      TEXT,                -- JSON : dernier STATUS vu (UIDNEXT, MESSAGES, HIGHESTMODSEQ)
     problem     TEXT                 -- format trop récent, horloge en avance, dossier disparu
 ) STRICT;
+
+-- Titres reçus dont la conversation n'est pas encore en base.
+CREATE TABLE config_sync_pending (
+    account_id  INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+    msgid       TEXT NOT NULL,       -- clé du titre (Message-ID)
+    entry       TEXT NOT NULL,       -- JSON : l'entrée reçue (value, at, by, author)
+    PRIMARY KEY (account_id, msgid)
+) STRICT, WITHOUT ROWID;
 
 -- Auteurs vus, par compte.
 CREATE TABLE sync_author (
@@ -358,6 +398,7 @@ La tolérance sur les dates futures (300 s, section 5) et les tailles maximales 
 - Historique : une modification reçue porte `created_by = 'config_sync'` et son auteur ; filtre par auteur.
 - Entrée distante sur une adresse inconnue : adresse créée avec sa décision.
 - Rôle reçu pour un dossier absent localement : appliqué après la synchronisation de la liste des dossiers.
+- Titres : titre donné sur un Mac présent sur l'autre ; titre retiré qui ne revient pas ; titre reçu avant le mail, mis en attente puis appliqué à son arrivée ; mail clé supprimé mais conversation retrouvée par `References` ; clé inchangée quand un mail plus ancien arrive ; conversation sans `Message-ID` jamais publiée ; deux conversations titrées sur deux Mac qui fusionnent gardent le titre le plus récent, le même sur les deux Mac ; titre reçu trop long ou sur plusieurs lignes rejeté ; titre jamais présent dans un mail envoyé.
 - Message illisible : ignoré, jamais supprimé.
 - Format plus récent : lecture des sections connues, updates possibles, aucune compaction.
 - `UIDVALIDITY` changé : tout est relu, sans effet en double.
