@@ -44,6 +44,7 @@ mod ai;
 mod drafts;
 mod events;
 mod extract;
+mod config_sync;
 mod limits;
 mod rights;
 mod setup;
@@ -1367,7 +1368,7 @@ fn to_value<T: serde::Serialize>(v: T) -> Result<Value, RpcError> {
 ///   (the caller may be paused while the closure runs elsewhere). That is
 ///   why callers write `move |s| ...`: the closure takes ownership of what
 ///   it uses.
-async fn with_store<T: Send + 'static>(
+pub(crate) async fn with_store<T: Send + 'static>(
     core: &Arc<Core>,
     f: impl FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
 ) -> Result<T, RpcError> {
@@ -2347,7 +2348,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
         method::LIST_HISTORY => {
             let p: ListHistoryParams = params(req.params)?;
             let as_of = as_of();
-            let filter = nm_store::library::HistoryFilter { since: p.since, sources: p.sources };
+            let filter = nm_store::library::HistoryFilter { since: p.since, sources: p.sources, authors: p.authors };
             let (items, next_cursor) =
                 with_reader(core, move |s| s.list_history_filtered(p.cursor.as_deref(), limit(p.limit), &filter)).await?;
             to_value(Page { items, next_cursor, as_of })
@@ -2359,6 +2360,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                 include_read: p.include_read,
                 range: p.first_id.zip(p.last_id),
                 sources: p.sources,
+                authors: p.authors,
             };
             let (items, next_cursor) =
                 with_reader(core, move |s| s.list_history_groups(p.cursor.as_deref(), limit(p.limit), &query)).await?;
@@ -2565,6 +2567,10 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             let p: nm_api::SyncVerifyParams = params(req.params)?;
             to_value(sync::verify(core, p).await?)
         }
+        method::CONFIG_SYNC_STATUS => to_value(config_sync::status(core, params(req.params)?).await?),
+        method::SET_SYNC_AUTHOR_REFUSED => to_value(config_sync::set_author_refused(core, params(req.params)?, source).await?),
+        method::REVERT_SYNC_AUTHOR => to_value(config_sync::revert_author(core, params(req.params)?, source).await?),
+        method::CONFIG_SYNC_VERIFY => to_value(config_sync::verify(core, params(req.params)?).await?),
         method::PROBE_ACCOUNT => {
             let p: ProbeAccountParams = params(req.params)?;
             to_value(probe_account(core, p).await?)

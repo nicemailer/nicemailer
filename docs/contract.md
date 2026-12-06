@@ -75,8 +75,8 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | `rename_tag` | Renames a tag in every account that has it. Only the displayed name changes, the IMAP keyword stays. Refuses a name another tag of the account has. | — |
 | `delete_tag` | Deletes a tag in every account that has it, except read-only ones: removes it from every message (server included, through the spool), then keeps the tag as a tombstone. | — |
 | `unsubscribe` | Unsubscribes from a mailing list: in one click when the core can, otherwise returns the page or `mailto:` to open. | — |
-| `list_history` | The audit log, newest first, paginated (`specifications/tracabilite.md`); `since` (Unix time) and `sources` (`["mcp"]`: what AI agents did) filter it. | — |
-| `list_history_groups` | The audit log as the History screen shows it, newest first and paginated: the consecutive lines of one action make one group, with a stable code for what was done (`kind`) and what it was done with (`value`). Mails marked as read only with `include_read`; `sources` (`["cli", "tui"]`) keeps the actions of who did them; `first_id` and `last_id` give the lines of one group. | — |
+| `list_history` | The audit log, newest first, paginated (`specifications/tracabilite.md`); `since` (Unix time), `sources` (`["mcp"]`: what AI agents did) and `authors` (the changes received from these authors of the shared settings) filter it; a received change has its `author`. | — |
+| `list_history_groups` | The audit log as the History screen shows it, newest first and paginated: the consecutive lines of one action make one group, with a stable code for what was done (`kind`) and what it was done with (`value`). Mails marked as read only with `include_read`; `sources` (`["cli", "tui"]`) keeps the actions of who did them, `authors` (`["bob"]`) the changes received from those authors of the shared settings, each group with its `author`; `first_id` and `last_id` give the lines of one group. | — |
 | `undo` | Undoes a move, a decision or a private title, from the token it returned. | `nicemailer undo <token>` |
 
 ## Screening, senders, groups, contacts
@@ -135,8 +135,12 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | Method | What it does | CLI |
 | --- | --- | --- |
 | `sync_status` | The synchronization state of each IMAP account: connection, last pass, folders, bodies left to download, the limit of logins learnt from a block of the server (`login_limit`). | `nicemailer sync status [key] [--json]` (`sync.md`) |
-| `sync_now` | Synchronizes an account, or every account, now. | `nicemailer sync now [key]` |
+| `sync_now` | Synchronizes an account, or every account, now: a pass of the mail, and the read and send of the shared settings, whatever their delays. | `nicemailer sync now [key]`, `nicemailer config-sync push [key]` |
 | `sync_verify` | Compares server and database folder by folder (UIDs, flags, raw files), and can repair the raw files. | `nicemailer sync verify <key> [--skip-hash] [--repair] [--json]`: exit status 1 if they differ. |
+| `config_sync_status` | The settings shared between Macs ([config-sync.md](config-sync.md)), for each account that shares them or for one (`account`): its author name, the folder on the server, whether it was read, its problem (`folder_gone`, `clock_ahead`, `format_newer`, `stock_too_big`), the changes waiting to leave (`outbox`, since `outbox_since`) or for their target (`pending`), and the authors seen (`authors`: `name`, `first_seen`, `refused`). | `nicemailer config-sync status [key] [--json]` |
+| `set_sync_author_refused` | Refuses an author's changes on this Mac from the next read (`refused: true`), or accepts them again, which reads the whole folder again (`false`). What they changed stays. `changed` says whether the state moved. Reserved to people. | `nicemailer config-sync refuse <key> <author>`, `nicemailer config-sync accept <key> <author>` |
+| `revert_sync_author` | Puts back what an author's changes replaced, entry by entry, unless it changed since; the values put back are this Mac's changes, sent to the others. Gives `reverted`. Reserved to people. | `nicemailer config-sync revert <key> <author> [--yes]` |
+| `config_sync_verify` | Reads the folder `nicemailer-sync` on a connection of its own, checks and merges it as a reception does, and compares it with the database both ways. Each difference has a `why`: `outbox`, `refused`, `pending` (explained), `not_sent`, `not_applied` (not: `ok` false). Changes nothing. | `nicemailer config-sync verify <key> [--json]`: exit status 1 on an unexplained difference. |
 | `raw_gc` | Runs the garbage collector of the raw store now (the core runs it every hour anyway). | `nicemailer raw gc` |
 
 ## Drafts and sending
@@ -255,6 +259,9 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `config_sync_author_missing` | — | the settings of this mailbox are shared between Macs: give the name the other Macs will see (config_sync_author) |
 | `config_sync_author_invalid` | `author` | author name {author}: one line, 64 characters at most |
 | `config_sync_read_only` | — | a read-only account does not share its settings |
+| `config_sync_off` | `account` | account {account} does not share its settings |
+| `config_sync_not_read` | `account` | the shared settings of account {account} were not read yet |
+| `sync_author_unknown` | `author` | no author {author} in the shared settings of this account |
 | `smtp_password_empty` | — | empty SMTP password |
 | `smtp_password_without_server` | — | an SMTP password without an SMTP server |
 | `no_smtp_server` | `account` | account {account} has no [smtp] server in accounts.toml: it cannot send |

@@ -79,6 +79,9 @@ pub struct HistoryGroupQuery {
     /// Only the lines of these sources (`Source::as_str`): who did it, as
     /// the screen's filter chooses; every source when empty.
     pub sources: Vec<String>,
+    /// Only the changes received from these authors of the shared settings
+    /// (`audit_log.author`); every line when empty.
+    pub authors: Vec<String>,
 }
 
 /// Two lines further apart than this are two actions, even if they do the
@@ -136,11 +139,14 @@ struct GroupBuilder {
 
 impl GroupBuilder {
     /// Whether the line `id`, written at `date`, continues this action.
-    fn continues(&self, id: i64, date: i64, source: &str, entity: &str, kind: &str, value: &Option<String>) -> bool {
+    /// `who`: the source, and for a received change its author.
+    fn continues(&self, id: i64, date: i64, who: (&str, &Option<String>), entity: &str, kind: &str, value: &Option<String>) -> bool {
+        let (source, author) = who;
         let g = &self.group;
         g.first_id == id + 1
             && self.oldest - date <= HISTORY_GROUP_GAP_SECS
             && g.source == source
+            && g.author == *author
             && g.entity == entity
             && g.kind == kind
             && g.value == *value
@@ -154,6 +160,9 @@ pub struct HistoryFilter {
     pub since: Option<i64>,
     /// Lines of these sources (`Source::as_str`); every source when empty.
     pub sources: Vec<String>,
+    /// Changes received from these authors of the shared settings; every
+    /// line when empty.
+    pub authors: Vec<String>,
 }
 
 impl Store {
@@ -400,9 +409,9 @@ impl Store {
         filter: &HistoryFilter,
     ) -> Result<(Vec<HistoryEntry>, Option<String>)> {
         let fetch = i64::from(limit) + 1;
-        type Row = (i64, i64, String, String, i64, String, Option<String>);
+        type Row = (i64, i64, String, String, i64, String, Option<String>, Option<String>);
         let map = |r: &rusqlite::Row| -> rusqlite::Result<Row> {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
         };
         // Rust note: `Box<dyn ToSql>` holds values of different types
         // (integers, a string) in one list of SQL parameters.
@@ -427,10 +436,16 @@ impl Store {
             clauses.push("created_by IN (SELECT value FROM json_each(?))");
             values.push(Box::new(serde_json::to_string(&filter.sources).unwrap_or_default()));
         }
+        // Like the sources: the date index is read and the other lines
+        // skipped. Only received changes carry an author.
+        if !filter.authors.is_empty() {
+            clauses.push("author IN (SELECT value FROM json_each(?))");
+            values.push(Box::new(serde_json::to_string(&filter.authors).unwrap_or_default()));
+        }
         let where_clause = if clauses.is_empty() { String::new() } else { format!("WHERE {}", clauses.join(" AND ")) };
         values.push(Box::new(fetch));
         let sql = format!(
-            "SELECT id, date_created, created_by, entity, entity_id, action, detail
+            "SELECT id, date_created, created_by, entity, entity_id, action, detail, author
                FROM audit_log {where_clause} ORDER BY date_created DESC, id DESC LIMIT ?"
         );
         let rows: Vec<Row> = self
@@ -440,10 +455,10 @@ impl Store {
             .collect::<std::result::Result<_, _>>()?;
         let has_more = rows.len() as i64 > i64::from(limit);
         let mut items = Vec::new();
-        for (id, date, source, entity, entity_id, action, detail) in rows.into_iter().take(limit as usize) {
+        for (id, date, source, entity, entity_id, action, detail, author) in rows.into_iter().take(limit as usize) {
             let detail: Value = detail.and_then(|d| serde_json::from_str(&d).ok()).unwrap_or(Value::Null);
             let summary = self.history_summary(&entity, entity_id, &action, &detail)?;
-            items.push(HistoryEntry { id, date, source, entity, entity_id, action, summary, detail });
+            items.push(HistoryEntry { id, date, source, entity, entity_id, action, summary, detail, author });
         }
         let next = if has_more { items.last().map(|e| format!("{}:{}", e.date, e.id)) } else { None };
         Ok((items, next))
@@ -499,9 +514,13 @@ impl Store {
             clauses.push("created_by IN (SELECT value FROM json_each(?))");
             values.push(Box::new(serde_json::to_string(&query.sources).unwrap_or_default()));
         }
+        if !query.authors.is_empty() {
+            clauses.push("author IN (SELECT value FROM json_each(?))");
+            values.push(Box::new(serde_json::to_string(&query.authors).unwrap_or_default()));
+        }
         let where_clause = if clauses.is_empty() { String::new() } else { format!("WHERE {}", clauses.join(" AND ")) };
         let sql = format!(
-            "SELECT id, date_created, created_by, entity, entity_id, action, detail
+            "SELECT id, date_created, created_by, entity, entity_id, action, detail, author
                FROM audit_log {where_clause} ORDER BY date_created DESC, id DESC"
         );
         let mut folders: HashMap<i64, String> = HashMap::new();
@@ -529,6 +548,7 @@ impl Store {
             let entity_id: i64 = r.get(4)?;
             let action: String = r.get(5)?;
             let raw: Option<String> = r.get(6)?;
+            let author: Option<String> = r.get(7)?;
             let same = decoded.as_ref().is_some_and(|(a, d, ..)| *a == action && *d == raw);
             if !same {
                 let detail: Value = raw.as_deref().and_then(|d| serde_json::from_str(d).ok()).unwrap_or(Value::Null);
@@ -537,7 +557,7 @@ impl Store {
             }
             let Some((_, _, detail, kind, value)) = decoded.as_ref() else { continue };
             if query.range.is_none()
-                && let Some(g) = current.as_mut().filter(|g| g.continues(id, date, &source, &entity, kind, value))
+                && let Some(g) = current.as_mut().filter(|g| g.continues(id, date, (&source, &author), &entity, kind, value))
             {
                 g.group.first_id = id;
                 g.group.count += 1;
@@ -559,6 +579,7 @@ impl Store {
                     count: 1,
                     date,
                     source,
+                    author,
                     entity,
                     entity_id,
                     kind: kind.clone(),

@@ -332,14 +332,10 @@ impl ConfigSync {
 
     fn set_problem(&self, host: &dyn SyncHost, p: Option<&str>) -> Result<(), PassError> {
         let account = self.account_id;
-        write(host, |st| {
-            let changed = st.config_sync_set_problem(account, p)?;
-            let mut c = ChangeSet::default();
-            if changed {
-                c.accounts.insert(account);
-            }
-            Ok(((), c))
-        })?;
+        let changed = write(host, |st| Ok((st.config_sync_set_problem(account, p)?, ChangeSet::default())))?;
+        if changed {
+            host.event(Event::ConfigSyncChanged { account_id: account });
+        }
         Ok(())
     }
 
@@ -451,7 +447,10 @@ impl ConfigSync {
             }
             for name in &applied.new_authors {
                 eprintln!("config sync {}: new author: {name}", self.key);
-                host.event(Event::AccountChanged { account_id: self.account_id });
+                host.event(Event::ConfigSyncNewAuthor { account_id: self.account_id, author: name.clone() });
+            }
+            if !applied.new_authors.is_empty() {
+                host.event(Event::ConfigSyncChanged { account_id: self.account_id });
             }
         }
         let status_json = status_json(status, &seen);
@@ -810,6 +809,72 @@ fn seen_of(status: Option<&Value>) -> Seen {
         oldest_update: v["oldest_update"].as_i64(),
         newer_format: v["newer_format"].as_bool().unwrap_or(false),
     }
+}
+
+// --------------------------------------------------------------------
+// Verification
+// --------------------------------------------------------------------
+
+/// Differences listed at most; `differences_count` counts them all.
+const VERIFY_LIST_MAX: usize = 100;
+
+/// `nicemailer config-sync verify <account>`: reads the whole folder on a
+/// connection of its own, read-only, checks and merges it as a reception
+/// does, and compares it with the database, both ways
+/// (`Store::config_sync_compare`). Changes nothing. Run while a Mac writes,
+/// it may see an update this Mac has not read yet (`not_applied`): the
+/// tests run it once both sides are idle.
+///
+/// Blocking: it builds its own runtime, like the workers and the
+/// verification of the mail (`verify.rs`).
+pub fn verify_blocking(
+    spec: &super::AccountSpec,
+    secrets: std::sync::Arc<dyn crate::secrets::Secrets>,
+    oauth: std::sync::Arc<crate::oauth2::Oauth>,
+    host: std::sync::Arc<dyn SyncHost>,
+) -> Result<nm_api::ConfigSyncVerifyReport, String> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    rt.block_on(verify(spec, secrets.as_ref(), &oauth, host.as_ref()))
+}
+
+async fn verify(
+    spec: &super::AccountSpec,
+    secrets: &dyn crate::secrets::Secrets,
+    oauth: &crate::oauth2::Oauth,
+    host: &dyn SyncHost,
+) -> Result<nm_api::ConfigSyncVerifyReport, String> {
+    let started = std::time::Instant::now();
+    let account = spec.account_id;
+    let Some(path) = read(host, |st| st.config_sync_folder_path(account)).map_err(|e| e.to_string())? else {
+        return Err("the folder nicemailer-sync was not found or created yet: wait for the first read".into());
+    };
+    let mut s = Session::connect(&crate::probe::imap_spec(&spec.config), nm_proto::imap::Timeouts::default())
+        .await
+        .map_err(|e| e.to_string())?;
+    s.set_trace_label(&format!("{}/config-verify", spec.key));
+    s.forbid_writes();
+    super::verify::login(&mut s, spec, secrets, oauth).await?;
+    let received = read_folder(&mut s, &path, &spec.key).await.map_err(|e| format!("{path}: {e}"))?;
+    s.logout().await;
+    // `read_folder` stamped each update's entries with the author of its
+    // subject. This Mac's own entries are compared like the others'. The
+    // comparison writes in a transaction it rolls back: through `write`,
+    // which holds the store's lock, not a reader.
+    let document = received.document;
+    let compared = write(host, |st| Ok((st.config_sync_compare(account, &document)?, ChangeSet::default()))).map_err(|e| e.to_string())?;
+    let unexplained = compared.differences.iter().filter(|d| d.why == "not_applied" || d.why == "not_sent").count();
+    let count = compared.differences.len();
+    let mut differences = compared.differences;
+    differences.truncate(VERIFY_LIST_MAX);
+    Ok(nm_api::ConfigSyncVerifyReport {
+        account: spec.key.clone(),
+        ok: unexplained == 0,
+        server_entries: compared.server_entries as u64,
+        local_entries: compared.local_entries as u64,
+        differences,
+        differences_count: count as u64,
+        seconds: started.elapsed().as_secs_f64(),
+    })
 }
 
 #[cfg(test)]

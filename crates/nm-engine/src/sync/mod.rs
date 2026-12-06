@@ -347,6 +347,19 @@ impl Syncer {
         found
     }
 
+    /// Reads the folder `nicemailer-sync` of `key` now, without a pass of
+    /// the mail: after an author is accepted again, whose entries the whole
+    /// folder read again brings (`synchronisation-configuration.md`,
+    /// section 8). Returns whether the account has a worker.
+    pub fn config_sync_now(&self, key: &str) -> bool {
+        let workers = self.workers.lock().unwrap();
+        let Some(w) = workers.get(key) else { return false };
+        w.control.config_now.store(true, Ordering::SeqCst);
+        w.control.kick.store(true, Ordering::SeqCst);
+        w.control.work.notify_one();
+        true
+    }
+
     /// Commands queued actions for these accounts: their workers send them
     /// now, leaving IDLE (`spool.rs`).
     pub fn wake(&self, account_ids: &std::collections::BTreeSet<i64>) {

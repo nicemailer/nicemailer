@@ -66,6 +66,17 @@ pub struct Applied {
     pub contacts: bool,
 }
 
+/// What `config_sync_compare` found.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Compared {
+    /// Entries (or attributes) of the server's document this version
+    /// applies, and this Mac's own choices.
+    pub server_entries: usize,
+    pub local_entries: usize,
+    /// The unexplained first (`not_applied`, `not_sent`), then by entry.
+    pub differences: Vec<nm_api::ConfigSyncDifference>,
+}
+
 /// An author seen in the sync messages of an account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncAuthor {
@@ -223,6 +234,43 @@ fn changes_of(doc: &Document) -> Vec<Change> {
     }
     out.sort_by_key(|c| ORDER.iter().position(|s| *s == c.path.section));
     out
+}
+
+/// One line of `config_sync_compare`.
+fn difference(path: &EntryPath, attr: &str, local: Option<(Value, Option<i64>)>, server: Option<&Change>, why: &str) -> nm_api::ConfigSyncDifference {
+    let (local, local_at) = match local {
+        Some((v, at)) if at.is_some() || !v.is_null() => (Some(v), at),
+        _ => (None, None),
+    };
+    nm_api::ConfigSyncDifference {
+        section: path.section.clone(),
+        key: match &path.group {
+            Some(g) => format!("{g} {}", path.key),
+            None => path.key.clone(),
+        },
+        attribute: attr.to_string(),
+        local,
+        local_at,
+        server: server.map(|c| c.value.clone()),
+        server_at: server.map(|c| c.at),
+        server_author: server.and_then(|c| c.author.clone()),
+        why: why.to_string(),
+    }
+}
+
+/// The entry an outbox row names: its key is the database's (an address
+/// as the headers held it, a member as `<group> <address>`), the path the
+/// messages' (normalized).
+fn path_of(sect: &str, key: &str) -> EntryPath {
+    match sect {
+        section::ADDRESSES => EntryPath::new(sect, &normalize::address(key)),
+        section::DOMAINS => EntryPath::new(sect, &normalize::domain(key)),
+        section::GROUP_MEMBERS => match key.split_once(' ') {
+            Some((g, a)) => EntryPath::member(g, &normalize::address(a)),
+            None => EntryPath::new(sect, key),
+        },
+        _ => EntryPath::new(sect, key),
+    }
 }
 
 /// The source written in a published entry: those a message may carry
@@ -725,75 +773,7 @@ impl Store {
     pub fn config_sync_enable(&mut self, account: i64) -> Result<()> {
         let tx = self.transaction()?;
         tx.execute("INSERT OR IGNORE INTO config_sync_state (account_id) VALUES (?1)", [account])?;
-        let seen = |x: &str| {
-            format!(
-                "(EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = {x} AND m.account_id = ?1)
-                  OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
-                              WHERE ma.address_id = {x} AND m.account_id = ?1))"
-            )
-        };
-        let local = "NOT IN ('core','config_sync')";
-        let insert = "INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)";
-        for (attr, col) in [
-            (attribute::SCREENING, "date_screening_modified"),
-            (attribute::AUTH_POLICY, "date_auth_policy_modified"),
-            (attribute::SENDER_KIND, "date_sender_kind_modified"),
-        ] {
-            tx.execute(
-                &format!(
-                    "{insert} SELECT ?1, 'addresses', a.addr, '{attr}', a.{col}, a.modified_by FROM address a
-                      WHERE a.{col} > 0 AND a.modified_by {local} AND {}",
-                    seen("a.id")
-                ),
-                [account],
-            )?;
-        }
-        tx.execute(
-            &format!(
-                "{insert} SELECT ?1, 'domains', d.domain, 'screening', d.date_screening_modified, d.modified_by FROM domain d
-                  WHERE d.date_screening_modified > 0 AND d.modified_by {local}
-                    AND EXISTS (SELECT 1 FROM address a WHERE (a.addr LIKE '%@' || d.domain OR a.addr LIKE '%.' || d.domain) AND {})",
-                seen("a.id")
-            ),
-            [account],
-        )?;
-        tx.execute(
-            &format!(
-                "{insert} SELECT ?1, 'folder_roles', role, '', date_role_modified, modified_by FROM folder
-                  WHERE account_id = ?1 AND role IS NOT NULL AND role <> 'config' AND date_role_modified > 0 AND modified_by {local}"
-            ),
-            [account],
-        )?;
-        tx.execute(
-            &format!("{insert} SELECT ?1, 'tags', keyword, '', date_modified, modified_by FROM tag WHERE account_id = ?1 AND modified_by {local}"),
-            [account],
-        )?;
-        tx.execute(
-            &format!(
-                "{insert} SELECT ?1, 'groups', g.sync_key, '', g.date_modified, g.modified_by FROM contact_group g
-                  WHERE g.modified_by {local}
-                    AND EXISTS (SELECT 1 FROM contact_group_member gm WHERE gm.group_id = g.id AND {})",
-                seen("gm.address_id")
-            ),
-            [account],
-        )?;
-        tx.execute(
-            &format!(
-                "{insert} SELECT ?1, 'group_members', g.sync_key || ' ' || a.addr, '', gm.date_modified, gm.modified_by
-                   FROM contact_group_member gm JOIN contact_group g ON g.id = gm.group_id JOIN address a ON a.id = gm.address_id
-                  WHERE gm.modified_by {local} AND {}",
-                seen("gm.address_id")
-            ),
-            [account],
-        )?;
-        tx.execute(
-            &format!(
-                "{insert} SELECT ?1, 'thread_titles', custom_subject_key, '', date_custom_subject_modified, custom_subject_by FROM thread
-                  WHERE account_id = ?1 AND custom_subject_key IS NOT NULL AND date_custom_subject_modified > 0
-                    AND coalesce(custom_subject_by, 'app') {local}"
-            ),
-            [account],
-        )?;
+        queue_own(&tx, account)?;
         tx.commit()?;
         Ok(())
     }
@@ -945,15 +925,7 @@ impl Store {
             .collect::<std::result::Result<_, _>>()?;
         let mut out = Outgoing::default();
         for (sect, key, attr, date, by) in rows {
-            let path = match sect.as_str() {
-                section::ADDRESSES => EntryPath::new(&sect, &normalize::address(&key)),
-                section::DOMAINS => EntryPath::new(&sect, &normalize::domain(&key)),
-                section::GROUP_MEMBERS => match key.split_once(' ') {
-                    Some((g, a)) => EntryPath::member(g, &normalize::address(a)),
-                    None => EntryPath::new(&sect, &key),
-                },
-                _ => EntryPath::new(&sect, &key),
-            };
+            let path = path_of(&sect, &key);
             let current = local(&tx, account, &path, &attr)?;
             // A first decision undone has no date: its tombstone takes the
             // date of the undo, recorded in the outbox.
@@ -1050,6 +1022,99 @@ impl Store {
         Ok(out)
     }
 
+    /// Entries received on `account`, waiting for their conversation,
+    /// folder or group.
+    pub fn config_sync_pending_count(&self, account: i64) -> Result<usize> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT count(*) FROM config_sync_pending WHERE account_id = ?1")?
+            .query_row([account], |r| r.get::<_, i64>(0))? as usize)
+    }
+
+    /// Compares `server`, the folder of `account` read, checked and merged
+    /// as a reception does, with the database, both ways (`nicemailer
+    /// config-sync verify`). Each entry of the server must have its value
+    /// and date here, unless it waits for its target or its author is
+    /// refused; each choice of this Mac must be on the server, unless it
+    /// waits in the outbox. Changes nothing: the outbox is filled as an
+    /// activation would, to list this Mac's choices, then the transaction
+    /// is rolled back.
+    pub fn config_sync_compare(&mut self, account: i64, server: &Document) -> Result<Compared> {
+        let tx = self.transaction()?;
+        let refused: BTreeSet<String> = tx
+            .prepare_cached("SELECT name FROM sync_author WHERE account_id = ?1 AND date_refused IS NOT NULL")?
+            .query_map([account], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        let pending: BTreeSet<(String, String)> = tx
+            .prepare_cached("SELECT section, entry_key FROM config_sync_pending WHERE account_id = ?1")?
+            .query_map([account], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        let outbox_rows = |tx: &Transaction| -> Result<Vec<(String, String, String, i64)>> {
+            Ok(tx
+                .prepare_cached("SELECT section, entry_key, attribute, date_modified FROM config_sync_outbox WHERE account_id = ?1")?
+                .query_map([account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<std::result::Result<_, _>>()?)
+        };
+        let waiting: BTreeSet<(EntryPath, String)> = outbox_rows(&tx)?.into_iter().map(|(sect, key, attr, _)| (path_of(&sect, &key), attr)).collect();
+
+        let mut out = Compared::default();
+        let mut on_server = BTreeSet::new();
+        for c in changes_of(server) {
+            // What a reception never applies is not expected here either.
+            if c.by == "core" || c.at <= 0 || !valid_for_this_version(&c) {
+                continue;
+            }
+            out.server_entries += 1;
+            on_server.insert((c.path.clone(), c.attribute.clone()));
+            let here = local(&tx, account, &c.path, &c.attribute)?;
+            let (value, at) = here.map_or((Value::Null, None), |l| (l.value, l.at));
+            if at == Some(c.at) && value == c.value {
+                continue;
+            }
+            let why = if merge::newer(c.at, &c.value, at, &value) {
+                if c.author.as_ref().is_some_and(|a| refused.contains(a)) {
+                    "refused"
+                } else if pending.contains(&(c.path.section.clone(), c.path.to_string())) {
+                    "pending"
+                } else {
+                    "not_applied"
+                }
+            } else if waiting.contains(&(c.path.clone(), c.attribute.clone())) {
+                "outbox"
+            } else {
+                "not_sent"
+            };
+            out.differences.push(difference(&c.path, &c.attribute, Some((value, at)), Some(&c), why));
+        }
+
+        // This Mac's choices the server does not have at all.
+        queue_own(&tx, account)?;
+        for (sect, key, attr, date) in outbox_rows(&tx)? {
+            let path = path_of(&sect, &key);
+            let Some(l) = local(&tx, account, &path, &attr)? else { continue };
+            // A first decision undone: its tombstone's date is the outbox's.
+            let at = l.at.unwrap_or(date);
+            if at <= 0 {
+                continue;
+            }
+            out.local_entries += 1;
+            if on_server.contains(&(path.clone(), attr.clone())) {
+                continue;
+            }
+            let why = if waiting.contains(&(path.clone(), attr.clone())) { "outbox" } else { "not_sent" };
+            out.differences.push(difference(&path, &attr, Some((l.value, Some(at))), None, why));
+        }
+        // Rust note: a `Transaction` dropped without `commit` rolls back:
+        // the outbox is as it was.
+        drop(tx);
+        let rank = |why: &str| match why {
+            "not_applied" | "not_sent" => 0,
+            _ => 1,
+        };
+        out.differences.sort_by(|a, b| (rank(&a.why), &a.section, &a.key, &a.attribute).cmp(&(rank(&b.why), &b.section, &b.key, &b.attribute)));
+        Ok(out)
+    }
+
     /// The authors seen on `account`, by name.
     pub fn list_sync_authors(&self, account: i64) -> Result<Vec<SyncAuthor>> {
         Ok(self
@@ -1117,6 +1182,83 @@ impl Store {
         tx.commit()?;
         Ok((count, changes))
     }
+}
+
+/// Puts in the outbox of `account` every local choice of the user,
+/// filtered (section 6): the first stock of an activation, and what
+/// `config_sync_compare` expects on the server. Automatic decisions (date
+/// 0) and changes received from another Mac stay out.
+fn queue_own(tx: &Transaction, account: i64) -> Result<()> {
+    let seen = |x: &str| {
+        format!(
+            "(EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = {x} AND m.account_id = ?1)
+              OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
+                          WHERE ma.address_id = {x} AND m.account_id = ?1))"
+        )
+    };
+    let local = "NOT IN ('core','config_sync')";
+    let insert = "INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)";
+    for (attr, col) in [
+        (attribute::SCREENING, "date_screening_modified"),
+        (attribute::AUTH_POLICY, "date_auth_policy_modified"),
+        (attribute::SENDER_KIND, "date_sender_kind_modified"),
+    ] {
+        tx.execute(
+            &format!(
+                "{insert} SELECT ?1, 'addresses', a.addr, '{attr}', a.{col}, a.modified_by FROM address a
+                  WHERE a.{col} > 0 AND a.modified_by {local} AND {}",
+                seen("a.id")
+            ),
+            [account],
+        )?;
+    }
+    tx.execute(
+        &format!(
+            "{insert} SELECT ?1, 'domains', d.domain, 'screening', d.date_screening_modified, d.modified_by FROM domain d
+              WHERE d.date_screening_modified > 0 AND d.modified_by {local}
+                AND EXISTS (SELECT 1 FROM address a WHERE (a.addr LIKE '%@' || d.domain OR a.addr LIKE '%.' || d.domain) AND {})",
+            seen("a.id")
+        ),
+        [account],
+    )?;
+    tx.execute(
+        &format!(
+            "{insert} SELECT ?1, 'folder_roles', role, '', date_role_modified, modified_by FROM folder
+              WHERE account_id = ?1 AND role IS NOT NULL AND role <> 'config' AND date_role_modified > 0 AND modified_by {local}"
+        ),
+        [account],
+    )?;
+    tx.execute(
+        &format!("{insert} SELECT ?1, 'tags', keyword, '', date_modified, modified_by FROM tag WHERE account_id = ?1 AND modified_by {local}"),
+        [account],
+    )?;
+    tx.execute(
+        &format!(
+            "{insert} SELECT ?1, 'groups', g.sync_key, '', g.date_modified, g.modified_by FROM contact_group g
+              WHERE g.modified_by {local}
+                AND EXISTS (SELECT 1 FROM contact_group_member gm WHERE gm.group_id = g.id AND {})",
+            seen("gm.address_id")
+        ),
+        [account],
+    )?;
+    tx.execute(
+        &format!(
+            "{insert} SELECT ?1, 'group_members', g.sync_key || ' ' || a.addr, '', gm.date_modified, gm.modified_by
+               FROM contact_group_member gm JOIN contact_group g ON g.id = gm.group_id JOIN address a ON a.id = gm.address_id
+              WHERE gm.modified_by {local} AND {}",
+            seen("gm.address_id")
+        ),
+        [account],
+    )?;
+    tx.execute(
+        &format!(
+            "{insert} SELECT ?1, 'thread_titles', custom_subject_key, '', date_custom_subject_modified, custom_subject_by FROM thread
+              WHERE account_id = ?1 AND custom_subject_key IS NOT NULL AND date_custom_subject_modified > 0
+                AND coalesce(custom_subject_by, 'app') {local}"
+        ),
+        [account],
+    )?;
+    Ok(())
 }
 
 /// Applies one change, keeping it for later when its target is missing.

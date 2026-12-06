@@ -606,3 +606,115 @@ fn sharing_is_turned_on_then_off_from_the_account_settings() {
     assert_eq!(phone.subjects(), before);
     assert!(phone.folder_exists(), "the folder stays for the others");
 }
+
+/// Waits until `f` holds, polling the database; panics after 60 s.
+fn eventually(what: &str, mut f: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !f() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Phase 6 of the plan: the methods of the contract. A new author is
+/// announced; refused, its changes stop applying; its past changes put
+/// back; accepted again, the folder is read again and they apply; the
+/// verification explains each difference.
+#[test]
+#[ignore = "needs the test servers: make imap-up, then make imap-test"]
+fn authors_are_announced_refused_reverted_accepted_and_the_folder_verified() {
+    let user = new_user();
+    let mut phone = Phone::open(FULL, &user);
+    phone.deliver("News <news@shop.example>", "n1");
+    phone.deliver("Promo <promo@shop.example>", "p1");
+    let (a_dir, b_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (_a, mut a) = core(a_dir.path(), FULL, &user, "alice", &[]);
+    settled(&mut a, 0);
+    let (_b, mut b) = core(b_dir.path(), FULL, &user, "bob", &[]);
+    settled(&mut b, 0);
+    let mut events = Client::connect(b_dir.path());
+    events.call("subscribe", json!({})).unwrap();
+
+    // Alice's first change: B announces her.
+    a.call("set_address_screening", json!({"addr": "news@shop.example", "target": "newsletter"})).unwrap();
+    sync(&mut a);
+    sync(&mut b);
+    let e = events.event("ConfigSyncNewAuthor", 30);
+    assert_eq!(e["author"], "alice");
+    let st = b.call("config_sync_status", json!({"account": "dovecot"})).unwrap()["accounts"][0].clone();
+    assert_eq!((st["author"].as_str(), st["folder"].as_str(), st["read"].as_bool()), (Some("bob"), Some(FOLDER), Some(true)));
+    assert_eq!(st["authors"].as_array().unwrap().len(), 1, "{st}");
+    assert_eq!((st["authors"][0]["name"].as_str(), st["authors"][0]["refused"].is_null()), (Some("alice"), true));
+    assert_eq!((st["outbox"].as_u64(), st["pending"].as_u64(), st["problem"].is_null()), (Some(0), Some(0), true));
+    // Every account that shares: one here.
+    assert_eq!(b.call("config_sync_status", json!({})).unwrap()["accounts"].as_array().unwrap().len(), 1);
+    let v = b.call("config_sync_verify", json!({"account": "dovecot"})).unwrap();
+    assert_eq!((v["ok"].as_bool(), v["differences_count"].as_u64()), (Some(true), Some(0)), "{v}");
+    assert!(v["server_entries"].as_u64().unwrap() >= 1, "{v}");
+
+    // Refused: her next change stays out of B, explained by the verification.
+    let r = b.call("set_sync_author_refused", json!({"account": "dovecot", "author": "alice", "refused": true})).unwrap();
+    assert_eq!(r["changed"], true);
+    events.event("ConfigSyncChanged", 10);
+    let r = b.call("set_sync_author_refused", json!({"account": "dovecot", "author": "alice", "refused": true})).unwrap();
+    assert_eq!(r["changed"], false);
+    a.call("set_address_screening", json!({"addr": "promo@shop.example", "target": "banned"})).unwrap();
+    sync(&mut a);
+    sync(&mut b);
+    assert_eq!(screening(b_dir.path(), "promo@shop.example"), None);
+    let v = b.call("config_sync_verify", json!({"account": "dovecot"})).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    let d = &v["differences"][0];
+    assert_eq!((d["key"].as_str(), d["why"].as_str(), d["server_author"].as_str()), (Some("promo@shop.example"), Some("refused"), Some("alice")));
+
+    // Her past change put back: B's own change, sent to A.
+    let r = b.call("revert_sync_author", json!({"account": "dovecot", "author": "alice"})).unwrap();
+    assert_eq!(r["reverted"], 1);
+    assert_eq!(screening(b_dir.path(), "news@shop.example"), None);
+    sync(&mut b);
+    sync(&mut a);
+    assert_eq!(screening(a_dir.path(), "news@shop.example"), None);
+    let rows: i64 = db(b_dir.path())
+        .query_row("SELECT count(*) FROM audit_log WHERE created_by = 'config_sync' AND author = 'alice'", [], |r| r.get(0))
+        .unwrap();
+    let history = b.call("list_history", json!({"authors": ["alice"]})).unwrap();
+    assert_eq!(history["items"].as_array().unwrap().len() as i64, rows);
+    assert!(history["items"].as_array().unwrap().iter().all(|l| l["author"] == "alice"));
+
+    // Accepted again: the folder is read again at once, her refused change
+    // applies, without a `sync_now`.
+    let r = b.call("set_sync_author_refused", json!({"account": "dovecot", "author": "alice", "refused": false})).unwrap();
+    assert_eq!(r["changed"], true);
+    eventually("promo banned on B", || screening(b_dir.path(), "promo@shop.example").as_deref() == Some("banned"));
+    let v = b.call("config_sync_verify", json!({"account": "dovecot"})).unwrap();
+    assert_eq!((v["ok"].as_bool(), v["differences_count"].as_u64()), (Some(true), Some(0)), "{v}");
+
+    // Unknown names and accounts are refused.
+    let e = b.call("revert_sync_author", json!({"account": "dovecot", "author": "nobody"})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "sync_author_unknown", "{e}");
+    let e = b.call("set_sync_author_refused", json!({"account": "nope", "author": "alice", "refused": true})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "account_not_synchronized", "{e}");
+}
+
+/// The methods of the shared settings refuse an account that does not
+/// share them.
+#[test]
+#[ignore = "needs the test servers: make imap-up, then make imap-test"]
+fn an_account_that_does_not_share_is_refused() {
+    let user = new_user();
+    let dir = tempfile::tempdir().unwrap();
+    let (_c, mut c) = core(dir.path(), FULL, &user, "alice", &[]);
+    settled(&mut c, 0);
+    c.call("update_account", json!({"account": "dovecot", "config_sync": false})).unwrap();
+    eventually("sharing off", || {
+        c.call("config_sync_status", json!({})).unwrap()["accounts"].as_array().is_some_and(|a| a.is_empty())
+    });
+    for (method, params) in [
+        ("config_sync_status", json!({"account": "dovecot"})),
+        ("config_sync_verify", json!({"account": "dovecot"})),
+        ("revert_sync_author", json!({"account": "dovecot", "author": "bob"})),
+    ] {
+        let e = c.call(method, params).unwrap_err();
+        assert_eq!(e["data"]["reason"], "config_sync_off", "{method}: {e}");
+    }
+}

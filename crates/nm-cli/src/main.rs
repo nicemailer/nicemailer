@@ -165,6 +165,12 @@ enum Command {
         #[command(subcommand)]
         action: SyncAction,
     },
+    /// The settings shared between Macs through the mailbox: decisions,
+    /// roles, tags, groups, titles (docs/config-sync.md).
+    ConfigSync {
+        #[command(subcommand)]
+        action: ConfigSyncAction,
+    },
     /// The store of raw messages.
     Raw {
         #[command(subcommand)]
@@ -219,6 +225,130 @@ enum SyncAction {
         #[arg(long)]
         json: bool,
     },
+}
+
+/// `nicemailer config-sync …`.
+#[derive(Subcommand)]
+enum ConfigSyncAction {
+    /// Show the shared settings of each account that shares them, or of
+    /// one: folder, problem, changes waiting, authors seen.
+    Status {
+        /// Account key; every account that shares its settings if omitted.
+        key: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Refuse the changes of an author on this Mac, from the next read on.
+    /// What they changed stays: `revert` puts it back.
+    Refuse {
+        /// Account key.
+        key: String,
+        /// The author's name, as `status` shows it.
+        author: String,
+    },
+    /// Accept again the changes of a refused author: the folder is read
+    /// again whole, and their changes apply.
+    Accept {
+        /// Account key.
+        key: String,
+        author: String,
+    },
+    /// Put back what an author's changes replaced, entry by entry, unless
+    /// it changed since. The values put back are sent to the other Macs.
+    Revert {
+        /// Account key.
+        key: String,
+        author: String,
+        /// Do not ask for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Read the folder and send this Mac's changes now, whatever the delays
+    /// (with a pass of the mail, as `sync now`).
+    Push {
+        /// Account key; every account if omitted.
+        key: Option<String>,
+    },
+    /// Compare the folder on the server and the database, entry by entry,
+    /// both ways. Changes nothing. Exits with status 1 on a difference
+    /// nothing explains.
+    Verify {
+        /// Account key.
+        key: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// The report of `nicemailer config-sync status`, for a terminal.
+fn print_config_sync_status(st: &nm_api::ConfigSyncStatus) {
+    if st.accounts.is_empty() {
+        println!("No account shares its settings. Turn it on with: nicemailer account set <key> --share");
+        return;
+    }
+    for a in &st.accounts {
+        println!("{} (as {}): folder {}", a.key, a.author, a.folder.as_deref().unwrap_or("not found or created yet"));
+        if !a.read {
+            println!("  not read yet");
+        }
+        if let Some(p) = &a.problem {
+            let what = match p.as_str() {
+                "folder_gone" => "the folder was deleted on the server: sharing stopped (turn it off then on to start again)",
+                "clock_ahead" => "this Mac's clock is ahead of the server's: its changes wait",
+                "format_newer" => "a newer NiceMailer wrote in the folder: no compaction until this one is updated",
+                "stock_too_big" => "the stock would be too big: no compaction",
+                other => other,
+            };
+            println!("  problem: {what}");
+        }
+        if a.outbox > 0 {
+            println!("  {} changes waiting to leave, the first {}", a.outbox, when(a.outbox_since));
+        }
+        if a.pending > 0 {
+            println!("  {} received entries waiting for their conversation, folder or group", a.pending);
+        }
+        if a.authors.is_empty() {
+            println!("  no other author");
+        }
+        for au in &a.authors {
+            match au.refused {
+                Some(t) => println!("  author {}: refused {}", au.name, when(Some(t))),
+                None => println!("  author {}: since {}", au.name, when(Some(au.first_seen))),
+            }
+        }
+    }
+}
+
+/// The report of `nicemailer config-sync verify`, for a terminal.
+fn print_config_sync_verify(r: &nm_api::ConfigSyncVerifyReport) {
+    println!("{} entries on the server, {} choices of this Mac", r.server_entries, r.local_entries);
+    let show = |v: &Option<serde_json::Value>, at: Option<i64>| match v {
+        Some(v) => format!("{v} at {}", at.map_or("?".into(), |t| t.to_string())),
+        None => "none".into(),
+    };
+    for d in &r.differences {
+        let attr = if d.attribute.is_empty() { String::new() } else { format!(" {}", d.attribute) };
+        let why = match d.why.as_str() {
+            "outbox" => "waits to leave",
+            "refused" => "of a refused author",
+            "pending" => "waits for its target",
+            "not_sent" => "NOT SENT: newer here, and nothing will send it",
+            "not_applied" => "NOT APPLIED: newer on the server",
+            other => other,
+        };
+        let author = d.server_author.as_deref().map(|a| format!(" by {a}")).unwrap_or_default();
+        println!(
+            "  {} {}{attr}: here {}, server {}{author}: {why}",
+            d.section,
+            d.key,
+            show(&d.local, d.local_at),
+            show(&d.server, d.server_at)
+        );
+    }
+    if r.differences_count > r.differences.len() as u64 {
+        println!("  … {} differences in all", r.differences_count);
+    }
+    println!("{} ({:.1} s)", if r.ok { "Nothing unexplained" } else { "Differences found" }, r.seconds);
 }
 
 /// A date of the core (Unix seconds), for a terminal: "12:04:31" today,
@@ -1428,6 +1558,59 @@ fn run() -> anyhow::Result<()> {
                     }
                     if report.repaired > 0 {
                         println!("{} mails set to download again (damaged raw files set aside).", report.repaired);
+                    }
+                    if !report.ok {
+                        std::process::exit(1);
+                    }
+                }
+            }
+            Ok(())
+        }
+        Command::ConfigSync { action } => {
+            let mut client = Client::connect(&data_dir)?;
+            match action {
+                ConfigSyncAction::Status { key, json } => {
+                    let r = client.call(method::CONFIG_SYNC_STATUS, json!({ "account": key }))?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&r)?);
+                    } else {
+                        print_config_sync_status(&serde_json::from_value(r)?);
+                    }
+                }
+                ConfigSyncAction::Refuse { key, author } => {
+                    let r = client.call(method::SET_SYNC_AUTHOR_REFUSED, json!({ "account": key, "author": author, "refused": true }))?;
+                    if r["changed"].as_bool() == Some(true) {
+                        println!("The changes of {author} are refused on this Mac from the next read. What they changed stays: `nicemailer config-sync revert {key} {author}` puts it back.");
+                    } else {
+                        println!("The changes of {author} were refused already.");
+                    }
+                }
+                ConfigSyncAction::Accept { key, author } => {
+                    let r = client.call(method::SET_SYNC_AUTHOR_REFUSED, json!({ "account": key, "author": author, "refused": false }))?;
+                    if r["changed"].as_bool() == Some(true) {
+                        println!("The changes of {author} are accepted again: the folder is being read again.");
+                    } else {
+                        println!("The changes of {author} were accepted already.");
+                    }
+                }
+                ConfigSyncAction::Revert { key, author, yes } => {
+                    if !yes && !confirm(&format!("Put back what {author} changed on {key}, unless it changed since?"))? {
+                        return Ok(());
+                    }
+                    let r = client.call(method::REVERT_SYNC_AUTHOR, json!({ "account": key, "author": author }))?;
+                    println!("{} entries put back; they leave for the other Macs with the next send.", r["reverted"].as_u64().unwrap_or(0));
+                }
+                ConfigSyncAction::Push { key } => {
+                    client.call(method::SYNC_NOW, json!({ "account": key }))?;
+                    println!("Read and send asked; follow them with: nicemailer config-sync status");
+                }
+                ConfigSyncAction::Verify { key, json } => {
+                    let r = client.call(method::CONFIG_SYNC_VERIFY, json!({ "account": key }))?;
+                    let report: nm_api::ConfigSyncVerifyReport = serde_json::from_value(r.clone())?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&r)?);
+                    } else {
+                        print_config_sync_verify(&report);
                     }
                     if !report.ok {
                         std::process::exit(1);

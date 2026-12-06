@@ -58,7 +58,7 @@ Each entry carries its date: when two Macs changed the same thing, the most rece
 - A change waits in an outbox, in the database, in the same transaction as the change itself: a crash loses nothing. Changing one thing three times sends it once.
 - It leaves **60 s after the last change**, so that a series (cleaning the Quarantine) makes one message, and **at most 300 s after the first**. Quitting the core sends what waits, within 5 s.
 - The other Macs read the folder **every 120 s**: one `STATUS` when nothing changed, which costs almost nothing. A decision reaches them in about two minutes.
-- `nicemailer sync now` (or `sync_now`) reads the folder and sends the outbox at once, whatever the delays.
+- `nicemailer sync now` or `nicemailer config-sync push` (`sync_now`) reads the folder and sends the outbox at once, whatever the delays.
 
 These delays are the `[config_sync]` settings of `config.toml` ([configuration.md](configuration.md)).
 
@@ -70,9 +70,39 @@ When the folder holds more than 200 updates, or an update older than 14 days, th
 
 On Gmail, where deleting from a folder only removes a label, the old messages go to the trash instead.
 
+## State
+
+`nicemailer config-sync status [key]` (`config_sync_status`) shows, for each account that shares its settings: the author name of this Mac, the folder, whether it was read, its problem, the changes waiting to leave or for their conversation, folder or group, and the other authors seen.
+
+The core announces a change of this state with the event `ConfigSyncChanged`, and a name never seen before on the account with `ConfigSyncNewAuthor`, for the app to alert the user ([contract.md](contract.md)).
+
+## Authors
+
+Each change received keeps the name of the Mac that wrote it: the history shows it (`list_history` and `list_history_groups` take `authors`, and give each received line its `author`).
+
+- `nicemailer config-sync refuse <key> <author>` (`set_sync_author_refused`): this Mac ignores the author's changes from the next read. What they changed stays.
+- `nicemailer config-sync revert <key> <author>` (`revert_sync_author`): puts back, entry by entry, the value their last change replaced, unless someone changed it since. The values put back are this Mac's changes, sent to the others like any. Mails already filed stay where they are.
+- `nicemailer config-sync accept <key> <author>`: their changes apply again; the folder is read again whole at once, so what they changed meanwhile applies.
+
+These three are reserved to people (the app, the CLI): an AI agent gets none of these methods. The name is declared by each Mac, not proven: refusing an author guards against a colleague's mistakes, not against someone who can write in the mailbox.
+
+## Checking
+
+`nicemailer config-sync verify <key> [--json]` (`config_sync_verify`) reads the whole folder on a connection of its own, read-only, checks and merges it as a reception does, and compares it with the database both ways. Each difference has a reason:
+
+| Reason | Meaning |
+| --- | --- |
+| `outbox` | This Mac's change is newer and waits to leave. |
+| `refused` | The server's value is of a refused author. |
+| `pending` | The server's value waits for its conversation, folder or group. |
+| `not_sent` | This Mac's change is newer, and nothing will send it. |
+| `not_applied` | The server's value is newer, and was not applied here. |
+
+The first three are explained; the command exits with status 1 on the last two. Run while another Mac writes, it may see an update not read yet: run `config-sync push` first.
+
 ## Problems
 
-The state of each account is in `config_sync_state.problem`:
+The state of each account is in `config_sync_state.problem`, shown by `config-sync status`:
 
 | Problem | What happens | What to do |
 | --- | --- | --- |
@@ -81,7 +111,7 @@ The state of each account is in `config_sync_state.problem`:
 | `format_newer` | A message was written by a newer NiceMailer. This Mac applies what it understands and keeps sending its changes, but no longer compacts, which would lose what it cannot read. | Update NiceMailer. |
 | `stock_too_big` | The stock would pass 8 MB. No compaction. | Report it: it should not happen. |
 
-The app shows them with a later version; until then they are in the database and in the core's log (`config sync <account>: …`).
+The app shows them with a later version; until then `config-sync status` and the core's log (`config sync <account>: …`) do.
 
 ## Stopping
 
@@ -91,7 +121,7 @@ The app shows them with a later version; until then they are in the database and
 ## Tests
 
 - `crates/nm-sync`: the format, the merge (property tests: any order, any repetition, the same result) and the checks.
-- `crates/nm-store/tests/config_sync.rs`: the outbox filled by the triggers, the privacy filter, the application of received entries, the entries waiting for their conversation, folder or group, the authors.
-- `crates/nm-daemon/tests/config_sync_rpc.rs`, against the test Dovecot (`make imap-up`, `make imap-test`): two or three real cores on one mailbox. A new Mac added to a shared mailbox gets its roles and decisions before its correspondents and its first screening, needs an author, and sends nothing of its own; sharing turned on from the account settings writes a stock first, and turned off sends nothing more. A decision, a title and a tombstone travel both ways; updates are compacted and a Mac that arrives later finds everything; the outbox leaves when the core stops; a clock ahead keeps its changes; a folder deleted elsewhere stops the sync for good; foreign, unreadable and newer messages are kept; two stocks are read together then replaced by one; a new UIDVALIDITY reads the folder again.
+- `crates/nm-store/tests/config_sync.rs`: the outbox filled by the triggers, the privacy filter, the application of received entries, the entries waiting for their conversation, folder or group, the authors, the comparison with the server and the history of one author.
+- `crates/nm-daemon/tests/config_sync_rpc.rs`, against the test Dovecot (`make imap-up`, `make imap-test`): two or three real cores on one mailbox. A new Mac added to a shared mailbox gets its roles and decisions before its correspondents and its first screening, needs an author, and sends nothing of its own; sharing turned on from the account settings writes a stock first, and turned off sends nothing more. An author is announced, refused, reverted and accepted again, and `verify` explains each difference; the methods refuse an account that does not share. A decision, a title and a tombstone travel both ways; updates are compacted and a Mac that arrives later finds everything; the outbox leaves when the core stops; a clock ahead keeps its changes; a folder deleted elsewhere stops the sync for good; foreign, unreadable and newer messages are kept; two stocks are read together then replaced by one; a new UIDVALIDITY reads the folder again.
 
 Not covered by the test servers: a server without UIDPLUS (both test servers have it; the core then finds its message by its subject and expunges the whole folder, where only NiceMailer deletes) and Gmail's trash.

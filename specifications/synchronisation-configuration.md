@@ -427,3 +427,15 @@ La tolérance sur les dates futures (300 s, section 5) et les tailles maximales 
 - Application d'entrées reçues : aucune écriture déclenchée.
 - Dossier `nicemailer-sync` : absent des listes, de la recherche et du screening.
 - Déplacement concurrent de deux Mac : le second `move` passe à `done`, aucune annulation locale.
+
+## 14. Contrat
+
+| Méthode | Rôle | Réservée aux personnes |
+| --- | --- | --- |
+| `config_sync_status(account?)` | Pour chaque compte qui partage ses réglages : nom d'auteur, dossier, lu ou non, problème, modifications en attente d'envoi ou de leur cible, auteurs vus | non |
+| `set_sync_author_refused(account, author, refused)` | Refuser un auteur (section 8), ou l'accepter de nouveau, ce qui relit tout le dossier aussitôt | oui |
+| `revert_sync_author(account, author)` | « Annuler ses décisions » (section 8) | oui |
+| `config_sync_verify(account)` | Compare le dossier du serveur, lu, vérifié et fusionné comme à la réception, avec la base, dans les deux sens ; chaque écart a sa raison | non |
+| `sync_now(account?)` | Lit le dossier et envoie la file sans attendre les délais, avec une passe des mails | non |
+
+`list_history` et `list_history_groups` acceptent `authors` (`tracabilite.md`). Les événements `ConfigSyncChanged` et `ConfigSyncNewAuthor` sont décrits dans `evenements.md`. Aucune de ces méthodes n'est ouverte à l'agent MCP. Le CLI les expose sous `nicemailer config-sync status | refuse | accept | revert | push | verify`.

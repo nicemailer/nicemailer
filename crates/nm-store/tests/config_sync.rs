@@ -520,3 +520,80 @@ fn the_triggers_stay_cheap_on_a_big_mailbox() {
     let out = s.config_sync_outgoing(acc).unwrap();
     println!("outgoing ({} entries): {:?}", out.rows.len(), t.elapsed());
 }
+
+#[test]
+fn the_comparison_with_the_server_explains_each_difference() {
+    let mut e = env();
+    e.s.config_sync_enable(e.acc).unwrap();
+    // Received from bob and applied: the same on both sides.
+    let mut server = decision("alice@a.example", Some("paperwork"), PAST, "bob");
+    e.apply(&server);
+    // Carol is refused: her entry on the server is not applied here.
+    e.apply(&decision("carol-first@a.example", Some("inbox"), PAST, "carol"));
+    e.s.set_sync_author_refused(e.acc, "carol", true).unwrap();
+    server.set_attribute(section::ADDRESSES, "carol-first@a.example", "screening", json!("inbox"), PAST, "app", Some("carol"));
+    server.set_attribute(section::ADDRESSES, "z@a.example", "screening", json!("banned"), PAST, "app", Some("carol"));
+    // A title whose conversation is not here yet: it waits.
+    let title = EntryPath::new(section::THREAD_TITLES, "later@c.example");
+    let mut waiting = Document::new();
+    waiting.set_block(&title, Some(json!({"title": "Plus tard"})), PAST, "app", Some("bob"));
+    e.apply(&waiting);
+    server.set_block(&title, Some(json!({"title": "Plus tard"})), PAST, "app", Some("bob"));
+    // A decision of bob this Mac never read.
+    server.set_attribute(section::ADDRESSES, "x@a.example", "screening", json!("banned"), PAST + 5, "app", Some("bob"));
+    // A choice of this Mac lost: not in the outbox, not on the server.
+    e.deliver(&mail("d1@a.example", "Dora <dora@a.example>", "Bonjour", ""));
+    e.s.set_address_screening("dora@a.example", Some(ScreeningTarget::Paperwork), Source::App).unwrap();
+    e.clear_outbox();
+    // A choice of this Mac waiting to leave.
+    e.s.set_address_screening(ME, Some(ScreeningTarget::Inbox), Source::App).unwrap();
+
+    let before = e.outbox();
+    let c = e.s.config_sync_compare(e.acc, &server).unwrap();
+    // Rolled back: the outbox is as it was.
+    assert_eq!(e.outbox(), before);
+    let found: Vec<(String, String)> = c.differences.iter().map(|d| (d.key.clone(), d.why.clone())).collect();
+    let want = [
+        // The unexplained first.
+        ("dora@a.example", "not_sent"),
+        ("x@a.example", "not_applied"),
+        (ME, "outbox"),
+        ("z@a.example", "refused"),
+        ("later@c.example", "pending"),
+    ];
+    assert_eq!(found.len(), want.len(), "{found:?}");
+    for (key, why) in want {
+        assert!(found.contains(&(key.to_string(), why.to_string())), "{key} {why} not in {found:?}");
+    }
+    assert!(found[..2].iter().all(|(_, w)| w.starts_with("not_")), "{found:?}");
+    let x = c.differences.iter().find(|d| d.key == "x@a.example").unwrap();
+    assert_eq!((x.server.clone(), x.server_at, x.server_author.as_deref(), x.local.clone()), (Some(json!("banned")), Some(PAST + 5), Some("bob"), None));
+    // alice, carol-first, z, the title, x on the server; dora and me here.
+    assert_eq!((c.server_entries, c.local_entries), (5, 2));
+}
+
+#[test]
+fn the_history_keeps_the_changes_of_one_author() {
+    use nm_store::library::{HistoryFilter, HistoryGroupQuery};
+    let mut e = env();
+    let mut bob = decision("x@a.example", Some("inbox"), PAST, "bob");
+    bob.set_attribute(section::ADDRESSES, "y@a.example", "screening", json!("inbox"), PAST, "app", Some("bob"));
+    e.apply(&bob);
+    e.apply(&decision("z@a.example", Some("inbox"), PAST, "carol"));
+    e.s.set_address_screening("alice@a.example", Some(ScreeningTarget::Banned), Source::App).unwrap();
+
+    let only_bob = HistoryFilter { authors: vec!["bob".into()], ..Default::default() };
+    let (lines, _) = e.s.list_history_filtered(None, 50, &only_bob).unwrap();
+    assert_eq!(lines.len(), 2);
+    assert!(lines.iter().all(|l| l.author.as_deref() == Some("bob") && l.source == "config_sync"));
+    let (all, _) = e.s.list_history_filtered(None, 50, &HistoryFilter::default()).unwrap();
+    assert!(all.iter().any(|l| l.source == "app" && l.author.is_none()));
+
+    // On the screen: bob's two lines make one group, carol's another, even
+    // written in the same second by the same source.
+    let (groups, _) = e.s.list_history_groups(None, 50, &HistoryGroupQuery { sources: vec!["config_sync".into()], ..Default::default() }).unwrap();
+    let by: Vec<(Option<String>, i64)> = groups.iter().map(|g| (g.author.clone(), g.count)).collect();
+    assert_eq!(by, [(Some("carol".into()), 1), (Some("bob".into()), 2)]);
+    let (groups, _) = e.s.list_history_groups(None, 50, &HistoryGroupQuery { authors: vec!["carol".into()], ..Default::default() }).unwrap();
+    assert_eq!(groups.len(), 1);
+}

@@ -160,7 +160,7 @@ fn history_filters_by_source_and_date_and_pages_through_them() {
             )
             .unwrap();
     }
-    let mcp = HistoryFilter { since: None, sources: vec!["mcp".into()] };
+    let mcp = HistoryFilter { since: None, sources: vec!["mcp".into()], authors: vec![] };
     let (items, next) = store.list_history_filtered(None, 10, &mcp).unwrap();
     assert_eq!(items.iter().map(|e| e.date).collect::<Vec<_>>(), [3_000, 2_000, 1_000]);
     assert!(items.iter().all(|e| e.source == "mcp"));
@@ -178,16 +178,16 @@ fn history_filters_by_source_and_date_and_pages_through_them() {
     }
     assert_eq!(dates, [3_000, 2_000, 1_000]);
     // Since: the date itself included.
-    let since = HistoryFilter { since: Some(2_000), sources: vec!["mcp".into()] };
+    let since = HistoryFilter { since: Some(2_000), sources: vec!["mcp".into()], authors: vec![] };
     let (items, _) = store.list_history_filtered(None, 10, &since).unwrap();
     assert_eq!(items.iter().map(|e| e.date).collect::<Vec<_>>(), [3_000, 2_000]);
     // Several sources; the move of the app is among them.
-    let both = HistoryFilter { since: None, sources: vec!["mcp".into(), "app".into()] };
+    let both = HistoryFilter { since: None, sources: vec!["mcp".into(), "app".into()], authors: vec![] };
     let (items, _) = store.list_history_filtered(None, 50, &both).unwrap();
     assert!(items.iter().any(|e| e.source == "app"));
     assert_eq!(items.iter().filter(|e| e.source == "mcp").count(), 3);
     // An unknown source is a mistake of the client, not an empty list.
-    let bad = HistoryFilter { since: None, sources: vec!["robot".into()] };
+    let bad = HistoryFilter { since: None, sources: vec!["robot".into()], authors: vec![] };
     assert!(matches!(store.list_history_filtered(None, 10, &bad), Err(StoreError::InvalidParams(_))));
 }
 

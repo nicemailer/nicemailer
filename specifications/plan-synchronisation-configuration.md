@@ -181,6 +181,23 @@ Tests (Dovecot) : nouveau noyau sur une boîte déjà synchronisée : rôles rep
 
 Tests : chaque méthode dans `nm-daemon/tests` ; droits ; documentation du contrat à jour (tests existants).
 
+**Réalisé** (branche `config-sync-6`) :
+
+- Méthodes `config_sync_status`, `set_sync_author_refused`, `revert_sync_author`, `config_sync_verify` ; paramètre `authors` de `list_history` et `list_history_groups`, champ `author` de leurs lignes et lots (deux auteurs font deux lots). Trois raisons d'erreur : `config_sync_off`, `config_sync_not_read`, `sync_author_unknown`.
+- Événements séquencés `ConfigSyncChanged` (problème, auteur refusé ou accepté, nouvel auteur) et `ConfigSyncNewAuthor` ; ils remplacent l'`AccountChanged` émis en phase 4, la liste des comptes ne montrant ni l'un ni l'autre.
+- CLI `nicemailer config-sync status | refuse | accept | revert | push | verify`.
+- `config_sync_verify` : lecture du dossier sur une connexion à elle, en lecture seule, vérifiée et fusionnée comme à la réception, puis comparaison dans les deux sens ; chaque écart a sa raison (`outbox`, `refused`, `pending` expliqués ; `not_sent`, `not_applied` non). Les choix de ce Mac sont listés en remplissant la file d'envoi comme une activation, dans une transaction annulée ensuite.
+- Tests : base (comparaison, filtre de l'historique), droits, et deux tests contre Dovecot (cycle complet d'un auteur : annonce, refus, annulation, acceptation, vérification ; compte qui ne partage pas).
+
+Écarts avec le plan :
+
+1. **Pas de `list_sync_authors` ni de commande `authors`** : les auteurs sont dans `config_sync_status`, que l'app lira de toute façon pour l'état ; `config-sync status` les affiche.
+2. **Pas de `push_config_now`** : `config-sync push` appelle `sync_now`, qui lit le dossier et envoie la file sans attendre, avec une passe des mails. Une méthode de plus pour éviter cette passe ne valait pas la peine.
+3. **Rien pour l'agent MCP**, pas même l'état : aucun outil n'en a l'usage, et la liste blanche reste fermée par défaut.
+4. **Accepter de nouveau un auteur** relit le dossier tout de suite (`Syncer::config_sync_now`), sans passe des mails.
+
+Limite connue, antérieure à cette phase : l'activation, et donc la vérification, ne retient un choix sur une adresse que si `modified_by` de la ligne n'est pas `config_sync`. Une adresse dont un attribut a été reçu après qu'un autre a été choisi ici n'est donc pas dans le premier stock. Rare (il faut une réactivation) ; la corriger demanderait une source par attribut.
+
 ### Phase 7 : app
 
 - **Ajout d'un compte**, écran « Sur le serveur » : interrupteur de synchronisation, nom d'auteur prérempli, boîte déjà synchronisée (interrupteur verrouillé, auteurs listés, rôles reçus préremplis).
@@ -216,5 +233,5 @@ Phase 1 ──► Phase 2 ──► Phase 3 ──► Phase 4 ──► Phase 5 
 
 1. ~~`proptest`~~ : retenu, comme dépendance de test (2026-12-05).
 2. ~~Emplacement du code de format et de fusion~~ : crate à part, `nm-sync` (2026-12-05).
-3. **Envoi à l'arrêt du noyau** : quel délai maximal accepter avant d'abandonner (un serveur lent ne doit pas bloquer la mise à jour de l'app) ? Proposition : 5 s. *Appliquée en phase 4, à confirmer.*
-4. **Nom de la commande CLI** : `config-sync` ou `sync config` ?
+3. ~~Envoi à l'arrêt du noyau~~ : 5 s au plus (2026-12-06).
+4. ~~Nom de la commande CLI~~ : `nicemailer config-sync` (2026-12-06).
