@@ -26,12 +26,46 @@ enum CoreSignature {
     /// The identifier of the core's signature (`scripts/sign-core.sh`).
     static let coreIdentifier = "eu.nicemailer.core"
 
-    /// `nil` when the peer of `fd` may be talked to; otherwise why not, for
-    /// the log.
-    static func refusal(fd: Int32) -> String? {
+    /// Why the peer of the socket was refused.
+    struct Refusal: Equatable {
+        /// For the log: the step that failed, with its status.
+        let why: String
+        /// The peer is a program whose file on disk is no longer the code
+        /// it runs: our own core, still running after NiceMailer.app was
+        /// replaced by hand (`programReplaced(guestFound:validity:)`). The
+        /// app restarts it rather than refuse it for good
+        /// (`AppModel.handleRefusedCore`).
+        let programReplaced: Bool
+        /// Where the peer's program is, when the system says: shown to the
+        /// user, who can then find the program that took the socket.
+        var program: String?
+    }
+
+    /// `nil` when the peer of `fd` may be talked to; otherwise why not.
+    static func refusal(fd: Int32) -> Refusal? {
         guard let team = ownTeam else { return nil }
-        guard let token = peerAuditToken(fd: fd) else { return "no audit token" }
+        guard let token = peerAuditToken(fd: fd) else { return Refusal(why: "no audit token", programReplaced: false) }
         return refusal(token: token, requirement: requirement(team: team, developerID: ownIsDeveloperID))
+    }
+
+    /// Whether a refusal means the peer's program was replaced on disk
+    /// while it ran. A pure function, tested.
+    ///
+    /// `SecCodeCheckValidity` checks the running code against the file at
+    /// its path. When NiceMailer.app is replaced by hand (a new version
+    /// dragged into Applications) while its core runs, that file is the
+    /// new core: the check fails with `errSecCSStaticCodeChanged`
+    /// (-67034). When the old bundle was moved away (to the Trash) instead,
+    /// the system finds no code for the peer at all. Both were measured on
+    /// a running signed program whose file was replaced, then moved.
+    ///
+    /// Restarting the core in these cases grants nothing to the refused
+    /// process: the app never talks to it, it only asks launchd to restart
+    /// its own agent (`CoreAgent.kickstart`), whose new core is checked
+    /// again. A program of someone else on the socket is not stopped by it,
+    /// and stays refused.
+    static func programReplaced(guestFound: Bool, validity: OSStatus) -> Bool {
+        !guestFound || validity == errSecCSStaticCodeChanged
     }
 
     /// The requirement the core must meet, in Apple's requirement language
@@ -86,22 +120,39 @@ enum CoreSignature {
         return token
     }
 
-    private static func refusal(token: audit_token_t, requirement text: String) -> String? {
+    private static func refusal(token: audit_token_t, requirement text: String) -> Refusal? {
         var token = token
         let data = Data(bytes: &token, count: MemoryLayout<audit_token_t>.size)
         let attributes = [kSecGuestAttributeAudit as String: data] as CFDictionary
         var guest: SecCode?
-        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &guest) == errSecSuccess, let guest else {
-            return "no code for the peer"
+        let found = SecCodeCopyGuestWithAttributes(nil, attributes, [], &guest)
+        guard found == errSecSuccess, let guest else {
+            return Refusal(why: "no code for the peer (\(found))",
+                           programReplaced: programReplaced(guestFound: false, validity: found))
         }
-        guard let req = compile(text) else { return "invalid requirement \(text)" }
+        guard let req = compile(text) else { return Refusal(why: "invalid requirement \(text)", programReplaced: false) }
         let status = SecCodeCheckValidity(guest, [], req)
-        guard status == errSecSuccess else { return "signature refused (\(status))" }
+        guard status == errSecSuccess else {
+            return Refusal(why: "signature refused (\(status))",
+                           programReplaced: programReplaced(guestFound: true, validity: status),
+                           program: path(of: guest))
+        }
         // The hardened runtime is a flag of the code directory, which a
         // requirement cannot express.
         let flags = (signingInfo(guest)[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
-        guard flags & 0x0001_0000 != 0 else { return "the core lacks the hardened runtime" }
+        guard flags & 0x0001_0000 != 0 else {
+            return Refusal(why: "the core lacks the hardened runtime", programReplaced: false, program: path(of: guest))
+        }
         return nil
+    }
+
+    /// The path of the program of `code`, as the system knows it.
+    private static func path(of code: SecCode) -> String? {
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
+        var url: CFURL?
+        guard SecCodeCopyPath(staticCode, [], &url) == errSecSuccess, let url else { return nil }
+        return (url as URL).path
     }
 
     private static func compile(_ text: String) -> SecRequirement? {

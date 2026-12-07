@@ -18,6 +18,7 @@ How to write it:
 
 - **Accounts:** An account that cannot connect (a refused password, a server out of reach, a pause for too many logins) shows its error in Settings > Accounts too, not only in the window's bar, and the bar no longer forgets it when another account changes or when the app is restarted. An account waiting out a pause the server imposed for too many logins says so, with the time of the next attempt, even after NiceMailer restarts.
 - **Accounts:** The same wrong password saved twice is said to be refused again, instead of the account then showing as connected.
+- **Updates:** A new version installed by hand (dragged into Applications rather than installed by the updater) no longer opens on "is not NiceMailer's core": the app restarts the core of the previous version on the new one, upgrading the mailbox if needed.
 
 ## 0.3.4 — 2026-12-04
 
