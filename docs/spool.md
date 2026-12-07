@@ -68,6 +68,8 @@ The synchronization must not undo what waits in the spool:
 
 Two cores that move the same mail differently end the same, with no error for either: the second finds the UID gone and its move is done. When both move at the very same moment, the server may keep two copies (each `MOVE` saw the mail before the other expunged it): no client can prevent it, and both cores then show the two copies, as the server has them.
 
+The decisions, roles, tags, groups and titles do not go through the spool: the Macs share them through a folder of the mailbox, when the account turns that on ([config-sync.md](config-sync.md)).
+
 ## Known limits
 
 - A server with neither `MOVE` nor `UIDPLUS` cannot expunge just the moved messages: they are copied and flagged `\Deleted`, and stay in the source until another client expunges them. The synchronization then shows them there too, flagged deleted.

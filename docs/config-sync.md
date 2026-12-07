@@ -2,6 +2,8 @@
 
 A mailbox used from several Macs, by one person or by a team, keeps its decisions the same on each of them: what the user decides on one Mac reaches the others through the mailbox itself, without any other service. The rules are in `specifications/synchronisation-configuration.md`; this page says what the core does today.
 
+In short: each Mac writes its changes as small messages in a folder of the mailbox, `nicemailer-sync`, and reads the others'. Every change is dated, and the most recent one wins on every Mac, whatever the order the messages arrive in. Now and then a Mac folds the old messages into one, the **stock**. Nothing leaves the mailbox: whoever can open it can read these settings, which is why the sharing is off until the user turns it on.
+
 ## Turning it on
 
 When adding the account (in the app, under "Shared with other Macs"; `nicemailer account add … --share [--author NAME]`, [accounts.md](accounts.md)), on an account that exists (its page in Settings; `nicemailer account set <key> --share [--author NAME]`), or in `accounts.toml`, for the account ([configuration.md](configuration.md)):
@@ -125,6 +127,34 @@ The page of the account in the app says them, with what to do; `config-sync stat
 
 - `config_sync = false` (`nicemailer account set <key> --no-share`): this Mac stops reading and writing. Its outbox is emptied; what it received stays, and so does `config_sync_author`, for a later start. The folder stays on the server for the others. Adding the account again later on this Mac turns the sharing on again, since the folder is there.
 - Deleting the folder on the server: every Mac stops (`folder_gone`).
+
+## Gmail
+
+Gmail works with an app password ([accounts.md](accounts.md)), like any IMAP server, with two differences:
+
+- **Deleting.** On Gmail, deleting a message from a folder only takes its label away: the message stays in All Mail. The messages a compaction or a refused clock deletes go to the Trash folder of the account instead (the folder with the role "deleted"; the server says it is Gmail by the capability `X-GM-EXT-1`), which Gmail empties after 30 days. An account whose Trash has no role keeps the plain deletion, and the old messages stay in All Mail: a few kilobytes each, a few dozen a month.
+- **The folder** appears as a label `nicemailer-sync` in the webmail. Its messages are short mails from the user to the user, which a search of the webmail can find; NiceMailer never shows them.
+
+Not tried yet on a real Gmail account: the test servers are Dovecot ones (see "Tests").
+
+## Limits
+
+- **Only the mailboxes this Mac has.** A decision taken on a mailbox reaches the Macs that have that mailbox and share its settings. A Mac that has only another mailbox of the same person does not get it: a decision received is not passed on to the other mailboxes of the Mac.
+- **An address is published only where it was seen.** A decision on an address goes to a mailbox only if the address wrote to it or received mail from it there, so that colleagues sharing the work mailbox do not learn the private correspondents of each other. A decision taken before the address was seen in the mailbox leaves with its next change.
+- **Nothing is filed by a decision received.** The Mac that took the decision moved the mail; the other Macs see the moves through the mail sync. A mail that arrived in the Quarantine of a Mac before the decision reached it stays there.
+- **Names are declared, not proven.** Anyone who can write in the mailbox can sign with any name (see "Authors").
+- **The clocks.** A Mac whose clock is ahead by more than 5 minutes sends nothing until it is set (`clock_ahead`); one that is behind dates its changes too early: a change another Mac made a little before, and that this one had not received yet, may win over it. Each Mac still dates a change after everything it has seen, so it never loses against what it showed the user.
+- **Turning it on again** sends the user's past choices in a first stock. A choice of screening on an address whose authentication policy or forced kind was changed since by another Mac is not recognized as the user's, and is not part of it: the core keeps one source per address, not one per setting. It is still applied on this Mac.
+- **Undoing an author** gives back the values their changes replaced on this Mac, which may differ from what they replaced on their own.
+
+## Diagnosing
+
+1. `nicemailer config-sync status` (or the page of the account in the app): is the folder read, is there a problem, how many changes wait to leave, how many wait for their conversation, folder or group.
+2. `nicemailer config-sync push` sends what waits and reads the folder at once, without waiting for the delays.
+3. `nicemailer config-sync verify <key>` compares the server and this Mac; a `not_sent` or `not_applied` difference is a bug, worth reporting with the output of `--json`.
+4. The core's log, `core.log` of the mailbox ([app-bundle.md](app-bundle.md)), has a line for each event of the sharing, starting with `config sync <account>:`: the folder created or gone, a message unreadable and why, a new author, the entries that were waiting and are now applied, the send at stop.
+
+Every received change is in the History with its author (`f` then `o`).
 
 ## Tests
 

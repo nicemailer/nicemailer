@@ -150,7 +150,7 @@ nicemailer call unsubscribe '{"message_id": 42}'
 
 ## History
 
-`list_history {cursor?, limit?}` returns the audit log (`tracabilite.md`), newest first. Each entry has `date`, `source` (who: `app`, `cli`, `core`…), `entity`, `entity_id`, `action`, the raw JSON `detail`, and a readable `summary` built by the core, such as `Devis → todo` or `alice@example.com → inbox`.
+`list_history {cursor?, limit?}` returns the audit log (`tracabilite.md`), newest first. Each entry has `date`, `source` (who: `app`, `cli`, `core`…), `entity`, `entity_id`, `action`, the raw JSON `detail`, and a readable `summary` built by the core, such as `Devis → todo` or `alice@example.com → inbox`. A change received from another Mac ([config-sync.md](config-sync.md)) has the source `config_sync` and its `author`, the name of that Mac; `authors` keeps only the changes of those names.
 
 ## Tags
 

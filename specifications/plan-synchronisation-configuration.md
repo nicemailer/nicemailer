@@ -231,6 +231,14 @@ Tests : unitaires contre `FakeCore` (états, actions) et un scénario `.uiscript
 - **Essai réel**, deux Mac sur une boîte de test : un serveur Dovecot ou un hébergeur classique, puis Gmail (mot de passe d'application) pour vérifier qu'aucune copie ne s'accumule dans All Mail.
 - Mise à jour de `plan-imap.md` (ligne « Synchronisation de la configuration entre Mac » du périmètre).
 
+**Réalisé en partie** (branche `config-sync-8`) : la documentation.
+
+- `docs/config-sync.md`, écrit au fil des phases, complété : un résumé en tête, et les sections « Gmail », « Limits », « Diagnosing ».
+- Pages voisines : `thread-titles.md` (section « Shared between Macs » ; la phrase « pas encore réalisée » retirée), `screening.md` et `folder-workflow.md` (les décisions venues d'un autre Mac, les décisions du noyau datées 0), `core-library.md` (`author` et `authors` de l'historique), `spool.md` (ce qui ne passe pas par le spool), `README.md` (le crate `nm-sync`), l'index `docs/README.md`, et le périmètre de `plan-imap.md`.
+- `docs/configuration.md`, `docs/contract.md`, `docs/accounts.md`, `docs/geek-ui.md` et `CHANGELOG.md` l'avaient été avec leurs phases.
+
+Reste à faire : l'**essai réel** sur deux Mac, sur un serveur classique puis sur Gmail. Tant qu'il n'est pas fait, la documentation dit que Gmail n'a pas été essayé.
+
 ## 6. Ordre et dépendances
 
 ```
