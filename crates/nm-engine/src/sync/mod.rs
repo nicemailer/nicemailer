@@ -89,13 +89,14 @@ pub trait SyncHost: Send + Sync + 'static {
     /// A transient event (`SyncProgress`): not numbered, not replayed.
     fn transient(&self, event: Event);
     fn raw(&self) -> &RawStore;
-    /// Records why the worker of `account_id` stopped trying until a person
-    /// acts (`Some`: an OAuth2 refresh token refused, `oauth2.md`, section
-    /// 6), or that it connects again (`None`), so that `list_accounts`
-    /// gives it: the app offers "Sign in again" from that answer. The
-    /// worker announces the change itself (`AccountError`,
-    /// `AccountChanged`).
-    fn account_blocked(&self, account_id: i64, why: Option<nm_api::Why>);
+    /// Records why the worker of `account_id` cannot connect (`Some`: a
+    /// refused login, a refused OAuth2 refresh token, `oauth2.md`, section
+    /// 6, a server out of reach), or that it connects again (`None`), so
+    /// that `list_accounts` gives it: the Preferences show it on the
+    /// account, and the app offers "Sign in again" from that answer.
+    /// Returns whether the engine's record changed. The worker announces
+    /// the change itself (`AccountError`, `AccountChanged`).
+    fn worker_error(&self, account_id: i64, error: Option<crate::WorkerError>) -> bool;
 }
 
 /// `host.write` returning a value: `f` gives the value and the changes.

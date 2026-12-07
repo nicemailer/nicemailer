@@ -315,12 +315,20 @@ expect account_alert ~ alex@moreau-conseil.fr cannot connect: The server refused
 snap account-alert
 click status:account-alert
 expect prefs_selection = perso
+# The Preferences say it too: the reason on its page (the list says
+# "Inactive" first: the scenario made it inactive above).
+expect prefs_account_error ~ The server refused the login: AUTHENTICATIONFAILED
 snap account-alert-settings
 preferences close
 # The password given again, the account connects: the core says it changed
 # and lists it without an error.
 event AccountChanged {"account_id": 1}
 expect account_alert =
+preferences
+click prefs:account-perso
+expect prefs_selection = perso
+expect prefs_account_error =
+preferences close
 
 # A refused config.toml or accounts.toml: banner at the top of Preferences
 # explaining why accounts cannot be loaded or edited, cleared on ConfigChanged.

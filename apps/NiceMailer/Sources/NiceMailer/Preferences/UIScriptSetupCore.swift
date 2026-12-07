@@ -83,7 +83,7 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
             // Swift note: `withLock` holds the lock for the closure only,
             // the way to lock from an `async` function.
             let mine = lock.withLock { added }
-            answer = ["items": r.items + mine]
+            answer = ["items": UIScriptAccountErrors.shared.apply(to: r.items) + mine]
         case "set_account_order":
             var p = params
             p["account_ids"] = (params["account_ids"] as? [Int] ?? []).filter { $0 < 9001 }
@@ -390,6 +390,48 @@ extension UIScriptSetupCore {
     }
 }
 
+/// The errors the scenario's events gave the accounts, kept as the real
+/// core keeps those of its workers for `list_accounts`
+/// (`docs/sync.md`, "Failures"). The core of a scenario has no mail
+/// server, so its workers never fail: `event AccountError {…}` plays the
+/// failure, and without this the Preferences would list the account as
+/// connected while the window's bar says it cannot connect, the very bug
+/// the real core had. `AccountChanged` stands for the account connecting
+/// again. Shared by every opening of the Preferences: the event may come
+/// while they are closed. Laid on any row, even inactive: the accounts of
+/// a scenario are not in its `accounts.toml` (no worker may try a real
+/// server), so its `perso` plays an active account here, as it does for
+/// the window's bar. The real core gives no error to an inactive account
+/// (`crates/nm-engine/tests/engine.rs`).
+final class UIScriptAccountErrors: @unchecked Sendable {
+    static let shared = UIScriptAccountErrors()
+    private let lock = NSLock()
+    /// `error` and `why` of each account in error, by account id.
+    private var byId: [Int: [String: Any]] = [:]
+
+    /// An event the script sends (`event …`), before the app handles it.
+    func event(_ method: String, _ params: [String: Any]) {
+        guard let id = params["account_id"] as? Int else { return }
+        lock.withLock {
+            switch method {
+            case "AccountError": byId[id] = ["error": params["error"] ?? NSNull(), "why": params["why"] ?? NSNull()]
+            case "AccountChanged": byId[id] = nil
+            default: break
+            }
+        }
+    }
+
+    /// The rows of `list_accounts` with the errors of the events laid over.
+    func apply(to items: [Any]) -> [Any] {
+        let errors = lock.withLock { byId }
+        return items.map { item in
+            guard var row = item as? [String: Any], let id = row["id"] as? Int, let e = errors[id] else { return item }
+            row.merge(e) { _, new in new }
+            return row
+        }
+    }
+}
+
 /// `list_accounts` as plain JSON, to append the accounts added here.
 private struct AccountInfoListJSON: Decodable {
     let items: [Any]
@@ -409,7 +451,8 @@ private struct AccountInfoListJSON: Decodable {
         init(from decoder: Decoder) throws {
             let a = try AccountInfo(from: decoder)
             json = ["id": a.id, "key": a.key, "kind": a.kind, "email": a.email ?? NSNull(), "display_name": a.displayName ?? NSNull(),
-                    "enabled": a.enabled, "error": a.error ?? NSNull(), "position": a.position, "read_only": a.isReadOnly,
+                    "enabled": a.enabled, "error": a.error ?? NSNull(), "why": a.why?.values ?? NSNull(),
+                    "position": a.position, "read_only": a.isReadOnly,
                     "auth": a.auth ?? NSNull(), "in_config": a.isInConfig,
                     "correspondents_accepted": a.isCorrespondentsAccepted]
         }

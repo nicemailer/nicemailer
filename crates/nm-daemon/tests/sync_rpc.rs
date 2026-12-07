@@ -463,6 +463,9 @@ fn a_refused_login_waits_for_a_new_password() {
     let e = c.event("AccountError", 30);
     assert!(e["error"].as_str().unwrap().contains("refused the login"), "{e}");
     assert_eq!(e["why"]["reason"], "imap_auth_refused", "{e}");
+    // `list_accounts` says it too: the Preferences show it on the account.
+    let listed = &c.call("list_accounts", json!({})).unwrap()["items"][0];
+    assert_eq!(listed["why"]["reason"], "imap_auth_refused", "{listed}");
     // No new attempt on its own: a server may lock an account that keeps
     // sending a wrong password.
     std::thread::sleep(Duration::from_secs(8));
@@ -473,6 +476,31 @@ fn a_refused_login_waits_for_a_new_password() {
     c.call("set_password", json!({"account": "dovecot", "password": "nicemailer"})).unwrap();
     settled(&mut c, 0);
     verify_ok(&mut c);
+    let listed = &c.call("list_accounts", json!({})).unwrap()["items"][0];
+    assert!(listed["error"].is_null(), "{listed}");
+}
+
+/// The same wrong password saved twice: the second check of the accounts
+/// drops the error (the new password has not been refused yet), so the
+/// worker must say it again though its text did not change; before, the
+/// account then showed as connected.
+#[test]
+#[ignore = "needs the test servers: make imap-up, then make imap-test"]
+fn a_wrong_password_saved_again_is_refused_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let user = new_user();
+    Phone::open(FULL, &user).deliver("INBOX", "one", &[]);
+    std::fs::write(dir.path().join("accounts.toml"), config(FULL, &user, "")).unwrap();
+    let _core = start(dir.path());
+    let mut c = Client::connect(dir.path());
+    c.call("subscribe", json!({})).unwrap();
+    c.call("set_password", json!({"account": "dovecot", "password": "wrong"})).unwrap();
+    assert_eq!(c.event("AccountError", 30)["why"]["reason"], "imap_auth_refused");
+    c.clear_events();
+    c.call("set_password", json!({"account": "dovecot", "password": "wrong"})).unwrap();
+    assert_eq!(c.event("AccountError", 30)["why"]["reason"], "imap_auth_refused");
+    let listed = &c.call("list_accounts", json!({})).unwrap()["items"][0];
+    assert_eq!(listed["why"]["reason"], "imap_auth_refused", "{listed}");
 }
 
 /// The core started with `env` set (the crash point of the spool).

@@ -104,7 +104,7 @@ A dedicated command prints readable output, asks for confirmation when needed an
 
 | Method | What it does | CLI |
 | --- | --- | --- |
-| `list_accounts` | Every account (IMAP and archive) with its state, in display order, whether it is only looked at (`read_only`), whether it is declared in `accounts.toml` (`in_config`, true even when inactive), whether its Sent correspondents have already been accepted (`correspondents_accepted`), and how the core signs in to it (`auth`: `password` or `oauth2`; absent for an archive or an account no longer in `accounts.toml`). | `nicemailer accounts` |
+| `list_accounts` | Every account (IMAP and archive) with its state, in display order, why it cannot connect (`error`, `why`: a missing or refused credential, or what its worker last announced with `AccountError`, until it connects again), whether it is only looked at (`read_only`), whether it is declared in `accounts.toml` (`in_config`, true even when inactive), whether its Sent correspondents have already been accepted (`correspondents_accepted`), and how the core signs in to it (`auth`: `password` or `oauth2`; absent for an archive or an account no longer in `accounts.toml`). | `nicemailer accounts` |
 | `config_status` | The state of `config.toml` and `accounts.toml`: paths, the error that makes the core refuse them, warnings, and the settings the clients apply themselves (`ui`, `mcp`, `unsubscribe`, `folder_names`, the names the app shows for the folders and the screens, and `folder_order`, their order). | — (`nicemailer config check` checks the files itself, without the core.) |
 | `keymap_get` | The keys of the app: the defaults with `keymap.toml` applied, by context and by menu, each key in its canonical spelling; the error that makes the core refuse the file (the previous keys then stay), and warnings. `KeymapChanged` says when to read it again (`keymap.md`). | — (`nicemailer keymap check` and `show` read the file themselves, without the core.) |
 | `theme_get` | The theme in effect, resolved: `ui.theme` of `config.toml`, its file of `themes/` and those it extends laid over a built-in theme; every key with its value (colors as light/dark pairs or colors of the system), the chain of inheritance, the error of a refused file (its last valid version then applies), and warnings, contrast included. `ThemeChanged` says when to read it again (`themes.md`). | — (`nicemailer theme show` and `check` read the files themselves, without the core.) |
@@ -279,6 +279,7 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `imap_auth_refused` | `server_text` | the server refused the login: {server_text} |
 | `imap_unreachable` | `server_text` | the server could not be reached: {server_text} |
 | `imap_failed` | `server_text` | the server failed: {server_text} |
+| `imap_logins_held_back` | `limit`, `time` | logins held back after the server refused them: at most {limit} an hour, next attempt at {time} |
 | `mail_not_in_account` | — | this mail is not in an account of accounts.toml (an archive account?): it cannot be answered from here |
 | `no_account_can_send` | — | no account of accounts.toml can send: add an [smtp] server to one |
 | `archive_cannot_send` | — | this mail is in an archive account, which cannot send |

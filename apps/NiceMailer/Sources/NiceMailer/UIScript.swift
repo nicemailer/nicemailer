@@ -562,6 +562,9 @@ private final class Runner {
             // To the waiters of `waitEvent` too (an `OAuthFinished` ends a
             // sign-in in the Preferences), then handled as the stream would.
             (model.core as? CoreClient)?.notifyWaiters(ev)
+            // Kept for the Preferences' `list_accounts`, as the real core
+            // keeps its workers' errors.
+            UIScriptAccountErrors.shared.event(method, object)
             model.handle(ev)
         case "cli":
             // The real CLI of the scenario (`NICEMAILER_CLI`) on the
@@ -2103,6 +2106,8 @@ private final class Runner {
             "prefs_account_states": accountStates,
             "prefs_selection": selection,
             "prefs_error": list.error ?? "",
+            // The error the selected account's page shows under its address.
+            "prefs_account_error": selectedAccount?.shownError ?? "",
             "prefs_focus": focused,
             "setup_email": s.email,
             "setup_name": s.displayName,

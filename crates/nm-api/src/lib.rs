@@ -609,6 +609,12 @@ pub mod reason {
         IMAP_UNREACHABLE = "imap_unreachable": "the server could not be reached: {server_text}";
         /// Any other failure of the IMAP server.
         IMAP_FAILED = "imap_failed": "the server failed: {server_text}";
+        /// No login before the end of a pause the server imposed by
+        /// refusing the last ones (`docs/sync.md`, "Pace of the
+        /// connections"): said when the pause outlived a restart of the
+        /// core, which forgot the server's own words. `time`: the next
+        /// attempt, local time of the Mac, `HH:MM`.
+        IMAP_LOGINS_HELD_BACK = "imap_logins_held_back": "logins held back after the server refused them: at most {limit} an hour, next attempt at {time}";
 
         // --- Replying and sending ---
 

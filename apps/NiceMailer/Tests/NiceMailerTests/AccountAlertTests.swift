@@ -42,6 +42,20 @@ struct AccountAlertTests {
         #expect(alerts.first?.text == L("The server refused the login: %@", "AUTHENTICATIONFAILED"))
     }
 
+    /// A pause the server imposed, kept across a restart of the core
+    /// without the server's words (`imap_logins_held_back`, `docs/sync.md`,
+    /// "Pace of the connections"): the time of the next attempt and the
+    /// limit, in the user's language.
+    @Test func loginsHeldBackSayTheNextAttemptAndTheLimit() throws {
+        let why = ["reason": "imap_logins_held_back", "limit": "3", "time": "11:42"]
+        let accounts = try Self.accounts([
+            Self.row(1, "gmail", error: "logins held back after the server refused them: at most 3 an hour, next attempt at 11:42", why: why),
+        ])
+        let text = try #require(AppModel.accountAlerts(accounts).first?.text)
+        #expect(text == L("The server refused the last logins: next attempt at %1$@ (at most %2$@ logins an hour)", "11:42", "3"))
+        #expect(text.contains("11:42") && text.contains("3"))
+    }
+
     @Test func anAccountWithoutAddressIsNamedByItsKey() throws {
         var row = Self.row(1, "perso", error: "no password")
         row["email"] = NSNull()

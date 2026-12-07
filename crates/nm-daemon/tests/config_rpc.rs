@@ -18,6 +18,13 @@ fn accounts(c: &mut Client) -> Vec<Value> {
     c.call("list_accounts", json!({})).unwrap()["items"].as_array().unwrap().clone()
 }
 
+/// Whether the account's credential is accepted by the core: no error, or
+/// only its worker's failure to reach a server (`imap_failed`), which
+/// `list_accounts` gives too and which a saved password does not mend.
+fn credential_ok(a: &Value) -> bool {
+    a["error"].is_null() || a["why"]["reason"] == "imap_failed"
+}
+
 /// Writes `file` (`config.toml` or `accounts.toml`) as editors do: a
 /// temporary file renamed over it. The events received before are
 /// forgotten, so the test waits for those of this save.
@@ -329,7 +336,8 @@ fn a_password_saved_by_the_cli_goes_to_the_keychain() {
     c.clear_events();
     c.call("set_password", json!({"account": "perso", "password": "nicemailer"})).unwrap();
     assert_eq!(c.event("AccountChanged", 5)["account_id"], id);
-    assert!(accounts(&mut c)[0]["error"].is_null());
+    let a = &accounts(&mut c)[0];
+    assert!(credential_ok(a), "{a}");
 
     // In the keychain of the core, for the server of the file.
     let out = std::process::Command::new("/usr/bin/security")
@@ -356,12 +364,55 @@ fn a_password_saved_by_the_cli_goes_to_the_keychain() {
         assert!(std::time::Instant::now() < deadline, "no binding error, last: {e}");
     }
     c.call("set_password", json!({"account": "perso", "password": "nicemailer"})).unwrap();
-    assert!(accounts(&mut c)[0]["error"].is_null());
+    let a = &accounts(&mut c)[0];
+    assert!(credential_ok(a), "{a}");
 
     // Traced, without the password.
     let history = c.call("list_history", json!({"limit": 50})).unwrap().to_string();
     assert!(history.contains("set_password"), "{history}");
     assert!(!history.contains("nicemailer\""), "the password is not in the history");
+}
+
+/// A worker that cannot reach its server says it with `AccountError`, and
+/// `list_accounts` gives the same error: the Preferences read the accounts,
+/// not the events, and showed such an account as connected while the
+/// window's bar said it could not connect. A client connected after the
+/// event (the app started later) sees it too.
+#[test]
+fn a_server_out_of_reach_is_the_account_error_of_list_accounts() {
+    // A port nothing listens on: bound, then freed.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("accounts.toml"), ACCOUNT.replace("31993", &port.to_string())).unwrap();
+    let _core = start(dir.path());
+    let mut c = Client::connect(dir.path());
+    c.call("subscribe", json!({})).unwrap();
+    let id = accounts(&mut c)[0]["id"].clone();
+    c.clear_events();
+    c.call("set_password", json!({"account": "perso", "password": "nicemailer"})).unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let e = loop {
+        let e = c.event("AccountError", 20);
+        if e["why"]["reason"] == "imap_failed" {
+            break e;
+        }
+        assert!(std::time::Instant::now() < deadline, "no connection error, last: {e}");
+    };
+    assert_eq!(e["account_id"], id);
+    let a = &accounts(&mut c)[0];
+    assert_eq!(a["why"]["reason"], "imap_failed", "{a}");
+    assert_eq!(a["error"], e["error"], "the text of the event");
+
+    // Another client, connected after the event.
+    let mut later = Client::connect(dir.path());
+    assert_eq!(accounts(&mut later)[0]["why"]["reason"], "imap_failed");
+
+    // Inactive: no worker, no error.
+    save(&mut c, dir.path(), "accounts.toml", "");
+    c.event("AccountChanged", 10);
+    let a = &accounts(&mut c)[0];
+    assert!(a["enabled"] == false && a["error"].is_null(), "{a}");
 }
 
 /// Settings > Folders (`folders_set`, `configuration.md`, "Folder names"):

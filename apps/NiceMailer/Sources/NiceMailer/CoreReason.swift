@@ -119,6 +119,8 @@ enum CoreReason {
         case "imap_auth_refused": L("The server refused the login: %@", v("server_text"))
         case "imap_unreachable": L("The server could not be reached: %@", v("server_text"))
         case "imap_failed": L("The server failed: %@", v("server_text"))
+        // `time` is the local time of the Mac, `HH:MM`, written by the core.
+        case "imap_logins_held_back": L("The server refused the last logins: next attempt at %1$@ (at most %2$@ logins an hour)", v("time"), v("limit"))
         case "mail_not_in_account": L("This mail is in an archive: it cannot be answered from here")
         case "no_account_can_send": L("No account can send: add an SMTP server to one")
         case "archive_cannot_send": L("This mail is in an archive account, which cannot send")

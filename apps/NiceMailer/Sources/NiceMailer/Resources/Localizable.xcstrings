@@ -72202,6 +72202,118 @@
         }
       }
     },
+    "The server refused the last logins: next attempt at %1$@ (at most %2$@ logins an hour)": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le serveur a refusé les dernières connexions : prochaine tentative à %1$@ (au plus %2$@ connexions par heure)"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Server hat die letzten Anmeldungen abgelehnt: nächster Versuch um %1$@ (höchstens %2$@ Anmeldungen pro Stunde)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El servidor rechazó los últimos inicios de sesión: próximo intento a las %1$@ (como máximo %2$@ inicios de sesión por hora)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il server ha rifiutato gli ultimi accessi: prossimo tentativo alle %1$@ (al massimo %2$@ accessi all'ora)"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O servidor recusou os últimos logins: próxima tentativa às %1$@ (no máximo %2$@ logins por hora)"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O servidor recusou os últimos inícios de sessão: próxima tentativa às %1$@ (no máximo %2$@ inícios de sessão por hora)"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De server heeft de laatste aanmeldingen geweigerd: volgende poging om %1$@ (hoogstens %2$@ aanmeldingen per uur)"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Servern nekade de senaste inloggningarna: nästa försök kl. %1$@ (högst %2$@ inloggningar per timme)"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Serveren afviste de seneste logins: næste forsøg kl. %1$@ (højst %2$@ logins i timen)"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Serveren avviste de siste påloggingene: neste forsøk kl. %1$@ (høyst %2$@ pålogginger i timen)"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Palvelin hylkäsi viimeisimmät kirjautumiset: seuraava yritys klo %1$@ (enintään %2$@ kirjautumista tunnissa)"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Serwer odrzucił ostatnie logowania: następna próba o %1$@ (najwyżej %2$@ logowania na godzinę)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер отклонил последние входы: следующая попытка в %1$@ (не более %2$@ входов в час)"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер відхилив останні входи: наступна спроба о %1$@ (не більше %2$@ входів на годину)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サーバが直近のログインを拒否しました：次の試行は %1$@（1時間に最大 %2$@ 回）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器拒绝了最近的登录：下次尝试时间 %1$@（每小时最多 %2$@ 次）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "伺服器拒絕了最近的登入：下次嘗試時間 %1$@（每小時最多 %2$@ 次）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "서버가 최근 로그인을 거부했습니다: 다음 시도 %1$@ (시간당 최대 %2$@회)"
+          }
+        }
+      }
+    },
     "This mail is in an archive: it cannot be answered from here": {
       "localizations": {
         "fr": {

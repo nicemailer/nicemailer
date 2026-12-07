@@ -510,48 +510,100 @@ async fn blocked(control: &Control) {
 }
 
 /// The account's error, announced once: `AccountError` when it appears or
-/// changes, `AccountChanged` when it goes away.
-struct Announced(Option<String>);
+/// changes, `AccountChanged` when it goes away. Recorded in the engine too
+/// (`SyncHost::worker_error`), so that `list_accounts` gives what the
+/// events said: a client that reads the accounts (the Preferences, an app
+/// started after the error) sees the same error as one that heard it.
+struct Announced {
+    /// The text last announced.
+    error: Option<String>,
+    /// Whether the engine may still hold an error of a previous worker of
+    /// the account (stopped when its settings changed): the first success
+    /// clears it even though this worker announced nothing.
+    inherited: bool,
+}
 
 impl Announced {
-    /// A failure of the connection or of the server: its text cited
-    /// (`imap_failed`, `docs/contract.md`, "Errors").
-    fn error(&mut self, w: &Shared, error: &str) {
-        self.announce(w, nm_api::reason::IMAP_FAILED.with("server_text", error));
+    fn new() -> Announced {
+        Announced { error: None, inherited: true }
     }
 
-    /// The server refused the login.
+    /// A failure of the connection or of the server: its text cited
+    /// (`imap_failed`, `docs/contract.md`, "Errors"). The worker tries
+    /// again on its own.
+    fn error(&mut self, w: &Shared, error: &str) {
+        self.announce(w, nm_api::reason::IMAP_FAILED.with("server_text", error), false);
+    }
+
+    /// The server refused the login: no new try until a password is saved.
     fn refused(&mut self, w: &Shared, error: &str) {
-        self.announce(w, nm_api::reason::IMAP_AUTH_REFUSED.with("server_text", error));
+        self.announce(w, nm_api::reason::IMAP_AUTH_REFUSED.with("server_text", error), true);
     }
 
     /// The server refused a token that was just renewed: IMAP is disabled
     /// for this mailbox (`specifications/oauth2.md`, section 11).
     fn disabled(&mut self, w: &Shared) {
-        self.announce(w, nm_api::Why::from(nm_api::reason::IMAP_DISABLED_FOR_MAILBOX));
+        self.announce(w, nm_api::Why::from(nm_api::reason::IMAP_DISABLED_FOR_MAILBOX), true);
+    }
+
+    /// No login before the end of the pause the server imposed
+    /// (`pace.rs`), at `until` (Unix seconds): tried again on its own.
+    fn held_back(&mut self, w: &Shared, limit: usize, until: i64) {
+        let why = nm_api::reason::IMAP_LOGINS_HELD_BACK.with("limit", limit.to_string()).with("time", local_hour_minute(until));
+        self.announce(w, why, false);
     }
 
     /// Only a person can unblock the account (an OAuth2 refresh token
-    /// refused): announced, and recorded for `list_accounts`.
+    /// refused).
     fn blocked(&mut self, w: &Shared, why: nm_api::Why) {
-        w.host.account_blocked(w.spec.account_id, Some(why.clone()));
-        self.announce(w, why);
+        self.announce(w, why, true);
     }
 
-    fn announce(&mut self, w: &Shared, why: nm_api::Why) {
+    /// Announced when the text changed, or when the engine's record did:
+    /// a check of the accounts drops an error that waits for a person
+    /// (`AccountChanged`), and the same refusal of the new credential must
+    /// then be said again.
+    fn announce(&mut self, w: &Shared, why: nm_api::Why, needs_person: bool) {
         let error = why.message();
-        if self.0.as_deref() != Some(error.as_str()) {
-            self.0 = Some(error.clone());
+        let recorded = w.host.worker_error(w.spec.account_id, Some(crate::WorkerError { why: why.clone(), needs_person }));
+        self.inherited = false;
+        if recorded || self.error.as_deref() != Some(error.as_str()) {
+            self.error = Some(error.clone());
             w.host.event(Event::AccountError { account_id: w.spec.account_id, error, why: why.data() });
         }
     }
 
+    /// The account connects. Only the first success after an error asks
+    /// the engine (its lock is not taken at every pass); `AccountChanged`
+    /// only if the engine still had an error, which a check of the
+    /// accounts may already have dropped and announced.
+    ///
+    /// Rust note: `std::mem::take` returns the value and leaves the type's
+    /// default in its place (`false` for a `bool`): the flag is read and
+    /// reset in one step.
     fn clear(&mut self, w: &Shared) {
-        if self.0.take().is_some() {
-            w.host.account_blocked(w.spec.account_id, None);
+        let had = self.error.take().is_some();
+        if (had || std::mem::take(&mut self.inherited)) && w.host.worker_error(w.spec.account_id, None) {
             w.host.event(Event::AccountChanged { account_id: w.spec.account_id });
         }
     }
+}
+
+/// `unix` (Unix seconds) in the local time of the Mac, `HH:MM`: the time of
+/// the next attempt, for a person reading the error.
+///
+/// Rust note: `unsafe` because `localtime_r` is a C function the compiler
+/// cannot check; `localtime_r`, unlike `localtime`, is safe to call from
+/// several threads (the workers).
+fn local_hour_minute(unix: i64) -> String {
+    let time = unix as libc::time_t;
+    // SAFETY: `tm` is a plain C struct, valid when zeroed; `localtime_r`
+    // only reads `time` and writes `tm`.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&time, &mut tm).is_null() } {
+        return "--:--".into();
+    }
+    format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
 }
 
 /// How a wait ended.
@@ -577,7 +629,7 @@ async fn work_loop(w: &Shared) {
     let mut inserter = Inserter::new(Source::Imap, None);
     let mut bodies = Bodies::new();
     let mut backoff = Backoff(BACKOFF_MIN);
-    let mut announced = Announced(None);
+    let mut announced = Announced::new();
     // On the continuous clock (`clock::now`): after a sleep of an hour, a
     // full pass is due.
     let mut last_full: Option<Duration> = None;
@@ -595,6 +647,22 @@ async fn work_loop(w: &Shared) {
         // wait for itself forever. Hence the `let` first.
         let error = w.status.lock().unwrap().error.clone();
         set(&w.status, "connecting", error);
+        // A pause the server imposed holds the login back (`pace.rs`):
+        // the account cannot sync until it ends, so it is in error, with
+        // the limit and the time of the next attempt (`docs/sync.md`,
+        // "Pace of the connections"). Only when nothing is announced yet:
+        // after a restart of the core, which kept the pause but not the
+        // server's words. The refusal that started the pause in this
+        // worker's life says more, and stays.
+        if announced.error.is_none() {
+            let (paced, limit) = {
+                let pace = w.pace.lock().unwrap();
+                (pace.wait(clock::now()), pace.limit())
+            };
+            if let Some(limit) = limit.filter(|_| !paced.is_zero()) {
+                announced.held_back(w, limit, unix_now() + paced.as_secs() as i64);
+            }
+        }
         let (mut s, namespace) = match connect(w, Conn::Work).await {
             Ok(s) => s,
             Err(NoSession::Stopped) => return,
@@ -1201,5 +1269,24 @@ async fn blocked_bodies(w: &Shared) {
         if w.control.stopped() || !matches!(state.as_str(), "auth_failed" | "stopped" | "connecting" | "waiting") {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The time of the next attempt, as a person reads it: `HH:MM`, a
+    /// minute later a minute apart. The time zone of the Mac running the
+    /// tests decides the hour, and the minutes too where it is not a
+    /// whole number of hours from UTC: only the difference is checked.
+    #[test]
+    fn the_next_attempt_is_said_in_hours_and_minutes() {
+        let minutes = |s: &str| s[3..].parse::<u32>().unwrap();
+        let t = 1_796_000_000;
+        let a = local_hour_minute(t);
+        let b = local_hour_minute(t + 60);
+        assert!(a.len() == 5 && a.as_bytes()[2] == b':', "{a}");
+        assert_eq!((minutes(&a) + 1) % 60, minutes(&b), "{a} then {b}");
     }
 }
