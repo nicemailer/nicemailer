@@ -209,6 +209,21 @@ Limite connue, antérieure à cette phase : l'activation, et donc la vérificati
 
 Tests : unitaires contre `FakeCore` (états, actions) et un scénario `.uiscript` par écran ; `make test` et `make ui-test` ; captures examinées.
 
+**Réalisé** (branche `config-sync-7`) :
+
+- Ajout d'un compte : bloc « Partagé avec d'autres Mac » juste sous « Sur le serveur », interrupteur désactivé par défaut, nom prérempli (`NSUserName()`, un nom fixe dans les scénarios pour ne pas y mettre celui du Mac) ; boîte déjà partagée : interrupteur allumé et verrouillé, auteurs cités ; « Seulement regarder » ne partage jamais. Nom vide ou invalide refusé sur son champ, avant tout appel.
+- Page du compte (`AccountSharing`) : interrupteur et nom (`update_account`), état (problème d'abord, puis modifications en attente, puis « à jour »), autres Mac avec Refuser / Accepter et « Annuler ses modifications… », confirmé dans la page plutôt que dans un dialogue.
+- Alerte : `ConfigSyncNewAuthor` affiché dans la barre d'état (ton d'accent), un clic ouvre la page du compte ; la page vue efface l'alerte.
+- Historique : colonne « qui » au nom de l'auteur ; `f` puis `o` (autres Mac), puis un chiffre par auteur.
+- `ctrl-r` : titre du panneau « Titre privé, vu par les autres utilisateurs de cette boîte » quand un autre Mac partage le compte.
+- 33 chaînes, dans les 18 langues du catalogue (et non seulement anglais et français), sans pluriel (formulation « … : %lld »).
+- Tests : `ConfigSyncTests` (20 tests), filtre de l'Historique et panneau `ctrl-r` ; scénario `config-sync.uiscript`.
+
+Écarts :
+
+- Le scénario ne couvre ni le filtre par auteur nommé de l'Historique ni la mention de `ctrl-r` : dans un scénario, la fenêtre principale parle au vrai cœur, qui n'a aucun compte partagé. Les tests unitaires les couvrent.
+- L'alerte d'un nouvel auteur disparaît quand la page du compte est vue, pas seulement au clic sur l'alerte.
+
 ### Phase 8 : documentation, essai réel, publication
 
 - `docs/config-sync.md` (nouveau) : fonctionnement, limites, Gmail, diagnostic ; mises à jour de `docs/configuration.md`, `docs/thread-titles.md`, `docs/contract.md`.

@@ -16,7 +16,7 @@ How to write it:
 
 ### Added
 
-- **Accounts:** a mailbox used from several Macs can share its settings between them (`config_sync = true` and `config_sync_author` in `accounts.toml`): screening decisions, folder roles, tags, contact groups and conversation titles reach the other Macs within about two minutes, through a folder `nicemailer-sync` on the server. Turn it on with `nicemailer account add --share` or `nicemailer account set <key> --share`; adding an account to a mailbox shared already applies its settings first. `nicemailer config-sync status` shows who else writes there; `refuse`, `accept` and `revert` choose whose changes apply on this Mac, and `verify` compares the server with this Mac.
+- **Accounts:** a mailbox used from several Macs can share its settings between them (`config_sync = true` and `config_sync_author` in `accounts.toml`): screening decisions, folder roles, tags, contact groups and conversation titles reach the other Macs within about two minutes, through a folder `nicemailer-sync` on the server. Turn it on when adding the account, or from its page in Settings; adding an account to a mailbox shared already applies its settings first. The page of the account shows who else writes there, refuses or accepts each of them, and undoes their changes; a Mac never seen before is said in the status bar, and the History shows each change by the name of its Mac (`f`, `o`). The private title of a conversation is seen by the others who share the mailbox. Also from the terminal: `nicemailer account add --share`, `nicemailer config-sync status | refuse | accept | revert | verify`.
 
 ### Changed
 

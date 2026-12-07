@@ -337,6 +337,11 @@ struct StatusMessage: Equatable {
             return StatusMessage(text: short, tone: .muted, truncation: .tail)
         } else if let alert = model.accountAlertLine, let first = model.accountAlerts.first {
             return StatusMessage(text: alert, tone: .error, alertAccountKey: first.key, truncation: .middle)
+        } else if let line = model.syncAuthorAlertLine, let first = model.syncAuthorAlerts.first {
+            // A Mac never seen before shares the settings of an account
+            // (`docs/config-sync.md`, "State"): its changes apply already,
+            // and a click opens the account, where they can be refused.
+            return StatusMessage(text: line, tone: .accent, alertAccountKey: first.key, truncation: .middle)
         } else if let problem = model.configProblem {
             // `config.toml` or `accounts.toml` refused (`configuration.md`,
             // section 4): the previous settings stay (or defaults at start)
@@ -4227,7 +4232,10 @@ struct PickerPopup: View {
         case .ai: controller.aiVariantsOf?.label ?? L("AI")
         case .rename(.tag, _, _): L("Rename the tag")
         case .rename(.group, _, _): L("Rename the group")
-        case .retitle: L("Private title")
+        // Other Macs share the settings of its account: they see the
+        // title too (`ui.md`, "Titre privé d'une conversation").
+        case .retitle(let id, _, _):
+            controller.retitleSeenElsewhere(id) ? L("Private title, seen by the others who share this mailbox") : L("Private title")
         case .themes: L("Theme")
         }
     }
@@ -4390,7 +4398,7 @@ private struct HistoryRow: View {
         let muted = Look.ink(Palette.muted, selected: selected, faint: true)
         HStack(spacing: 8) {
             Text(Format.historyDate(g.date)).foregroundStyle(muted).frame(width: scaled(112), alignment: .leading)
-            Text(HistoryDisplay.who(g.source)).foregroundStyle(Look.ink(Palette.accentText, selected: selected))
+            Text(HistoryDisplay.who(g)).foregroundStyle(Look.ink(Palette.accentText, selected: selected))
                 .frame(width: scaled(84), alignment: .leading)
             HStack(spacing: scaled(5)) {
                 if g.count > 1 {

@@ -473,6 +473,10 @@ struct HistoryGroup: Decodable, Identifiable, Hashable {
     var value: String? = nil
     /// The subject of the mail, the address, the name; nil: deleted since.
     var title: String? = nil
+    /// The Mac that wrote a change received from the settings shared
+    /// between Macs (`source` `config_sync`), by the name it chose; `nil`
+    /// for the changes of this Mac.
+    var author: String? = nil
 
     var id: Int { lastId }
 }

@@ -4,7 +4,7 @@ A mailbox used from several Macs, by one person or by a team, keeps its decision
 
 ## Turning it on
 
-When adding the account (`nicemailer account add … --share [--author NAME]`, [accounts.md](accounts.md)), on an account that exists (`nicemailer account set <key> --share [--author NAME]`), or in `accounts.toml`, for the account ([configuration.md](configuration.md)):
+When adding the account (in the app, under "Shared with other Macs"; `nicemailer account add … --share [--author NAME]`, [accounts.md](accounts.md)), on an account that exists (its page in Settings; `nicemailer account set <key> --share [--author NAME]`), or in `accounts.toml`, for the account ([configuration.md](configuration.md)):
 
 ```toml
 [accounts.work]
@@ -13,9 +13,9 @@ config_sync = true
 config_sync_author = "alice"
 ```
 
-`config_sync_author` is the name the other Macs see in their history for the changes of this Mac. People who share a mailbox choose their names together; one person with two Macs may give both the same name. The CLI proposes the short name of the macOS user (`$USER`); `account set --share` keeps the name already in the file.
+`config_sync_author` is the name the other Macs see in their history for the changes of this Mac. People who share a mailbox choose their names together; one person with two Macs may give both the same name. The app and the CLI propose the short name of the macOS user (`$USER`); `account set --share` keeps the name already in the file.
 
-At the next start of the account's worker (the file changed restarts it), the core creates the folder `nicemailer-sync` on the server if it does not exist, reads what other Macs wrote there, then writes a **stock** with the user's own past choices. The screens of the app come with a later version.
+At the next start of the account's worker (the file changed restarts it), the core creates the folder `nicemailer-sync` on the server if it does not exist, reads what other Macs wrote there, then writes a **stock** with the user's own past choices.
 
 A `read_only` account never shares its settings: `--share` is refused with `--read-only` (`config_sync_read_only`).
 
@@ -100,6 +100,14 @@ These three are reserved to people (the app, the CLI): an AI agent gets none of 
 
 The first three are explained; the command exits with status 1 on the last two. Run while another Mac writes, it may see an update not read yet: run `config-sync push` first.
 
+## In the app
+
+- **Adding an account** (Settings > Accounts, `+`): under "On the server", the block **Shared with other Macs**: a switch, off by default, and the name the other Macs will see. A mailbox shared already turns the switch on and locks it, says who shares it, and the folders they chose come first in the plan. Only looking (`read_only`) never shares.
+- **The page of an account**: the same switch and name (`update_account`), where the sharing stands (a problem first, else the changes waiting to leave, else up to date), and each other Mac with **Refuse** or **Accept** and **Undo its changes…**, which asks first, since the changes are undone on every Mac.
+- **A Mac never seen before** (`ConfigSyncNewAuthor`): said in the status bar ("carla now shares the settings of …"); a click opens the page of its account, which ends the alert.
+- **History** (`;h`): a change received shows the name of its Mac in the column "who"; `f` then `o` keeps the changes of the other Macs, a digit those of one of them.
+- **`ctrl-r`**: on an account that other Macs share, the panel says the private title is seen by them too.
+
 ## Problems
 
 The state of each account is in `config_sync_state.problem`, shown by `config-sync status`:
@@ -111,7 +119,7 @@ The state of each account is in `config_sync_state.problem`, shown by `config-sy
 | `format_newer` | A message was written by a newer NiceMailer. This Mac applies what it understands and keeps sending its changes, but no longer compacts, which would lose what it cannot read. | Update NiceMailer. |
 | `stock_too_big` | The stock would pass 8 MB. No compaction. | Report it: it should not happen. |
 
-The app shows them with a later version; until then `config-sync status` and the core's log (`config sync <account>: …`) do.
+The page of the account in the app says them, with what to do; `config-sync status` and the core's log (`config sync <account>: …`) too.
 
 ## Stopping
 
@@ -122,6 +130,7 @@ The app shows them with a later version; until then `config-sync status` and the
 
 - `crates/nm-sync`: the format, the merge (property tests: any order, any repetition, the same result) and the checks.
 - `crates/nm-store/tests/config_sync.rs`: the outbox filled by the triggers, the privacy filter, the application of received entries, the entries waiting for their conversation, folder or group, the authors, the comparison with the server and the history of one author.
+- `apps/NiceMailer/Tests/NiceMailerTests/ConfigSyncTests.swift`: the words, the page of an account, the choice when adding one, the alert and the History by author; `apps/NiceMailer/UITests/config-sync.uiscript` plays them with real clicks.
 - `crates/nm-daemon/tests/config_sync_rpc.rs`, against the test Dovecot (`make imap-up`, `make imap-test`): two or three real cores on one mailbox. A new Mac added to a shared mailbox gets its roles and decisions before its correspondents and its first screening, needs an author, and sends nothing of its own; sharing turned on from the account settings writes a stock first, and turned off sends nothing more. An author is announced, refused, reverted and accepted again, and `verify` explains each difference; the methods refuse an account that does not share. A decision, a title and a tombstone travel both ways; updates are compacted and a Mac that arrives later finds everything; the outbox leaves when the core stops; a clock ahead keeps its changes; a folder deleted elsewhere stops the sync for good; foreign, unreadable and newer messages are kept; two stocks are read together then replaced by one; a new UIDVALIDITY reads the folder again.
 
 Not covered by the test servers: a server without UIDPLUS (both test servers have it; the core then finds its message by its subject and expunges the whole folder, where only NiceMailer deletes) and Gmail's trash.

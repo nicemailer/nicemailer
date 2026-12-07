@@ -160,12 +160,13 @@ A failure before the file is written leaves the account read-only: the folders c
 
 The app menu's **Settings…** (⌘,, "Réglages…" in French) opens the Preferences (`apps/NiceMailer/Sources/NiceMailer/Preferences/`). Their **Accounts** tab lists every account in display order (the order of the account picker `@` and of the folder column), with a colored status dot next to each account (green when active, red when it cannot connect, hollow grey when inactive) and a subtitle for its state (inactive, disabled, cannot connect, archive of an mbox import, or only looked at).
 
-Selecting an account shows four blocks:
+Selecting an account shows five blocks:
 
 1. **Address**: read-only email address, plus any connection error.
-2. **Account settings** (`update_account`, also `nicemailer account set <key> [--name …] [--rename …] [--active | --inactive] [--share [--author …] | --no-share]`; sharing the settings is not in the app yet, [config-sync.md](config-sync.md)): editable **Name shown in "From"**, **Account name in the accounts list** (its key in `accounts.toml`), and **State** (**Active** / **Inactive** radio buttons). Changes are written atomically to `accounts.toml`; setting an account inactive comments out its `[accounts.<key>.imap]` and `[accounts.<key>.smtp]` sections and stops synchronization while keeping its mail readable, and setting it active uncomments them again.
+2. **Account settings** (`update_account`, also `nicemailer account set <key> [--name …] [--rename …] [--active | --inactive] [--share [--author …] | --no-share]`): editable **Name shown in "From"**, **Account name in the accounts list** (its key in `accounts.toml`), and **State** (**Active** / **Inactive** radio buttons). Changes are written atomically to `accounts.toml`; setting an account inactive comments out its `[accounts.<key>.imap]` and `[accounts.<key>.smtp]` sections and stops synchronization while keeping its mail readable, and setting it active uncomments them again.
 3. **Password** (or **Microsoft sign-in** for OAuth2 accounts): for a password account, shows only a **Change password** button until clicked, which then reveals the new-password field and **Save** button.
 4. **Correspondents** (or **Only looked at** / **Organize…** for a read-only account): shown only when Sent correspondents have not yet been accepted for this account (`account.correspondents_accepted = 0`), letting you run **Accept people I have written to** once.
+5. **Shared with other Macs** (an active account that changes its server): the switch that shares the settings of the mailbox, the name the other Macs see, where the sharing stands, and the other Macs with **Refuse** / **Accept** and **Undo its changes…** ([config-sync.md](config-sync.md), "In the app").
 
 Changing an account's servers or removing it is still done with the CLI. If the core refused `config.toml` or `accounts.toml` (`specifications/configuration.md`, section 4), a red banner at the top of the Accounts pane (and in the main window's bar) names the file, line and error until the file is fixed.
 
