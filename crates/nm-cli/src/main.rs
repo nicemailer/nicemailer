@@ -798,8 +798,9 @@ fn plan_lines(r: &nm_api::TestAccountReport, chosen: &serde_json::Map<String, Va
 #[derive(Subcommand)]
 enum ThreadAction {
     /// Give a conversation a private title, shown instead of its subject in
-    /// the lists of this Mac only. The subject of the mails does not change,
-    /// and the title is never written in a mail nor sent to the server.
+    /// the lists. The subject of the mails does not change, and the title is
+    /// never written in a mail. An account that shares its settings sends it
+    /// to the other Macs of the mailbox (docs/config-sync.md).
     #[command(group(clap::ArgGroup::new("what").required(true).args(["title", "clear"])))]
     Rename {
         /// The conversation (the id `nicemailer call list_threads` gives).
