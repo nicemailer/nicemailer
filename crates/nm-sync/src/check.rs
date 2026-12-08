@@ -14,8 +14,9 @@
 //!   public domains changes with the versions of the app, and the stock is
 //!   shared by all of them.
 //!
-//! Both also normalize the keys of addresses and domains
-//! ([`crate::normalize`]), merging two entries that turn out to be one.
+//! [`check`] also normalizes the keys of addresses and domains
+//! ([`crate::normalize`]) after validating entries, merging two valid
+//! entries that turn out to be one. [`refuse`] assumes [`check`] has run.
 
 use std::fmt;
 
@@ -78,11 +79,20 @@ pub fn subject_in_future(subject: &crate::Subject, internal_date: i64) -> bool {
 
 /// The structural checks; `not_after` from [`not_after`]. Returns what was
 /// removed.
+///
+/// Entries are validated **before** colliding keys are merged (section 9):
+/// otherwise a future-dated, `core`, or malformed entry under `Info@…`
+/// could beat and erase a valid entry under `info@…` before itself being
+/// discarded.
 pub fn check(doc: &mut Document, not_after: i64) -> Vec<Rejection> {
     let mut out = Vec::new();
     remove_bad_containers(doc, &mut out);
-    normalize_keys(doc, &mut out);
     for (path, entry) in owned_entries(doc) {
+        if let Some(reason) = check_key(&path) {
+            doc.remove_entry(&path);
+            out.push(Rejection { path, attribute: None, reason });
+            continue;
+        }
         let kept = match (shape(&path.section), entry) {
             (Some(Shape::Attributes), Value::Object(map)) => check_attributes(&path, map, not_after, &mut out),
             (Some(Shape::Attributes), _) => Err(Reason::Invalid("not an object")),
@@ -100,17 +110,22 @@ pub fn check(doc: &mut Document, not_after: i64) -> Vec<Rejection> {
             }
         }
     }
+    normalize_keys(doc);
+    remove_empty_containers(doc);
     out
 }
 
 /// This Mac's rules: removes the rules on public domains.
 pub fn refuse(doc: &mut Document) -> Vec<Rejection> {
     let mut out = Vec::new();
-    for (path, _) in owned_entries(doc) {
-        if path.section == section::DOMAINS && nm_core::public_domains::is_public_domain_or_subdomain(&path.key) {
-            doc.remove_entry(&path);
-            out.push(Rejection { path, attribute: None, reason: Reason::PublicDomain });
-        }
+    let keys: Vec<String> = match doc.section(section::DOMAINS).and_then(Value::as_object) {
+        Some(map) => map.keys().filter(|k| nm_core::public_domains::is_public_domain_or_subdomain(k)).cloned().collect(),
+        None => return out,
+    };
+    for key in keys {
+        let path = EntryPath::new(section::DOMAINS, &key);
+        doc.remove_entry(&path);
+        out.push(Rejection { path, attribute: None, reason: Reason::PublicDomain });
     }
     out
 }
@@ -147,22 +162,26 @@ fn remove_bad_containers(doc: &mut Document, out: &mut Vec<Rejection>) {
     }
 }
 
-/// Rewrites the keys of addresses, domains and members in their normal
-/// form; two entries that meet are merged by the usual rules.
-fn normalize_keys(doc: &mut Document, out: &mut Vec<Rejection>) {
+/// Validates the normalized form of address/domain keys before any merge.
+fn check_key(path: &EntryPath) -> Option<Reason> {
+    match path.section.as_str() {
+        section::ADDRESSES | section::GROUP_MEMBERS => {
+            (!valid_address(&normalize::address(&path.key))).then_some(Reason::Invalid("invalid address"))
+        }
+        section::DOMAINS => (!valid_domain(&normalize::domain(&path.key))).then_some(Reason::Invalid("invalid domain")),
+        _ => None,
+    }
+}
+
+/// Rewrites the keys of valid addresses, domains and members in their
+/// normal form; two entries that meet are merged by the usual rules.
+fn normalize_keys(doc: &mut Document) {
     for (path, entry) in owned_entries(doc) {
         let normal = match path.section.as_str() {
             section::ADDRESSES | section::GROUP_MEMBERS => normalize::address(&path.key),
             section::DOMAINS => normalize::domain(&path.key),
             _ => continue,
         };
-        let valid = if path.section == section::DOMAINS { valid_domain(&normal) } else { valid_address(&normal) };
-        if !valid {
-            doc.remove_entry(&path);
-            let why = if path.section == section::DOMAINS { "invalid domain" } else { "invalid address" };
-            out.push(Rejection { path, attribute: None, reason: Reason::Invalid(why) });
-            continue;
-        }
         if normal == path.key {
             continue;
         }
@@ -171,6 +190,21 @@ fn normalize_keys(doc: &mut Document, out: &mut Vec<Rejection>) {
         let mut single = Document::new();
         single.set_entry(&moved, entry);
         merge::merge(doc, &single);
+    }
+}
+
+/// Removes empty sections and empty `group_members` objects so they do not
+/// accumulate in stocks or make `is_empty()` disagree with `to_json()`.
+fn remove_empty_containers(doc: &mut Document) {
+    let names: Vec<String> = doc.sections().map(|(n, _)| n.to_string()).collect();
+    for name in names {
+        let Some(Value::Object(map)) = doc.section_mut(&name) else { continue };
+        if shape(&name) == Some(Shape::NestedBlock) {
+            map.retain(|_, v| v.as_object().is_some_and(|m| !m.is_empty()));
+        }
+        if map.is_empty() {
+            doc.remove_section(&name);
+        }
     }
 }
 
@@ -256,6 +290,11 @@ fn check_block(path: &EntryPath, entry: Value, not_after: i64) -> Result<Option<
     if !valid_block_key(path) {
         return Err(Reason::Invalid("invalid key"));
     }
+    // The MCP agent is never allowed to set or clear conversation titles
+    // (`synchronisation-configuration.md`, section 7, "Titres de conversation").
+    if path.section == section::THREAD_TITLES && map.get("by").and_then(Value::as_str) == Some("mcp") {
+        return Err(Reason::Invalid("invalid source"));
+    }
     let value = map.get("value").ok_or(Reason::Invalid("no value"))?;
     if value.is_null() {
         return Ok(Some(entry));
@@ -273,7 +312,7 @@ fn check_block(path: &EntryPath, entry: Value, not_after: i64) -> Result<Option<
         section::THREAD_TITLES => v
             .get("title")
             .and_then(Value::as_str)
-            .is_some_and(|t| nm_api::thread_title(t).ok().flatten().as_deref() == Some(t)),
+            .is_some_and(|t| !t.chars().any(char::is_control) && nm_api::thread_title(t).ok().flatten().as_deref() == Some(t)),
         _ => true,
     };
     if ok { Ok(Some(entry)) } else { Err(Reason::Invalid("invalid value")) }
@@ -299,7 +338,10 @@ fn valid_block_key(path: &EntryPath) -> bool {
 }
 
 /// A domain as the screening accepts one (`nm-store`, `screening.rs`,
-/// `set_domain_screening`).
+/// `set_domain_screening`), plus UTS 46 IDNA checks: broken punycode
+/// (`xn--…` left undecoded) and invisible format characters (`Cf`, e.g.
+/// zero-width spaces) are rejected so they cannot bypass normalization or
+/// public-domain refusal.
 pub fn valid_domain(d: &str) -> bool {
     !d.is_empty()
         && d.len() <= 253
@@ -307,14 +349,33 @@ pub fn valid_domain(d: &str) -> bool {
         && !d.starts_with('.')
         && !d.ends_with('.')
         && !d.contains("..")
-        && !d.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '%' | '_' | '@'))
+        && !d.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(
+                    c,
+                    '%' | '_'
+                        | '@'
+                        | '\u{00AD}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{FEFF}'
+                )
+        })
+        && !d.split('.').any(|label| label.is_empty() || label.starts_with("xn--"))
+        && idna::domain_to_unicode(d).1.is_ok()
+        && idna::domain_to_ascii(d).is_ok()
 }
 
-/// An address: a local part without spaces, a valid domain.
+/// An address: a local part without spaces, controls or `@`, and a valid domain.
 pub fn valid_address(a: &str) -> bool {
     match a.rsplit_once('@') {
         Some((local, d)) => {
-            !local.is_empty() && a.len() <= 320 && !local.chars().any(|c| c.is_whitespace() || c.is_control()) && valid_domain(d)
+            !local.is_empty()
+                && a.len() <= 320
+                && !local.chars().any(|c| c.is_whitespace() || c.is_control() || c == '@')
+                && valid_domain(d)
         }
         None => false,
     }
@@ -327,9 +388,9 @@ fn valid_keyword(k: &str) -> bool {
     !k.is_empty() && k.len() <= 200 && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// `g_` and 16 hexadecimal digits (`groupes.md`, section 3).
+/// `g_` and 16 lowercase hexadecimal digits (`groupes.md`, section 3).
 fn valid_group_key(k: &str) -> bool {
-    k.strip_prefix("g_").is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+    k.strip_prefix("g_").is_some_and(|h| h.len() == 16 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 /// The name of a tag or a group: 1 to 64 characters, trimmed, one line.
@@ -471,5 +532,57 @@ mod tests {
         let out = refuse(&mut doc);
         assert_eq!(reasons(&out), ["domains/mail.orange.fr: rule on a public domain"]);
         assert_eq!(doc.entry_count(), 1);
+    }
+
+    #[test]
+    fn invalid_colliding_key_does_not_overwrite_a_valid_entry() {
+        let (doc, out) = checked(&format!(
+            r#"{{"addresses":{{
+                "info@banque.example":{{"screening":"newsletter","screening_at":100,"screening_by":"app"}},
+                "Info@Banque.Example":{{"screening":"banned","screening_at":{},"screening_by":"app"}},
+                "INFO@Banque.Example":{{"screening":"banned","screening_at":200,"screening_by":"core"}}}}}}"#,
+            NOW + 10_000
+        ));
+        let e = doc.entry(&EntryPath::new(section::ADDRESSES, "info@banque.example")).unwrap();
+        assert_eq!(e["screening"], "newsletter");
+        assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn broken_punycode_invisible_chars_and_malformed_addresses_are_refused() {
+        let (doc, out) = checked(
+            r#"{"domains":{
+                "xn---.example":{"screening":"banned","screening_at":10,"screening_by":"app"},
+                "xn--caf-dma.xn---.example":{"screening":"banned","screening_at":10,"screening_by":"app"},
+                "gmail.com\u200e":{"screening":"banned","screening_at":10,"screening_by":"app"},
+                "gmail.com\u200d":{"screening":"banned","screening_at":10,"screening_by":"app"},
+                "banque.example..":{"screening":"banned","screening_at":10,"screening_by":"app"}},
+               "addresses":{
+                "user@@banque.example":{"screening":"banned","screening_at":10,"screening_by":"app"},
+                "user@ banque.example":{"screening":"banned","screening_at":10,"screening_by":"app"}},
+               "groups":{
+                "g_3FA9C2D41B0E7A55":{"value":{"name":"VIP"},"at":10,"by":"app"}},
+               "thread_titles":{
+                "a@x.example":{"value":{"title":"ok"},"at":10,"by":"mcp"},
+                "b@x.example":{"value":{"title":"bad\tcontrol"},"at":10,"by":"app"}}}"#,
+        );
+        assert!(doc.is_empty(), "{}", doc.to_json());
+        assert_eq!(doc.to_json(), "{}");
+        assert_eq!(out.len(), 10, "{out:?}");
+
+        // UTS 46 maps U+200B (zero-width space) away, so `gmail.com\u200b`
+        // normalizes to `gmail.com` and is then caught by `refuse`.
+        let (mut doc, out) = checked(r#"{"domains":{"gmail.com\u200b":{"screening":"banned","screening_at":10,"screening_by":"app"}}}"#);
+        assert!(out.is_empty());
+        assert_eq!(reasons(&refuse(&mut doc)), ["domains/gmail.com: rule on a public domain"]);
+        assert!(doc.is_empty());
+    }
+
+    #[test]
+    fn empty_sections_and_empty_member_groups_are_pruned() {
+        let (doc, out) = checked(r#"{"addresses":{},"tags":{},"group_members":{"g_0000000000000001":{}}}"#);
+        assert!(out.is_empty());
+        assert!(doc.is_empty());
+        assert_eq!(doc.to_json(), "{}");
     }
 }

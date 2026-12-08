@@ -597,3 +597,197 @@ fn the_history_keeps_the_changes_of_one_author() {
     let (groups, _) = e.s.list_history_groups(None, 50, &HistoryGroupQuery { authors: vec!["carol".into()], ..Default::default() }).unwrap();
     assert_eq!(groups.len(), 1);
 }
+
+#[test]
+fn pre_v26_titled_thread_with_null_source_enables_and_compares() {
+    let mut e = env();
+    let msg = e.deliver(&mail("t1@a.example", "Alice <alice@a.example>", "Hello", ""));
+    let t = e.thread_of(msg);
+    // Simulate a thread titled before v26 (`custom_subject_by` still NULL).
+    e.s.conn()
+        .execute(
+            "UPDATE thread SET custom_subject = 'Old title', custom_subject_norm = 'old title',
+                               custom_subject_key = 't1@a.example', date_custom_subject_modified = ?2,
+                               custom_subject_by = NULL
+              WHERE id = ?1",
+            rusqlite::params![t, PAST],
+        )
+        .unwrap();
+    e.s.config_sync_enable(e.acc).unwrap();
+    let out = e.s.config_sync_outgoing(e.acc).unwrap();
+    assert_eq!(out.document.entry(&EntryPath::new(section::THREAD_TITLES, "t1@a.example")).unwrap()["value"]["title"], "Old title");
+    let c = e.s.config_sync_compare(e.acc, &Document::new()).unwrap();
+    assert_eq!(c.local_entries, 1);
+}
+
+#[test]
+fn received_tag_reusing_locally_deleted_tag_name_succeeds() {
+    let mut e = env();
+    e.s.config_sync_enable(e.acc).unwrap();
+    let thread = e.thread_of(1);
+    e.s.tag_thread(thread, "Urgent", false, Source::App).unwrap();
+    e.s.delete_tag("Urgent", Source::App).unwrap();
+
+    // Another Mac created a tag with a different keyword but the same name.
+    let mut doc = Document::new();
+    doc.set_block(&EntryPath::new(section::TAGS, "other_kw"), Some(json!({"name": "Urgent", "color": "#ff0000"})), PAST + 100, "app", Some("bob"));
+    let applied = e.apply(&doc);
+    assert_eq!(applied.applied, 1);
+    let active: Vec<String> = e
+        .s
+        .conn()
+        .prepare("SELECT keyword || ':' || name FROM tag WHERE account_id = ?1 AND date_deleted IS NULL")
+        .unwrap()
+        .query_map([e.acc], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(active, ["other_kw:Urgent"]);
+}
+
+#[test]
+fn older_title_under_second_key_does_not_overwrite_newer_title() {
+    let mut e = env();
+    e.s.config_sync_enable(e.acc).unwrap();
+    let m1 = e.deliver(&mail("k1@a.example", "Alice <alice@a.example>", "Hello", ""));
+    let m2 = e.deliver(&mail("k2@a.example", "Bob <bob@a.example>", "Re: Hello", "k1@a.example"));
+    let t = e.thread_of(m1);
+    assert_eq!(t, e.thread_of(m2));
+    // Title set under k1 at PAST + 200.
+    let mut newer = Document::new();
+    newer.set_block(&EntryPath::new(section::THREAD_TITLES, "k1@a.example"), Some(json!({"title": "Newer"})), PAST + 200, "app", Some("alice"));
+    e.apply(&newer);
+
+    // An older title arrives for the same thread under k2 at PAST + 100.
+    let mut older = Document::new();
+    older.set_block(&EntryPath::new(section::THREAD_TITLES, "k2@a.example"), Some(json!({"title": "Older"})), PAST + 100, "app", Some("bob"));
+    let applied = e.apply(&older);
+    assert_eq!(applied.applied, 0);
+    let title: (Option<String>, Option<String>) = e
+        .s
+        .conn()
+        .query_row("SELECT custom_subject, custom_subject_key FROM thread WHERE id = ?1", [t], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(title, (Some("Newer".into()), Some("k1@a.example".into())));
+
+    // Server has both keys (as after a merge): `verify` reports zero differences.
+    let mut server = newer.clone();
+    nm_sync::merge::merge(&mut server, &older);
+    let compared = e.s.config_sync_compare(e.acc, &server).unwrap();
+    assert!(compared.differences.is_empty(), "{:?}", compared.differences);
+}
+
+#[test]
+fn folder_role_tombstones_protection_and_pending_refusal_work() {
+    let mut e = env();
+    e.s.config_sync_enable(e.acc).unwrap();
+    e.s.config_sync_folder(e.acc, "nicemailer-sync", Some("/")).unwrap();
+
+    // A peer trying to assign a workflow role to `nicemailer-sync` is ignored.
+    let mut hijack = Document::new();
+    hijack.set_block(&EntryPath::new(section::FOLDER_ROLES, "archive"), Some(json!({"path": "nicemailer-sync"})), PAST + 100, "app", Some("bob"));
+    assert_eq!(e.apply(&hijack).applied, 0);
+    assert_eq!(e.s.config_sync_folder_path(e.acc).unwrap().as_deref(), Some("nicemailer-sync"));
+
+    // Receiving a cleared folder role tombstone remembers its date, prevents
+    // older updates from resurrecting it, matches `compare`, and can be reverted.
+    let mut set_role = Document::new();
+    set_role.set_block(&EntryPath::new(section::FOLDER_ROLES, "archive"), Some(json!({"path": "archive"})), PAST + 10, "app", Some("bob"));
+    e.apply(&set_role);
+    let mut clear_role = Document::new();
+    clear_role.set_block(&EntryPath::new(section::FOLDER_ROLES, "archive"), None, PAST + 50, "app", Some("bob"));
+    e.apply(&clear_role);
+    // Older assignment must not resurrect it.
+    let mut old_role = Document::new();
+    old_role.set_block(&EntryPath::new(section::FOLDER_ROLES, "archive"), Some(json!({"path": "archive"})), PAST + 30, "app", Some("carol"));
+    assert_eq!(e.apply(&old_role).applied, 0);
+    assert!(e.s.config_sync_compare(e.acc, &clear_role).unwrap().differences.is_empty());
+    // Reverting bob restores the archive role.
+    let (reverted, _) = e.s.revert_sync_author(e.acc, "bob", Source::App).unwrap();
+    assert_eq!(reverted, 1);
+
+    // A pending entry from a later-refused author is not applied when its target appears.
+    let mut pending = Document::new();
+    pending.set_block(&EntryPath::new(section::THREAD_TITLES, "pending@c.example"), Some(json!({"title": "Nope"})), PAST + 60, "app", Some("carol"));
+    e.apply(&pending);
+    e.s.set_sync_author_refused(e.acc, "carol", true).unwrap();
+    let msg = e.deliver(&mail("pending@c.example", "Carol <carol@c.example>", "Hi", ""));
+    let t = e.thread_of(msg);
+    let retried = e.s.apply_config_sync_pending(e.acc).unwrap();
+    assert_eq!((retried.applied, retried.refused), (0, 1));
+    let subj: Option<String> = e.s.conn().query_row("SELECT custom_subject FROM thread WHERE id = ?1", [t], |r| r.get(0)).unwrap();
+    assert_eq!(subj, None);
+}
+
+#[test]
+fn normalized_values_and_disambiguated_names_are_idempotent_and_revertible() {
+    let mut e = env();
+    e.s.config_sync_enable(e.acc).unwrap();
+    // Create a local group "VIP" so bob's group "VIP" must be disambiguated to "VIP (2)".
+    e.s.set_group_member("VIP", Some("alice@a.example"), None, false, &[ME.to_string()], Source::App).unwrap();
+    e.clear_outbox();
+
+    let mut doc = Document::new();
+    // Group omitting `position` and with `color: null`.
+    doc.set_block(&EntryPath::new(section::GROUPS, "g_1111222233334444"), Some(json!({"name": "VIP", "color": null})), PAST + 10, "app", Some("bob"));
+    // Unknown tag tombstone.
+    doc.set_block(&EntryPath::new(section::TAGS, "never_existed"), None, PAST + 10, "app", Some("bob"));
+    // `auth_policy = null`.
+    doc.set_attribute(section::ADDRESSES, "alice@a.example", "auth_policy", Value::Null, PAST + 10, "app", Some("bob"));
+
+    assert_eq!(e.apply(&doc).applied, 3);
+    // Re-applying the exact same document must be a no-op (no infinite loop).
+    assert_eq!(e.apply(&doc).applied, 0);
+    // `compare` reports zero discrepancies for bob's three entries.
+    let cmp = e.s.config_sync_compare(e.acc, &doc).unwrap();
+    assert!(cmp.differences.iter().all(|d| d.why != "not_applied"), "{:?}", cmp.differences);
+    // Reverting bob reverts all three entries cleanly.
+    let (reverted, _) = e.s.revert_sync_author(e.acc, "bob", Source::App).unwrap();
+    assert_eq!(reverted, 3);
+}
+
+#[test]
+fn per_attribute_origin_prevents_drop_and_cross_account_republication() {
+    let mut e = env();
+    // Add a second account `work` with its own INBOX holding a mail from Alice.
+    e.s.conn()
+        .execute("INSERT INTO account (config_key, kind, created_by, modified_by) VALUES ('work', 'imap', 'core', 'core')", [])
+        .unwrap();
+    let acc2 = e.s.conn().last_insert_rowid();
+    e.s.conn()
+        .execute("INSERT INTO folder (account_id, path, delimiter, role, created_by, modified_by) VALUES (?1, 'INBOX', '/', 'inbox', 'imap', 'imap')", [acc2])
+        .unwrap();
+    let inbox2: i64 = e.s.conn().query_row("SELECT id FROM folder WHERE account_id = ?1 AND role = 'inbox'", [acc2], |r| r.get(0)).unwrap();
+    let raw = mail("m2@a.example", "Alice <alice@a.example>", "Work", "");
+    let written = e.raw.write(raw.as_bytes()).unwrap();
+    let parsed = parse(raw.as_bytes());
+    let m = NewMessage {
+        account_id: acc2,
+        folder_id: inbox2,
+        uid: Some(1),
+        date_received: PAST + 50,
+        size: Some(written.size),
+        modseq: None,
+        flags: Flags::default(),
+        auth: (nm_core::AuthResult::Pass, Some("server")),
+        headers: &parsed,
+    };
+    let mut changes = Default::default();
+    let tx = e.s.transaction().unwrap();
+    e.ins.insert(&tx, &m, Some(Body { written: &written, parsed: &parsed }), &mut changes).unwrap();
+    e.ins.commit(tx, &mut changes).unwrap();
+
+    // Receive `screening` from bob on account 1.
+    e.s.config_sync_enable(e.acc).unwrap();
+    e.apply(&decision("alice@a.example", Some("newsletter"), PAST + 10, "bob"));
+    // Locally change `sender_kind` on alice (sets `address.modified_by = 'app'`).
+    let aid: i64 = e.s.conn().query_row("SELECT id FROM address WHERE addr = 'alice@a.example'", [], |r| r.get(0)).unwrap();
+    e.s.set_sender_kind(aid, Some(SenderKind::Person), Source::App).unwrap();
+    // Enable sync on account 2: `queue_own` must publish `sender_kind` (local)
+    // and NOT republish `screening` (received via `config_sync`).
+    e.s.config_sync_enable(acc2).unwrap();
+    let out2 = e.s.config_sync_outgoing(acc2).unwrap();
+    let entry = out2.document.entry(&EntryPath::new(section::ADDRESSES, "alice@a.example")).unwrap();
+    assert_eq!(entry.get("sender_kind").and_then(Value::as_str), Some("person"));
+    assert!(entry.get("screening").is_none(), "must not republish config_sync screening: {entry}");
+}

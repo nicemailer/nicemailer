@@ -10,9 +10,12 @@ extension AppModel {
     /// announces a change of an account or of its shared settings.
     func loadConfigSync() async {
         guard let core else { return }
+        configSyncGeneration += 1
+        let generation = configSyncGeneration
         // Swift note: `try?` turns a thrown error into `nil`: an older core,
         // or a fake one in the unit tests, leaves the state as it was.
         guard let r: ConfigSyncStatus = try? await core.call("config_sync_status") else { return }
+        guard generation == configSyncGeneration else { return }
         configSyncAccounts = r.accounts
     }
 

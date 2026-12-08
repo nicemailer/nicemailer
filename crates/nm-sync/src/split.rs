@@ -39,7 +39,10 @@ pub fn split(doc: &Document, max_entries: usize, max_bytes: usize) -> Result<Vec
         {
             extra += json_len(g) + 4;
         }
-        if count > 0 && (count + 1 > max_entries || bytes + extra > max_bytes) {
+        if max_entries == 0 || (count > 0 && (count + 1 > max_entries || bytes + extra > max_bytes)) {
+            if max_entries == 0 {
+                return Err(TooBig(path));
+            }
             out.push(std::mem::take(&mut piece));
             count = 0;
             bytes = 2;
@@ -61,7 +64,7 @@ pub fn split(doc: &Document, max_entries: usize, max_bytes: usize) -> Result<Vec
 
 /// The length of `s` written as a JSON string, quotes included.
 fn json_len(s: &str) -> usize {
-    serde_json::Value::String(s.to_string()).to_string().len()
+    canonical::string_len(s)
 }
 
 #[cfg(test)]

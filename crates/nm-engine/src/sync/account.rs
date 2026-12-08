@@ -756,6 +756,10 @@ async fn work_loop(w: &Shared) {
                 }
                 let error = e.to_string();
                 announced.error(w, &error);
+                if clock::now().saturating_sub(connected_at) >= pace::STABLE {
+                    backoff.reset();
+                    w.pace.lock().unwrap().stable();
+                }
                 retry_later(w, &mut backoff, error).await;
                 continue 'connect;
             }
@@ -869,6 +873,36 @@ async fn work_loop(w: &Shared) {
                         continue 'connect;
                     }
                 };
+                // Config-only wake (either `config_sync_now` or a local outbox
+                // change waking IDLE to recompute `until_due`): handle it here
+                // without running a mail pass.
+                if matches!(woken, Woken::Signal)
+                    && !w.control.stopped()
+                    && !w.control.now_pending()
+                    && !w.control.spool.load(Ordering::SeqCst)
+                    && !due(last_full, poll)
+                    && (w.control.config_now_pending() || w.control.take_config_wake())
+                    && let Some(c) = csync.as_mut()
+                {
+                    w.control.take_kick();
+                    if w.control.config_now_pending() || c.until_due(w.host.as_ref()).is_zero() {
+                        set(&w.status, "syncing", None);
+                        if let Err(e) = config_tick(w, c, &mut s, namespace.as_ref(), false).await {
+                            if matches!(e, PassError::Stopped) {
+                                return;
+                            }
+                            let error = e.to_string();
+                            announced.error(w, &error);
+                            if clock::now().saturating_sub(connected_at) >= pace::STABLE {
+                                backoff.reset();
+                                w.pace.lock().unwrap().stable();
+                            }
+                            retry_later(w, &mut backoff, error).await;
+                            continue 'connect;
+                        }
+                    }
+                    continue;
+                }
                 if matches!(woken, Woken::Timeout)
                     && !due(last_full, poll)
                     && !w.control.now_pending()
@@ -881,6 +915,10 @@ async fn work_loop(w: &Shared) {
                         }
                         let error = e.to_string();
                         announced.error(w, &error);
+                        if clock::now().saturating_sub(connected_at) >= pace::STABLE {
+                            backoff.reset();
+                            w.pace.lock().unwrap().stable();
+                        }
                         retry_later(w, &mut backoff, error).await;
                         continue 'connect;
                     }
@@ -890,11 +928,15 @@ async fn work_loop(w: &Shared) {
             };
             if w.control.stopped() {
                 // What waits in the outbox leaves before the core stops
-                // (`synchronisation-configuration.md`, section 7).
-                if let Some(c) = csync.as_mut() {
-                    c.flush(&mut s, w.host.as_ref(), namespace.as_ref()).await;
+                // (`synchronisation-configuration.md`, section 7), only on
+                // core shutdown (`flush_on_stop`), not when disabling sync.
+                let clean = match csync.as_mut() {
+                    Some(c) if w.control.flush_on_stop() => c.flush(&mut s, w.host.as_ref(), namespace.as_ref()).await,
+                    _ => true,
+                };
+                if clean {
+                    s.logout().await;
                 }
-                s.logout().await;
                 return;
             }
             full = match woken {
@@ -933,10 +975,19 @@ async fn config_tick(w: &Shared, c: &mut ConfigSync, s: &mut Session, namespace:
     let force = w.control.take_config_now();
     match c.tick(s, w.host.as_ref(), namespace, force, after_pass).await {
         Ok(()) => Ok(()),
-        Err(PassError::Imap(e)) if e.is_fatal() => Err(PassError::Imap(e)),
+        Err(PassError::Imap(e)) if e.is_fatal() => {
+            if force {
+                w.control.restore_config_now();
+            }
+            Err(PassError::Imap(e))
+        }
         Err(PassError::Stopped) => Err(PassError::Stopped),
         Err(e) => {
             eprintln!("config sync {}: {e}", w.spec.key);
+            c.note_error();
+            if force {
+                w.control.restore_config_now();
+            }
             Ok(())
         }
     }

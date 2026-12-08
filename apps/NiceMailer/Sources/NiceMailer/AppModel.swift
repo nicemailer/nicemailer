@@ -288,6 +288,9 @@ final class AppModel {
     /// The accounts that share their settings with other Macs, as
     /// `config_sync_status` last gave them (`AppModel+ConfigSync.swift`).
     var configSyncAccounts: [AccountConfigSync] = []
+    /// Monotonic counter guarding `loadConfigSync()` against out-of-order
+    /// responses when several events overlap.
+    @ObservationIgnored var configSyncGeneration = 0
     /// Other Macs never seen before on an account, said in the status bar
     /// until the user opens the account's settings.
     var syncAuthorAlerts: [SyncAuthorAlert] = []
@@ -1248,6 +1251,9 @@ final class AppModel {
         virtual = .everything
         selectedFolderId = nil
         lastEvent = nil
+        syncAuthorAlerts = []
+        configSyncAccounts = []
+        configSyncGeneration += 1
         if CoreAgent.register() == .enabled {
             CoreAgent.kickstart(restart: true)
             await connect()

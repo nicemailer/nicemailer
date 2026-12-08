@@ -980,6 +980,7 @@ fn runs_in_parallel(method: &str) -> bool {
             | method::SUGGEST_RECIPIENTS
             | method::LIST_SENDERS
             | method::SYNC_STATUS
+            | method::CONFIG_SYNC_STATUS
             | method::CONFIG_STATUS
             | method::KEYMAP_GET
             | method::THEME_GET
@@ -1372,19 +1373,38 @@ pub(crate) async fn with_store<T: Send + 'static>(
     core: &Arc<Core>,
     f: impl FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
 ) -> Result<T, RpcError> {
-    let core = core.clone();
+    let core2 = core.clone();
     let asked = Instant::now();
-    let (result, waited) = tokio::task::spawn_blocking(move || {
-        let mut store = core.lock_store("request");
+    let (result, outbox_changed, waited) = tokio::task::spawn_blocking(move || {
+        let mut store = core2.lock_store("request");
         // From the call to the lock: a blocking thread, then the lock.
         let waited = asked.elapsed();
-        (f(&mut store), waited)
+        let outbox = |st: &Store| -> (i64, i64) {
+            st.conn()
+                .prepare_cached("SELECT count(*), coalesce(max(date_modified), 0) FROM config_sync_outbox")
+                .and_then(|mut s| s.query_row([], |r| Ok((r.get(0)?, r.get(1)?))))
+                .unwrap_or((0, 0))
+        };
+        let before = outbox(&store);
+        let r = f(&mut store);
+        let changed = if r.is_ok() {
+            let after = outbox(&store);
+            after.0 > 0 && after != before
+        } else {
+            false
+        };
+        (r, changed, waited)
     })
     .await
     // Two layers of errors: the first `map_err` handles a failure of the
     // blocking task itself (a panic), the second converts a store error.
     .map_err(|e| RpcError::internal(e))?;
     add_db_wait(waited);
+    if outbox_changed
+        && let Some(syncer) = core.syncer.get()
+    {
+        syncer.wake_config_sync();
+    }
     result.map_err(store_error)
 }
 

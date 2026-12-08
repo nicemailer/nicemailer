@@ -103,18 +103,22 @@ impl Store {
             if before == after {
                 continue;
             }
+            let mut prev_role_date = 0i64;
             if let Some(role) = &after {
-                // One folder per role: whoever had it loses it.
-                let others: Vec<i64> = tx
-                    .prepare("SELECT id FROM folder WHERE account_id = ?1 AND role = ?2 AND id <> ?3")?
-                    .query_map(params![account_id, role, id], |r| r.get(0))?
+                // One folder per role: whoever had it loses it. Remember its
+                // previous date so moving a role beats a clock-ahead date
+                // (`synchronisation-configuration.md`, section 5, "Dates").
+                let others: Vec<(i64, i64)> = tx
+                    .prepare("SELECT id, coalesce(date_role_modified, 0) FROM folder WHERE account_id = ?1 AND role = ?2 AND id <> ?3")?
+                    .query_map(params![account_id, role, id], |r| Ok((r.get(0)?, r.get(1)?)))?
                     .collect::<std::result::Result<_, _>>()?;
-                for o in others {
-                    set_role(&tx, o, None, Some(role), source)?;
+                for (o, d) in others {
+                    prev_role_date = prev_role_date.max(d);
+                    set_role(&tx, o, None, Some(role), source, 0)?;
                     changes.folders.insert(o);
                 }
             }
-            set_role(&tx, id, after.as_deref(), before.as_deref(), source)?;
+            set_role(&tx, id, after.as_deref(), before.as_deref(), source, prev_role_date)?;
             changes.folders.insert(id);
         }
         tx.commit()?;
@@ -382,15 +386,22 @@ impl Store {
 /// recomputed in the same transaction. At the creation of an account the
 /// folders are still empty; a role changed later, by the synchronized
 /// configuration, may recompute a whole folder, once.
-fn set_role(tx: &rusqlite::Transaction, folder: i64, role: Option<&str>, before: Option<&str>, source: Source) -> Result<()> {
+fn set_role(
+    tx: &rusqlite::Transaction,
+    folder: i64,
+    role: Option<&str>,
+    before: Option<&str>,
+    source: Source,
+    prev_role_date: i64,
+) -> Result<()> {
     tx.execute(
         // `max(now, previous + 1)`: a change made here always wins over what
         // this Mac knew, even a date set ahead by another Mac's clock
         // (`synchronisation-configuration.md`, section 5, "Dates").
         "UPDATE folder SET role = ?2,
-                date_role_modified = CASE WHEN ?3 = 'core' THEN 0 ELSE max(unixepoch(), coalesce(date_role_modified, 0) + 1) END,
+                date_role_modified = CASE WHEN ?3 = 'core' THEN 0 ELSE max(unixepoch(), coalesce(date_role_modified, 0) + 1, ?4 + 1) END,
                 date_modified = unixepoch(), modified_by = ?3 WHERE id = ?1",
-        params![folder, role, source.as_str()],
+        params![folder, role, source.as_str(), prev_role_date],
     )?;
     refresh_folder_threads(tx, folder)?;
     tx.execute(

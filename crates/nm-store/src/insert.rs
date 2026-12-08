@@ -496,24 +496,53 @@ impl Inserter {
             tx.prepare_cached("UPDATE message SET thread_id = ?1 WHERE thread_id = ?2")?.execute(params![keep, other])?;
             // The private title (`thread_title.rs`): the most recent one
             // wins, with its key and its date, removals included (a title
-            // removed after the other was given stays removed). Ties go to
-            // the greater title. Every Mac gets the same result, whatever
-            // the order its mails arrived in (`synchronisation-configuration.md`,
-            // "Titres de conversation"); with "the oldest thread's", it
-            // would depend on local ids. A thread never titled (no date)
-            // takes the other's.
-            //
-            // SQL note: `(a, b) > (c, d)` compares row values in order, like
-            // a tuple; `coalesce(…, -1)` puts "never titled" below any date.
-            tx.prepare_cached(
-                "UPDATE thread SET (custom_subject, custom_subject_norm, custom_subject_key, date_custom_subject_modified, custom_subject_by) =
-                        (SELECT custom_subject, custom_subject_norm, custom_subject_key, date_custom_subject_modified, custom_subject_by
-                           FROM thread WHERE id = ?2)
-                  WHERE id = ?1
-                    AND (SELECT coalesce(date_custom_subject_modified, -1), coalesce(custom_subject, '') FROM thread WHERE id = ?2)
-                        > (coalesce(date_custom_subject_modified, -1), coalesce(custom_subject, ''))",
-            )?
-            .execute(params![keep, other])?;
+            // removed after the other was given stays removed). Ties use the
+            // same canonical JSON order as `nm_sync::merge::newer`, so every
+            // Mac gets the same result whatever order mails arrived in
+            // (`synchronisation-configuration.md`, "Titres de conversation").
+            type TitleRow = (Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>);
+            let read_title = |tid: i64| -> Result<TitleRow> {
+                Ok(tx
+                    .prepare_cached(
+                        "SELECT custom_subject, custom_subject_norm, custom_subject_key, date_custom_subject_modified, custom_subject_by
+                           FROM thread WHERE id = ?1",
+                    )?
+                    .query_row([tid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?)
+            };
+            let (keep_subj, _, _, keep_at, _) = read_title(keep)?;
+            let (other_subj, other_norm, other_key, other_at, other_by) = read_title(other)?;
+            let keep_val = keep_subj.as_deref().map_or(serde_json::Value::Null, |t| serde_json::json!({"title": t}));
+            let other_val = other_subj.as_deref().map_or(serde_json::Value::Null, |t| serde_json::json!({"title": t}));
+            if let Some(at) = other_at
+                && nm_sync::merge::newer(at, &other_val, keep_at, &keep_val)
+            {
+                // Merging two threads is not a new user edit: remember whether
+                // `other`'s key was already waiting in the outbox so the
+                // trigger does not spuriously republish an already-sent title.
+                let was_queued = match other_key.as_deref() {
+                    Some(k) => tx
+                        .prepare_cached(
+                            "SELECT EXISTS (SELECT 1 FROM config_sync_outbox
+                                             WHERE account_id = ?1 AND section = 'thread_titles' AND entry_key = ?2)",
+                        )?
+                        .query_row(params![account_id, k], |r| r.get::<_, bool>(0))?,
+                    None => false,
+                };
+                tx.prepare_cached(
+                    "UPDATE thread SET custom_subject = ?2, custom_subject_norm = ?3, custom_subject_key = ?4,
+                                       date_custom_subject_modified = ?5, custom_subject_by = ?6
+                      WHERE id = ?1",
+                )?
+                .execute(params![keep, other_subj, other_norm, other_key, other_at, other_by])?;
+                if !was_queued
+                    && let Some(k) = other_key.as_deref()
+                {
+                    tx.prepare_cached(
+                        "DELETE FROM config_sync_outbox WHERE account_id = ?1 AND section = 'thread_titles' AND entry_key = ?2",
+                    )?
+                    .execute(params![account_id, k])?;
+                }
+            }
             tx.prepare_cached("DELETE FROM thread WHERE id = ?1")?.execute([other])?;
             self.threads.remove(&other);
         }

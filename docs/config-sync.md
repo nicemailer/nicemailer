@@ -107,7 +107,7 @@ The first three are explained; the command exits with status 1 on the last two. 
 - **Adding an account** (Settings > Accounts, `+`): under "On the server", the block **Shared with other Macs**: a switch, off by default, and the name the other Macs will see. A mailbox shared already turns the switch on and locks it, says who shares it, and the folders they chose come first in the plan. Only looking (`read_only`) never shares.
 - **The page of an account**: the same switch and name (`update_account`), where the sharing stands (a problem first, else the changes waiting to leave, else up to date), and each other Mac with **Refuse** or **Accept** and **Undo its changes…**, which asks first, since the changes are undone on every Mac.
 - **A Mac never seen before** (`ConfigSyncNewAuthor`): said in the status bar ("carla now shares the settings of …"); a click opens the page of its account, which ends the alert.
-- **History** (`;h`): a change received shows the name of its Mac in the column "who"; `f` then `o` keeps the changes of the other Macs, a digit those of one of them.
+- **History** (`;h`): a change received shows the name of its Mac in the column "who"; `f` then `o` keeps the changes of all other Macs, or `f` then a digit (up to 9 authors) keeps those of one of them.
 - **`ctrl-r`**: on an account that other Macs share, the panel says the private title is seen by them too.
 
 ## Problems
@@ -133,7 +133,7 @@ The page of the account in the app says them, with what to do; `config-sync stat
 Gmail works with an app password ([accounts.md](accounts.md)), like any IMAP server, with two differences:
 
 - **Deleting.** On Gmail, deleting a message from a folder only takes its label away: the message stays in All Mail. The messages a compaction or a refused clock deletes go to the Trash folder of the account instead (the folder with the role "deleted"; the server says it is Gmail by the capability `X-GM-EXT-1`), which Gmail empties after 30 days. An account whose Trash has no role keeps the plain deletion, and the old messages stay in All Mail: a few kilobytes each, a few dozen a month.
-- **The folder** appears as a label `nicemailer-sync` in the webmail. Its messages are short mails from the user to the user, which a search of the webmail can find; NiceMailer never shows them.
+- **The folder** appears as a label `nicemailer-sync` in the webmail. Its messages are short mails from `NiceMailer <sync@nicemailer.invalid>` (with no `To` header), which a search of the webmail can find; NiceMailer never shows them.
 
 Not tried yet on a real Gmail account: the test servers are Dovecot ones (see "Tests").
 
@@ -144,7 +144,7 @@ Not tried yet on a real Gmail account: the test servers are Dovecot ones (see "T
 - **Nothing is filed by a decision received.** The Mac that took the decision moved the mail; the other Macs see the moves through the mail sync. A mail that arrived in the Quarantine of a Mac before the decision reached it stays there.
 - **Names are declared, not proven.** Anyone who can write in the mailbox can sign with any name (see "Authors").
 - **The clocks.** A Mac whose clock is ahead by more than 5 minutes sends nothing until it is set (`clock_ahead`); one that is behind dates its changes too early: a change another Mac made a little before, and that this one had not received yet, may win over it. Each Mac still dates a change after everything it has seen, so it never loses against what it showed the user.
-- **Turning it on again** sends the user's past choices in a first stock. A choice of screening on an address whose authentication policy or forced kind was changed since by another Mac is not recognized as the user's, and is not part of it: the core keeps one source per address, not one per setting. It is still applied on this Mac.
+- **Turning it on again** sends the user's past choices in a first stock, checking each address attribute's last origin in `audit_log` (and falling back to the address row's `modified_by` only if the audit log was purged past `audit.retention_days`).
 - **Undoing an author** gives back the values their changes replaced on this Mac, which may differ from what they replaced on their own.
 
 ## Diagnosing

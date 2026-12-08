@@ -84,7 +84,7 @@ enum ConfigSyncDisplay {
     static func authorProblem(_ name: String) -> String? {
         let t = name.trimmingCharacters(in: .whitespaces)
         if t.isEmpty { return L("Enter the name the other Macs will see.") }
-        if t.unicodeScalars.contains(where: { CharacterSet.newlines.contains($0) || CharacterSet.controlCharacters.contains($0) })
+        if t.unicodeScalars.contains(where: { $0.properties.generalCategory == .control || CharacterSet.newlines.contains($0) })
             || t.unicodeScalars.count > authorMaxChars {
             return L("The name %@ must be on one line, 64 characters at most", t)
         }
@@ -213,7 +213,11 @@ final class AccountSharing {
             status = nil
             return
         }
-        guard let r: ConfigSyncStatus = try? await client.call("config_sync_status", ["account": key]) else { return }
+        let requestedKey = key
+        guard let r: ConfigSyncStatus = try? await client.call("config_sync_status", ["account": requestedKey]) else { return }
+        // Re-check after awaiting: `save()` may have turned sharing off,
+        // or the account may have been renamed, while the call was in flight.
+        guard !Task.isCancelled, originalOn, key == requestedKey else { return }
         status = r.accounts.first
     }
 

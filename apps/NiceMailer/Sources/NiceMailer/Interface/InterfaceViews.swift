@@ -341,7 +341,8 @@ struct StatusMessage: Equatable {
             // A Mac never seen before shares the settings of an account
             // (`docs/config-sync.md`, "State"): its changes apply already,
             // and a click opens the account, where they can be refused.
-            return StatusMessage(text: line, tone: .accent, alertAccountKey: first.key, truncation: .middle)
+            let key = model.alertAccounts.first { $0.id == first.accountId }?.key ?? first.key
+            return StatusMessage(text: line, tone: .accent, alertAccountKey: key, truncation: .middle)
         } else if let problem = model.configProblem {
             // `config.toml` or `accounts.toml` refused (`configuration.md`,
             // section 4): the previous settings stay (or defaults at start)

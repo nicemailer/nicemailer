@@ -27,6 +27,10 @@ use crate::document::{Document, Shape, attribute_groups, entry_is_block, shape};
 /// in declaration order, like a tuple.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Rank {
+    /// Block entries (`at` present) sort above non-block entries when a
+    /// malformed unchecked unknown section mixes both shapes, keeping
+    /// `merge` associative even before `check` runs.
+    is_block: bool,
     at: i64,
     /// `false` for `null` (or missing): a tombstone loses a tie.
     present: bool,
@@ -40,9 +44,10 @@ fn text(v: Option<&Value>) -> String {
     v.and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
-fn rank(at: Option<&Value>, value: Option<&Value>, author: Option<&Value>, by: Option<&Value>, whole: String) -> Rank {
+fn rank(is_block: bool, at: Option<&Value>, value: Option<&Value>, author: Option<&Value>, by: Option<&Value>, whole: String) -> Rank {
     let value = value.unwrap_or(&Value::Null);
     Rank {
+        is_block,
         // A missing or non-integer date sorts first: such an entry is
         // refused by the checks anyway, this only keeps the order total.
         at: at.and_then(Value::as_i64).unwrap_or(i64::MIN),
@@ -57,8 +62,8 @@ fn rank(at: Option<&Value>, value: Option<&Value>, author: Option<&Value>, by: O
 fn block_rank(entry: &Value) -> Rank {
     let whole = canonical::to_string(entry);
     match entry.as_object() {
-        Some(m) => rank(m.get("at"), m.get("value"), m.get("author"), m.get("by"), whole),
-        None => rank(None, None, None, None, whole),
+        Some(m) => rank(m.contains_key("at"), m.get("at"), m.get("value"), m.get("author"), m.get("by"), whole),
+        None => rank(false, None, None, None, None, whole),
     }
 }
 
@@ -66,6 +71,7 @@ fn attribute_rank(base: &str, keys: &[(&String, &Value)]) -> Rank {
     let get = |name: String| keys.iter().find(|(k, _)| **k == name).map(|(_, v)| *v);
     let whole: Map<String, Value> = keys.iter().map(|(k, v)| ((*k).clone(), (*v).clone())).collect();
     rank(
+        false,
         get(format!("{base}_at")),
         get(base.to_string()),
         get(format!("{base}_author")),

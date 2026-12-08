@@ -25,9 +25,9 @@ fn public_domains() -> &'static HashSet<&'static str> {
     })
 }
 
-/// Whether `domain` itself is in the list (case ignored).
+/// Whether `domain` itself is in the list (case and trailing dot ignored).
 pub fn is_public_domain(domain: &str) -> bool {
-    public_domains().contains(domain.trim().to_ascii_lowercase().as_str())
+    public_domains().contains(domain.trim().trim_end_matches('.').to_ascii_lowercase().as_str())
 }
 
 /// Whether `domain` or one of its parents is in the list: `mail.orange.fr`
@@ -55,11 +55,15 @@ mod tests {
     #[test]
     fn subdomains_of_a_public_domain_are_public() {
         assert!(is_public_domain("Free.FR"));
+        assert!(is_public_domain("gmail.com."));
         assert!(is_public_domain_or_subdomain("gmail.com"));
         assert!(is_public_domain_or_subdomain("mail.orange.fr"));
         assert!(is_public_domain_or_subdomain("a.b.gmail.com."));
         assert!(!is_public_domain_or_subdomain("acme.example"));
         assert!(!is_public_domain_or_subdomain("gmail.com.example"));
+        assert!(!is_public_domain_or_subdomain("notgmail.com"));
+        assert!(!is_public_domain_or_subdomain("myorange.fr"));
+        assert!(!is_public_domain_or_subdomain(""));
         assert!(!is_public_domain_or_subdomain("com"));
     }
 }

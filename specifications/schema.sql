@@ -865,7 +865,7 @@ CREATE TABLE audit_log (
     detail       TEXT,                    -- JSON : {"before": …, "after": …, …}
     -- Version 26 : l'auteur (config_sync_author d'un autre Mac) d'une
     -- modification reçue par la synchronisation de la configuration, avec
-    -- created_by = 'config_sync' et la source distante dans detail.by.
+    -- created_by = 'config_sync' et la source distante dans detail.sync.by.
     -- NULL : une modification faite sur ce Mac.
     author       TEXT
 ) STRICT;
@@ -944,11 +944,12 @@ CREATE INDEX idx_ai_suggestion_pending ON ai_suggestion (thread_id, run_id) WHER
 -- la crée à l'activation et la supprime à la désactivation. Les triggers de
 -- la file de publication la lisent pour savoir à quels comptes publier.
 CREATE TABLE config_sync_state (
-    account_id  INTEGER PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
-    uidvalidity INTEGER,
-    applied     TEXT NOT NULL DEFAULT '[]', -- JSON : UID appliqués, encore présents
-    status      TEXT,                -- JSON : dernier STATUS vu (UIDNEXT, MESSAGES, HIGHESTMODSEQ)
-    problem     TEXT                 -- format trop récent, horloge en avance, dossier disparu
+    account_id    INTEGER PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
+    uidvalidity   INTEGER,
+    applied       TEXT NOT NULL DEFAULT '[]', -- JSON : UID appliqués, encore présents
+    status        TEXT,                -- JSON : dernier STATUS vu (UIDNEXT, MESSAGES, HIGHESTMODSEQ)
+    problem       TEXT,                -- format trop récent, horloge en avance, dossier disparu
+    cleared_roles TEXT NOT NULL DEFAULT '{}'  -- JSON : {rôle: date} des rôles retirés (pierres tombales)
 ) STRICT;
 
 -- File de publication : les entrées modifiées sur ce Mac, à publier par
@@ -1005,7 +1006,8 @@ AFTER UPDATE OF date_screening_modified ON address
 WHEN NEW.date_screening_modified IS NOT OLD.date_screening_modified AND coalesce(NEW.date_screening_modified, -1) <> 0 AND NEW.modified_by NOT IN ('core','config_sync')
 BEGIN
     INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
-    SELECT s.account_id, 'addresses', NEW.addr, 'screening', coalesce(NEW.date_screening_modified, unixepoch()), NEW.modified_by
+    SELECT s.account_id, 'addresses', NEW.addr, 'screening',
+           coalesce(NEW.date_screening_modified, max(unixepoch(), coalesce(OLD.date_screening_modified, 0) + 1)), NEW.modified_by
       FROM config_sync_state s
      WHERE (EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = NEW.id AND m.account_id = s.account_id)
               OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
@@ -1039,10 +1041,11 @@ WHEN NEW.date_screening_modified IS NOT OLD.date_screening_modified
      AND coalesce(NEW.date_screening_modified, -1) <> 0 AND NEW.modified_by NOT IN ('core','config_sync')
 BEGIN
     INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
-    SELECT s.account_id, 'domains', NEW.domain, 'screening', coalesce(NEW.date_screening_modified, unixepoch()), NEW.modified_by
+    SELECT s.account_id, 'domains', NEW.domain, 'screening',
+           coalesce(NEW.date_screening_modified, max(unixepoch(), coalesce(OLD.date_screening_modified, 0) + 1)), NEW.modified_by
       FROM config_sync_state s
      WHERE EXISTS (SELECT 1 FROM address a
-                    WHERE (a.addr LIKE '%@' || NEW.domain OR a.addr LIKE '%.' || NEW.domain)
+                    WHERE (a.addr LIKE '%@' || NEW.domain OR a.addr LIKE '%@%.' || NEW.domain)
                       AND (EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = a.id AND m.account_id = s.account_id)
               OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
                           WHERE ma.address_id = a.id AND m.account_id = s.account_id)));
@@ -1058,6 +1061,12 @@ BEGIN
     INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
     SELECT NEW.account_id, 'folder_roles', OLD.role, '', coalesce(NEW.date_role_modified, unixepoch()), NEW.modified_by
      WHERE OLD.role IS NOT NULL AND OLD.role <> 'config' AND OLD.role IS NOT NEW.role;
+    UPDATE config_sync_state
+       SET cleared_roles = json_remove(cleared_roles, '$.' || NEW.role)
+     WHERE account_id = NEW.account_id AND NEW.role IS NOT NULL AND NEW.role <> 'config';
+    UPDATE config_sync_state
+       SET cleared_roles = json_set(cleared_roles, '$.' || OLD.role, coalesce(NEW.date_role_modified, unixepoch()))
+     WHERE account_id = NEW.account_id AND OLD.role IS NOT NULL AND OLD.role <> 'config' AND OLD.role IS NOT NEW.role;
 END;
 CREATE TRIGGER config_sync_tag_insert
 AFTER INSERT ON tag
@@ -1096,9 +1105,10 @@ BEGIN
               OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
                           WHERE ma.address_id = NEW.address_id AND m.account_id = s.account_id));
     INSERT OR IGNORE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
-    SELECT s.account_id, 'groups', g.sync_key, '', g.date_modified, NEW.modified_by
+    SELECT s.account_id, 'groups', g.sync_key, '', g.date_modified, g.modified_by
       FROM config_sync_state s, contact_group g
-     WHERE g.id = NEW.group_id AND (EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = NEW.address_id AND m.account_id = s.account_id)
+     WHERE g.id = NEW.group_id AND g.modified_by NOT IN ('core','config_sync')
+       AND (EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = NEW.address_id AND m.account_id = s.account_id)
               OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
                           WHERE ma.address_id = NEW.address_id AND m.account_id = s.account_id));
 END;
@@ -1113,9 +1123,10 @@ BEGIN
               OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
                           WHERE ma.address_id = NEW.address_id AND m.account_id = s.account_id));
     INSERT OR IGNORE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)
-    SELECT s.account_id, 'groups', g.sync_key, '', g.date_modified, NEW.modified_by
+    SELECT s.account_id, 'groups', g.sync_key, '', g.date_modified, g.modified_by
       FROM config_sync_state s, contact_group g
-     WHERE g.id = NEW.group_id AND (EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = NEW.address_id AND m.account_id = s.account_id)
+     WHERE g.id = NEW.group_id AND g.modified_by NOT IN ('core','config_sync')
+       AND (EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = NEW.address_id AND m.account_id = s.account_id)
               OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
                           WHERE ma.address_id = NEW.address_id AND m.account_id = s.account_id));
 END;

@@ -568,6 +568,8 @@ fn the_configuration_sync_settings_and_author() {
         let p = refused(&format!("[config_sync]\n{key} = {bad}\n"));
         assert_eq!(p.key.as_deref(), Some(format!("config_sync.{key}").as_str()), "{key}");
     }
+    let p = refused("[config_sync]\npush_delay_secs = 120\npush_max_delay_secs = 60\n");
+    assert_eq!(p.key.as_deref(), Some("config_sync.push_max_delay_secs"));
 
     // No author: fine while the sync is off.
     let c = accounts(EXAMPLE).unwrap().config;

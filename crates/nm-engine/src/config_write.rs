@@ -240,13 +240,17 @@ pub fn set_config_sync(text: &str, key: &str, author: Option<&str>) -> Result<St
         .get_mut(key)
         .and_then(Item::as_table_like_mut)
         .ok_or_else(|| format!("{FILE} has no account {key}"))?;
-    account.insert("config_sync", Item::Value(toml_edit::Value::from(author.is_some())));
+    let set_preserving_decor = |table: &mut dyn toml_edit::TableLike, field: &str, mut val: toml_edit::Value| {
+        if let Some(old) = table.get(field).and_then(Item::as_value) {
+            *val.decor_mut() = old.decor().clone();
+        }
+        table.insert(field, Item::Value(val));
+    };
+    set_preserving_decor(account, "config_sync", toml_edit::Value::from(author.is_some()));
     if let Some(author) = author {
-        account.insert("config_sync_author", Item::Value(toml_edit::Value::from(author)));
+        set_preserving_decor(account, "config_sync_author", toml_edit::Value::from(author));
     }
-    let out = finish(doc)?;
-    config::parse("", &out).map_err(|p| format!("the file would be invalid: {p}"))?;
-    Ok(out)
+    finish(doc)
 }
 
 /// Applies any combination of display-name change, key rename and active-state

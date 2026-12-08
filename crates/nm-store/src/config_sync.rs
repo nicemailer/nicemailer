@@ -387,9 +387,66 @@ const GROUP_NAME_TAKEN: &str = "SELECT ?1 IS NOT NULL AND EXISTS (SELECT 1 FROM 
 // The local version of an entry
 // --------------------------------------------------------------------
 
+/// Canonicalizes a received or audit value to match what the database
+/// stores (`auth_policy: null` is `"auto"`, `color: null` is omitted,
+/// omitted group `position` is `0`). Keeps `merge::newer`,
+/// `config_sync_compare`, and `revert_sync_author` in agreement.
+fn normalize_value(sect: &str, attr: &str, value: &Value) -> Value {
+    match (sect, attr) {
+        (section::ADDRESSES, attribute::AUTH_POLICY) if value.is_null() => Value::from(AuthPolicy::Auto.as_str()),
+        (section::TAGS, _) if value.is_object() => {
+            label_value(text(value, "name").unwrap_or_default(), text(value, "color"), None)
+        }
+        (section::GROUPS, _) if value.is_object() => label_value(
+            text(value, "name").unwrap_or_default(),
+            text(value, "color"),
+            Some(value.get("position").and_then(Value::as_i64).unwrap_or(0)),
+        ),
+        _ => value.clone(),
+    }
+}
+
+/// Whether `existing` is the same tag or group as `incoming`, only renamed
+/// by [`free_name`] (`"Name (2)"`, `"Name (3)"`…) to avoid a collision with
+/// another local entry. Checked at equal dates so re-reading a message does
+/// not re-apply the entry in a loop.
+fn disambiguated_same(sect: &str, incoming: &Value, existing: &Value) -> bool {
+    if !matches!(sect, section::TAGS | section::GROUPS) {
+        return false;
+    }
+    let (Some(inc_name), Some(ex_name)) = (text(incoming, "name"), text(existing, "name")) else {
+        return false;
+    };
+    if text(incoming, "color") != text(existing, "color") || incoming.get("position") != existing.get("position") {
+        return false;
+    }
+    ex_name
+        .strip_prefix(&inc_name)
+        .and_then(|s| s.strip_prefix(" ("))
+        .and_then(|s| s.strip_suffix(')'))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Moves any soft-deleted tag that still occupies `name` out of the way:
+/// `tag` has `UNIQUE (account_id, name)` across deleted rows too
+/// (`library.rs`, `rename_tag`).
+fn clear_deleted_tag_name(tx: &Transaction, account: i64, name: &str) -> Result<()> {
+    tx.prepare_cached("UPDATE tag SET name = name || ' #' || id WHERE account_id = ?1 AND date_deleted IS NOT NULL AND name = ?2")?
+        .execute(params![account, name])?;
+    Ok(())
+}
+
 /// The value and date of `path` (and `attr`) in the database, in the
 /// format of the messages; `None` when the thing does not exist here.
-fn local(tx: &Transaction, account: i64, path: &EntryPath, attr: &str) -> Result<Option<Local>> {
+///
+/// When `exact_thread_key` is `false` (application and comparison), a
+/// conversation title whose key is not the thread's current
+/// `custom_subject_key` still reads the target thread's actual title and
+/// date, so an older title under another key never overwrites a newer one.
+/// When `true` (outbox send), only an exact `custom_subject_key` match
+/// counts, so a key superseded by a thread merge is dropped instead of
+/// publishing a spurious tombstone.
+fn local(tx: &Transaction, account: i64, path: &EntryPath, attr: &str, exact_thread_key: bool) -> Result<Option<Local>> {
     let key = path.key.as_str();
     Ok(match path.section.as_str() {
         section::ADDRESSES => {
@@ -411,11 +468,18 @@ fn local(tx: &Transaction, account: i64, path: &EntryPath, attr: &str) -> Result
                 .prepare_cached("SELECT path, date_role_modified FROM folder WHERE account_id = ?1 AND role = ?2")?
                 .query_row(params![account, key], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?;
-            // No folder has the role: never set, or taken away (its date is
-            // then on the folder that lost it, which we cannot tell apart).
             Some(match row {
                 Some((p, at)) => Local { at, value: json!({"path": p}) },
-                None => Local { at: None, value: Value::Null },
+                None => {
+                    // Check whether this role has a recorded tombstone date so
+                    // older updates cannot resurrect it and revert/verify match.
+                    let cleared: Option<i64> = tx
+                        .prepare_cached("SELECT json_extract(cleared_roles, '$.' || ?2) FROM config_sync_state WHERE account_id = ?1")?
+                        .query_row(params![account, key], |r| r.get(0))
+                        .optional()?
+                        .flatten();
+                    Local { at: cleared, value: Value::Null }
+                }
             })
         }
         section::TAGS => {
@@ -461,9 +525,16 @@ fn local(tx: &Transaction, account: i64, path: &EntryPath, attr: &str) -> Result
                 .optional()?;
             match row {
                 Some((title, at)) => Some(Local { at, value: title.map_or(Value::Null, |t| json!({"title": t})) }),
-                // The key belongs to no titled conversation: the one holding
-                // the keyed mail, if any, has no title yet.
-                None => thread_of_key(tx, account, key)?.map(|_| Local { at: None, value: Value::Null }),
+                None if exact_thread_key => None,
+                None => match thread_of_key(tx, account, key)? {
+                    Some(tid) => {
+                        let (title, at): (Option<String>, Option<i64>) = tx
+                            .prepare_cached("SELECT custom_subject, date_custom_subject_modified FROM thread WHERE id = ?1")?
+                            .query_row([tid], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                        Some(Local { at, value: title.map_or(Value::Null, |t| json!({"title": t})) })
+                    }
+                    None => None,
+                },
             }
         }
         _ => None,
@@ -498,19 +569,24 @@ fn write(
     changes: &mut ChangeSet,
     contacts: &mut bool,
 ) -> Result<Written> {
-    let current = local(tx, account, &c.path, &c.attribute)?;
+    let current = local(tx, account, &c.path, &c.attribute, false)?;
     let before = current.clone().unwrap_or(Local { at: None, value: Value::Null });
+    let norm_value = normalize_value(&c.path.section, &c.attribute, &c.value);
     // The date written: the received one, or for a revert a new local
     // change, `max(now, previous + 1)` (section 5, "Dates").
     let at = match when {
         When::Newer => {
-            if !merge::newer(c.at, &c.value, before.at, &before.value) {
+            if before.at == Some(c.at) && disambiguated_same(&c.path.section, &norm_value, &before.value) {
+                return Ok(Written::Skipped);
+            }
+            if !merge::newer(c.at, &norm_value, before.at, &before.value) {
                 return Ok(Written::Skipped);
             }
             c.at
         }
         When::Unchanged { at, value } => {
-            let same = before.at == Some(at) && nm_sync::canonical::to_string(&before.value) == nm_sync::canonical::to_string(value);
+            let expected = normalize_value(&c.path.section, &c.attribute, value);
+            let same = before.at == Some(at) && nm_sync::canonical::to_string(&before.value) == nm_sync::canonical::to_string(&expected);
             if !same {
                 return Ok(Written::Skipped);
             }
@@ -518,24 +594,24 @@ fn write(
         }
     };
     let src = source.as_str();
-    let sync = json!({"account": account, "section": c.path.section, "group": c.path.group, "key": c.path.key,
-                      "attribute": c.attribute, "at": at, "by": c.by, "before": before.value, "after": c.value});
+    let sync_json = |after: &Value| {
+        json!({"account": account, "section": c.path.section, "group": c.path.group, "key": c.path.key,
+               "attribute": c.attribute, "at": at, "by": c.by, "before": before.value, "after": after})
+    };
+    let sync = sync_json(&norm_value);
     let key = c.path.key.as_str();
     match c.path.section.as_str() {
         section::ADDRESSES => {
             let id = address_id(tx, key, source)?;
             let (col, date) = address_columns(&c.attribute)?;
-            // `auth_policy` is never NULL: a removed policy is `auto`.
-            let stored = match (c.attribute.as_str(), &c.value) {
-                (attribute::AUTH_POLICY, Value::Null) => Some(AuthPolicy::Auto.as_str().to_string()),
-                (_, v) => v.as_str().map(str::to_string),
-            };
+            // `auth_policy` is never NULL: `norm_value` already maps null -> "auto".
+            let stored = norm_value.as_str().map(str::to_string);
             let sql = format!("UPDATE address SET {col} = ?2, {date} = ?3, date_modified = unixepoch(), modified_by = ?4 WHERE id = ?1");
             tx.prepare_cached(&sql)?.execute(params![id, stored, at, src])?;
             if c.attribute == attribute::SENDER_KIND {
                 crate::senders::rewrite_messages(tx, id, stored.as_deref().and_then(SenderKind::parse))?;
             }
-            audit(tx, source, author, "address", id, &c.attribute, json!({"before": before.value, "after": c.value, "sync": sync}))?;
+            audit(tx, source, author, "address", id, &c.attribute, json!({"before": before.value, "after": norm_value, "sync": sync}))?;
             *contacts = true;
             forget_outbox(tx, source, None, &c.path.section, &find_address(tx, key)?.map(|a| a.1).unwrap_or_default(), &c.attribute)?;
         }
@@ -551,8 +627,8 @@ fn write(
             tx.prepare_cached(
                 "UPDATE domain SET screening_target = ?2, date_screening_modified = ?3, date_modified = unixepoch(), modified_by = ?4 WHERE id = ?1",
             )?
-            .execute(params![id, c.value.as_str(), at, src])?;
-            audit(tx, source, author, "domain", id, "screening", json!({"before": before.value, "after": c.value, "sync": sync}))?;
+            .execute(params![id, norm_value.as_str(), at, src])?;
+            audit(tx, source, author, "domain", id, "screening", json!({"before": before.value, "after": norm_value, "sync": sync}))?;
             *contacts = true;
             let stored: String = tx.query_row("SELECT domain FROM domain WHERE id = ?1", [id], |r| r.get(0))?;
             forget_outbox(tx, source, None, &c.path.section, &stored, &c.attribute)?;
@@ -562,7 +638,7 @@ fn write(
                 .prepare_cached("SELECT id FROM folder WHERE account_id = ?1 AND role = ?2")?
                 .query_row(params![account, key], |r| r.get(0))
                 .optional()?;
-            let target: Option<i64> = match text(&c.value, "path") {
+            let target: Option<i64> = match text(&norm_value, "path") {
                 Some(p) => {
                     let found = tx
                         .prepare_cached("SELECT id FROM folder WHERE account_id = ?1 AND path = ?2")?
@@ -575,6 +651,19 @@ fn write(
                 }
                 None => None,
             };
+            if let Some(t) = target {
+                // Never overwrite the sync folder (`role = 'config'`) or strip
+                // a strictly newer role already on the target folder.
+                let (had, had_at): (Option<String>, Option<i64>) = tx
+                    .prepare_cached("SELECT role, date_role_modified FROM folder WHERE id = ?1")?
+                    .query_row([t], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                if had.as_deref() == Some("config") {
+                    return Ok(Written::Skipped);
+                }
+                if had.is_some() && had.as_deref() != Some(key) && had_at.is_some_and(|d| d > at) {
+                    return Ok(Written::Skipped);
+                }
+            }
             let set = |folder: i64, role: Option<&str>| -> Result<()> {
                 tx.prepare_cached(
                     "UPDATE folder SET role = ?2, date_role_modified = ?3, date_modified = unixepoch(), modified_by = ?4 WHERE id = ?1",
@@ -595,81 +684,123 @@ fn write(
                 set(t, Some(key))?;
                 audit(tx, source, author, "folder", t, "role", json!({"before": had, "after": key, "sync": sync}))?;
                 changes.folders.insert(t);
+                tx.prepare_cached("UPDATE config_sync_state SET cleared_roles = json_remove(cleared_roles, '$.' || ?2) WHERE account_id = ?1")?
+                    .execute(params![account, key])?;
+            } else {
+                // Record the tombstone date and clear any older pending assignment
+                // so a later folder-list sync cannot resurrect this cleared role.
+                tx.prepare_cached("UPDATE config_sync_state SET cleared_roles = json_set(cleared_roles, '$.' || ?2, ?3) WHERE account_id = ?1")?
+                    .execute(params![account, key, at])?;
+                tx.prepare_cached("DELETE FROM config_sync_pending WHERE account_id = ?1 AND section = ?2 AND entry_key = ?3")?
+                    .execute(params![account, section::FOLDER_ROLES, c.path.to_string()])?;
             }
             changes.accounts.insert(account);
             forget_outbox(tx, source, Some(account), &c.path.section, key, "")?;
         }
         section::TAGS => {
-            let row: Option<(i64, String)> = tx
-                .prepare_cached("SELECT id, name FROM tag WHERE account_id = ?1 AND keyword = ?2")?
-                .query_row(params![account, key], |r| Ok((r.get(0)?, r.get(1)?)))
+            let row: Option<(i64, String, String)> = tx
+                .prepare_cached("SELECT id, name, keyword FROM tag WHERE account_id = ?1 AND keyword = ?2")?
+                .query_row(params![account, key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                 .optional()?;
-            let id = match (&row, text(&c.value, "name")) {
-                (Some((id, _)), None) => {
+            let stored_keyword = row.as_ref().map(|r| r.2.clone()).unwrap_or_else(|| key.to_string());
+            let (id, stored_after) = match (&row, text(&norm_value, "name")) {
+                (Some((id, _, _)), None) => {
                     tx.prepare_cached(
                         "UPDATE tag SET date_deleted = coalesce(date_deleted, unixepoch()), date_modified = ?2, modified_by = ?3 WHERE id = ?1",
                     )?
                     .execute(params![id, at, src])?;
-                    Some(*id)
+                    (Some(*id), Value::Null)
                 }
-                (Some((id, _)), Some(name)) => {
+                (Some((id, _, _)), Some(name)) => {
                     let name = free_name(tx, TAG_NAME_TAKEN, account, &name, Some(*id))?;
+                    clear_deleted_tag_name(tx, account, &name)?;
+                    let color = text(&norm_value, "color");
                     tx.prepare_cached(
                         "UPDATE tag SET name = ?2, color = ?3, date_deleted = NULL, date_modified = ?4, modified_by = ?5 WHERE id = ?1",
                     )?
-                    .execute(params![id, name, text(&c.value, "color"), at, src])?;
-                    Some(*id)
+                    .execute(params![id, name, color, at, src])?;
+                    (Some(*id), label_value(name, color, None))
                 }
                 (None, Some(name)) => {
                     let name = free_name(tx, TAG_NAME_TAKEN, account, &name, None)?;
+                    clear_deleted_tag_name(tx, account, &name)?;
+                    let color = text(&norm_value, "color");
                     tx.prepare_cached(
                         "INSERT INTO tag (account_id, name, keyword, color, date_modified, created_by, modified_by)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
                     )?
-                    .execute(params![account, name, key, text(&c.value, "color"), at, src])?;
-                    Some(tx.last_insert_rowid())
+                    .execute(params![account, name, key, color, at, src])?;
+                    (Some(tx.last_insert_rowid()), label_value(name, color, None))
                 }
-                // A tag removed elsewhere that never existed here.
-                (None, None) => None,
+                // A tag removed elsewhere that never existed here: store a
+                // deleted tombstone row so older updates cannot resurrect it
+                // and `config_sync_compare` matches.
+                (None, None) => {
+                    let placeholder = format!("{key} (deleted)");
+                    clear_deleted_tag_name(tx, account, &placeholder)?;
+                    let placeholder = free_name(tx, TAG_NAME_TAKEN, account, &placeholder, None)?;
+                    tx.prepare_cached(
+                        "INSERT INTO tag (account_id, name, keyword, date_deleted, date_modified, created_by, modified_by)
+                         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?5)",
+                    )?
+                    .execute(params![account, placeholder, key, at, src])?;
+                    (Some(tx.last_insert_rowid()), Value::Null)
+                }
             };
             if let Some(id) = id {
-                audit(tx, source, author, "tag", id, "update", json!({"before": before.value, "after": c.value, "sync": sync}))?;
+                let sync = sync_json(&stored_after);
+                audit(tx, source, author, "tag", id, "update", json!({"before": before.value, "after": stored_after, "sync": sync}))?;
             }
             changes.accounts.insert(account);
-            forget_outbox(tx, source, Some(account), &c.path.section, key, "")?;
+            forget_outbox(tx, source, Some(account), &c.path.section, &stored_keyword, "")?;
         }
         section::GROUPS => {
             let id = group_id(tx, key)?;
-            let id = match (id, text(&c.value, "name")) {
+            let (id, stored_after) = match (id, text(&norm_value, "name")) {
                 (Some(id), None) => {
                     tx.prepare_cached(
                         "UPDATE contact_group SET date_deleted = coalesce(date_deleted, unixepoch()), date_modified = ?2, modified_by = ?3 WHERE id = ?1",
                     )?
                     .execute(params![id, at, src])?;
-                    Some(id)
+                    (Some(id), Value::Null)
                 }
                 (Some(id), Some(name)) => {
                     let name = free_name(tx, GROUP_NAME_TAKEN, account, &name, Some(id))?;
+                    let color = text(&norm_value, "color");
+                    let pos = norm_value["position"].as_i64().unwrap_or(0);
                     tx.prepare_cached(
                         "UPDATE contact_group SET name = ?2, color = ?3, position = ?4, date_deleted = NULL, date_modified = ?5, modified_by = ?6
                           WHERE id = ?1",
                     )?
-                    .execute(params![id, name, text(&c.value, "color"), c.value["position"].as_i64().unwrap_or(0), at, src])?;
-                    Some(id)
+                    .execute(params![id, name, color, pos, at, src])?;
+                    (Some(id), label_value(name, color, Some(pos)))
                 }
                 (None, Some(name)) => {
                     let name = free_name(tx, GROUP_NAME_TAKEN, account, &name, None)?;
+                    let color = text(&norm_value, "color");
+                    let pos = norm_value["position"].as_i64().unwrap_or(0);
                     tx.prepare_cached(
                         "INSERT INTO contact_group (sync_key, name, color, position, date_modified, created_by, modified_by)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
                     )?
-                    .execute(params![key, name, text(&c.value, "color"), c.value["position"].as_i64().unwrap_or(0), at, src])?;
-                    Some(tx.last_insert_rowid())
+                    .execute(params![key, name, color, pos, at, src])?;
+                    (Some(tx.last_insert_rowid()), label_value(name, color, Some(pos)))
                 }
-                (None, None) => None,
+                // A group removed elsewhere that never existed here: store a
+                // deleted tombstone row so older updates cannot resurrect it
+                // and member tombstones do not stay stuck in pending.
+                (None, None) => {
+                    tx.prepare_cached(
+                        "INSERT INTO contact_group (sync_key, name, position, date_deleted, date_modified, created_by, modified_by)
+                         VALUES (?1, ?1, 0, ?2, ?2, ?3, ?3)",
+                    )?
+                    .execute(params![key, at, src])?;
+                    (Some(tx.last_insert_rowid()), Value::Null)
+                }
             };
             if let Some(id) = id {
-                audit(tx, source, author, "contact_group", id, "update", json!({"before": before.value, "after": c.value, "sync": sync}))?;
+                let sync = sync_json(&stored_after);
+                audit(tx, source, author, "contact_group", id, "update", json!({"before": before.value, "after": stored_after, "sync": sync}))?;
             }
             *contacts = true;
             forget_outbox(tx, source, None, &c.path.section, key, "")?;
@@ -926,7 +1057,7 @@ impl Store {
         let mut out = Outgoing::default();
         for (sect, key, attr, date, by) in rows {
             let path = path_of(&sect, &key);
-            let current = local(&tx, account, &path, &attr)?;
+            let current = local(&tx, account, &path, &attr, true)?;
             // A first decision undone has no date: its tombstone takes the
             // date of the undo, recorded in the outbox.
             let at = current.as_ref().map(|l| l.at.unwrap_or(date));
@@ -1008,6 +1139,10 @@ impl Store {
     /// conversation arrived). The table is tiny; each entry is one lookup.
     pub fn apply_config_sync_pending(&mut self, account: i64) -> Result<Applied> {
         let tx = self.transaction()?;
+        let refused: BTreeSet<String> = tx
+            .prepare_cached("SELECT name FROM sync_author WHERE account_id = ?1 AND date_refused IS NOT NULL")?
+            .query_map([account], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
         let rows: Vec<(String, String, String)> = tx
             .prepare_cached("SELECT section, entry_key, entry FROM config_sync_pending WHERE account_id = ?1")?
             .query_map([account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -1016,6 +1151,10 @@ impl Store {
         for (sect, key, entry) in rows {
             tx.execute("DELETE FROM config_sync_pending WHERE account_id = ?1 AND section = ?2 AND entry_key = ?3", params![account, sect, key])?;
             let Some(c) = serde_json::from_str(&entry).ok().as_ref().and_then(Change::from_json) else { continue };
+            if c.author.as_ref().is_some_and(|a| refused.contains(a)) {
+                out.refused += 1;
+                continue;
+            }
             apply_one(&tx, account, &c, &mut out)?;
         }
         tx.commit()?;
@@ -1066,12 +1205,22 @@ impl Store {
             }
             out.server_entries += 1;
             on_server.insert((c.path.clone(), c.attribute.clone()));
-            let here = local(&tx, account, &c.path, &c.attribute)?;
+            let here = local(&tx, account, &c.path, &c.attribute, false)?;
             let (value, at) = here.map_or((Value::Null, None), |l| (l.value, l.at));
-            if at == Some(c.at) && value == c.value {
+            let server_val = normalize_value(&c.path.section, &c.attribute, &c.value);
+            if at == Some(c.at) && (value == server_val || disambiguated_same(&c.path.section, &server_val, &value)) {
                 continue;
             }
-            let why = if merge::newer(c.at, &c.value, at, &value) {
+            // A superseded thread-title key from a merged conversation stays in
+            // the stock with no effect (`synchronisation-configuration.md`,
+            // section 7, "Fusion de deux conversations titrées").
+            if c.path.section == section::THREAD_TITLES
+                && !merge::newer(c.at, &server_val, at, &value)
+                && local(&tx, account, &c.path, &c.attribute, true)?.is_none()
+            {
+                continue;
+            }
+            let why = if merge::newer(c.at, &server_val, at, &value) {
                 if c.author.as_ref().is_some_and(|a| refused.contains(a)) {
                     "refused"
                 } else if pending.contains(&(c.path.section.clone(), c.path.to_string())) {
@@ -1091,7 +1240,7 @@ impl Store {
         queue_own(&tx, account)?;
         for (sect, key, attr, date) in outbox_rows(&tx)? {
             let path = path_of(&sect, &key);
-            let Some(l) = local(&tx, account, &path, &attr)? else { continue };
+            let Some(l) = local(&tx, account, &path, &attr, true)? else { continue };
             // A first decision undone: its tombstone's date is the outbox's.
             let at = l.at.unwrap_or(date);
             if at <= 0 {
@@ -1131,16 +1280,27 @@ impl Store {
     /// author was known.
     pub fn set_sync_author_refused(&mut self, account: i64, name: &str, refused: bool) -> Result<bool> {
         let tx = self.transaction()?;
-        let n = tx.execute(
-            "UPDATE sync_author SET date_refused = CASE WHEN ?3 THEN coalesce(date_refused, unixepoch()) END
-              WHERE account_id = ?1 AND name = ?2",
-            params![account, name, refused],
-        )?;
-        if n > 0 && !refused {
-            tx.execute("UPDATE config_sync_state SET applied = '[]' WHERE account_id = ?1", [account])?;
+        let was_refused: Option<bool> = tx
+            .prepare_cached("SELECT date_refused IS NOT NULL FROM sync_author WHERE account_id = ?1 AND name = ?2")?
+            .query_row(params![account, name], |r| r.get(0))
+            .optional()?;
+        let Some(was_refused) = was_refused else {
+            return Ok(false);
+        };
+        if was_refused != refused {
+            tx.execute(
+                "UPDATE sync_author SET date_refused = CASE WHEN ?3 THEN coalesce(date_refused, unixepoch()) END
+                  WHERE account_id = ?1 AND name = ?2",
+                params![account, name, refused],
+            )?;
+            if !refused {
+                // Clear both `applied` and `status` so the next read goes over
+                // the whole folder even if an immediate forced read fails.
+                tx.execute("UPDATE config_sync_state SET applied = '[]', status = NULL WHERE account_id = ?1", [account])?;
+            }
         }
         tx.commit()?;
-        Ok(n > 0)
+        Ok(true)
     }
 
     /// "Annuler ses décisions" (section 8): for each entry the author last
@@ -1203,10 +1363,18 @@ fn queue_own(tx: &Transaction, account: i64) -> Result<()> {
         (attribute::AUTH_POLICY, "date_auth_policy_modified"),
         (attribute::SENDER_KIND, "date_sender_kind_modified"),
     ] {
+        // `address.modified_by` is shared by three attributes plus `name`:
+        // prefer the latest `audit_log` row of this specific attribute when
+        // present, falling back to `a.modified_by` if the log was pruned.
+        let origin = format!(
+            "coalesce((SELECT al.created_by FROM audit_log al
+                        WHERE al.entity = 'address' AND al.entity_id = a.id AND al.action = '{attr}'
+                        ORDER BY al.id DESC LIMIT 1), a.modified_by)"
+        );
         tx.execute(
             &format!(
-                "{insert} SELECT ?1, 'addresses', a.addr, '{attr}', a.{col}, a.modified_by FROM address a
-                  WHERE a.{col} > 0 AND a.modified_by {local} AND {}",
+                "{insert} SELECT ?1, 'addresses', a.addr, '{attr}', a.{col}, {origin} FROM address a
+                  WHERE a.{col} > 0 AND {origin} {local} AND {}",
                 seen("a.id")
             ),
             [account],
@@ -1216,7 +1384,7 @@ fn queue_own(tx: &Transaction, account: i64) -> Result<()> {
         &format!(
             "{insert} SELECT ?1, 'domains', d.domain, 'screening', d.date_screening_modified, d.modified_by FROM domain d
               WHERE d.date_screening_modified > 0 AND d.modified_by {local}
-                AND EXISTS (SELECT 1 FROM address a WHERE (a.addr LIKE '%@' || d.domain OR a.addr LIKE '%.' || d.domain) AND {})",
+                AND EXISTS (SELECT 1 FROM address a WHERE (a.addr LIKE '%@' || d.domain OR a.addr LIKE '%@%.' || d.domain) AND {})",
             seen("a.id")
         ),
         [account],
@@ -1252,7 +1420,7 @@ fn queue_own(tx: &Transaction, account: i64) -> Result<()> {
     )?;
     tx.execute(
         &format!(
-            "{insert} SELECT ?1, 'thread_titles', custom_subject_key, '', date_custom_subject_modified, custom_subject_by FROM thread
+            "{insert} SELECT ?1, 'thread_titles', custom_subject_key, '', date_custom_subject_modified, coalesce(custom_subject_by, 'app') FROM thread
               WHERE account_id = ?1 AND custom_subject_key IS NOT NULL AND date_custom_subject_modified > 0
                 AND coalesce(custom_subject_by, 'app') {local}"
         ),
@@ -1288,8 +1456,8 @@ fn apply_one(tx: &Transaction, account: i64, c: &Change, out: &mut Applied) -> R
             if !older {
                 tx.prepare_cached("INSERT OR REPLACE INTO config_sync_pending (account_id, section, entry_key, entry) VALUES (?1, ?2, ?3, ?4)")?
                     .execute(params![account, c.path.section, c.path.to_string(), c.to_json().to_string()])?;
+                out.pending += 1;
             }
-            out.pending += 1;
         }
     }
     Ok(())

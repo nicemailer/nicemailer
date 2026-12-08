@@ -155,12 +155,19 @@ pub struct AccountSpec {
 pub(crate) struct Control {
     /// The worker must end (account removed, changed, core stopping).
     stop: AtomicBool,
+    /// Whether the worker should flush its config-sync outbox on stop: true
+    /// on core shutdown (`stop_all`), false when stopping because the account
+    /// was removed or its sharing settings changed (`apply`, `stop_and_join`).
+    flush_on_stop: AtomicBool,
     /// A pass is asked for now (`sync_now`).
     now: AtomicBool,
-    /// The configuration sync is asked for now (`sync_now`): a read
-    /// whatever the `STATUS`, the outbox whatever its timers. Apart from
-    /// `now`, which the pass takes.
+    /// The configuration sync is asked for now (`sync_now` or
+    /// `config_sync_now`): a read whatever the `STATUS`, the outbox whatever
+    /// its timers. Apart from `now`, which the pass takes.
     config_now: AtomicBool,
+    /// A local change entered `config_sync_outbox`: wake IDLE to recompute
+    /// `ConfigSync::until_due` without running a mail pass.
+    config_wake: AtomicBool,
     /// Something changed that may unblock a worker waiting without retry
     /// (a password saved after an authentication failure).
     kick: AtomicBool,
@@ -203,6 +210,10 @@ impl Control {
         self.stop.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn flush_on_stop(&self) -> bool {
+        self.flush_on_stop.load(Ordering::SeqCst)
+    }
+
     fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
         // `notify_one` keeps a permit when nobody waits yet: the signal is
@@ -210,6 +221,11 @@ impl Control {
         self.work.notify_one();
         self.bodies.notify_one();
         self.send.notify_one();
+    }
+
+    fn stop_with_flush(&self) {
+        self.flush_on_stop.store(true, Ordering::SeqCst);
+        self.stop();
     }
 
     /// Whether the work connection fetches the bodies now: one connection
@@ -225,8 +241,20 @@ impl Control {
         self.now.swap(false, Ordering::SeqCst)
     }
 
+    pub(crate) fn config_now_pending(&self) -> bool {
+        self.config_now.load(Ordering::SeqCst)
+    }
+
     pub(crate) fn take_config_now(&self) -> bool {
         self.config_now.swap(false, Ordering::SeqCst)
+    }
+
+    pub(crate) fn restore_config_now(&self) {
+        self.config_now.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn take_config_wake(&self) -> bool {
+        self.config_wake.swap(false, Ordering::SeqCst)
     }
 
     /// Whether a pass is asked for, without taking the request.
@@ -360,6 +388,19 @@ impl Syncer {
         true
     }
 
+    /// Wakes workers that share settings so their idle timer recomputes
+    /// `push_delay_secs` / `push_max_delay_secs` after a local change that
+    /// did not queue a spool action (title, tag, group, screening without
+    /// Inbox mail). Runs no mail pass.
+    pub fn wake_config_sync(&self) {
+        for w in self.workers.lock().unwrap().values() {
+            if w.spec.config.config_sync && !w.spec.config.read_only {
+                w.control.config_wake.store(true, Ordering::SeqCst);
+                w.control.work.notify_one();
+            }
+        }
+    }
+
     /// Commands queued actions for these accounts: their workers send them
     /// now, leaving IDLE (`spool.rs`).
     pub fn wake(&self, account_ids: &std::collections::BTreeSet<i64>) {
@@ -460,7 +501,7 @@ impl Syncer {
     pub fn stop_all(&self, wait: std::time::Duration) {
         let workers: Vec<Worker> = std::mem::take(&mut *self.workers.lock().unwrap()).into_values().collect();
         for w in &workers {
-            w.control.stop();
+            w.control.stop_with_flush();
         }
         let deadline = std::time::Instant::now() + wait;
         for w in workers {

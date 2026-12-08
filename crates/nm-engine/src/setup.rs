@@ -74,7 +74,8 @@ pub async fn test_account(
     // written (`synchronisation-configuration.md`, section 7, "Ajout d'un
     // compte"). Its roles come first in the plan of the folders.
     let prefix = report.namespace.as_ref().map(|n| n.prefix.clone()).unwrap_or_default();
-    let received = match crate::sync::config_sync::find_folder(report.folders.iter().map(|f| f.name.as_str()), &prefix) {
+    let selectable = report.folders.iter().filter(|f| f.selectable).map(|f| f.name.as_str());
+    let received = match crate::sync::config_sync::find_folder(selectable, &prefix) {
         Some(path) => Some(crate::sync::config_sync::read_folder(&mut s, &path, username).await?),
         None => None,
     };

@@ -66,6 +66,12 @@ pub(crate) const FLUSH_MAX: Duration = Duration::from_secs(5);
 /// at the same time rarely compact together (section 7, "Compaction").
 const COMPACT_JITTER_SECS: u64 = 60;
 
+/// Initial and maximum retry backoff after `clock_ahead`, an append whose
+/// message vanished before check, or a non-fatal server error. Prevents
+/// tight 1-second spin loops against the IMAP server.
+const RETRY_BASE: Duration = Duration::from_secs(30);
+const RETRY_MAX: Duration = Duration::from_secs(300);
+
 /// The date written in a subject: now, by this Mac's clock. Tests only:
 /// `NICEMAILER_TEST_CLOCK_AHEAD=<seconds>` puts it that far ahead, as a Mac
 /// whose clock is wrong would (section 5, "Mac en avance").
@@ -98,7 +104,10 @@ pub(crate) mod problem {
 /// One message of the folder, from its header alone.
 struct Listed {
     uid: u32,
-    internal_date: i64,
+    /// `None` if the server omitted `INTERNALDATE` (or sent an unsolicited
+    /// flag-only `FETCH`): such a message is never treated as date `0` or
+    /// deleted as future-dated by compaction.
+    internal_date: Option<i64>,
     size: u32,
     /// Ours and readable, or why not.
     header: Result<(Subject, u32), Unreadable>,
@@ -125,6 +134,13 @@ pub(crate) struct ConfigSync {
     last_read: Option<Duration>,
     /// When a compaction is due, after its random wait.
     compact_at: Option<Duration>,
+    /// Earliest moment to retry after `clock_ahead`, missing `APPEND`
+    /// check, or a non-fatal error; avoids 1-second spin loops.
+    retry_at: Option<Duration>,
+    retry_delay: Duration,
+    /// UIDs whose header looked valid but whose body was unreadable, so
+    /// an aged unreadable update does not trigger compaction forever.
+    unreadable_uids: BTreeSet<u32>,
     /// The folder was given the role `config` by this worker.
     marked: bool,
     /// Stopped until the account's settings change: folder gone.
@@ -157,9 +173,24 @@ impl ConfigSync {
             settings: settings.clone(),
             last_read: None,
             compact_at: None,
+            retry_at: None,
+            retry_delay: RETRY_BASE,
+            unreadable_uids: BTreeSet::new(),
             marked: false,
             stopped: false,
         })
+    }
+
+    /// Schedules a backoff before retrying after a non-fatal error or
+    /// `clock_ahead`.
+    pub(crate) fn note_error(&mut self) {
+        self.retry_at = Some(clock::now() + self.retry_delay);
+        self.retry_delay = (self.retry_delay * 2).min(RETRY_MAX);
+    }
+
+    fn clear_retry(&mut self) {
+        self.retry_at = None;
+        self.retry_delay = RETRY_BASE;
     }
 
     /// How long until the next thing to do: a read, the send of the
@@ -169,6 +200,11 @@ impl ConfigSync {
             return Duration::MAX;
         }
         let now = clock::now();
+        if let Some(retry) = self.retry_at
+            && now < retry
+        {
+            return retry.saturating_sub(now);
+        }
         let poll = Duration::from_secs(self.settings.poll_interval_secs);
         let mut until = self.last_read.map_or(Duration::ZERO, |t| (t + poll).saturating_sub(now));
         if let Some(at) = self.compact_at {
@@ -208,6 +244,12 @@ impl ConfigSync {
             self.apply_pending(host)?;
         }
         let now = clock::now();
+        if !force
+            && let Some(retry) = self.retry_at
+            && now < retry
+        {
+            return Ok(());
+        }
         let poll = Duration::from_secs(self.settings.poll_interval_secs);
         let read_due = force || self.last_read.is_none_or(|t| now >= t + poll);
         let push_due = self.push_due(host).is_some_and(|due| force || due <= unix_now());
@@ -215,6 +257,9 @@ impl ConfigSync {
         if !(read_due || push_due || compact_due) {
             return Ok(());
         }
+        // Clear any elapsed retry window before this attempt; a new failure or
+        // `clock_ahead` sets it again below.
+        self.retry_at = None;
         // Activation (section 7): the state row, and the user's past
         // choices in the outbox, for the first stock.
         let state = match read(host, |st| st.config_sync_state(self.account_id))? {
@@ -254,15 +299,25 @@ impl ConfigSync {
             self.compact_at = None;
             self.compact(s, host, &path, false).await?;
         }
+        if self.retry_at.is_none() {
+            self.retry_delay = RETRY_BASE;
+        }
         Ok(())
     }
 
     /// The send at the stop of the core: what waits in the outbox goes
     /// now, within [`FLUSH_MAX`], so that a change made just before
     /// quitting reaches the other Macs without waiting for the next start.
-    pub(crate) async fn flush(&mut self, s: &mut Session, host: &dyn SyncHost, namespace: Option<&Namespace>) {
+    ///
+    /// Returns `true` if `s` is still synchronized and safe for `LOGOUT`, or
+    /// `false` if [`FLUSH_MAX`] cancelled an in-flight IMAP command (the
+    /// caller then drops `s` instead of blocking up to 90 s in `logout`).
+    ///
+    /// Rust note: `tokio::time::timeout` drops the inner future when the
+    /// deadline passes, cancelling any in-flight `await` cleanly.
+    pub(crate) async fn flush(&mut self, s: &mut Session, host: &dyn SyncHost, namespace: Option<&Namespace>) -> bool {
         if self.stopped || self.push_due(host).is_none() {
-            return;
+            return true;
         }
         let r = tokio::time::timeout(FLUSH_MAX, async {
             let path = self.folder_path(host, namespace)?;
@@ -274,9 +329,15 @@ impl ConfigSync {
         })
         .await;
         match r {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => eprintln!("config sync {}: send at stop: {e}", self.key),
-            Err(_) => eprintln!("config sync {}: send at stop: no answer within {} s, sent at the next start", self.key, FLUSH_MAX.as_secs()),
+            Ok(Ok(())) => true,
+            Ok(Err(e)) => {
+                eprintln!("config sync {}: send at stop: {e}", self.key);
+                true
+            }
+            Err(_) => {
+                eprintln!("config sync {}: send at stop: no answer within {} s, sent at the next start", self.key, FLUSH_MAX.as_secs());
+                false
+            }
         }
     }
 
@@ -308,7 +369,13 @@ impl ConfigSync {
     async fn status_or_create(&mut self, s: &mut Session, host: &dyn SyncHost, path: &str, first: bool) -> Result<Option<MailboxStatus>, PassError> {
         let name = MailboxName::new(path);
         match s.status(&name).await {
-            Ok(st) => Ok(Some(st)),
+            Ok(st) => {
+                let current = read(host, |st| st.config_sync_state(self.account_id))?.and_then(|st| st.problem);
+                if current.as_deref() == Some(problem::FOLDER_GONE) {
+                    self.set_problem(host, None)?;
+                }
+                Ok(Some(st))
+            }
             Err(e) if e.is_fatal() => Err(e.into()),
             Err(ImapError::No { .. }) if first => {
                 match s.create(&name).await {
@@ -320,11 +387,27 @@ impl ConfigSync {
                 }
                 Ok(Some(s.status(&name).await?))
             }
-            Err(ImapError::No { .. }) => {
-                eprintln!("config sync {}: folder {path} gone from the server: the sync of this account stops", self.key);
-                self.set_problem(host, Some(problem::FOLDER_GONE))?;
-                self.stopped = true;
-                Ok(None)
+            Err(e @ ImapError::No { .. }) => {
+                // Distinguish a genuinely deleted folder from a transient server
+                // `NO` (`[UNAVAILABLE]`, `[INUSE]`, `[LIMIT]`, …): confirm via
+                // `LIST` unless the server already reported `[NONEXISTENT]`.
+                let nonexistent = matches!(&e, ImapError::No { code: Some(c), .. } if c.eq_ignore_ascii_case("NONEXISTENT"));
+                let gone = if nonexistent {
+                    true
+                } else {
+                    match s.list().await {
+                        Ok(found) => !found.iter().any(|f| f.name.name == path),
+                        Err(le) if le.is_fatal() => return Err(le.into()),
+                        Err(_) => false,
+                    }
+                };
+                if gone {
+                    eprintln!("config sync {}: folder {path} gone from the server: the sync of this account stops", self.key);
+                    self.set_problem(host, Some(problem::FOLDER_GONE))?;
+                    self.stopped = true;
+                    return Ok(None);
+                }
+                Err(e.into())
             }
             Err(e) => Err(e.into()),
         }
@@ -336,6 +419,22 @@ impl ConfigSync {
         if changed {
             host.event(Event::ConfigSyncChanged { account_id: account });
         }
+        Ok(())
+    }
+
+    /// Records UIDs we just wrote into `config_sync_state.applied`, so the
+    /// next poll does not re-download our own stock or updates.
+    fn mark_applied(&self, host: &dyn SyncHost, uids: &[u32]) -> Result<(), PassError> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        let account = self.account_id;
+        let Some(state) = read(host, |st| st.config_sync_state(account))? else { return Ok(()) };
+        let Some(uidvalidity) = state.uidvalidity else { return Ok(()) };
+        let mut applied = state.applied;
+        applied.extend_from_slice(uids);
+        let status = state.status.unwrap_or_else(|| json!({}));
+        write(host, |st| Ok((st.config_sync_save_read(account, uidvalidity, &applied, &status)?, ChangeSet::default())))?;
         Ok(())
     }
 
@@ -351,9 +450,14 @@ impl ConfigSync {
         Ok(got
             .into_iter()
             .filter_map(|f| {
+                // Skip unsolicited flag-only `FETCH` responses that carry
+                // neither header nor size.
+                if f.header.is_none() && f.internal_date.is_none() && f.size.is_none() {
+                    return None;
+                }
                 Some(Listed {
                     uid: f.uid?,
-                    internal_date: f.internal_date.unwrap_or(0),
+                    internal_date: f.internal_date,
                     size: f.size.unwrap_or(0),
                     header: f.header.as_deref().map_or(Err(Unreadable::NotMime), message::read_header),
                 })
@@ -372,8 +476,16 @@ impl ConfigSync {
             return Ok(Some(Err(Unreadable::TooBig)));
         }
         let items = FetchItems { body: Some(BodyRange::Whole), ..FetchItems::default() };
-        let got = s.uid_fetch(&Uids::Set(UidSet::from_uids([l.uid])), &items).await?;
-        Ok(got.into_iter().find(|f| f.uid == Some(l.uid)).and_then(|f| f.body).map(|raw| message::read(&raw)))
+        let got = match s.uid_fetch(&Uids::Set(UidSet::from_uids([l.uid])), &items).await {
+            Ok(got) => got,
+            // Under-reported `RFC822.SIZE` on a message exceeding `MAX_RESPONSE`:
+            // treat as `TooBig` instead of wedging every future read.
+            Err(ImapError::Malformed { detail, .. }) if detail.contains("larger than") => {
+                return Ok(Some(Err(Unreadable::TooBig)));
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(got.into_iter().find(|f| f.uid == Some(l.uid) && f.body.is_some()).and_then(|f| f.body).map(|raw| message::read(&raw)))
     }
 
     /// The read (section 7, "Lecture"): the messages never applied are
@@ -383,32 +495,51 @@ impl ConfigSync {
         let uidvalidity = status.uid_validity.unwrap_or(0);
         let same_folder = state.uidvalidity == Some(uidvalidity);
         let saved = state.status.as_ref();
-        let unchanged = same_folder
+        // RFC 3501 §6.3.10: `STATUS` on the currently selected mailbox may
+        // return cached state on servers like Dovecot (non-IDLE sessions can
+        // still have `nicemailer-sync` selected), so bypass the cache then.
+        let selected_here = s.selected().is_some_and(|(m, _)| m.name == path);
+        let unchanged = !selected_here
+            && same_folder
             && saved.is_some_and(|v| {
                 v["uidnext"] == json!(status.uid_next) && v["messages"] == json!(status.messages) && v["highestmodseq"] == json!(status.highest_modseq)
             });
         if unchanged && !force {
             return Ok(seen_of(saved));
         }
-        s.examine(&MailboxName::new(path), None).await?;
-        let listed = Self::list(s, status.messages.unwrap_or(1)).await?;
+        let selected = s.examine(&MailboxName::new(path), None).await?;
+        let listed = Self::list(s, selected.exists).await?;
         // A new UIDVALIDITY: the UIDs mean other messages, all are read
         // again, which is harmless (section 5).
         let applied: BTreeSet<u32> = if same_folder { state.applied.iter().copied().collect() } else { BTreeSet::new() };
+        if !same_folder {
+            self.unreadable_uids.clear();
+        }
+        let present: BTreeSet<u32> = listed.iter().map(|l| l.uid).collect();
+        self.unreadable_uids.retain(|u| present.contains(u));
         let mut now_applied: Vec<u32> = Vec::new();
         let mut incoming = Document::new();
         let mut seen = Seen::default();
         for l in &listed {
-            match &l.header {
-                Ok((subject, format)) => seen.count(subject, *format, l.internal_date),
+            if matches!(&l.header, Err(Unreadable::NotOurs)) {
                 // Not ours: left alone, never logged.
-                Err(Unreadable::NotOurs) => continue,
-                Err(_) => {}
+                continue;
             }
             if applied.contains(&l.uid) {
+                if !self.unreadable_uids.contains(&l.uid)
+                    && let (Ok((subject, format)), Some(internal)) = (&l.header, l.internal_date)
+                {
+                    seen.count(subject, *format, internal);
+                }
                 now_applied.push(l.uid);
                 continue;
             }
+            let Some(internal) = l.internal_date else {
+                eprintln!("config sync {}: message {} has no INTERNALDATE, ignored", self.key, l.uid);
+                self.unreadable_uids.insert(l.uid);
+                now_applied.push(l.uid);
+                continue;
+            };
             let m = match &l.header {
                 Err(why) => Err(why.clone()),
                 Ok(_) => match Self::fetch(s, l).await? {
@@ -423,10 +554,12 @@ impl ConfigSync {
                 Ok(m) => m,
                 Err(why) => {
                     eprintln!("config sync {}: message {} unreadable, ignored: {why}", self.key, l.uid);
+                    self.unreadable_uids.insert(l.uid);
                     continue;
                 }
             };
-            if let Some(doc) = accepted(m, l, &self.key) {
+            seen.count(&m.subject, m.format, internal);
+            if let Some(doc) = accepted(m, l.uid, internal, &self.key) {
                 merge(&mut incoming, &doc);
             }
         }
@@ -509,15 +642,19 @@ impl ConfigSync {
         };
         // 3. One APPEND each, then the check of its date by the server.
         let name = MailboxName::new(path);
+        let mut appended_uids = Vec::with_capacity(pieces.len());
         for piece in &pieces {
             let subject = Subject::new(created_now(), Kind::Update, &self.author);
-            if !self.append_checked(s, host, &name, &subject, piece).await? {
+            let Some(uid) = self.append_checked(s, host, &name, &subject, piece).await? else {
                 // The other Macs would refuse it: the entries stay in the
-                // outbox, sent again later (section 5, "Mac en avance").
+                // outbox, sent again later after a backoff (section 5, "Mac en avance").
                 return Ok(());
-            }
+            };
+            appended_uids.push(uid);
         }
-        // 4. Out of the outbox, unless changed since step 1.
+        // 4. Out of the outbox, unless changed since step 1, and record our
+        // own UIDs so the next poll does not re-download them.
+        self.mark_applied(host, &appended_uids)?;
         let sent = write(host, |st| Ok((st.config_sync_sent(account, &outgoing.rows)?, ChangeSet::default())))?;
         eprintln!("config sync {}: {} entries sent in {} update(s)", self.key, sent, pieces.len());
         Ok(())
@@ -525,14 +662,20 @@ impl ConfigSync {
 
     /// `APPEND` of one message, then the check of its `INTERNALDATE`: the
     /// date the other Macs compare its dates with. Ahead of it, the message
-    /// is deleted and `false` returned.
-    async fn append_checked(&mut self, s: &mut Session, host: &dyn SyncHost, name: &MailboxName, subject: &Subject, doc: &Document) -> Result<bool, PassError> {
-        let before = if s.capabilities().has("UIDPLUS") { None } else { s.status(name).await?.uid_next };
+    /// is deleted, retry backoff is scheduled, and `None` is returned.
+    async fn append_checked(&mut self, s: &mut Session, host: &dyn SyncHost, name: &MailboxName, subject: &Subject, doc: &Document) -> Result<Option<u32>, PassError> {
+        let before = if s.capabilities().has("UIDPLUS") {
+            None
+        } else if s.selected().is_some_and(|(m, _)| m.name == name.name) {
+            s.examine(name, None).await?.uid_next
+        } else {
+            s.status(name).await?.uid_next
+        };
         let raw = message::build(subject, doc);
         let appended = s.append(name, &["\\Seen"], None, raw).await?;
         s.select(name, None).await?;
-        let uid = match appended {
-            Some(a) => Some(a.uid),
+        let (uid, fetched_internal) = match appended {
+            Some(a) => (Some(a.uid), None),
             // Without UIDPLUS: the new messages from the UIDNEXT seen
             // before, and among them the one with this subject. No
             // `SEARCH HEADER`, whose support varies (section 7, "Lecture").
@@ -541,17 +684,28 @@ impl ConfigSync {
                 let got = s.uid_fetch(&Uids::From(before.unwrap_or(1)), &items).await?;
                 got.into_iter()
                     .filter(|f| f.header.as_deref().and_then(|h| message::read_header(h).ok()).is_some_and(|(sj, _)| sj == *subject))
-                    .filter_map(|f| f.uid)
-                    .max()
+                    .filter_map(|f| Some((f.uid?, f.internal_date)))
+                    .max_by_key(|(uid, _)| *uid)
+                    .map_or((None, None), |(u, d)| (Some(u), d))
             }
         };
         let Some(uid) = uid else {
             // Not found again (deleted at once by another client): its
-            // entries stay in the outbox, sent again later.
-            return Ok(false);
+            // entries stay in the outbox, sent again after a backoff.
+            self.note_error();
+            return Ok(None);
         };
-        let got = s.uid_fetch(&Uids::Set(UidSet::from_uids([uid])), &FetchItems { internal_date: true, ..FetchItems::default() }).await?;
-        let Some(internal) = got.first().and_then(|f| f.internal_date) else { return Ok(false) };
+        let internal = match fetched_internal {
+            Some(d) => d,
+            None => {
+                let got = s.uid_fetch(&Uids::Set(UidSet::from_uids([uid])), &FetchItems { internal_date: true, ..FetchItems::default() }).await?;
+                let Some(d) = got.into_iter().find(|f| f.uid == Some(uid) && f.internal_date.is_some()).and_then(|f| f.internal_date) else {
+                    self.note_error();
+                    return Ok(None);
+                };
+                d
+            }
+        };
         let mut probe = doc.clone();
         let future = check::subject_in_future(subject, internal)
             || check::check(&mut probe, check::not_after(internal)).iter().any(|r| r.reason == Reason::Future);
@@ -563,13 +717,15 @@ impl ConfigSync {
             );
             self.delete(s, host, &[uid]).await?;
             self.set_problem(host, Some(problem::CLOCK_AHEAD))?;
-            return Ok(false);
+            self.note_error();
+            return Ok(None);
         }
         let current = read(host, |st| st.config_sync_state(self.account_id))?.and_then(|st| st.problem);
         if current.as_deref() == Some(problem::CLOCK_AHEAD) {
             self.set_problem(host, None)?;
         }
-        Ok(true)
+        self.clear_retry();
+        Ok(Some(uid))
     }
 
     /// Deletes messages of the selected folder (opened with `SELECT`). On
@@ -603,39 +759,56 @@ impl ConfigSync {
         let name = MailboxName::new(path);
         let selected = s.select(&name, None).await?;
         let listed = Self::list(s, selected.exists).await?;
-        let updates = listed.iter().filter(|l| matches!(&l.header, Ok((sj, _)) if sj.kind == Kind::Update)).count() as u64;
-        let oldest = listed.iter().filter(|l| matches!(&l.header, Ok((sj, _)) if sj.kind == Kind::Update)).map(|l| l.internal_date).min();
+        let updates = listed
+            .iter()
+            .filter(|l| !self.unreadable_uids.contains(&l.uid) && matches!(&l.header, Ok((sj, _)) if sj.kind == Kind::Update))
+            .count() as u64;
+        let oldest = listed
+            .iter()
+            .filter(|l| !self.unreadable_uids.contains(&l.uid) && matches!(&l.header, Ok((sj, _)) if sj.kind == Kind::Update))
+            .filter_map(|l| l.internal_date)
+            .min();
         let max_age = self.settings.compact_max_age_days as i64 * 86_400;
         let due = updates > self.settings.compact_max_updates || oldest.is_some_and(|t| unix_now() - t > max_age);
         if !with_local && !due {
             // Another Mac compacted during the random wait.
             return Ok(());
         }
+        // Pre-scan headers before downloading any large stock: if any message
+        // has a newer format, abort compaction immediately (section 9).
+        if listed.iter().any(|l| matches!(&l.header, Ok((_, format)) if *format > nm_sync::FORMAT)) {
+            self.set_problem(host, Some(problem::FORMAT_NEWER))?;
+            return Ok(());
+        }
         // 1. Every stock and update, with its UID.
         let mut merged = Document::new();
         let mut read_uids: Vec<u32> = Vec::new();
+        let mut compacted_an_update = false;
         for l in &listed {
-            let Ok((_, format)) = &l.header else { continue };
-            if *format > nm_sync::FORMAT {
-                // A stock written here would lose what this Mac cannot
-                // read (section 9).
-                self.set_problem(host, Some(problem::FORMAT_NEWER))?;
-                return Ok(());
-            }
+            let Ok((_, _)) = &l.header else { continue };
+            let Some(internal) = l.internal_date else { continue };
             let Some(m) = Self::fetch(s, l).await? else { continue };
-            let Ok(m) = m else { continue };
+            let Ok(m) = m else {
+                self.unreadable_uids.insert(l.uid);
+                continue;
+            };
             // A message refused for a date in the future goes with the
             // others, its entries left out.
             read_uids.push(l.uid);
-            if check::subject_in_future(&m.subject, l.internal_date) {
+            if m.subject.kind == Kind::Update {
+                compacted_an_update = true;
+            }
+            if check::subject_in_future(&m.subject, internal) {
                 continue;
             }
             let mut doc = m.document;
+            // Stamp author before structural checks so an update's embedded
+            // author is always replaced by its subject's author (section 4).
+            doc.stamp_author(&m.subject.author, m.subject.kind == Kind::Update);
             // 2. The structural checks only: the entries of refused
             // authors, and the rules this Mac does not apply, stay in the
             // stock, which is everybody's.
-            check::check(&mut doc, check::not_after(l.internal_date));
-            doc.stamp_author(&m.subject.author, m.subject.kind == Kind::Update);
+            check::check(&mut doc, check::not_after(internal));
             merge(&mut merged, &doc);
         }
         let mut rows: Vec<OutboxRow> = Vec::new();
@@ -647,7 +820,10 @@ impl ConfigSync {
             merge(&mut merged, &local);
             rows = outgoing.rows;
         }
-        if read_uids.len() <= 1 && rows.is_empty() && !with_local {
+        // Skip only if there is nothing to fold (zero messages, or a single
+        // stock with no updates and no local activation data). A single aged
+        // update IS compacted into a stock so it does not trigger again.
+        if !with_local && rows.is_empty() && (read_uids.is_empty() || (read_uids.len() == 1 && !compacted_an_update)) {
             return Ok(());
         }
         if merged.to_json().len() > nm_sync::STOCK_MAX_BYTES {
@@ -657,9 +833,15 @@ impl ConfigSync {
         }
         // 3. The new stock, checked like an update.
         let subject = Subject::new(created_now(), Kind::Stock, &self.author);
-        if !self.append_checked(s, host, &name, &subject, &merged).await? {
+        let Some(stock_uid) = self.append_checked(s, host, &name, &subject, &merged).await? else {
             return Ok(());
+        };
+        // Clear `stock_too_big` if a previous compaction had hit the cap.
+        let current = read(host, |st| st.config_sync_state(self.account_id))?.and_then(|st| st.problem);
+        if current.as_deref() == Some(problem::STOCK_TOO_BIG) {
+            self.set_problem(host, None)?;
         }
+        self.mark_applied(host, &[stock_uid])?;
         // 4. Only what step 1 read: an update put there in the meantime
         // stays an update.
         self.delete(s, host, &read_uids).await?;
@@ -673,12 +855,22 @@ impl ConfigSync {
 }
 
 /// The folder among the names the server listed: `nicemailer-sync` under
-/// the prefix of the personal namespace, or at the very top (a server
-/// whose namespace has no prefix).
+/// the prefix of the personal namespace, at the very top, or under
+/// `INBOX.` / `INBOX/` for servers that omit `NAMESPACE`.
+///
+/// Rust note: `impl IntoIterator<Item = &'a str>` accepts slices, vectors
+/// or map iterators without forcing the caller to allocate a `Vec`.
 pub fn find_folder<'a>(names: impl IntoIterator<Item = &'a str>, prefix: &str) -> Option<String> {
     let wanted = format!("{prefix}{FOLDER}");
     let names: Vec<&str> = names.into_iter().collect();
-    names.iter().find(|n| **n == wanted).or_else(|| names.iter().find(|n| **n == FOLDER)).map(|n| n.to_string())
+    let inbox_dot = format!("INBOX.{FOLDER}");
+    let inbox_slash = format!("INBOX/{FOLDER}");
+    names
+        .iter()
+        .find(|n| **n == wanted)
+        .or_else(|| names.iter().find(|n| **n == FOLDER))
+        .or_else(|| if prefix.is_empty() { names.iter().find(|n| **n == inbox_dot || **n == inbox_slash) } else { None })
+        .map(|n| n.to_string())
 }
 
 /// What a reading of the whole folder found, before the account exists in
@@ -724,27 +916,28 @@ impl Received {
 pub async fn read_folder(s: &mut Session, path: &str, key: &str) -> Result<Received, ImapError> {
     let name = MailboxName::new(path);
     let status = s.status(&name).await?;
-    s.examine(&name, None).await?;
-    let listed = ConfigSync::list(s, status.messages.unwrap_or(1)).await?;
+    let selected = s.examine(&name, None).await?;
+    let listed = ConfigSync::list(s, selected.exists).await?;
     let mut out = Received { uidvalidity: status.uid_validity.unwrap_or(0), ..Received::default() };
     let mut seen = Seen::default();
     for l in &listed {
-        match &l.header {
-            Ok((subject, format)) => {
-                seen.count(subject, *format, l.internal_date);
-                out.authors.insert(subject.author.clone());
-            }
-            Err(Unreadable::NotOurs) => continue,
-            Err(_) => {}
+        if matches!(&l.header, Err(Unreadable::NotOurs)) {
+            continue;
         }
         out.uids.push(l.uid);
         if l.header.is_err() {
             continue;
         }
+        let Some(internal) = l.internal_date else {
+            eprintln!("config sync {key}: message {} has no INTERNALDATE, ignored", l.uid);
+            continue;
+        };
         let Some(m) = ConfigSync::fetch(s, l).await? else { continue };
         match m {
             Ok(m) => {
-                if let Some(doc) = accepted(m, l, key) {
+                seen.count(&m.subject, m.format, internal);
+                out.authors.insert(m.subject.author.clone());
+                if let Some(doc) = accepted(m, l.uid, internal, key) {
                     merge(&mut out.document, &doc);
                 }
             }
@@ -758,21 +951,21 @@ pub async fn read_folder(s: &mut Session, path: &str, key: &str) -> Result<Recei
 
 /// A message read, checked for this Mac (section 9): its document, or
 /// `None` when the whole message is refused (a subject in the future).
-fn accepted(m: message::Message, l: &Listed, key: &str) -> Option<Document> {
-    if check::subject_in_future(&m.subject, l.internal_date) {
-        eprintln!("config sync {key}: message {} ({}) dated in the future, refused", l.uid, m.subject);
+fn accepted(m: message::Message, uid: u32, internal_date: i64, key: &str) -> Option<Document> {
+    if check::subject_in_future(&m.subject, internal_date) {
+        eprintln!("config sync {key}: message {uid} ({}) dated in the future, refused", m.subject);
         return None;
     }
     let mut doc = m.document;
-    for r in check::check(&mut doc, check::not_after(l.internal_date)) {
+    // Stamp author before structural checks so an update's embedded author
+    // is overwritten by its subject's author before `check` runs (section 4).
+    doc.stamp_author(&m.subject.author, m.subject.kind == Kind::Update);
+    for r in check::check(&mut doc, check::not_after(internal_date)) {
         eprintln!("config sync {key}: {}: entry refused: {r}", m.subject);
     }
     for r in check::refuse(&mut doc) {
         eprintln!("config sync {key}: {}: entry not applied here: {r}", m.subject);
     }
-    // An update holds its author's entries only: the subject says who,
-    // whatever its JSON claims. A stock keeps each entry's.
-    doc.stamp_author(&m.subject.author, m.subject.kind == Kind::Update);
     Some(doc)
 }
 
@@ -887,5 +1080,52 @@ mod tests {
         let v = json!({"uidnext": 4, "updates": seen.updates, "oldest_update": seen.oldest_update, "newer_format": seen.newer_format});
         assert_eq!(seen_of(Some(&v)), seen);
         assert_eq!(seen_of(None), Seen::default());
+    }
+
+    #[test]
+    fn find_folder_matches_prefix_top_and_inbox_fallback() {
+        assert_eq!(find_folder(["INBOX", "INBOX.nicemailer-sync"], "INBOX.").as_deref(), Some("INBOX.nicemailer-sync"));
+        assert_eq!(find_folder(["INBOX", "nicemailer-sync"], "").as_deref(), Some("nicemailer-sync"));
+        assert_eq!(find_folder(["INBOX", "INBOX.nicemailer-sync"], "").as_deref(), Some("INBOX.nicemailer-sync"));
+        assert_eq!(find_folder(["INBOX", "INBOX/nicemailer-sync"], "").as_deref(), Some("INBOX/nicemailer-sync"));
+        assert_eq!(find_folder(["INBOX", "Archive"], "").as_deref(), None);
+    }
+
+    #[test]
+    fn accepted_stamps_update_author_before_check() {
+        // An update carrying a bogus empty `"author"` inside its JSON must get
+        // its subject's author before `check::check` runs (section 4).
+        let doc = Document::from_json(br#"{"tags":{"client":{"value":{"name":"Client"},"at":100,"by":"app","author":""}}}"#).unwrap();
+        let m = message::Message { subject: Subject::new(100, Kind::Update, "bob"), format: 1, document: doc };
+        let got = accepted(m, 1, 100, "perso").unwrap();
+        let entry = got.entry(&nm_sync::document::EntryPath::new(section::TAGS, "client")).unwrap();
+        assert_eq!(entry["author"], "bob");
+    }
+
+    #[test]
+    fn retry_backoff_grows_and_caps_until_due() {
+        let mut c = ConfigSync {
+            key: "perso".into(),
+            account_id: 1,
+            author: "bob".into(),
+            settings: ConfigSyncSettings::default(),
+            last_read: Some(clock::now()),
+            compact_at: None,
+            retry_at: None,
+            retry_delay: RETRY_BASE,
+            unreadable_uids: BTreeSet::new(),
+            marked: false,
+            stopped: false,
+        };
+        c.note_error();
+        assert_eq!(c.retry_delay, RETRY_BASE * 2);
+        assert!(c.retry_at.unwrap() > clock::now());
+        for _ in 0..10 {
+            c.note_error();
+        }
+        assert_eq!(c.retry_delay, RETRY_MAX);
+        c.clear_retry();
+        assert!(c.retry_at.is_none());
+        assert_eq!(c.retry_delay, RETRY_BASE);
     }
 }

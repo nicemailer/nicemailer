@@ -1123,7 +1123,7 @@ pub struct AccountConfig {
     pub display_name: Option<String>,
     pub auth: AuthMethod,
     /// Whether this account carries the synchronized configuration
-    /// (`synchronisation-configuration.md`; not implemented yet).
+    /// (`synchronisation-configuration.md`).
     pub config_sync: bool,
     /// The name this Mac signs its changes with in the synchronized
     /// configuration, shown in the other Macs' history
@@ -1160,6 +1160,8 @@ pub struct InactiveAccountConfig {
     pub email: String,
     pub display_name: Option<String>,
     pub auth: AuthMethod,
+    pub config_sync: bool,
+    pub config_sync_author: Option<String>,
     pub read_only: bool,
 }
 
@@ -1771,6 +1773,7 @@ impl<'t> Reader<'t> {
             None => d.config_sync,
             Some(mut t) => {
                 let dc = &d.config_sync;
+                let max_item = t.table.get("push_max_delay_secs");
                 let c = ConfigSyncSettings {
                     poll_interval_secs: self.int(&mut t, "poll_interval_secs", dc.poll_interval_secs, 30..=86_400)?,
                     push_delay_secs: self.int(&mut t, "push_delay_secs", dc.push_delay_secs, 0..=3_600)?,
@@ -1778,6 +1781,13 @@ impl<'t> Reader<'t> {
                     compact_max_updates: self.int(&mut t, "compact_max_updates", dc.compact_max_updates, 10..=100_000)?,
                     compact_max_age_days: self.int(&mut t, "compact_max_age_days", dc.compact_max_age_days, 1..=3_650)?,
                 };
+                if c.push_delay_secs > c.push_max_delay_secs {
+                    return Err(self.problem(
+                        max_item,
+                        t.key("push_max_delay_secs"),
+                        format!("must be at least push_delay_secs ({})", c.push_delay_secs),
+                    ));
+                }
                 self.finish(t);
                 c
             }
@@ -2176,7 +2186,14 @@ impl<'t> Reader<'t> {
                 sync,
                 import,
             })),
-            None => Ok(ParsedAccount::Inactive(InactiveAccountConfig { email, display_name, auth, read_only })),
+            None => Ok(ParsedAccount::Inactive(InactiveAccountConfig {
+                email,
+                display_name,
+                auth,
+                config_sync,
+                config_sync_author,
+                read_only,
+            })),
         }
     }
 
@@ -2461,12 +2478,11 @@ version = {FORMAT_VERSION}
 # auth = "password"            # or "oauth2" (not supported yet)
 # # Share the decisions of this mailbox with the other Macs (or the other
 # # people) using it, through the mailbox itself: the screening of
-# # addresses and domains, the roles of the folders, the tags and the
-# # groups are written to a folder "nicemailer-sync" on its server, and
-# # read back by the others. Off by default: anyone who can open the
-# # mailbox, its administrator included, can read that folder. Neither
+# # addresses and domains, the roles of the folders, the tags, the groups
+# # and conversation titles are written to a folder "nicemailer-sync" on its
+# # server, and read back by the others. Off by default: anyone who can open
+# # the mailbox, its administrator included, can read that folder. Neither
 # # the passwords nor these two files are ever shared that way.
-# # Not implemented yet: true is accepted and does nothing.
 # config_sync = false
 # # The name the other Macs see on the changes of this one, in their
 # # history; required when config_sync is true.

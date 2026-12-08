@@ -25,10 +25,11 @@ pub const HEADER: &str = "X-NiceMailer-Config";
 /// The name of the attachment that holds the JSON.
 pub const ATTACHMENT: &str = "nicemailer-config.json";
 
-/// Most bytes of a whole message: a stock at its largest, in base64 (a
-/// third bigger), with its headers and text. The engine checks the size
-/// the server gives (`RFC822.SIZE`) before fetching anything bigger.
-pub const MAX_MESSAGE_BYTES: usize = crate::STOCK_MAX_BYTES / 3 * 4 + 64 * 1024;
+/// Most bytes of a whole message: a stock at its largest, in base64 (4/3),
+/// wrapped at 76 characters with `\r\n` (78/76), plus headers, text part,
+/// and room for headers a server may add on `APPEND`. The engine checks
+/// `RFC822.SIZE` before fetching anything bigger.
+pub const MAX_MESSAGE_BYTES: usize = crate::STOCK_MAX_BYTES / 3 * 4 * 78 / 76 + 128 * 1024;
 
 /// The `From` of every sync message: a name that says what it is, at a
 /// domain that cannot exist (`.invalid`, RFC 2606), so that no reply can
@@ -137,19 +138,18 @@ fn push_base64(out: &mut String, bytes: &[u8]) {
     }
 }
 
-/// Reads the header of a message (`BODY.PEEK[HEADER]`), for the listing
-/// of the folder: whether the message is ours, its format and its subject,
-/// without downloading its attachment. A stock of several megabytes is
-/// downloaded only when it was never applied.
+/// Reads the header of a message (`BODY.PEEK[HEADER]` or `HEADER.FIELDS`),
+/// for the listing of the folder: whether the message is ours, its format
+/// and its subject, without downloading its attachment. A stock of several
+/// megabytes is downloaded only when it was never applied.
 pub fn read_header(header: &[u8]) -> Result<(Subject, u32), Unreadable> {
-    let parsed = MessageParser::default().parse_headers(header).ok_or(Unreadable::NotMime)?;
-    let version = parsed.headers().get(HEADER).map(|h| String::from_utf8_lossy(h.raw_value()).into_owned()).ok_or(Unreadable::NotOurs)?;
-    let format: u32 = version.trim().parse().map_err(|_| Unreadable::BadVersion)?;
-    if format == 0 {
-        return Err(Unreadable::BadVersion);
+    // An IMAP `HEADER.FIELDS` response for a foreign message that has none
+    // of the requested headers is an empty `\r\n` block.
+    if header.trim_ascii().is_empty() {
+        return Err(Unreadable::NotOurs);
     }
-    let subject = parsed.subject().and_then(|s| Subject::parse(s.trim())).ok_or(Unreadable::BadSubject)?;
-    Ok((subject, format))
+    let parsed = MessageParser::default().parse_headers(header).ok_or(Unreadable::NotMime)?;
+    parse_header(&parsed)
 }
 
 /// Reads a message fetched from the folder. The entries are not checked
@@ -159,23 +159,33 @@ pub fn read(raw: &[u8]) -> Result<Message, Unreadable> {
         return Err(Unreadable::TooBig);
     }
     let parsed = MessageParser::default().parse(raw).ok_or(Unreadable::NotMime)?;
-    let version = parsed.headers().get(HEADER).map(|h| String::from_utf8_lossy(h.raw_value()).into_owned()).ok_or(Unreadable::NotOurs)?;
-    let format: u32 = version.trim().parse().map_err(|_| Unreadable::BadVersion)?;
-    if format == 0 {
-        return Err(Unreadable::BadVersion);
-    }
-    let subject = parsed.subject().and_then(|s| Subject::parse(s.trim())).ok_or(Unreadable::BadSubject)?;
+    let (subject, format) = parse_header(&parsed)?;
     let json = parsed
         .attachments()
         .find(|p| p.attachment_name() == Some(ATTACHMENT))
         .ok_or(Unreadable::NoAttachment)?;
-    // Rust note: the size is checked before decoding, so a huge attachment
-    // is refused without allocating its decoded copy.
+    // Rust note: `decoded_len()` rejects valid base64 attachments that exceed
+    // the JSON cap before copying their decoded bytes; malformed base64 is
+    // already bounded by `MAX_MESSAGE_BYTES` above.
     if json.decoded_len() > subject.kind.max_json_bytes() {
         return Err(Unreadable::JsonTooBig);
     }
     let document = Document::from_json(&json.decoded()).map_err(Unreadable::BadJson)?;
     Ok(Message { subject, format, document })
+}
+
+fn parse_header(parsed: &mail_parser::Message<'_>) -> Result<(Subject, u32), Unreadable> {
+    let version = parsed.headers().get(HEADER).map(|h| String::from_utf8_lossy(h.raw_value()).into_owned()).ok_or(Unreadable::NotOurs)?;
+    let trimmed = version.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Unreadable::BadVersion);
+    }
+    let format: u32 = trimmed.parse().map_err(|_| Unreadable::BadVersion)?;
+    if format == 0 {
+        return Err(Unreadable::BadVersion);
+    }
+    let subject = parsed.subject().and_then(|s| Subject::parse(s.trim())).ok_or(Unreadable::BadSubject)?;
+    Ok((subject, format))
 }
 
 #[cfg(test)]
@@ -245,5 +255,30 @@ mod tests {
         let subject = Subject::new(1_765_000_000, Kind::Stock, "bob");
         let raw = String::from_utf8(build(&subject, &sample())).unwrap().replace("X-NiceMailer-Config: 1\r\n", "X-NiceMailer-Config: 2\r\n");
         assert_eq!(read(raw.as_bytes()).unwrap().format, 2);
+    }
+
+    #[test]
+    fn rfc2047_like_ascii_author_and_empty_headers_round_trip() {
+        let subject = Subject::new(1_765_000_000, Kind::Update, "alice =?utf-8?q?bob?=");
+        let raw = build(&subject, &sample());
+        assert_eq!(read(&raw).unwrap().subject, subject);
+        assert_eq!(read_header(b"\r\n"), Err(Unreadable::NotOurs));
+        assert_eq!(read_header(b"X-NiceMailer-Config: +1\r\nSubject: 10_update_bob\r\n\r\n"), Err(Unreadable::BadVersion));
+        assert_eq!(read_header(b"X-NiceMailer-Config: 0\r\nSubject: 10_update_bob\r\n\r\n"), Err(Unreadable::BadVersion));
+    }
+
+    #[test]
+    fn a_stock_at_the_8mib_json_limit_fits_in_max_message_bytes() {
+        // Verify that a full-size 8 MiB stock encoded with 76-char base64 lines
+        // still fits under `MAX_MESSAGE_BYTES` and reads back without `TooBig`.
+        let subject = Subject::new(1_765_000_000, Kind::Stock, "bob");
+        let mut doc = Document::new();
+        let pad = "x".repeat(crate::STOCK_MAX_BYTES - 128);
+        doc.set_block(&EntryPath::new("notes", "k"), Some(json!({"text": pad})), 10, "app", Some("bob"));
+        assert!(doc.to_json().len() <= crate::STOCK_MAX_BYTES);
+        assert!(doc.to_json().len() > crate::STOCK_MAX_BYTES - 256);
+        let raw = build(&subject, &doc);
+        assert!(raw.len() <= MAX_MESSAGE_BYTES, "{} > {MAX_MESSAGE_BYTES}", raw.len());
+        assert_eq!(read(&raw).unwrap().document, doc);
     }
 }

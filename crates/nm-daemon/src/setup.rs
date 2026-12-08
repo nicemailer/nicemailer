@@ -300,7 +300,8 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
     let shared_path = if p.read_only {
         None
     } else {
-        nm_engine::sync::config_sync::find_folder(entries.iter().map(|e| e.name.name.as_str()), &prefix)
+        let selectable = entries.iter().filter(|e| e.selectable()).map(|e| e.name.name.as_str());
+        nm_engine::sync::config_sync::find_folder(selectable, &prefix)
     };
     if shared_path.is_some() && author.is_none() {
         s.logout().await;
@@ -371,19 +372,24 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
     let (account_id, correspondents, shared_applied) = with_store(core, move |st| {
         let id = st.prepare_imap_account(&key, source)?;
         st.set_folder_roles(id, &kept, Source::Core)?;
-        st.set_folder_roles(id, &changed, source)?;
-        // The shared settings, before the correspondents and the first
-        // screening: a sender another Mac decided is never put in the
-        // Quarantine here, nor accepted automatically over that decision.
-        // The read is recorded, so that the worker does not read the same
-        // messages again, nor write a first stock (the mailbox has one).
+        // Apply the shared settings **before** the user's explicit role
+        // overrides (`changed`), so a user override gets `max(now, remote + 1)`
+        // and wins even if a peer's clock is slightly ahead. Also before the
+        // correspondents and the first screening: a sender another Mac decided
+        // is never put in the Quarantine here, nor accepted automatically over
+        // that decision. The read is recorded, so that the worker does not
+        // read the same messages again, nor write a first stock.
         let mut applied = 0;
         if let Some(((r, path), author)) = &shared {
             st.config_sync_enable(id)?;
             st.config_sync_folder(id, path, config_delimiter.as_deref())?;
             applied = st.apply_config_sync(id, &r.document, author)?.applied as u64;
             st.config_sync_save_read(id, r.uidvalidity, &r.uids, &r.status)?;
+            if r.newer_format {
+                st.config_sync_set_problem(id, Some("format_newer"))?;
+            }
         }
+        st.set_folder_roles(id, &changed, source)?;
         let inbox: i64 = st.conn().query_row("SELECT id FROM folder WHERE account_id = ?1 AND role = 'inbox'", [id], |r| r.get(0))?;
         st.set_screening_start(inbox, boundary)?;
         let n = st.add_correspondents(&recipients, &own2)?;
@@ -838,17 +844,43 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
     if let Some(ref to) = rename_to {
         config_write::check_key(to).map_err(invalid)?;
     }
-    let (path, secrets, was_active, sync_author, sharing_now) = {
+    let (path, secrets, was_active, sync_author, sharing_now, write_sync) = {
         let engine = core.engine.lock().unwrap();
         let cfg = engine.config();
         let active_now = cfg.accounts.contains_key(&p.account);
         let account = cfg.accounts.get(&p.account);
+        let inactive = cfg.inactive_accounts.get(&p.account);
+        if !active_now && inactive.is_none() {
+            return Err(RpcError::new(error_code::NOT_FOUND, reason::ACCOUNT_UNKNOWN.with("account", p.account.as_str())));
+        }
+        if let Some(ref to) = rename_to
+            && (cfg.accounts.contains_key(to) || cfg.inactive_accounts.contains_key(to))
+        {
+            return Err(refused(reason::ACCOUNT_EXISTS.with("account", to.as_str())));
+        }
+        let read_only = account.is_some_and(|a| a.read_only) || inactive.is_some_and(|a| a.read_only);
+        let existing_author = account
+            .and_then(|a| a.config_sync_author.clone())
+            .or_else(|| inactive.and_then(|a| a.config_sync_author.clone()));
+        let sharing_now = account.is_some_and(|a| a.config_sync) || inactive.is_some_and(|a| a.config_sync);
         // Sharing the settings (`synchronisation-configuration.md`, section
         // 7, "Activation"): the worker, restarted by the file, does the rest.
-        let given = p.config_sync_author.as_deref().map(str::trim).filter(|a| !a.is_empty()).map(String::from);
-        let author = given.or_else(|| account.and_then(|a| a.config_sync_author.clone()));
+        let given = match p.config_sync_author.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(refused(reason::CONFIG_SYNC_AUTHOR_INVALID.with("author", raw)));
+                }
+                if !nm_engine::config::valid_sync_author(trimmed) {
+                    return Err(refused(reason::CONFIG_SYNC_AUTHOR_INVALID.with("author", trimmed)));
+                }
+                Some(trimmed.to_string())
+            }
+            None => None,
+        };
+        let author = given.clone().or(existing_author);
         if p.config_sync == Some(true) {
-            if account.is_some_and(|a| a.read_only) {
+            if read_only {
                 return Err(refused(reason::CONFIG_SYNC_READ_ONLY));
             }
             match &author {
@@ -859,27 +891,23 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
                 Some(_) => {}
             }
         }
-        let sharing_now = account.is_some_and(|a| a.config_sync);
-        if !active_now && !cfg.inactive_accounts.contains_key(&p.account) {
-            return Err(RpcError::new(error_code::NOT_FOUND, reason::ACCOUNT_UNKNOWN.with("account", p.account.as_str())));
-        }
-        if let Some(ref to) = rename_to
-            && (cfg.accounts.contains_key(to) || cfg.inactive_accounts.contains_key(to))
-        {
-            return Err(refused(reason::ACCOUNT_EXISTS.with("account", to.as_str())));
-        }
-        (engine.accounts_path(), engine.secrets(), active_now, author, sharing_now)
+        let write_sync = match p.config_sync {
+            Some(on) => Some(on),
+            // Updating `config_sync_author` alone on an already-sharing account.
+            None if given.is_some() && sharing_now => Some(true),
+            None => None,
+        };
+        (engine.accounts_path(), engine.secrets(), active_now, author, sharing_now, write_sync)
     };
 
     // Validate the file edit before touching the database or Keychain so a
     // failure (for example activating an account with no commented IMAP
     // section) leaves nothing half-changed.
     let current_text = std::fs::read_to_string(&path).unwrap_or_default();
-    let config_sync = p.config_sync;
     let final_key = rename_to.clone().unwrap_or_else(|| p.account.clone());
     let edit = move |t: &str, key: &str, display_name: Option<&str>, new_key: Option<&str>, active: Option<bool>| -> Result<String, String> {
         let t = config_write::update_account(t, key, display_name, new_key, active)?;
-        match config_sync {
+        match write_sync {
             Some(on) => config_write::set_config_sync(&t, &final_key, if on { sync_author.as_deref() } else { None }),
             None => Ok(t),
         }
@@ -891,6 +919,19 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
         && let Some(syncer) = core.syncer.get()
     {
         syncer.stop_and_join(&p.account, Duration::from_secs(5));
+    }
+    if was_active && !final_active {
+        // A deactivated account has no worker to run `ConfigSync::start` and
+        // clean up `config_sync_state`: disable it here so triggers stop
+        // filling `config_sync_outbox` for it.
+        let key_now = p.account.clone();
+        with_store(core, move |st| {
+            if let Some(row) = st.list_account_rows()?.into_iter().find(|r| r.config_key == key_now) {
+                st.config_sync_disable(row.id)?;
+            }
+            Ok(())
+        })
+        .await?;
     }
     if let Some(ref to) = rename_to {
         let (from, to2) = (p.account.clone(), to.clone());
@@ -914,7 +955,11 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
 
     let (key, display_name, new_key, active) = (p.account.clone(), p.display_name.clone(), rename_to.clone(), p.active);
     write_file(core, move |t| edit(t, &key, display_name.as_deref(), new_key.as_deref(), active), &path).await?;
-    Ok(UpdateAccountResult { key: rename_to.unwrap_or(p.account), active: final_active, config_sync: config_sync.unwrap_or(sharing_now) })
+    Ok(UpdateAccountResult {
+        key: rename_to.unwrap_or(p.account),
+        active: final_active,
+        config_sync: write_sync.unwrap_or(sharing_now),
+    })
 }
 
 /// `remove_account`: the worker stopped and waited for, the file, the

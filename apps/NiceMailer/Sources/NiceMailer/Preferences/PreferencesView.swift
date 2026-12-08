@@ -216,7 +216,12 @@ struct AccountsPane: View {
     private func selectRequestedAccount() {
         guard list.loaded, let key = model.preferencesAccountRequest else { return }
         model.preferencesAccountRequest = nil
-        if let a = list.items.first(where: { $0.key == key }) { list.selection = .account(a.id) }
+        if let a = list.items.first(where: { $0.key == key }) {
+            list.selection = .account(a.id)
+            // Clear the new-author alert even if this account was already selected
+            // (in which case `AccountDetail.onAppear` does not run again).
+            model.syncAuthorsSeen(accountId: a.id)
+        }
     }
 
     /// "Organize…" on an account only looked at: what it would do, read
@@ -440,7 +445,7 @@ private struct RadioButton: NSViewRepresentable {
     }
 }
 
-/// An account of the list, selected: organized into four blocks:
+/// An account of the list, selected: organized into five blocks:
 /// 1. Address (read-only) and any connection error;
 /// 2. Editable account settings in `accounts.toml` (From name, key, active/inactive);
 /// 3. Password (collapsed behind "Change password") or Microsoft sign-in;
@@ -561,13 +566,18 @@ private struct AccountDetail: View {
             if showCorrespondentsSection { UIScript.preferencesCorrespondentsShown(correspondentsEdit) }
             if Self.canShare(account) { UIScript.preferencesSharingShown(sharing) }
         }
-        // Read when the page appears, and again when the core announces a
-        // change (`accountsRevision`, which `ConfigSyncChanged` raises):
-        // the account itself may be the same.
-        .task(id: model.accountsRevision) { if Self.canShare(account) { await sharing.load() } }
+        // Read when the page appears, when the core announces a change
+        // (`accountsRevision`, which `ConfigSyncChanged` raises), and when the
+        // account's key, sharing flag or eligibility changes (e.g. turned on
+        // from the CLI or activated while this page is already open).
+        .task(id: "\(model.accountsRevision)|\(account.key)|\(account.isConfigSync)|\(Self.canShare(account))") {
+            if Self.canShare(account) { await sharing.load() }
+        }
         // The other Macs of the account are on its page: the alert of the
-        // status bar about them has done its work.
+        // status bar about them has done its work, both when opened and when
+        // a new author arrives while this page is already shown.
         .onAppear { model.syncAuthorsSeen(accountId: account.id) }
+        .onChange(of: model.syncAuthorAlerts) { model.syncAuthorsSeen(accountId: account.id) }
         .onChange(of: account) { _, updated in
             settingsEdit.sync(from: updated)
             passwordEdit.key = updated.key
@@ -1080,7 +1090,7 @@ struct AddAccountForm: View {
     /// Sharing the settings with the other Macs (`docs/config-sync.md`):
     /// a choice for a mailbox no Mac shares yet; for one that is shared,
     /// on and not changeable, with who shares it. The folders the other
-    /// Macs chose come first in the plan above already.
+    /// Macs chose come first in the plan below already.
     private var sharingSection: some View {
         Section {
             Toggle(L("Share the settings of this mailbox with other Macs"), isOn: $setup.shareSettings)

@@ -557,7 +557,7 @@ enum AccountAction {
         share: bool,
         /// The name the other Macs see for this one's changes. Default: the
         /// short name of the macOS user.
-        #[arg(long, value_name = "NAME")]
+        #[arg(long, value_name = "NAME", conflicts_with = "read_only")]
         author: Option<String>,
         /// Do not ask for confirmation.
         #[arg(long)]
@@ -1248,7 +1248,11 @@ fn run() -> anyhow::Result<()> {
             let shared = r.shared.is_some() && !read_only;
             let author = (share || shared).then(|| author.clone().unwrap_or_else(default_author));
             if let (Some(sh), Some(a)) = (&r.shared, &author) {
-                println!("The settings of this mailbox are shared between Macs, by {}.", sh.authors.join(", "));
+                if sh.authors.is_empty() {
+                    println!("The settings of this mailbox are shared between Macs.");
+                } else {
+                    println!("The settings of this mailbox are shared between Macs, by {}.", sh.authors.join(", "));
+                }
                 println!("This Mac will share them too, as {a} (--author to choose another name).");
                 println!();
             } else if let Some(a) = &author {
@@ -1469,16 +1473,16 @@ fn run() -> anyhow::Result<()> {
             if name.is_none() && rename.is_none() && state.is_none() && sharing.is_none() {
                 bail!("nothing to change: pass --name, --rename, --active, --inactive, --share or --no-share");
             }
+            let mut client = Client::connect(&data_dir)?;
             // The name of the file first; the macOS user's only if it has none.
             let author = match (share, author) {
                 (true, None) => {
-                    let list = Client::connect(&data_dir)?.call(method::LIST_ACCOUNTS, json!({}))?;
+                    let list = client.call(method::LIST_ACCOUNTS, json!({}))?;
                     let has = list["items"].as_array().is_some_and(|a| a.iter().any(|a| a["key"] == key.as_str() && a["config_sync_author"].is_string()));
                     (!has).then(default_author)
                 }
                 (_, given) => given,
             };
-            let mut client = Client::connect(&data_dir)?;
             let res: nm_api::UpdateAccountResult = serde_json::from_value(client.call(
                 method::UPDATE_ACCOUNT,
                 json!({
@@ -1595,7 +1599,7 @@ fn run() -> anyhow::Result<()> {
                     }
                 }
                 ConfigSyncAction::Revert { key, author, yes } => {
-                    if !yes && !confirm(&format!("Put back what {author} changed on {key}, unless it changed since?"))? {
+                    if !yes && !confirm(&format!("Put back what {author} changed on {key}, unless it changed since? [y/N] "))? {
                         return Ok(());
                     }
                     let r = client.call(method::REVERT_SYNC_AUTHOR, json!({ "account": key, "author": author }))?;

@@ -10,10 +10,19 @@
 
 use unicode_normalization::UnicodeNormalization;
 
-/// A domain: trimmed, without a leading `@` or a trailing `.`, punycode
+/// A domain: trimmed, without a single leading `@` or trailing `.`, punycode
 /// labels decoded, lower case, NFC.
 pub fn domain(d: &str) -> String {
-    let d = d.trim().trim_start_matches('@').trim_end_matches('.');
+    let d = d.trim();
+    let d = d.strip_prefix('@').unwrap_or(d);
+    domain_part(d)
+}
+
+/// Normalizes a domain without trimming spaces or stripping `@`: used for
+/// the domain half of an address so `"user@   banque.example"` or
+/// `"user@@banque.example"` is not silently turned into a valid address.
+fn domain_part(d: &str) -> String {
+    let d = d.strip_suffix('.').unwrap_or(d);
     // UTS 46 (`idna`) decodes the `xn--` labels and maps case. A label it
     // refuses (a broken punycode) is kept as written: the checks then
     // refuse the domain, which is better than guessing.
@@ -23,14 +32,14 @@ pub fn domain(d: &str) -> String {
 }
 
 /// An address: the local part in lower case and NFC, the domain as
-/// [`domain`]. The last `@` splits them; without one, the text is only
+/// [`domain_part`]. The last `@` splits them; without one, the text is only
 /// lowered (and refused later by the checks).
 pub fn address(a: &str) -> String {
     let a = a.trim();
     match a.rsplit_once('@') {
         Some((local, d)) => {
             let local: String = local.to_lowercase().nfc().collect();
-            format!("{local}@{}", domain(d))
+            format!("{local}@{}", domain_part(d))
         }
         None => a.to_lowercase().nfc().collect(),
     }

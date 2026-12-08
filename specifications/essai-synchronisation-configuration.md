@@ -61,8 +61,8 @@ Dans un quatrième terminal de chaque Mac : `tail -f ~/nm-essai/core.log | grep 
 1.3. Ouvrir ce message dans le webmail.
 **Attendu** : un court texte d'explication (anglais et français) et une pièce jointe `nicemailer-config.json`. Les décisions automatiques de l'import (correspondants acceptés) n'y sont **pas** : le stock ne contient que les rôles de dossier que tu as changés, s'il y en a.
 
-1.4. `nm config-sync status`.
-**Attendu** : le compte, l'auteur `mac-a`, le dossier, `read`, aucun problème, 0 en attente, aucun autre auteur.
+1.4. `nm config-sync status` (ou `--json` pour tous les champs).
+**Attendu** : le compte, l'auteur `mac-a`, le dossier, aucun problème, aucun autre auteur (et en `--json` : `read: true`, `outbox: 0`, `pending: 0`).
 
 1.5. L'app ne montre pas le dossier `nicemailer-sync` (menu `;`, Réglages > Dossiers), et aucune recherche ne trouve ses messages.
 
@@ -123,13 +123,13 @@ Dans un quatrième terminal de chaque Mac : `tail -f ~/nm-essai/core.log | grep 
 4.6. Mac B : retirer le titre (`ctrl-r`, texte vide).
 **Attendu** : il disparaît sur A et ne revient pas.
 
-4.7. **Rôle.** Mac A : Réglages > Dossiers ou `nm account roles <clé> todo=<un autre dossier>`.
+4.7. **Rôle.** Mac A : `nm account roles <clé> todo=<un autre dossier>`.
 **Attendu** : Mac B prend le même dossier pour Todo.
 
 ### 5. Les auteurs
 
 5.1. Mac A, page du compte : Refuser `mac-b`.
-**Attendu** : un changement fait ensuite sur Mac B ne s'applique plus sur A ; `nm config-sync verify` sur A explique l'écart par `refused` (code 0).
+**Attendu** : un changement fait ensuite sur Mac B ne s'applique plus sur A ; `nm config-sync verify <clé>` sur A explique l'écart par `refused` (code 0).
 
 5.2. Accepter `mac-b`.
 **Attendu** : le dossier est relu, et le changement refusé s'applique tout de suite.
@@ -137,15 +137,15 @@ Dans un quatrième terminal de chaque Mac : `tail -f ~/nm-essai/core.log | grep 
 5.3. « Annuler ses modifications… » pour `mac-b`, d'abord Annuler, puis confirmer.
 **Attendu** : rien ne part sur Annuler. Sur confirmation : « Changes of mac-b undone: N » ; les valeurs rétablies partent vers Mac B, qui les applique. Les mails déjà rangés ne bougent pas.
 
-5.4. Historique (`;h`), `f` puis `o`, puis le chiffre de `mac-b`.
+5.4. Historique (`;h`), `f` puis `o` (tous les autres Mac), puis `f` suivi du chiffre de `mac-b`.
 **Attendu** : seules les modifications reçues de `mac-b`, avec son nom dans la colonne « qui ».
 
 ### 6. Compaction
 
-6.1. Faire au moins 10 updates (sur A et B, avec un `push` après chaque décision).
+6.1. Faire au moins 11 updates (sur A et B, avec un `push` après chaque décision), puisque la compaction se déclenche strictement au-delà de `compact_max_updates = 10`.
 **Attendu** : dans les deux minutes qui suivent le 11ᵉ (une lecture, puis une attente au hasard d'une minute au plus), un nouveau stock remplace les anciens messages ; le dossier ne contient plus qu'un stock, et les updates écrits après lui.
 
-6.2. `nm config-sync verify` sur les deux Mac.
+6.2. `nm config-sync verify <clé>` sur les deux Mac.
 **Attendu** : aucun écart.
 
 ### 7. Arrêt du noyau, horloge, dossier supprimé

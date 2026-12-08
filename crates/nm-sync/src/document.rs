@@ -159,8 +159,7 @@ impl Document {
     /// The document in canonical JSON ([`canonical`]): the same document
     /// gives the same bytes on every Mac.
     pub fn to_json(&self) -> String {
-        let map: Map<String, Value> = self.sections.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        canonical::to_string(&Value::Object(map))
+        canonical::btree_to_string(&self.sections)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -218,7 +217,20 @@ impl Document {
     /// The number of entries: what the limit of 100 per update counts. An
     /// address with three attributes is one entry; a member is one entry.
     pub fn entry_count(&self) -> usize {
-        self.entries().len()
+        let mut count = 0;
+        for (name, value) in &self.sections {
+            let Some(map) = value.as_object() else { continue };
+            if shape(name) == Some(Shape::NestedBlock) {
+                for members in map.values() {
+                    if let Some(members) = members.as_object() {
+                        count += members.len();
+                    }
+                }
+            } else {
+                count += map.len();
+            }
+        }
+        count
     }
 
     pub fn entry(&self, path: &EntryPath) -> Option<&Value> {
@@ -336,6 +348,16 @@ impl Document {
                 .filter_map(|k| k.strip_suffix("_at").filter(|b| !b.is_empty() && attribute_base(k) == *b))
                 .map(str::to_string)
                 .collect();
+            if overwrite {
+                // In an update, every `*_author` field (even on an undated
+                // unknown attribute) receives the subject's author so no
+                // forged author can slip through.
+                let existing_authors: Vec<String> =
+                    entry.keys().filter(|k| k.ends_with("_author") && attribute_base(k) != k.as_str()).cloned().collect();
+                for key in existing_authors {
+                    entry.insert(key, Value::from(author));
+                }
+            }
             for base in dated {
                 let key = format!("{base}_author");
                 if overwrite || !entry.contains_key(&key) {

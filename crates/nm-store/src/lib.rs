@@ -155,6 +155,12 @@ pub use rusqlite;
 ///     (`idx_ai_suggestion_pending`).
 /// 24: `draft.id` is `AUTOINCREMENT`: a new draft never takes the id of one
 ///     that left, which the actions of the spool may still name.
+/// 25: `thread.custom_subject_key` and `date_custom_subject_modified` for
+///     synced conversation titles; automatic decisions and proposed roles
+///     dated 0 so user choices always beat them.
+/// 26: `thread.custom_subject_by`, `audit_log.author`, `config_sync_state`,
+///     `config_sync_outbox`, `config_sync_pending`, `sync_author`, and the
+///     `config_sync_*` triggers for sharing mailbox settings between Macs.
 pub const SCHEMA_VERSION: i64 = 26;
 
 /// Full text of the schema, at the latest version. `include_str!` reads the

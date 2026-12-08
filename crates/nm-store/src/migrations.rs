@@ -754,15 +754,18 @@ fn to_26(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "ALTER TABLE thread ADD COLUMN custom_subject_by TEXT
              CHECK (custom_subject_by IN ('core','app','cli','tui','web','mcp','config_sync','imap'));
+         UPDATE thread SET custom_subject_by = 'app'
+          WHERE custom_subject_key IS NOT NULL AND custom_subject_by IS NULL;
          ALTER TABLE audit_log ADD COLUMN author TEXT;
          CREATE INDEX idx_thread_custom_subject_key ON thread (account_id, custom_subject_key)
              WHERE custom_subject_key IS NOT NULL;
          CREATE TABLE config_sync_state (
-             account_id  INTEGER PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
-             uidvalidity INTEGER,
-             applied     TEXT NOT NULL DEFAULT '[]',
-             status      TEXT,
-             problem     TEXT
+             account_id    INTEGER PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
+             uidvalidity   INTEGER,
+             applied       TEXT NOT NULL DEFAULT '[]',
+             status        TEXT,
+             problem       TEXT,
+             cleared_roles TEXT NOT NULL DEFAULT '{}'
          ) STRICT;
          CREATE TABLE config_sync_outbox (
              account_id    INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
@@ -804,8 +807,10 @@ fn to_26(conn: &Connection) -> Result<()> {
 pub(crate) fn sync_triggers() -> Vec<&'static str> {
     let mut out = Vec::new();
     let mut rest = crate::SCHEMA;
-    while let Some(start) = rest.find("CREATE TRIGGER config_sync_") {
-        let tail = &rest[start..];
+    // Match only at the start of a line so a SQL comment mentioning
+    // `CREATE TRIGGER config_sync_` is never mistaken for a trigger.
+    while let Some(pos) = rest.find("\nCREATE TRIGGER config_sync_") {
+        let tail = &rest[pos + 1..];
         let Some(end) = tail.find("\nEND;") else { break };
         out.push(&tail[..end + "\nEND;".len()]);
         rest = &tail[end..];

@@ -31,7 +31,7 @@ fn sharing(core: &Core, key: &str) -> Result<AccountSpec, RpcError> {
     let Some(spec) = syncer.spec(key) else {
         return Err(RpcError::new(error_code::NOT_FOUND, reason::ACCOUNT_NOT_SYNCHRONIZED.with("account", key)));
     };
-    if !spec.config.config_sync {
+    if !spec.config.config_sync || spec.config.read_only {
         return Err(RpcError::new(error_code::INVALID_PARAMS, reason::CONFIG_SYNC_OFF.with("account", key)));
     }
     Ok(spec)
@@ -44,10 +44,21 @@ pub async fn status(core: &Arc<Core>, p: ConfigSyncStatusParams) -> Result<Confi
         Some(key) => vec![sharing(core, key)?],
         None => {
             let syncer = core.syncer.get().ok_or_else(|| RpcError::internal("synchronization not started"))?;
-            syncer.status().into_iter().filter_map(|a| syncer.spec(&a.key)).filter(|s| s.config.config_sync).collect()
+            syncer
+                .status()
+                .into_iter()
+                .filter_map(|a| syncer.spec(&a.key))
+                .filter(|s| s.config.config_sync && !s.config.read_only)
+                .collect()
         }
     };
     let accounts = with_reader(core, move |st| {
+        // Order matches `list_accounts` (`ORDER BY position, id`) as
+        // documented on `ConfigSyncStatus.accounts`.
+        let order: std::collections::HashMap<i64, usize> =
+            st.list_account_rows()?.into_iter().enumerate().map(|(i, r)| (r.id, i)).collect();
+        let mut specs = specs;
+        specs.sort_by_key(|s| (order.get(&s.account_id).copied().unwrap_or(usize::MAX), s.account_id));
         let mut out = Vec::with_capacity(specs.len());
         for spec in specs {
             let id = spec.account_id;

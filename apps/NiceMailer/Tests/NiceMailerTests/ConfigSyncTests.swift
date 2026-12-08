@@ -378,4 +378,41 @@ struct ConfigSyncTests {
         #expect(controller.historyAuthor == nil)
         #expect(await eventually { core.calls("list_history_groups").last?["authors"] == nil })
     }
+
+    @Test func aStaleLoadDoesNotRepopulateStatusAfterTurningOff() async throws {
+        // Suspend the first `config_sync_status` call, turn sharing off via
+        // `sync(from:)`, then resume the stale response: `status` must stay `nil`.
+        final class GatedCore: CoreCalling {
+            var continuation: CheckedContinuation<[String: Any], Never>?
+            func call<R: Decodable>(_ method: String, _ params: [String: Any]) async throws -> R {
+                let obj: [String: Any] = await withCheckedContinuation { c in
+                    self.continuation = c
+                }
+                let data = try JSONSerialization.data(withJSONObject: obj)
+                return try JSONDecoder().decode(R.self, from: data)
+            }
+            func waitEvent(_ method: String) async -> CoreEvent? { nil }
+            @MainActor func openExternally(_ url: URL) {}
+        }
+        let core = GatedCore()
+        let on = try account(configSync: true, author: "alice")
+        let off = try account(configSync: false, author: "alice")
+        let sharing = AccountSharing(client: core, account: on)
+        let loadTask = Task { await sharing.load() }
+        _ = await eventually { core.continuation != nil }
+        sharing.sync(from: off)
+        #expect(!sharing.originalOn)
+        #expect(sharing.status == nil)
+        core.continuation?.resume(returning: ["accounts": [Self.statusJSON(authors: [("bob", false)])]])
+        await loadTask.value
+        #expect(sharing.status == nil)
+    }
+
+    @Test func authorValidationMatchesRustControlRules() {
+        #expect(ConfigSyncDisplay.authorProblem("alice\tbob") != nil)
+        #expect(ConfigSyncDisplay.authorProblem("alice\u{0000}bob") != nil)
+        #expect(ConfigSyncDisplay.authorProblem("alice\u{2028}bob") != nil)
+        // Compound emoji with ZWJ (Unicode category Cf, not Cc) is allowed.
+        #expect(ConfigSyncDisplay.authorProblem("Mac \u{1F469}\u{200D}\u{1F4BB}") == nil)
+    }
 }
