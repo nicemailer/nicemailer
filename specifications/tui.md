@@ -1,6 +1,6 @@
 # NiceMailer : l'interface terminal (TUI)
 
-*Version du 2026-11-27 (après la revue de l'implémentation, `revue-tui.md`)*
+*Version du 2026-12-09 (mise à jour après la revue et l'alignement sur `master`)*
 
 ## 1. Objet
 
@@ -120,7 +120,7 @@ Un terminal ne reçoit pas ⌘. La traduction est une fonction pure de `nm-tui` 
 1. `cmd-` devient `alt-` : `cmd-enter` → `alt-enter`, `cmd-esc` → `alt-esc`, `cmd-a` → `alt-a`, `cmd-shift-enter` → `alt-shift-enter`, `cmd-alt-f` → `alt-f`.
 2. **Collision** : si la touche traduite est déjà liée dans le même contexte (ou si deux traductions tombent sur la même touche), la liaison native gagne et la traduite est retirée. Exemple : `cmd-left` (`line.start`) deviendrait `alt-left`, déjà `line.word_left` : `line.start` garde `ctrl-a` et `home`. Les collisions sont calculées une fois, testées, et listées par `nicemailer-tui --keys` (section 6.4).
 3. Une touche qu'un terminal sans améliorations ne peut pas distinguer (voir 6.3) est gardée, mais marquée « needs a modern terminal » dans l'aide.
-4. **Réservées** : `esc` revient en arrière, comme dans l'app. `cmd-q` devient `alt-q` (quitter). `ctrl-c` n'est pas un signal en mode brut : il garde sa liaison de l'app (`sender.card_or_copy`, exclue en v1, donc sans effet) ; quitter se fait par `alt-q` partout, et par `q` dans le contexte `normal` (décidé le 2026-11-26). `q` n'y est lié à rien par défaut : il n'existe que dans `menu.move` (`move.quarantine`), où un menu ouvert le prend avant `normal`. C'est une nouvelle action, `app.quit`, liée à `q` dans `normal` et à ajouter au catalogue de `raccourcis.md` (section 6.1). Dans l'app, `cmd-q` reste la touche de quitter : `q` y est sans effet, ou bien quitte aussi, à trancher en même temps que l'ajout au catalogue. Dans une ligne de saisie ou dans la réponse, `q` est du texte.
+4. **Réservées** : `esc` revient en arrière, comme dans l'app. `cmd-q` devient `alt-q` (quitter). `ctrl-c` n'est pas un signal en mode brut : il garde sa liaison de l'app (`sender.card`, exclue en v1 car Contacts n'est pas dans le terminal), tandis que `ctrl-y` (`sender.copy`) copie l'adresse de l'expéditeur. Quitter se fait par `alt-q` partout, et par `q` dans le contexte `normal` (décidé le 2026-11-26). `q` n'y est lié à rien par défaut : il n'existe que dans `menu.move` (`move.quarantine`), où un menu ouvert le prend avant `normal`. C'est l'action `app.quit`, liée à `q` dans `normal` au catalogue de `raccourcis.md` (section 6.1). Dans l'app, `cmd-q` reste la touche de quitter et `q` y est sans effet. Dans une ligne de saisie ou dans la réponse, `q` est du texte.
 5. Les touches écrites `alt-…` dans `keymap.toml` s'appliquent telles quelles.
 
 **macOS et Option** : dans Terminal.app et iTerm2, `alt-a` n'arrive comme Alt que si « Use Option as Meta key » est coché ; sinon, la touche Option tape `å`. Au premier lancement dans un terminal où un caractère typique d'Option arrive sans modificateur juste après une touche `alt-` attendue, la TUI ne devine rien ; elle affiche en permanence, dans l'aide, une ligne qui explique le réglage pour Terminal, iTerm2, Ghostty, WezTerm et kitty (`docs/tui.md`).
@@ -215,9 +215,9 @@ Comme le thème geek (`docs/geek-ui.md`, « Layout ») :
 **Ouverture.** `r` `R` `F` `c` appellent `prepare_draft` (sans rien écrire, `reponse.md`, section 5). Un brouillon existant de la même réponse est rouvert (`open_draft`). L'écran de réponse **remplace le lecteur** (en `v1`, tout l'écran) :
 
 ```
-From     Alice <alice@exemple.fr> · perso                 alt-f
-To       Bob Martin <bob@x.fr>, carol@y.fr
-Cc       dave@z.fr
+From     Alice <alice@example.org> · perso                 alt-f
+To       Bob Martin <bob@example.com>, carol@example.org
+Cc       dave@example.net
 Subject  Re: Devis toiture
 After    Archive                                          alt-shift-enter
 ─────────────────────────────────────────────────────────────────
@@ -328,7 +328,7 @@ Chaque phase est une branche fusionnable : code, tests unitaires et scénarios, 
 
 ### Phase 6 : bundle et installation
 
-- `scripts/make-bundle.sh` : `nicemailer-tui` dans `Contents/MacOS/`, signé `eu.nicemailer.tui` ; `scripts/check-signature.sh` le vérifie.
+- `scripts/make-bundle.sh` : `nicemailer-tui` dans `Contents/Helpers/`, signé `eu.nicemailer.tui` ; `scripts/check-signature.sh` le vérifie.
 - Le noyau accepte la signature de la TUI (déjà prévu : vérifier par un test du bundle).
 - Le lien dans `/usr/local/bin` (bouton des Préférences, `architecture.md` section 7) reste hors de cette phase s'il n'existe pas encore pour le CLI ; sinon, l'ajouter au même endroit.
 

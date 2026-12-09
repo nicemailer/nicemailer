@@ -363,4 +363,12 @@ struct KeymapControllerTests {
         press("+", code: 24, .control)
         #expect(controller.textSize.size > before)
     }
+
+    @Test func appQuitHasLocalizedLabelAndIsNoOpInDesktopApp() {
+        #expect(KeyAction.appQuit.label == L("quit"))
+        #expect(KeyAction.appQuit.label != KeyAction.appQuit.rawValue)
+        let before = model.flash
+        press("q")
+        #expect(model.flash == before)
+    }
 }

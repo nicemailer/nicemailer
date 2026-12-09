@@ -3,7 +3,7 @@ source: crates/nm-tui/src/view.rs
 expression: out
 ---
  ● 07:30    Ali… À …│From     Me <me@example.com>   alt-f
-   07:30    Ali… la…│To       Alice <alice@example.fr>,
+   07:30    Ali… la…│To       Alice <alice@example.org>,
  ● 07:30    Ali… Qu…│Cc
                     │Bcc
                     │Subject  Re: Premier

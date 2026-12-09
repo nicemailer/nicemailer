@@ -14,6 +14,7 @@
 //! key enter
 //! wait reader.loaded = true
 //! expect reader.subject = "…"
+//! screen_contains "…"
 //! snapshot reading
 //! ```
 
@@ -40,6 +41,8 @@ pub enum Command {
     Wait(Expr),
     /// `expect <expr>`: checks the state now.
     Expect(Expr),
+    /// `screen_contains "text"`: checks that the rendered screen contains text.
+    ScreenContains(String),
     /// `snapshot <name>`: writes the screen to `<name>.txt`.
     Snapshot(String),
     /// `paste "text"`: text pasted in the terminal (bracketed paste); `\n`
@@ -47,7 +50,8 @@ pub enum Command {
     Paste(String),
 }
 
-/// `list.count >= 10`, `selected.subject = "Devis"`, `reader.loaded = true`.
+/// `list.count >= 10`, `selected.subject = "Devis"`, `reader.loaded = true`,
+/// `status contains "moved"`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Expr {
     path: Vec<String>,
@@ -63,6 +67,7 @@ enum Op {
     Le,
     Gt,
     Lt,
+    Contains,
 }
 
 /// Parses a scenario: one command per line, `#` starts a comment, blank
@@ -89,10 +94,19 @@ pub fn parse_script(text: &str) -> Result<Vec<(usize, Command)>, String> {
             "key" => Command::Key(Key::parse(rest).ok_or_else(|| format!("line {lineno}: unknown key {rest:?}"))?),
             "wait" => Command::Wait(parse_expr(rest).ok_or_else(|| format!("line {lineno}: wait needs <expr>"))?),
             "expect" => Command::Expect(parse_expr(rest).ok_or_else(|| format!("line {lineno}: expect needs <expr>"))?),
-            "snapshot" => Command::Snapshot(rest.to_string()),
+            "screen_contains" => {
+                let text = unquote(rest).ok_or_else(|| format!("line {lineno}: screen_contains needs \"text\""))?;
+                Command::ScreenContains(text)
+            }
+            "snapshot" => {
+                if !is_safe_snapshot_name(rest) {
+                    return Err(format!("line {lineno}: invalid snapshot name {rest:?}"));
+                }
+                Command::Snapshot(rest.to_string())
+            }
             "paste" => {
-                let text = rest.strip_prefix('"').and_then(|r| r.strip_suffix('"')).ok_or_else(|| format!("line {lineno}: paste needs \"text\""))?;
-                Command::Paste(text.replace("\\n", "\n"))
+                let text = unquote(rest).ok_or_else(|| format!("line {lineno}: paste needs \"text\""))?;
+                Command::Paste(text)
             }
             other => return Err(format!("line {lineno}: unknown command {other:?}")),
         };
@@ -101,12 +115,52 @@ pub fn parse_script(text: &str) -> Result<Vec<(usize, Command)>, String> {
     Ok(out)
 }
 
+/// Validates a snapshot name so scripts cannot write outside `snapshot_dir`.
+fn is_safe_snapshot_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && !name.starts_with('.')
+        && name.chars().all(|c| !c.is_control() && !c.is_whitespace())
+}
+
+/// Unquotes `"…"` with `\n`, `\"`, and `\\` escape handling.
+fn unquote(text: &str) -> Option<String> {
+    let inner = text.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => return None,
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
 /// A line without its comment: `#` starts one, except inside a "quoted
-/// string" (`expect selected.subject = "Re: #42"`).
+/// string" (`expect selected.subject = "Re: #42"`), respecting `\"` escapes.
 fn strip_comment(line: &str) -> &str {
     let mut quoted = false;
+    let mut escaped = false;
     for (i, c) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
         match c {
+            '\\' if quoted => escaped = true,
             '"' => quoted = !quoted,
             '#' if !quoted => return &line[..i],
             _ => {}
@@ -115,15 +169,29 @@ fn strip_comment(line: &str) -> &str {
     line
 }
 
-/// Parses `list.count >= 10`: a dotted path, an operator, a value (a
-/// `"quoted string"`, a number, `true`, `false`, `null`).
+/// Parses `list.count >= 10` or `status contains "moved"`: a dotted path, an
+/// operator, a value (a `"quoted string"`, a number, `true`, `false`, `null`).
 fn parse_expr(text: &str) -> Option<Expr> {
     let (path, rest) = text.split_once(' ')?;
     let rest = rest.trim_start();
-    let op = [">=", "<=", "!=", "=", ">", "<"].iter().find_map(|o| rest.strip_prefix(o).map(|tail| (*o, tail)))?;
-    let value_text = op.1.trim_start();
-    let value = if let Some(s) = value_text.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        Value::String(s.to_string())
+    let (op, tail) = if let Some(tail) = rest.strip_prefix("contains").filter(|t| t.is_empty() || t.starts_with(char::is_whitespace)) {
+        (Op::Contains, tail)
+    } else {
+        let (sym, tail) = [">=", "<=", "!=", "=", ">", "<"].iter().find_map(|o| rest.strip_prefix(o).map(|t| (*o, t)))?;
+        let op = match sym {
+            "=" => Op::Eq,
+            "!=" => Op::Ne,
+            ">=" => Op::Ge,
+            "<=" => Op::Le,
+            ">" => Op::Gt,
+            "<" => Op::Lt,
+            _ => unreachable!(),
+        };
+        (op, tail)
+    };
+    let value_text = tail.trim_start();
+    let value = if value_text.starts_with('"') {
+        Value::String(unquote(value_text)?)
     } else if value_text == "true" {
         Value::Bool(true)
     } else if value_text == "false" {
@@ -137,15 +205,7 @@ fn parse_expr(text: &str) -> Option<Expr> {
     } else {
         return None;
     };
-    Some(Expr { path: path.split('.').map(str::to_string).collect(), op: match op.0 {
-        "=" => Op::Eq,
-        "!=" => Op::Ne,
-        ">=" => Op::Ge,
-        "<=" => Op::Le,
-        ">" => Op::Gt,
-        "<" => Op::Lt,
-        _ => unreachable!(),
-    }, value })
+    Some(Expr { path: path.split('.').map(str::to_string).collect(), op, value })
 }
 
 /// Evaluates an expression against the state's JSON.
@@ -162,11 +222,22 @@ pub fn eval(expr: &Expr, state: &Value) -> Option<bool> {
         Op::Le => as_num(current)? <= as_num(&expr.value)?,
         Op::Gt => as_num(current)? > as_num(&expr.value)?,
         Op::Lt => as_num(current)? < as_num(&expr.value)?,
+        Op::Contains => {
+            let needle = expr.value.as_str()?;
+            current.as_str()?.contains(needle)
+        }
     })
 }
 
 /// How long a `wait` may run before the scenario fails.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PumpOutcome {
+    Event,
+    Timeout,
+    Closed,
+}
 
 /// Plays a scenario file against the core of `data_dir`. Draws into a
 /// `TestBackend`; snapshots go to `$NM_TUI_SNAPSHOT_DIR` or `./tui-snapshots`.
@@ -177,55 +248,50 @@ pub async fn run_script(script: &Path, data_dir: &Path, start_core: bool) -> any
     // Script mode: the effects never touch the screen, Downloads or the
     // clipboard, they only report their message.
     runner.script = true;
-    let mut size = (80u16, 24u16);
-    let mut backend = ratatui::backend::TestBackend::new(size.0, size.1);
-    let mut terminal = ratatui::Terminal::new(backend.clone())?;
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24))?;
     let snapshot_dir = std::env::var_os("NM_TUI_SNAPSHOT_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("tui-snapshots"));
     std::fs::create_dir_all(&snapshot_dir)?;
 
     let mut tick = tokio::time::interval(TICK);
-    // Pumps the loop: one input from the mailbox, or the tick. Returns false
-    // on timeout.
-    async fn pump(runner: &mut Runner, mailbox: &mut mpsc::Receiver<Input>, tick: &mut tokio::time::Interval, timeout: Duration) -> bool {
+    async fn pump(runner: &mut Runner, mailbox: &mut mpsc::Receiver<Input>, tick: &mut tokio::time::Interval, timeout: Duration) -> PumpOutcome {
         tokio::select! {
             input = mailbox.recv() => {
                 if let Some(input) = input {
                     runner.handle(input).await;
                     runner.settle_editors().await;
-                    true
+                    PumpOutcome::Event
                 } else {
-                    false
+                    PumpOutcome::Closed
                 }
             }
             _ = tick.tick() => {
                 runner.handle(Input::Tick).await;
-                true
+                PumpOutcome::Event
             }
-            _ = tokio::time::sleep(timeout) => false,
+            _ = tokio::time::sleep(timeout) => PumpOutcome::Timeout,
         }
     }
 
-    fn draw(runner: &Runner, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>) {
-        if runner.state.needs_draw {
+    fn draw(runner: &mut Runner, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>, force: bool) {
+        if force || runner.state.needs_draw {
             terminal.draw(|frame| view::view(&runner.state, frame)).unwrap();
+            runner.state.needs_draw = false;
         }
     }
 
     for (lineno, command) in &commands {
         match command {
             Command::Size(w, h) => {
-                size = (*w, *h);
-                backend = ratatui::backend::TestBackend::new(size.0, size.1);
-                terminal = ratatui::Terminal::new(backend.clone())?;
+                terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(*w, *h))?;
                 runner.handle(Input::Resize(*w, *h)).await;
-                draw(&runner, &mut terminal);
+                draw(&mut runner, &mut terminal, true);
             }
             Command::Key(key) => {
                 runner.handle(Input::Key(*key)).await;
                 // The editor a key asked for runs here, without a terminal
                 // (the scenario points `EDITOR` at a fake one).
                 runner.settle_editors().await;
-                draw(&runner, &mut terminal);
+                draw(&mut runner, &mut terminal, false);
             }
             Command::Wait(expr) => {
                 let deadline = Instant::now() + WAIT_TIMEOUT;
@@ -241,18 +307,25 @@ pub async fn run_script(script: &Path, data_dir: &Path, start_core: bool) -> any
                             serde_json::to_string_pretty(&state_json(&runner.state)).unwrap()
                         ));
                     }
-                    pump(&mut runner, &mut mailbox, &mut tick, Duration::from_millis(50)).await;
-                    draw(&runner, &mut terminal);
+                    if pump(&mut runner, &mut mailbox, &mut tick, Duration::from_millis(50)).await == PumpOutcome::Closed {
+                        return Err(anyhow::anyhow!(
+                            "{}: line {lineno}: mailbox closed while waiting for {} — state: {}",
+                            script.display(),
+                            expr_text(expr),
+                            serde_json::to_string_pretty(&state_json(&runner.state)).unwrap()
+                        ));
+                    }
+                    draw(&mut runner, &mut terminal, false);
                 }
             }
             Command::Expect(expr) => {
                 // Let the answers in flight arrive, without blocking forever.
                 for _ in 0..20 {
-                    if !pump(&mut runner, &mut mailbox, &mut tick, Duration::from_millis(10)).await {
+                    if pump(&mut runner, &mut mailbox, &mut tick, Duration::from_millis(10)).await != PumpOutcome::Event {
                         break;
                     }
                 }
-                draw(&runner, &mut terminal);
+                draw(&mut runner, &mut terminal, false);
                 if eval(expr, &state_json(&runner.state)) != Some(true) {
                     return Err(anyhow::anyhow!(
                         "{}: line {lineno}: expect failed: {} — state: {}",
@@ -262,14 +335,30 @@ pub async fn run_script(script: &Path, data_dir: &Path, start_core: bool) -> any
                     ));
                 }
             }
+            Command::ScreenContains(needle) => {
+                for _ in 0..20 {
+                    if pump(&mut runner, &mut mailbox, &mut tick, Duration::from_millis(10)).await != PumpOutcome::Event {
+                        break;
+                    }
+                }
+                draw(&mut runner, &mut terminal, true);
+                let screen = view::buffer_to_string(terminal.backend().buffer());
+                if !screen.contains(needle) {
+                    return Err(anyhow::anyhow!(
+                        "{}: line {lineno}: screen does not contain {:?}:\n{screen}",
+                        script.display(),
+                        needle,
+                    ));
+                }
+            }
             Command::Paste(text) => {
                 runner.handle(Input::Paste(text.clone())).await;
-                draw(&runner, &mut terminal);
+                draw(&mut runner, &mut terminal, false);
             }
             Command::Snapshot(name) => {
-                draw(&runner, &mut terminal);
+                draw(&mut runner, &mut terminal, true);
                 let path = snapshot_dir.join(format!("{name}.txt"));
-                std::fs::write(&path, view::render_to_string(&runner.state, size.0, size.1))?;
+                std::fs::write(&path, view::buffer_to_string(terminal.backend().buffer()))?;
                 println!("snapshot {name} -> {}", path.display());
             }
         }
@@ -288,6 +377,7 @@ fn expr_text(expr: &Expr) -> String {
         Op::Le => "<=",
         Op::Gt => ">",
         Op::Lt => "<",
+        Op::Contains => " contains ",
     };
     format!("{}{op}{}", expr.path.join("."), expr.value)
 }
@@ -298,33 +388,45 @@ mod tests {
 
     #[test]
     fn parses_commands() {
-        let script = "# comment\n\nsize 100 30\nkey j\nkey alt-shift-enter\nwait list.count >= 10\nexpect selected.subject = \"Devis toiture\"\nexpect reader.loaded = true\nsnapshot reading\n";
+        let script = "# comment\n\nsize 100 30\nkey j\nkey alt-shift-enter\nwait list.count >= 10\nexpect selected.subject = \"Devis toiture\"\nexpect reader.loaded = true\nscreen_contains \"Inbox\"\nsnapshot reading\n";
         let commands = parse_script(script).unwrap();
-        assert_eq!(commands.len(), 7);
+        assert_eq!(commands.len(), 8);
         assert_eq!(commands[0].1, Command::Size(100, 30));
         assert_eq!(commands[1].1, Command::Key(Key::parse("j").unwrap()));
         assert_eq!(commands[2].1, Command::Key(Key::parse("alt-shift-enter").unwrap()));
         assert!(matches!(&commands[3].1, Command::Wait(e) if e.path == ["list", "count"] && e.value == Value::from(10)));
         assert!(matches!(&commands[4].1, Command::Expect(e) if e.path == ["selected", "subject"] && e.value == Value::String("Devis toiture".into())));
         assert!(matches!(&commands[5].1, Command::Expect(e) if e.path == ["reader", "loaded"] && e.value == Value::Bool(true)));
-        assert_eq!(commands[6].1, Command::Snapshot("reading".into()));
+        assert_eq!(commands[6].1, Command::ScreenContains("Inbox".into()));
+        assert_eq!(commands[7].1, Command::Snapshot("reading".into()));
         assert!(parse_script("key \u{1b}").is_err());
-        // A `#` inside a quoted value is not a comment.
-        let commands = parse_script("expect selected.subject = \"Re: #42\" # the issue").unwrap();
-        assert!(matches!(&commands[0].1, Command::Expect(e) if e.value == Value::String("Re: #42".into())));
+        // A `#` inside a quoted value (even after an escaped quote) is not a comment.
+        let commands = parse_script("expect selected.subject = \"Re: \\\"#42\\\"\" # the issue").unwrap();
+        assert!(matches!(&commands[0].1, Command::Expect(e) if e.value == Value::String("Re: \"#42\"".into())));
         assert!(parse_script("frobnicate x").is_err());
-        assert_eq!(parse_script("paste \"a@x.fr,\\nb@y.fr\"").unwrap()[0].1, Command::Paste("a@x.fr,\nb@y.fr".into()));
+        assert_eq!(
+            parse_script("paste \"a@example.org,\\nb@example.com\"").unwrap()[0].1,
+            Command::Paste("a@example.org,\nb@example.com".into())
+        );
+        // Unsafe snapshot names are rejected.
+        assert!(parse_script("snapshot").is_err());
+        assert!(parse_script("snapshot ../escape").is_err());
+        assert!(parse_script("snapshot a/b").is_err());
     }
 
     #[test]
     fn evaluates_expressions() {
-        let state = serde_json::json!({"list": {"count": 12}, "selected": {"subject": "Hi"}, "reader": {"loaded": true}});
+        let state = serde_json::json!({"list": {"count": 12}, "selected": {"subject": "Hi there"}, "reader": {"loaded": true}});
         let e = parse_expr("list.count >= 10").unwrap();
         assert_eq!(eval(&e, &state), Some(true));
         let e = parse_expr("list.count < 10").unwrap();
         assert_eq!(eval(&e, &state), Some(false));
-        let e = parse_expr("selected.subject = \"Hi\"").unwrap();
+        let e = parse_expr("selected.subject = \"Hi there\"").unwrap();
         assert_eq!(eval(&e, &state), Some(true));
+        let e = parse_expr("selected.subject contains \"there\"").unwrap();
+        assert_eq!(eval(&e, &state), Some(true));
+        let e = parse_expr("selected.subject contains \"nope\"").unwrap();
+        assert_eq!(eval(&e, &state), Some(false));
         let e = parse_expr("reader.loaded = true").unwrap();
         assert_eq!(eval(&e, &state), Some(true));
         // A missing path cannot be evaluated: None, not false.

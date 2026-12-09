@@ -1,8 +1,8 @@
 #!/bin/bash
 # Builds NiceMailer.app and installs it (`make bundle`, docs/app-bundle.md).
 #
-# The app carries its core, the CLI and the MCP server for AI agents
-# (Contents/Helpers, docs/mcp.md), and the launch
+# The app carries its core, the CLI, the TUI and the MCP server for AI agents
+# (Contents/Helpers, docs/mcp.md, docs/tui.md), and the launch
 # agent that declares the core (Contents/Library/LaunchAgents): at its
 # launch the app registers the agent, and launchd starts the core, keeps it
 # running when the app quits, and starts it at each session. The Info.plist
@@ -78,9 +78,9 @@ if [ -z "$SPARKLE_KEY" ]; then
   echo "Note: no $KEY_FILE, this build has no updates (docs/updates.md)." >&2
 fi
 
-# The identity that signs the core, the CLI and the app (docs/app-bundle.md,
-# "Signature"). Always the SHA-1 hash rather than the name: two
-# certificates may share a name after a renewal.
+# The identity that signs the core, the CLI, the TUI, the MCP server and the
+# app (docs/app-bundle.md, "Signature"). Always the SHA-1 hash rather than the
+# name: two certificates may share a name after a renewal.
 if [ "$RELEASE" = 1 ]; then
   # Developer ID Application: the one certificate Gatekeeper accepts for an
   # app distributed outside the App Store, and the one notarization takes.
@@ -104,7 +104,7 @@ echo "Building the app (release)…"
 BIN_DIR="$(cd "$PKG" && DEVELOPER_DIR="$XCODE" swift build -c release --show-bin-path)"
 
 # The core verifies the code signature of every client that connects to its
-# socket, and the CLI and the MCP server verify the core (architecture.md,
+# socket, and the CLI, the TUI and the MCP server verify the core (architecture.md,
 # section 9; crates/nm-signing). Each reads the team from its own signature
 # at run time, so one release build serves both a release (Developer ID,
 # which then demands Developer ID peers) and a development bundle (Apple

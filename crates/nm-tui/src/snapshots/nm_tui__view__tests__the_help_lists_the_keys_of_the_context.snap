@@ -17,7 +17,7 @@ expression: out
  │ space          Open / page down                 f              Filter…                         │
  │ ctrl-f         Page down                        @              Accounts…                       │
  │ ctrl-b         Page up                          l              Attachments…                    │
- │ T              Unfold / fold all                ctrl-c         Copy the sender's address       │
+ │ T              Unfold / fold all                ctrl-y         Copy the sender's address       │
  │ h              Text / HTML                      v              View…                           │
  │ m              Move to…                         alt-a          Mark all                        │
  │ d              Done (archive)                   ;              Go to folder…                   │

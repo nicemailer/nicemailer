@@ -1,0 +1,62 @@
+# End-to-end coverage of toggles, menus, one-column layout, minimum size,
+# and compose variants against a real core.
+size 100 30
+wait connection = "connected"
+wait list.count >= 10
+wait reader.loaded = true
+
+# `u` toggles read / unread in both directions.
+key U
+wait selected.unread = false
+key u
+wait selected.unread = true
+key u
+wait selected.unread = false
+
+# `I` toggles the flag, `J` / `K` mark and toggle marks.
+key I
+key J
+expect marks = 1
+key K
+expect marks = 2
+key J
+expect marks = 1
+key esc
+expect marks = 0
+
+# `m` opens the move menu; `a` archives; `z` undoes.
+key m
+expect overlay.menu = "move"
+key a
+wait undo >= 1
+key z
+wait undo = 0
+
+# One-column mode (`v 1`): full-width list -> `enter` opens reader -> `esc` returns.
+key v
+key 1
+expect layout.columns = "one"
+expect reader.full = false
+key enter
+expect reader.full = true
+key esc
+expect reader.full = false
+key v
+key 2
+expect layout.columns = "two"
+
+# Minimum supported terminal size (60x15) stays usable.
+size 60 15
+screen_contains "; Inbox"
+snapshot min-size-60x15
+
+# New mail (`c`) opens a fresh compose proposal; Esc with nothing written keeps nothing.
+size 100 30
+key c
+wait compose != null
+expect compose.field = "To"
+key esc
+expect compose = null
+expect status = "Nothing written: no draft kept"
+
+key q

@@ -117,5 +117,13 @@ rm -f "$OUT"
 # first list after `hello`, and a navigation key redrawn, on this mailbox.
 print
 print "Terminal interface:"
-NM_BENCH_DATA_DIR=$DIR cargo test --release --features nm-signing/dev-unverified --quiet \
-  --manifest-path "$ROOT/Cargo.toml" -p nm-tui --test bench -- --ignored --nocapture 2>&1 | grep -E "after hello|navigation key|panicked|goal"
+TUI_OUT=$(mktemp /tmp/nmbench-tui.XXXXXX)
+if NM_BENCH_DATA_DIR=$DIR cargo test --release --features nm-signing/dev-unverified --quiet \
+  --manifest-path "$ROOT/Cargo.toml" -p nm-tui --test bench -- --ignored --nocapture > "$TUI_OUT" 2>&1; then
+  grep -E "after hello|navigation key" "$TUI_OUT" || cat "$TUI_OUT"
+  rm -f "$TUI_OUT"
+else
+  cat "$TUI_OUT" >&2
+  rm -f "$TUI_OUT"
+  exit 1
+fi

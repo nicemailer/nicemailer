@@ -662,11 +662,11 @@ mod tests_phase3 {
         let req = match &effects[0] { Effect::Call { request, .. } => *request, _ => panic!() };
         let mut data = serde_json::Map::new();
         data.insert("reason".into(), json!("confirmation_required"));
-        data.insert("addr".into(), json!("alice@example.fr"));
+        data.insert("addr".into(), json!("alice@example.org"));
         data.insert("verdict".into(), json!("fail"));
         update(&mut st, Input::Response { request: req, result: Err(RpcError { code: 1005, message: "confirmation required".into(), data: Some(Value::Object(data)) }) });
         let Overlay::Choice { question, .. } = &st.overlay else { panic!("question open") };
-        assert!(question.contains("alice@example.fr"));
+        assert!(question.contains("alice@example.org"));
         // y resends with confirm_suspect.
         let effects = update(&mut st, Input::Key(Key::char('y')));
         match &effects[0] {
@@ -787,7 +787,7 @@ mod tests_phase4 {
             &mut st,
             ok(req, json!({ "items": [
                 { "message_id": 5, "thread_id": 100, "folder_id": 10, "folder_role": "inbox",
-                  "subject": "La facture", "from_name": "Alice", "from_addr": "alice@example.fr",
+                  "subject": "La facture", "from_name": "Alice", "from_addr": "alice@example.org",
                   "date_received": 1795678245, "highlight": "la [facture] de mars" }
             ], "as_of": { "epoch": "e", "seq": 1 } })),
         );
@@ -846,9 +846,9 @@ mod tests_phase4 {
         // Again, excluded with `-` this time: into not_from.
         type_str(&mut st, "from");
         update(&mut st, Input::Key(Key::parse("enter").unwrap()));
-        type_str(&mut st, "-@acme.fr");
+        type_str(&mut st, "-@acme.example");
         update(&mut st, Input::Key(Key::parse("enter").unwrap()));
-        assert_eq!(st.list.filter.not_from, vec!["@acme.fr".to_string()]);
+        assert_eq!(st.list.filter.not_from, vec!["@acme.example".to_string()]);
         // A date bound: "after 2026-10-01".
         type_str(&mut st, "date");
         update(&mut st, Input::Key(Key::parse("enter").unwrap())); // Conversation date after…
@@ -910,8 +910,8 @@ mod tests_phase4 {
         let reader = st.reader.as_mut().unwrap();
         reader.thread.as_mut().unwrap().messages =
             vec![fake::message(1, "Alice", Some("hi"), vec![fake::segment("text", "hi", 0, false)], true)];
-        let effects = update(&mut st, Input::Key(Key::parse("ctrl-c").unwrap()));
-        assert!(matches!(&effects[0], Effect::CopyText(a) if a == "alice@example.fr"));
+        let effects = update(&mut st, Input::Key(Key::parse("ctrl-y").unwrap()));
+        assert!(matches!(&effects[0], Effect::CopyText(a) if a == "alice@example.org"));
     }
 
     #[test]
@@ -986,7 +986,7 @@ mod tests_phase5 {
         let mut st = booted_with_message();
         open_reply(&mut st);
         assert!(st.compose.is_some());
-        assert_eq!(st.compose.as_ref().unwrap().to[0].addr, "alice@example.fr");
+        assert_eq!(st.compose.as_ref().unwrap().to[0].addr, "alice@example.org");
     }
 
     #[test]
@@ -1046,12 +1046,12 @@ mod tests_phase5 {
             }
             _ => panic!(),
         };
-        update(&mut st, ok(req, json!({ "items": [ { "addr": "carol@y.fr", "name": "Carol" } ] })));
+        update(&mut st, ok(req, json!({ "items": [ { "addr": "carol@example.org", "name": "Carol" } ] })));
         assert_eq!(st.compose.as_ref().unwrap().suggestions.len(), 1);
         // enter takes the suggestion
         update(&mut st, Input::Key(Key::parse("enter").unwrap()));
         let c = st.compose.as_ref().unwrap();
-        assert!(c.to.iter().any(|a| a.addr == "carol@y.fr"));
+        assert!(c.to.iter().any(|a| a.addr == "carol@example.org"));
         assert!(c.to_text.is_empty());
         // typing an invalid piece, then enter: parse_addresses keeps it in the line
         update(&mut st, Input::Key(Key::char('z')));
@@ -1084,8 +1084,8 @@ mod tests_phase5 {
         update(&mut st, Input::Key(Key::char('a')));
         let effects = update(&mut st, Input::Key(Key::parse("enter").unwrap()));
         let req = match &effects[0] { Effect::Call { request, method: m, .. } => { assert_eq!(*m, method::PARSE_ADDRESSES); *request }, _ => panic!() };
-        update(&mut st, ok(req, json!({ "addresses": [ { "addr": "alice@example.fr", "name": "Alice" } ], "invalid": [] })));
-        assert!(st.compose.as_ref().unwrap().to.iter().any(|a| a.addr == "alice@example.fr"));
+        update(&mut st, ok(req, json!({ "addresses": [ { "addr": "alice@example.org", "name": "Alice" } ], "invalid": [] })));
+        assert!(st.compose.as_ref().unwrap().to.iter().any(|a| a.addr == "alice@example.org"));
         // now send: create (proposal) then send
         let effects = update(&mut st, Input::Key(Key::parse("alt-enter").unwrap()));
         let req = match &effects[0] { Effect::Call { request, method: m, .. } => { assert_eq!(*m, method::CREATE_DRAFT); *request }, _ => panic!() };
@@ -1410,7 +1410,7 @@ mod tests_review {
         type_text(&mut st, "devis");
         let effects = update(&mut st, Input::Key(Key::enter()));
         let req = request_of(&effects, method::SEARCH);
-        let hit = |t: i64| json!({ "message_id": t * 10, "thread_id": t, "folder_id": 10, "subject": "Devis", "from_addr": "a@x.fr", "date_received": 1, "highlight": "[devis]" });
+        let hit = |t: i64| json!({ "message_id": t * 10, "thread_id": t, "folder_id": 10, "subject": "Devis", "from_addr": "a@example.org", "date_received": 1, "highlight": "[devis]" });
         // Two hits of the same conversation: one row.
         update(&mut st, ok(req, json!({ "items": [hit(100), hit(100), hit(101)] })));
         assert_eq!(st.list.items.len(), 2);
@@ -1586,9 +1586,9 @@ mod tests_review {
         let second = update(&mut st, typed('o'));
         let r2 = request_of(&second, method::SUGGEST_RECIPIENTS);
         let suggestion = |a: &str| json!({ "items": [{ "addr": a, "name": null }] });
-        update(&mut st, ok(r2, suggestion("bob@x.fr")));
-        update(&mut st, ok(r1, suggestion("barbara@x.fr")));
-        assert_eq!(st.compose.as_ref().unwrap().suggestions[0].addr, "bob@x.fr");
+        update(&mut st, ok(r2, suggestion("bob@example.org")));
+        update(&mut st, ok(r1, suggestion("barbara@example.org")));
+        assert_eq!(st.compose.as_ref().unwrap().suggestions[0].addr, "bob@example.org");
     }
 
     #[test]
@@ -1596,11 +1596,11 @@ mod tests_review {
         let mut st = with_message();
         reply_with(&mut st, fake::draft_view(7));
         st.compose.as_mut().unwrap().focus(ComposeField::Cc);
-        let effects = update(&mut st, Input::Paste("bob@x.fr,\ncarol@y.fr".into()));
+        let effects = update(&mut st, Input::Paste("bob@example.org,\ncarol@example.com".into()));
         // One parse, no suggestion per character.
         assert_eq!(calls(&effects), vec![method::PARSE_ADDRESSES]);
         match &effects[0] {
-            Effect::Call { params, .. } => assert_eq!(params["text"], json!("bob@x.fr, carol@y.fr")),
+            Effect::Call { params, .. } => assert_eq!(params["text"], json!("bob@example.org, carol@example.com")),
             _ => unreachable!(),
         }
     }

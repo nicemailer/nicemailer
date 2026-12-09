@@ -1,6 +1,6 @@
 # The core contract
 
-Every client (the Swift app, the `nicemailer` CLI, the MCP server `nicemailer-mcp`, later the TUI and the web) talks to the core through one contract: JSON-RPC 2.0 requests on the core's Unix socket, plus the events it pushes to subscribed clients (`specifications/architecture.md`, "Règles du contrat"). The method names are defined in `crates/nm-api/src/lib.rs` (module `method`), together with their parameter and result types.
+Every client (the Swift app, the `nicemailer` CLI, the terminal interface `nicemailer-tui`, the MCP server `nicemailer-mcp`, and later the web) talks to the core through one contract: JSON-RPC 2.0 requests on the core's Unix socket, plus the events it pushes to subscribed clients (`specifications/architecture.md`, "Règles du contrat"). The method names are defined in `crates/nm-api/src/lib.rs` (module `method`), together with their parameter and result types.
 
 This page lists every method, what it does, and the CLI command that uses it, if there is one. In the CLI column, "—" means no dedicated command.
 

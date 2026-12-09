@@ -335,6 +335,7 @@ enum KeyAction: String, CaseIterable {
         case .textSmaller: return L("smaller text")
         case .textReset: return L("default text size")
         case .appReload: return L("reload")
+        case .appQuit: return L("quit")
         case .menuGoto: return L("go to a folder or a screen")
         case .helpShow: return L("this list of keys")
         case .undoLast: return L("undo the last move or decision")

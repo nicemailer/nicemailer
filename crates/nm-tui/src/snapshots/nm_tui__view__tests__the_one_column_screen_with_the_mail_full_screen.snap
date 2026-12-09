@@ -6,7 +6,7 @@ expression: "render_to_string(&st, 80, 24)"
 Inbox
 
 Alice · Nov 26, 2026 · 07:30  Bonjour, Voici le devis demandé.
-Moi <alice@example.fr> · Nov 26, 2026 · 07:30
+Moi <me@example.com> · Nov 26, 2026 · 07:30
 To: me@example.com
 Merci !
 … quoted text (2 lines)

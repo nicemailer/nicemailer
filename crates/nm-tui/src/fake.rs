@@ -63,16 +63,12 @@ impl Default for FakeCore {
 impl Core for FakeCore {
     fn call(&self, request: u64, method: &'static str, params: Value, respond: mpsc::Sender<Input>) {
         self.calls.lock().unwrap().push((request, method, params.clone()));
-        let answer = self.answers.lock().unwrap().pop_front();
-        let result = match answer {
-            Some((m, result)) if m == method => result,
-            Some((m, result)) => {
-                // Put it back: it was for another method.
-                self.answers.lock().unwrap().push_front((m, result));
-                Ok(Value::Null)
-            }
+        let mut answers = self.answers.lock().unwrap();
+        let result = match answers.iter().position(|(m, _)| m == method) {
+            Some(idx) => answers.remove(idx).unwrap().1,
             None => Ok(Value::Null),
         };
+        drop(answers);
         // The tests' runtime delivers the answer at once; the real loop never
         // answers synchronously, and neither does the TUI's logic rely on it.
         let _ = respond.try_send(Input::Response { request, result });
@@ -126,7 +122,11 @@ pub fn folder(id: i64, account_id: i64, role: Option<nm_api::FolderRole>, name: 
         unread_count: 2,
         move_targets: vec![],
         account_id,
-        account_name: "perso".into(),
+        account_name: match account_id {
+            1 => "perso".into(),
+            2 => "pro".into(),
+            other => format!("account-{other}"),
+        },
         account_kind: "imap".into(),
         first_sync_pending: false,
     }
@@ -196,7 +196,7 @@ pub fn draft_view(id: i64) -> nm_api::DraftView {
         account_id: 1,
         send_account_id: 1,
         from: nm_api::AddressView { addr: "me@example.com".into(), name: Some("Me".into()) },
-        to: vec![nm_api::AddressView { addr: "alice@example.fr".into(), name: Some("Alice".into()) }],
+        to: vec![nm_api::AddressView { addr: "alice@example.org".into(), name: Some("Alice".into()) }],
         cc: vec![],
         bcc: vec![],
         subject: "Re: Premier".into(),
@@ -251,7 +251,11 @@ pub fn message(id: i64, from: &str, body: Option<&str>, segments: Vec<SegmentVie
         folder_role: Some(nm_api::FolderRole::Inbox),
         subject: "Premier".into(),
         from_name: Some(from.into()),
-        from_addr: Some("alice@example.fr".into()),
+        from_addr: Some(if from.eq_ignore_ascii_case("moi") || from.eq_ignore_ascii_case("me") {
+            "me@example.com".into()
+        } else {
+            format!("{}@example.org", from.to_lowercase())
+        }),
         to: vec![AddressView { addr: "me@example.com".into(), name: None }],
         cc: vec![],
         reply_to: vec![],
@@ -312,7 +316,7 @@ pub fn keymap_view() -> KeymapView {
                     ("r", "compose.reply_all"), ("R", "compose.reply_sender"), ("F", "compose.forward"), ("c", "compose.new"),
                     ("S", "reader.skip_quoted"),
                     ("/", "picker.search"), ("f", "picker.attributes"), ("@", "picker.accounts"),
-                    ("l", "picker.links"), ("ctrl-c", "sender.card_or_copy"), ("t", "picker.tag"),
+                    ("l", "picker.links"), ("ctrl-c", "sender.card"), ("ctrl-y", "sender.copy"), ("t", "picker.tag"),
                     ("v", "menu.view"),
                 ]),
             ),
@@ -327,7 +331,7 @@ pub fn keymap_view() -> KeymapView {
             ("picker", bindings(&[("down", "picker.next"), ("up", "picker.previous"), ("enter", "picker.choose"), ("cmd-enter", "picker.choose_alt")])),
             ("line_edit", bindings(&[("ctrl-a", "line.start"), ("cmd-left", "line.start"), ("home", "line.start"), ("alt-left", "line.word_left")])),
             ("choice", bindings(&[("down", "choice.next"), ("up", "choice.previous"), ("enter", "choice.choose")])),
-            ("compose", bindings(&[("cmd-enter", "compose.send"), ("cmd-shift-enter", "compose.file_and_send"), ("cmd-esc", "compose.abandon"), ("cmd-alt-f", "compose.from"), ("tab", "compose.next_field"), ("shift-tab", "compose.previous_field")])),
+            ("compose", bindings(&[("cmd-enter", "compose.send"), ("cmd-shift-enter", "compose.file_and_send"), ("cmd-alt-r", "compose.filing"), ("cmd-esc", "compose.abandon"), ("cmd-alt-f", "compose.from"), ("tab", "compose.next_field"), ("shift-tab", "compose.previous_field")])),
         ]
         .into_iter()
         .map(|(c, b)| (c.to_string(), b))

@@ -1,5 +1,5 @@
-# The fixes of the review (revue-tui.md): capitals, quotes, the After field,
-# a paste in a recipient line.
+# Review regressions: capitals, quotes, the After field, and a paste in a
+# recipient line.
 wait connection = "connected"
 wait list.count >= 10
 # Capitals are typed as capitals (the search line).
@@ -43,3 +43,4 @@ snapshot after-and-paste
 # Esc keeps the draft.
 key esc
 expect compose = null
+key q

@@ -73,25 +73,31 @@ EOS
         kill -INT "$core_pid" 2>/dev/null || true
         wait "$core_pid" 2>/dev/null || true
     }
-    trap stop_core EXIT
-    # Wait for the socket (a first start may migrate an older database).
-    for _ in $(seq 1 300); do [ -S "$dir/core.sock" ] && break; sleep 0.2; done
+    trap stop_core EXIT INT TERM
+    # Wait for the socket (a first start may migrate an older database),
+    # bailing out early if the core exited.
+    for _ in $(seq 1 300); do
+        [ -S "$dir/core.sock" ] && break
+        kill -0 "$core_pid" 2>/dev/null || break
+        sleep 0.2
+    done
     if [ ! -S "$dir/core.sock" ]; then
         echo "FAIL $name: the core did not start: $(cat "$dir/core.log")"
         failed=1
         stop_core
-        trap - EXIT
+        trap - EXIT INT TERM
         continue
     fi
     # The fake editor, and no other: `VISUAL` comes before `EDITOR`, and the
-    # user's own (`code --wait`…) must never open on their screen.
-    if env -u VISUAL NM_TUI_SNAPSHOT_DIR="$OUT/$name" EDITOR="$dir/fake-editor.sh" "$TUI" --script "$script" --data-dir "$dir"; then
+    # user's own (`code --wait`…) must never open on their screen. Guard each
+    # scenario with an outer 120 s timeout so a wedged run cannot hang CI.
+    if perl -e 'alarm shift; exec @ARGV' 120 env -u VISUAL NM_TUI_SNAPSHOT_DIR="$OUT/$name" EDITOR="$dir/fake-editor.sh" "$TUI" --script "$script" --data-dir "$dir"; then
         echo "PASS $name"
     else
         echo "FAIL $name"
         failed=1
     fi
     stop_core
-    trap - EXIT
+    trap - EXIT INT TERM
 done
 exit "$failed"

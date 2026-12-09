@@ -91,17 +91,18 @@ size 100 30                          # the terminal the scenario plays on (defau
 key j                                # a key in the canonical notation (key alt-enter, key esc…)
 wait list.count >= 10                # pump the loop until the expression holds (15 s max)
 expect selected.subject = "Devis"    # check the state now
+screen_contains "; Inbox"            # check that text appears on the rendered screen
 snapshot reading                     # write the screen to <name>.txt
-paste "a@x.fr,\nb@y.fr"              # text pasted in the terminal (\n: a line break)
+paste "a@example.org,\nb@example.com" # text pasted in the terminal (\n: a line break)
 ```
 
 `#` starts a comment, except inside a "quoted value".
 
-The state the expressions read is the JSON of `state_json` (`crates/nm-tui/src/state.rs`): `screen`, `connection`, `status`, `banner`, `list.count`, `list.selected_index`, `list.has_next_page`, `list.loading` (a list or a search asked and not answered: the rows are still the previous ones), `selected.id` / `selected.subject` / `selected.correspondent` / `selected.unread` / `selected.flagged`, `reader.open` / `reader.full` / `reader.loaded` / `reader.subject` / `reader.messages`, `layout.columns`, `accounts`, `folders`, `scope`, `overlay`, `pending`, `marks`, `undo`, `search`, `filter`, `compose` (`field`, `draft_id`, `kind`, `subject`, `to`, `cc`, `body_len`, `suggestions`, `after_send`, `sending`), `sending`. Operators: `=`, `!=`, `>=`, `<=`, `>`, `<`; values are `"strings"`, numbers, `true`, `false`, `null`. A missing path evaluates to nothing (the `wait` keeps waiting).
+The state the expressions read is the JSON of `state_json` (`crates/nm-tui/src/state/inspect.rs`): `screen`, `connection`, `status`, `banner`, `list.count`, `list.selected_index`, `list.has_next_page`, `list.loading` (a list or a search asked and not answered: the rows are still the previous ones), `selected.id` / `selected.subject` / `selected.correspondent` / `selected.unread` / `selected.flagged`, `reader.open` / `reader.full` / `reader.loaded` / `reader.subject` / `reader.messages`, `layout.columns`, `accounts`, `folders`, `scope`, `overlay`, `pending`, `marks`, `undo`, `search`, `filter`, `compose` (`field`, `draft_id`, `kind`, `subject`, `to`, `cc`, `body_len`, `suggestions`, `after_send`, `sending`), `sending`. Operators: `=`, `!=`, `>=`, `<=`, `>`, `<`, `contains`; values are `"strings"`, numbers, `true`, `false`, `null`. A missing path evaluates to nothing (the `wait` keeps waiting).
 
 Two things the script provides around the scenario: `EDITOR` points at a fake editor (and `VISUAL`, which comes first, is unset: your own editor never opens) written into the temporary data directory (it appends a known line to the draft file once, so a restored draft is not overwritten), and a directory `crates/nm-tui/tests/scenarios/<name>.files/`, when present, is copied into the data directory before the core starts (an orphan draft file to recover, `tui-drafts/new.txt`).
 
-The measured goal of the TUI (first list in under 150 ms after `hello` on 100,000 conversations, a navigation key redrawn in under 16 ms — the slowest of 20) is the `#[ignore]` test `crates/nm-tui/tests/bench.rs`, run at the end of `make bench` on the mailbox the bench generated, its core running (`NM_BENCH_DATA_DIR`).
+The measured goal of the TUI (first list in under 150 ms after `hello` on 100,000 conversations, a navigation key redrawn in under 16 ms across 50 steps) is the `#[ignore]` test `crates/nm-tui/tests/bench.rs`, run at the end of `make bench` on the mailbox the bench generated, its core running (`NM_BENCH_DATA_DIR`).
 
 ## Rule
 

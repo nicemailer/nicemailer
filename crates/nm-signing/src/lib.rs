@@ -55,7 +55,7 @@ pub const CORE_IDENTIFIER: &str = "eu.nicemailer.core";
 pub const APP_IDENTIFIER: &str = "eu.nicemailer.NiceMailer";
 /// The identifier of the CLI.
 pub const CLI_IDENTIFIER: &str = "eu.nicemailer.cli";
-/// The identifier of the TUI (not written yet).
+/// The identifier of the TUI.
 pub const TUI_IDENTIFIER: &str = "eu.nicemailer.tui";
 /// The identifier of the MCP server.
 pub const MCP_IDENTIFIER: &str = "eu.nicemailer.mcp";
