@@ -27,9 +27,6 @@ enum Look {
     /// status bar.
     static var toolbar: Bool { theme.window.barType == "toolbar" }
 
-    /// The blocks of the status bar remind their key (`window.key_hints`).
-    static var keyHints: Bool { theme.window.keyHints }
-
     /// Each block of the status bar in a pill, the account and the folder
     /// in bold, the block whose menu is open highlighted
     /// (`window.block_style = "pill"`, clean).

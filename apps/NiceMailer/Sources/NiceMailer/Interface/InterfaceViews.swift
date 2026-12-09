@@ -94,6 +94,9 @@ private struct WindowContent: View {
         // The layout of a theme arrived from the core (`window.default_columns`).
         .onChange(of: model.theme.revision, initial: true) { _, _ in controller.applyThemeLayout() }
         .animation(Look.popupAnimation, value: controller.overlay)
+        // The reminder of the keys in the blocks of the bar: the user's
+        // choice (`v` `?`), else the theme's (`InterfaceController.keyHints`).
+        .environment(\.keyHints, controller.keyHints)
         .id(textSize)
     }
 
@@ -1516,7 +1519,20 @@ extension View {
     }
 }
 
+extension EnvironmentValues {
+    /// Whether the blocks of the bar remind their key
+    /// (`InterfaceController.keyHints`): given once by the window rather
+    /// than to each of the many `StatusBlock`s of the status bar and the
+    /// toolbar.
+    ///
+    /// Swift note: `@Entry` declares a value of the SwiftUI environment and
+    /// its default; a view reads it with `@Environment(\.keyHints)`, and
+    /// `.environment(\.keyHints, …)` sets it for every view below.
+    @Entry var keyHints = false
+}
+
 private struct StatusBlock: View {
+    @Environment(\.keyHints) private var keyHints
     /// `nil`: no icon (a move target of Quarantine, after the group's arrow).
     let icon: String?
     let text: String
@@ -1538,7 +1554,7 @@ private struct StatusBlock: View {
 
     /// The name the block would draw, when it draws none: its tooltip
     /// then says it, with the key (the reminder of the key is not drawn
-    /// in every theme, `window.key_hints`).
+    /// in every theme, `window.key_hints`, nor once the user hid it).
     private var hiddenLabel: String? {
         guard text.isEmpty, let label, !(Look.blockLabels && showsLabel) else { return nil }
         return key.isEmpty ? label : L("%@ (%@)", label, key)
@@ -1562,8 +1578,9 @@ private struct StatusBlock: View {
                 Text(label).lineLimit(1).foregroundStyle(pill ? (active ? Palette.text : Palette.muted) : Palette.text)
             }
             // The reminder of the key, unless the theme leaves it out
-            // (`window.key_hints`): the key works either way.
-            if Look.keyHints {
+            // (`window.key_hints`) or the user hid it (`v` `?`): the key
+            // works either way.
+            if keyHints {
                 Text(key)
                     .font(.interfaceBar(9))
                     .foregroundStyle(Palette.muted)

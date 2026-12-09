@@ -1605,7 +1605,7 @@ struct InterfaceControllerTests {
     /// block but the first.
     @Test func theDisplayMenuIsInFourBlocks() {
         let rows = controller.menuEntries(.view)
-        #expect(rows.map(\.key) == ["h", "i", "1", "2", "3", "t", "l", "r", "c", "m"])
+        #expect(rows.map(\.key) == ["h", "i", "1", "2", "3", "t", "l", "r", "?", "c", "m"])
         #expect(rows.filter(\.gapBefore).map(\.key) == ["1", "t", "c"])
     }
 

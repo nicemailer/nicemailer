@@ -317,6 +317,25 @@ final class InterfaceController {
             if !applyingTheme { defaults.set(listLayout.rawValue, forKey: ListLayout.defaultsKey) }
         }
     }
+    /// Whether the blocks of the bar remind their key, as the user chose
+    /// with `v` `?` (`view.toggle_key_hints`): nil until they choose, and
+    /// the theme's `window.key_hints` decides (`keyHints`). Once chosen,
+    /// remembered as `listLayout` is, in every theme: a user who learnt
+    /// the keys hides them once, not once per theme.
+    ///
+    /// Swift note: `Bool?` has three states, `true`, `false` and `nil`;
+    /// `nil` here means "no choice", which a plain `Bool` cannot say.
+    var keyHintsChoice: Bool? = nil {
+        didSet { defaults.set(keyHintsChoice, forKey: Self.keyHintsKey) }
+    }
+    /// Where `keyHintsChoice` is remembered (`AppDefaults.store`), next to
+    /// `geek.columns` and `geek.listLayout`.
+    static let keyHintsKey = "geek.keyHints"
+    /// Whether the blocks of the bar remind their key now: the user's
+    /// choice, else the theme's (`window.key_hints`). Read again when
+    /// the theme changes, since it reads the observed theme.
+    var keyHints: Bool { keyHintsChoice ?? model.theme.current.window.keyHints }
+
     /// Width of the mail list of each presentation, as a fraction of the
     /// window: three lines per mail are made for a narrower list than one
     /// line in columns, so each keeps the width the user gave it
@@ -819,6 +838,10 @@ final class InterfaceController {
         // (a later version's) falls back to columns.
         listLayout = ListLayout(rawValue: defaults.string(forKey: ListLayout.defaultsKey) ?? "")
             ?? ListLayout(rawValue: window.listLayout) ?? .columns
+        // The keys in the bar as chosen last; nil (the theme decides) when
+        // never chosen. `as? Bool` also gives nil for a value of another
+        // type, which then counts as no choice.
+        keyHintsChoice = defaults.object(forKey: Self.keyHintsKey) as? Bool
         // The width of each presentation's list, where the user left it.
         // Swift note: built aside, then stored once: `init` must give every
         // stored property a value before a method or subscript of `self`
@@ -1213,6 +1236,9 @@ final class InterfaceController {
         case .viewToggleHtml: model.toggleBodyFormat()
         case .viewToggleRemoteImages: if model.toggleRemoteImages() == "images" { unfoldImageMessages() }
         case .viewResetColumnsWidth: resetColumnsWidth()
+        // The opposite of what the bar shows now, whatever gave it (the
+        // theme or an earlier choice).
+        case .viewToggleKeyHints: keyHintsChoice = !keyHints
         case .viewChooseTheme: openPicker(.themes)
         case .viewToggleListLayout:
             listLayout = listLayout.toggled
@@ -1734,6 +1760,9 @@ final class InterfaceController {
         if let role = action.moveRole ?? action.gotoRole { return model.folderNames.name(role) }
         if let v = action.gotoVirtual { return model.folderNames.name(of: v) }
         if let id = action.gotoScreen?.id { return model.folderNames.screenName(id, localized: action.label) }
+        // The row of the keys says what choosing it does: hide them while
+        // the bar shows them, show them otherwise.
+        if action == .viewToggleKeyHints { return keyHints ? L("Hide keys") : L("Show keys") }
         // The rows of the Show and Save menus start with a capital, as the
         // blocks of the bar do ("Filter", "Show"…): "Text / HTML",
         // "As PDF" (`ThreadFilter.capitalizedFirst`). The files' rows of the

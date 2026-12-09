@@ -152,6 +152,7 @@ enum KeyAction: String, CaseIterable {
     case viewToggleHtml = "view.toggle_html"
     case viewToggleRemoteImages = "view.toggle_remote_images"
     case viewResetColumnsWidth = "view.reset_columns_width"
+    case viewToggleKeyHints = "view.toggle_key_hints"
     case viewToggleListLayout = "view.toggle_list_layout"
     case viewChooseTheme = "view.choose_theme"
     case screenDown = "screen.down"
@@ -281,14 +282,15 @@ enum KeyAction: String, CaseIterable {
 
     /// The block of an action of the Display menu (`ui.md`, menu `v`):
     /// 0 the mail shown (text / HTML, remote images), 1 the columns, 2 the
-    /// presentation (the theme, the list, resetting column widths), 3 the sort.
+    /// presentation (the theme, the list, resetting column widths, the keys
+    /// in the bar), 3 the sort.
     /// The menu leaves a gap where the block changes, whatever order
     /// `keymap.toml` gives the rows; `nil` for any other action.
     var viewBlock: Int? {
         switch self {
         case .viewToggleHtml, .viewToggleRemoteImages: 0
         case .viewOneColumn, .viewTwoColumns, .viewThreeColumns: 1
-        case .viewChooseTheme, .viewToggleListLayout, .viewResetColumnsWidth: 2
+        case .viewChooseTheme, .viewToggleListLayout, .viewResetColumnsWidth, .viewToggleKeyHints: 2
         case .viewSortReceived, .viewSortModified: 3
         default: nil
         }
@@ -411,6 +413,10 @@ enum KeyAction: String, CaseIterable {
         case .viewToggleHtml: return L("text / HTML")
         case .viewToggleRemoteImages: return L("images: remote, attached images and PDFs")
         case .viewResetColumnsWidth: return L("Reset columns width")
+        // The row of the Show menu says what choosing it does, "Hide keys"
+        // while they are shown (`InterfaceController.label(of:)`); this is
+        // the label without that state.
+        case .viewToggleKeyHints: return L("Show keys")
         case .viewToggleListLayout: return L("list: one line or three per mail")
         case .viewChooseTheme: return L("theme…")
         case .aiComposeMenu: return L("in a reply: AI menu (proofread, rewrite, translate, subjects)")
