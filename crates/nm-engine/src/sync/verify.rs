@@ -181,7 +181,12 @@ fn check_raw_file(raw: &nm_store::raw::RawStore, hash: &Hash, skip_hash: bool) -
         Ok(true) => None,
         Ok(false) => Some(("raw file missing".to_string(), true)),
         Err(e) => {
-            let repairable = matches!(e.kind(), ErrorKind::InvalidData | ErrorKind::UnexpectedEof | ErrorKind::NotFound);
+            // `zstd::stream::read::Decoder` reports malformed frames (e.g.
+            // "Unknown frame descriptor") as `ErrorKind::Other` with no OS
+            // errno, whereas transient OS failures (`PermissionDenied`,
+            // `EMFILE`, `EIO`) carry an OS errno or a distinct `ErrorKind`.
+            let repairable = matches!(e.kind(), ErrorKind::InvalidData | ErrorKind::UnexpectedEof | ErrorKind::NotFound)
+                || (e.kind() == ErrorKind::Other && e.raw_os_error().is_none());
             Some((e.to_string(), repairable))
         }
     }
@@ -216,5 +221,38 @@ async fn login(s: &mut Session, spec: &AccountSpec, secrets: &dyn Secrets, oauth
             s.login_oauth2(user, &token).await.map_err(|e| e.to_string())
         }
         r => r.map_err(|e| e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_raw_file_distinguishes_corrupt_zstd_from_os_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = nm_store::raw::RawStore::open(dir.path()).unwrap();
+        let written = raw.write(b"Subject: hi\r\n\r\nbody\r\n").unwrap();
+
+        // Intact file passes.
+        assert!(check_raw_file(&raw, &written.hash, false).is_none());
+
+        // Missing file is repairable.
+        assert_eq!(check_raw_file(&raw, &[0xAB; 32], false).map(|(_, r)| r), Some(true));
+        assert_eq!(check_raw_file(&raw, &[0xAB; 32], true).map(|(_, r)| r), Some(true));
+
+        // Corrupt zstd frame (ErrorKind::Other with no OS errno) is repairable.
+        let path = raw.path(&written.hash);
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&path, b"not zstd at all").unwrap();
+        assert_eq!(check_raw_file(&raw, &written.hash, false).map(|(_, r)| r), Some(true));
+
+        // PermissionDenied is NOT repairable (avoid quarantining intact files on OS glitches).
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&path).is_err() {
+            assert_eq!(check_raw_file(&raw, &written.hash, false).map(|(_, r)| r), Some(false));
+        }
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
 }
