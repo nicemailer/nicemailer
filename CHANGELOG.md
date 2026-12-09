@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **Install:** NiceMailer runs on Intel Macs with macOS 14 or later: each release has a disk image for Apple Silicon and one for Intel, and each app updates itself with its own.
+
 ## 0.3.4 — 2026-12-04
 
 Settings has a Folders tab to rename the folders, choose their keys and their order, and a reply now says where the conversation goes after sending. A folder now has a single key in the whole app: if you changed keys in the `[quarantine]` or `[menu.move]` tables of `keymap.toml`, set them in `[menu.goto]` instead.

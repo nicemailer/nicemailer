@@ -9,6 +9,10 @@
 # Command Line Tools, so Swift commands are run with Xcode's toolchain.
 XCODE ?= /Applications/Xcode.app/Contents/Developer
 THREADS ?= 2500
+# The architecture of `make bundle` and `make open`: arm64 (Apple Silicon)
+# or x86_64 (Intel); empty, the one of this Mac (docs/app-bundle.md,
+# "Architectures"). `make release` builds both; ARCHS=arm64 limits it.
+ARCH ?=
 
 # These targets are commands, not files to produce.
 .PHONY: editor editor-test dev-cert build test swift-test ui-test bench seed autoconfig core core-stop core-start app bundle open release release-check imap-up imap-down imap-test volume-test
@@ -131,26 +135,31 @@ imap-down:
 # core, and install it in /Applications (docs/app-bundle.md). Deep links
 # nicemailer://m/<id> open it (docs/deep-links.md). NICEMAILER_DATA_DIR, if
 # set, becomes the mailbox chosen; NICEMAILER_FAKE_NETWORK, if set, makes
-# its core pretend to send.
+# its core pretend to send. `make bundle ARCH=x86_64` builds the Intel app
+# (on Apple Silicon, it runs under Rosetta 2).
 bundle: editor
-	DEVELOPER_DIR=$(XCODE) scripts/make-bundle.sh
+	DEVELOPER_DIR=$(XCODE) scripts/make-bundle.sh $(if $(ARCH),--arch $(ARCH))
 
 # Same, then quit the installed app if it runs and launch the new one. Its
 # core is started by launchd: no `make core` needed.
 open: editor
-	DEVELOPER_DIR=$(XCODE) scripts/make-bundle.sh --open
+	DEVELOPER_DIR=$(XCODE) scripts/make-bundle.sh --open $(if $(ARCH),--arch $(ARCH))
 
-# The disk image of a release (docs/app-bundle.md, "Releases"): the app
-# signed with the Developer ID Application identity, notarized by Apple,
-# its ticket stapled; written to dist/<version>-<time>/. Needs a clean
-# working tree and the notarytool profile "nicemailer" (NOTARY_PROFILE=…
-# for another). Publishes nothing: the tag and the GitHub release follow.
+# The files of a release (docs/app-bundle.md, "Releases"), for Apple
+# Silicon and Intel: the disk image a user downloads to install, and the
+# update archive (zip) Sparkle downloads, with its appcast. The apps signed
+# with the Developer ID Application identity, notarized by Apple, their
+# tickets stapled; written to dist/<version>-<time>/. Needs a clean working
+# tree, rustup with both Rust targets (rust-toolchain.toml) and the
+# notarytool profile "nicemailer" (NOTARY_PROFILE=… for another). Publishes
+# nothing: the tag and the GitHub release follow. ARCHS=arm64 (or x86_64)
+# builds one architecture only.
 release: editor
-	DEVELOPER_DIR=$(XCODE) scripts/make-release.sh
+	DEVELOPER_DIR=$(XCODE) $(if $(ARCHS),ARCHS="$(ARCHS)") scripts/make-release.sh
 
-# The same without notarization: checks the Developer ID signature offline.
+# The same without notarization: checks the Developer ID signatures offline.
 release-check: editor
-	DEVELOPER_DIR=$(XCODE) scripts/make-release.sh --no-notarize
+	DEVELOPER_DIR=$(XCODE) $(if $(ARCHS),ARCHS="$(ARCHS)") scripts/make-release.sh --no-notarize
 
 # Stops the core started by the agent of NiceMailer.app: it finishes its
 # work and leaves with code 0, which launchd does not restart. It starts

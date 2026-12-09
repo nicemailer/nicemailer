@@ -1,53 +1,84 @@
 #!/bin/bash
-# Builds the disk image of a release of NiceMailer, signed and notarized
+# Builds the files of a release of NiceMailer, signed and notarized
 # (`make release`, docs/app-bundle.md, "Releases"; plan in
 # specifications/plan-release.md).
 #
-# 1. scripts/make-bundle.sh --release: the app, signed with the Developer ID
-#    Application identity, hardened runtime, secure timestamps, checked by
-#    scripts/check-signature.sh.
-# 2. A disk image (DMG) holding the app and a link to /Applications, the
-#    usual "drag to install" window, signed too.
-# 3. Notarization: Apple scans the image and the app in it for malware and
-#    checks their signatures; without it Gatekeeper refuses a downloaded
-#    app. `notarytool --wait` sends it and waits for the verdict (minutes).
-# 4. Stapling: the ticket of the notarization is attached to the image, so
-#    that Gatekeeper accepts it even offline on the first launch.
-# 5. Gatekeeper's own verdict on the result (`spctl`), as on a user's Mac.
-# 6. The appcast of the release (docs/updates.md): the image signed with
-#    the EdDSA key of the updates (Sparkle's `sign_update`, which reads the
-#    private key from the keychain), and appcast.xml written next to it
+# A release ships two apps, Apple Silicon (arm64) and Intel (x86_64), each
+# with the code of its own architecture only (docs/app-bundle.md,
+# "Architectures"; names in scripts/architectures.sh). Each comes as two
+# files, for two different downloads:
+# - the **disk image** (NiceMailer-<version>-<AppleSilicon|Intel>.dmg),
+#   which a user downloads to install NiceMailer the first time, and which
+#   the Homebrew cask installs: the usual "drag to Applications" window;
+# - the **update archive** (NiceMailer-<version>-<AppleSilicon|Intel>.zip),
+#   which Sparkle downloads to update an installed app (docs/updates.md):
+#   the app alone, zipped the way Sparkle's documentation advises, with no
+#   image to mount. Its appcast (appcast.xml, appcast-intel.xml) points to it.
+#
+# For each architecture:
+# 1. scripts/make-bundle.sh --release --arch <arch>: the app, signed with
+#    the Developer ID Application identity, hardened runtime, secure
+#    timestamps, checked by scripts/check-signature.sh.
+# 2. Notarization of the app: Apple scans it for malware and checks its
+#    signatures; without it Gatekeeper refuses a downloaded app.
+#    `notarytool` takes a zip, not an app: the app is zipped for it, sent,
+#    and `--wait` waits for the verdict (minutes). The ticket is then
+#    stapled to the app itself, so that the app of the update archive, and
+#    the one copied out of the disk image, are accepted even offline.
+# 3. The update archive, zipped from the stapled app.
+# 4. The disk image, made from the stapled app and a link to /Applications,
+#    signed, notarized in turn and stapled: Gatekeeper checks the image
+#    itself when the user opens it.
+# 5. Gatekeeper's own verdict (`spctl`), as on a user's Mac: on the image,
+#    on the app in it, and on the app of the update archive, unzipped.
+# 6. The appcast of the architecture: the update archive signed with the
+#    EdDSA key of the updates (Sparkle's `sign_update`, which reads the
+#    private key from the keychain), and the appcast written next to it
 #    (scripts/make-appcast.py), to publish as an asset of the release.
 #
 # Before the build of a release (not with --no-notarize, which only checks
-# the signature, between two releases too), two checks that would
-# otherwise fail after it:
+# the signature, between two releases too), checks that would otherwise
+# fail after it:
 # - the tag v<version> must not exist yet: an existing one means the
 #   version of Cargo.toml was not raised since the last release;
 # - CHANGELOG.md must give the notes of the version (scripts/release-notes.py),
-#   written to notes.md next to the image for `gh release create --notes-file`
-#   (docs/app-bundle.md, "Release notes").
+#   written to notes.md for `gh release create --notes-file` and the
+#   appcasts (docs/app-bundle.md, "Release notes");
+# - the Sparkle key of the keychain and the notarytool profile.
+# And always: the Rust standard library of each architecture
+# (scripts/architectures.sh), before anything is built.
 #
 # Nothing is published: tagging, pushing and the GitHub release are left to
 # the person who runs it (the commands are printed at the end).
 #
 # Usage: scripts/make-release.sh [--no-notarize]
-# --no-notarize: steps 1 and 2 only, to check the signature offline.
+# --no-notarize: step 1, the update archive and the signed disk image only,
+# to check the signatures offline.
+# ARCHS: the architectures to build, "arm64 x86_64" by default (both: a
+# release published without one leaves the apps of that architecture with
+# no appcast at releases/latest, so no update, until the next one).
 # NOTARY_PROFILE: the notarytool profile of the keychain, made once by
 # `xcrun notarytool store-credentials` (default: nicemailer).
 # SIGN_IDENTITY: the Developer ID identity, when several are in the keychain.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/architectures.sh
+. "$ROOT/scripts/architectures.sh"
 NOTARIZE=1
 if [ "${1:-}" = "--no-notarize" ]; then NOTARIZE=0; shift; fi
 PROFILE="${NOTARY_PROFILE:-nicemailer}"
+ARCHS="${ARCHS:-$ARCHITECTURES}"
+if [ -z "${ARCHS// /}" ]; then echo "ARCHS is empty: give arm64, x86_64 or both." >&2; exit 1; fi
+for A in $ARCHS; do arch_check "$A"; done
+# Checked first: building an architecture whose Rust standard library is
+# missing would fail after the long build of the other one.
+for A in $ARCHS; do arch_check_rust "$A"; done
 
 VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/Cargo.toml" | head -1)"
 # A new directory for each run: a release never reuses the files of an
 # earlier attempt (nor deletes anything).
 OUT="$ROOT/dist/$VERSION-$(date +%Y%m%d-%H%M%S)"
-DMG="$OUT/NiceMailer-$VERSION.dmg"
 NOTES="$OUT/notes.md"
 
 NOTES_TEXT=""
@@ -78,7 +109,6 @@ if [ "$NOTARIZE" = 1 ]; then
     exit 1
   fi
 fi
-mkdir -p "$OUT"
 
 # Checked before the long build: notarization would fail at the very end.
 if [ "$NOTARIZE" = 1 ] && ! xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1; then
@@ -86,73 +116,132 @@ if [ "$NOTARIZE" = 1 ] && ! xcrun notarytool history --keychain-profile "$PROFIL
   echo "  xcrun notarytool store-credentials $PROFILE --apple-id <Apple ID> --team-id <team>" >&2
   exit 1
 fi
+mkdir -p "$OUT"
+if [ "$NOTARIZE" = 1 ]; then printf '%s\n' "$NOTES_TEXT" > "$NOTES"; fi
 
-"$ROOT/scripts/make-bundle.sh" --release "$OUT/app"
-APP="$OUT/app/NiceMailer.app"
-# The identity that signed the app signs the image (its first Authority).
-IDENTITY="$(codesign -dvv "$APP" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
+# Sends a file (a zip or a disk image) to Apple's notary service and waits
+# for the verdict. Read from the JSON output rather than the exit code: a
+# file refused ("Invalid") is a normal end of the command, after which
+# Apple's log names each problem.
+notarize() {
+  local file="$1" result status id
+  echo "Notarizing $(basename "$file") (a few minutes)…"
+  result="$(xcrun notarytool submit "$file" --keychain-profile "$PROFILE" --wait --output-format json)"
+  status="$(printf '%s' "$result" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("status", ""))')"
+  id="$(printf '%s' "$result" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id", ""))')"
+  if [ "$status" != "Accepted" ]; then
+    echo "Notarization of $(basename "$file"): $status. Apple's log, which names each problem:" >&2
+    xcrun notarytool log "$id" --keychain-profile "$PROFILE" >&2 || true
+    exit 1
+  fi
+}
 
-echo "Making the disk image…"
-IMAGE_SRC="$OUT/image"
-mkdir -p "$IMAGE_SRC"
-ditto "$APP" "$IMAGE_SRC/NiceMailer.app"
-ln -s /Applications "$IMAGE_SRC/Applications"
-hdiutil create -quiet -volname "NiceMailer $VERSION" -srcfolder "$IMAGE_SRC" -fs HFS+ -format UDZO -ov "$DMG"
-codesign --force --sign "$IDENTITY" --timestamp "$DMG"
-
-if [ "$NOTARIZE" = 0 ]; then
-  echo "Not notarized (--no-notarize): $DMG"
-  exit 0
-fi
-
-echo "Notarizing (a few minutes)…"
-# The verdict, read from the JSON output rather than the exit code: an
-# image refused ("Invalid") is a normal end of the command.
-RESULT="$(xcrun notarytool submit "$DMG" --keychain-profile "$PROFILE" --wait --output-format json)"
-STATUS="$(printf '%s' "$RESULT" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("status", ""))')"
-ID="$(printf '%s' "$RESULT" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id", ""))')"
-if [ "$STATUS" != "Accepted" ]; then
-  echo "Notarization: $STATUS. Apple's log, which names each problem:" >&2
-  xcrun notarytool log "$ID" --keychain-profile "$PROFILE" >&2 || true
-  exit 1
-fi
-
-xcrun stapler staple -q "$DMG"
-xcrun stapler validate -q "$DMG"
-# Gatekeeper's verdict on the image, then on the app in it, as a Mac that
-# downloaded them would give it.
-spctl --assess --type open --context context:primary-signature -v "$DMG"
-MOUNT="$(mktemp -d)"
-hdiutil attach -quiet -nobrowse -readonly -mountpoint "$MOUNT" "$DMG"
-spctl --assess --type execute -v "$MOUNT/NiceMailer.app" || { hdiutil detach -quiet "$MOUNT"; exit 1; }
-hdiutil detach -quiet "$MOUNT"
-
-printf '%s\n' "$NOTES_TEXT" > "$NOTES"
-
-echo "Signing the update for Sparkle…"
 # Sparkle's tools come with its package (apps/NiceMailer/Package.swift),
 # downloaded by the build of the app.
 SIGN_UPDATE="$ROOT/apps/NiceMailer/.build/artifacts/sparkle/Sparkle/bin/sign_update"
-# `-p` prints the signature alone; the private key is the one
-# `generate_keys` put in the keychain (docs/updates.md, "Keys").
-ED_SIGNATURE="$("$SIGN_UPDATE" -p "$DMG")"
-BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")"
-APPCAST="$OUT/appcast.xml"
-python3 -I "$ROOT/scripts/make-appcast.py" --version "$VERSION" --build "$BUILD" \
-  --url "https://github.com/nicemailer/nicemailer/releases/download/v$VERSION/$(basename "$DMG")" \
-  --signature "$ED_SIGNATURE" --length "$(stat -f %z "$DMG")" --notes "$NOTES" > "$APPCAST"
+# The files to publish, in the order of the command printed at the end.
+ASSETS=()
 
-SHA="$(shasum -a 256 "$DMG" | cut -d' ' -f1)"
+for A in $ARCHS; do
+  LABEL="$(arch_label "$A")"
+  # The working files of this architecture (the app, the content of the
+  # image, the zip sent to Apple); the files to publish are next to it.
+  WORK="$OUT/$LABEL"
+  DMG="$OUT/NiceMailer-$VERSION-$LABEL.dmg"
+  ZIP="$OUT/NiceMailer-$VERSION-$LABEL.zip"
+  echo "== $LABEL ($A) =="
+
+  "$ROOT/scripts/make-bundle.sh" --release --arch "$A" "$WORK"
+  APP="$WORK/NiceMailer.app"
+  # The identity that signed the app signs the image (its first Authority).
+  IDENTITY="$(codesign -dvv "$APP" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
+
+  if [ "$NOTARIZE" = 1 ]; then
+    # `--keepParent` puts NiceMailer.app itself at the root of the zip.
+    ditto -c -k --keepParent "$APP" "$WORK/notarization.zip"
+    notarize "$WORK/notarization.zip"
+    # The ticket, fetched from Apple, written into the app
+    # (Contents/CodeResources): what Gatekeeper reads offline.
+    xcrun stapler staple -q "$APP"
+    xcrun stapler validate -q "$APP"
+  fi
+
+  echo "Making the update archive…"
+  # As Sparkle's documentation advises: the app at the root of the zip,
+  # with its extended attributes and resource forks kept apart
+  # (`--sequesterRsrc`), as macOS's own archiver does.
+  ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+
+  echo "Making the disk image…"
+  IMAGE_SRC="$WORK/image"
+  mkdir -p "$IMAGE_SRC"
+  ditto "$APP" "$IMAGE_SRC/NiceMailer.app"
+  ln -s /Applications "$IMAGE_SRC/Applications"
+  hdiutil create -quiet -volname "NiceMailer $VERSION" -srcfolder "$IMAGE_SRC" -fs HFS+ -format UDZO -ov "$DMG"
+  codesign --force --sign "$IDENTITY" --timestamp "$DMG"
+
+  if [ "$NOTARIZE" = 0 ]; then
+    ASSETS+=("$DMG" "$ZIP")
+    continue
+  fi
+
+  notarize "$DMG"
+  xcrun stapler staple -q "$DMG"
+  xcrun stapler validate -q "$DMG"
+  # Gatekeeper's verdict on the image, then on the app in it, as a Mac that
+  # downloaded them would give it.
+  spctl --assess --type open --context context:primary-signature -v "$DMG"
+  MOUNT="$(mktemp -d)"
+  hdiutil attach -quiet -nobrowse -readonly -mountpoint "$MOUNT" "$DMG"
+  spctl --assess --type execute -v "$MOUNT/NiceMailer.app" || { hdiutil detach -quiet "$MOUNT"; exit 1; }
+  hdiutil detach -quiet "$MOUNT"
+  # The same on the app of the update archive, as Sparkle unpacks it: its
+  # stapled ticket must have survived the zip.
+  UNZIPPED="$WORK/update-check"
+  mkdir -p "$UNZIPPED"
+  ditto -x -k "$ZIP" "$UNZIPPED"
+  xcrun stapler validate -q "$UNZIPPED/NiceMailer.app"
+  codesign --verify --strict --deep "$UNZIPPED/NiceMailer.app"
+  spctl --assess --type execute -v "$UNZIPPED/NiceMailer.app"
+
+  echo "Signing the update for Sparkle…"
+  # `-p` prints the signature alone; the private key is the one
+  # `generate_keys` put in the keychain (docs/updates.md, "Keys").
+  ED_SIGNATURE="$("$SIGN_UPDATE" -p "$ZIP")"
+  BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")"
+  APPCAST="$OUT/$(arch_appcast "$A")"
+  python3 -I "$ROOT/scripts/make-appcast.py" --version "$VERSION" --build "$BUILD" \
+    --url "https://github.com/nicemailer/nicemailer/releases/download/v$VERSION/$(basename "$ZIP")" \
+    --signature "$ED_SIGNATURE" --length "$(stat -f %z "$ZIP")" --notes "$NOTES" > "$APPCAST"
+  ASSETS+=("$DMG" "$ZIP" "$APPCAST")
+done
+
+echo
+if [ "$NOTARIZE" = 0 ]; then
+  echo "Not notarized (--no-notarize):"
+else
+  echo "Release ready:"
+fi
+for F in "${ASSETS[@]}"; do
+  case "$F" in
+    *.xml) echo "  $F" ;;
+    *) echo "  $F  ($(du -h "$F" | cut -f1 | tr -d ' '), SHA-256 $(shasum -a 256 "$F" | cut -d' ' -f1))" ;;
+  esac
+done
+if [ "$NOTARIZE" = 0 ]; then exit 0; fi
+
+if [ "$ARCHS" != "$ARCHITECTURES" ]; then
+  echo
+  echo "Warning: only $ARCHS built. Published as the latest release, it leaves the apps of the other architecture without an appcast, so without updates, until the next release." >&2
+fi
+# The paths of the assets, quoted, for the command below.
+PUBLISH=""
+for F in "${ASSETS[@]}"; do PUBLISH="$PUBLISH \"$F\""; done
 cat <<DONE
 
-Release ready: $DMG
-SHA-256: $SHA
-
-Appcast: $APPCAST
-
-Test it on another Mac or user account (specifications/plan-release.md,
-section 5), then publish. Not as a pre-release: the apps find the appcast
+Test them on another Mac or user account, Intel included (specifications/plan-release.md,
+section 5), then publish. Not as a pre-release: the apps find their appcast
 at releases/latest, which skips pre-releases (docs/updates.md).
   git tag v$VERSION && git push origin v$VERSION
-  gh release create v$VERSION "$DMG" "$APPCAST" --title "NiceMailer $VERSION" --notes-file "$NOTES"
+  gh release create v$VERSION$PUBLISH --title "NiceMailer $VERSION" --notes-file "$NOTES"
 DONE
