@@ -13,7 +13,7 @@ La chaîne de publication est décrite dans `architecture.md`, section 10, mais 
 - `CFBundleShortVersionString` est figé à `0.1` ; `CFBundleVersion` vaut `git describe`, qui n'est pas un nombre croissant (Sparkle compare ce champ).
 - ~~Ni Sparkle ni `prepare_update` / `cancel_update` (`mise-a-jour.md`) ne sont implémentés.~~ Réalisés (`docs/updates.md`) ; restent à créer la paire de clés EdDSA (`generate_keys`) et à publier les releases sans `--prerelease`, l'appcast étant lu sur `releases/latest`.
 - Le noyau ne vérifie pas encore la signature des clients (`architecture.md`, section 9) : changer d'identité de signature ne casse donc rien de ce côté.
-- Binaires arm64 seulement.
+- ~~Binaires arm64 seulement.~~ Deux apps séparées, Apple Silicon et Intel, chacune avec le code de sa seule architecture (`docs/app-bundle.md`, « Architectures »).
 - Le README est faux : il dit encore « no IMAP, no SMTP, no LaunchAgent and no code signing ».
 - `Cargo.toml` déclare `license = "UNLICENSED"`.
 
@@ -22,7 +22,7 @@ La chaîne de publication est décrite dans `architecture.md`, section 10, mais 
 | Sujet | Options | Recommandation |
 | --- | --- | --- |
 | Signature | A. Sans compte payant : signature ad hoc, Gatekeeper à contourner à la main. B. Compte Apple Developer (99 €/an), certificat **Developer ID Application**, notarisation | **B.** Voir ci-dessous |
-| Architecture | arm64 seul, ou binaires universels (`lipo`) | **arm64 seul** pour la v0.1, annoncé dans les notes de version. `architecture.md` (section 11) demande de trancher avant le premier release |
+| Architecture | arm64 seul, ou binaires universels (`lipo`) | **arm64 seul** pour la v0.1, annoncé dans les notes de version. `architecture.md` (section 11) demande de trancher avant le premier release. Révisé en décembre 2026 : deux apps séparées, Apple Silicon et Intel, plutôt qu'une app universelle, pour ne pas alourdir l'app Apple Silicon (`analyse-noyau-multiplateforme.md`, section 6.1 ; `docs/app-bundle.md`, « Architectures ») |
 | Licence | Aucune (tous droits réservés), ou une licence libre | Dépend de la visibilité du dépôt : public sans licence, personne n'a le droit d'utiliser le code |
 
 ### Pourquoi Developer ID
@@ -96,4 +96,4 @@ Sur un autre compte utilisateur, ou mieux sur un autre Mac, à partir du DMG té
 2. ~~**Sparkle** et `prepare_update` / `cancel_update`~~ : réalisés, `appcast.xml` signé EdDSA en asset de release (`make release`, `docs/updates.md`). Pour la CI : clé privée Sparkle en secret.
 3. ~~**Cask Homebrew** (`architecture.md`, section 10, « Canal complémentaire »).~~ Réalisé : le tap [`nicemailer/homebrew-tap`](https://github.com/nicemailer/homebrew-tap) publie le cask (`brew install --cask nicemailer/tap/nicemailer`), mis à jour automatiquement à chaque release par son workflow (`docs/app-bundle.md`, « Homebrew cask »).
 4. **Vérification de la signature des clients** par le noyau (`architecture.md`, section 9), contre l'équipe Developer ID.
-5. Binaires universels, si Intel est retenu.
+5. ~~Binaires universels, si Intel est retenu.~~ Réalisé autrement : deux apps séparées, avec chacune son image disque (première installation), son archive de mise à jour (Sparkle) et son appcast (`docs/app-bundle.md`, « Architectures » et « Releases »).

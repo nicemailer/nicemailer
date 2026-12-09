@@ -17,6 +17,7 @@ NiceMailer.app/Contents/
 | Command | Effect |
 | --- | --- |
 | `make bundle` | builds and installs `/Applications/NiceMailer.app`; restarts its core if it runs |
+| `make bundle ARCH=x86_64` | the same, for Intel ("Architectures" below) |
 | `make open` | the same, then quits the running app and opens the new one |
 | `nicemailer core stop` | stops the core of the agent, and waits until it has left (also: `make core-stop`, without the wait) |
 | `nicemailer core start` | starts it again, and waits until it answers (also: `make core-start`, without the wait; opening the app) |
@@ -176,24 +177,64 @@ The notarization credentials, once: an app-specific password (<https://account.a
 
 A release bumps `version` in `Cargo.toml` in a commit of its own, then is tagged `v<version>`.
 
+## Architectures
+
+NiceMailer ships **two apps**, one for Apple Silicon (`arm64`) and one for Intel (`x86_64`), both for macOS 14 or later. Not a universal app: each carries the code of its own architecture only, so that the Apple Silicon app, the most used, is not made heavier by Intel code. Every program of the bundle has a single architecture: the app, the core, the CLI, the MCP server, and Sparkle's programs, which Sparkle ships universal and `make-bundle.sh` thins (`ditto --arch`). `scripts/check-signature.sh` refuses a bundle with any other architecture, or two.
+
+Both apps have the same identifier (`eu.nicemailer.NiceMailer`) and the same team: a mailbox and the passwords of the Keychain go with the user from one Mac to the other. Each has its own feed of updates ([updates.md](updates.md), "The feed").
+
+| | Apple Silicon | Intel |
+| --- | --- | --- |
+| Architecture | `arm64` | `x86_64` |
+| Rust target | `aarch64-apple-darwin` | `x86_64-apple-darwin` |
+| Disk image (first install) | `NiceMailer-<version>-AppleSilicon.dmg` | `NiceMailer-<version>-Intel.dmg` |
+| Update archive (Sparkle) | `NiceMailer-<version>-AppleSilicon.zip` | `NiceMailer-<version>-Intel.zip` |
+| Appcast | `appcast.xml` | `appcast-intel.xml` |
+
+The names are written once, in `scripts/architectures.sh`, which the build scripts source.
+
+`make bundle` builds the architecture of the Mac it runs on; `make bundle ARCH=x86_64` (or `arm64`) the other one, cross-compiled: Swift through its target triple, in a build directory of its own (`apps/NiceMailer/.build/cross-<arch>`), and Rust through its target (`target/<triple>/release`). The native build keeps its usual directories, shared with `make app` and `make core`. An Intel app installed on Apple Silicon runs under Rosetta 2 and reads the Intel feed: useful to try it, not to measure its speed, which wants a real Intel Mac.
+
+**Rust: rustup, not Homebrew.** Cross-compiling needs the Rust standard library of the other target, which only rustup installs; the Rust of Homebrew has the native one alone. `rust-toolchain.toml` fixes the version of Rust and its two targets: rustup installs them at the first `cargo` run in the repository. To switch a Mac:
+
+```sh
+brew uninstall rust
+# then install rustup from https://rustup.rs, and in the repository:
+rustup show        # installs the toolchain of rust-toolchain.toml
+```
+
+Without the target, `make bundle ARCH=x86_64` and `make release` stop before building, and say this.
+
 ## Releases
 
-`make release` (`scripts/make-release.sh`) writes `dist/<version>-<time>/NiceMailer-<version>.dmg` and `notes.md`, a new directory each time:
+`make release` (`scripts/make-release.sh`) builds both architectures ("Architectures" above; `ARCHS=arm64` or `ARCHS=x86_64` limits it to one) and writes, in `dist/<version>-<time>/`, a new directory each time:
 
-0. Before building, it refuses a version whose tag `v<version>` already exists (the version of `Cargo.toml` was not raised) and a changelog that does not give its notes ("Release notes" below).
-1. `scripts/make-bundle.sh --release`: refuses uncommitted changes, `NICEMAILER_FAKE_NETWORK` and a missing `NICEMAILER_MICROSOFT_CLIENT_ID`; signs with the Developer ID; runs `check-signature.sh --release`; installs nothing and leaves the running app and its core alone.
+| File | Downloaded by | For |
+| --- | --- | --- |
+| `NiceMailer-<version>-AppleSilicon.dmg`, `…-Intel.dmg` | the user, from the GitHub release, and the Homebrew cask | the first install: the usual "drag to Applications" window |
+| `NiceMailer-<version>-AppleSilicon.zip`, `…-Intel.zip` | Sparkle, in the installed app | the updates: the app alone, no image to mount ([updates.md](updates.md)) |
+| `appcast.xml`, `appcast-intel.xml` | Sparkle | the feed of each architecture, pointing to its update archive |
+| `notes.md` | `gh release create --notes-file` | the release notes |
+
+The working files of each architecture (its app, the content of its image, the zip sent to Apple) are in `AppleSilicon/` and `Intel/` of the same directory.
+
+0. Before building, it refuses a version whose tag `v<version>` already exists (the version of `Cargo.toml` was not raised), a changelog that does not give its notes ("Release notes" below), and an architecture whose Rust target is missing.
+1. `scripts/make-bundle.sh --release --arch <arch>`: refuses uncommitted changes, `NICEMAILER_FAKE_NETWORK` and a missing `NICEMAILER_MICROSOFT_CLIENT_ID`; signs with the Developer ID; runs `check-signature.sh --release --arch <arch>`; installs nothing and leaves the running app and its core alone.
 
 `NICEMAILER_MICROSOFT_CLIENT_ID` is the Entra application id ("client ID") of NiceMailer, from the "Overview" page of its registration in the Entra admin center. The build embeds it in the core (`crates/nm-engine/build.rs` checks its form and fails the build on a malformed value), so the distributed app signs Microsoft 365 and Outlook.com accounts in at the first install, with no configuration by the user. The id is public — a public client sends it in every authorization URL — and no client secret is compiled in: the flow is protected by PKCE and the loopback redirect, not by a shared secret (`specifications/oauth2.md`, section 4; `docs/accounts.md`, "OAuth2 sign-in"). Keep the variable in the environment of the release machine (a CI secret for the release workflow), not in the repository.
-2. A disk image with the app and a link to `/Applications`, signed.
-3. Notarization (`notarytool submit --wait`, a few minutes); on a refusal, Apple's log, which names each problem, is printed.
-4. The ticket stapled to the image (`stapler`), so that the first launch is accepted offline.
-5. Gatekeeper's verdict (`spctl`) on the image and on the app in it.
+2. Notarization of the app (`notarytool submit --wait`, a few minutes; `notarytool` takes a zip of it), then its ticket stapled to the app itself (`stapler`): the app of the update archive and the one copied out of the image are accepted even offline. On a refusal, Apple's log, which names each problem, is printed.
+3. The update archive, zipped from the stapled app.
+4. A disk image with the stapled app and a link to `/Applications`, signed, notarized in turn, its ticket stapled: Gatekeeper checks the image itself when the user opens it.
+5. Gatekeeper's verdict (`spctl`) on the image, on the app in it, and on the app of the update archive, unzipped.
+6. The update archive signed for Sparkle, and the appcast of the architecture ([updates.md](updates.md), "The feed").
 
-It publishes nothing: it ends by printing the SHA-256, the commands that tag and create the GitHub release with `--notes-file <dist/…/notes.md>`, and those that refresh the Homebrew cask and check it ("Homebrew cask" below). `make release-check` skips step 0 and stops after step 2, to check the signature without Apple, between two releases too. Before publishing, the image is tried on another Mac or user account (`specifications/plan-release.md`, section 5).
+Two notarizations per architecture, four per release: each takes a few minutes.
+
+It publishes nothing: it ends by printing the size and SHA-256 of each file, the commands that tag and create the GitHub release with all of them and `--notes-file <dist/…/notes.md>`, and those that refresh the Homebrew cask and check it ("Homebrew cask" below). `make release-check` skips step 0 and the notarizations, and builds the signed apps, update archives and images, to check the signatures without Apple, between two releases too. Before publishing, each image is tried on another Mac or user account, an Intel Mac for the Intel one (`specifications/plan-release.md`, section 5).
 
 ### Homebrew cask
 
-The same disk image is installable with Homebrew from the tap [`nicemailer/homebrew-tap`](https://github.com/nicemailer/homebrew-tap): `brew install --cask nicemailer/tap/nicemailer` (one command, no `brew tap` needed). The cask installs the app from the release DMG, links the CLI of `Contents/Helpers` into Homebrew's `bin`, and on `brew uninstall` quits the app and unregisters the `eu.nicemailer.core` agent (`uninstall launchctl:`); `--zap` also removes the preferences and the mailbox. Its `version` and `sha256` are refreshed by the tap's own workflow (`.github/workflows/update-cask.yml`): it reads the latest release (not a pre-release), and when its version differs from the cask's, downloads the DMG, computes its SHA-256 and pushes the new cask. The workflow is scheduled every hour, but GitHub delays scheduled runs (several hours apart in practice) and disables them after 60 days without activity in the tap, so the schedule is only a fallback: `make release` prints, after the publishing commands, `gh workflow run update-cask.yml -R nicemailer/homebrew-tap` to refresh the cask right after the release, and a command that checks the cask's `sha256` is the one of the image just built. The app itself keeps updating through Sparkle, not Homebrew.
+The same disk images are installable with Homebrew from the tap [`nicemailer/homebrew-tap`](https://github.com/nicemailer/homebrew-tap): `brew install --cask nicemailer/tap/nicemailer` (one command, no `brew tap` needed). The cask installs the app from the release DMG of the Mac's architecture (its `arch arm: "AppleSilicon", intel: "Intel"` stanza picks the file name of "Architectures" above, and `sha256 arm: …, intel: …` the checksum of each image), links the CLI of `Contents/Helpers` into Homebrew's `bin`, and on `brew uninstall` quits the app and unregisters the `eu.nicemailer.core` agent (`uninstall launchctl:`); `--zap` also removes the preferences and the mailbox. Its `version` and its two `sha256` are refreshed by the tap's own workflow (`.github/workflows/update-cask.yml`): it reads the latest release (not a pre-release), and when its version differs from the cask's, downloads the two images, computes their SHA-256 and pushes the new cask; a release missing one image stops it before the cask is touched. The workflow is scheduled every hour, but GitHub delays scheduled runs (several hours apart in practice) and disables them after 60 days without activity in the tap, so the schedule is only a fallback: `make release` prints, after the publishing commands, `gh workflow run update-cask.yml -R nicemailer/homebrew-tap` to refresh the cask right after the release, and a command that checks the cask's `sha256` values are the ones of the images just built. The app itself keeps updating through Sparkle, not Homebrew.
 
 ## Release notes
 
@@ -206,8 +247,6 @@ The notes of each release come from `CHANGELOG.md` at the root of the repository
 `scripts/release-notes.py <version>` prints the body of the section of a version, up to the next `## ` heading, and refuses (exit code 1, with what to fix) a version without a section or with an empty one, and entries left under `## Unreleased`, which would be changes shipped without their notes. `make release` runs it before the build. Commit messages are not used: they are written for developers.
 
 Tests: `scripts/tests/test_release_notes.py` (`make test`), which also checks that `CHANGELOG.md` has a section for the version of `Cargo.toml`.
-
-Known limit: arm64 only (`specifications/plan-release.md`, section 2).
 
 ## Not done yet (`architecture.md`, section 6)
 

@@ -19,22 +19,40 @@
 #   only, so that every build of the team reads the passwords of the others
 #   (scripts/sign-core.sh);
 # - the app declares the address book entitlement (NiceMailer.entitlements),
-#   without which the hardened runtime refuses the Contacts.
+#   without which the hardened runtime refuses the Contacts;
+# - every program carries one architecture, the same for all: the app of
+#   --arch (arm64 or x86_64), by default the one of the app's executable.
+#   NiceMailer ships two apps, not a universal one (docs/app-bundle.md,
+#   "Architectures"): a second slice would only weigh, and a program of the
+#   other architecture would not run.
 # With --release, also:
 # - the identity is a Developer ID Application (what Gatekeeper accepts
 #   outside the App Store);
 # - each signature carries a secure timestamp (notarization requires it);
 # - no `get-task-allow` entitlement (debugging; notarization refuses it).
 #
-# Usage: scripts/check-signature.sh [--release] <NiceMailer.app>
+# Usage: scripts/check-signature.sh [--release] [--arch <arm64|x86_64>] <NiceMailer.app>
 set -euo pipefail
 
 RELEASE=0
+ARCH=
 if [ "${1:-}" = "--release" ]; then RELEASE=1; shift; fi
-APP=${1:?usage: check-signature.sh [--release] <NiceMailer.app>}
+if [ "${1:-}" = "--arch" ]; then ARCH="${2:?--arch needs a value: arm64 or x86_64}"; shift 2; fi
+APP=${1:?usage: check-signature.sh [--release] [--arch <arm64|x86_64>] <NiceMailer.app>}
+# Without --arch, the architecture of the app's executable is the expected
+# one, and each program must have the same, alone.
+if [ -z "$ARCH" ]; then
+  ARCH="$(lipo -archs "$APP/Contents/MacOS/NiceMailer" 2>/dev/null || true)"
+fi
 
 FAILED=0
 fail() { echo "check-signature: $*" >&2; FAILED=1; }
+
+# A universal executable ("x86_64 arm64") is refused here too.
+case "$ARCH" in
+  arm64|x86_64) ;;
+  *) fail "architecture \"$ARCH\", expected arm64 or x86_64 alone" ;;
+esac
 
 # The seal of the app covers every file of the bundle: a resource changed
 # after the signature makes this fail. A nested program (the helpers) is
@@ -62,7 +80,10 @@ while read -r REL IDENT; do
     fail "$REL: no team (ad hoc or self-signed signature)"
   fi
   TEAMS="$TEAMS $TEAM"
-  lipo -archs "$BIN" 2>/dev/null | grep -qw arm64 || fail "$REL: no arm64 code"
+  # `lipo -archs` lists the slices, separated by spaces: exactly one, the
+  # expected architecture.
+  BIN_ARCHS="$(lipo -archs "$BIN" 2>/dev/null || true)"
+  [ "$BIN_ARCHS" = "$ARCH" ] || fail "$REL: architectures \"$BIN_ARCHS\", expected \"$ARCH\" alone"
 
   if [ "$RELEASE" = 1 ]; then
     # The first Authority line is the signing certificate itself.
@@ -110,4 +131,4 @@ if ! codesign -d --entitlements - --xml "$APP" 2>/dev/null | grep -q 'com.apple.
 fi
 
 if [ "$FAILED" = 1 ]; then exit 1; fi
-echo "check-signature: $APP: signed by team $(printf '%s\n' $TEAMS | head -1)$([ "$RELEASE" = 1 ] && echo ', Developer ID, timestamped'), hardened runtime."
+echo "check-signature: $APP: $ARCH, signed by team $(printf '%s\n' $TEAMS | head -1)$([ "$RELEASE" = 1 ] && echo ', Developer ID, timestamped'), hardened runtime."

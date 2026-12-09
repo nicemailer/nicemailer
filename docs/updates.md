@@ -86,14 +86,24 @@ Without `sparkle-public-key`, a development build has no updates (the menu item 
 
 ### The feed
 
-`SUFeedURL` is `https://github.com/nicemailer/nicemailer/releases/latest/download/appcast.xml` (`SPARKLE_FEED_URL` at `make bundle` changes it): the appcast of the latest GitHub release, which only needs to describe that release. GitHub's `latest` skips pre-releases: a release meant to reach the installed apps is published as a normal release.
+Each architecture has its own feed ([app-bundle.md](app-bundle.md), "Architectures"), so that an Intel app is never offered the Apple Silicon app, which would not run on its Mac, nor the reverse:
 
-`make release` (`scripts/make-release.sh`), after the notarization:
+| App | `SUFeedURL` |
+| --- | --- |
+| Apple Silicon | `https://github.com/nicemailer/nicemailer/releases/latest/download/appcast.xml` |
+| Intel | `https://github.com/nicemailer/nicemailer/releases/latest/download/appcast-intel.xml` |
+
+The Apple Silicon feed keeps the name it always had: the apps already installed read it there. `SPARKLE_FEED_URL` at `make bundle` replaces either. Each is the appcast of the latest GitHub release, which only needs to describe that release; a release therefore publishes both (`make release` builds both architectures). GitHub's `latest` skips pre-releases: a release meant to reach the installed apps is published as a normal release.
+
+Sparkle downloads the **update archive** of its architecture, `NiceMailer-<version>-<AppleSilicon|Intel>.zip`: the app alone, notarized, its ticket stapled, zipped with `ditto -c -k --sequesterRsrc --keepParent` as Sparkle's documentation advises. The disk image is for the first install only ([app-bundle.md](app-bundle.md), "Releases"): there is no image to mount for an update.
+
+`make release` (`scripts/make-release.sh`), for each architecture, after the notarization:
 
 - checks, before building, that the private key in the keychain is the one of `sparkle-public-key`;
-- signs the disk image with it (Sparkle's `sign_update`);
-- writes `appcast.xml` next to the image (`scripts/make-appcast.py`): one item, with `sparkle:version` the build number (`CFBundleVersion`, the count of commits, which only grows), the version, macOS 14 at least, the size and signature of the image, and the release notes of `CHANGELOG.md` as HTML (lists, `###` titles, and inside a line bold, `code` and https links; everything else escaped);
-- prints the command that publishes both: `gh release create v<version> <dmg> <appcast.xml> …`.
+- checks the update archive as Sparkle unpacks it: unzipped, the app keeps its stapled ticket and a valid signature, and Gatekeeper accepts it;
+- signs the update archive with the key (Sparkle's `sign_update`);
+- writes the appcast of the architecture next to it (`scripts/make-appcast.py`): one item, with `sparkle:version` the build number (`CFBundleVersion`, the count of commits, which only grows, the same for both architectures), the version, macOS 14 at least, the size and signature of the archive, and the release notes of `CHANGELOG.md` as HTML (lists, `###` titles, and inside a line bold, `code` and https links; everything else escaped);
+- prints the command that publishes everything: `gh release create v<version> <dmg>… <zip>… appcast.xml appcast-intel.xml …`.
 
 ### Inside the bundle
 
@@ -106,7 +116,7 @@ Sparkle never starts outside a bundle (`swift run`), without a feed and a key, o
 ## Trying an update by hand
 
 1. Build and install a version (`make bundle`), and note its build number (`CFBundleVersion`, in `/Applications/NiceMailer.app/Contents/Info.plist`).
-2. Make a release of a later commit (`make release`), and serve its `appcast.xml` and image from a local web server (`python3 -m http.server`), the appcast's enclosure URL pointing there.
+2. Make a release of a later commit (`make release`, `ARCHS=arm64` for this Mac only), and serve its `appcast.xml` and update archive (`.zip`) from a local web server (`python3 -m http.server`), the appcast's enclosure URL pointing there.
 3. Build the installed version with `SPARKLE_FEED_URL=http://localhost:8000/appcast.xml make bundle`, then **Check for Updates…**.
 4. Watch the core in `core.log` of the mailbox: `mise à jour : préparation…`, then `… remplacé, le noyau s'arrête…`, and the new core's start; the app's side in the system log: `/usr/bin/log show --last 10m --predicate 'subsystem == "eu.nicemailer.app" AND category == "update"'`.
 
@@ -116,5 +126,6 @@ Sparkle never starts outside a bundle (`swift run`), without a feed and a key, o
 - `crates/nm-store/src/upgrade.rs` and `tests/migrations.rs`: the backup put back exactly (files added since removed), only our backups removed, a migration failing at version 13 put back at version 1 with its data, the backup kept after a success.
 - `crates/nm-daemon/tests/mcp_proxy.rs`: the MCP server waits through an update, with progress. `crates/nm-cli/tests/maintenance.rs`: the CLI's message and status 75 for each reason, `--wait`.
 - `scripts/tests/test_make_appcast.py`: the appcast as Sparkle reads it, escaped notes, their inline Markdown converted, and no Markdown marker left in any section of `CHANGELOG.md`.
+- `scripts/tests/test_architectures.py`: the Apple Silicon feed keeps the name `appcast.xml`, the Intel one has its own, and every architecture's name ([app-bundle.md](app-bundle.md), "Architectures").
 - Swift: `MaintenanceTests` (the error read as the core sends it, each text, the wait through an update then a migration, a maintenance only the user can end, the restart of a core of another version, a refused core restarted once when its program was replaced then shown with Try Again, another program shown and never restarted, when Sparkle starts); `CoreSignatureTests` (which refusals mean a program replaced); the scenario `mailbox.uiscript` (the screens of an update and of a migration, then served; a failed migration and a newer mailbox; a core refused by its signature, restarted then shown, and another program; no updates in a scenario).
 - Not automated: Sparkle's own download and replacement of a signed bundle, the restart by launchd, and the refusal of a real core replaced by hand (it needs a release build, signed with the team: the tests are a debug build, which checks no signature). Tried by hand as above before a release (`specifications/plan-release.md`, section 5).
