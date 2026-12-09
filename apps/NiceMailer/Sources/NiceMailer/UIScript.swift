@@ -2169,6 +2169,7 @@ private final class Runner {
             "prefs_shortcuts_error": s.rowError.map { "\($0.row): \($0.text)" } ?? "",
             "prefs_shortcuts_readonly": "\(s.readOnly)",
             "prefs_shortcuts_capture": capture,
+            "prefs_shortcuts_capture_focused": "\(s.captureFocused)",
             "prefs_shortcuts_key_filter": s.keyFilter ?? "",
             "prefs_shortcuts_saves": "\(s.saves)",
         ]

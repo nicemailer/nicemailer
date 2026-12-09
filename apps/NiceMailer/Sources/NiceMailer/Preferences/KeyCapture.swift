@@ -53,6 +53,8 @@ enum KeyCapture {
 struct KeyCaptureChip: NSViewRepresentable {
     let onKey: (String) -> Void
     let onCancel: () -> Void
+    /// The chip has the keyboard: the next key is its.
+    var onFocus: () -> Void = {}
 
     func makeNSView(context: Context) -> KeyCaptureChipView {
         KeyCaptureChipView()
@@ -61,6 +63,7 @@ struct KeyCaptureChip: NSViewRepresentable {
     func updateNSView(_ v: KeyCaptureChipView, context: Context) {
         v.onKey = onKey
         v.onCancel = onCancel
+        v.onFocus = onFocus
     }
 }
 
@@ -68,6 +71,7 @@ struct KeyCaptureChip: NSViewRepresentable {
 final class KeyCaptureChipView: NSTextField {
     var onKey: ((String) -> Void)?
     var onCancel: (() -> Void)?
+    var onFocus: (() -> Void)?
     /// Once a key is taken or the capture abandoned, the view says nothing
     /// more: SwiftUI removes it a moment later, and the keyboard it gives
     /// back must not cancel what was just taken.
@@ -131,6 +135,11 @@ final class KeyCaptureChipView: NSTextField {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        onFocus?()
+        return true
     }
 
     override func resignFirstResponder() -> Bool {

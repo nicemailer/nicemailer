@@ -18,6 +18,7 @@ type archive
 expect prefs_shortcuts_shown ~ mail mail.archive
 snap preferences-shortcuts-search
 click prefs:shortcut-add-mail-mail.archive
+expect prefs_shortcuts_capture_focused = true
 expect prefs_shortcuts_capture = add:mail mail.archive
 snap preferences-shortcuts-capture
 key e
@@ -38,6 +39,7 @@ preferences shortcuts
 click prefs:shortcuts-search
 type flag
 click prefs:shortcut-add-mail-mail.toggle_flag
+expect prefs_shortcuts_capture_focused = true
 key d
 expect prefs_shortcuts_keys ~ mail mail.toggle_flag=d 
 expect prefs_shortcuts_keys ~ mail mail.archive=e |
@@ -68,6 +70,7 @@ click prefs:shortcuts-search
 type save.text_open
 expect prefs_shortcuts_keys ~ menu.save save.text_open=s+T |
 click prefs:shortcut-key-menu.save-save.text_open-T
+expect prefs_shortcuts_capture_focused = true
 expect prefs_shortcuts_capture = replace:menu.save save.text_open:T
 key Y
 expect prefs_shortcuts_keys ~ menu.save save.text_open=s+Y |
@@ -78,6 +81,7 @@ click prefs:shortcuts-search-clear
 click prefs:shortcuts-search
 type menu.save
 click prefs:shortcut-add-mail-menu.save
+expect prefs_shortcuts_capture_focused = true
 key S
 expect prefs_shortcuts_keys ~ mail menu.save=S s |
 # S skipped the quoted text: it no longer does, which the notice says.
@@ -91,6 +95,7 @@ click prefs:shortcuts-search-clear
 click prefs:shortcuts-search
 type compose.send
 click prefs:shortcut-add-compose-compose.send
+expect prefs_shortcuts_capture_focused = true
 key a
 expect prefs_shortcuts_error ~ compose compose.send: 
 expect prefs_shortcuts_keys !~ compose compose.send=a
@@ -98,12 +103,14 @@ snap preferences-shortcuts-refused
 
 # Escape stops a capture, nothing written.
 click prefs:shortcut-add-compose-compose.send
+expect prefs_shortcuts_capture_focused = true
 key esc
 expect prefs_shortcuts_capture = 
 
 # Search by key: what uses ⌃D?
 click prefs:shortcuts-search-clear
 click prefs:shortcuts-search-key
+expect prefs_shortcuts_capture_focused = true
 expect prefs_shortcuts_capture = search
 key ctrl-d
 expect prefs_shortcuts_key_filter = ctrl-d

@@ -126,7 +126,12 @@ final class ShortcutsModel {
     var modifiedOnly = false
     /// The key searched for, as the file spells it.
     var keyFilter: String?
-    var capture: Capture?
+    var capture: Capture? {
+        didSet { if capture != oldValue { captureFocused = false } }
+    }
+    /// The pastille of the capture has the keyboard: for the UI scenarios,
+    /// which press the key only then.
+    var captureFocused = false
 
     /// What the last change did, until the next one.
     private(set) var notices: [ShortcutNotice] = []
@@ -384,7 +389,8 @@ struct ShortcutsPane: View {
             }
             if shortcuts.capture == .search {
                 KeyCaptureChip(onKey: { key in Task { await shortcuts.captured(key) } },
-                               onCancel: { shortcuts.capture = nil })
+                               onCancel: { shortcuts.capture = nil },
+                               onFocus: { shortcuts.captureFocused = true })
                     .fixedSize()
             } else {
                 Button {
@@ -549,7 +555,8 @@ struct ShortcutRowView: View {
 
     private var captureChip: some View {
         KeyCaptureChip(onKey: { key in Task { await model.captured(key) } },
-                       onCancel: { model.capture = nil })
+                       onCancel: { model.capture = nil },
+                       onFocus: { model.captureFocused = true })
             .fixedSize()
             .uiTarget("prefs-shortcut-capture")
     }
