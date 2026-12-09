@@ -794,8 +794,8 @@ fn draw_list(state: &State, frame: &mut Frame, area: Rect) {
     } else {
         let now_ts = now();
         let now_offset = utc_offset(now_ts);
-        let show_kind = state.scope_role() == Some(FolderRole::Quarantine)
-            || state.list.items.iter().any(|r| r.correspondent_kind.is_some());
+        // Silhouette / gear icons belong to Quarantine only (`ui.md`, "Quarantine").
+        let show_kind = state.scope_role() == Some(FolderRole::Quarantine);
         let is_mixed = matches!(state.scope, Some(crate::state::Scope::Virtual { .. })) || state.list.query.is_some();
         let first = scroll_window(state.list.selected, state.list.items.len(), height);
         for (i, row) in state.list.items.iter().enumerate().skip(first).take(height) {

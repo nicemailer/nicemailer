@@ -345,7 +345,7 @@ pub fn keymap_view() -> KeymapView {
             ]) },
             KeymapMenu { name: "view".into(), builtin: true, entries: bindings(&[
                 ("h", "view.toggle_html"), ("1", "view.one_column"), ("2", "view.two_columns"), ("3", "view.three_columns"),
-                ("l", "view.toggle_list_layout"), ("s", "view.cycle_status_bar"), ("c", "view.sort_received"), ("m", "view.sort_modified"),
+                ("l", "view.toggle_list_layout"), ("c", "view.sort_received"), ("m", "view.sort_modified"),
             ]) },
             KeymapMenu { name: "move".into(), builtin: true, entries: bindings(&[
                 ("i", "move.inbox"), ("t", "move.todo"), ("w", "move.waiting"), ("a", "move.archive"),

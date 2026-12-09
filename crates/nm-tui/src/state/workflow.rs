@@ -306,13 +306,31 @@ fn goto_rows(state: &State) -> Vec<MenuRow> {
 }
 
 /// The rows of the `v` menu, from the keymap's `menu.view`, in its order.
+/// Adds the TUI-only `s` (`view.cycle_status_bar`, bottom / top / hidden) when
+/// the core's keymap does not already list it and `s` is free (`tui.md`, §7.1).
 fn view_rows(state: &State) -> Vec<MenuRow> {
     let Some(menu) = state.keymap.as_ref().and_then(|k| k.menu("view")) else { return Vec::new() };
-    menu.entries
+    let mut rows: Vec<MenuRow> = menu
+        .entries
         .iter()
         .filter(|e| keymap::in_terminal(&e.action))
         .map(|e| MenuRow { key: e.key, action: e.action.clone(), label: keymap::action_label(&e.action) })
-        .collect()
+        .collect();
+    let has_status_bar = rows.iter().any(|r| r.action == "view.cycle_status_bar");
+    let s_key = Key::char('s');
+    if !has_status_bar && !rows.iter().any(|r| r.key == s_key) {
+        let row = MenuRow {
+            key: s_key,
+            action: "view.cycle_status_bar".into(),
+            label: keymap::action_label("view.cycle_status_bar"),
+        };
+        if let Some(pos) = rows.iter().position(|r| r.action == "view.toggle_list_layout") {
+            rows.insert(pos + 1, row);
+        } else {
+            rows.push(row);
+        }
+    }
+    rows
 }
 
 /// Changes the layout and asks to persist it (section 5.5). When switching
