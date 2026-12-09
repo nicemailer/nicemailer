@@ -293,19 +293,63 @@ fn same_key(a: &str, b: &str) -> bool {
 }
 
 impl Lines {
-    /// Adds `[table]` when the file has none: before the header of the
-    /// first table that follows it in `order` and that the file has, with
+    /// The index of the first commented-out line of `table` whose
+    /// `key = value` `matches` (`# d = "mail.archive"`).
+    pub(crate) fn find_commented(&self, table: &str, matches: impl Fn(&str, &Value) -> bool) -> Option<usize> {
+        let range = self.section(table)?;
+        self.lines[range.clone()].iter().position(|l| commented(l).is_some_and(|(k, v)| matches(&k, &v))).map(|i| range.start + i)
+    }
+
+    /// The `key = value` entries of `table` (multi-line ones included), in
+    /// file order; empty when the file has no such table.
+    pub(crate) fn entries(&self, table: &str) -> Vec<(String, Value)> {
+        let Some(range) = self.section(table) else { return Vec::new() };
+        let mut out = Vec::new();
+        let mut i = range.start;
+        while i < range.end {
+            if let Some((span, k, v)) = key_value_at(&self.lines, i, range.end) {
+                out.push((k, v));
+                i += span;
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// Where a line added at the end of `table` goes: after its last line
+    /// that is not blank. Adds the table when missing (`ensure`).
+    pub(crate) fn end_of(&mut self, table: &str) -> usize {
+        self.ensure(table);
+        let range = self.section(table).expect("just ensured");
+        let mut end = range.end;
+        while end > range.start && self.lines[end - 1].trim().is_empty() {
+            end -= 1;
+        }
+        end
+    }
+
+    pub(crate) fn insert(&mut self, at: usize, line: String) {
+        self.lines.insert(at, line);
+    }
+
+    /// Adds `[table]` when the file has none: before the first header, in
+    /// the file, of the tables that follow it in `order`, with
     /// a blank line after it; else at the end of the file.
     pub(crate) fn ensure(&mut self, table: &str) {
         if self.section(table).is_some() {
             return;
         }
+        // The first in the file of the tables that follow it in `order`: in
+        // a file written out of order, the table still comes before all of
+        // them.
         let next = self
             .order
             .iter()
             .skip_while(|t| t.as_str() != table)
             .skip(1)
-            .find_map(|t| self.lines.iter().position(|l| header(l).as_deref() == Some(t.as_str())));
+            .filter_map(|t| self.lines.iter().position(|l| header(l).as_deref() == Some(t.as_str())))
+            .min();
         if let Some(at) = next {
             // Rust note: `splice` replaces a range (here the empty range
             // `at..at`) with the items given, so it inserts two lines at once.
