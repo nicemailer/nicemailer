@@ -477,13 +477,14 @@ Le contrôle d'une clé se déduit de son type dans le catalogue (`theme_catalog
 | Méthode | Paramètres | Résultat | Erreurs |
 | --- | --- | --- | --- |
 | `theme_catalog` | aucun | Les clés du catalogue (table, nom, type, bornes ou choix), les noms des couleurs et des polices du système, les blocs, les contrôles de la ligne de titre | aucune |
-| `theme_get` | `name` facultatif (défaut : `ui.theme`) | Comme aujourd'hui (section 8), plus `display_name`, `file`, `parent`, et pour chaque clé `origin`, le thème de la chaîne qui fixe sa valeur. Les avertissements portent `key` quand ils concernent une clé, et ceux de contraste portent aussi `other_key`, `appearance` et `ratio`. | `theme_unknown` |
+| `theme_get` | `name` facultatif (défaut : `ui.theme`) | Comme aujourd'hui (section 8), plus `display_name`, `file`, `parent`, et pour chaque clé `origin`, le thème de la chaîne qui fixe sa valeur. Les avertissements portent `key` quand ils concernent une clé ; les paires de couleurs sous 4,5:1 sont aussi dans `contrast`, chacune avec `key`, `other_key`, `appearance` et `ratio`, et `notices` donne ce qu'il faut dire une fois (section 12.11). | `theme_unknown` |
 | `theme_create` | `display_name`, `extends` | `name` | `theme_name_taken`, `theme_name_invalid`, `theme_unknown` |
 | `theme_duplicate` | `name`, `display_name` | `name` | les mêmes |
-| `theme_set` | `name`, `values` (une liste de `{key, value}`, appliquée en entier ou pas du tout) | aucun | `theme_builtin_readonly`, `theme_file_invalid`, `theme_value_invalid` (avec la clé et la raison : hors des bornes, choix inconnu…), `theme_unknown` |
-| `theme_unset` | `name`, `keys` | aucun | les mêmes, sauf `theme_value_invalid` |
+| `theme_set` | `name`, `values` (une liste de `{key, value}`, appliquée en entier ou pas du tout) | Le thème tel qu'il est devenu (comme `theme_get`) | `theme_builtin_readonly`, `theme_file_invalid`, `theme_value_invalid` (avec la clé et la raison : hors des bornes, choix inconnu…), `theme_unknown` |
+| `theme_unset` | `name`, `keys` | Le thème tel qu'il est devenu | les mêmes, sauf `theme_value_invalid` |
 | `theme_rename` | `name`, `display_name` | le nouveau `name` | `theme_builtin_readonly`, `theme_name_taken`, `theme_name_invalid`, `theme_unknown` |
 | `theme_delete` | `name` | aucun | `theme_builtin_readonly`, `theme_has_children` (avec leurs noms), `theme_unknown` |
+| (toutes les écritures) | | | `theme_not_written` : le disque refuse (fichier impossible à écrire, à renommer ou à mettre à la Corbeille) |
 | `theme_export` | `name`, `flatten` | `text`, `file_name` | `theme_unknown`, `theme_file_invalid` |
 | `theme_import` | `text`, `file_name` | `name` | `theme_import_invalid` (avec ligne, clé et message), `theme_unknown` (parent absent) |
 

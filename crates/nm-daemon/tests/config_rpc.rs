@@ -96,7 +96,7 @@ fn an_install_from_before_the_themes_keeps_geek() {
         assert_eq!(c.call("theme_get", json!({})).unwrap()["name"], "geek");
         let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
         assert_eq!(text, format!("{mine}theme = \"geek\"\n"), "the rest of the file is kept");
-        assert!(dir.path().join("themes/clean.toml").exists(), "themes/ created after");
+        assert!(dir.path().join("themes").is_dir(), "themes/ created after");
     }
     // The user removes the line to get the default: the next start keeps it so.
     std::fs::write(dir.path().join("config.toml"), mine).unwrap();

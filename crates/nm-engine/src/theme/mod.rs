@@ -6,12 +6,14 @@
 //! bar or toolbar, blocks shown…); the keys it can set are those of
 //! [`catalog::KEYS`]. Four themes are built in, embedded in the binary
 //! (`geek.toml`, `clean.toml`, `regular.toml`, `minimal.toml` next to this
-//! source); a file of the same name modifies one of them, any other file
-//! is a theme of the user that extends another one:
+//! source). They are models: nothing modifies them (`themes.md`, section
+//! 4). Every file of the directory is a theme of the user that extends
+//! another one, and says only what differs:
 //!
 //! ```toml
 //! version = 1
 //! extends = "clean"
+//! name = "Sépia"
 //!
 //! [colors]
 //! background = { light = "#F6F0E4", dark = "#221E18" }
@@ -26,7 +28,8 @@
 //! [`ThemeSet`] follows the directory: it reads the files again when they
 //! change, keeps the last valid version of each one (an invalid file is
 //! refused whole, like `keymap.toml`, and its previous version stays), and
-//! says which events to emit.
+//! says which events to emit. The editor of the Preferences changes the
+//! files through it ([`edit`], `themes.md`, section 12).
 //!
 //! A theme is data only (`themes.md`, section 2): nothing here reads a path
 //! or an address a file gives, so a theme received from someone can be put
@@ -36,6 +39,9 @@
 //! directory changes; the app turns the result into its own values once.
 
 pub mod catalog;
+pub mod edit;
+#[cfg(test)]
+mod edit_tests;
 #[cfg(test)]
 mod tests;
 
@@ -124,6 +130,9 @@ pub type Values = BTreeMap<String, Value>;
 pub struct Layer {
     /// `extends`, with its line.
     pub extends: Option<(String, Option<u32>)>,
+    /// `name`, the displayed name, with its line (`themes.md`, section
+    /// 12.3).
+    pub display_name: Option<(String, Option<u32>)>,
     pub values: Values,
     /// Unknown keys, ignored.
     pub warnings: Vec<Problem>,
@@ -136,6 +145,10 @@ pub struct Resolved {
     /// From the theme to the built-in one it rests on.
     pub chain: Vec<String>,
     pub values: Values,
+    /// For each dotted key, the theme of the chain that sets its value:
+    /// the editor shows whether a value is the theme's own or inherited
+    /// (`themes.md`, section 12.5).
+    pub origins: BTreeMap<String, String>,
     /// Those of the files of the chain, and a missing `extends`.
     pub warnings: Vec<Problem>,
 }
@@ -162,7 +175,7 @@ pub fn parse(name: &str, text: &str) -> Result<Layer, Problem> {
     })?;
     let line = |span: Option<std::ops::Range<usize>>| span.map(|s| config::line_of(text, s.start));
     let root = doc.as_table();
-    let mut layer = Layer { extends: None, values: BTreeMap::new(), warnings: Vec::new() };
+    let mut layer = Layer { extends: None, display_name: None, values: BTreeMap::new(), warnings: Vec::new() };
 
     for (top, item) in root.iter() {
         let key_line = line(root.get_key_value(top).and_then(|(k, _)| k.span())).or(line(item.span()));
@@ -173,27 +186,22 @@ pub fn parse(name: &str, text: &str) -> Result<Layer, Problem> {
                 }
             }
             "extends" => {
-                let parent = item
-                    .as_str()
-                    .ok_or_else(|| problem(name, key_line, Some("extends".into()), "expected the name of a theme"))?;
-                // A file named like a built-in theme modifies it: its
-                // parent is that theme, and naming another one would make
-                // `clean` something else than clean (section 4).
-                if is_builtin(name) && parent != name {
-                    return Err(problem(
-                        name,
-                        key_line,
-                        Some("extends".into()),
-                        format!("this file modifies the built-in theme {name}: it cannot extend another theme"),
-                    ));
-                }
+                let parent =
+                    item.as_str().ok_or_else(|| problem(name, key_line, Some("extends".into()), "expected the name of a theme"))?;
                 if !catalog::valid_name(parent) {
                     return Err(problem(name, key_line, Some("extends".into()), "a theme is named by lowercase letters, digits and hyphens"));
                 }
-                if parent == name && !is_builtin(name) {
+                if parent == name {
                     return Err(problem(name, key_line, Some("extends".into()), "a theme cannot extend itself"));
                 }
                 layer.extends = Some((parent.to_string(), key_line));
+            }
+            "name" => {
+                let shown = item
+                    .as_str()
+                    .ok_or_else(|| problem(name, key_line, Some("name".into()), "expected the displayed name of the theme"))?;
+                let shown = edit::check_display_name(shown).map_err(|m| problem(name, key_line, Some("name".into()), m))?;
+                layer.display_name = Some((shown, key_line));
             }
             table_name if catalog::TABLES.contains(&table_name) => {
                 let table = item
@@ -406,10 +414,9 @@ pub fn resolve(name: &str, layers: &BTreeMap<String, Layer>) -> Result<Resolved,
             return Err(problem(&file, line, Some("extends".into()), format!("more than {MAX_DEPTH} levels of inheritance")));
         }
         chain.push(current.clone());
+        // A built-in theme ends the chain as it is: no file modifies it
+        // (section 4), even one in `layers` under its name.
         if let Some(values) = builtin(&current) {
-            if let Some(layer) = layers.get(&current) {
-                stack.push(layer);
-            }
             break values;
         }
         let Some(layer) = layers.get(&current) else {
@@ -433,15 +440,21 @@ pub fn resolve(name: &str, layers: &BTreeMap<String, Layer>) -> Result<Resolved,
         current = parent;
     };
     let mut values = base.clone();
-    for layer in stack.iter().rev() {
+    // The root of the chain sets every key; each layer, from the root up,
+    // takes over the keys it writes. `stack[i]` is the layer of `chain[i]`
+    // (a built-in theme has no layer, and ends both).
+    let root = chain.last().expect("a chain has its root").clone();
+    let mut origins: BTreeMap<String, String> = values.keys().map(|k| (k.clone(), root.clone())).collect();
+    for (i, layer) in stack.iter().enumerate().rev() {
         for (k, v) in &layer.values {
             values.insert(k.clone(), v.clone());
+            origins.insert(k.clone(), chain[i].clone());
         }
     }
     for layer in &stack {
         warnings.extend(layer.warnings.iter().cloned());
     }
-    Ok(Resolved { name: name.to_string(), chain, values, warnings })
+    Ok(Resolved { name: name.to_string(), chain, values, origins, warnings })
 }
 
 // ---------------------------------------------------------------------------
@@ -468,6 +481,29 @@ pub fn contrast(a: &str, b: &str) -> f64 {
 /// not checked (macOS answers for it), nor a color with transparency, whose
 /// contrast depends on what is behind it.
 pub fn contrast_warnings(name: &str, values: &Values) -> Vec<Problem> {
+    contrast_pairs(values)
+        .into_iter()
+        .map(|c| {
+            problem(
+                name,
+                None,
+                Some(c.key.clone()),
+                format!(
+                    "contrast {:.1}:1 on {} in the {} appearance, below {}:1 (WCAG AA)",
+                    (c.ratio * 10.0).floor() / 10.0,
+                    c.other_key,
+                    c.appearance,
+                    catalog::MIN_CONTRAST
+                ),
+            )
+        })
+        .collect()
+}
+
+/// The pairs of colors below [`catalog::MIN_CONTRAST`], each with its two
+/// keys, its appearance and its ratio: the editor marks both lines
+/// (`themes.md`, section 12.6). Same rules as [`contrast_warnings`].
+pub fn contrast_pairs(values: &Values) -> Vec<nm_api::ThemeContrast> {
     let mut out = Vec::new();
     let pair = |k: &str| match values.get(&format!("colors.{k}")) {
         Some(Value::Color(Color::Pair { light, dark })) if light.len() == 7 && dark.len() == 7 => Some((light.clone(), dark.clone())),
@@ -478,16 +514,12 @@ pub fn contrast_warnings(name: &str, values: &Values) -> Vec<Problem> {
         for (appearance, f, b) in [("light", &f.0, &b.0), ("dark", &f.1, &b.1)] {
             let ratio = contrast(f, b);
             if ratio < catalog::MIN_CONTRAST {
-                out.push(problem(
-                    name,
-                    None,
-                    Some(format!("colors.{fg}")),
-                    format!(
-                        "contrast {:.1}:1 on colors.{bg} in the {appearance} appearance, below {}:1 (WCAG AA)",
-                        (ratio * 10.0).floor() / 10.0,
-                        catalog::MIN_CONTRAST
-                    ),
-                ));
+                out.push(nm_api::ThemeContrast {
+                    key: format!("colors.{fg}"),
+                    other_key: format!("colors.{bg}"),
+                    appearance: appearance.into(),
+                    ratio,
+                });
             }
         }
     }
@@ -526,10 +558,27 @@ fn float(values: &Values, key: &str) -> f64 {
     }
 }
 
+/// What [`view`] adds to a resolved theme: where its file is and what it
+/// is called, which the theme set knows and [`resolve`] does not.
+#[derive(Debug, Clone, Default)]
+pub struct ViewExtras {
+    pub display_name: String,
+    pub file: Option<String>,
+    pub parent: Option<String>,
+    pub notices: Vec<String>,
+}
+
+impl ViewExtras {
+    /// The extras of a built-in theme.
+    pub fn builtin(name: &str) -> ViewExtras {
+        ViewExtras { display_name: catalog::builtin_display_name(name).unwrap_or(name).to_string(), ..ViewExtras::default() }
+    }
+}
+
 /// The view of a resolved theme (`theme_get`). The keys are those of the
 /// catalog, all present in a resolved theme: a missing one is a bug of the
 /// core, hence the panics of the accessors above.
-pub fn view(resolved: &Resolved, dir: &Path, error: Option<&Problem>, warnings: &[Problem]) -> nm_api::ThemeView {
+pub fn view(resolved: &Resolved, dir: &Path, error: Option<&Problem>, warnings: &[Problem], extras: ViewExtras) -> nm_api::ThemeView {
     let v = &resolved.values;
     let blocks = match v.get("window.blocks") {
         Some(Value::Blocks(b)) => b.clone(),
@@ -549,6 +598,9 @@ pub fn view(resolved: &Resolved, dir: &Path, error: Option<&Problem>, warnings: 
         .collect();
     nm_api::ThemeView {
         name: resolved.name.clone(),
+        display_name: extras.display_name,
+        file: extras.file,
+        parent: extras.parent,
         chain: resolved.chain.clone(),
         path: dir.display().to_string(),
         window: nm_api::ThemeWindow {
@@ -604,6 +656,9 @@ pub fn view(resolved: &Resolved, dir: &Path, error: Option<&Problem>, warnings: 
         },
         error: error.map(crate::problem_view),
         warnings: warnings.iter().map(crate::problem_view).collect(),
+        origins: resolved.origins.clone(),
+        contrast: contrast_pairs(&resolved.values),
+        notices: extras.notices,
     }
 }
 
@@ -617,7 +672,7 @@ pub fn builtins_json() -> String {
         .map(|name| {
             let resolved = resolve(name, &BTreeMap::new()).expect("a built-in theme resolves");
             let warnings = contrast_warnings(name, &resolved.values);
-            (*name, view(&resolved, dir, None, &warnings))
+            (*name, view(&resolved, dir, None, &warnings, ViewExtras::builtin(name)))
         })
         .collect();
     serde_json::to_string_pretty(&themes).expect("JSON") + "\n"
@@ -670,19 +725,20 @@ fn commented_file(header: &str, extends: Option<&str>, values: &Values) -> Strin
     out
 }
 
-/// The file the core creates for the built-in theme `name`, and what
-/// `nicemailer theme defaults <name>` prints: every key commented out at
-/// its value. Such a file changes nothing until a line is uncommented.
+/// What `nicemailer theme defaults <name>` prints for the built-in theme
+/// `name`, and what `theme_export` gives for it: every key commented out at
+/// its value, to read what the theme sets. A built-in theme is not
+/// modified by a file any more (`themes.md`, section 4): to change it,
+/// create a theme from it.
 pub fn template(name: &str) -> Option<String> {
     let values = builtin(name)?;
     let header = format!(
         "NiceMailer, the built-in theme \"{name}\" (docs/themes.md).\n\
          \n\
          Every key of the theme is listed below, commented out, at its value.\n\
-         To change one, remove the \"# \" in front of it and edit the value;\n\
-         NiceMailer applies the file as soon as it is saved. A key left\n\
-         commented keeps the value NiceMailer ships, even when a later\n\
-         version changes it. `nicemailer theme check {name}` validates the file.\n\
+         A built-in theme cannot be changed: to make one of your own, run\n\
+         `nicemailer theme new \"My theme\" --extends {name}`, or use\n\
+         Settings > Appearance.\n\
          \n\
          A color is \"#RRGGBB\", \"#RRGGBBAA\", {{ light = \"#…\", dark = \"#…\" }}\n\
          for the two appearances of macOS, or a color of the system,\n\
@@ -692,19 +748,22 @@ pub fn template(name: &str) -> Option<String> {
     Some(commented_file(&header, None, values))
 }
 
-/// The file of a new theme `name` that extends `parent`, whose resolved
-/// values are `values` (`nicemailer theme new`): `extends`, then every
-/// key commented out at the parent's value.
-pub fn new_theme_file(name: &str, parent: &str, values: &Values) -> String {
+/// The file of a new theme `name`, shown as `display_name`, that extends
+/// `parent`, whose resolved values are `values` (`theme_create`): `extends`
+/// and `name`, then every key commented out at the parent's value.
+pub fn new_theme_file(name: &str, display_name: &str, parent: &str, values: &Values) -> String {
     let header = format!(
-        "NiceMailer, the theme \"{name}\" (docs/themes.md), which extends \"{parent}\".\n\
+        "NiceMailer, the theme \"{display_name}\" (docs/themes.md), which extends \"{parent}\".\n\
          \n\
          Every key is listed below, commented out, at the value of {parent}:\n\
          a key left commented follows {parent}, even when it changes. Remove\n\
          the \"# \" in front of a key to give it a value of this theme. Choose\n\
          the theme with `theme = \"{name}\"` in the [ui] table of config.toml."
     );
-    commented_file(&header, Some(parent), values)
+    let text = commented_file(&header, Some(parent), values);
+    // `name` right after `extends`: [`edit::set_top`] writes it as the
+    // editor does, quoted the TOML way.
+    edit::set_top(&text, "name", display_name).expect("a file of the core takes its name")
 }
 
 // ---------------------------------------------------------------------------
@@ -715,15 +774,27 @@ pub fn new_theme_file(name: &str, parent: &str, values: &Values) -> String {
 #[derive(Debug, Clone, Default)]
 struct FileState {
     /// The text last read, to skip a reload that changes nothing (one save
-    /// gives several file system events).
+    /// gives several file system events, and the core's own writes are
+    /// read back once).
     text: Option<String>,
     /// The last valid version; kept while the file on disk is refused.
     layer: Option<Layer>,
     /// Why the file on disk is refused.
     error: Option<Problem>,
+    /// Why its displayed name is refused: taken by a built-in theme or by
+    /// a file that comes first by name (section 3). Worked out again at
+    /// each reading, as it depends on the other files.
+    name_error: Option<Problem>,
     /// Why the theme cannot be resolved (a parent missing, a cycle), with
     /// the last valid versions of the files.
     chain_error: Option<Problem>,
+}
+
+impl FileState {
+    /// Why the file is refused, by itself or for its name.
+    fn refusal(&self) -> Option<&Problem> {
+        self.error.as_ref().or(self.name_error.as_ref())
+    }
 }
 
 /// The theme in effect, as the app sees it.
@@ -739,11 +810,15 @@ struct Applied {
 pub struct ThemeSet {
     dir: PathBuf,
     files: BTreeMap<String, FileState>,
-    /// Files whose name cannot name a theme: ignored, with a warning.
+    /// Files that cannot be themes: a name that cannot name one, or that of
+    /// a built-in theme. Ignored, with a warning.
     ignored: Vec<Problem>,
     /// `ui.theme` of `config.toml`.
     selected: String,
     applied: Applied,
+    /// What to say once, in `theme_get`: the files of built-in themes
+    /// turned into themes of the user at start (section 12.11).
+    notices: Vec<String>,
 }
 
 impl ThemeSet {
@@ -756,6 +831,7 @@ impl ThemeSet {
             ignored: Vec::new(),
             selected: selected.to_string(),
             applied: Applied { resolved, error: None, warnings: Vec::new() },
+            notices: Vec::new(),
         }
     }
 
@@ -767,9 +843,76 @@ impl ThemeSet {
         &self.selected
     }
 
+    /// Adds what `theme_get` says once (section 12.11).
+    pub fn add_notices(&mut self, notices: impl IntoIterator<Item = String>) {
+        self.notices.extend(notices);
+    }
+
     /// The theme in effect, as `theme_get` gives it.
     pub fn view(&self) -> nm_api::ThemeView {
-        view(&self.applied.resolved, &self.dir, self.applied.error.as_ref(), &self.applied.warnings)
+        let name = &self.applied.resolved.name;
+        let mut extras = self.extras(name);
+        extras.notices = self.notices.clone();
+        view(&self.applied.resolved, &self.dir, self.applied.error.as_ref(), &self.applied.warnings, extras)
+    }
+
+    /// The theme `name`, as `theme_get {name}` gives it: the last valid
+    /// version of its files, the error of the first one refused, and its
+    /// warnings. The editor reads any theme this way, the one in effect or
+    /// not (`themes.md`, section 12.2).
+    pub fn view_of(&self, name: &str) -> Result<nm_api::ThemeView, Problem> {
+        if name == self.applied.resolved.name {
+            return Ok(self.view());
+        }
+        let resolved = self.resolve(name)?;
+        let error = resolved.chain.iter().find_map(|n| self.files.get(n).and_then(|f| f.refusal().cloned()));
+        let mut warnings = resolved.warnings.clone();
+        warnings.extend(contrast_warnings(name, &resolved.values));
+        Ok(view(&resolved, &self.dir, error.as_ref(), &warnings, self.extras(name)))
+    }
+
+    /// Displayed name, file and parent of `name`.
+    fn extras(&self, name: &str) -> ViewExtras {
+        if is_builtin(name) {
+            return ViewExtras::builtin(name);
+        }
+        ViewExtras {
+            display_name: self.display_name(name),
+            file: self.files.contains_key(name).then(|| self.path_of(name).display().to_string()),
+            parent: self.parent(name),
+            notices: Vec::new(),
+        }
+    }
+
+    /// Path of the file of the theme `name`.
+    pub fn path_of(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("{name}.toml"))
+    }
+
+    /// The displayed name of `name`: `name` of its file, that of a built-in
+    /// theme, or else the name of its file (section 12.3).
+    pub fn display_name(&self, name: &str) -> String {
+        if let Some(shown) = catalog::builtin_display_name(name) {
+            return shown.to_string();
+        }
+        self.files
+            .get(name)
+            .and_then(|f| f.layer.as_ref())
+            .and_then(|l| l.display_name.as_ref())
+            .map(|(n, _)| n.clone())
+            .unwrap_or_else(|| name.to_string())
+    }
+
+    /// What `name` extends, from the last valid version of its file;
+    /// `None` for a built-in theme or a file never valid.
+    pub fn parent(&self, name: &str) -> Option<String> {
+        let layer = self.files.get(name)?.layer.as_ref()?;
+        Some(layer.extends.as_ref().map(|(p, _)| p.clone()).unwrap_or_else(|| DEFAULT_THEME.to_string()))
+    }
+
+    /// The themes of the user whose file extends `name` directly.
+    pub fn children(&self, name: &str) -> Vec<String> {
+        self.files.keys().filter(|n| self.parent(n).as_deref() == Some(name)).cloned().collect()
     }
 
     /// The theme in effect: name, chain and values.
@@ -800,14 +943,35 @@ impl ThemeSet {
     /// Checks `text` as the file of the theme `name`, with the other files
     /// of the directory as they are (`nicemailer theme check`): the theme
     /// it gives and every warning, contrast included, or the problem that
-    /// refuses it.
+    /// refuses it. A displayed name that another theme has is refused too.
     pub fn check(&self, name: &str, text: &str) -> Result<(Resolved, Vec<Problem>), Problem> {
+        if is_builtin(name) {
+            return Err(problem(name, None, None, reserved_message(name)));
+        }
+        let layer = parse(name, text)?;
+        if let Some((shown, line)) = &layer.display_name
+            && let Some(other) = self.name_owner(shown, Some(name))
+        {
+            return Err(problem(name, *line, Some("name".into()), format!("the theme {other} is already named {shown:?}")));
+        }
         let mut layers = self.layers();
-        layers.insert(name.to_string(), parse(name, text)?);
+        layers.insert(name.to_string(), layer);
         let resolved = resolve(name, &layers)?;
         let mut warnings = resolved.warnings.clone();
         warnings.extend(contrast_warnings(name, &resolved.values));
         Ok((resolved, warnings))
+    }
+
+    /// The theme, other than `except`, whose displayed name is `shown`,
+    /// case and accents aside (section 12.3).
+    pub fn name_owner(&self, shown: &str, except: Option<&str>) -> Option<String> {
+        let wanted = edit::fold(shown);
+        BUILTINS
+            .iter()
+            .map(|b| b.to_string())
+            .chain(self.files.keys().cloned())
+            .filter(|n| Some(n.as_str()) != except)
+            .find(|n| edit::fold(&self.display_name(n)) == wanted)
     }
 
     /// Whether a theme named `name` exists: built in, or a file of the
@@ -816,36 +980,41 @@ impl ThemeSet {
         is_builtin(name) || self.files.contains_key(name)
     }
 
+    /// Whether the file of `name` is refused as it is on disk.
+    pub fn file_error(&self, name: &str) -> Option<&Problem> {
+        self.files.get(name).and_then(|f| f.error.as_ref())
+    }
+
+    /// The text of the file of `name` as last read.
+    pub fn file_text(&self, name: &str) -> Option<&str> {
+        self.files.get(name).and_then(|f| f.text.as_deref())
+    }
+
     /// The themes that can be chosen (`theme_list`).
     pub fn list(&self) -> nm_api::ThemeListView {
         let mut themes = Vec::new();
         for name in BUILTINS {
-            let file = self.files.get(*name);
-            // Modified only when its file changes something: the file the
-            // core creates, every key commented out, leaves it as it is.
-            let modified = file.is_some_and(|f| f.error.is_some() || f.layer.as_ref().is_some_and(|l| !l.values.is_empty()));
             themes.push(nm_api::ThemeEntry {
                 name: name.to_string(),
-                origin: if modified { "builtin_modified" } else { "builtin" }.into(),
+                display_name: self.display_name(name),
+                origin: "builtin".into(),
+                file: None,
                 parent: None,
-                error: file.and_then(|f| f.error.as_ref().or(f.chain_error.as_ref())).map(crate::problem_view),
+                error: None,
             });
         }
-        for (name, file) in self.files.iter().filter(|(n, _)| !is_builtin(n)) {
-            let parent = file
-                .layer
-                .as_ref()
-                .map(|l| l.extends.as_ref().map(|(p, _)| p.clone()).unwrap_or_else(|| DEFAULT_THEME.to_string()));
+        for (name, file) in &self.files {
             let error = file
-                .error
-                .as_ref()
+                .refusal()
                 .or(file.chain_error.as_ref())
                 .cloned()
                 .or_else(|| file.layer.is_none().then(|| problem(name, None, None, "the file is refused")));
             themes.push(nm_api::ThemeEntry {
                 name: name.clone(),
+                display_name: self.display_name(name),
                 origin: "user".into(),
-                parent,
+                file: Some(self.path_of(name).display().to_string()),
+                parent: self.parent(name),
                 error: error.as_ref().map(crate::problem_view),
             });
         }
@@ -853,14 +1022,16 @@ impl ThemeSet {
     }
 
     /// Reads the directory again. Returns the events to emit:
-    /// `ConfigError` for each file newly refused or whose chain broke, and
-    /// `ThemeChanged` when the theme in effect changed. At start
-    /// (`startup`), the first reading is no change: only the refusals are
-    /// returned.
+    /// `ConfigError` for each file newly refused or whose chain broke,
+    /// `ThemesChanged` for the themes whose file changed, appeared or went,
+    /// with those that extend them, and `ThemeChanged` when the theme in
+    /// effect changed. At start (`startup`), the first reading is no
+    /// change: only the refusals are returned.
     pub fn reload(&mut self, startup: bool) -> Vec<nm_api::Event> {
         let mut events = Vec::new();
         let mut seen = BTreeSet::new();
-        self.ignored.clear();
+        let mut touched: BTreeSet<String> = BTreeSet::new();
+        let ignored_before = std::mem::take(&mut self.ignored);
         for (name, path) in self.list_files() {
             let label = file_label(&name);
             if !catalog::valid_name(&name) {
@@ -872,6 +1043,17 @@ impl ThemeSet {
                 });
                 continue;
             }
+            if is_builtin(&name) {
+                // A built-in theme is not modified by a file any more
+                // (section 4): such a file is migrated at start (section
+                // 12.11), and refused when it comes while the core runs.
+                let p = problem(&name, None, None, reserved_message(&name));
+                if !ignored_before.contains(&p) {
+                    events.push(error_event(&p));
+                }
+                self.ignored.push(p);
+                continue;
+            }
             seen.insert(name.clone());
             let state = self.files.entry(name.clone()).or_default();
             let text = match read_file(&path, &label) {
@@ -880,6 +1062,7 @@ impl ThemeSet {
                     state.text = None;
                     if state.error.as_ref() != Some(&p) {
                         events.push(error_event(&p));
+                        touched.insert(name.clone());
                     }
                     state.error = Some(p);
                     continue;
@@ -889,6 +1072,7 @@ impl ThemeSet {
                 continue;
             }
             state.text = Some(text.clone());
+            touched.insert(name.clone());
             match parse(&name, &text) {
                 Ok(layer) => {
                     state.layer = Some(layer);
@@ -902,14 +1086,20 @@ impl ThemeSet {
                 }
             }
         }
-        // A file deleted: its theme is gone, or back to the built-in one.
+        // A file deleted: its theme is gone.
+        touched.extend(self.files.keys().filter(|n| !seen.contains(*n)).cloned());
         self.files.retain(|name, _| seen.contains(name));
+
+        self.check_names(&mut events, &mut touched);
 
         // The chains, with the last valid versions: a parent deleted or a
         // cycle makes a theme unusable, which `theme_list` says.
         let layers = self.layers();
         for (name, state) in self.files.iter_mut() {
             let chain_error = if state.layer.is_some() { resolve(name, &layers).err() } else { None };
+            if chain_error != state.chain_error {
+                touched.insert(name.clone());
+            }
             if let Some(p) = &chain_error
                 && state.chain_error.as_ref() != Some(p)
             {
@@ -918,10 +1108,48 @@ impl ThemeSet {
             state.chain_error = chain_error;
         }
 
+        if !startup && !touched.is_empty() {
+            // Those that extend a theme touched see it change too.
+            let names: BTreeSet<String> = self
+                .files
+                .keys()
+                .filter(|n| self.resolve(n).is_ok_and(|r| r.chain.iter().any(|c| touched.contains(c))))
+                .cloned()
+                .chain(touched.iter().cloned())
+                .collect();
+            events.push(nm_api::Event::ThemesChanged { names: names.into_iter().collect() });
+        }
         if self.apply() && !startup {
             events.push(nm_api::Event::ThemeChanged {});
         }
         events
+    }
+
+    /// Refuses a displayed name already taken: by a built-in theme, or by
+    /// a file that comes first by name, case and accents aside (section 3).
+    fn check_names(&mut self, events: &mut Vec<nm_api::Event>, touched: &mut BTreeSet<String>) {
+        let mut owners: BTreeMap<String, String> =
+            BUILTINS.iter().map(|b| (edit::fold(catalog::builtin_display_name(b).unwrap_or(b)), b.to_string())).collect();
+        let names: Vec<String> = self.files.keys().cloned().collect();
+        for name in names {
+            let shown = self.display_name(&name);
+            let line = self.files[&name].layer.as_ref().and_then(|l| l.display_name.as_ref()).and_then(|(_, l)| *l);
+            let error = match owners.get(&edit::fold(&shown)) {
+                Some(other) => Some(problem(&name, line, Some("name".into()), format!("the theme {other} is already named {shown:?}"))),
+                None => {
+                    owners.insert(edit::fold(&shown), name.clone());
+                    None
+                }
+            };
+            let state = self.files.get_mut(&name).expect("a file listed");
+            if error != state.name_error {
+                touched.insert(name.clone());
+                if let Some(p) = &error {
+                    events.push(error_event(p));
+                }
+            }
+            state.name_error = error;
+        }
     }
 
     /// Changes the theme chosen (`ui.theme` of a new `config.toml`).
@@ -944,7 +1172,7 @@ impl ThemeSet {
             Ok(r) => {
                 // The first refusal of a file of the chain: the theme is
                 // made of its last valid version, and the app says why.
-                let error = r.chain.iter().find_map(|n| self.files.get(n).and_then(|f| f.error.clone()));
+                let error = r.chain.iter().find_map(|n| self.files.get(n).and_then(|f| f.refusal().cloned()));
                 (r, error)
             }
             Err(p) => {
@@ -999,6 +1227,11 @@ fn read_file(path: &Path, label: &str) -> Result<String, Problem> {
     }
     let bytes = std::fs::read(path).map_err(|e| refuse(format!("cannot read {}: {e}", path.display())))?;
     String::from_utf8(bytes).map_err(|_| refuse("the file is not valid UTF-8".into()))
+}
+
+/// Why a file named like a built-in theme is refused (section 3).
+fn reserved_message(name: &str) -> String {
+    format!("{name} is the name of a built-in theme, which a file no longer modifies: rename the file, and give it extends = \"{name}\"")
 }
 
 fn error_event(p: &Problem) -> nm_api::Event {

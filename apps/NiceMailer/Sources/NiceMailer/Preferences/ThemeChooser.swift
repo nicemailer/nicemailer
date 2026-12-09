@@ -11,7 +11,8 @@ final class ThemeChooser {
     /// One theme of the list.
     struct Entry: Decodable, Equatable, Identifiable {
         let name: String
-        /// `builtin`, `builtin_modified` or `user`.
+        /// `builtin` or `user`: a file no longer modifies a built-in theme
+        /// (`themes.md`, section 4).
         let origin: String
         let parent: String?
         /// Why it cannot be used: its file, or one it extends, is refused.
@@ -22,7 +23,6 @@ final class ThemeChooser {
         var detail: String {
             switch origin {
             case "builtin": L("Built in")
-            case "builtin_modified": L("Built in, modified by its file")
             default: L("Extends %@", parent ?? ThemeStore.defaultName)
             }
         }

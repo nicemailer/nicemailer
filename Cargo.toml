@@ -49,6 +49,9 @@ ureq = "3"
 # config.toml: parsed with the position of every key, for errors with a
 # line number; later edited in place, keeping comments (`configuration.md`).
 toml_edit = "0.25"
+# Displayed names of themes without accents, for the names of their files
+# and to tell two names apart (`nm-engine`, `theme/edit.rs`).
+unicode-normalization = "0.1"
 # Watches config.toml (FSEvents on macOS) to apply it without a restart.
 notify = "8"
 # The macOS Keychain, where the core keeps the passwords of the accounts

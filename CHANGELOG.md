@@ -14,6 +14,14 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **Themes:** Your themes have a name of their own, shown in the app, and `nicemailer theme new`, `duplicate`, `set`, `unset`, `rename`, `delete`, `export` and `import` create and change them without opening their file.
+
+### Changed
+
+- **Themes:** The four built-in themes can no longer be changed: you make your own from them. A `clean.toml` (or `geek.toml`, `regular.toml`, `minimal.toml`) you had changed becomes a theme of yours, « Clean (perso) », chosen in its place so that nothing looks different; one you never changed goes to the Trash.
+
 ## 0.3.5 — 2026-12-07
 
 A version updated by hand no longer refuses to open, and an account that cannot connect says why in Settings > Accounts too, even after a restart.

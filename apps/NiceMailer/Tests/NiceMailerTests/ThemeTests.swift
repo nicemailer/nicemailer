@@ -192,7 +192,7 @@ struct ThemeChooserTests {
             "path": "/tmp/nm/themes", "selected": selected,
             "themes": [
                 ["name": "geek", "origin": "builtin", "parent": NSNull(), "error": NSNull()],
-                ["name": "clean", "origin": "builtin_modified", "parent": NSNull(), "error": NSNull()],
+                ["name": "clean", "origin": "builtin", "parent": NSNull(), "error": NSNull()],
                 ["name": "regular", "origin": "builtin", "parent": NSNull(), "error": NSNull()],
                 ["name": "minimal", "origin": "builtin", "parent": NSNull(), "error": NSNull()],
                 ["name": "sepia", "origin": "user", "parent": "clean", "error": NSNull()],
@@ -218,7 +218,7 @@ struct ThemeChooserTests {
         await chooser.load()
         #expect(chooser.themes.map(\.name) == ["geek", "clean", "regular", "minimal", "sepia", "broken"])
         #expect(chooser.selected == "geek")
-        #expect(chooser.themes[1].detail == L("Built in, modified by its file"))
+        #expect(chooser.themes[1].detail == L("Built in"))
         #expect(chooser.themes[3].detail == L("Built in"))
         #expect(chooser.themes[4].detail == L("Extends %@", "clean"))
 
