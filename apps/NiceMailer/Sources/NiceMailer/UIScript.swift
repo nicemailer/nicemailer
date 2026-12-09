@@ -1610,6 +1610,8 @@ private final class Runner {
             // that size, not with the window's.
             "status_bar_font_size": "\(Int(TextSize.shared.statusBarSize))",
             "status_help_height": "\(Int((UIScript.frames["status-help"]?.height ?? 0).rounded()))",
+            // Its width: the reminder of its key (`key_hints`) widens it.
+            "status_help_width": "\(Int((UIScript.frames["status-help"]?.width ?? 0).rounded()))",
             // The fit of the status bar or toolbar in the width of the window
             // (`BarFit`: full, tight, icons; `ToolbarFit`: full, icons), and
             // whether the name of the folder is drawn whole, not cut ("Qu…"):
@@ -1811,6 +1813,9 @@ private final class Runner {
             // How the list shows each mail (`ListLayout`, `v` `l`):
             // `columns` or `stacked`.
             "list_layout": controller.listLayout.rawValue,
+            // Whether the blocks of the bar remind their key
+            // (`InterfaceController.keyHints`, `v` `?`).
+            "key_hints": "\(controller.keyHints)",
             // The third line of the selected row in stacked, as drawn
             // (`ListLayout.snippetLine`); empty in columns.
             "selected_snippet": controller.listLayout == .stacked
