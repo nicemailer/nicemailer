@@ -157,16 +157,18 @@ pub async fn verify(core: &Arc<Core>, p: SyncVerifyParams) -> Result<SyncVerifyR
     let host: Arc<dyn SyncHost> = Arc::new(CoreHost(core.clone()));
     let account_id = spec.account_id;
     let oauth = core.oauth.clone();
-    let report = tokio::task::spawn_blocking(move || nm_engine::sync::verify::verify_blocking(&spec, secrets, oauth, host, p.skip_hash, p.repair))
+    let outcome = tokio::task::spawn_blocking(move || nm_engine::sync::verify::verify_blocking(&spec, secrets, oauth, host, p.skip_hash, p.repair))
         .await
         .map_err(|e| RpcError::internal(e))?
         .map_err(|e| RpcError::new(error_code::SERVER, reason::IMAP_FAILED.with("server_text", e)))?;
-    if report.repaired > 0
+    if outcome.report.repaired > 0
         && let Some(syncer) = core.syncer.get()
     {
-        syncer.refetch(&BTreeSet::from([account_id]));
+        let mut accounts = outcome.refetch_accounts;
+        accounts.insert(account_id);
+        syncer.refetch(&accounts);
     }
-    Ok(report)
+    Ok(outcome.report)
 }
 
 /// A command queued changes for servers: their workers send them now.

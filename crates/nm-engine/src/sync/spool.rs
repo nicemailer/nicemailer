@@ -26,6 +26,7 @@
 //! server.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::{Duration, Instant};
 
 use nm_api::Event;
 use nm_proto::imap::{ImapError, MailboxName, SearchKey, Session, StoreOp, UidSet, Uids};
@@ -33,10 +34,13 @@ use nm_store::ChangeSet;
 use nm_store::spool::{Action, ActionKind};
 
 use super::pass::PassError;
-use super::{SyncHost, read, write};
+use super::{Control, SyncHost, read, write};
 
 /// Actions claimed per round.
 const ROUND: u32 = 500;
+/// Minimum interval between full-table scans of `pending_action` to purge
+/// finished actions older than 7 days.
+const PURGE_EVERY: Duration = Duration::from_secs(3600);
 
 /// How one action ended.
 #[derive(Debug)]
@@ -61,33 +65,50 @@ pub(crate) async fn run(
     s: &mut Session,
     host: &dyn SyncHost,
     account_id: i64,
+    control: &Control,
     keywords: &mut HashMap<String, bool>,
+    last_purge: &mut Option<Instant>,
 ) -> Result<SpoolReport, PassError> {
     let mut report = SpoolReport::default();
     // Searched on a reading connection, then deleted in short batches: the
     // store's write lock is never held during the search, which reads the
-    // whole table (`Store::spool_purgeable`).
-    let ended = read(host, |st| st.spool_purgeable())?;
-    for batch in ended.chunks(nm_store::spool::PURGE_BATCH) {
-        write(host, |st| Ok((st.spool_purge_ids(batch)?, ChangeSet::default())))?;
+    // whole table (`Store::spool_purgeable`). Throttled to once an hour so
+    // frequent wakes do not rescan `pending_action`.
+    if last_purge.is_none_or(|t| t.elapsed() >= PURGE_EVERY) {
+        let ended = read(host, |st| st.spool_purgeable())?;
+        for batch in ended.chunks(nm_store::spool::PURGE_BATCH) {
+            if control.stopped() {
+                return Err(PassError::Stopped);
+            }
+            write(host, |st| Ok((st.spool_purge_ids(batch)?, ChangeSet::default())))?;
+        }
+        *last_purge = Some(Instant::now());
     }
-    initial_archive(s, host, account_id, &mut report).await?;
+    initial_archive(s, host, account_id, control, &mut report).await?;
     // The copies of the drafts in Drafts (`drafts.rs`).
-    super::drafts::run(s, host, account_id, &mut report).await?;
+    super::drafts::run(s, host, account_id, control, &mut report).await?;
     loop {
+        if control.stopped() {
+            return Err(PassError::Stopped);
+        }
         let actions = write(host, |st| Ok((st.spool_claim(account_id, ROUND)?, ChangeSet::default())))?;
         if actions.is_empty() {
             return Ok(report);
         }
         let mut outcomes: Vec<(i64, Outcome)> = Vec::new();
-        let result = send(s, &actions, keywords, &mut outcomes).await;
-        // Claimed but not ended (the connection broke in the middle): tried
-        // again later, like any temporary failure.
+        let result = send(s, &actions, control, keywords, &mut outcomes).await;
+        // Claimed but not ended (connection broke or worker stopped in the
+        // middle): requeue cleanly so nothing stays stuck `running`.
         let ended: BTreeSet<i64> = outcomes.iter().map(|(id, _)| *id).collect();
-        if let Err(e) = &result {
+        let unfinished_reason = match &result {
+            Err(PassError::Stopped) => Some("worker stopped".to_string()),
+            Err(e) => Some(e.to_string()),
+            Ok(()) => None,
+        };
+        if let Some(reason) = unfinished_reason {
             for a in &actions {
                 if !ended.contains(&a.id) {
-                    outcomes.push((a.id, Outcome::Retry(e.to_string())));
+                    outcomes.push((a.id, Outcome::Retry(reason.clone())));
                 }
             }
         }
@@ -111,19 +132,21 @@ pub(crate) async fn run(
             Ok(((), all))
         })?;
         if let Err(e) = result {
-            return Err(e.into());
+            return Err(e);
         }
     }
 }
 
 /// Sends the actions of one round, group by group; records how each ended.
-/// An error is one that ends the session: the caller retries the rest.
+/// An error is one that ends the session (or stops the worker): the caller
+/// retries the rest.
 async fn send(
     s: &mut Session,
     actions: &[Action],
+    control: &Control,
     keywords: &mut HashMap<String, bool>,
     outcomes: &mut Vec<(i64, Outcome)>,
-) -> Result<(), ImapError> {
+) -> Result<(), PassError> {
     let mut moves: BTreeMap<(String, String), Vec<&Action>> = BTreeMap::new();
     let mut flags: BTreeMap<(String, String, bool), Vec<&Action>> = BTreeMap::new();
     for a in actions {
@@ -132,11 +155,21 @@ async fn send(
             ActionKind::SetFlag { path, flag, set, .. } => flags.entry((path.clone(), flag.clone(), *set)).or_default().push(a),
         }
     }
+    // Track the live `UIDVALIDITY` observed when a folder is `SELECT`ed during
+    // this round so `flag_group` can skip re-selecting an already-selected
+    // mailbox while still enforcing UIDVALIDITY checks.
+    let mut selected_uv: HashMap<String, Option<u32>> = HashMap::new();
     for ((from, to), group) in moves {
-        move_group(s, &from, &to, &group, outcomes).await?;
+        if control.stopped() {
+            return Err(PassError::Stopped);
+        }
+        move_group(s, &from, &to, &group, keywords, &mut selected_uv, outcomes).await?;
     }
     for ((path, flag, set), group) in flags {
-        flag_group(s, &path, &flag, set, &group, keywords, outcomes).await?;
+        if control.stopped() {
+            return Err(PassError::Stopped);
+        }
+        flag_group(s, &path, &flag, set, &group, keywords, &mut selected_uv, outcomes).await?;
     }
     Ok(())
 }
@@ -158,30 +191,67 @@ async fn move_group(
     from: &str,
     to: &str,
     group: &[&Action],
+    keywords: &mut HashMap<String, bool>,
+    selected_uv: &mut HashMap<String, Option<u32>>,
     outcomes: &mut Vec<(i64, Outcome)>,
 ) -> Result<(), ImapError> {
-    if let Err(e) = s.select(&MailboxName::new(from), None).await {
-        // The source folder cannot be opened: its messages are no longer
-        // there for this connection; looked for in the target.
-        refusal(e)?;
-        return find_in_target(s, to, group, outcomes).await;
-    }
+    let sel = match s.select(&MailboxName::new(from), None).await {
+        Ok(sel) => sel,
+        Err(e) => {
+            let o = refusal(e)?;
+            return match o {
+                // Transient failure (e.g. UNAVAILABLE): retry later, never
+                // mark the moves done via `find_in_target`.
+                Outcome::Retry(_) => {
+                    for a in group {
+                        outcomes.push((a.id, clone(&o)));
+                    }
+                    Ok(())
+                }
+                // Permanent refusal (source folder gone): if a message is
+                // already in the target (moved before a crash or elsewhere),
+                // mark it done with its target UID; otherwise revert with the
+                // server's refusal rather than silently dropping it.
+                Outcome::Revert(reason) => find_in_target_or_revert(s, to, group, &reason, outcomes).await,
+                Outcome::Done(_) => Ok(()),
+            };
+        }
+    };
+    let any_kw = sel.permanent_flags.iter().any(|f| f == "\\*");
+    keywords.insert(from.to_string(), any_kw);
+    selected_uv.insert(from.to_string(), sel.uid_validity);
     // The source UID of each action; found by `Message-ID` when unknown.
-    let mut by_uid: BTreeMap<u32, &Action> = BTreeMap::new();
+    // Rust note: `Vec<&Action>` per UID handles the rare case where two
+    // queued actions resolve to the same UID so neither is silently dropped.
+    let mut by_uid: BTreeMap<u32, Vec<&Action>> = BTreeMap::new();
     let mut gone: Vec<&Action> = Vec::new();
     for a in group {
-        let ActionKind::Move { from_uid, .. } = &a.kind else { continue };
+        let ActionKind::Move { from_uid, from_uidvalidity, .. } = &a.kind else { continue };
+        // RFC 3501 §2.3.1.1: never use a cached UID if the folder's
+        // UIDVALIDITY changed on the server. Requeue so `pass::run` (which
+        // runs immediately after `spool::run`) resyncs and purges stale UIDs.
+        if let (Some(_), Some(expected)) = (from_uid, from_uidvalidity)
+            && sel.uid_validity != Some(*expected)
+        {
+            outcomes.push((a.id, Outcome::Retry("folder UIDVALIDITY changed; resyncing first".into())));
+            continue;
+        }
         let uid = match from_uid {
             Some(u) => Some(*u),
             None => match &a.message_id_hdr {
-                Some(id) => one(s.uid_search(&SearchKey::Header("Message-ID".into(), format!("<{id}>"))).await?),
+                Some(id) => match s.uid_search(&SearchKey::Header("Message-ID".into(), format!("<{id}>"))).await {
+                    Ok(found) => one(found),
+                    Err(e) => {
+                        let o = refusal(e)?;
+                        outcomes.push((a.id, o));
+                        continue;
+                    }
+                },
                 None => None,
             },
         };
         match uid {
-            Some(u) => {
-                by_uid.insert(u, a);
-            }
+            Some(u) => by_uid.entry(u).or_default().push(a),
             None => gone.push(a),
         }
     }
@@ -190,11 +260,22 @@ async fn move_group(
     let present: BTreeSet<u32> = if by_uid.is_empty() {
         BTreeSet::new()
     } else {
-        s.uid_search(&SearchKey::Uid(UidSet::from_uids(by_uid.keys().copied()))).await?.into_iter().collect()
+        match s.uid_search(&SearchKey::Uid(UidSet::from_uids(by_uid.keys().copied()))).await {
+            Ok(found) => found.into_iter().collect(),
+            Err(e) => {
+                let o = refusal(e)?;
+                for actions in by_uid.values() {
+                    for a in actions {
+                        outcomes.push((a.id, clone(&o)));
+                    }
+                }
+                return Ok(());
+            }
+        }
     };
-    for (uid, a) in &by_uid {
+    for (uid, actions) in &by_uid {
         if !present.contains(uid) {
-            gone.push(a);
+            gone.extend(actions.iter().copied());
         }
     }
     if !present.is_empty() {
@@ -203,7 +284,9 @@ async fn move_group(
                 crash_point();
                 let new: HashMap<u32, u32> = r.copy_uids.map(|c| c.pairs.into_iter().collect()).unwrap_or_default();
                 for uid in &present {
-                    outcomes.push((by_uid[uid].id, Outcome::Done(new.get(uid).copied())));
+                    for a in &by_uid[uid] {
+                        outcomes.push((a.id, Outcome::Done(new.get(uid).copied())));
+                    }
                 }
             }
             Err(e) => {
@@ -212,15 +295,21 @@ async fn move_group(
                 // Mac moved it between the search and the move). Those are
                 // not failures; only the ones still here are.
                 let still: BTreeSet<u32> = if matches!(o, Outcome::Revert(_)) {
-                    s.uid_search(&SearchKey::Uid(UidSet::from_uids(present.iter().copied()))).await?.into_iter().collect()
+                    match s.uid_search(&SearchKey::Uid(UidSet::from_uids(present.iter().copied()))).await {
+                        Ok(found) => found.into_iter().collect(),
+                        Err(se) if se.is_fatal() => return Err(se),
+                        Err(_) => present.clone(),
+                    }
                 } else {
                     present.clone()
                 };
                 for uid in &present {
                     if still.contains(uid) {
-                        outcomes.push((by_uid[uid].id, clone(&o)));
+                        for a in &by_uid[uid] {
+                            outcomes.push((a.id, clone(&o)));
+                        }
                     } else {
-                        gone.push(by_uid[uid]);
+                        gone.extend(by_uid[uid].iter().copied());
                     }
                 }
             }
@@ -243,7 +332,11 @@ async fn find_in_target(s: &mut Session, to: &str, group: &[&Action], outcomes: 
     };
     for a in group {
         let uid = match (&a.message_id_hdr, opened) {
-            (Some(id), true) => one(s.uid_search(&SearchKey::Header("Message-ID".into(), format!("<{id}>"))).await?),
+            (Some(id), true) => match s.uid_search(&SearchKey::Header("Message-ID".into(), format!("<{id}>"))).await {
+                Ok(found) => one(found),
+                Err(e) if e.is_fatal() => return Err(e),
+                Err(_) => None,
+            },
             _ => None,
         };
         outcomes.push((a.id, Outcome::Done(uid)));
@@ -251,6 +344,39 @@ async fn find_in_target(s: &mut Session, to: &str, group: &[&Action], outcomes: 
     Ok(())
 }
 
+/// Variant of [`find_in_target`] used when `SELECT` on the source folder was
+/// permanently refused: if a message is already in the target, mark it done
+/// with its target UID; otherwise revert with the source refusal reason.
+async fn find_in_target_or_revert(
+    s: &mut Session,
+    to: &str,
+    group: &[&Action],
+    reason: &str,
+    outcomes: &mut Vec<(i64, Outcome)>,
+) -> Result<(), ImapError> {
+    let opened = match s.examine(&MailboxName::new(to), None).await {
+        Ok(_) => true,
+        Err(e) if e.is_fatal() => return Err(e),
+        Err(_) => false,
+    };
+    for a in group {
+        let uid = match (&a.message_id_hdr, opened) {
+            (Some(id), true) => match s.uid_search(&SearchKey::Header("Message-ID".into(), format!("<{id}>"))).await {
+                Ok(found) => one(found),
+                Err(e) if e.is_fatal() => return Err(e),
+                Err(_) => None,
+            },
+            _ => None,
+        };
+        match uid {
+            Some(u) => outcomes.push((a.id, Outcome::Done(Some(u)))),
+            None => outcomes.push((a.id, Outcome::Revert(reason.to_string()))),
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn flag_group(
     s: &mut Session,
     path: &str,
@@ -258,14 +384,17 @@ async fn flag_group(
     set: bool,
     group: &[&Action],
     keywords: &mut HashMap<String, bool>,
+    selected_uv: &mut HashMap<String, Option<u32>>,
     outcomes: &mut Vec<(i64, Outcome)>,
 ) -> Result<(), ImapError> {
-    let selected_here = s.selected().is_some_and(|(m, read_only)| m.name == path && !read_only);
-    if !selected_here {
+    let selected_here = s.selected().is_some_and(|(m, read_only)| m.name == path && !read_only) && selected_uv.contains_key(path);
+    let current_uv = if !selected_here {
         match s.select(&MailboxName::new(path), None).await {
             Ok(sel) => {
                 let any = sel.permanent_flags.iter().any(|f| f == "\\*");
                 keywords.insert(path.to_string(), any);
+                selected_uv.insert(path.to_string(), sel.uid_validity);
+                sel.uid_validity
             }
             Err(e) => {
                 let o = refusal(e)?;
@@ -275,7 +404,9 @@ async fn flag_group(
                 return Ok(());
             }
         }
-    }
+    } else {
+        selected_uv.get(path).copied().flatten()
+    };
     // A keyword in a folder that keeps none: the tag stays local.
     if !flag.starts_with('\\') && keywords.get(path) == Some(&false) {
         for a in group {
@@ -283,22 +414,36 @@ async fn flag_group(
         }
         return Ok(());
     }
-    let uids: Vec<u32> = group.iter().filter_map(|a| match &a.kind {
-        ActionKind::SetFlag { uid, .. } => Some(*uid),
-        _ => None,
-    }).collect();
+    // Check UIDVALIDITY per action before sending `UID STORE` so a UIDVALIDITY
+    // change on the server can never toggle flags on the wrong messages.
+    let mut valid_actions: Vec<&Action> = Vec::with_capacity(group.len());
+    let mut uids: Vec<u32> = Vec::with_capacity(group.len());
+    for a in group {
+        let ActionKind::SetFlag { uid, uidvalidity, .. } = &a.kind else { continue };
+        if let Some(expected) = uidvalidity
+            && current_uv != Some(*expected)
+        {
+            outcomes.push((a.id, Outcome::Retry("folder UIDVALIDITY changed; resyncing first".into())));
+            continue;
+        }
+        valid_actions.push(a);
+        uids.push(*uid);
+    }
+    if uids.is_empty() {
+        return Ok(());
+    }
     let op = if set { StoreOp::Add } else { StoreOp::Remove };
     // A UID gone meanwhile is ignored by the server: the change of a
     // message deleted elsewhere is done, as it should be.
     match s.uid_store(&Uids::Set(UidSet::from_uids(uids)), op, &[flag], true, None).await {
         Ok(_) => {
-            for a in group {
+            for a in &valid_actions {
                 outcomes.push((a.id, Outcome::Done(None)));
             }
         }
         Err(e) => {
             let o = refusal(e)?;
-            for a in group {
+            for a in &valid_actions {
                 outcomes.push((a.id, clone(&o)));
             }
         }
@@ -353,17 +498,53 @@ fn crash_point() {
 /// the Inbox's old mail moved to Archive on the server, by batches of
 /// `import.batch_size`, before the Inbox is synchronized. Replayable: after
 /// an interruption, the search no longer finds the mails moved already.
-async fn initial_archive(s: &mut Session, host: &dyn SyncHost, account_id: i64, report: &mut SpoolReport) -> Result<(), PassError> {
+async fn initial_archive(
+    s: &mut Session,
+    host: &dyn SyncHost,
+    account_id: i64,
+    control: &Control,
+    report: &mut SpoolReport,
+) -> Result<(), PassError> {
     let actions = write(host, |st| Ok((st.spool_claim_account(account_id)?, ChangeSet::default())))?;
-    for a in actions {
+    let mut pending = actions.into_iter();
+    while let Some(a) = pending.next() {
+        if control.stopped() {
+            write(host, |st| {
+                st.initial_archive_retry(a.id, "worker stopped")?;
+                for rest in pending.by_ref() {
+                    st.initial_archive_retry(rest.id, "worker stopped")?;
+                }
+                Ok(((), ChangeSet::default()))
+            })?;
+            return Err(PassError::Stopped);
+        }
         let c = &a.criteria;
-        let result: Result<u64, ImapError> = async {
+        let result: Result<u64, PassError> = async {
+            let sel = s.select(&MailboxName::new(&c.from_path), None).await?;
+            // Verify UIDVALIDITY before running the boundary-scoped search and
+            // `UID MOVE` so a UIDVALIDITY reset cannot archive unrelated mail.
+            if let Some(expected) = c.from_uidvalidity
+                && sel.uid_validity != Some(expected)
+            {
+                return Err(PassError::Imap(ImapError::No {
+                    command: "SELECT",
+                    code: None,
+                    text: "folder UIDVALIDITY changed before initial archiving".into(),
+                }));
+            }
             let (read, unread) =
                 crate::setup::archive_uids(s, c.boundary, c.read_before.as_deref(), c.unread_before.as_deref()).await?;
             let mut uids: Vec<u32> = read.into_iter().chain(unread).collect();
             uids.sort_unstable();
             uids.dedup();
-            s.select(&MailboxName::new(&c.from_path), None).await?;
+            let sel2 = s.select(&MailboxName::new(&c.from_path), None).await?;
+            if sel2.uid_validity != sel.uid_validity {
+                return Err(PassError::Imap(ImapError::No {
+                    command: "SELECT",
+                    code: None,
+                    text: "folder UIDVALIDITY changed during initial archiving".into(),
+                }));
+            }
             // Said from 0, then after each batch: the Inbox stays empty
             // until the archiving ends, and a large one takes minutes; the
             // app says what it waits for (`docs/sync.md`, "Progress").
@@ -376,7 +557,10 @@ async fn initial_archive(s: &mut Session, host: &dyn SyncHost, account_id: i64, 
             };
             progress(0);
             let mut moved = 0u64;
-            for chunk in uids.chunks(c.batch_size as usize) {
+            for chunk in uids.chunks(c.batch_size.max(1) as usize) {
+                if control.stopped() {
+                    return Err(PassError::Stopped);
+                }
                 s.uid_move(&Uids::Set(UidSet::from_uids(chunk.iter().copied())), &MailboxName::new(&c.to_path)).await?;
                 moved += chunk.len() as u64;
                 progress(moved);
@@ -394,16 +578,29 @@ async fn initial_archive(s: &mut Session, host: &dyn SyncHost, account_id: i64, 
                 eprintln!("spool: initial archiving: {moved} mails moved to {}", c.to_path);
                 report.done += 1;
             }
-            Err(e) if e.is_fatal() => {
+            Err(PassError::Stopped) => {
+                write(host, |st| {
+                    st.initial_archive_retry(a.id, "worker stopped")?;
+                    for rest in pending.by_ref() {
+                        st.initial_archive_retry(rest.id, "worker stopped")?;
+                    }
+                    Ok(((), ChangeSet::default()))
+                })?;
+                return Err(PassError::Stopped);
+            }
+            Err(PassError::Imap(e)) if e.is_fatal() => {
                 let msg = e.to_string();
-                write(host, |st| Ok(((), {
+                write(host, |st| {
                     st.initial_archive_retry(a.id, &msg)?;
-                    ChangeSet::default()
-                })))?;
+                    for rest in pending.by_ref() {
+                        st.initial_archive_retry(rest.id, &msg)?;
+                    }
+                    Ok(((), ChangeSet::default()))
+                })?;
                 report.retried += 1;
                 return Err(e.into());
             }
-            Err(e) => {
+            Err(PassError::Imap(e)) => {
                 let o = refusal(e)?;
                 write(host, |st| Ok(((), {
                     match &o {
@@ -413,8 +610,13 @@ async fn initial_archive(s: &mut Session, host: &dyn SyncHost, account_id: i64, 
                     }
                     ChangeSet::default()
                 })))?;
-                report.reverted += 1;
+                match o {
+                    Outcome::Revert(_) => report.reverted += 1,
+                    Outcome::Retry(_) => report.retried += 1,
+                    Outcome::Done(_) => {}
+                }
             }
+            Err(e) => return Err(e),
         }
     }
     Ok(())

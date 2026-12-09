@@ -287,10 +287,9 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
         let paths: Vec<String> = roles.values().cloned().collect();
         setup::create_folders(&mut s, &paths).await.map_err(server)?
     };
-    let boundary = match p.uidnext {
-        Some(u) => u,
-        None => s.status(&nm_proto::imap::MailboxName::inbox()).await.map_err(server)?.uid_next.unwrap_or(1),
-    };
+    let inbox_status = s.status(&nm_proto::imap::MailboxName::inbox()).await.map_err(server)?;
+    let boundary = p.uidnext.unwrap_or_else(|| inbox_status.uid_next.unwrap_or(1));
+    let inbox_uidvalidity = inbox_status.uid_validity;
     let recipients = if p.correspondents && let Some(sent) = roles.get(&FolderRole::Sent) {
         setup::sent_recipients(&mut s, sent, &own).await.map_err(server)?
     } else {
@@ -313,6 +312,7 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
     let archive = (p.archive_read_before.is_some() || p.archive_unread_before.is_some()).then(|| ArchiveCriteria {
         from_path: "INBOX".into(),
         to_path: archive_to,
+        from_uidvalidity: inbox_uidvalidity,
         boundary,
         read_before: p.archive_read_before.clone(),
         unread_before: p.archive_unread_before.clone(),
@@ -533,10 +533,9 @@ pub async fn activate_account(core: &Arc<Core>, p: ActivateAccountParams, source
     let roles = roles_for(&p.roles, &entries, namespace.as_ref());
     let paths: Vec<String> = roles.values().cloned().collect();
     let created = setup::create_folders(&mut s, &paths).await.map_err(server)?;
-    let boundary = match p.uidnext {
-        Some(u) => u,
-        None => s.status(&nm_proto::imap::MailboxName::inbox()).await.map_err(server)?.uid_next.unwrap_or(1),
-    };
+    let inbox_status = s.status(&nm_proto::imap::MailboxName::inbox()).await.map_err(server)?;
+    let boundary = p.uidnext.unwrap_or_else(|| inbox_status.uid_next.unwrap_or(1));
+    let inbox_uidvalidity = inbox_status.uid_validity;
     let recipients = match (p.correspondents, roles.get(&FolderRole::Sent)) {
         (true, Some(sent)) => setup::sent_recipients(&mut s, sent, &own).await.map_err(server)?,
         _ => Vec::new(),
@@ -557,6 +556,7 @@ pub async fn activate_account(core: &Arc<Core>, p: ActivateAccountParams, source
     let archive = (p.archive_read_before.is_some() || p.archive_unread_before.is_some()).then(|| ArchiveCriteria {
         from_path: "INBOX".into(),
         to_path: roles.get(&FolderRole::Archive).cloned().unwrap_or_default(),
+        from_uidvalidity: inbox_uidvalidity,
         boundary,
         read_before: p.archive_read_before.clone(),
         unread_before: p.archive_unread_before.clone(),

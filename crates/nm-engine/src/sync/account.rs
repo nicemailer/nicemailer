@@ -206,8 +206,10 @@ pub(super) fn start(
             .expect("thread"),
     );
     // The sender, for an account that can send (`send.rs`): never on a
-    // read-only account, whose server must not change.
-    if spec.config.smtp.is_some() && !spec.config.read_only {
+    // read-only account, whose server must not change, and never under
+    // `NICEMAILER_FAKE_NETWORK` (UI tests must never send real email even if
+    // an account declares `[smtp]`).
+    if spec.config.smtp.is_some() && !spec.config.read_only && std::env::var_os("NICEMAILER_FAKE_NETWORK").is_none() {
         let sender = shared.clone();
         threads.push(
             std::thread::Builder::new()
@@ -228,6 +230,7 @@ pub(super) fn start(
                         host: sender.host.as_ref(),
                         secrets: sender.secrets.as_ref(),
                         oauth: sender.oauth.as_ref(),
+                        own: &sender.own,
                         control: &sender.control,
                     };
                     runtime().block_on(super::send::run(sx));
@@ -707,6 +710,7 @@ async fn work_loop(w: &Shared) {
     let mut keywords: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
     let cfg = &w.spec.config;
     let mut detect_tried: Option<Instant> = None;
+    let mut last_purge: Option<Instant> = None;
     'connect: loop {
         if w.control.stopped() {
             return;
@@ -778,7 +782,7 @@ async fn work_loop(w: &Shared) {
             // What NiceMailer changed first, then what the server changed:
             // the pass then sees the moves done, and attaches their UIDs.
             w.control.spool.store(false, Ordering::SeqCst);
-            let spool_result = if cfg.read_only { Ok(Default::default()) } else { spool::run(&mut s, w.host.as_ref(), w.spec.account_id, &mut keywords).await };
+            let spool_result = if cfg.read_only { Ok(Default::default()) } else { spool::run(&mut s, w.host.as_ref(), w.spec.account_id, &w.control, &mut keywords, &mut last_purge).await };
             match spool_result {
                 Ok(r) => {
                     if r.done + r.reverted + r.retried > 0 {
@@ -855,7 +859,7 @@ async fn work_loop(w: &Shared) {
                     // The pass itself may have queued actions (the screening
                     // of new mail, a conversation brought back): sent now,
                     // not at the next pass.
-                    let spool_result = if cfg.read_only { Ok(Default::default()) } else { spool::run(&mut s, w.host.as_ref(), w.spec.account_id, &mut keywords).await };
+                    let spool_result = if cfg.read_only { Ok(Default::default()) } else { spool::run(&mut s, w.host.as_ref(), w.spec.account_id, &w.control, &mut keywords, &mut last_purge).await };
                     let post_spool_done = match spool_result {
                         Ok(r) => {
                             if r.done + r.reverted + r.retried > 0 {

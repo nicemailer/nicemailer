@@ -108,12 +108,23 @@ pub struct FolderListChange {
 }
 
 /// The flags of a message on the server: system flags and keywords.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Eq)]
 pub struct ServerFlags {
     pub flags: Flags,
     /// Keywords as the server spells them (`$Forwarded`, `$NmWasTodo`…),
     /// sorted, without duplicates (compared without case).
     pub keywords: Vec<String>,
+}
+
+/// Rust note: IMAP keywords are case-insensitive (RFC 3501), so `ServerFlags`
+/// implements `PartialEq` manually rather than deriving byte-exact string
+/// equality on `keywords`. Both lists are kept sorted by ASCII lowercase.
+impl PartialEq for ServerFlags {
+    fn eq(&self, other: &Self) -> bool {
+        self.flags == other.flags
+            && self.keywords.len() == other.keywords.len()
+            && self.keywords.iter().zip(&other.keywords).all(|(a, b)| a.eq_ignore_ascii_case(b))
+    }
 }
 
 impl ServerFlags {

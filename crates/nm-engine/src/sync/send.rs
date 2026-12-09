@@ -69,6 +69,8 @@ pub(super) struct Sender<'a> {
     pub secrets: &'a dyn Secrets,
     /// The OAuth2 state: access tokens and renewals (`oauth2.rs`).
     pub oauth: &'a crate::oauth2::Oauth,
+    /// The user's addresses across every account (`Syncer::apply`).
+    pub own: &'a super::Own,
     pub control: &'a Control,
 }
 
@@ -106,6 +108,11 @@ enum Step {
 
 /// The loop of the sender's thread.
 pub(super) async fn run(sx: Sender<'_>) {
+    // Defense-in-depth: never open real SMTP/IMAP connections when tests run
+    // under `NICEMAILER_FAKE_NETWORK`.
+    if std::env::var_os("NICEMAILER_FAKE_NETWORK").is_some() {
+        return;
+    }
     let account_id = sx.spec.account_id;
     loop {
         if sx.control.stopped() {
@@ -134,7 +141,8 @@ pub(super) async fn run(sx: Sender<'_>) {
             None => IDLE_CHECK,
         };
         tokio::select! {
-            _ = tokio::time::sleep(wait.min(IDLE_CHECK)) => {}
+            // Continuous clock so Mac sleep counts toward retry/undo delays.
+            _ = super::clock::sleep(wait.min(IDLE_CHECK)) => {}
             _ = sx.control.send.notified() => {}
         }
     }
@@ -142,11 +150,17 @@ pub(super) async fn run(sx: Sender<'_>) {
 
 async fn send_one(sx: &Sender<'_>, job: SendJob) {
     let step = match job.phase {
+        SendPhase::Smtp if job.smtp_accepted => {
+            // SMTP already returned 250 OK in an earlier attempt, but local
+            // persistence failed: finish recording locally without ever
+            // sending a second copy over SMTP.
+            accepted(sx, &job, &job.smtp_refused)
+        }
         SendPhase::Smtp => smtp(sx, &job).await,
         SendPhase::Append => Step::Next,
     };
     if let Step::Next = step {
-        copy_to_sent(sx, &job).await;
+        copy_to_sent(sx, job).await;
     }
 }
 
@@ -255,18 +269,30 @@ async fn smtp(sx: &Sender<'_>, job: &SendJob) -> Step {
 /// The server has the mail: its raw file, then the database.
 fn accepted(sx: &Sender<'_>, job: &SendJob, refused: &[String]) -> Step {
     let raw = sx.host.raw();
-    // The copy the user keeps, with its `Bcc` (`SendJob::copy`).
-    let written = match raw.write(&job.copy).and_then(|w| raw.barrier().map(|()| w)) {
-        Ok(w) => w,
+    // The copy the user keeps, with its `Bcc` (`SendJob::copy`). Keep the
+    // GC `Pin` alive until after `send_accepted` commits its SQLite row.
+    let (written, _pin) = match raw.write_pinned(&job.copy).and_then(|wp| raw.barrier().map(|()| wp)) {
+        Ok(wp) => wp,
         Err(e) => {
-            // The mail left; without its file, it is not recorded here.
-            // Tried again (the next attempt finds it in Sent).
+            // The mail already left via SMTP! Record `smtp_accepted` before
+            // requeueing so the retry finishes local persistence instead of
+            // sending a duplicate email on servers without auto-copy to Sent.
             eprintln!("send {}: the mail left but could not be stored: {e}", sx.spec.key);
+            let _ = write(sx.host, |st| Ok((st.send_smtp_accepted(job.action_id, refused)?, ChangeSet::default())));
             return retry(sx, job, &format!("storing the sent mail: {e}"));
         }
     };
-    let own = own(&sx.spec.config);
-    match sx.host.write(&mut |st| st.send_accepted(job.action_id, &written, refused, &own)) {
+    // Use the user's addresses across every account so mail sent to another
+    // of the user's own addresses never gets a correspondent decision.
+    let all_own = sx.own.read().unwrap().clone();
+    let fallback_own;
+    let own_slice: &[String] = if all_own.is_empty() {
+        fallback_own = own(&sx.spec.config);
+        &fallback_own
+    } else {
+        &all_own
+    };
+    match sx.host.write(&mut |st| st.send_accepted(job.action_id, &written, refused, own_slice)) {
         Ok(()) => {
             // The filing of the conversation queued moves in the spool:
             // the work connection sends them now, leaving IDLE.
@@ -275,8 +301,11 @@ fn accepted(sx: &Sender<'_>, job: &SendJob, refused: &[String]) -> Step {
             Step::Next
         }
         Err(e) => {
-            eprintln!("send {}: {e}", sx.spec.key);
-            Step::End
+            // Record `smtp_accepted` and retry so the job never stays stuck
+            // in `running` and never re-sends over SMTP.
+            eprintln!("send {}: recording accepted mail failed: {e}", sx.spec.key);
+            let _ = write(sx.host, |st| Ok((st.send_smtp_accepted(job.action_id, refused)?, ChangeSet::default())));
+            retry(sx, job, &format!("recording sent mail: {e}"))
         }
     }
 }
@@ -299,20 +328,29 @@ fn failed(sx: &Sender<'_>, job: &SendJob, why: nm_api::Why) -> Step {
 
 /// Phase `append`: the copy in the Sent folder of the server (`reponse.md`,
 /// section 9), or, for a provider that makes it itself, its UID.
-async fn copy_to_sent(sx: &Sender<'_>, job: &SendJob) {
+async fn copy_to_sent(sx: &Sender<'_>, job: SendJob) {
     let key = &sx.spec.key;
     let account_id = sx.spec.account_id;
+    let action_id = job.action_id;
     let sent = match read(sx.host, |st| st.sent_folder(account_id)) {
         Ok(Some((_, path))) => path,
         Ok(None) => {
-            let _ = sx.host.write(&mut |st| st.send_copied(job.action_id, None));
+            if let Err(e) = sx.host.write(&mut |st| st.send_copied(action_id, None)) {
+                let _ = retry(sx, &job, &format!("finalizing send without Sent folder: {e}"));
+            } else {
+                sx.control.spool.store(true, std::sync::atomic::Ordering::SeqCst);
+                sx.control.work.notify_one();
+            }
             return;
         }
         Err(e) => {
-            eprintln!("send {key}: {e}");
+            let _ = retry(sx, &job, &format!("reading Sent folder: {e}"));
             return;
         }
     };
+    // Destructure so `job.copy` can be moved straight into `s.append` without
+    // cloning potentially tens of megabytes.
+    let SendJob { phase, copy, message_id_hdr, data_sent, .. } = job;
     let result = async {
         let mut s = imap_session(sx).await?;
         let gmail = s.capabilities().has("X-GM-EXT-1");
@@ -321,11 +359,11 @@ async fn copy_to_sent(sx: &Sender<'_>, job: &SendJob) {
         let uid = if compose::must_copy_to_sent(sx.spec.config.save_sent.rule(), smtp_host, gmail) {
             // Replayed (a crash after the APPEND), or found on the server
             // before sending again: the copy may be there already.
-            let replay = job.phase == SendPhase::Append || job.data_sent;
-            let found = if replay { search(&mut s, &mailbox, &job.message_id_hdr).await? } else { None };
+            let replay = phase == SendPhase::Append || data_sent;
+            let found = if replay { search(&mut s, &mailbox, &message_id_hdr).await? } else { None };
             match found {
                 Some(uid) => Some(uid),
-                None => match s.append(&mailbox, &["\\Seen"], Some(unix_now()), job.copy.clone()).await {
+                None => match s.append(&mailbox, &["\\Seen"], Some(unix_now()), copy).await {
                     Ok(a) => a.map(|a| a.uid),
                     // Refused (no such folder, quota): the mail is sent,
                     // and stays without copy on the server.
@@ -343,25 +381,47 @@ async fn copy_to_sent(sx: &Sender<'_>, job: &SendJob) {
                 if i > 0 {
                     tokio::time::sleep(PROVIDER_COPY_WAIT).await;
                 }
-                uid = search(&mut s, &mailbox, &job.message_id_hdr).await?;
+                uid = search(&mut s, &mailbox, &message_id_hdr).await?;
                 if uid.is_some() {
                     break;
                 }
             }
             uid
         };
-        s.logout().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), s.logout()).await;
         Ok::<_, ImapError>(uid)
     }
     .await;
     match result {
         Ok(uid) => {
-            if let Err(e) = sx.host.write(&mut |st| st.send_copied(job.action_id, uid)) {
-                eprintln!("send {key}: {e}");
+            if let Err(e) = sx.host.write(&mut |st| st.send_copied(action_id, uid)) {
+                eprintln!("send {key}: recording copy in Sent failed: {e}");
+                let _ = sx.host.write(&mut |st| st.send_retry(action_id, &format!("recording copy in Sent: {e}")));
+            } else {
+                // `send_copied` may have applied `file_after_copy` and queued
+                // a move in the spool: wake the work connection now.
+                sx.control.spool.store(true, std::sync::atomic::Ordering::SeqCst);
+                sx.control.work.notify_one();
+            }
+        }
+        // Do not retry a refused IMAP login 8 times: retrying bad credentials
+        // can lock the mailbox on strict providers. The mail is already sent;
+        // finalize without a server copy UID (the next sync will attach it if
+        // the provider made one).
+        Err(e @ ImapError::AuthFailed(_)) => {
+            eprintln!("send {key}: IMAP login refused while copying to Sent: {e}; not retrying");
+            if let Err(db_e) = sx.host.write(&mut |st| st.send_copied(action_id, None)) {
+                eprintln!("send {key}: recording send without Sent copy failed: {db_e}");
+            } else {
+                sx.control.spool.store(true, std::sync::atomic::Ordering::SeqCst);
+                sx.control.work.notify_one();
             }
         }
         Err(e) => {
-            let _ = retry(sx, job, &format!("copy in Sent: {e}"));
+            eprintln!("send {key}: copy in Sent: {e}; new attempt later");
+            if let Err(db_e) = sx.host.write(&mut |st| st.send_retry(action_id, &format!("copy in Sent: {e}"))) {
+                eprintln!("send {key}: {db_e}");
+            }
         }
     }
 }

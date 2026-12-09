@@ -9,12 +9,14 @@
 //! synchronization works, it may see a mail the server has and the
 //! database not yet: the tests run it once the synchronization is idle.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::Instant;
 
 use nm_api::{FolderVerify, SyncVerifyReport};
 use nm_proto::imap::{FetchItems, ImapError, MailboxName, Session, Timeouts, Uids};
+use nm_store::raw::Hash;
 use nm_store::sync::ServerFlags;
 
 use super::{AccountSpec, SyncHost, read};
@@ -26,6 +28,13 @@ use crate::secrets::{self, Secrets};
 /// Differences listed per kind, at most.
 const LIST_MAX: usize = 20;
 
+/// Result of [`verify_blocking`]: the user-facing report plus every account id
+/// whose body queue must be reloaded after `--repair` reset shared raw blobs.
+pub struct VerifyOutcome {
+    pub report: SyncVerifyReport,
+    pub refetch_accounts: BTreeSet<i64>,
+}
+
 /// Runs the verification on a thread of the caller (blocking): it builds
 /// its own runtime, like the workers.
 pub fn verify_blocking(
@@ -35,12 +44,19 @@ pub fn verify_blocking(
     host: Arc<dyn SyncHost>,
     skip_hash: bool,
     repair: bool,
-) -> Result<SyncVerifyReport, String> {
+) -> Result<VerifyOutcome, String> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     rt.block_on(verify(spec, secrets.as_ref(), &oauth, host.as_ref(), skip_hash, repair))
 }
 
-async fn verify(spec: &AccountSpec, secrets: &dyn Secrets, oauth: &Oauth, host: &dyn SyncHost, skip_hash: bool, repair: bool) -> Result<SyncVerifyReport, String> {
+async fn verify(
+    spec: &AccountSpec,
+    secrets: &dyn Secrets,
+    oauth: &Oauth,
+    host: &dyn SyncHost,
+    skip_hash: bool,
+    repair: bool,
+) -> Result<VerifyOutcome, String> {
     let started = Instant::now();
     let cfg = &spec.config;
     let mut s = Session::connect(&imap_spec(cfg), Timeouts::default()).await.map_err(|e| e.to_string())?;
@@ -50,9 +66,21 @@ async fn verify(spec: &AccountSpec, secrets: &dyn Secrets, oauth: &Oauth, host: 
     login(&mut s, spec, secrets, oauth).await?;
     let account_id = spec.account_id;
     let folders = read(host, |st| st.account_sync_folders(account_id)).map_err(|e| e.to_string())?;
-    let listed: Vec<String> = s.list().await.map_err(|e| e.to_string())?.into_iter().map(|e| e.name.name).collect();
+    // Ignore `\Noselect` / `\NonExistent` hierarchy nodes so they never abort
+    // `EXAMINE`.
+    let listed: BTreeSet<String> = s
+        .list()
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|e| e.selectable())
+        .map(|e| e.name.name)
+        .collect();
 
-    let mut report = SyncVerifyReport { account: spec.key.clone(), ok: true, ..Default::default() };
+    // Phase 1: IMAP comparison across every folder, then close the session
+    // before disk hashing so long SHA-256 scans never trigger a server idle
+    // disconnect mid-verify.
+    let mut pending_folders: Vec<(i64, FolderVerify)> = Vec::new();
     for (f, _, _) in folders {
         if !listed.contains(&f.path) {
             // Not a difference of the synchronization: reported by
@@ -92,25 +120,34 @@ async fn verify(spec: &AccountSpec, secrets: &dyn Secrets, oauth: &Oauth, host: 
                 push(&mut v.extra_locally, &mut v.extra_locally_count, *uid);
             }
         }
+        pending_folders.push((folder_id, v));
+    }
+    s.logout().await;
+
+    // Phase 2: local raw file verification (deduplicated by content hash so
+    // duplicate copies across folders are only decompressed and hashed once).
+    // Cached value: `Option<(error_message, repairable)>`.
+    let mut hash_cache: HashMap<Hash, Option<(String, bool)>> = HashMap::new();
+    let mut repaired_hashes: BTreeSet<Hash> = BTreeSet::new();
+    let mut refetch_accounts: BTreeSet<i64> = BTreeSet::new();
+    let mut report = SyncVerifyReport { account: spec.key.clone(), ok: true, ..Default::default() };
+
+    for (folder_id, mut v) in pending_folders {
         let (bodies, missing) = read(host, |st| st.folder_bodies(folder_id)).map_err(|e| e.to_string())?;
         v.bodies_missing = missing;
         for (uid, hash) in bodies {
-            let path = host.raw().path(&hash);
-            let problem = if skip_hash {
-                (!path.exists()).then(|| "raw file missing".to_string())
-            } else {
-                match host.raw().verify(&hash) {
-                    Ok(true) => None,
-                    Ok(false) => Some("raw file missing".to_string()),
-                    Err(e) => Some(e.to_string()),
-                }
-            };
+            let outcome = hash_cache
+                .entry(hash)
+                .or_insert_with(|| check_raw_file(host.raw(), &hash, skip_hash))
+                .clone();
             v.bodies_checked += 1;
-            if let Some(p) = problem {
-                if repair {
+            if let Some((p, repairable)) = outcome {
+                if repair && repairable && repaired_hashes.insert(hash) {
                     let raw = host.raw().clone();
-                    let r = super::write(host, |st| Ok((st.raw_damaged(&raw, &hash)?, nm_store::ChangeSet::default()))).map_err(|e| e.to_string())?;
+                    let r = super::write(host, |st| Ok((st.raw_damaged(&raw, &hash)?, nm_store::ChangeSet::default())))
+                        .map_err(|e| e.to_string())?;
                     report.repaired += r.refetch;
+                    refetch_accounts.extend(r.accounts);
                 }
                 if v.raw_problems.len() < LIST_MAX {
                     v.raw_problems.push(format!("{uid}: {p}"));
@@ -123,9 +160,31 @@ async fn verify(spec: &AccountSpec, secrets: &dyn Secrets, oauth: &Oauth, host: 
         report.ok &= clean;
         report.folders.push(v);
     }
-    s.logout().await;
     report.seconds = started.elapsed().as_secs_f64();
-    Ok(report)
+    Ok(VerifyOutcome { report, refetch_accounts })
+}
+
+/// Checks one raw file on disk. Returns `None` when healthy, or
+/// `Some((reason, repairable))` when missing/damaged or unreadable. Transient
+/// OS errors (such as `PermissionDenied` or file descriptor exhaustion) are
+/// reported but marked `repairable = false` so `--repair` never sets aside
+/// intact files during a temporary OS glitch.
+fn check_raw_file(raw: &nm_store::raw::RawStore, hash: &Hash, skip_hash: bool) -> Option<(String, bool)> {
+    if skip_hash {
+        return match std::fs::metadata(raw.path(hash)) {
+            Ok(_) => None,
+            Err(e) if e.kind() == ErrorKind::NotFound => Some(("raw file missing".to_string(), true)),
+            Err(e) => Some((e.to_string(), false)),
+        };
+    }
+    match raw.verify(hash) {
+        Ok(true) => None,
+        Ok(false) => Some(("raw file missing".to_string(), true)),
+        Err(e) => {
+            let repairable = matches!(e.kind(), ErrorKind::InvalidData | ErrorKind::UnexpectedEof | ErrorKind::NotFound);
+            Some((e.to_string(), repairable))
+        }
+    }
 }
 
 fn push(list: &mut Vec<u32>, count: &mut u64, uid: u32) {

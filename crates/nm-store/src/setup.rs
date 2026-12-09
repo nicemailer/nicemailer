@@ -33,6 +33,10 @@ pub struct RoleAssignment {
 pub struct ArchiveCriteria {
     pub from_path: String,
     pub to_path: String,
+    /// `UIDVALIDITY` of `from_path` when `boundary` was captured; checked
+    /// before moving mail so a server-side UIDVALIDITY change never archives
+    /// unrelated messages.
+    pub from_uidvalidity: Option<u32>,
     pub boundary: u32,
     pub read_before: Option<String>,
     pub unread_before: Option<String>,
@@ -399,8 +403,9 @@ fn set_role(tx: &rusqlite::Transaction, folder: i64, role: Option<&str>, before:
 
 fn criteria_json(c: &ArchiveCriteria) -> Value {
     json!({
-        "from": c.from_path, "to": c.to_path, "boundary": c.boundary,
-        "read_before": c.read_before, "unread_before": c.unread_before, "batch_size": c.batch_size,
+        "from": c.from_path, "to": c.to_path, "from_uidvalidity": c.from_uidvalidity,
+        "boundary": c.boundary, "read_before": c.read_before,
+        "unread_before": c.unread_before, "batch_size": c.batch_size,
     })
 }
 
@@ -409,6 +414,7 @@ fn criteria_of(payload: &str) -> Option<ArchiveCriteria> {
     Some(ArchiveCriteria {
         from_path: v["from"].as_str()?.to_string(),
         to_path: v["to"].as_str()?.to_string(),
+        from_uidvalidity: v["from_uidvalidity"].as_u64().map(|u| u as u32),
         boundary: v["boundary"].as_u64()? as u32,
         read_before: v["read_before"].as_str().map(String::from),
         unread_before: v["unread_before"].as_str().map(String::from),
