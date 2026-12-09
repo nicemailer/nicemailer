@@ -518,7 +518,7 @@ fn start_and_follow(
     loop {
         let v = match queue.pop_front() {
             Some(v) => v,
-            None => serde_json::from_str(&c.read_event_line()?)?,
+            None => c.read_event()?,
         };
         let p = &v["params"];
         if p["run_id"].as_i64() != Some(run_id) {

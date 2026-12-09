@@ -4,15 +4,15 @@
 //! the TUI starts the core the same way (`specifications/tui.md`,
 //! section 5.2).
 //!
-//! These commands talk to launchd, not to the core: starting a core that does
-//! not run cannot go through its socket, and a stop by SIGTERM is the one
-//! the core already handles (it finishes its work, closes its files cleanly
-//! and leaves with code 0, which `KeepAlive` does not restart). No method of
-//! the contract is involved.
+//! These commands talk to macOS `launchd` (`/bin/launchctl`), not to the core:
+//! starting a core that does not run cannot go through its socket, and a stop
+//! by SIGTERM is the one the core already handles (it finishes its work,
+//! closes its files cleanly and leaves with code 0, which `KeepAlive` does not
+//! restart). No method of the contract is involved.
 //!
-//! Both commands wait for the result: when a stop returns, the database is
-//! free, and when a start returns, the core answers. A script can therefore
-//! chain them with the next step. Both also succeed when there is nothing to
+//! Both commands are synchronous and may block for up to 15–30 s while waiting
+//! for the core to leave or answer; async callers must run them through
+//! `tokio::task::spawn_blocking`. Both also succeed when there is nothing to
 //! do, so that they can be run twice.
 
 use std::os::unix::net::UnixStream;
@@ -88,22 +88,26 @@ fn spawn_refused(printed: &str) -> bool {
 /// Rust note: a trait declares what a type can do; the functions below accept
 /// any type that implements it (`&impl Launchd`).
 trait Launchd {
-    /// What the command printed if it succeeded, `None` if launchd refused
-    /// it, an error if `launchctl` could not be run at all.
-    fn run(&self, args: &[&str]) -> anyhow::Result<Option<String>>;
+    /// `Ok(Ok(stdout))` when `launchctl` succeeded, `Ok(Err(stderr))` when it
+    /// exited non-zero, or `Err` if `launchctl` could not be spawned.
+    fn run(&self, args: &[&str]) -> anyhow::Result<Result<String, String>>;
 }
 
 /// The real launchd, for the agent of the logged-in user.
 struct System;
 
 impl Launchd for System {
-    fn run(&self, args: &[&str]) -> anyhow::Result<Option<String>> {
+    fn run(&self, args: &[&str]) -> anyhow::Result<Result<String, String>> {
         let output = Command::new(LAUNCHCTL)
             .args(args)
             .stdin(Stdio::null())
             .output()
             .with_context(|| format!("cannot run {LAUNCHCTL}"))?;
-        Ok(output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
+        if output.status.success() {
+            Ok(Ok(String::from_utf8_lossy(&output.stdout).into_owned()))
+        } else {
+            Ok(Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()))
+        }
     }
 }
 
@@ -116,7 +120,10 @@ fn target() -> String {
 }
 
 fn agent_state(launchd: &impl Launchd, target: &str) -> anyhow::Result<AgentState> {
-    Ok(launchd.run(&["print", target])?.as_deref().map_or(AgentState::NotLoaded, parse_state))
+    Ok(match launchd.run(&["print", target])? {
+        Ok(printed) => parse_state(&printed),
+        Err(_) => AgentState::NotLoaded,
+    })
 }
 
 /// Whether a core answers on this socket. Connecting changes nothing, unlike
@@ -177,8 +184,19 @@ fn stop_agent(launchd: &impl Launchd, target: &str, socket: &Path, patience: Pat
     }
     // Refused when the core left between the two calls: the wait below then
     // sees that it is gone, which is what was asked.
-    launchd.run(&["kill", "SIGTERM", target])?;
-    let gone = wait_until(patience, || Ok(agent_state(launchd, target)? != AgentState::Running))?;
+    let _ = launchd.run(&["kill", "SIGTERM", target])?;
+    let mut restarting = false;
+    let gone = wait_until(patience, || match agent_state(launchd, target)? {
+        AgentState::NotRunning | AgentState::NotLoaded => Ok(true),
+        AgentState::Changing => {
+            restarting = true;
+            Ok(true)
+        }
+        AgentState::Running => Ok(false),
+    })?;
+    if restarting {
+        bail!("launchd is restarting the core, which keeps failing: see core.log of the mailbox, then try again");
+    }
     if !gone {
         bail!("the core is still running after {} s: see core.log of the mailbox", patience.limit.as_secs());
     }
@@ -191,13 +209,38 @@ fn start_agent(launchd: &impl Launchd, target: &str, socket: &Path, patience: Pa
         return Ok(Outcome::AlreadyRunning);
     }
     // Only the app can register the agent (`SMAppService`).
-    if agent_state(launchd, target)? == AgentState::NotLoaded || launchd.run(&["kickstart", target])?.is_none() {
-        bail!("the core is not installed as a background item: open NiceMailer once, and allow it in System Settings > General > Login Items if asked");
+    match agent_state(launchd, target)? {
+        AgentState::NotLoaded => {
+            bail!("the core is not installed as a background item: open NiceMailer once, and allow it in System Settings > General > Login Items if asked");
+        }
+        // Already starting (e.g. launched by Login Items or a concurrent
+        // caller) before `core.sock` is bound: `kickstart` without `-k` would
+        // return an "already in progress" error, so wait directly.
+        AgentState::Running | AgentState::Changing => {}
+        AgentState::NotRunning => {
+            if let Err(stderr) = launchd.run(&["kickstart", target])? {
+                if core_answers(socket) {
+                    return Ok(Outcome::AlreadyRunning);
+                }
+                match agent_state(launchd, target)? {
+                    AgentState::Running | AgentState::Changing => {}
+                    AgentState::NotLoaded => {
+                        bail!("the core is not installed as a background item: open NiceMailer once, and allow it in System Settings > General > Login Items if asked");
+                    }
+                    AgentState::NotRunning => {
+                        if stderr.is_empty() {
+                            bail!("the core is not installed as a background item: open NiceMailer once, and allow it in System Settings > General > Login Items if asked");
+                        }
+                        bail!("launchctl kickstart refused to start the core: {stderr}");
+                    }
+                }
+            }
+        }
     }
     if wait_until(patience, || Ok(core_answers(socket)))? {
         return Ok(Outcome::Started);
     }
-    let refused = launchd.run(&["print", target])?.is_some_and(|printed| spawn_refused(&printed));
+    let refused = launchd.run(&["print", target])?.is_ok_and(|printed| spawn_refused(&printed));
     if refused {
         bail!("launchd refuses to start this build of the core: open NiceMailer, which registers it again");
     }
@@ -218,23 +261,34 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     real(a) == real(b)
 }
 
-/// Checks the mailbox before launchd is asked anything: stopping the core of
-/// the app because of a command aimed at another mailbox would be a surprise.
-fn check_mailbox(data_dir: &Path) -> anyhow::Result<PathBuf> {
-    let agent_dir = agent_data_dir();
-    if !same_dir(data_dir, &agent_dir) {
+/// Checks the mailbox before launchd is asked anything: stopping or starting
+/// the core of the app because of a command aimed at another mailbox would be
+/// a surprise.
+fn check_mailbox_against(data_dir: &Path, agent_dir: &Path, for_stop: bool) -> anyhow::Result<()> {
+    if !same_dir(data_dir, agent_dir) {
+        let hint = if for_stop {
+            "Stop a core started by hand where it runs (Ctrl-C)"
+        } else {
+            "Start a core for another mailbox by hand (`make core` in development)"
+        };
         bail!(
-            "{} is not the mailbox of the app's core ({}): this command only acts on that core. Stop a core started by hand where it runs (Ctrl-C)",
+            "{} is not the mailbox of the app's core ({}): this command only acts on that core. {hint}",
             data_dir.display(),
             agent_dir.display()
         );
     }
+    Ok(())
+}
+
+fn check_mailbox(data_dir: &Path, for_stop: bool) -> anyhow::Result<PathBuf> {
+    let agent_dir = agent_data_dir();
+    check_mailbox_against(data_dir, &agent_dir, for_stop)?;
     Ok(agent_dir)
 }
 
 /// `nicemailer core stop`, on the mailbox the command was given.
 pub fn stop(data_dir: &Path) -> anyhow::Result<()> {
-    let agent_dir = check_mailbox(data_dir)?;
+    let agent_dir = check_mailbox(data_dir, true)?;
     let socket = agent_dir.join(paths::SOCKET);
     let outcome = stop_agent(&System, &target(), &socket, STOP_PATIENCE)?;
     println!("{}", outcome.message());
@@ -243,7 +297,7 @@ pub fn stop(data_dir: &Path) -> anyhow::Result<()> {
 
 /// `nicemailer core start`, on the mailbox the command was given.
 pub fn start(data_dir: &Path) -> anyhow::Result<()> {
-    let agent_dir = check_mailbox(data_dir)?;
+    let agent_dir = check_mailbox(data_dir, false)?;
     let socket = agent_dir.join(paths::SOCKET);
     let outcome = start_agent(&System, &target(), &socket, START_PATIENCE)?;
     println!("{}", outcome.message());
@@ -251,13 +305,14 @@ pub fn start(data_dir: &Path) -> anyhow::Result<()> {
 }
 
 /// `nicemailer-tui --start-core`: starts the core of the app when none
-/// answers, then returns. Nothing is printed when a core already answers.
+/// answers, then returns. Nothing is printed when a core already answers
+/// (including a hand-started development core on a custom `data_dir`).
 pub fn start_if_needed(data_dir: &Path) -> anyhow::Result<()> {
-    let agent_dir = check_mailbox(data_dir)?;
-    let socket = agent_dir.join(paths::SOCKET);
-    if core_answers(&socket) {
+    if core_answers(&data_dir.join(paths::SOCKET)) {
         return Ok(());
     }
+    let agent_dir = check_mailbox(data_dir, false)?;
+    let socket = agent_dir.join(paths::SOCKET);
     start_agent(&System, &target(), &socket, START_PATIENCE)?;
     Ok(())
 }
@@ -280,15 +335,11 @@ mod tests {
 
     /// launchd played by a test. `prints` are the answers to `print`, in
     /// order, the last one repeating; `None` is an unknown agent.
-    ///
-    /// Rust note: `RefCell` allows changes through a shared reference (`&self`
-    /// in the trait), checked when the program runs rather than when it
-    /// compiles.
     struct FakeLaunchd {
         prints: RefCell<VecDeque<Option<&'static str>>>,
         calls: RefCell<Vec<String>>,
-        /// `kickstart` is refused.
-        refuse_kickstart: bool,
+        /// `kickstart` is refused (with optional stderr).
+        refuse_kickstart: Option<&'static str>,
         /// The socket `kickstart` makes a core answer on.
         starts_on: Option<PathBuf>,
         /// Keeps that core's socket open until the end of the test.
@@ -300,7 +351,7 @@ mod tests {
             FakeLaunchd {
                 prints: RefCell::new(prints.iter().copied().collect()),
                 calls: RefCell::new(Vec::new()),
-                refuse_kickstart: false,
+                refuse_kickstart: None,
                 starts_on: None,
                 listener: RefCell::new(None),
             }
@@ -313,22 +364,25 @@ mod tests {
     }
 
     impl Launchd for FakeLaunchd {
-        fn run(&self, args: &[&str]) -> anyhow::Result<Option<String>> {
+        fn run(&self, args: &[&str]) -> anyhow::Result<Result<String, String>> {
             self.calls.borrow_mut().push(args.join(" "));
             Ok(match args[0] {
                 "print" => {
                     let mut prints = self.prints.borrow_mut();
                     let current = if prints.len() > 1 { prints.pop_front().unwrap() } else { prints[0] };
-                    current.map(str::to_string)
+                    match current {
+                        Some(s) => Ok(s.to_string()),
+                        None => Err("Could not find service".to_string()),
+                    }
                 }
-                "kickstart" if self.refuse_kickstart => None,
+                "kickstart" if self.refuse_kickstart.is_some() => Err(self.refuse_kickstart.unwrap().to_string()),
                 "kickstart" => {
                     if let Some(socket) = &self.starts_on {
                         *self.listener.borrow_mut() = Some(UnixListener::bind(socket).unwrap());
                     }
-                    Some(String::new())
+                    Ok(String::new())
                 }
-                _ => Some(String::new()),
+                _ => Ok(String::new()),
             })
         }
     }
@@ -364,6 +418,14 @@ mod tests {
         assert_eq!(launchd.actions(), ["kill SIGTERM t"]);
         // The state was read until the core had left.
         assert_eq!(launchd.calls.borrow().iter().filter(|c| c.starts_with("print")).count(), 4);
+    }
+
+    #[test]
+    fn stop_fails_if_keepalive_schedules_a_restart() {
+        let (_dir, sock) = socket();
+        let launchd = FakeLaunchd::new(&[Some(RUNNING), Some(SCHEDULED)]);
+        let error = stop_agent(&launchd, "t", &sock, QUICK).unwrap_err().to_string();
+        assert!(error.contains("keeps failing"), "{error}");
     }
 
     #[test]
@@ -415,6 +477,20 @@ mod tests {
     }
 
     #[test]
+    fn start_waits_without_kickstart_when_already_starting() {
+        let (_dir, sock) = socket();
+        // Agent is Running (or Changing) before the socket binds: kickstart
+        // must not be called (it would fail with EALREADY and misreport "not installed").
+        for state in [Some(RUNNING), Some(SCHEDULED)] {
+            let mut launchd = FakeLaunchd::new(&[state]);
+            launchd.refuse_kickstart = Some("Operation already in progress");
+            let error = start_agent(&launchd, "t", &sock, QUICK).unwrap_err().to_string();
+            assert!(error.contains("did not answer"), "{error}");
+            assert!(launchd.actions().is_empty());
+        }
+    }
+
+    #[test]
     fn start_does_nothing_when_a_core_answers() {
         let (_dir, sock) = socket();
         let _core = UnixListener::bind(&sock).unwrap();
@@ -433,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn start_explains_an_agent_the_app_has_not_registered() {
+    fn start_explains_an_agent_the_app_has_not_registered_or_kickstart_stderr() {
         let (_dir, sock) = socket();
         let launchd = FakeLaunchd::new(&[None]);
         let error = start_agent(&launchd, "t", &sock, QUICK).unwrap_err().to_string();
@@ -441,9 +517,14 @@ mod tests {
         assert!(launchd.actions().is_empty());
 
         let mut refused = FakeLaunchd::new(&[Some(STOPPED)]);
-        refused.refuse_kickstart = true;
+        refused.refuse_kickstart = Some("");
         let error = start_agent(&refused, "t", &sock, QUICK).unwrap_err().to_string();
         assert!(error.contains("open NiceMailer once"), "{error}");
+
+        let mut stderr = FakeLaunchd::new(&[Some(STOPPED)]);
+        stderr.refuse_kickstart = Some("Domain does not support specified action");
+        let error = start_agent(&stderr, "t", &sock, QUICK).unwrap_err().to_string();
+        assert!(error.contains("Domain does not support"), "{error}");
     }
 
     #[test]
@@ -456,6 +537,16 @@ mod tests {
         let launchd = FakeLaunchd::new(&[Some(STOPPED)]);
         let error = start_agent(&launchd, "t", &sock, QUICK).unwrap_err().to_string();
         assert!(error.contains("did not answer"), "{error}");
+    }
+
+    #[test]
+    fn check_mailbox_wording_matches_stop_and_start() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let stop_err = check_mailbox_against(a.path(), b.path(), true).unwrap_err().to_string();
+        assert!(stop_err.contains("Stop a core"), "{stop_err}");
+        let start_err = check_mailbox_against(a.path(), b.path(), false).unwrap_err().to_string();
+        assert!(start_err.contains("Start a core"), "{start_err}");
     }
 
     #[test]

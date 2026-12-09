@@ -1,8 +1,9 @@
 //! NiceMailer CLI: a client of the core's socket, plus development tools.
 //!
 //! Unlike the core, the CLI is *synchronous*: it sends one request, waits
-//! for the answer, prints it and exits. Plain blocking I/O from the standard
-//! library is enough, no async runtime needed.
+//! for the answer, prints it and exits. It talks to the core through the
+//! blocking façade of `nm-client` (`nm_client::blocking::Blocking`), sharing
+//! one socket and verification path with the TUI.
 //!
 //! The `///` comments on the `Cli` and `Command` items below are turned into
 //! `--help` text by clap. Like everything the CLI prints, they are in English
@@ -819,7 +820,7 @@ fn print_workflow(result: &Value) {
 /// failure.
 const MAINTENANCE_EXIT: u8 = 75;
 
-/// `--wait`, read by [`Client::connect`]. A process-wide switch rather
+/// `--wait`, read by [`connect`]. A process-wide switch rather
 /// than one more parameter for each of the commands that connect.
 ///
 /// Rust note: an `AtomicBool` can be read and written from anywhere
@@ -1415,7 +1416,7 @@ fn run() -> anyhow::Result<()> {
             let pos = client.call(method::SUBSCRIBE, json!({}))?;
             eprintln!("subscribed from {pos}");
             // Print every line pushed by the core, until it closes the
-            // connection (then `read_line` returns an error and `?` exits).
+            // connection (then `read_event_line` returns an error and `?` exits).
             loop {
                 let line = client.read_event_line()?;
                 println!("{line}");
@@ -1477,11 +1478,7 @@ fn oauth_sign_in(client: &mut Client, data_dir: &Path, params: Value, no_browser
         }
     });
     let waited = loop {
-        let line = client.read_event_line()?;
-        let v: Value = serde_json::from_str(&line)?;
-        if v.get("id").is_some() {
-            continue; // a late answer, not an event
-        }
+        let v = client.read_event()?;
         if v["method"] == "OAuthFinished" && v["params"]["flow"].as_str() == Some(flow.as_str()) {
             let p = &v["params"];
             if p["ok"].as_bool() == Some(true) {
@@ -2019,8 +2016,7 @@ fn run_import(data_dir: &Path, file: &Path, account: &str, address: &str, corres
     eprintln!("Importing {} into the archive account \"{account}\" (Ctrl-C stops following, not the import)", path.display());
     let clock = Instant::now();
     loop {
-        let line = client.read_event_line()?;
-        let v: Value = serde_json::from_str(&line)?;
+        let v = client.read_event()?;
         let params = &v["params"];
         match v["method"].as_str() {
             Some("ImportProgress") if params["job_id"].as_u64() == Some(job_id) => {
@@ -2082,8 +2078,7 @@ fn print_status(s: &Value) {
     }
 }
 
-/// Minimal synchronous JSON-RPC client.
-/// The CLI's client is now the blocking façade of `nm-client`
+/// The CLI's client is the blocking façade of `nm-client`
 /// (`specifications/tui.md`, phase 7): same socket, same checks, one code path.
 type Client = nm_client::blocking::Blocking;
 
@@ -2110,11 +2105,12 @@ fn client_error(e: nm_client::ClientError) -> anyhow::Error {
 /// Connects to the core, retrying every second while it is in maintenance
 /// (the CLI keeps its historical "Waiting: …" line, printed once).
 fn connect(data_dir: &Path) -> anyhow::Result<Client> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static TOLD: AtomicBool = AtomicBool::new(false);
+    use std::sync::atomic::Ordering;
+    let mut told = false;
     nm_client::blocking::connect(data_dir, "cli", WAIT.load(Ordering::Relaxed), |e| {
         if let nm_client::ClientError::Maintenance(m) = &e {
-            if !TOLD.swap(true, Ordering::Relaxed) {
+            if !told {
+                told = true;
                 let text = InMaintenance(m.clone()).to_string();
                 let first = text.split(';').next().unwrap_or(&text);
                 eprintln!("Waiting: {first}…");
