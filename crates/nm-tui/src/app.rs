@@ -563,7 +563,8 @@ fn spawn_connect(data_dir: PathBuf, start_core: bool, mailbox: mpsc::Sender<Inpu
                 Err(e) => {
                     tracing::warn!(error = %e, "connection attempt failed");
                     let retriable = e.is_retriable();
-                    let _ = mailbox.send(Input::ConnectFailed(e.to_string())).await;
+                    let msg = if retriable { Input::ConnectFailed(e.to_string()) } else { Input::ConnectFatal(e.to_string()) };
+                    let _ = mailbox.send(msg).await;
                     if !retriable {
                         // Not our core on the socket or newer schema: no retry can fix it.
                         return;

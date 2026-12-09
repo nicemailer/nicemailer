@@ -2,9 +2,11 @@
 //! the fields and their order, the quote header written by the client, the
 //! commit of a typed line into addresses (`parse_addresses`), the
 //! suggestions, the choice of the filing after sending. Everything that
-//! touches the core goes through `Effect::Call` from `state.rs`; the editor
+//! touches the core goes through `Effect::Call` from `state`; the editor
 //! and the draft files are the loop's business (`Effect::EditFile`,
 //! `Input::EditorDone`).
+
+use std::collections::HashSet;
 
 use nm_api::{AddressView, AfterSend, DraftKind, DraftView, SenderView};
 
@@ -84,6 +86,9 @@ pub struct ComposeState {
     pub show_bcc: bool,
     pub subject: String,
     pub from: AddressView,
+    /// The account id paired with `from`, so two accounts sharing one email
+    /// address stay distinct.
+    pub from_account_id: i64,
     /// The addresses the mail can be sent from, for `alt-f`.
     pub senders: Vec<SenderView>,
     /// The last body known (saved or proposed).
@@ -106,6 +111,17 @@ pub struct ComposeState {
     /// the address commit before it): the screen's keys wait for the answer
     /// — Esc then would close a draft that is leaving.
     pub sending: bool,
+    /// True while a `create_draft` or `update_draft` is in flight so further
+    /// writes serialize behind its new `revision` instead of causing false
+    /// `REVISION_CONFLICT` errors.
+    pub save_in_flight: bool,
+    /// Set when headers or body changed while `save_in_flight` was true:
+    /// flushed as soon as the in-flight write answers.
+    pub pending_save: bool,
+    /// Queued send once an in-flight write answers.
+    pub pending_send: Option<Option<AfterSend>>,
+    /// Queued close once an in-flight write answers.
+    pub pending_close: bool,
     /// The core refused a save because the draft changed elsewhere
     /// (`brouillons.md`, section 8): the local file is kept.
     pub conflict: bool,
@@ -115,6 +131,7 @@ impl ComposeState {
     /// From the core's draft: the committed fields, the body, the sender.
     pub fn from_draft(draft: DraftView, kind: DraftKind, reply_to: Option<i64>, quote_header: String, senders: Vec<SenderView>) -> ComposeState {
         let from = draft.from.clone();
+        let from_account_id = draft.send_account_id;
         ComposeState {
             kind,
             reply_to,
@@ -127,6 +144,7 @@ impl ComposeState {
             bcc_text: String::new(),
             show_bcc: !draft.bcc.is_empty(),
             from,
+            from_account_id,
             senders,
             body: draft.body.clone(),
             body_file: None,
@@ -139,6 +157,10 @@ impl ComposeState {
             field: ComposeField::Body,
             cursor: 0,
             sending: false,
+            save_in_flight: false,
+            pending_save: false,
+            pending_send: None,
+            pending_close: false,
             conflict: false,
         }
     }
@@ -168,12 +190,13 @@ impl ComposeState {
             _ => (&[], ""),
         }
     }
-    pub fn line_mut(&mut self, field: ComposeField) -> (&mut Vec<AddressView>, &mut String) {
+
+    pub fn line_mut(&mut self, field: ComposeField) -> Option<(&mut Vec<AddressView>, &mut String)> {
         match field {
-            ComposeField::To => (&mut self.to, &mut self.to_text),
-            ComposeField::Cc => (&mut self.cc, &mut self.cc_text),
-            ComposeField::Bcc => (&mut self.bcc, &mut self.bcc_text),
-            _ => panic!("not an address field"),
+            ComposeField::To => Some((&mut self.to, &mut self.to_text)),
+            ComposeField::Cc => Some((&mut self.cc, &mut self.cc_text)),
+            ComposeField::Bcc => Some((&mut self.bcc, &mut self.bcc_text)),
+            _ => None,
         }
     }
 
@@ -185,21 +208,55 @@ impl ComposeState {
     }
 
     /// Commits the addresses `parse_addresses` understood into the field's
-    /// line, skipping the ones already recipients; returns the invalid
-    /// pieces, which stay in the line (reponse.md, section 6).
+    /// line, skipping duplicates both across existing lines and within the
+    /// incoming batch; returns the invalid pieces, which stay in the line
+    /// (reponse.md, section 6). When `sent_text` is provided and the user has
+    /// typed more characters while `parse_addresses` was in flight, only the
+    /// sent prefix is replaced so newly typed characters are never erased.
     pub fn commit_addresses(&mut self, field: ComposeField, addresses: Vec<AddressView>, invalid: Vec<String>) -> Vec<String> {
-        // The dedup reads every line, so it runs before the line's borrow.
-        let already: Vec<String> = addresses.iter().filter(|a| self.is_recipient(&a.addr)).map(|a| a.addr.clone()).collect();
-        let (line, text) = self.line_mut(field);
-        for a in addresses {
-            if !already.contains(&a.addr) {
-                line.push(a);
+        self.commit_addresses_guarded(field, addresses, invalid, None)
+    }
+
+    pub fn commit_addresses_guarded(
+        &mut self,
+        field: ComposeField,
+        addresses: Vec<AddressView>,
+        invalid: Vec<String>,
+        sent_text: Option<&str>,
+    ) -> Vec<String> {
+        let mut seen: HashSet<String> = self
+            .to
+            .iter()
+            .chain(&self.cc)
+            .chain(&self.bcc)
+            .map(|r| r.addr.trim().to_lowercase())
+            .collect();
+        if let Some((line, text)) = self.line_mut(field) {
+            for a in addresses {
+                if seen.insert(a.addr.trim().to_lowercase()) {
+                    line.push(a);
+                }
+            }
+            let unchanged = sent_text.is_none_or(|s| *text == s);
+            if unchanged {
+                if !invalid.is_empty() {
+                    *text = invalid.join(", ");
+                } else {
+                    text.clear();
+                }
+            } else if let Some(sent) = sent_text {
+                if let Some(tail) = text.strip_prefix(sent) {
+                    let tail = tail.to_string();
+                    if invalid.is_empty() {
+                        *text = tail;
+                    } else {
+                        *text = format!("{}{tail}", invalid.join(", "));
+                    }
+                }
             }
         }
-        if !invalid.is_empty() {
-            *text = invalid.join(", ");
-        } else {
-            text.clear();
+        if self.field == field {
+            self.cursor = crate::line::len(self.field_text());
         }
         self.suggestions.clear();
         self.sugg_field = None;
@@ -213,6 +270,59 @@ impl ComposeState {
             ComposeField::Cc => self.cc_text.clone(),
             ComposeField::Bcc => self.bcc_text.clone(),
             _ => String::new(),
+        }
+    }
+
+    /// The first non-empty uncommitted address line across `To`, `Cc`, `Bcc`
+    /// (checking the active field first), so pressing `Tab` then `alt-enter`
+    /// or `Esc` never drops an address left unparsed in another line.
+    pub fn first_pending_address(&self) -> Option<(ComposeField, String)> {
+        let order = match self.field {
+            ComposeField::Cc => [ComposeField::Cc, ComposeField::To, ComposeField::Bcc],
+            ComposeField::Bcc => [ComposeField::Bcc, ComposeField::To, ComposeField::Cc],
+            _ => [ComposeField::To, ComposeField::Cc, ComposeField::Bcc],
+        };
+        for f in order {
+            let t = self.line(f).1;
+            if !t.trim().is_empty() {
+                return Some((f, t.to_string()));
+            }
+        }
+        None
+    }
+
+    /// Builds an `UpdateDraftParams` with every header differing from
+    /// `self.draft`, or `None` if all headers already match the core's draft.
+    pub fn header_diff(&self, draft_id: i64, revision: i64, base: &DraftView) -> Option<nm_api::UpdateDraftParams> {
+        let mut p = nm_api::UpdateDraftParams { id: draft_id, revision, ..Default::default() };
+        if self.to != base.to {
+            p.to = Some(self.to.clone());
+        }
+        if self.cc != base.cc {
+            p.cc = Some(self.cc.clone());
+        }
+        if self.bcc != base.bcc {
+            p.bcc = Some(self.bcc.clone());
+        }
+        if self.subject != base.subject {
+            p.subject = Some(self.subject.clone());
+        }
+        if self.from != base.from || self.from_account_id != base.send_account_id {
+            let sender = self
+                .senders
+                .iter()
+                .find(|s| s.account_id == self.from_account_id && s.addr == self.from.addr)
+                .or_else(|| self.senders.iter().find(|s| s.addr == self.from.addr));
+            if let Some(s) = sender {
+                p.from = Some(nm_api::DraftSender { account_id: s.account_id, addr: s.addr.clone() });
+            } else if self.from_account_id != 0 {
+                p.from = Some(nm_api::DraftSender { account_id: self.from_account_id, addr: self.from.addr.clone() });
+            }
+        }
+        if p.to.is_none() && p.cc.is_none() && p.bcc.is_none() && p.subject.is_none() && p.from.is_none() {
+            None
+        } else {
+            Some(p)
         }
     }
 
@@ -242,15 +352,13 @@ impl ComposeState {
             || self.bcc != d.bcc
             || self.subject != d.subject
             || self.from != d.from
+            || self.from_account_id != d.send_account_id
             || !self.to_text.is_empty()
             || !self.cc_text.is_empty()
             || !self.bcc_text.is_empty()
     }
 }
 
-/// The line introducing the quotation, written by the client in its
-/// language (CreateDraftParams.quote_header): "On Nov 25, 2026, at 2:00 PM,
-/// Bob <bob@x.fr> wrote:". The TUI is English-only in v1.
 /// See [`ComposeState::file_stem`].
 pub fn proposal_stem(id: i64, kind: DraftKind, reply_to: Option<i64>) -> String {
     if id != 0 {
@@ -268,15 +376,26 @@ pub fn proposal_stem(id: i64, kind: DraftKind, reply_to: Option<i64>) -> String 
     }
 }
 
+/// The line introducing the quotation, written by the client in its language
+/// (`CreateDraftParams.quote_header`): `"On Nov 25, 2026 · 14:00, Bob <bob@example.org> wrote:"`.
+/// Sanitizes control characters and handles missing name/date cleanly.
 pub fn quote_header(from_name: Option<&str>, from_addr: Option<&str>, date_sent: Option<i64>) -> String {
-    let who = match (from_name, from_addr) {
+    let clean_name = from_name
+        .map(|s| crate::text::sanitize_inline(s).trim().to_string())
+        .filter(|s| !s.is_empty());
+    let clean_addr = from_addr
+        .map(|s| crate::text::sanitize_inline(s).trim().to_string())
+        .filter(|s| !s.is_empty());
+    let who = match (clean_name, clean_addr) {
         (Some(n), Some(a)) => format!("{n} <{a}>"),
-        (None, Some(a)) => a.to_string(),
-        (Some(n), None) => n.to_string(),
-        (None, None) => String::new(),
+        (None, Some(a)) => a,
+        (Some(n), None) => n,
+        (None, None) => "Someone".to_string(),
     };
-    let when = date_sent.map(crate::text::format_date_time).unwrap_or_default();
-    format!("On {when}, {who} wrote:")
+    match date_sent.map(crate::text::format_date_time) {
+        Some(when) => format!("On {when}, {who} wrote:"),
+        None => format!("{who} wrote:"),
+    }
 }
 
 /// The filing choices of alt-shift-enter (reponse.md, section 8), with the
@@ -305,6 +424,19 @@ pub enum FolderRoleOf {
     Stay,
 }
 
+impl FolderRoleOf {
+    /// Converts a `FolderRole` when it is one of the filing targets; other
+    /// roles (e.g. `Inbox`) map to `None` rather than falsely claiming Archive.
+    pub fn from_role(r: nm_api::FolderRole) -> Option<FolderRoleOf> {
+        match r {
+            nm_api::FolderRole::Archive => Some(FolderRoleOf::Archive),
+            nm_api::FolderRole::Waiting => Some(FolderRoleOf::Waiting),
+            nm_api::FolderRole::Todo => Some(FolderRoleOf::Todo),
+            _ => None,
+        }
+    }
+}
+
 impl From<FolderRoleOf> for AfterSend {
     fn from(f: FolderRoleOf) -> AfterSend {
         match f {
@@ -327,17 +459,6 @@ impl From<AfterSend> for FolderRoleOf {
     }
 }
 
-impl From<nm_api::FolderRole> for FolderRoleOf {
-    fn from(r: nm_api::FolderRole) -> FolderRoleOf {
-        match r {
-            nm_api::FolderRole::Archive => FolderRoleOf::Archive,
-            nm_api::FolderRole::Waiting => FolderRoleOf::Waiting,
-            nm_api::FolderRole::Todo => FolderRoleOf::Todo,
-            _ => FolderRoleOf::Archive,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,10 +473,10 @@ mod tests {
             account_id: 1,
             send_account_id: 1,
             from: addr("me@example.com"),
-            to: vec![addr("bob@x.fr")],
+            to: vec![addr("bob@example.org")],
             cc: vec![],
             bcc: vec![],
-            subject: "Re: Devis".into(),
+            subject: "Re: Quote".into(),
             body: "> quote\n".into(),
             body_format: "text".into(),
             attachments: vec![],
@@ -383,25 +504,33 @@ mod tests {
     }
 
     #[test]
-    fn committing_addresses_dedups_and_keeps_invalid_in_the_line() {
+    fn committing_addresses_dedups_including_within_batch_and_keeps_invalid() {
         let mut c = compose();
         c.field = ComposeField::To;
-        c.to_text = "carol@y.fr, not-an-address".into();
-        let invalid = c.commit_addresses(ComposeField::To, vec![addr("carol@y.fr"), addr("bob@x.fr")], vec!["not-an-address".into()]);
-        // bob@x.fr is already a recipient: not added twice.
+        c.to_text = "carol@example.org, CAROL@example.org, not-an-address".into();
+        let invalid = c.commit_addresses(
+            ComposeField::To,
+            vec![addr("carol@example.org"), addr("CAROL@example.org"), addr("bob@example.org")],
+            vec!["not-an-address".into()],
+        );
+        // bob@example.org is already a recipient, and CAROL duplicates carol in the same batch.
         assert_eq!(c.to.len(), 2);
-        assert!(c.to.iter().any(|a| a.addr == "carol@y.fr"));
-        // The invalid piece stays in the line.
+        assert!(c.to.iter().any(|a| a.addr == "carol@example.org"));
+        // The invalid piece stays in the line and cursor stays in bounds.
         assert_eq!(c.to_text, "not-an-address");
+        assert_eq!(c.cursor, "not-an-address".chars().count());
         assert_eq!(invalid, vec!["not-an-address".to_string()]);
-        assert!(c.is_recipient("BOB@X.FR"));
+        assert!(c.is_recipient("BOB@EXAMPLE.ORG"));
     }
 
     #[test]
-    fn the_quote_header_is_written_in_english() {
-        let h = quote_header(Some("Bob"), Some("bob@x.fr"), Some(1_795_678_245));
+    fn the_quote_header_is_written_in_english_and_handles_missing_fields() {
+        let h = quote_header(Some("Bob"), Some("bob@example.org"), Some(1_795_678_245));
         assert!(h.starts_with("On "), "{h}");
-        assert!(h.contains("Bob <bob@x.fr> wrote:"), "{h}");
+        assert!(h.contains("Bob <bob@example.org> wrote:"), "{h}");
+        assert_eq!(quote_header(Some(""), Some("bob@example.org"), None), "bob@example.org wrote:");
+        assert_eq!(quote_header(None, None, None), "Someone wrote:");
+        assert_eq!(quote_header(Some("Bob\x1b[31m\n"), Some("bob@example.org"), None), "Bob[31m <bob@example.org> wrote:");
     }
 
     #[test]
@@ -410,6 +539,7 @@ mod tests {
         assert_eq!(rows.len(), 4);
         assert!(rows.iter().find(|(a, _, _)| *a == AfterSend::Archive).unwrap().2);
         assert!(!rows.iter().find(|(a, _, _)| *a == AfterSend::Stay).unwrap().2);
+        assert_eq!(FolderRoleOf::from_role(nm_api::FolderRole::Inbox), None);
     }
 
     #[test]
