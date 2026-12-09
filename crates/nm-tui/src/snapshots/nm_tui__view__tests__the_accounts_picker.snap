@@ -1,15 +1,15 @@
 ---
 source: crates/nm-tui/src/view.rs
-assertion_line: 1090
 expression: out
 ---
- ●  07:30    Ali… À propo…│À propos du devis pour la rénovation
+ ● 07:30    Ali… À propos…│À propos du devis pour la rénovation
  ┌ accounts ────────────────────────────┐
  │ >                                    │
  │ all                                  │, 2026 · 07:30  Bonjour, Voici le devi…
- │ perso                                │2026 · 07:30
- │ pro                                  │
- └──────────────────────────────────────┘(2 lines)
+ │ perso                                │mple.fr> · Nov 26, 2026 · 07:30
+ │ pro                                  │.com
+ └──────────────────────────────────────┘
+                          │… quoted text (2 lines)
                           │
                           │
                           │
@@ -25,5 +25,4 @@ expression: out
                           │
                           │
                           │
-                          │
- @all ; inbox                                                                ?
+ @all ; inbox                                                                 ?

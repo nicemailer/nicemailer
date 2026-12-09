@@ -1,17 +1,16 @@
 ---
 source: crates/nm-tui/src/view.rs
-assertion_line: 1079
 expression: out
 ---
- ; Inbox                                                                     ?
- ●  07:30    Ali… À propo…│À propos du devis pour la rénovation
-    07:30    Ali… la réun…│Inbox
- ●  07:30    Ali… Questio…│
+ ; Inbox                                                                      ?
+ ● 07:30    Ali… À propos…│À propos du devis pour la rénovation
+   07:30    Ali… la réuni…│Inbox
+ ● 07:30    Ali… Question…│
                           │Alice · Nov 26, 2026 · 07:30  Bonjour, Voici le devi…
-                          │Moi · Nov 26, 2026 · 07:30
+                          │Moi <alice@example.fr> · Nov 26, 2026 · 07:30
+                          │To: me@example.com
                           │Merci !
                           │… quoted text (2 lines)
-                          │
                           │
                           │
                           │

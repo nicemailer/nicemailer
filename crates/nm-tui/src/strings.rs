@@ -227,23 +227,29 @@ pub const QUOTES_HIDDEN: &str = "Quoted text hidden";
 pub const NO_MORE_QUOTES: &str = "No more quoted text";
 
 /// Picker titles.
-pub const PICKER_ACCOUNTS: &str = "Accounts";
-pub const PICKER_SEARCH: &str = "Search";
-pub const PICKER_FILTER: &str = "Filter";
-pub const PICKER_ATTACHMENTS: &str = "Attachments";
-pub const PICKER_SENDERS: &str = "Send from";
+pub const PICKER_ACCOUNTS: &str = "accounts";
+pub const PICKER_SEARCH: &str = "search (enter searches, esc cancels)";
+pub const PICKER_ATTRIBUTES: &str = "attributes (enter chooses, esc closes)";
+pub fn picker_editing(field: &str) -> String {
+    format!("{field}… (enter applies, esc cancels)")
+}
+pub const PICKER_ATTACHMENTS: &str = "attachments (enter opens, alt-enter saves)";
+pub const PICKER_SENDERS: &str = "from (enter chooses the sending address)";
 
 /// Help overlay strings.
-pub const HELP_TITLE: &str = "Keys (? or Esc to close)";
-pub const HELP_OPTION_NOTE: &str = "macOS: Option sends alt- when 'Use Option as Meta key' is on in your terminal.";
-pub const HELP_AMBIGUOUS_NOTE: &str = "(needs modern terminal) — key unavailable without the kitty keyboard protocol.";
+pub const HELP_TITLE: &str = "Keys";
+pub const HELP_OPTION_NOTE: &str = "On macOS, set Option as Meta key in your terminal (Terminal.app, iTerm2) so alt- keys arrive";
+pub const HELP_AMBIGUOUS_NOTE: &str = "* not told apart by this terminal (no kitty keyboard protocol): another key arrives instead";
 
-/// Compose command bar labels.
-pub const COMPOSE_SEND: &str = "send";
-pub const COMPOSE_FILE_SEND: &str = "file & send";
-pub const COMPOSE_EDIT: &str = "edit body";
+/// Compose field and command bar labels.
+pub const COMPOSE_FROM: &str = "From";
+pub const COMPOSE_TO: &str = "To";
+pub const COMPOSE_CC: &str = "Cc";
 pub const COMPOSE_BCC: &str = "Bcc";
-pub const COMPOSE_KEEP: &str = "keep";
-pub const COMPOSE_ABANDON: &str = "abandon";
+pub const COMPOSE_SUBJECT: &str = "Subject";
 pub const COMPOSE_AFTER: &str = "After";
-pub const COMPOSE_FILING_CYCLE: &str = "Enter/Space to change";
+pub const COMPOSE_SEND: &str = "send";
+pub const COMPOSE_NEXT_FIELD: &str = "next field";
+pub const COMPOSE_EDIT: &str = "e edit body";
+pub const COMPOSE_KEEP: &str = "esc keep";
+pub const COMPOSE_DISCARD: &str = "discard";

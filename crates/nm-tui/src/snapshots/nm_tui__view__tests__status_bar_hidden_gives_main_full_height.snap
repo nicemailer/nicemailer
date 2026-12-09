@@ -1,0 +1,24 @@
+---
+source: crates/nm-tui/src/view.rs
+expression: out
+---
+ ● 07:30    Ali… À propos…│À propos du devis pour la rénovation
+   07:30    Ali… la réuni…│Inbox
+ ● 07:30    Ali… Question…│
+                          │Alice · Nov 26, 2026 · 07:30  Bonjour, Voici le devi…
+                          │Moi <alice@example.fr> · Nov 26, 2026 · 07:30
+                          │To: me@example.com
+                          │Merci !
+                          │… quoted text (2 lines)
+                          │
+                          │
+                          │
+                          │
+                          │
+                          │
+                          │
+                          │
+                          │
+                          │
+                          │
+                          │

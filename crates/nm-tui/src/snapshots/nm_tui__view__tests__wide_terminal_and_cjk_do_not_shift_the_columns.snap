@@ -1,12 +1,13 @@
 ---
 source: crates/nm-tui/src/view.rs
-expression: "render_to_string(&st, 120, 30)"
+expression: out
 ---
- ●  07:30    Alice     À propos du …   2│À propos du devis pour la rénovation
-    07:30    日 本 語 …   見 積 も り に つ …   2│Inbox
- ●  07:30    Alice     Question sur…   2│
+ ● 07:30    Alice      À propos du …   2│À propos du devis pour la rénovation
+   07:30    日本語…    見積もりにつ…   2│Inbox
+ ● 07:30    Alice      Question sur…   2│
                                         │Alice · Nov 26, 2026 · 07:30  Bonjour, Voici le devis demandé.
-                                        │Moi · Nov 26, 2026 · 07:30
+                                        │Moi <alice@example.fr> · Nov 26, 2026 · 07:30
+                                        │To: me@example.com
                                         │Merci !
                                         │… quoted text (2 lines)
                                         │
@@ -30,5 +31,4 @@ expression: "render_to_string(&st, 120, 30)"
                                         │
                                         │
                                         │
-                                        │
- ; Inbox                                                                                                             ?
+ ; Inbox                                                                                                              ?

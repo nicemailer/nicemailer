@@ -1,0 +1,28 @@
+---
+source: crates/nm-tui/src/view.rs
+expression: out
+---
+ ● 👤 07:30    Alice   📎 À propos du d…   2 ⚑│À propos du devis pour la rénovation
+   ⚙  07:30    → Alice    la réunion de…   2  │Quarantine
+▌●    07:30    Alice      Question sur …   2  │
+                                              │Alice · Nov 26, 2026 · 07:30  Bonjour, Voici le devis demandé.
+                                              │Moi <alice@example.fr> · Nov 26, 2026 · 07:30
+                                              │To: me@example.com
+                                              │Merci !
+                                              │… quoted text (2 lines)
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+ ; Quarantine  1 marked      i Inbox  t Todo  w Waiting  a Archive  n Newsletter  p Paperwork  q Quarantine  d Deleted  x Junk  b Banned  ?

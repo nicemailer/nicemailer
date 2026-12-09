@@ -2,29 +2,29 @@
 source: crates/nm-tui/src/view.rs
 expression: out
 ---
- ●  07:30    Alice    À propos d…│À propos du devis pour la rénovation
+ ● 07:30    Alice     À propos d…│À propos du devis pour la rénovation
  ┌ ? ─────────────────────────────────────────────────────────────────────────────────────────────┐
  │Keys                                                                                            │
  │On macOS, set Option as Meta key in your terminal (Terminal.app, iTerm2) so alt- keys arrive    │
  │                                                                                                │
- │j down         Next mail                        K              Mark and go up                   │
- │k up           Previous mail                    r              Reply to all                     │
- │ctrl-d         Half page down                   R              Reply to sender                  │
- │ctrl-u         Half page up                     F              Forward                          │
- │ctrl-j         Next message                     c              New mail                         │
- │ctrl-k         Previous message                 S              Skip the quoted text             │
- │enter          Open                             /              Search…                          │
- │space          Open / page down                 f              Filter…                          │
- │ctrl-f         Page down                        @              Accounts…                        │
- │ctrl-b         Page up                          l              Attachments…                     │
- │T              Unfold / fold all                ctrl-c         Copy the sender's address        │
- │h              Text / HTML                      v              View…                            │
- │m              Move to…                         alt-a          Mark all                         │
- │d              Done (archive)                   ;              Go to folder…                    │
- │u              Read / unread                    ?              Help                             │
- │U              Mark read                        z              Undo                             │
- │I              Flag                             q              Quit                             │
- │J              Mark and go down                 alt-r          Reload                           │
+ │ j down         Next mail                        K              Mark and go up                  │
+ │ k up           Previous mail                    r              Reply to all                    │
+ │ ctrl-d         Half page down                   R              Reply to sender                 │
+ │ ctrl-u         Half page up                     F              Forward                         │
+ │ ctrl-j         Next message                     c              New mail                        │
+ │ ctrl-k         Previous message                 S              Skip the quoted text            │
+ │ enter          Open                             /              Search…                         │
+ │ space          Open / page down                 f              Filter…                         │
+ │ ctrl-f         Page down                        @              Accounts…                       │
+ │ ctrl-b         Page up                          l              Attachments…                    │
+ │ T              Unfold / fold all                ctrl-c         Copy the sender's address       │
+ │ h              Text / HTML                      v              View…                           │
+ │ m              Move to…                         alt-a          Mark all                        │
+ │ d              Done (archive)                   ;              Go to folder…                   │
+ │ u              Read / unread                    ?              Help                            │
+ │ U              Mark read                        z              Undo                            │
+ │ I              Flag                             q              Quit                            │
+ │ J              Mark and go down                 alt-r          Reload                          │
  └────────────────────────────────────────────────────────────────────────────────────────────────┘
                                  │
                                  │
@@ -45,4 +45,4 @@ expression: out
                                  │
                                  │
                                  │
- ; Inbox                                                                                         ?
+ ; Inbox                                                                                          ?

@@ -1,0 +1,19 @@
+---
+source: crates/nm-tui/src/view.rs
+expression: out
+---
+ ● 07:30    Ali… À …│À propos du devis pour la rénovation
+   07:30    Ali… la…│Inbox
+ ● 07:30    Ali… Qu…│
+                    │Alice · Nov 26, 2026 · 07:30  Bonjour,…
+                    │Moi <alice@example.fr> · Nov 26, 2026 ·
+                    │07:30
+                    │To: me@example.com
+                    │Merci !
+                    │… quoted text (2 lines)
+                    │
+                    │
+                    │
+                    │
+                    │
+ Probable spoofing of very-long-sender-address@sub.exa… y/n

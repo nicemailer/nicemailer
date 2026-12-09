@@ -2,33 +2,63 @@
 //! Frame)` reads the state and writes the terminal, with no state of its own.
 //! Colors are the terminal's ANSI 16, plus bold, dim and reversed (section
 //! 3): nothing relies on color alone — the unread dot is `●`, the flag `⚑`,
-//! so a monochrome terminal stays usable.
+//! so a monochrome terminal (or `NO_COLOR=1`) stays usable.
 
-use nm_api::{FolderRole, MessageView, SegmentView, ThreadSummary};
+use std::sync::OnceLock;
+
+use nm_api::{AddressView, FolderRole, MessageView, SegmentView, ThreadSummary};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout as RLayout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::keymap;
 use crate::state::{Columns, Connection, Layout, ListRows, Overlay, Screen, State, StatusBar};
 use crate::strings;
-use crate::text::{format_date, format_date_time, pad, truncate, width};
+use crate::text::{
+    format_date_at, format_date_time, pad, sanitize_inline, sanitize_line, truncate, utc_offset,
+    width, wrap_ranges,
+};
 
 /// The accent color of marks (section 7.2): blue in ANSI 16.
 pub const ACCENT: Color = Color::Blue;
+
+/// Whether ANSI colors are enabled: disabled when `NO_COLOR` is set and
+/// non-empty (https://no-color.org/). Modifiers (`BOLD`, `DIM`, `REVERSED`)
+/// remain active so hierarchy stays legible.
+fn color_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("NO_COLOR").map(|v| v.is_empty()).unwrap_or(true))
+}
+
+/// Applies `color` as foreground unless `NO_COLOR` disables color output.
+fn fg(color: Color) -> Style {
+    if color_enabled() {
+        Style::default().fg(color)
+    } else {
+        Style::default()
+    }
+}
 
 pub fn view(state: &State, frame: &mut Frame) {
     let area = frame.area();
     if area.width < strings::MIN_WIDTH || area.height < strings::MIN_HEIGHT {
         // Nothing is lost: the state resumes when the terminal grows again
-        // (section 5.4).
+        // (section 5.4). Wrap the notice so even a very narrow terminal shows
+        // the full minimum dimensions.
+        let msg_h = area.height.min(3);
         let rows = RLayout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Min(0), Constraint::Length(1), Constraint::Min(0)])
+            .constraints([Constraint::Min(0), Constraint::Length(msg_h), Constraint::Min(0)])
             .split(area);
-        frame.render_widget(Paragraph::new(Line::from(strings::TOO_SMALL)).alignment(Alignment::Center), rows[1]);
+        frame.render_widget(
+            Paragraph::new(Line::from(strings::TOO_SMALL))
+                .alignment(Alignment::Center)
+                .wrap(Wrap { trim: true }),
+            rows[1],
+        );
         return;
     }
     match state.screen {
@@ -41,16 +71,23 @@ fn draw_connecting(state: &State, frame: &mut Frame, area: Rect) {
     let mut lines = vec![
         Line::from(Span::styled("NiceMailer", Style::default().add_modifier(Modifier::BOLD))),
         Line::from(""),
-        Line::from(state.connect_message.clone()),
-        Line::from(Span::styled(strings::RETRYING, Style::default().add_modifier(Modifier::DIM))),
-        Line::from(""),
-        Line::from(Span::styled(strings::QUIT_HINT, Style::default().add_modifier(Modifier::DIM))),
+        Line::from(sanitize_inline(&state.connect_message).into_owned()),
     ];
-    if state.connection == Connection::Lost {
-        lines.insert(2, Line::from(Span::styled(strings::CORE_UNREACHABLE, Style::default().fg(Color::Red))));
+    if state.connect_retriable {
+        lines.push(Line::from(Span::styled(strings::RETRYING, Style::default().add_modifier(Modifier::DIM))));
     }
-    let height = lines.len() as u16;
-    let block = Paragraph::new(lines).alignment(Alignment::Center);
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(strings::QUIT_HINT, Style::default().add_modifier(Modifier::DIM))));
+    if state.connection == Connection::Lost {
+        let banner = if state.connect_retriable {
+            strings::CORE_UNREACHABLE
+        } else {
+            strings::CORE_UNREACHABLE_FATAL
+        };
+        lines.insert(2, Line::from(Span::styled(banner, fg(Color::Red))));
+    }
+    let height = (lines.len().min(area.height as usize)) as u16;
+    let block = Paragraph::new(lines).alignment(Alignment::Center).wrap(Wrap { trim: true });
     let rows = RLayout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(0), Constraint::Length(height), Constraint::Min(0)])
@@ -103,52 +140,65 @@ fn app_rows(state: &State, area: Rect) -> AppRows {
     out
 }
 
-/// The columns of the main area (section 7.1): the folder column (`v3`),
-/// the list, the filet, the right pane (reader or reply). In `v1`, the list
-/// alone, or the right pane alone when a mail is open in the whole window.
+/// The columns of the main area (section 7.1): the folder column (`v3`) and
+/// its vertical rule, the list, the vertical rule, the right pane (reader or
+/// reply). In `v1`, the list takes the full width, or the right pane takes the
+/// full width when a mail or reply is open.
 struct MainColumns {
     folders: Option<Rect>,
+    folders_rule: Option<Rect>,
     list: Option<Rect>,
-    filet: Option<Rect>,
+    rule: Option<Rect>,
     right: Option<Rect>,
 }
 
 fn main_columns(state: &State, area: Rect) -> MainColumns {
-    let (folders, rest) = if state.layout.columns == Columns::Three {
+    let (folders, folders_rule, rest) = if state.layout.columns == Columns::Three {
         let cols = RLayout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(18), Constraint::Min(10)])
+            .constraints([Constraint::Length(18), Constraint::Length(1), Constraint::Min(10)])
             .split(area);
-        (Some(cols[0]), cols[1])
+        (Some(cols[0]), Some(cols[1]), cols[2])
     } else {
-        (None, area)
+        (None, None, area)
     };
-    let list_width = list_width(state.layout, rest.width);
     match state.layout.columns {
         Columns::One => {
             if state.reader.as_ref().map(|r| r.full).unwrap_or(false) || state.compose.is_some() {
-                MainColumns { folders, list: None, filet: None, right: Some(rest) }
+                MainColumns { folders, folders_rule, list: None, rule: None, right: Some(rest) }
             } else {
-                let cols = RLayout::default()
-                    .direction(Direction::Horizontal)
-                    .constraints([Constraint::Length(list_width), Constraint::Min(0)])
-                    .split(rest);
-                MainColumns { folders, list: Some(cols[0]), filet: None, right: None }
+                // One-column list mode gives the list the full window width (section 7.1).
+                MainColumns { folders, folders_rule, list: Some(rest), rule: None, right: None }
             }
         }
         Columns::Two | Columns::Three => {
+            let lw = list_width(state.layout, rest.width).min(rest.width.saturating_sub(2));
             let cols = RLayout::default()
                 .direction(Direction::Horizontal)
-                .constraints([Constraint::Length(list_width), Constraint::Length(1), Constraint::Min(1)])
+                .constraints([Constraint::Length(lw), Constraint::Length(1), Constraint::Min(1)])
                 .split(rest);
-            MainColumns { folders, list: Some(cols[0]), filet: Some(cols[1]), right: Some(cols[2]) }
+            MainColumns {
+                folders,
+                folders_rule,
+                list: Some(cols[0]),
+                rule: Some(cols[1]),
+                right: Some(cols[2]),
+            }
         }
     }
 }
 
-/// Where the reader is drawn in `area` (the whole screen), if it is.
+/// Where the reader is drawn in `area` (the whole screen), if it is and no
+/// modal overlay covers it. Returning `None` while an overlay is open stops
+/// post-frame OSC 8 hyperlink writes from overwriting menus/pickers or moving
+/// the terminal cursor away from an active input line.
 pub fn reader_area(state: &State, area: Rect) -> Option<Rect> {
-    if state.screen != Screen::App || state.compose.is_some() || area.width < strings::MIN_WIDTH || area.height < strings::MIN_HEIGHT {
+    if state.screen != Screen::App
+        || state.compose.is_some()
+        || state.overlay != Overlay::None
+        || area.width < strings::MIN_WIDTH
+        || area.height < strings::MIN_HEIGHT
+    {
         return None;
     }
     main_columns(state, app_rows(state, area).main).right
@@ -174,16 +224,40 @@ fn draw_app(state: &State, frame: &mut Frame, area: Rect) {
         draw_status_bar(state, frame, bar);
     }
     if let (Some(rect), Some(banner)) = (rows.banner, &state.banner) {
-        frame.render_widget(Paragraph::new(Line::from(Span::styled(banner.clone(), Style::default().fg(Color::Red)))), rect);
+        let clean = sanitize_inline(banner);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(truncate(&clean, rect.width as usize), fg(Color::Red)))),
+            rect,
+        );
     }
     draw_main(state, frame, rows.main);
     // The overlays (section 7.4): menu, picker, help.
     match &state.overlay {
-        Overlay::Menu { name, rows, selected } => draw_menu(state, frame, area, name, rows, *selected),
-        Overlay::Picker(p) => draw_picker(state, frame, area, p),
+        Overlay::Menu { name, rows: menu_rows, selected } => {
+            draw_menu(state, frame, area, rows.bar, name, menu_rows, *selected);
+        }
+        Overlay::Picker(p) => draw_picker(state, frame, area, rows.bar, p),
         Overlay::Help => draw_help(state, frame, area),
-        // A question is drawn in the status bar itself.
-        Overlay::Choice { .. } | Overlay::None => {}
+        // A question is drawn in the status bar itself (or at the bottom if hidden).
+        Overlay::Choice { .. } => {
+            if rows.bar.is_none() && area.height > 0 {
+                let fallback = Rect { x: area.x, y: area.y + area.height - 1, width: area.width, height: 1 };
+                draw_status_bar(state, frame, fallback);
+            }
+        }
+        Overlay::None => {}
+    }
+}
+
+/// Writes a 1-column vertical rule directly into the terminal buffer, avoiding
+/// allocating one `Paragraph` widget per row.
+fn draw_vrule(frame: &mut Frame, rect: Rect) {
+    let buf = frame.buffer_mut();
+    let style = Style::default().add_modifier(Modifier::DIM);
+    for y in rect.y..rect.y.saturating_add(rect.height) {
+        if let Some(cell) = buf.cell_mut((rect.x, y)) {
+            cell.set_symbol("│").set_style(style);
+        }
     }
 }
 
@@ -192,14 +266,14 @@ fn draw_main(state: &State, frame: &mut Frame, area: Rect) {
     if let Some(col) = cols.folders {
         draw_folder_column(state, frame, col);
     }
+    if let Some(rule) = cols.folders_rule {
+        draw_vrule(frame, rule);
+    }
     if let Some(list) = cols.list {
         draw_list(state, frame, list);
     }
-    if let Some(filet) = cols.filet {
-        // The vertical filet between the list and the reader.
-        for y in filet.y..filet.y + filet.height {
-            frame.render_widget(Paragraph::new("│"), Rect { x: filet.x, y, width: 1, height: 1 });
-        }
+    if let Some(rule) = cols.rule {
+        draw_vrule(frame, rule);
     }
     if let Some(right) = cols.right {
         draw_right_pane(state, frame, right);
@@ -223,89 +297,177 @@ fn key_for(state: &State, context: &str, action: &str) -> Option<String> {
     keymap::chain(context).iter().flat_map(|c| km.bindings(c)).find(|b| b.action == action).map(|b| b.key.to_canonical())
 }
 
+/// Horizontally scrolls a single-line editable text value so the cursor stays
+/// within `0..avail` columns. Returns `(visible_slice, visible_cursor_col)`.
+fn scroll_input(text: &str, cursor_col: usize, avail: usize) -> (String, usize) {
+    if avail == 0 {
+        return (String::new(), 0);
+    }
+    if width(text) < avail && cursor_col < avail {
+        return (text.to_string(), cursor_col);
+    }
+    // Keep cursor inside the viewport: when cursor reaches the right edge,
+    // scroll left so the cursor lands on the last visible column (`avail - 1`).
+    let target_start = if cursor_col >= avail {
+        cursor_col + 1 - avail
+    } else {
+        0
+    };
+    let mut col = 0usize;
+    let mut start_col = 0usize;
+    let mut started = false;
+    let mut visible = String::new();
+    let mut vis_w = 0usize;
+    for g in text.graphemes(true) {
+        let gw = width(g);
+        if !started {
+            if col >= target_start {
+                started = true;
+                start_col = col;
+            } else {
+                col += gw;
+                continue;
+            }
+        }
+        if vis_w + gw > avail {
+            break;
+        }
+        visible.push_str(g);
+        vis_w += gw;
+        col += gw;
+    }
+    if !started {
+        start_col = col;
+    }
+    let rel_cursor = cursor_col.saturating_sub(start_col).min(avail.saturating_sub(1));
+    (visible, rel_cursor)
+}
+
 /// The reply screen (section 8.5): the headers, the body, and the line of
 /// commands with the keys in effect (after translation and `keymap.toml`).
 fn draw_compose(state: &State, frame: &mut Frame, area: Rect) {
     use crate::compose::ComposeField as F;
     let Some(c) = &state.compose else { return };
     let w = area.width as usize;
+    let val_w = w.saturating_sub(9);
     let mut lines: Vec<Line> = Vec::new();
     let field_style = |f: F| {
         if c.field == f {
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+            fg(ACCENT).add_modifier(Modifier::BOLD)
         } else {
             Style::default().add_modifier(Modifier::DIM)
         }
     };
     let dim = Style::default().add_modifier(Modifier::DIM);
     let key_hint = |action: &str| key_for(state, "compose", action).map(|k| format!("   {k}")).unwrap_or_default();
-    let committed = |addrs: &[nm_api::AddressView]| -> String { addrs.iter().map(format_addr).collect::<Vec<_>>().join(", ") };
+    let committed = |addrs: &[AddressView]| -> String { addrs.iter().map(format_addr).collect::<Vec<_>>().join(", ") };
     // Where the cursor goes: (row, column) in the box.
     let mut cursor: Option<(usize, usize)> = None;
-    // The From line: the address and the account it is sent from.
-    let account = c.senders.iter().find(|s| s.addr == c.from.addr).map(|s| s.account.clone()).unwrap_or_default();
-    let from_label = if account.is_empty() { format_addr(&c.from) } else { format!("{} · {account}", format_addr(&c.from)) };
+    // The From line: the address and the account it is sent from. Subtract the
+    // hint width so the `compose.from` shortcut is never clipped.
+    let account = c
+        .senders
+        .iter()
+        .find(|s| s.addr == c.from.addr && s.account_id == c.from_account_id)
+        .map(|s| sanitize_inline(&s.account).into_owned())
+        .unwrap_or_default();
+    let from_label = if account.is_empty() {
+        format_addr(&c.from)
+    } else {
+        format!("{} · {account}", format_addr(&c.from))
+    };
+    let from_hint = key_hint("compose.from");
+    let from_budget = val_w.saturating_sub(width(&from_hint));
     lines.push(Line::from(vec![
-        Span::styled(pad("From", 8), field_style(F::From)),
-        Span::raw(format!(" {}", truncate(&from_label, w.saturating_sub(9)))),
-        Span::styled(key_hint("compose.from"), dim),
+        Span::styled(pad(strings::COMPOSE_FROM, 8), field_style(F::From)),
+        Span::raw(format!(" {}", truncate(&from_label, from_budget))),
+        Span::styled(from_hint, dim),
     ]));
     let mut address_line = |lines: &mut Vec<Line>, label: &str, f: F| {
-        let (addrs, text) = c.line(f);
+        let (addrs, raw_text) = c.line(f);
+        let text = sanitize_inline(raw_text);
         let done = committed(addrs);
-        let sep = if done.is_empty() || text.is_empty() && c.field != f { "" } else { ", " };
-        let shown = format!("{done}{sep}");
-        if c.field == f {
-            let before: String = text.chars().take(c.cursor).collect();
-            cursor = Some((lines.len(), 9 + width(&shown) + width(&before)));
-        }
-        lines.push(Line::from(vec![Span::styled(pad(label, 8), field_style(f)), Span::raw(format!(" {shown}{text}"))]));
+        let sep = if done.is_empty() || (text.is_empty() && c.field != f) { "" } else { ", " };
+        let full = format!("{done}{sep}{text}");
+        let shown = if c.field == f {
+            let prefix_w = width(&done) + width(sep);
+            let before: String = raw_text.chars().take(c.cursor).collect();
+            let cursor_col = prefix_w + width(&sanitize_inline(&before));
+            let (vis, rel) = scroll_input(&full, cursor_col, val_w);
+            cursor = Some((lines.len(), 9 + rel));
+            vis
+        } else {
+            truncate(&full, val_w)
+        };
+        lines.push(Line::from(vec![Span::styled(pad(label, 8), field_style(f)), Span::raw(format!(" {shown}"))]));
     };
-    address_line(&mut lines, "To", F::To);
-    address_line(&mut lines, "Cc", F::Cc);
+    address_line(&mut lines, strings::COMPOSE_TO, F::To);
+    address_line(&mut lines, strings::COMPOSE_CC, F::Cc);
     if c.show_bcc {
-        address_line(&mut lines, "Bcc", F::Bcc);
+        address_line(&mut lines, strings::COMPOSE_BCC, F::Bcc);
     }
-    if c.field == F::Subject {
+    let subj_clean = sanitize_inline(&c.subject);
+    let subj_shown = if c.field == F::Subject {
         let before: String = c.subject.chars().take(c.cursor).collect();
-        cursor = Some((lines.len(), 9 + width(&before)));
-    }
-    lines.push(Line::from(vec![Span::styled(pad("Subject", 8), field_style(F::Subject)), Span::raw(format!(" {}", c.subject))]));
-    let after = c.after_send.map(|a| a.as_str()).or(c.draft.after_send_target.map(|r| r.as_str())).unwrap_or("…");
+        let cursor_col = width(&sanitize_inline(&before));
+        let (vis, rel) = scroll_input(&subj_clean, cursor_col, val_w);
+        cursor = Some((lines.len(), 9 + rel));
+        vis
+    } else {
+        truncate(&subj_clean, val_w)
+    };
     lines.push(Line::from(vec![
-        Span::styled(pad("After", 8), field_style(F::After)),
-        Span::raw(format!(" {after}")),
-        Span::styled(key_hint("compose.file_and_send"), dim),
+        Span::styled(pad(strings::COMPOSE_SUBJECT, 8), field_style(F::Subject)),
+        Span::raw(format!(" {subj_shown}")),
     ]));
-    // The suggestions under the active address line.
+    let after = c.after_send.map(|a| a.as_str()).or(c.draft.after_send_target.map(|r| r.as_str())).unwrap_or("…");
+    let after_hint = key_hint("compose.file_and_send");
+    lines.push(Line::from(vec![
+        Span::styled(pad(strings::COMPOSE_AFTER, 8), field_style(F::After)),
+        Span::raw(format!(" {after}")),
+        Span::styled(after_hint, dim),
+    ]));
+    // The suggestions under the active address line (capped so the body and
+    // command bar always remain visible even on 15-row terminals).
     if c.sugg_field == Some(c.field) && !c.suggestions.is_empty() {
-        for (i, s) in c.suggestions.iter().enumerate() {
+        let max_sugg = (area.height as usize).saturating_sub(lines.len() + 4).min(5);
+        let first = scroll_window(c.sugg_selected, c.suggestions.len(), max_sugg);
+        for (i, s) in c.suggestions.iter().enumerate().skip(first).take(max_sugg) {
             let style = if i == c.sugg_selected { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
-            lines.push(Line::from(Span::styled(format!("    {}", format_addr(s)), style)));
+            lines.push(Line::from(Span::styled(format!("    {}", truncate(&format_addr(s), w.saturating_sub(4))), style)));
         }
     }
     lines.push(Line::from(Span::styled("─".repeat(w), dim)));
-    // The body, dimmed: it is edited in the editor.
+    // Compute body rows dynamically from the remaining screen height so the
+    // bottom separator and command bar are never pushed off-screen at 60×15.
+    let body_rows = (area.height as usize).saturating_sub(lines.len() + 2);
     let body_style = if c.field == F::Body { Style::default() } else { dim };
-    if c.body.is_empty() {
-        lines.push(Line::from(Span::styled("(body: e to edit in $EDITOR)", dim)));
-    } else {
-        for l in c.body.lines().take(area.height.saturating_sub(12) as usize) {
-            lines.push(Line::from(Span::styled(truncate(l, w), body_style)));
+    if body_rows > 0 {
+        if c.body.is_empty() {
+            lines.push(Line::from(Span::styled(truncate(strings::BODY_PLACEHOLDER, w), dim)));
+        } else {
+            for l in c.body.lines().take(body_rows) {
+                let clean = sanitize_line(l);
+                lines.push(Line::from(Span::styled(truncate(&clean, w), body_style)));
+            }
         }
     }
     lines.push(Line::from(Span::styled("─".repeat(w), dim)));
     // The commands, with the keys in effect.
     let mut commands = Vec::new();
-    for (action, label) in [("compose.send", "send"), ("compose.next_field", "next field"), ("compose.abandon", "discard")] {
+    for (action, label) in [
+        ("compose.send", strings::COMPOSE_SEND),
+        ("compose.next_field", strings::COMPOSE_NEXT_FIELD),
+        ("compose.abandon", strings::COMPOSE_DISCARD),
+    ] {
         if let Some(k) = key_for(state, "compose", action) {
             commands.push(format!("{k} {label}"));
         }
         if action == "compose.send" {
-            commands.push("e edit body".to_string());
+            commands.push(strings::COMPOSE_EDIT.to_string());
         }
     }
-    commands.push("esc keep".to_string());
+    commands.push(strings::COMPOSE_KEEP.to_string());
     lines.push(Line::from(Span::styled(truncate(&commands.join(" · "), w), Style::default().add_modifier(Modifier::BOLD))));
     // Each line on one row (cut, not wrapped), so the cursor lands where
     // the text is.
@@ -313,7 +475,9 @@ fn draw_compose(state: &State, frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(lines), area);
     if let Some((row, col)) = cursor {
         if col < w && row < area.height as usize && state.overlay == Overlay::None {
-            frame.set_cursor_position((area.x + col as u16, area.y + row as u16));
+            let x = area.x.saturating_add(col.min(u16::MAX as usize) as u16);
+            let y = area.y.saturating_add(row.min(u16::MAX as usize) as u16);
+            frame.set_cursor_position((x, y));
         }
     }
 }
@@ -338,11 +502,25 @@ fn cut_line(line: Line<'static>, width: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-/// `Name <addr>` for an address chip, `addr` alone when it has no name.
-fn format_addr(a: &nm_api::AddressView) -> String {
+/// Display width of a `Line` in terminal columns.
+fn line_width(line: &Line<'_>) -> usize {
+    line.spans.iter().map(|s| width(s.content.as_ref())).sum()
+}
+
+/// `Name <addr>` for an address chip, `addr` alone when it has no name, with
+/// control characters stripped.
+fn format_addr(a: &AddressView) -> String {
+    let addr = sanitize_inline(&a.addr);
     match &a.name {
-        Some(n) => format!("{n} <{}>", a.addr),
-        None => a.addr.clone(),
+        Some(n) => {
+            let name = sanitize_inline(n);
+            if name.is_empty() || name.eq_ignore_ascii_case(&addr) {
+                addr.into_owned()
+            } else {
+                format!("{name} <{addr}>")
+            }
+        }
+        None => addr.into_owned(),
     }
 }
 
@@ -355,128 +533,245 @@ fn list_width(layout: Layout, total: u16) -> u16 {
     }
 }
 
+/// Index of the first item visible in a scrolled viewport of `visible` rows.
+fn scroll_window(selected: usize, len: usize, visible: usize) -> usize {
+    if visible == 0 || len <= visible {
+        return 0;
+    }
+    let selected = selected.min(len.saturating_sub(1));
+    if selected >= visible {
+        (selected + 1 - visible).min(len.saturating_sub(visible))
+    } else {
+        0
+    }
+}
+
 /// The folder column of `v3`: the folders of the current view, with their
-/// unread counts; the current one is highlighted.
+/// unread counts; the current one (by folder id or by role in `Scope::All`)
+/// is highlighted and scrolled into view.
 fn draw_folder_column(state: &State, frame: &mut Frame, area: Rect) {
-    let mut lines = vec![Line::from(Span::styled(state.view_title(), Style::default().add_modifier(Modifier::BOLD)))];
-    for folder in state.menu_folders() {
-        let current = match &state.scope {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let w = area.width as usize;
+    let view_title = state.view_title();
+    let title = sanitize_inline(&view_title);
+    let mut lines = vec![Line::from(Span::styled(truncate(&title, w), Style::default().add_modifier(Modifier::BOLD)))];
+    let folders = state.menu_folders();
+    let is_current = |folder: &nm_api::FolderView| -> bool {
+        match &state.scope {
             Some(crate::state::Scope::Folder { id }) => *id == folder.id,
+            Some(crate::state::Scope::All { role }) => folder.role == Some(*role),
             _ => false,
-        };
+        }
+    };
+    let active_idx = folders.iter().position(is_current).unwrap_or(0);
+    let visible = (area.height as usize).saturating_sub(1);
+    let first = scroll_window(active_idx, folders.len(), visible);
+    for folder in folders.iter().skip(first).take(visible) {
+        let current = is_current(folder);
         let unread = if folder.unread_count > 0 { format!(" ({})", folder.unread_count) } else { String::new() };
+        let name_budget = w.saturating_sub(1 + width(&unread));
+        let name = sanitize_inline(&folder.name);
+        let label = format!(" {}{}", truncate(&name, name_budget), unread);
         let style = if current { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
-        lines.push(Line::from(Span::styled(format!(" {}{}", folder.name, unread), style)));
+        lines.push(Line::from(Span::styled(pad(&label, w), style)));
     }
     frame.render_widget(Paragraph::new(lines), area);
 }
 
 /// One row of the list, one line (section 7.2): fixed columns for the icons,
 /// so the rows line up like the app's `RowLayout`.
-fn row_line(state: &State, row: &ThreadSummary, selected: bool, w: usize) -> Line<'static> {
-    let mut style = Style::default();
-    if selected {
-        style = style.add_modifier(Modifier::REVERSED);
-    }
+fn row_line(
+    state: &State,
+    row: &ThreadSummary,
+    selected: bool,
+    w: usize,
+    now_ts: i64,
+    now_offset: i64,
+    show_kind: bool,
+    is_mixed: bool,
+) -> Line<'static> {
+    let base = if selected { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
     let unread = row.unread_count > 0;
-    let dot = if unread { Span::styled("●", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)) } else { Span::raw(" ") };
-    // The mark, in the margin (section 7.2).
-    let mark = if state.marks.contains(&row.id) { Span::styled("▌", Style::default().fg(ACCENT)) } else { Span::raw(" ") };
-    // In Quarantine: silhouette or gear, by `correspondent_kind` (ui.md).
-    let kind_icon = match row.correspondent_kind {
-        Some(nm_api::SenderKind::Robot) => "⚙",
-        Some(nm_api::SenderKind::Person) => "👤",
-        None => " ",
-    };
-    let date = format_date(row.date_last_received, now());
-    let who = if row.last_is_mine {
-        format!("→ {}", row.correspondent.clone().unwrap_or_default())
+    let text_style = if unread { base.add_modifier(Modifier::BOLD) } else { base };
+    let dim_style = base.add_modifier(Modifier::DIM);
+    let dot = if unread {
+        Span::styled("●", fg(Color::Yellow).add_modifier(Modifier::BOLD).patch(base))
     } else {
-        row.correspondent.clone().unwrap_or_default()
+        Span::styled(" ", base)
     };
-    let clip = if row.has_attachments { "📎" } else { " " };
-    let tags = if row.tags.is_empty() { String::new() } else { format!(" [{}]", row.tags.join(", ")) };
-    let subject = format!("{}{}", row.subject, tags);
-    // The trailing columns (clip, count, flag) are dropped on a narrow list,
-    // where they would eat the subject.
+    // The mark, in the margin (section 7.2).
+    let mark = if state.marks.contains(&row.id) {
+        Span::styled("▌", fg(ACCENT).patch(base))
+    } else {
+        Span::styled(" ", base)
+    };
+    let date = format_date_at(row.date_last_received, now_ts, utc_offset(row.date_last_received), now_offset);
+    let correspondent = sanitize_inline(row.correspondent.as_deref().unwrap_or("")).into_owned();
+    let tags = if row.tags.is_empty() {
+        String::new()
+    } else {
+        let joined: Vec<String> = row.tags.iter().map(|t| sanitize_inline(t).into_owned()).collect();
+        format!(" [{}]", joined.join(", "))
+    };
+    let subject = format!("{}{}", sanitize_inline(&row.subject), tags);
+    // The trailing columns (clip, folder in mixed views, count, flag) are
+    // dropped on a narrow list, where they would eat the subject.
     let show_clip = w >= 30;
+    let show_folder = is_mixed && w >= 54;
     let show_count = w >= 38;
     let show_flag = w >= 42;
-    let mut fixed = 1 + 1 + 2 + 8 + 1; // mark, dot, space+icon, date, space
-    if show_clip { fixed += 2; }
-    if show_count { fixed += 4; }
-    if show_flag { fixed += 2; }
-    let remaining = w.saturating_sub(fixed);
-    let who_w = (remaining / 3).max(4);
-    let subj_w = remaining.saturating_sub(who_w + 1);
-    let mut spans = vec![
-        mark,
-        dot,
-        Span::raw(" "),
-        Span::raw(kind_icon),
-        Span::styled(pad(&date, 8), Style::default().add_modifier(Modifier::DIM)),
-        Span::raw(" "),
-        Span::styled(pad(&truncate(&who, who_w), who_w), style),
-        Span::raw(" "),
-    ];
-    if show_clip {
-        spans.push(Span::raw(clip));
-        spans.push(Span::raw(" "));
+    let mut fixed = 1 + 1 + 1 + 8 + 1; // mark, dot, space, date(8), space
+    if show_kind {
+        fixed += 3; // 2-col icon + space
     }
-    spans.push(Span::styled(truncate(&subject, subj_w), style));
+    if show_clip {
+        fixed += 3; // 2-col clip ("📎" or "  ") + space
+    }
+    if show_folder {
+        fixed += 9; // space + 8-col folder
+    }
     if show_count {
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(format!("{:>3}", row.message_count), Style::default().add_modifier(Modifier::DIM)));
+        fixed += 4; // space + 3-col count
     }
     if show_flag {
-        spans.push(Span::raw(" "));
-        spans.push(if row.is_flagged { Span::styled("⚑", Style::default().fg(Color::LightRed)) } else { Span::raw(" ") });
+        fixed += 2; // space + 1-col flag
     }
-    Line::from(spans)
+    let remaining = w.saturating_sub(fixed);
+    let who_w = (remaining / 3).max(4).min(remaining);
+    let subj_w = remaining.saturating_sub(who_w + 1);
+    let mut spans = vec![mark, dot, Span::styled(" ", base)];
+    if show_kind {
+        // In Quarantine: silhouette or gear, by `correspondent_kind` (ui.md),
+        // padded to a uniform 2-column slot so columns stay aligned.
+        let icon = match row.correspondent_kind {
+            Some(nm_api::SenderKind::Robot) => "⚙",
+            Some(nm_api::SenderKind::Person) => "👤",
+            None => "",
+        };
+        spans.push(Span::styled(pad(icon, 2), base));
+        spans.push(Span::styled(" ", base));
+    }
+    spans.push(Span::styled(pad(&date, 8), dim_style));
+    spans.push(Span::styled(" ", base));
+    if row.last_is_mine && who_w >= 2 {
+        spans.push(Span::styled("→ ", dim_style));
+        spans.push(Span::styled(pad(&correspondent, who_w - 2), text_style));
+    } else if row.last_is_mine {
+        spans.push(Span::styled(pad(&format!("→ {correspondent}"), who_w), text_style));
+    } else {
+        spans.push(Span::styled(pad(&correspondent, who_w), text_style));
+    }
+    spans.push(Span::styled(" ", base));
+    if show_clip {
+        let clip = if row.has_attachments { pad("📎", 2) } else { "  ".to_string() };
+        spans.push(Span::styled(clip, base));
+        spans.push(Span::styled(" ", base));
+    }
+    spans.push(Span::styled(pad(&subject, subj_w), text_style));
+    if show_folder {
+        let folder = state.folder(row.folder_id).map(|f| sanitize_inline(&f.name).into_owned()).unwrap_or_default();
+        spans.push(Span::styled(" ", base));
+        spans.push(Span::styled(pad(&folder, 8), dim_style));
+    }
+    if show_count {
+        spans.push(Span::styled(" ", base));
+        spans.push(Span::styled(format!("{:>3}", row.message_count), dim_style));
+    }
+    if show_flag {
+        spans.push(Span::styled(" ", base));
+        spans.push(if row.is_flagged {
+            Span::styled("⚑", fg(Color::LightRed).patch(base))
+        } else {
+            Span::styled(" ", base)
+        });
+    }
+    cut_line(Line::from(spans), w)
 }
 
 /// One row of the list, three lines (section 7.1): person and date; subject,
 /// folder, count; the beginning of the latest message, dimmed.
-fn row_lines3(state: &State, row: &ThreadSummary, selected: bool, w: usize) -> Vec<Line<'static>> {
-    let style = if selected { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
+fn row_lines3(
+    state: &State,
+    row: &ThreadSummary,
+    selected: bool,
+    w: usize,
+    now_ts: i64,
+    now_offset: i64,
+) -> Vec<Line<'static>> {
+    let base = if selected { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
     let unread = row.unread_count > 0;
-    let dot = if unread { Span::styled("●", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)) } else { Span::raw(" ") };
-    let who = if row.last_is_mine {
-        format!("→ {}", row.correspondent.clone().unwrap_or_default())
+    let text_style = if unread { base.add_modifier(Modifier::BOLD) } else { base };
+    let dim_style = base.add_modifier(Modifier::DIM);
+    let dot = if unread {
+        Span::styled("●", fg(Color::Yellow).add_modifier(Modifier::BOLD).patch(base))
     } else {
-        row.correspondent.clone().unwrap_or_default()
+        Span::styled(" ", base)
     };
-    let date = format_date(row.date_last_received, now());
-    let clip = if row.has_attachments { "📎" } else { "" };
-    let flag = if row.is_flagged { "⚑" } else { "" };
-    let tags = if row.tags.is_empty() { String::new() } else { format!(" [{}]", row.tags.join(", ")) };
-    let folder = state.folder(row.folder_id).map(|f| f.name.clone()).unwrap_or_default();
-    let mark = if state.marks.contains(&row.id) { Span::styled("▌", Style::default().fg(ACCENT)) } else { Span::raw(" ") };
-    let line1 = Line::from(vec![
-        mark,
-        dot,
-        Span::raw(" "),
-        Span::styled(truncate(&who, w.saturating_sub(12)), style),
-        Span::raw(" "),
-        Span::raw(clip),
-        Span::raw(flag),
-        Span::raw(" "),
-        Span::styled(format!("{:>8}", date), Style::default().add_modifier(Modifier::DIM)),
-    ]);
-    let line2 = Line::from(vec![
-        Span::raw(" "),
-        Span::styled(truncate(&format!("{}{}", row.subject, tags), w.saturating_sub(12)), style),
-        Span::raw(" "),
-        Span::styled(truncate(&folder, 8), Style::default().add_modifier(Modifier::DIM)),
-        Span::raw(" "),
-        Span::styled(format!("{:>3}", row.message_count), Style::default().add_modifier(Modifier::DIM)),
-    ]);
-    let snippet = row.snippet.clone().unwrap_or_default().replace('\n', " ");
-    let line3 = Line::from(vec![
-        Span::raw(" "),
-        Span::styled(truncate(&snippet, w.saturating_sub(1)), Style::default().add_modifier(Modifier::DIM)),
-    ]);
-    vec![line1, line2, line3]
+    let mark = if state.marks.contains(&row.id) {
+        Span::styled("▌", fg(ACCENT).patch(base))
+    } else {
+        Span::styled(" ", base)
+    };
+    let correspondent = sanitize_inline(row.correspondent.as_deref().unwrap_or("")).into_owned();
+    let date = format_date_at(row.date_last_received, now_ts, utc_offset(row.date_last_received), now_offset);
+    let clip_w = if row.has_attachments { 2 } else { 0 };
+    let flag_w = if row.is_flagged { 1 } else { 0 };
+    let icons_w = clip_w + flag_w;
+    // Line 1: mark(1) + dot(1) + " "(1) + who + " "(1) + icons + (space if icons) + date(8)
+    let trailing1 = 1 + icons_w + usize::from(icons_w > 0) + 8;
+    let who_w = w.saturating_sub(3 + trailing1);
+    let mut l1 = vec![mark, dot, Span::styled(" ", base)];
+    if row.last_is_mine && who_w >= 2 {
+        l1.push(Span::styled("→ ", dim_style));
+        l1.push(Span::styled(pad(&correspondent, who_w - 2), text_style));
+    } else {
+        let who = if row.last_is_mine { format!("→ {correspondent}") } else { correspondent };
+        l1.push(Span::styled(pad(&who, who_w), text_style));
+    }
+    l1.push(Span::styled(" ", base));
+    if row.has_attachments {
+        l1.push(Span::styled(pad("📎", 2), base));
+    }
+    if row.is_flagged {
+        l1.push(Span::styled("⚑", fg(Color::LightRed).patch(base)));
+    }
+    if icons_w > 0 {
+        l1.push(Span::styled(" ", base));
+    }
+    l1.push(Span::styled(format!("{:>8}", date), dim_style));
+
+    // Line 2: " "(1) + subject + " "(1) + folder(<=8) + " "(1) + count(3)
+    let tags = if row.tags.is_empty() {
+        String::new()
+    } else {
+        let joined: Vec<String> = row.tags.iter().map(|t| sanitize_inline(t).into_owned()).collect();
+        format!(" [{}]", joined.join(", "))
+    };
+    let subject = format!("{}{}", sanitize_inline(&row.subject), tags);
+    let folder = state.folder(row.folder_id).map(|f| sanitize_inline(&f.name).into_owned()).unwrap_or_default();
+    let folder_shown = truncate(&folder, 8);
+    let folder_w = width(&folder_shown);
+    let subj_w = w.saturating_sub(1 + 1 + folder_w + usize::from(folder_w > 0) + 3);
+    let mut l2 = vec![
+        Span::styled(" ", base),
+        Span::styled(pad(&subject, subj_w), text_style),
+        Span::styled(" ", base),
+    ];
+    if folder_w > 0 {
+        l2.push(Span::styled(folder_shown, dim_style));
+        l2.push(Span::styled(" ", base));
+    }
+    l2.push(Span::styled(format!("{:>3}", row.message_count), dim_style));
+
+    // Line 3: dimmed snippet.
+    let snippet = sanitize_inline(row.snippet.as_deref().unwrap_or("")).into_owned();
+    let l3 = vec![
+        Span::styled(" ", base),
+        Span::styled(pad(&snippet, w.saturating_sub(1)), dim_style),
+    ];
+    vec![cut_line(Line::from(l1), w), cut_line(Line::from(l2), w), cut_line(Line::from(l3), w)]
 }
 
 fn draw_list(state: &State, frame: &mut Frame, area: Rect) {
@@ -485,17 +780,45 @@ fn draw_list(state: &State, frame: &mut Frame, area: Rect) {
         ListRows::Three => 3,
     };
     let height = (area.height as usize) / row_height;
+    if height == 0 || area.width == 0 {
+        return;
+    }
     let mut lines: Vec<Line> = Vec::new();
     if state.list.items.is_empty() {
-        let loading = if state.pending.values().any(|p| matches!(p, crate::state::Pending::List { .. })) { "Loading…" } else { "No mail" };
+        let loading = if state.pending.values().any(|p| matches!(p, crate::state::Pending::List { .. })) {
+            strings::LOADING
+        } else {
+            strings::NO_MAIL
+        };
         lines.push(Line::from(Span::styled(loading, Style::default().add_modifier(Modifier::DIM))));
-    }
-    // Keep the selection visible.
-    let first = if state.list.selected >= height { state.list.selected + 1 - height } else { 0 };
-    for (i, row) in state.list.items.iter().enumerate().skip(first).take(height) {
-        match state.layout.list_rows {
-            ListRows::One => lines.push(row_line(state, row, i == state.list.selected, area.width as usize)),
-            ListRows::Three => lines.extend(row_lines3(state, row, i == state.list.selected, area.width as usize)),
+    } else {
+        let now_ts = now();
+        let now_offset = utc_offset(now_ts);
+        let show_kind = state.scope_role() == Some(FolderRole::Quarantine)
+            || state.list.items.iter().any(|r| r.correspondent_kind.is_some());
+        let is_mixed = matches!(state.scope, Some(crate::state::Scope::Virtual { .. })) || state.list.query.is_some();
+        let first = scroll_window(state.list.selected, state.list.items.len(), height);
+        for (i, row) in state.list.items.iter().enumerate().skip(first).take(height) {
+            match state.layout.list_rows {
+                ListRows::One => lines.push(row_line(
+                    state,
+                    row,
+                    i == state.list.selected,
+                    area.width as usize,
+                    now_ts,
+                    now_offset,
+                    show_kind,
+                    is_mixed,
+                )),
+                ListRows::Three => lines.extend(row_lines3(
+                    state,
+                    row,
+                    i == state.list.selected,
+                    area.width as usize,
+                    now_ts,
+                    now_offset,
+                )),
+            }
         }
     }
     frame.render_widget(Paragraph::new(lines), area);
@@ -527,27 +850,39 @@ pub fn reader_layout(state: &State, width: u16) -> ReaderLayout {
     let Some(reader) = &state.reader else { return out };
     let push = |out: &mut ReaderLayout, line: Line<'static>| out.lines.extend(wrap(line, width));
     let Some(thread) = &reader.thread else {
-        push(&mut out, Line::from(Span::styled("Loading…", Style::default().add_modifier(Modifier::DIM))));
+        push(&mut out, Line::from(Span::styled(strings::LOADING, Style::default().add_modifier(Modifier::DIM))));
         return out;
     };
     // The header: subject, folder (and account in the view of all
     // accounts), tags (read-only, section 4).
-    push(&mut out, Line::from(Span::styled(thread.subject.clone(), Style::default().add_modifier(Modifier::BOLD))));
-    let folder = state.folder(thread.messages.first().map(|m| m.folder_id).unwrap_or(0));
-    let mut where_ = folder.map(|f| f.name.clone()).unwrap_or_default();
+    push(&mut out, Line::from(Span::styled(sanitize_inline(&thread.subject).into_owned(), Style::default().add_modifier(Modifier::BOLD))));
+    // Resolve the thread's folder from the selected list summary first, then
+    // the latest message (not the oldest, which may live in Sent or another
+    // folder).
+    let folder_id = state
+        .list
+        .items
+        .get(state.list.selected)
+        .filter(|t| t.id == thread.id)
+        .map(|t| t.folder_id)
+        .or_else(|| thread.messages.last().map(|m| m.folder_id))
+        .unwrap_or(0);
+    let folder = state.folder(folder_id);
+    let mut where_ = folder.map(|f| sanitize_inline(&f.name).into_owned()).unwrap_or_default();
     if matches!(state.scope, Some(crate::state::Scope::All { .. }) | Some(crate::state::Scope::Virtual { .. })) && state.accounts.len() > 1 {
         if let Some(f) = folder {
-            where_ = format!("{} · {}", where_, f.account_name);
+            where_ = format!("{} · {}", where_, sanitize_inline(&f.account_name));
         }
     }
     let mut header = vec![Span::styled(where_, Style::default().add_modifier(Modifier::DIM))];
     if !thread.tags.is_empty() {
-        header.push(Span::styled(format!("  [{}]", thread.tags.join(", ")), Style::default().add_modifier(Modifier::DIM)));
+        let clean_tags: Vec<String> = thread.tags.iter().map(|t| sanitize_inline(t).into_owned()).collect();
+        header.push(Span::styled(format!("  [{}]", clean_tags.join(", ")), Style::default().add_modifier(Modifier::DIM)));
     }
     push(&mut out, Line::from(header));
     // The spoofing warning under the header (section 7.3).
     if thread.messages.iter().any(|m| m.auth_result == "fail") {
-        push(&mut out, Line::from(Span::styled(strings::AUTH_SUSPECT, Style::default().fg(Color::Red))));
+        push(&mut out, Line::from(Span::styled(strings::AUTH_SUSPECT, fg(Color::Red))));
     }
     push(&mut out, Line::from(""));
     for (i, message) in thread.messages.iter().enumerate() {
@@ -555,10 +890,16 @@ pub fn reader_layout(state: &State, width: u16) -> ReaderLayout {
         let expanded = reader.all_unfolded || message.expanded || reader.unfolded.contains(&message.id);
         let cursor = i == reader.cursor;
         if !expanded {
-            push(&mut out, folded_line(message, cursor, width));
+            // Folded messages always occupy a single line (section 7.3).
+            out.lines.push(folded_line(message, cursor, width));
             continue;
         }
         push(&mut out, message_head(message, cursor));
+        if message.show_recipients {
+            if let Some(recips) = recipients_line(message) {
+                push(&mut out, recips);
+            }
+        }
         if message.body_text.is_none() {
             push(&mut out, Line::from(Span::styled(strings::DOWNLOADING, Style::default().add_modifier(Modifier::DIM))));
         } else if message.segments.is_empty() {
@@ -580,10 +921,11 @@ pub fn reader_layout(state: &State, width: u16) -> ReaderLayout {
         }
         // The attachments, one line each (section 7.3).
         for att in &message.attachments {
+            let name = att.filename.as_deref().map(|f| sanitize_inline(f).into_owned()).unwrap_or_else(|| "attachment".into());
             push(
                 &mut out,
                 Line::from(Span::styled(
-                    format!("📎 {} ({})", att.filename.clone().unwrap_or_else(|| "attachment".into()), human_size(att.size)),
+                    format!("📎 {} ({})", name, human_size(att.size)),
                     Style::default().add_modifier(Modifier::DIM),
                 )),
             );
@@ -593,32 +935,48 @@ pub fn reader_layout(state: &State, width: u16) -> ReaderLayout {
     out
 }
 
-/// Wraps a line at word boundaries to `width` columns, keeping the style of
-/// each piece (`text::wrap_line` on the text, then the styles laid back on
-/// the characters). A width of `u16::MAX` leaves the line whole.
+/// Wraps a line at word boundaries to `width` columns in a single O(N) pass,
+/// preserving the style of every span across line breaks. A width of
+/// `u16::MAX` leaves the line whole.
 pub fn wrap(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
-    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    let mut text = String::new();
+    let mut span_bounds: Vec<(usize, usize, Style)> = Vec::with_capacity(line.spans.len());
+    for span in &line.spans {
+        let start = text.len();
+        text.push_str(span.content.as_ref());
+        let end = text.len();
+        if end > start {
+            span_bounds.push((start, end, span.style));
+        }
+    }
     if width == 0 || width >= u16::MAX as usize || crate::text::width(&text) <= width {
         return vec![line];
     }
-    // The style of each character of the line.
-    let styles: Vec<Style> = line.spans.iter().flat_map(|s| std::iter::repeat(s.style).take(s.content.chars().count())).collect();
-    let mut out = Vec::new();
-    let mut index = 0; // in characters of `text`
-    for piece in crate::text::wrap_line(&text, width) {
-        // Skip the space the wrap consumed between two pieces.
-        let chars: Vec<char> = text.chars().collect();
-        while index < chars.len() && !piece.starts_with(chars[index]) && chars[index] == ' ' {
-            index += 1;
+    let ranges = wrap_ranges(&text, width);
+    let mut out = Vec::with_capacity(ranges.len());
+    let mut span_idx = 0usize;
+    for (r_start, r_end) in ranges {
+        if r_start >= r_end {
+            out.push(Line::from(""));
+            continue;
+        }
+        while span_idx < span_bounds.len() && span_bounds[span_idx].1 <= r_start {
+            span_idx += 1;
         }
         let mut spans: Vec<Span<'static>> = Vec::new();
-        for ch in piece.chars() {
-            let style = styles.get(index).copied().unwrap_or_default();
-            match spans.last_mut() {
-                Some(last) if last.style == style => last.content.to_mut().push(ch),
-                _ => spans.push(Span::styled(ch.to_string(), style)),
+        let mut j = span_idx;
+        while j < span_bounds.len() && span_bounds[j].0 < r_end {
+            let (s_start, s_end, style) = span_bounds[j];
+            let lo = s_start.max(r_start);
+            let hi = s_end.min(r_end);
+            if lo < hi {
+                let piece = &text[lo..hi];
+                match spans.last_mut() {
+                    Some(last) if last.style == style => last.content.to_mut().push_str(piece),
+                    _ => spans.push(Span::styled(piece.to_string(), style)),
+                }
             }
-            index += 1;
+            j += 1;
         }
         out.push(Line::from(spans));
     }
@@ -626,35 +984,76 @@ pub fn wrap(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
 }
 
 fn folded_line(message: &MessageView, cursor: bool, width: usize) -> Line<'static> {
-    let author = message.from_name.clone().or(message.from_addr.clone()).unwrap_or_default();
+    let author = sanitize_inline(
+        message.from_name.as_deref().or(message.from_addr.as_deref()).unwrap_or(""),
+    );
     let date = message.date_sent.map(format_date_time).unwrap_or_default();
     let head = format!("{author} · {date}");
-    // One line: the beginning of the text, cut to what is left.
-    let left = width.saturating_sub(width_of(&head) + 2).min(200);
-    let snippet = truncate(&first_text(message), left);
     let mut style = Style::default().add_modifier(Modifier::DIM);
     if cursor {
         style = style.add_modifier(Modifier::REVERSED);
     }
-    Line::from(vec![Span::styled(head, style), Span::styled(format!("  {snippet}"), style)])
+    let raw_snippet = first_text(message);
+    let snippet_budget = width.saturating_sub(width_of(&head) + 2).min(200);
+    let line = if raw_snippet.is_empty() || snippet_budget == 0 {
+        Line::from(Span::styled(head, style))
+    } else {
+        let snippet = truncate(&raw_snippet, snippet_budget);
+        Line::from(vec![Span::styled(head, style), Span::styled(format!("  {snippet}"), style)])
+    };
+    if width < u16::MAX as usize {
+        cut_line(line, width)
+    } else {
+        line
+    }
 }
 
 fn width_of(text: &str) -> usize {
     width(text)
 }
 
-/// The first line of an unfolded message: its author and date.
+/// The first line of an unfolded message: author (`Name <addr>` when both are
+/// present and differ) and date.
 fn message_head(message: &MessageView, cursor: bool) -> Line<'static> {
-    let head = format!(
-        "{} · {}",
-        message.from_name.clone().or(message.from_addr.clone()).unwrap_or_default(),
-        message.date_sent.map(format_date_time).unwrap_or_default()
-    );
+    let author = match (&message.from_name, &message.from_addr) {
+        (Some(name), Some(addr)) => {
+            let name = sanitize_inline(name);
+            let addr = sanitize_inline(addr);
+            if name.is_empty() || name.eq_ignore_ascii_case(&addr) {
+                addr.into_owned()
+            } else {
+                format!("{name} <{addr}>")
+            }
+        }
+        (Some(name), None) => sanitize_inline(name).into_owned(),
+        (None, Some(addr)) => sanitize_inline(addr).into_owned(),
+        (None, None) => String::new(),
+    };
+    let head = format!("{} · {}", author, message.date_sent.map(format_date_time).unwrap_or_default());
     let mut head_style = Style::default().add_modifier(Modifier::BOLD);
     if cursor {
         head_style = head_style.add_modifier(Modifier::REVERSED);
     }
     Line::from(Span::styled(head, head_style))
+}
+
+/// Optional dimmed `To:` / `Cc:` line shown when `MessageView::show_recipients`
+/// is true.
+fn recipients_line(message: &MessageView) -> Option<Line<'static>> {
+    let mut parts = Vec::new();
+    if !message.to.is_empty() {
+        let list: Vec<String> = message.to.iter().map(format_addr).collect();
+        parts.push(format!("To: {}", list.join(", ")));
+    }
+    if !message.cc.is_empty() {
+        let list: Vec<String> = message.cc.iter().map(format_addr).collect();
+        parts.push(format!("Cc: {}", list.join(", ")));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(Line::from(Span::styled(parts.join(" · "), Style::default().add_modifier(Modifier::DIM))))
+    }
 }
 
 /// The lines of a segment: a hidden one folded to its mention, unless `T`
@@ -666,17 +1065,22 @@ fn segment_lines(segment: &SegmentView, show_hidden: bool) -> Vec<Line<'static>>
     }
     let style = if segment.kind == "text" { Style::default() } else { Style::default().add_modifier(Modifier::DIM) };
     let prefix = if segment.depth > 0 { "│ ".repeat(segment.depth as usize) } else { String::new() };
-    segment.text.lines().map(|l| Line::from(Span::styled(format!("{prefix}{l}"), style))).collect()
+    segment
+        .text
+        .lines()
+        .map(|l| Line::from(Span::styled(format!("{prefix}{}", sanitize_line(l)), style)))
+        .collect()
 }
 
 fn first_text(message: &MessageView) -> String {
-    message
+    let raw = message
         .segments
         .iter()
         .find(|s| s.kind == "text" && !s.hidden)
-        .map(|s| s.text.replace('\n', " "))
-        .or_else(|| message.body_text.clone().map(|t| t.replace('\n', " ")))
-        .unwrap_or_default()
+        .map(|s| s.text.as_str())
+        .or(message.body_text.as_deref())
+        .unwrap_or("");
+    sanitize_inline(raw).trim().to_string()
 }
 
 fn human_size(size: i64) -> String {
@@ -685,7 +1089,7 @@ fn human_size(size: i64) -> String {
 
 fn draw_reader(state: &State, frame: &mut Frame, area: Rect) {
     let layout = reader_layout(state, area.width);
-    let scroll = (state.reader.as_ref().map(|r| r.scroll).unwrap_or(0) as usize).min(layout.lines.len().saturating_sub(1));
+    let scroll = state.reader.as_ref().map(|r| r.scroll).unwrap_or(0).min(layout.lines.len().saturating_sub(1));
     let visible: Vec<Line> = layout.lines.into_iter().skip(scroll).take(area.height as usize).collect();
     // Already wrapped to the width: no second wrapping.
     frame.render_widget(Paragraph::new(visible), area);
@@ -694,17 +1098,32 @@ fn draw_reader(state: &State, frame: &mut Frame, area: Rect) {
 /// The OSC 8 hyperlinks of the links shown in the reader (section 7.3): for
 /// each `http://` or `https://` address drawn whole on one row of `area`,
 /// the sequences that write it again over itself as a link. Written after
-/// the frame; a terminal that does not know OSC 8 ignores the sequence and
-/// shows the same text. An address that reaches the right edge may go on
-/// the next row: it is left plain rather than linked half.
+/// the frame wrapped in save/restore cursor (`\x1b7` / `\x1b8`); a terminal
+/// that does not know OSC 8 ignores the sequence and shows the same text.
+/// Only printable ASCII URL characters are accepted so untrusted content can
+/// never inject OSC/ESC control bytes. An address that reaches the right edge
+/// may wrap onto the next row and is left plain rather than linked in half.
 pub fn hyperlinks(buffer: &ratatui::buffer::Buffer, area: Option<Rect>) -> Vec<u8> {
     let mut out = Vec::new();
     let Some(area) = area else { return out };
-    for y in area.y..area.y + area.height {
-        // The row's text, one character per cell (ASCII only: a wide
-        // character makes the columns differ from the characters).
-        let cells: Vec<String> = (area.x..area.x + area.width).map(|x| buffer[(x, y)].symbol().to_string()).collect();
-        let row: String = cells.iter().map(|c| if c.len() == 1 { c.chars().next().unwrap() } else { '\u{0}' }).collect();
+    let area = area.intersection(buffer.area);
+    if area.width == 0 || area.height == 0 {
+        return out;
+    }
+    let mut body = Vec::new();
+    for y in area.y..area.y.saturating_add(area.height) {
+        // Keep only single-byte printable ASCII and space; wide characters and
+        // control characters become `\0` so they terminate any URL candidate.
+        let mut row = String::with_capacity(area.width as usize);
+        for x in area.x..area.x.saturating_add(area.width) {
+            let sym = buffer[(x, y)].symbol();
+            let b = sym.as_bytes();
+            if b.len() == 1 && (b[0].is_ascii_graphic() || b[0] == b' ') {
+                row.push(b[0] as char);
+            } else {
+                row.push('\u{0}');
+            }
+        }
         let mut from = 0;
         while let Some(found) = row[from..].find("http").map(|i| i + from) {
             let rest = &row[found..];
@@ -712,99 +1131,215 @@ pub fn hyperlinks(buffer: &ratatui::buffer::Buffer, area: Option<Rect>) -> Vec<u
                 from = found + 4;
                 continue;
             }
-            let mut end = found + rest.find(|c: char| c.is_whitespace() || c == '\u{0}' || "<>\"'`".contains(c)).unwrap_or(rest.len());
-            // Trailing punctuation belongs to the sentence.
-            while end > found && ".,;:!?)]".contains(row.as_bytes()[end - 1] as char) {
-                end -= 1;
+            let mut end = found
+                + rest
+                    .find(|c: char| !c.is_ascii_graphic() || "<>\"'`".contains(c))
+                    .unwrap_or(rest.len());
+            // Strip trailing sentence punctuation, while preserving balanced
+            // `(...)` and `[...]` pairs (e.g. Wikipedia URLs).
+            while end > found {
+                let last = row.as_bytes()[end - 1] as char;
+                if ".,;:!?".contains(last) {
+                    end -= 1;
+                } else if last == ')' {
+                    let slice = &row[found..end];
+                    if slice.bytes().filter(|&b| b == b')').count() > slice.bytes().filter(|&b| b == b'(').count() {
+                        end -= 1;
+                    } else {
+                        break;
+                    }
+                } else if last == ']' {
+                    let slice = &row[found..end];
+                    if slice.bytes().filter(|&b| b == b']').count() > slice.bytes().filter(|&b| b == b'[').count() {
+                        end -= 1;
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
             }
             let reaches_edge = end >= row.len();
             if !reaches_edge && end > found + 8 {
-                let url = &row[found..end];
                 let cell = &buffer[(area.x + found as u16, y)];
-                let dim = cell.modifier.contains(Modifier::DIM);
-                out.extend_from_slice(format!("\x1b[{};{}H", y + 1, area.x as usize + found + 1).as_bytes());
-                if dim {
-                    out.extend_from_slice(b"\x1b[2m");
-                }
-                out.extend_from_slice(format!("\x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\").as_bytes());
-                if dim {
-                    out.extend_from_slice(b"\x1b[0m");
+                // Skip highlighted/reversed rows (e.g. cursor bar) so we never
+                // clobber their background/inverse attributes.
+                if !cell.modifier.contains(Modifier::REVERSED) && cell.bg == Color::Reset {
+                    let url = &row[found..end];
+                    let dim = cell.modifier.contains(Modifier::DIM);
+                    let bold = cell.modifier.contains(Modifier::BOLD);
+                    body.extend_from_slice(format!("\x1b[{};{}H", y + 1, area.x as usize + found + 1).as_bytes());
+                    if dim {
+                        body.extend_from_slice(b"\x1b[2m");
+                    }
+                    if bold {
+                        body.extend_from_slice(b"\x1b[1m");
+                    }
+                    body.extend_from_slice(format!("\x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\").as_bytes());
+                    if dim || bold {
+                        body.extend_from_slice(b"\x1b[0m");
+                    }
                 }
             }
             from = end.max(found + 1);
         }
     }
+    if !body.is_empty() {
+        out.extend_from_slice(b"\x1b7");
+        out.extend_from_slice(&body);
+        out.extend_from_slice(b"\x1b8");
+    }
     out
 }
 
+/// Truncates `text` to `max` columns while keeping a trailing `suffix` visible
+/// (used for `Overlay::Choice` prompts so `y/n` is never clipped off).
+fn truncate_keeping_suffix(text: &str, max: usize, suffix: &str) -> String {
+    let clean = sanitize_inline(text);
+    if width(&clean) <= max {
+        return clean.into_owned();
+    }
+    if let Some(stem) = clean.strip_suffix(suffix) {
+        let suf_w = width(suffix);
+        if max > suf_w {
+            return format!("{}{}", truncate(stem, max - suf_w), suffix);
+        }
+    }
+    truncate(&clean, max)
+}
+
 fn draw_status_bar(state: &State, frame: &mut Frame, area: Rect) {
+    let total = area.width as usize;
+    if total == 0 || area.height == 0 {
+        return;
+    }
+    let bar_style = Style::default().add_modifier(Modifier::REVERSED);
+    // An active confirmation question owns the whole status bar so urgent
+    // prompts (spoofing warning, orphan draft restore) are never clipped by
+    // the scope or Quarantine hints.
+    if let Overlay::Choice { question, .. } = &state.overlay {
+        let inner = total.saturating_sub(2);
+        let text = truncate_keeping_suffix(question, inner, " y/n");
+        let padded = format!(" {} ", pad(&text, inner));
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(padded, fg(Color::Red).add_modifier(Modifier::BOLD)))).style(bar_style),
+            area,
+        );
+        return;
+    }
+
     let mut left = Vec::new();
     if state.accounts.len() > 1 {
-        left.push(Span::styled(format!("@{} ", state.view_title()), Style::default()));
+        let title = sanitize_inline(&state.view_title()).into_owned();
+        left.push(Span::styled(format!("@{title} "), Style::default()));
     }
     let scope_name = match &state.scope {
-        Some(crate::state::Scope::Folder { id }) => state.folder(*id).map(|f| f.name.clone()).unwrap_or_else(|| "…".into()),
+        Some(crate::state::Scope::Folder { id }) => {
+            state.folder(*id).map(|f| sanitize_inline(&f.name).into_owned()).unwrap_or_else(|| "…".into())
+        }
         Some(crate::state::Scope::All { role }) => role.as_str().to_string(),
         Some(crate::state::Scope::Virtual { scope }) => {
-            if scope.work { "Work".into() } else if scope.all_mail { "All Mail".into() } else { "Everything".into() }
+            if scope.work {
+                strings::SCOPE_WORK.into()
+            } else if scope.all_mail {
+                strings::SCOPE_ALL_MAIL.into()
+            } else {
+                strings::SCOPE_EVERYTHING.into()
+            }
         }
         None => "…".into(),
     };
     left.push(Span::styled(format!("; {scope_name}"), Style::default()));
     // The search in progress (`/`), and the attribute chips (`f`) — the
-    // pastilles of the app, next to the folder (ui.md, « Sélecteur
-    // d'attributs »).
+    // pastilles of the app, next to the folder (ui.md, "Sélecteur d'attributs").
     if let Some(q) = &state.list.query {
-        left.push(Span::styled(format!("  / {q}"), Style::default().fg(ACCENT)));
+        let clean = sanitize_inline(q);
+        left.push(Span::styled(format!("  / {clean}"), fg(ACCENT)));
     }
     let chips = crate::filter::chips(&state.list.filter);
     if !chips.is_empty() {
-        left.push(Span::styled(format!("  f {}", chips.join(" · ")), Style::default().fg(ACCENT)));
+        let joined: Vec<String> = chips.iter().map(|c| sanitize_inline(c).into_owned()).collect();
+        left.push(Span::styled(format!("  f {}", joined.join(" · ")), fg(ACCENT)));
     }
     if !state.marks.is_empty() {
-        left.push(Span::styled(format!("  {}", crate::strings::marked(state.marks.len())), Style::default().fg(ACCENT)));
+        left.push(Span::styled(format!("  {}", strings::marked(state.marks.len())), fg(ACCENT)));
     }
-    let mut right = Vec::new();
-    // A question (`choice`) is one line in the status bar with its letters.
-    if let Overlay::Choice { question, .. } = &state.overlay {
-        right.push(Span::styled(question.clone(), Style::default().fg(Color::Red)));
-        right.push(Span::raw("  "));
-    }
-    // In Quarantine, the targets and their keys at the far right (ui.md).
+
+    // Build the right side in priority order:
+    // 1) `?` (always preserved at the far right)
+    // 2) optional slow `…`
+    // 3) status / sync text or Quarantine targets (truncated to fit between
+    //    `left` and `?` so neither the current folder nor `?` is ever lost).
+    let tail_str = strings::HELP_HINT;
+    let slow_w = if state.slow { 2 } else { 0 }; // "… "
+    let tail_w = slow_w + width(tail_str);
+
+    let min_left = (total / 4).clamp(10, 18).min(total.saturating_sub(tail_w + 3));
+    let middle_budget = total.saturating_sub(1 + min_left + 2 + tail_w + 1);
+
+    let mut right_mid: Vec<Span<'static>> = Vec::new();
+    let mut mid_used = 0usize;
     if state.scope_role() == Some(FolderRole::Quarantine) {
         if let Some(menu) = state.keymap.as_ref().and_then(|k| k.menu("move")) {
             let targets: Vec<String> = menu
                 .entries
                 .iter()
                 .filter(|e| e.action.starts_with("move."))
-                .map(|e| format!("{} {}", e.key.to_canonical(), crate::keymap::action_label(&e.action)))
+                .map(|e| format!("{} {}", e.key.to_canonical(), keymap::action_label(&e.action)))
                 .collect();
-            right.push(Span::styled(targets.join("  "), Style::default().fg(Color::Yellow)));
-            right.push(Span::raw("  "));
+            if !targets.is_empty() && middle_budget > 3 {
+                let joined = targets.join("  ");
+                let shown = truncate(&joined, middle_budget.saturating_sub(2));
+                if !shown.is_empty() {
+                    mid_used += width(&shown) + 2;
+                    right_mid.push(Span::styled(shown, fg(Color::Yellow)));
+                    right_mid.push(Span::raw("  "));
+                }
+            }
         }
     }
+    let status_budget = middle_budget.saturating_sub(mid_used + 2);
+    if status_budget > 0 {
+        if let Some(status) = &state.status {
+            let clean = sanitize_inline(status);
+            let shown = truncate(&clean, status_budget);
+            if !shown.is_empty() {
+                right_mid.push(Span::styled(shown, Style::default()));
+                right_mid.push(Span::raw("  "));
+            }
+        } else if let Some(line) = sync_line(state) {
+            // The synchronization in progress, when nothing else is said (the
+            // app's status bar).
+            let clean = sanitize_inline(&line);
+            let shown = truncate(&clean, status_budget);
+            if !shown.is_empty() {
+                right_mid.push(Span::styled(shown, Style::default().add_modifier(Modifier::DIM)));
+                right_mid.push(Span::raw("  "));
+            }
+        }
+    }
+
+    let mut right = right_mid;
     if state.slow {
         right.push(Span::styled("…", Style::default().add_modifier(Modifier::DIM)));
         right.push(Span::raw(" "));
     }
-    if let Some(status) = &state.status {
-        right.push(Span::styled(status.clone(), Style::default()));
-        right.push(Span::raw("  "));
-    } else if let Some(line) = sync_line(state) {
-        // The synchronization in progress, when nothing else is said (the
-        // app's status bar).
-        right.push(Span::styled(line, Style::default().add_modifier(Modifier::DIM)));
-        right.push(Span::raw("  "));
-    }
-    right.push(Span::styled(strings::HELP_HINT, Style::default().add_modifier(Modifier::DIM)));
-    let left_width: usize = left.iter().map(|s| width(s.content.as_ref())).sum();
-    let right_width: usize = right.iter().map(|s| width(s.content.as_ref())).sum::<usize>() + 1;
-    let gap = (area.width as usize).saturating_sub(left_width + right_width + 2);
+    right.push(Span::styled(tail_str, Style::default().add_modifier(Modifier::DIM)));
+
+    let right_line = Line::from(right);
+    let right_w = line_width(&right_line);
+    // Reserve 1 leading space, at least 1 separating space, and 1 trailing space.
+    let left_budget = total.saturating_sub(right_w + 3);
+    let left_line = cut_line(Line::from(left), left_budget);
+    let left_w = line_width(&left_line);
+    let gap = total.saturating_sub(1 + left_w + right_w + 1);
+
     let mut spans = vec![Span::raw(" ")];
-    spans.extend(left);
+    spans.extend(left_line.spans);
     spans.push(Span::raw(" ".repeat(gap)));
-    spans.extend(right);
-    frame.render_widget(Paragraph::new(Line::from(spans)).style(Style::default().add_modifier(Modifier::REVERSED)), area);
+    spans.extend(right_line.spans);
+    spans.push(Span::raw(" "));
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(bar_style), area);
 }
 
 /// What the status bar says of the synchronizations (`State::sync`), as the
@@ -815,7 +1350,7 @@ pub fn sync_line(state: &State) -> Option<String> {
     let a = latest("headers").or_else(|| latest("bodies"))?;
     let text = if a.stage == "headers" {
         match a.folder_id.and_then(|id| state.folder(id)) {
-            Some(folder) => strings::importing_folder(&folder.name, a.done, a.total),
+            Some(folder) => strings::importing_folder(&sanitize_inline(&folder.name), a.done, a.total),
             None => strings::importing_mails(a.done, a.total),
         }
     } else {
@@ -823,68 +1358,122 @@ pub fn sync_line(state: &State) -> Option<String> {
     };
     if state.accounts.len() > 1 {
         if let Some(account) = state.accounts.iter().find(|x| x.id == a.account_id) {
-            return Some(format!("{} · {text}", account.key));
+            return Some(format!("{} · {text}", sanitize_inline(&account.key)));
         }
     }
     Some(text)
 }
 
-/// A menu: a box in overprint, anchored on the status bar (section 7.4). A
-/// letter chooses the row.
-fn draw_menu(state: &State, frame: &mut Frame, area: Rect, name: &str, rows: &[crate::state::MenuRow], selected: usize) {
+/// A menu: a box in overprint, anchored to the status bar (below it when on
+/// top, above it when at the bottom, or at the bottom edge when hidden —
+/// section 7.4). A letter chooses the row, and long menus scroll around
+/// `selected`.
+fn draw_menu(
+    state: &State,
+    frame: &mut Frame,
+    area: Rect,
+    bar: Option<Rect>,
+    name: &str,
+    rows: &[crate::state::MenuRow],
+    selected: usize,
+) {
     let w = (area.width / 2).max(30).min(area.width.saturating_sub(2));
-    let h = (rows.len() as u16 + 2).min(area.height.saturating_sub(2));
-    let x = area.width.saturating_sub(w + 1);
-    let y = area.height.saturating_sub(h + 1);
+    let max_h = area.height.saturating_sub(if bar.is_some() { 2 } else { 1 }).max(3);
+    let h = ((rows.len().min(u16::MAX as usize - 2) as u16) + 2).min(max_h);
+    let x = area.x.saturating_add(area.width.saturating_sub(w + 1));
+    let y = match (state.layout.status_bar, bar) {
+        (StatusBar::Top, Some(b)) => b.y.saturating_add(1),
+        (StatusBar::Bottom, Some(b)) => b.y.saturating_sub(h),
+        _ => area.y.saturating_add(area.height.saturating_sub(h)),
+    };
     let rect = Rect { x, y, width: w, height: h };
     frame.render_widget(Clear, rect);
+    let inner_w = w.saturating_sub(2) as usize;
+    let inner_h = h.saturating_sub(2) as usize;
+    let first = scroll_window(selected, rows.len(), inner_h);
     let mut lines = Vec::new();
-    for (i, row) in rows.iter().enumerate() {
+    for (i, row) in rows.iter().enumerate().skip(first).take(inner_h) {
         let style = if i == selected { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
-        let modern = if !state.enhancements && state.keymap.as_ref().and_then(|k| k.menu(name)).map(|m| m.entries.iter().any(|e| e.key == row.key && e.needs_modern_terminal)).unwrap_or(false) {
+        let modern = if !state.enhancements
+            && state
+                .keymap
+                .as_ref()
+                .and_then(|k| k.menu(name))
+                .map(|m| m.entries.iter().any(|e| e.key == row.key && e.needs_modern_terminal))
+                .unwrap_or(false)
+        {
             " *"
         } else {
             ""
         };
-        lines.push(Line::from(vec![
-            Span::styled(format!(" {} ", row.key.to_canonical()), Style::default().add_modifier(Modifier::BOLD)),
-            Span::styled(format!(" {}{}", row.label, modern), style),
-        ]));
+        let key_str = format!(" {} ", row.key.to_canonical());
+        let label_budget = inner_w.saturating_sub(width(&key_str) + 1);
+        let label = format!("{}{}", sanitize_inline(&row.label), modern);
+        lines.push(cut_line(
+            Line::from(vec![
+                Span::styled(key_str, Style::default().add_modifier(Modifier::BOLD)),
+                Span::styled(format!(" {}", truncate(&label, label_budget)), style),
+            ]),
+            inner_w,
+        ));
     }
-    let block = Paragraph::new(lines).block(Block::default().title(format!(" {name} ")).borders(Borders::ALL));
+    let clean_name = sanitize_inline(name);
+    let block = Paragraph::new(lines).block(Block::default().title(format!(" {clean_name} ")).borders(Borders::ALL));
     frame.render_widget(block, rect);
 }
 
-/// A picker: a query line on top, the filtered entries below (section 7.4).
-fn draw_picker(_state: &State, frame: &mut Frame, area: Rect, p: &crate::state::PickerState) {
+/// A picker: a query line on top, the filtered entries below (section 7.4),
+/// with horizontal scrolling on the query and vertical scrolling on entries.
+fn draw_picker(
+    state: &State,
+    frame: &mut Frame,
+    area: Rect,
+    bar: Option<Rect>,
+    p: &crate::state::PickerState,
+) {
     let w = (area.width / 2).max(30).min(area.width.saturating_sub(2));
-    let h = (p.entries.len() as u16 + 3).min(area.height.saturating_sub(2));
-    let rect = Rect { x: 1, y: 1, width: w, height: h };
+    let max_h = area.height.saturating_sub(2).max(4);
+    let h = ((p.entries.len().min(u16::MAX as usize - 3) as u16) + 3).min(max_h);
+    let y = match (state.layout.status_bar, bar) {
+        (StatusBar::Top, Some(b)) => b.y.saturating_add(1),
+        _ => area.y.saturating_add(1),
+    };
+    let rect = Rect { x: area.x.saturating_add(1), y, width: w, height: h };
     frame.render_widget(Clear, rect);
+    let inner_w = w.saturating_sub(2) as usize;
+    let query_w = inner_w.saturating_sub(3); // `" > "` takes 3 columns
+    let query_clean = sanitize_inline(&p.query);
+    let before: String = p.query.chars().take(p.cursor).collect();
+    let cursor_col = width(&sanitize_inline(&before));
+    let (vis_query, rel_cursor) = scroll_input(&query_clean, cursor_col, query_w);
     let mut lines = vec![Line::from(vec![
         Span::styled(" > ", Style::default().add_modifier(Modifier::BOLD)),
-        Span::raw(p.query.clone()),
+        Span::raw(vis_query),
     ])];
     // The cursor of the query line (shown only in a line, section 5.4).
-    let before: String = p.query.chars().take(p.cursor).collect();
-    let x = rect.x + 1 + 3 + width(&before) as u16;
-    if x < rect.x + rect.width.saturating_sub(1) {
-        frame.set_cursor_position((x, rect.y + 1));
+    if query_w > 0 {
+        let cx = rect.x.saturating_add(1 + 3 + rel_cursor.min(u16::MAX as usize) as u16);
+        if cx < rect.x.saturating_add(rect.width.saturating_sub(1)) {
+            frame.set_cursor_position((cx, rect.y.saturating_add(1)));
+        }
     }
-    for (i, (value, _)) in p.entries.iter().enumerate() {
+    let entry_rows = (h.saturating_sub(3)) as usize;
+    let first = scroll_window(p.selected, p.entries.len(), entry_rows);
+    for (i, (value, _)) in p.entries.iter().enumerate().skip(first).take(entry_rows) {
         let style = if i == p.selected { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
-        lines.push(Line::from(Span::styled(format!(" {value}"), style)));
+        let clean = sanitize_inline(value);
+        lines.push(Line::from(Span::styled(format!(" {}", truncate(&clean, inner_w.saturating_sub(1))), style)));
     }
     let title = match p.kind {
-        crate::state::PickerKind::Accounts => "accounts".to_string(),
-        crate::state::PickerKind::Search => "search (enter searches, esc cancels)".to_string(),
+        crate::state::PickerKind::Accounts => strings::PICKER_ACCOUNTS.to_string(),
+        crate::state::PickerKind::Search => strings::PICKER_SEARCH.to_string(),
         crate::state::PickerKind::Attributes => match &p.editing {
             // While a value is typed, the line holds it: say which attribute.
-            Some(field) => format!("{field}… (enter applies, esc cancels)"),
-            None => "attributes (enter chooses, esc closes)".to_string(),
+            Some(field) => strings::picker_editing(&sanitize_inline(field)),
+            None => strings::PICKER_ATTRIBUTES.to_string(),
         },
-        crate::state::PickerKind::Attachments => "attachments (enter opens, alt-enter saves)".to_string(),
-        crate::state::PickerKind::Senders => "from (enter chooses the sending address)".to_string(),
+        crate::state::PickerKind::Attachments => strings::PICKER_ATTACHMENTS.to_string(),
+        crate::state::PickerKind::Senders => strings::PICKER_SENDERS.to_string(),
     };
     let block = Paragraph::new(lines).block(Block::default().title(format!(" {title} ")).borders(Borders::ALL));
     frame.render_widget(block, rect);
@@ -905,19 +1494,6 @@ fn draw_help(state: &State, frame: &mut Frame, area: Rect) {
     // The keys this terminal cannot tell apart are marked only where they
     // really are: without the kitty protocol (section 6.3).
     let mark_ambiguous = !state.enhancements;
-    // The Option line first: it must be seen whatever the number of keys
-    // ("en permanence", section 6.2), and a long help is cut at the bottom.
-    let mut lines = vec![
-        Line::from(Span::styled("Keys", Style::default().add_modifier(Modifier::BOLD))),
-        Line::from(Span::styled("On macOS, set Option as Meta key in your terminal (Terminal.app, iTerm2) so alt- keys arrive", Style::default().add_modifier(Modifier::DIM))),
-    ];
-    if mark_ambiguous {
-        lines.push(Line::from(Span::styled(
-            "* not told apart by this terminal (no kitty keyboard protocol): another key arrives instead",
-            Style::default().add_modifier(Modifier::DIM),
-        )));
-    }
-    lines.push(Line::from(""));
     // Every action bound in the chain, in the catalogue's order, with all its
     // keys — but not the actions the terminal does not do (section 4).
     let mut entries: Vec<(String, String)> = Vec::new();
@@ -934,32 +1510,45 @@ fn draw_help(state: &State, frame: &mut Frame, area: Rect) {
             entries.push((keys.join(" "), format!("{}{}", keymap::action_label(&b.action), modern)));
         }
     }
-    // Two columns when one does not fit the screen: a 24-row terminal still
-    // shows every key.
-    // The box's borders and top margin, and the notes above (which may wrap
-    // on a second row each).
-    let room = area.height.saturating_sub(4 + 2 * lines.len() as u16) as usize;
-    let columns = if entries.len() > room { 2 } else { 1 };
+    let header_notes = if mark_ambiguous { 4 } else { 3 };
+    let room = (area.height as usize).saturating_sub(4 + 2 * header_notes);
+    let columns = if entries.len() > room && area.width >= 60 { 2 } else { 1 };
     let per_column = entries.len().div_ceil(columns);
-    let box_width = if columns == 2 { area.width.saturating_sub(2) } else { (area.width * 3 / 4).max(40).min(area.width.saturating_sub(2)) };
+    let box_width = if columns == 2 {
+        area.width.saturating_sub(2)
+    } else {
+        (area.width * 3 / 4).max(40).min(area.width.saturating_sub(2))
+    };
     let inner = box_width.saturating_sub(2) as usize;
-    let col_width = inner / columns;
+    // Wrap header notes explicitly so key columns below keep their exact
+    // leading padding (no `Wrap { trim: true }` stripping indentation).
+    let mut lines: Vec<Line<'static>> = vec![Line::from(Span::styled(
+        strings::HELP_TITLE,
+        Style::default().add_modifier(Modifier::BOLD),
+    ))];
+    lines.extend(wrap(Line::from(Span::styled(strings::HELP_OPTION_NOTE, Style::default().add_modifier(Modifier::DIM))), inner));
+    if mark_ambiguous {
+        lines.extend(wrap(Line::from(Span::styled(strings::HELP_AMBIGUOUS_NOTE, Style::default().add_modifier(Modifier::DIM))), inner));
+    }
+    lines.push(Line::from(""));
+    let col_width = (inner / columns).max(1);
+    let key_w = 14.min(col_width / 3);
+    let label_w = col_width.saturating_sub(key_w + 2);
     for row in 0..per_column {
         let mut spans = Vec::new();
         for col in 0..columns {
             if let Some((keys, label)) = entries.get(col * per_column + row) {
-                let key_w = 14.min(col_width / 3);
                 spans.push(Span::styled(format!(" {}", pad(keys, key_w)), Style::default().add_modifier(Modifier::BOLD)));
-                spans.push(Span::raw(format!(" {}", pad(label, col_width.saturating_sub(key_w + 2)))));
+                spans.push(Span::raw(format!(" {}", pad(label, label_w))));
             }
         }
-        lines.push(Line::from(spans));
+        lines.push(cut_line(Line::from(spans), inner));
     }
     let w = box_width;
-    let h = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
-    let rect = Rect { x: (area.width - w) / 2, y: 1, width: w, height: h };
+    let h = ((lines.len().min(u16::MAX as usize - 2) as u16) + 2).min(area.height.saturating_sub(2)).max(3);
+    let rect = Rect { x: area.x.saturating_add((area.width.saturating_sub(w)) / 2), y: area.y.saturating_add(1), width: w, height: h };
     frame.render_widget(Clear, rect);
-    let block = Paragraph::new(lines).block(Block::default().title(" ? ").borders(Borders::ALL)).wrap(Wrap { trim: true });
+    let block = Paragraph::new(lines).block(Block::default().title(" ? ").borders(Borders::ALL));
     frame.render_widget(block, rect);
 }
 
@@ -987,12 +1576,29 @@ pub fn render_to_string(state: &State, width: u16, height: u16) -> String {
     let backend = ratatui::backend::TestBackend::new(width, height);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
     terminal.draw(|frame| view(state, frame)).unwrap();
-    let buffer = terminal.backend().buffer();
+    buffer_to_string(terminal.backend().buffer())
+}
+
+/// Converts a ratatui buffer to plain text, skipping wide-character
+/// continuation cells so CJK and emoji align in snapshots the same way they
+/// align in a terminal.
+pub fn buffer_to_string(buffer: &ratatui::buffer::Buffer) -> String {
+    let area = buffer.area;
     let mut out = String::new();
-    for y in 0..height {
+    for y in area.y..area.y.saturating_add(area.height) {
         let mut line = String::new();
-        for x in 0..width {
-            line.push_str(buffer[(x, y)].symbol());
+        let mut x = area.x;
+        let x_end = area.x.saturating_add(area.width);
+        while x < x_end {
+            let cell = &buffer[(x, y)];
+            if cell.skip {
+                x += 1;
+                continue;
+            }
+            let sym = cell.symbol();
+            let w = width(sym).max(1) as u16;
+            line.push_str(sym);
+            x = x.saturating_add(w);
         }
         out.push_str(line.trim_end());
         out.push('\n');
@@ -1124,6 +1730,17 @@ mod tests {
     }
 
     #[test]
+    fn the_one_column_list_uses_full_width() {
+        let mut st = reading_state();
+        st.layout.columns = Columns::One;
+        st.reader.as_mut().unwrap().full = false;
+        let out = render_to_string(&st, 80, 24);
+        // Full subject fits on a wide one-column list without truncation.
+        assert!(out.contains("À propos du devis pour la rénovation"), "{out}");
+        insta::assert_snapshot!(out);
+    }
+
+    #[test]
     fn a_too_small_terminal_says_so_and_loses_nothing() {
         let st = reading_state();
         let out = render_to_string(&st, 40, 10);
@@ -1137,6 +1754,17 @@ mod tests {
         let out = render_to_string(&st, 80, 24);
         assert!(out.contains("NiceMailer") && out.contains(strings::CONNECTING) && out.contains(strings::QUIT_HINT), "{out}");
         insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn fatal_connect_hides_retrying_hint() {
+        let mut st = State::new((80, 24));
+        st.connect_message = "Incompatible core".into();
+        st.connect_retriable = false;
+        st.connection = Connection::Lost;
+        let out = render_to_string(&st, 80, 24);
+        assert!(out.contains("Incompatible core"));
+        assert!(!out.contains(strings::RETRYING), "fatal error must not claim retrying: {out}");
     }
 
     #[test]
@@ -1154,7 +1782,10 @@ mod tests {
         let mut st = reading_state();
         st.list.items[1].subject = "見積もりについての質問".into();
         st.list.items[1].correspondent = Some("日本語の差出人".into());
-        insta::assert_snapshot!(render_to_string(&st, 120, 30));
+        let out = render_to_string(&st, 120, 30);
+        // Wide CJK glyphs must not pick up spurious spaces from continuation cells.
+        assert!(out.contains("日本語"), "{out}");
+        insta::assert_snapshot!(out);
     }
 
     #[test]
@@ -1186,20 +1817,45 @@ mod tests {
 
     #[test]
     fn links_become_osc8_hyperlinks_when_whole_on_a_row() {
-        let mut buffer = ratatui::buffer::Buffer::empty(Rect { x: 0, y: 0, width: 40, height: 2 });
+        let mut buffer = ratatui::buffer::Buffer::empty(Rect { x: 0, y: 0, width: 60, height: 3 });
         buffer.set_string(0, 0, "see https://example.com/a. ok", Style::default());
-        buffer.set_string(0, 1, "cut https://example.com/a-very-long-path", Style::default());
-        let out = String::from_utf8(hyperlinks(&buffer, Some(Rect { x: 0, y: 0, width: 40, height: 2 }))).unwrap();
+        buffer.set_string(0, 1, "wiki https://example.org/Rust_(lang) ok", Style::default());
+        buffer.set_string(0, 2, "cut https://example.com/a-very-long-path-that-reaches-the-edge", Style::default());
+        let out = String::from_utf8(hyperlinks(&buffer, Some(Rect { x: 0, y: 0, width: 60, height: 3 }))).unwrap();
+        assert!(out.starts_with("\x1b7") && out.ends_with("\x1b8"), "cursor must be saved and restored: {out:?}");
         // The first, without the final dot, at row 1 column 5.
         assert!(out.contains("\x1b[1;5H\x1b]8;;https://example.com/a\x1b\\https://example.com/a\x1b]8;;\x1b\\"), "{out:?}");
-        // The second reaches the edge: it may go on, left plain.
+        // Balanced parentheses stay inside the URL.
+        assert!(out.contains("\x1b]8;;https://example.org/Rust_(lang)\x1b\\"), "{out:?}");
+        // The third reaches the edge: it may go on, left plain.
         assert!(!out.contains("a-very-long-path"), "{out:?}");
         assert!(hyperlinks(&buffer, None).is_empty());
     }
 
     #[test]
+    fn reader_area_is_none_while_overlay_is_open() {
+        let mut st = reading_state();
+        let area = Rect { x: 0, y: 0, width: 80, height: 24 };
+        assert!(reader_area(&st, area).is_some());
+        update(&mut st, Input::Key(crate::keys::Key::char(';')));
+        assert!(reader_area(&st, area).is_none());
+    }
+
+    #[test]
+    fn untrusted_escape_sequences_are_stripped_from_rendered_mail() {
+        let mut st = reading_state();
+        st.list.items[0].subject = "Hello \x1b[31mRED\x1b[0m\u{202E}exe".into();
+        st.reader.as_mut().unwrap().thread.as_mut().unwrap().subject = "Subj \x1b]52;c;YQ==\x07ok".into();
+        let out = render_to_string(&st, 100, 24);
+        assert!(!out.contains('\x1b') && !out.contains('\x07') && !out.contains('\u{202E}'), "{out:?}");
+    }
+
+    #[test]
     fn wrapping_keeps_the_styles_and_every_character() {
-        let line = Line::from(vec![Span::styled("bold words here ", Style::default().add_modifier(Modifier::BOLD)), Span::raw("plain text that goes on")]);
+        let line = Line::from(vec![
+            Span::styled("bold words here ", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw("plain text that goes on"),
+        ]);
         let rows = wrap(line, 12);
         let text: Vec<String> = rows.iter().map(|l| l.spans.iter().map(|s| s.content.to_string()).collect()).collect();
         assert_eq!(text.join(" "), "bold words here plain text that goes on");
@@ -1218,5 +1874,65 @@ mod tests {
         let out = render_to_string(&st, 120, 30);
         assert!(out.contains("After") && out.contains("archive") && out.contains("alt-shift-enter"), "{out}");
         assert!(out.contains("alt-enter send") && out.contains("tab next field") && out.contains("alt-esc discard"), "{out}");
+    }
+
+    #[test]
+    fn minimum_size_60x15_and_compose_keep_command_bar_visible() {
+        let mut st = reading_state();
+        let mut c = crate::compose::ComposeState::from_draft(fake::draft_view(7), nm_api::DraftKind::ReplyAll, Some(1), String::new(), Vec::new());
+        c.show_bcc = true;
+        c.body = "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\n".into();
+        c.suggestions = vec![AddressView { name: Some("Bob".into()), addr: "bob@example.org".into() }];
+        c.sugg_field = Some(crate::compose::ComposeField::To);
+        c.focus(crate::compose::ComposeField::To);
+        st.compose = Some(c);
+        let out = render_to_string(&st, 60, 15);
+        assert!(out.contains("alt-enter send"), "command bar must stay visible at 60x15:\n{out}");
+        insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn quarantine_rows_align_icons_and_show_targets_in_status_bar() {
+        let mut st = reading_state();
+        st.folders.push(fake::folder(12, 1, Some(FolderRole::Quarantine), "Quarantine"));
+        st.scope = Some(Scope::Folder { id: 12 });
+        st.list.items[0].folder_id = 12;
+        st.list.items[0].correspondent_kind = Some(nm_api::SenderKind::Person);
+        st.list.items[0].has_attachments = true;
+        st.list.items[0].is_flagged = true;
+        st.list.items[1].folder_id = 12;
+        st.list.items[1].correspondent_kind = Some(nm_api::SenderKind::Robot);
+        st.list.items[1].last_is_mine = true;
+        st.marks.insert(102);
+        let out = render_to_string(&st, 140, 24);
+        assert!(out.contains("👤") && out.contains("⚙") && out.contains("📎") && out.contains("⚑") && out.contains("▌"), "{out}");
+        let bar = out.lines().last().unwrap();
+        assert!(bar.contains("; Quarantine") && bar.contains("?"), "status bar must keep scope and help: {bar}");
+        insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn choice_prompt_takes_full_status_bar_with_yn_visible() {
+        let mut st = reading_state();
+        st.overlay = Overlay::Choice {
+            question: strings::suspect_prompt("very-long-sender-address@sub.example.org", "fail"),
+            action: Box::new(crate::state::ChoiceAction::Move {
+                threads: vec![(100, Some(10))],
+                target: FolderRole::Archive,
+            }),
+        };
+        let out = render_to_string(&st, 60, 15);
+        let last = out.lines().last().unwrap();
+        assert!(last.contains("y/n"), "y/n must never be clipped: {last}");
+        insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn status_bar_hidden_gives_main_full_height() {
+        let mut st = reading_state();
+        st.layout.status_bar = StatusBar::Hidden;
+        let out = render_to_string(&st, 80, 20);
+        assert!(!out.contains("; Inbox"), "{out}");
+        insta::assert_snapshot!(out);
     }
 }
