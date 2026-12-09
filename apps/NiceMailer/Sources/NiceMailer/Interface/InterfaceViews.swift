@@ -514,11 +514,16 @@ struct StatusBarView: View {
         // regular: a macOS toolbar, whose buttons are the same blocks
         // (`window.bar_type = "toolbar"`, `ToolbarView`); geek and clean:
         // the status bar.
-        if Look.toolbar {
-            ToolbarView(controller: controller, message: currentMessage, onOpenAccount: openAccountSettings)
-        } else {
-            statusBar
+        Group {
+            if Look.toolbar {
+                ToolbarView(controller: controller, message: currentMessage, onOpenAccount: openAccountSettings)
+            } else {
+                statusBar
+            }
         }
+        // "Edit Themes…" of the picker `v` `t` opens the Preferences from
+        // the controller, which has no `openSettings` of its own.
+        .onAppear { [openSettings, model] in model.openSettingsAction = { openSettings() } }
     }
 
     var currentMessage: StatusMessage? {

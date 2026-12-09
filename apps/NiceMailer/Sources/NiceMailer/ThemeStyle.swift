@@ -30,6 +30,10 @@ struct ThemeView: Decodable, Equatable {
     let error: KeymapProblem?
     /// Unknown keys, a contrast below WCAG AA, a `ui.theme` naming no theme.
     let warnings: [KeymapProblem]
+    /// What to say once, in the core's words: a file of a built-in theme
+    /// that became a theme of the user (`themes.md`, section 12.11).
+    /// Absent from the embedded themes and from an older core.
+    let notices: [String]?
 
     /// `[window]` (`themes.md`, section 6.1).
     struct Window: Decodable, Equatable {

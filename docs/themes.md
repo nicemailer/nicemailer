@@ -2,7 +2,7 @@
 
 The look of the app comes from a theme: its colors, fonts, proportions and animations, and a few variants of the window (a status bar or a toolbar, the blocks it shows…). Four themes are built in, **geek**, **clean**, **regular** and **minimal**. They are models: you do not change them, you make as many themes of your own as you like from them. A theme only changes the presentation: the keys, the menus and every feature are the same in all of them. The specification is `specifications/themes.md`.
 
-State (December 2026): the core reads, checks and serves the themes, and the app applies every key of them. The core also writes the themes of the user for the editor of Settings > Appearance (`specifications/themes.md`, section 12), which the command line uses today; the tab of the app comes next.
+State (December 2026): the core reads, checks and serves the themes, and the app applies every key of them. The themes of the user are made and changed in Settings > Appearance ("Editing themes" below) or from the command line; the preview of the tab, a small window drawn in the theme, comes next.
 
 **minimal** (November 2026) is clean without anything that moves or waits, in the font of geek: iA Writer Mono V for the interface and the mails, a smaller status bar (`bar_size = "small"`, 30 pt high) that reminds the key of each block, a column of text up to 760 pt wide, no animation of the folder column or the menus, and mails shown as text until you choose HTML for a sender. Everything else (colors, the list on three lines, rounded rows and menus, the buttons in the bar) is clean's.
 
@@ -17,7 +17,7 @@ In `config.toml`:
 theme = "clean"
 ```
 
-`clean` is the default ("The default theme" below). The name is that of a built-in theme or of a file of `themes/`. From the keyboard, `v` `t` (Show, theme…) in the main window opens a picker of the themes the core lists (`theme_list`), on the one in effect; Return writes the one chosen in `config.toml` (`config_set_theme`, keeping the rest of the file), and a theme whose file is refused says why instead of being chosen. A name that names no theme is not an error of `config.toml` (the accounts stay on): clean is applied, with a warning. The change applies at once, without restarting.
+`clean` is the default ("The default theme" below). The name is that of a built-in theme or of a file of `themes/`. From the keyboard, `v` `t` (Show, theme…) in the main window opens a picker of the themes the core lists (`theme_list`), on the one in effect; Return writes the one chosen in `config.toml` (`config_set_theme`, keeping the rest of the file), and a theme whose file is refused says why instead of being chosen. The last row of the picker, "Edit Themes…", opens Settings > Appearance on the theme in effect. A name that names no theme is not an error of `config.toml` (the accounts stay on): clean is applied, with a warning. The change applies at once, without restarting.
 
 `ui.title_bar` is replaced by `title_bar` in the `[window]` table of the theme: `shown`, `hidden`, or `merged`, the red, yellow and green buttons over the left end of the status bar, which leaves them room. Written in `config.toml`, `ui.title_bar` is still applied, with a warning.
 
@@ -34,6 +34,16 @@ An install from before the themes (NiceMailer 0.2 and earlier) keeps **geek**, t
 A user who wants clean afterwards chooses it with `v` `t`, or removes the line: the core never writes it again.
 
 The app draws geek until the core answers `theme_get`, a moment at launch: its unit tests share one theme store and were written for geek.
+
+## Editing themes
+
+Settings > Appearance (`specifications/themes.md`, section 12) shows the themes on the left, the built-in ones then yours, the one in effect with a check mark and a refused one in red; the values of the theme selected in the middle; on the right, the choice between light, dark and the Mac's appearance for the preview, and the text size, which is the same for every theme.
+
+- **Making a theme.** The + button makes a theme from the one you choose, Duplicate a copy of the one selected with all its values, and the ⋯ menu renames, deletes (the file goes to the Trash; a theme others extend cannot be deleted), shows the file in the Finder, exports and imports. A `.toml` file dropped on the list is imported. A built-in theme is shown but not changed: "Create a Theme from …" makes yours from it. A new theme is selected, not applied: "Use This Theme" applies it.
+- **The values.** They are grouped as in the files: fonts, window and bar, list, reader, menus and panels, colors (by backgrounds, texts, accents, selection and lines). Each row shows a dot when the theme writes the value itself, its name and what it does (pointing at the name tells more), its control, and ↺ to take the parent's value back. The search finds a value by its name or its key (`row_height`), and "Only modified values" keeps those the theme writes.
+- **The controls.** A switch for on and off; a segmented control for a few choices; a slider with a field and arrows for a number, in points or milliseconds, and in percent for a ratio (a field brings a value outside the bounds to the nearest one); a switch more for the numbers where 0 means something ("Text height", "Full width", "No minimum"); a font menu with a search and the fonts of the system, a font not installed said; a color swatch with the theme's colors, the colors of macOS, a hexadecimal field and the system color picker, as one color, a color for light and one for dark, or a color of macOS; the blocks of the bar, dragged into order, added and removed; and the title line's controls, checked and ordered.
+- **Writing.** Each change is written at once in the theme's file, keeping its comments, and the app applies it when the theme is in effect. A slider writes when released, the color picker after a short pause. ⌘Z and ⇧⌘Z undo and redo the changes of the tab, until Settings close.
+- **Warnings.** A text too pale on its background shows an orange triangle on both rows, with the contrast and the 4.5:1 recommended.
 
 ## The files
 

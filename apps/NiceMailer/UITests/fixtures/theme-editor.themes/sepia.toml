@@ -1,0 +1,12 @@
+# A theme of the user for theme-editor.uiscript: clean, on a warm paper.
+version = 1
+extends = "clean"
+name = "Sépia"
+
+[layout]
+# Taller rows than clean's.
+row_height = 32
+
+[colors]
+background = { light = "#F6F0E4", dark = "#221E18" }
+text = { light = "#3B3025", dark = "#E8DFD0" }

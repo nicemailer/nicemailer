@@ -192,7 +192,7 @@ struct ThemeChooserTests {
             "path": "/tmp/nm/themes", "selected": selected,
             "themes": [
                 ["name": "geek", "origin": "builtin", "parent": NSNull(), "error": NSNull()],
-                ["name": "clean", "origin": "builtin", "parent": NSNull(), "error": NSNull()],
+                ["name": "clean", "display_name": "Clean", "origin": "builtin", "parent": NSNull(), "error": NSNull()],
                 ["name": "regular", "origin": "builtin", "parent": NSNull(), "error": NSNull()],
                 ["name": "minimal", "origin": "builtin", "parent": NSNull(), "error": NSNull()],
                 ["name": "sepia", "origin": "user", "parent": "clean", "error": NSNull()],
@@ -218,9 +218,9 @@ struct ThemeChooserTests {
         await chooser.load()
         #expect(chooser.themes.map(\.name) == ["geek", "clean", "regular", "minimal", "sepia", "broken"])
         #expect(chooser.selected == "geek")
-        #expect(chooser.themes[1].detail == L("Built in"))
-        #expect(chooser.themes[3].detail == L("Built in"))
-        #expect(chooser.themes[4].detail == L("Extends %@", "clean"))
+        #expect(chooser.detail(chooser.themes[1]) == L("Built in"))
+        #expect(chooser.detail(chooser.themes[3]) == L("Built in"))
+        #expect(chooser.detail(chooser.themes[4]) == L("Extends %@", "Clean"))
 
         // The theme the core answers is applied at once.
         let store = ThemeStore()
@@ -563,10 +563,11 @@ struct ThemePickerTests {
     @Test func returnAppliesTheThemeChosen() async {
         controller.menuEntries(.view).first { $0.key == "t" }?.action()
         #expect(controller.overlay == .picker(.themes))
-        #expect(await eventually { controller.pickerEntries(.themes).count == 4 })
+        #expect(await eventually { controller.pickerEntries(.themes).count == 5 })
         let rows = controller.pickerEntries(.themes)
-        // The theme in effect marked, the others with what they are.
-        #expect(rows.map(\.key) == ["•", " ", " ", " "])
+        // The theme in effect marked, the others with what they are, then
+        // "Edit Themes…".
+        #expect(rows.map(\.key) == ["•", " ", " ", " ", " "])
         #expect(rows[1].detail == L("Built in"))
         // The cursor on it.
         #expect(await eventually { controller.pickerIndex == 0 })
@@ -579,12 +580,30 @@ struct ThemePickerTests {
 
     @Test func aRefusedThemeSaysWhyInsteadOfBeingChosen() async {
         controller.menuEntries(.view).first { $0.key == "t" }?.action()
-        #expect(await eventually { controller.pickerEntries(.themes).count == 4 })
+        #expect(await eventually { controller.pickerEntries(.themes).count == 5 })
         let broken = controller.pickerEntries(.themes)[3]
         #expect(broken.detail?.contains("themes/broken.toml") == true)
         controller.clickPicker(.themes, 3)
         #expect(model.flash?.contains("broken") == true)
         #expect(core.calls("config_set_theme").isEmpty)
         #expect(model.theme.current.name == "geek")
+    }
+
+    /// The last row, after a gap, opens the Appearance tab of the
+    /// Preferences on the theme in effect (`themes.md`, section 12.1).
+    @Test func theLastRowOpensTheEditorOfTheThemes() async {
+        var opened = 0
+        model.openSettingsAction = { opened += 1 }
+        controller.menuEntries(.view).first { $0.key == "t" }?.action()
+        #expect(await eventually { controller.pickerEntries(.themes).count == 5 })
+        let last = controller.pickerEntries(.themes)[4]
+        #expect(last.label == L("Edit Themes…"))
+        #expect(last.gapBefore)
+        controller.clickPicker(.themes, 4)
+        #expect(controller.overlay == .none)
+        #expect(opened == 1)
+        #expect(model.preferencesTab == .appearance)
+        #expect(model.appearanceRequest == "geek")
+        #expect(core.calls("config_set_theme").isEmpty)
     }
 }

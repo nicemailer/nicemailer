@@ -277,6 +277,22 @@ final class AppModel {
     private(set) var aiSettingsRevision = 0
     /// The tab the Preferences show.
     var preferencesTab: PreferencesTab = .accounts
+    /// The theme the Appearance tab selects when it opens, or at once when
+    /// it is open: "Edit Themes…" of the picker `v` `t` asks for the theme
+    /// in effect (`themes.md`, section 12.1).
+    var appearanceRequest: String?
+    /// Goes up at each `ThemesChanged` (`themes.md`, section 12.10): the
+    /// Appearance tab reads the list again, and the theme it shows when
+    /// it is among `themesChangedNames`.
+    private(set) var themesRevision = 0
+    @ObservationIgnored private(set) var themesChangedNames: [String] = []
+    /// Opens the window of the `Settings` scene: SwiftUI gives the action
+    /// to views only (`openSettings`), so the main window hands it here
+    /// for the keys and pickers (`StatusBarView`).
+    @ObservationIgnored var openSettingsAction: (() -> Void)?
+    /// The notices of `theme_get` already said: each is said once
+    /// (`themes.md`, section 12.11).
+    @ObservationIgnored var themeNoticesSaid: Set<String> = []
     /// The accounts that cannot connect, said in the top bar of the window
     /// (`AppModel+Accounts.swift`).
     var accountAlerts: [AccountAlert] = []
@@ -1108,6 +1124,26 @@ final class AppModel {
         if changed, let missing = [view.fonts.interface, view.fonts.reading].first(where: { !Fonts.isAvailable($0) }) {
             flash = L("Font “%@” not installed: using the system font", missing)
         }
+        // A file of a built-in theme turned into a theme of the user at
+        // start (`themes.md`, section 12.11): said once.
+        let notices = view.notices ?? []
+        if let notice = notices.first(where: { !themeNoticesSaid.contains($0) }) {
+            themeNoticesSaid.formUnion(notices)
+            flash = notice
+        }
+    }
+
+    /// "Edit Themes…" (the last row of `v` `t`): the Preferences on the
+    /// Appearance tab, the theme in effect selected (`themes.md`, section
+    /// 12.1). UI script mode opens its own window, off screen.
+    func openAppearance() {
+        appearanceRequest = theme.current.name
+        preferencesTab = .appearance
+        if UIScript.isActive {
+            UIScript.openPreferences()
+        } else {
+            openSettingsAction?()
+        }
     }
 
     func loadKeymap() async {
@@ -1407,6 +1443,10 @@ final class AppModel {
             return
         case "ThemeChanged":
             Task { await loadTheme() }
+            return
+        case "ThemesChanged":
+            themesChangedNames = e.params["names"]?.strings ?? []
+            themesRevision += 1
             return
         case "ConfigError" where e.params["file"]?.string?.hasPrefix("themes/") == true:
             // The theme stays the one in effect; `theme_get` says whether

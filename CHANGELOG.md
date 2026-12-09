@@ -16,6 +16,7 @@ How to write it:
 
 ### Added
 
+- **Themes:** Settings > Appearance makes and changes your themes: a control for each value (sliders, switches, color swatches with light and dark, fonts, the blocks of the bar), the value of the parent back in one click, ⌘Z to undo, export and import. `v` `t` ends with "Edit Themes…".
 - **Themes:** Your themes have a name of their own, shown in the app, and `nicemailer theme new`, `duplicate`, `set`, `unset`, `rename`, `delete`, `export` and `import` create and change them without opening their file.
 
 ### Changed

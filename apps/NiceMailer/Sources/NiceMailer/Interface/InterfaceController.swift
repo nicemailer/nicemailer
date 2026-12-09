@@ -2298,17 +2298,29 @@ final class InterfaceController {
     }
 
     /// The rows of the picker of the themes (`v` `t`): the one in effect
-    /// marked `•`, each with what it is (built in, modified, extending
-    /// another); a theme whose file is refused says why instead, and
-    /// Return on it says so rather than choose it.
+    /// marked `•`, each by its displayed name with what it is (built in,
+    /// extending another); a theme whose file is refused says why
+    /// instead, and Return on it says so rather than choose it. The last
+    /// row, "Edit Themes…", opens the Appearance tab of the Preferences on
+    /// the theme in effect (`themes.md`, section 12.1).
     private var themeEntries: [Entry] {
         guard let chooser = themeChooser else { return [] }
-        return chooser.themes.map { t in
-            Entry(key: t.name == chooser.selected ? "•" : " ", label: t.name,
-                  detail: t.error?.text ?? t.detail, detailStyle: t.error == nil ? .info : .count) { [weak self] in
+        var rows = chooser.themes.map { t in
+            Entry(key: t.name == chooser.selected ? "•" : " ", label: t.shownName,
+                  detail: t.error?.text ?? chooser.detail(t), detailStyle: t.error == nil ? .info : .count) { [weak self] in
                 self?.chooseTheme(t)
             }
         }
+        if !chooser.themes.isEmpty {
+            var edit = Entry(key: " ", label: L("Edit Themes…")) { [weak self] in
+                // The picker is closed already (`pickerChoose`).
+                self?.model.openAppearance()
+            }
+            edit.gapBefore = true
+            edit.keywords = ["settings", "preferences"]
+            rows.append(edit)
+        }
+        return rows
     }
 
     /// Return on a row of the picker of the themes: written in
@@ -2316,7 +2328,7 @@ final class InterfaceController {
     private func chooseTheme(_ t: ThemeChooser.Entry) {
         guard let chooser = themeChooser else { return }
         if let e = t.error {
-            model.flash = L("Theme %@ refused: %@", t.name, e.text)
+            model.flash = L("Theme %@ refused: %@", t.shownName, e.text)
             return
         }
         Task {

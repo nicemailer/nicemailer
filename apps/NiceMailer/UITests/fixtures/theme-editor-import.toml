@@ -1,0 +1,8 @@
+# A theme received from someone else (theme-editor.uiscript): imported as
+# a theme of the user, extending clean.
+version = 1
+extends = "clean"
+name = "Paper"
+
+[layout]
+zebra = true
