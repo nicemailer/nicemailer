@@ -448,18 +448,43 @@ pub fn resolve(name: &str, layers: &BTreeMap<String, Layer>) -> Result<Resolved,
 // Contrast
 // ---------------------------------------------------------------------------
 
-/// Relative luminance of `#RRGGBB…` (WCAG 2), alpha ignored.
-fn luminance(hex: &str) -> f64 {
-    let channel = |i: usize| {
-        let v = u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0) as f64 / 255.0;
-        if v <= 0.039_28 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+/// Parses the RGB channels of `#RRGGBB` or `#RRGGBBAA` without panicking on
+/// short, non-ASCII, or malformed strings.
+fn parse_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    let b = hex.as_bytes();
+    if b.first() != Some(&b'#') || (b.len() != 7 && b.len() != 9) {
+        return None;
+    }
+    let hex_byte = |i: usize| {
+        let s = std::str::from_utf8(&b[i..i + 2]).ok()?;
+        u8::from_str_radix(s, 16).ok()
     };
-    0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+    Some((hex_byte(1)?, hex_byte(3)?, hex_byte(5)?))
 }
 
-/// Contrast ratio of two colors (WCAG 2), from 1 to 21.
+/// Whether `#RRGGBB` or `#RRGGBBAA` is fully opaque (no alpha channel, or
+/// alpha channel equal to `FF`).
+fn is_opaque(hex: &str) -> bool {
+    let b = hex.as_bytes();
+    b.len() == 7 || (b.len() == 9 && b[7..9].eq_ignore_ascii_case(b"ff"))
+}
+
+/// Relative luminance of `#RRGGBB…` (WCAG 2), alpha ignored.
+fn luminance(hex: &str) -> Option<f64> {
+    let (r, g, b) = parse_rgb(hex)?;
+    let channel = |byte: u8| {
+        let v = byte as f64 / 255.0;
+        if v <= 0.039_28 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    Some(0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b))
+}
+
+/// Contrast ratio of two colors (WCAG 2), from 1 to 21. Returns `1.0` if
+/// either string is not a valid `#RRGGBB` / `#RRGGBBAA` hex color.
 pub fn contrast(a: &str, b: &str) -> f64 {
-    let (x, y) = (luminance(a), luminance(b));
+    let (Some(x), Some(y)) = (luminance(a), luminance(b)) else {
+        return 1.0;
+    };
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
@@ -470,12 +495,15 @@ pub fn contrast(a: &str, b: &str) -> f64 {
 pub fn contrast_warnings(name: &str, values: &Values) -> Vec<Problem> {
     let mut out = Vec::new();
     let pair = |k: &str| match values.get(&format!("colors.{k}")) {
-        Some(Value::Color(Color::Pair { light, dark })) if light.len() == 7 && dark.len() == 7 => Some((light.clone(), dark.clone())),
+        Some(Value::Color(Color::Pair { light, dark })) => Some((light.as_str(), dark.as_str())),
         _ => None,
     };
     for (fg, bg) in catalog::CONTRAST_PAIRS {
         let (Some(f), Some(b)) = (pair(fg), pair(bg)) else { continue };
-        for (appearance, f, b) in [("light", &f.0, &b.0), ("dark", &f.1, &b.1)] {
+        for (appearance, f, b) in [("light", f.0, b.0), ("dark", f.1, b.1)] {
+            if !is_opaque(f) || !is_opaque(b) {
+                continue;
+            }
             let ratio = contrast(f, b);
             if ratio < catalog::MIN_CONTRAST {
                 out.push(problem(
@@ -861,6 +889,7 @@ impl ThemeSet {
         let mut events = Vec::new();
         let mut seen = BTreeSet::new();
         self.ignored.clear();
+        let mut staged: BTreeMap<String, Layer> = BTreeMap::new();
         for (name, path) in self.list_files() {
             let label = file_label(&name);
             if !catalog::valid_name(&name) {
@@ -891,7 +920,7 @@ impl ThemeSet {
             state.text = Some(text.clone());
             match parse(&name, &text) {
                 Ok(layer) => {
-                    state.layer = Some(layer);
+                    staged.insert(name, layer);
                     state.error = None;
                 }
                 Err(p) => {
@@ -905,10 +934,41 @@ impl ThemeSet {
         // A file deleted: its theme is gone, or back to the built-in one.
         self.files.retain(|name, _| seen.contains(name));
 
+        // Validate inheritance chains against the candidate set BEFORE
+        // overwriting `state.layer`, so a broken `extends` (missing parent or
+        // cycle) does not corrupt dependent themes that rely on this file's
+        // last valid version.
+        let mut candidate_layers = self.layers();
+        for (name, layer) in &staged {
+            candidate_layers.insert(name.clone(), layer.clone());
+        }
+        let mut rejected_staged = BTreeSet::new();
+        for (name, layer) in staged {
+            match resolve(&name, &candidate_layers) {
+                Ok(_) => {
+                    if let Some(state) = self.files.get_mut(&name) {
+                        state.layer = Some(layer);
+                    }
+                }
+                Err(p) => {
+                    rejected_staged.insert(name.clone());
+                    if let Some(state) = self.files.get_mut(&name) {
+                        if state.chain_error.as_ref() != Some(&p) {
+                            events.push(error_event(&p));
+                        }
+                        state.chain_error = Some(p);
+                    }
+                }
+            }
+        }
+
         // The chains, with the last valid versions: a parent deleted or a
         // cycle makes a theme unusable, which `theme_list` says.
         let layers = self.layers();
         for (name, state) in self.files.iter_mut() {
+            if rejected_staged.contains(name) {
+                continue;
+            }
             let chain_error = if state.layer.is_some() { resolve(name, &layers).err() } else { None };
             if let Some(p) = &chain_error
                 && state.chain_error.as_ref() != Some(p)
@@ -944,16 +1004,24 @@ impl ThemeSet {
             Ok(r) => {
                 // The first refusal of a file of the chain: the theme is
                 // made of its last valid version, and the app says why.
-                let error = r.chain.iter().find_map(|n| self.files.get(n).and_then(|f| f.error.clone()));
+                let error = r
+                    .chain
+                    .iter()
+                    .find_map(|n| self.files.get(n).and_then(|f| f.error.clone().or_else(|| f.chain_error.clone())));
                 (r, error)
             }
             Err(p) => {
-                // The theme cannot be resolved. While it was the one in
-                // effect, it stays as it was; else the default theme
-                // stands in, with a warning.
-                let known = self.files.get(&name).map(|f| f.error.clone().unwrap_or_else(|| p.clone()));
-                if self.applied.resolved.name == name {
-                    (self.applied.resolved.clone(), Some(known.unwrap_or(p)))
+                // The theme cannot be resolved. If its file still exists on
+                // disk (e.g. a broken parent or invalid edit) and it was the
+                // active theme, keep its last applied version with the error.
+                // If the active user theme's file was deleted from disk
+                // (`known` is `None`), fall back cleanly to `DEFAULT_THEME`.
+                let known = self
+                    .files
+                    .get(&name)
+                    .map(|f| f.error.clone().or_else(|| f.chain_error.clone()).unwrap_or_else(|| p.clone()));
+                if self.applied.resolved.name == name && known.is_some() {
+                    (self.applied.resolved.clone(), known)
                 } else {
                     let message = match &known {
                         Some(_) => format!("the theme {name} cannot be used: {DEFAULT_THEME} is applied"),
@@ -991,13 +1059,37 @@ impl ThemeSet {
 }
 
 /// Reads a theme file, at most [`MAX_FILE_BYTES`].
+///
+/// Checks `is_file()` before and after opening (refusing directories, FIFOs,
+/// sockets and devices so `File::open` cannot hang under the themes mutex) and
+/// bounds the read with `Read::take(MAX_FILE_BYTES + 1)` so a file growing
+/// concurrently cannot bypass the limit.
 fn read_file(path: &Path, label: &str) -> Result<String, Problem> {
+    use std::io::Read as _;
     let refuse = |message: String| Problem { file: label.to_string(), line: None, key: None, message };
+    let too_big = || refuse(format!("the file is bigger than {} KB: a theme holds a few", MAX_FILE_BYTES / 1024));
     let meta = std::fs::metadata(path).map_err(|e| refuse(format!("cannot read {}: {e}", path.display())))?;
-    if meta.len() > MAX_FILE_BYTES {
-        return Err(refuse(format!("the file is bigger than {} KB: a theme holds a few", MAX_FILE_BYTES / 1024)));
+    if !meta.is_file() {
+        return Err(refuse("not a regular file".into()));
     }
-    let bytes = std::fs::read(path).map_err(|e| refuse(format!("cannot read {}: {e}", path.display())))?;
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(too_big());
+    }
+    let file = std::fs::File::open(path).map_err(|e| refuse(format!("cannot read {}: {e}", path.display())))?;
+    let fmeta = file.metadata().map_err(|e| refuse(format!("cannot read {}: {e}", path.display())))?;
+    if !fmeta.is_file() {
+        return Err(refuse("not a regular file".into()));
+    }
+    if fmeta.len() > MAX_FILE_BYTES {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::with_capacity((fmeta.len() as usize).min(MAX_FILE_BYTES as usize + 1));
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| refuse(format!("cannot read {}: {e}", path.display())))?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(too_big());
+    }
     String::from_utf8(bytes).map_err(|_| refuse("the file is not valid UTF-8".into()))
 }
 

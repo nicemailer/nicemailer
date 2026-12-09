@@ -104,29 +104,76 @@ impl Named {
         if let Some((_, k)) = NAMES.iter().find(|(n, _)| *n == s) {
             return Some(*k);
         }
-        // `f1` … `f12`. Rust note: `strip_prefix` returns the rest of the
-        // string after the prefix, or `None` when it does not start with it.
-        let n: u8 = s.strip_prefix('f')?.parse().ok()?;
+        // `f1` … `f12`, strictly decimal without leading zero or sign (so
+        // `f01` and `f+1` are rejected).
+        let rest = s.strip_prefix('f')?;
+        if rest.is_empty() || rest.starts_with('0') || !rest.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let n: u8 = rest.parse().ok()?;
         (1..=12).contains(&n).then_some(Named::F(n))
     }
 }
 
-/// Whether `c` is a letter with an upper and a lower case: the characters
-/// whose Shift is kept as a flag. A digit, a symbol, or a letter without
-/// case (CJK) has its Shift folded into the character.
-fn has_case(c: char) -> bool {
-    c.to_lowercase().ne(c.to_uppercase())
-}
-
-/// `c` in lower case, when that is one character (it always is for the
-/// letters of a keyboard; `İ` is the exception that gives two).
-fn lower(c: char) -> Option<char> {
+/// Single-character lowercase mapping, or `None` when `to_lowercase()` expands
+/// to multiple characters (e.g. `İ`).
+fn single_lower(c: char) -> Option<char> {
     let mut l = c.to_lowercase();
     // Rust note: `let (Some(x), None) = …` matches "exactly one item".
     match (l.next(), l.next()) {
         (Some(x), None) => Some(x),
         _ => None,
     }
+}
+
+/// Single-character uppercase mapping, or `None` when `to_uppercase()` expands
+/// to multiple characters (e.g. `ß` → `"SS"`, `ﬁ` → `"FI"`).
+fn single_upper(c: char) -> Option<char> {
+    let mut u = c.to_uppercase();
+    match (u.next(), u.next()) {
+        (Some(x), None) => Some(x),
+        _ => None,
+    }
+}
+
+/// Returns `(lower, upper)` when `c` belongs to a clean 1-to-1 bijective
+/// lowercase/uppercase pair (`lower != upper`, `to_upper(lower) == upper`, and
+/// `to_lower(upper) == lower`). Characters with multi-char or non-bijective
+/// Unicode case mappings (`ß`, `ﬁ`, `ı`, `ſ`, `ς`, `µ`, `K`, `İ`) return `None`
+/// and are treated as caseless characters so [`Chord::canonical`] always
+/// round-trips and duplicate key detection cannot be bypassed.
+fn case_pair(c: char) -> Option<(char, char)> {
+    let l = single_lower(c)?;
+    let u = single_upper(c)?;
+    if l == u {
+        return None;
+    }
+    if (c == l || c == u) && single_upper(l) == Some(u) && single_lower(u) == Some(l) {
+        Some((l, u))
+    } else {
+        None
+    }
+}
+
+/// Unicode format / default-ignorable invisible characters (`Cf`, such as
+/// ZWSP, ZWNJ, ZWJ, BOM, bidi overrides) that have no visible glyph and must
+/// not be bound as keyboard keys.
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
 }
 
 impl Chord {
@@ -166,11 +213,10 @@ impl Chord {
         let key = match (chars.next(), chars.next()) {
             (Some(' '), None) => Key::Named(Named::Space),
             (Some(c), None) => {
-                if c.is_control() || c.is_whitespace() {
+                if c.is_control() || c.is_whitespace() || is_invisible_format(c) {
                     return Err(format!("{text:?}: an invisible character; write its name (space, tab, enter…)"));
                 }
-                if has_case(c) {
-                    let l = lower(c).ok_or_else(|| format!("{text:?}: this letter has no single lower case"))?;
+                if let Some((l, _)) = case_pair(c) {
                     // Rust note: `|=` is "or-assign": an upper case letter
                     // adds Shift, written or not.
                     shift |= l != c;
@@ -215,7 +261,14 @@ impl Chord {
             s.push_str("alt-");
         }
         match self.key {
-            Key::Char(c) if bare && self.shift => s.extend(c.to_uppercase()),
+            Key::Char(c) if bare && self.shift => {
+                if let Some((_, u)) = case_pair(c) {
+                    s.push(u);
+                } else {
+                    s.push_str("shift-");
+                    s.push(c);
+                }
+            }
             Key::Char(c) => {
                 if self.shift {
                     s.push_str("shift-");
@@ -405,5 +458,27 @@ mod tests {
         assert!(!Chord::parse("shift-esc").unwrap().is_reserved());
         assert!(!Chord::parse("cmd-shift-q").unwrap().is_reserved());
         assert!(!Chord::parse("q").unwrap().is_reserved());
+    }
+
+    #[test]
+    fn non_bijective_unicode_cases_and_invisible_format_chars() {
+        // Non-bijective Unicode characters round-trip as caseless keys without
+        // colliding with ASCII letters or expanding to multi-char strings.
+        for c in ['ß', 'ﬁ', 'ı', 'ſ', 'ς', 'µ', 'K', 'İ'] {
+            let s = c.to_string();
+            let k = Chord::parse(&s).unwrap_or_else(|e| panic!("{s:?}: {e}"));
+            assert_eq!(k.canonical(), s);
+            assert_eq!(Chord::parse(&k.canonical()).unwrap(), k);
+            assert!(Chord::parse(&format!("shift-{c}")).is_err(), "shift-{c} must be refused");
+        }
+        // Strict function key parsing: no leading zero or sign.
+        for bad in ["f01", "f+1", "f0", "f00"] {
+            assert!(Chord::parse(bad).is_err(), "{bad:?} must be refused");
+        }
+        // Unicode invisible format controls (Cf) are rejected.
+        for bad in ["\u{200B}", "\u{200D}", "\u{202E}", "\u{FEFF}", "\u{00AD}"] {
+            let err = Chord::parse(bad).expect_err(bad);
+            assert!(err.contains("invisible"), "{bad:?}: {err}");
+        }
     }
 }

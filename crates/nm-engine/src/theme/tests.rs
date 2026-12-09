@@ -665,3 +665,86 @@ fn the_file_created_leaves_a_builtin_theme_unmodified() {
     set.reload(false);
     assert_eq!(set.list().themes[1].origin, "builtin_modified");
 }
+
+#[test]
+fn contrast_handles_malformed_inputs_without_panicking() {
+    for bad in ["", "#", "#fff", "#12345", "#1234567", "ééééééé", "#GGGGGG", "system.accent"] {
+        assert_eq!(contrast(bad, "#FFFFFF"), 1.0, "{bad:?}");
+        assert_eq!(contrast("#000000", bad), 1.0, "{bad:?}");
+    }
+    assert!((contrast("#000000FF", "#FFFFFFFF") - 21.0).abs() < 1e-9);
+}
+
+#[test]
+fn contrast_warnings_checks_opaque_appearance_and_ff_alpha() {
+    // Pale text in `light` (opaque #RRGGBBFF) with translucent `dark` (#RRGGBB80):
+    // light must still be warned on even though dark has transparency.
+    let ls = layers(&[(
+        "mixed",
+        "extends = \"clean\"\n[colors]\ntext = { light = \"#BBBBBBFF\", dark = \"#22222280\" }\n",
+    )]);
+    let r = resolve("mixed", &ls).unwrap();
+    let w = contrast_warnings("mixed", &r.values);
+    assert_eq!(w.len(), 2, "light appearance checked on background and list: {w:?}");
+    assert!(w.iter().all(|p| p.message.contains("light appearance")), "{w:?}");
+}
+
+#[test]
+fn deleting_the_active_user_theme_falls_back_to_default() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("themes");
+    write(&dir, "sepia", "extends = \"clean\"\n[layout]\nzebra = true\n");
+    let mut set = ThemeSet::new(dir.clone(), "sepia");
+    set.reload(true);
+    assert_eq!(set.applied().name, "sepia");
+
+    std::fs::remove_file(dir.join("sepia.toml")).unwrap();
+    let events = set.reload(false);
+    assert!(changed(&events), "falling back to default emits ThemeChanged: {events:?}");
+    assert_eq!(set.applied().name, DEFAULT_THEME);
+    assert!(
+        set.warnings().iter().any(|w| w.message.contains("no theme named sepia")),
+        "warns about missing theme: {:?}",
+        set.warnings()
+    );
+}
+
+#[test]
+fn broken_chain_edit_keeps_previous_valid_layer_for_dependents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("themes");
+    write(&dir, "base", "extends = \"clean\"\n[layout]\nrow_height = 40\n");
+    write(&dir, "child", "extends = \"base\"\n");
+    let mut set = ThemeSet::new(dir.clone(), "child");
+    set.reload(true);
+    assert_eq!(set.applied().values["layout.row_height"], Value::Int(40));
+
+    // Break `base`'s chain with a missing parent: `base`'s last valid layer
+    // stays intact so `child` keeps working while surfacing `base`'s error.
+    write(&dir, "base", "extends = \"nowhere\"\n[layout]\nrow_height = 20\n");
+    let events = set.reload(false);
+    assert_eq!(errors(&events), vec!["themes/base.toml"]);
+    assert_eq!(set.applied().values["layout.row_height"], Value::Int(40));
+    assert_eq!(set.error().unwrap().file, "themes/base.toml");
+    // Another theme resolving `base` still succeeds using its last valid layer.
+    assert_eq!(set.resolve("child").unwrap().values["layout.row_height"], Value::Int(40));
+
+    // Fixing `base` restores normal resolution and clears the error.
+    write(&dir, "base", "extends = \"clean\"\n[layout]\nrow_height = 24\n");
+    let events = set.reload(false);
+    assert!(changed(&events));
+    assert!(set.error().is_none());
+    assert_eq!(set.applied().values["layout.row_height"], Value::Int(24));
+}
+
+#[test]
+fn non_regular_theme_entries_are_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("themes");
+    std::fs::create_dir_all(dir.join("folder.toml")).unwrap();
+    let mut set = ThemeSet::new(dir, "clean");
+    let events = set.reload(true);
+    assert_eq!(errors(&events), vec!["themes/folder.toml"]);
+    let entry = set.list().themes.into_iter().find(|t| t.name == "folder").unwrap();
+    assert!(entry.error.unwrap().message.contains("not a regular file"));
+}
