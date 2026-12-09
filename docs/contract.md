@@ -111,6 +111,7 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | `theme_list` | The themes that can be chosen: the built-in ones (marked when a file modifies them), then the files of `themes/`, each with its parent and the error that makes it unusable. | — (`nicemailer theme list` reads the folder itself.) |
 | `config_set_theme` | Writes `ui.theme` in `config.toml`, the rest of the file kept as it is, comments included, then applies it; answers the theme now in effect. Refuses a name no theme has (`theme_unknown`) and a `config.toml` refused as it is (`config_not_written`). The Preferences use it. | — |
 | `folders_set` | Settings > Folders: writes the names of the folders and of the screens (`[folder_names]`) and their order (`[folder_order]`) in `config.toml`, and their keys in `[menu.goto]` of `keymap.toml`, line by line: the rest of both files is kept, comments included, a value written takes the place of its commented-out line, and a value back to its default is removed. Only what differs from the files is written; answers which file changed, then the usual `ConfigChanged` and `KeymapChanged` follow. Refuses (`folders_not_written`) a file refused as it is, a change that would make it invalid (two folders with the same name, an id unknown), a key that is not one character without ctrl, alt or cmd: neither file is changed then. | — |
+| `keymap_set` | Settings > Shortcuts: changes `keymap.toml` key by key, in order, all or none (`raccourcis.md`, section 12.9). `add` gives an action one more key in a context of its default keys, `remove` takes a key from an action (in a context, or a row out of `menu.save` and `menu.view`), `set_menu_key` sets the second key of a row of those two menus, `reset` gives an action exactly its default keys back. Written line by line, comments kept: a new line goes under the commented-out line of its key, a line back to its default goes. The file is applied at once: answers the keys in effect (as `keymap_get`), the keys another action lost, and `undo`, which `restore` sends back to write the previous file, refused (`keymap_changed_since`) once the file changed. Refuses, writing nothing, a file refused as it is (`keymap_refused`), a reserved key, a key that types a character or edits the text where text is typed, a key the action has already or does not have, a table where the tab does not change the action (the keys of `;` are `folders_set`'s, the menus of the user the file's), or a change that would make the file invalid (`keymap_not_written`). | `nicemailer keymap add`, `nicemailer keymap remove`, `nicemailer keymap reset` |
 | `config_set_compose_format` | Writes `compose.format` (`text` or `html`) in `config.toml`, the rest of the file kept as it is, comments included, then applies it; answers `compose_formats`. ⇧⌘T calls it after converting a draft, so that the next mails start in that mode (`editor.md`). Refuses another mode (`compose_format_unknown`) and a `config.toml` refused as it is (`config_not_written`). | — |
 | `discover_account` | Finds the servers of an address before the account exists: provider, IMAP server, SMTP servers to try. | Step 1 of `nicemailer account add`. |
 | `test_account` | Tries the IMAP server of an account not created yet: capabilities, folders with proposed roles, the folder each role will get and whether it exists (`roles`), counts for the import. In a mailbox whose settings other Macs share already, what they shared (`shared`: `authors`, `entries`, `newer_format`), read without writing; their roles come first in `roles`. A failure says in `data.reason` whether the password (`imap_auth_refused`) or the server (`imap_unreachable`) is at fault. | Step 2 of `account add`. |
@@ -197,13 +198,13 @@ These commands work on files directly and do not go through the core:
 - `nicemailer seed`: fills the database with fake mail. The core must be stopped.
 - `nicemailer mailbox check | upgrade | backup`: the database of the mailbox in use, or of the folder `--data-dir` names (`migrations.md`, `backup.md`).
 - `nicemailer config check | defaults | path`: the settings files (`configuration.md`).
-- `nicemailer keymap check | defaults | show`: the keys of the app, `keymap.toml` (`keymap.md`).
+- `nicemailer keymap check | defaults | show`: the keys of the app, `keymap.toml` (`keymap.md`). `keymap add | remove | reset` go through the core (`keymap_set`).
 - `nicemailer theme list | check | show | defaults | new`: the themes of the app, the folder `themes/` (`themes.md`).
 - `nicemailer ai prompts export | examples | check`: the prompt files (`ai.md`).
 
 ## Coverage
 
-Of the 102 methods, 46 are used by a dedicated CLI command. The reading of mail, the actions on threads and the drafts have no dedicated command yet, only `nicemailer call`. The CLI is meant to be the test bench of the contract (`specifications/architecture.md`, step 4), so these are the gaps to fill first.
+Of the 103 methods, 47 are used by a dedicated CLI command. The reading of mail, the actions on threads and the drafts have no dedicated command yet, only `nicemailer call`. The CLI is meant to be the test bench of the contract (`specifications/architecture.md`, step 4), so these are the gaps to fill first.
 
 ## Errors
 
@@ -254,6 +255,15 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `theme_unknown` | `theme` | no theme {theme}: neither built in nor a file of the folder themes |
 | `config_not_written` | `detail` | config.toml was not changed: {detail} |
 | `folders_not_written` | `detail` | the folders were not changed: {detail} |
+| `keymap_refused` | `detail` | keymap.toml is refused, fix it first: {detail} |
+| `key_reserved` | `key` | {key} cannot be changed: Escape always goes back, and ⌘Q always quits |
+| `key_types_character` | `key`, `table` | {key} types a character, and text is typed in [{table}]: add ctrl- or cmd-, or use a named key |
+| `key_edits_text` | `key`, `table` | {key} edits the text in [{table}]: it cannot be changed there |
+| `key_already_bound` | `key`, `action`, `table` | {key} already runs {action} in [{table}] |
+| `key_not_bound` | `key`, `action`, `table` | {key} does not run {action} in [{table}] |
+| `keymap_not_editable` | `action`, `table` | {action} cannot be changed in [{table}] here: edit keymap.toml |
+| `keymap_changed_since` | — | keymap.toml changed since: the change cannot be undone |
+| `keymap_not_written` | `detail` | keymap.toml was not changed: {detail} |
 | `compose_format_unknown` | `format` | no mode {format}: text or html |
 | `password_empty` | — | empty password |
 | `config_sync_author_missing` | — | the settings of this mailbox are shared between Macs: give the name the other Macs will see (config_sync_author) |

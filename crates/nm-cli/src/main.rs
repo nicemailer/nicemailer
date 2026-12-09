@@ -869,9 +869,42 @@ enum ConfigAction {
     Path,
 }
 
-/// `nicemailer keymap …`: works on the file directly, without the core.
+/// `nicemailer keymap …`: `check`, `defaults` and `show` work on the file
+/// directly, without the core; `add`, `remove` and `reset` ask the core to
+/// change it (`keymap_set`), as Settings > Shortcuts does, so that the
+/// file is written under its lock and applied at once.
 #[derive(Subcommand)]
 enum KeymapAction {
+    /// Give an action one more key, in a table where it has default keys:
+    /// `nicemailer keymap add mail mail.archive e`. In menu.save or
+    /// menu.view, the key replaces the row's key. The key is taken from
+    /// the action that had it there, which is said.
+    Add {
+        /// A context (mail, compose…) or menu.save, menu.view.
+        table: String,
+        /// The action, as `nicemailer keymap defaults` names it.
+        action: String,
+        /// The key, as keymap.toml writes it: e, ctrl-d, cmd-shift-s.
+        key: String,
+    },
+    /// Take a key from an action: in a context, the key then does nothing
+    /// there; in menu.save or menu.view, the row leaves the menu.
+    Remove {
+        /// A context (mail, compose…) or menu.save, menu.view.
+        table: String,
+        /// The action that has the key.
+        action: String,
+        /// The key, as keymap.toml writes it.
+        key: String,
+    },
+    /// Give an action exactly its default keys back in a table; another
+    /// action that had one of them loses it.
+    Reset {
+        /// A context (mail, compose…) or menu.save, menu.view.
+        table: String,
+        /// The action.
+        action: String,
+    },
     /// Check keymap.toml without applying it: the error that refuses it
     /// (with its line) and the warnings. Exits with status 1 if the core
     /// would refuse it.
@@ -1127,7 +1160,7 @@ fn run() -> anyhow::Result<()> {
         }
         Command::Core { action } => core_agent::run(&data_dir, action),
         Command::Config { action } => run_config(action),
-        Command::Keymap { action } => run_keymap(action),
+        Command::Keymap { action } => run_keymap(&data_dir, action),
         Command::Theme { action } => run_theme(action),
         Command::Ai { action } => ai::run(&data_dir, action),
         Command::Mailbox { action } => run_mailbox(&data_dir, action),
@@ -1909,8 +1942,22 @@ fn run_config(action: ConfigAction) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `nicemailer keymap check | defaults | show`.
-fn run_keymap(action: KeymapAction) -> anyhow::Result<()> {
+/// `nicemailer keymap add | remove | reset`: one change of `keymap_set`,
+/// then what it did, in the words of the file.
+fn keymap_set(data_dir: &Path, change: Value) -> anyhow::Result<()> {
+    let mut client = Client::connect(data_dir)?;
+    let result = client.call(method::KEYMAP_SET, json!({ "changes": [change] }))?;
+    let path = result["keymap"]["path"].as_str().unwrap_or("keymap.toml");
+    println!("{path}: written");
+    for d in result["displaced"].as_array().into_iter().flatten() {
+        let (table, key, action) = (&d["table"], &d["key"], &d["action"]);
+        println!("{} no longer runs {} in [{}]", key.as_str().unwrap_or("?"), action.as_str().unwrap_or("?"), table.as_str().unwrap_or("?"));
+    }
+    Ok(())
+}
+
+/// `nicemailer keymap check | defaults | show | add | remove | reset`.
+fn run_keymap(data_dir: &Path, action: KeymapAction) -> anyhow::Result<()> {
     use nm_engine::{config, keymap};
     // The file to read: given, or next to the config.toml the core reads.
     let file = |f: Option<PathBuf>| f.unwrap_or_else(|| keymap::path(&config::default_path()));
@@ -1932,6 +1979,17 @@ fn run_keymap(action: KeymapAction) -> anyhow::Result<()> {
         }
     };
     match action {
+        // A row of a menu has one key: "add" sets it.
+        KeymapAction::Add { table, action, key } => match table.strip_prefix("menu.") {
+            Some(menu) => return keymap_set(data_dir, json!({ "op": "set_menu_key", "menu": menu, "action": action, "key": key })),
+            None => return keymap_set(data_dir, json!({ "op": "add", "table": table, "action": action, "key": key })),
+        },
+        KeymapAction::Remove { table, action, key } => {
+            return keymap_set(data_dir, json!({ "op": "remove", "table": table, "action": action, "key": key }));
+        }
+        KeymapAction::Reset { table, action } => {
+            return keymap_set(data_dir, json!({ "op": "reset", "table": table, "action": action }));
+        }
         KeymapAction::Defaults => print!("{}", keymap::defaults_file()),
         KeymapAction::Check { file: f } => {
             let path = file(f);
