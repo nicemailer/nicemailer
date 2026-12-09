@@ -202,7 +202,10 @@ pub(crate) fn force_sender_kind(
         return Ok(Some(false));
     }
     tx.prepare_cached(
-        "UPDATE address SET sender_kind_user = ?2, date_sender_kind_modified = unixepoch(),
+        // `max(now, previous + 1)`: a change made here wins over what this
+        // Mac knew (`synchronisation-configuration.md`, section 5, "Dates").
+        "UPDATE address SET sender_kind_user = ?2,
+                date_sender_kind_modified = max(unixepoch(), coalesce(date_sender_kind_modified, 0) + 1),
                 date_modified = unixepoch(), modified_by = ?3 WHERE id = ?1",
     )?
     .execute(params![address_id, after, source.as_str()])?;
@@ -211,6 +214,14 @@ pub(crate) fn force_sender_kind(
          VALUES (?1, 'address', ?2, 'sender_kind', json_object('before', ?3, 'after', ?4, 'undo_of', ?5))",
     )?
     .execute(params![source.as_str(), address_id, before, after, undo_of])?;
+    rewrite_messages(tx, address_id, kind)?;
+    Ok(Some(true))
+}
+
+/// Rewrites the mails already received from an address after its forced
+/// kind changed to `kind` (here, or received from another Mac,
+/// `config_sync.rs`).
+pub(crate) fn rewrite_messages(tx: &Connection, address_id: i64, kind: Option<SenderKind>) -> Result<()> {
     // Every mail already received from the address is rewritten to show the
     // new decision (`expediteurs.md`, section 9). Even when the effective
     // verdict stays the same: forcing "person" on an address computed as a
@@ -229,7 +240,7 @@ pub(crate) fn force_sender_kind(
             refresh_address(tx, address_id)?;
         }
     }
-    Ok(Some(true))
+    Ok(())
 }
 
 /// Counts, verdicts and kinds of a whole mailbox whose messages already

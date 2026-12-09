@@ -13,6 +13,7 @@ nm-core.workspace = true
 nm-api.workspace = true
 nm-store.workspace = true
 nm-proto.workspace = true
+nm-sync.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

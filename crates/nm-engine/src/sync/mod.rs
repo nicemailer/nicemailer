@@ -52,6 +52,7 @@
 mod account;
 mod bodies;
 mod clock;
+pub mod config_sync;
 mod drafts;
 mod pace;
 mod pass;
@@ -131,6 +132,13 @@ pub(crate) fn read<T>(host: &dyn SyncHost, f: impl FnOnce(&Store) -> Result<T, S
     Ok(out.expect("read ran"))
 }
 
+/// How long the core waits for its workers when it stops: a little more
+/// than the send of the configuration outbox at the stop
+/// (`config_sync.rs`, `FLUSH_MAX`), so that a change made just before
+/// quitting reaches the other Macs. A worker that stops at once costs
+/// nothing more.
+pub const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(config_sync::FLUSH_MAX.as_secs() + 1);
+
 /// One IMAP account to synchronize.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountSpec {
@@ -138,6 +146,10 @@ pub struct AccountSpec {
     pub key: String,
     pub account_id: i64,
     pub config: AccountConfig,
+    /// The pace of the configuration sync, `[config_sync]` of
+    /// `config.toml`: the same for every account, copied here so that a
+    /// change restarts the workers like any change of their settings.
+    pub config_sync: crate::config::ConfigSyncSettings,
 }
 
 /// Signals between the daemon and the threads of one worker.
@@ -145,8 +157,19 @@ pub struct AccountSpec {
 pub(crate) struct Control {
     /// The worker must end (account removed, changed, core stopping).
     stop: AtomicBool,
+    /// Whether the worker should flush its config-sync outbox on stop: true
+    /// on core shutdown (`stop_all`), false when stopping because the account
+    /// was removed or its sharing settings changed (`apply`, `stop_and_join`).
+    flush_on_stop: AtomicBool,
     /// A pass is asked for now (`sync_now`).
     now: AtomicBool,
+    /// The configuration sync is asked for now (`sync_now` or
+    /// `config_sync_now`): a read whatever the `STATUS`, the outbox whatever
+    /// its timers. Apart from `now`, which the pass takes.
+    config_now: AtomicBool,
+    /// A local change entered `config_sync_outbox`: wake IDLE to recompute
+    /// `ConfigSync::until_due` without running a mail pass.
+    config_wake: AtomicBool,
     /// Something changed that may unblock a worker waiting without retry
     /// (a password saved after an authentication failure).
     kick: AtomicBool,
@@ -189,6 +212,10 @@ impl Control {
         self.stop.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn flush_on_stop(&self) -> bool {
+        self.flush_on_stop.load(Ordering::SeqCst)
+    }
+
     fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
         // `notify_one` keeps a permit when nobody waits yet: the signal is
@@ -196,6 +223,11 @@ impl Control {
         self.work.notify_one();
         self.bodies.notify_one();
         self.send.notify_one();
+    }
+
+    fn stop_with_flush(&self) {
+        self.flush_on_stop.store(true, Ordering::SeqCst);
+        self.stop();
     }
 
     /// Whether the work connection fetches the bodies now: one connection
@@ -209,6 +241,27 @@ impl Control {
     /// Takes the "now" request, if any.
     pub(crate) fn take_now(&self) -> bool {
         self.now.swap(false, Ordering::SeqCst)
+    }
+
+    pub(crate) fn config_now_pending(&self) -> bool {
+        self.config_now.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn take_config_now(&self) -> bool {
+        self.config_now.swap(false, Ordering::SeqCst)
+    }
+
+    pub(crate) fn restore_config_now(&self) {
+        self.config_now.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn take_config_wake(&self) -> bool {
+        self.config_wake.swap(false, Ordering::SeqCst)
+    }
+
+    /// Whether a pass is asked for, without taking the request.
+    pub(crate) fn now_pending(&self) -> bool {
+        self.now.load(Ordering::SeqCst)
     }
 
     pub(crate) fn take_kick(&self) -> bool {
@@ -386,12 +439,39 @@ impl Syncer {
         for (k, w) in workers.iter() {
             if key.is_none_or(|key| key == k) {
                 w.control.now.store(true, Ordering::SeqCst);
+                w.control.config_now.store(true, Ordering::SeqCst);
                 w.control.kick.store(true, Ordering::SeqCst);
                 w.control.work.notify_one();
                 found = true;
             }
         }
         found
+    }
+
+    /// Reads the folder `nicemailer-sync` of `key` now, without a pass of
+    /// the mail: after an author is accepted again, whose entries the whole
+    /// folder read again brings (`synchronisation-configuration.md`,
+    /// section 8). Returns whether the account has a worker.
+    pub fn config_sync_now(&self, key: &str) -> bool {
+        let workers = self.workers.lock().unwrap();
+        let Some(w) = workers.get(key) else { return false };
+        w.control.config_now.store(true, Ordering::SeqCst);
+        w.control.kick.store(true, Ordering::SeqCst);
+        w.control.work.notify_one();
+        true
+    }
+
+    /// Wakes workers that share settings so their idle timer recomputes
+    /// `push_delay_secs` / `push_max_delay_secs` after a local change that
+    /// did not queue a spool action (title, tag, group, screening without
+    /// Inbox mail). Runs no mail pass.
+    pub fn wake_config_sync(&self) {
+        for w in self.workers.lock().unwrap().values() {
+            if w.spec.config.config_sync && !w.spec.config.read_only {
+                w.control.config_wake.store(true, Ordering::SeqCst);
+                w.control.work.notify_one();
+            }
+        }
     }
 
     /// Commands queued actions for these accounts: their workers send them
@@ -528,7 +608,7 @@ impl Syncer {
     pub fn stop_all(&self, wait: std::time::Duration) {
         let workers: Vec<Worker> = std::mem::take(&mut *self.workers.lock().unwrap()).into_values().collect();
         for w in &workers {
-            w.control.stop();
+            w.control.stop_with_flush();
         }
         let mut threads: Vec<JoinHandle<()>> = workers.into_iter().flat_map(|w| w.threads).collect();
         threads.extend(std::mem::take(&mut *self.draining.lock().unwrap()).into_values().flatten());
@@ -577,7 +657,7 @@ mod tests {
                     [[accounts.outlook.identities]]\nemail = \"acelin@bertes.example\"\n";
         let accounts = crate::config::parse_accounts(text).unwrap();
         let specs: Vec<AccountSpec> =
-            accounts.into_iter().enumerate().map(|(i, (key, config))| AccountSpec { key, account_id: i as i64 + 1, config }).collect();
+            accounts.into_iter().enumerate().map(|(i, (key, config))| AccountSpec { key, account_id: i as i64 + 1, config, config_sync: Default::default() }).collect();
         assert_eq!(own_addresses(&specs), ["acelin@bertes.example", "acelin@outlook.example", "contact@bertes.example"]);
     }
 }

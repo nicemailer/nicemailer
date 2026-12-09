@@ -386,8 +386,11 @@ pub(crate) fn accept_recipients(
         if is_own(tx, own, &addr)? {
             continue;
         }
+        // An automatic decision is dated 0: any decision of the user, here
+        // or received from another Mac, wins over it
+        // (`synchronisation-configuration.md`, section 5).
         tx.prepare_cached(
-            "UPDATE address SET screening_target = 'inbox', date_screening_modified = unixepoch(),
+            "UPDATE address SET screening_target = 'inbox', date_screening_modified = 0,
                     date_modified = unixepoch(), modified_by = ?2 WHERE id = ?1",
         )?
         .execute(params![id, source.as_str()])?;

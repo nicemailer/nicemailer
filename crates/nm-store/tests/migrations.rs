@@ -13,6 +13,18 @@ use nm_store::{SCHEMA_VERSION, Store, StoreError};
 
 const SCHEMA_V1: &str = include_str!("fixtures/schema_v1.sql");
 
+/// What version 26 adds, removed from a database at the latest version:
+/// the tests below build an older version by taking things away, newest
+/// first. The triggers go before the columns they read.
+const UNDO_26: &str = "DROP TRIGGER config_sync_address_screening; DROP TRIGGER config_sync_address_auth_policy;
+     DROP TRIGGER config_sync_address_sender_kind; DROP TRIGGER config_sync_domain_screening;
+     DROP TRIGGER config_sync_folder_role; DROP TRIGGER config_sync_tag_insert; DROP TRIGGER config_sync_tag_update;
+     DROP TRIGGER config_sync_group_update; DROP TRIGGER config_sync_member_insert;
+     DROP TRIGGER config_sync_member_update; DROP TRIGGER config_sync_thread_title;
+     DROP INDEX idx_thread_custom_subject_key; DROP TABLE config_sync_state; DROP TABLE config_sync_outbox; DROP TABLE config_sync_pending; DROP TABLE sync_author;
+     ALTER TABLE thread DROP COLUMN custom_subject_by; ALTER TABLE audit_log DROP COLUMN author;
+     PRAGMA user_version = 25;";
+
 /// A version 1 database at `path`, with one account, two folders (Inbox
 /// and Sent), and one thread of two mails across them:
 /// - mail 1, received, Message-ID `abc@x.org`, from "Albin Merc=?ISO-8859-1?B?6A==?=r" (an
@@ -403,6 +415,7 @@ fn version_21_computes_the_categories_again() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_26).unwrap();
         // As version 20 left them.
         conn.execute_batch(
             "INSERT INTO attachment (id, message_id, part_id, filename, mime_type, size, kind, name_norm) VALUES
@@ -411,6 +424,7 @@ fn version_21_computes_the_categories_again() {
                  (3, 1, '4', 'recu.html', 'text/html', 30, 'code', 'recu.html'),
                  (4, 1, '5', 'devis.pdf', 'application/pdf', 40, 'pdf', 'devis.pdf'),
                  (5, 1, '6', 'data.bin', 'application/octet-stream', 50, 'file', 'data.bin');
+             ALTER TABLE thread DROP COLUMN custom_subject_key; ALTER TABLE thread DROP COLUMN date_custom_subject_modified;
              ALTER TABLE account DROP COLUMN correspondents_accepted;
              PRAGMA user_version = 20;",
         )
@@ -443,6 +457,7 @@ fn version_18_folds_again_the_decomposed_names() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_26).unwrap();
         // As version 17 left them: the decomposed name kept its combining
         // accent once folded; a precomposed one was right already.
         conn.execute(
@@ -455,7 +470,8 @@ fn version_18_folds_again_the_decomposed_names() {
         // What versions 19, 20 and 22 added goes too: the database is version
         // 17's.
         conn.execute_batch(
-            "DROP TABLE own_address; ALTER TABLE thread DROP COLUMN last_is_mine;
+            "ALTER TABLE thread DROP COLUMN custom_subject_key; ALTER TABLE thread DROP COLUMN date_custom_subject_modified;
+             DROP TABLE own_address; ALTER TABLE thread DROP COLUMN last_is_mine;
              DROP INDEX idx_thread_custom_subject;
              ALTER TABLE thread DROP COLUMN custom_subject_norm; ALTER TABLE thread DROP COLUMN custom_subject;
              ALTER TABLE account DROP COLUMN correspondents_accepted;
@@ -487,8 +503,10 @@ fn version_22_adds_correspondents_accepted_flag() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_26).unwrap();
         conn.execute_batch(
-            "ALTER TABLE account DROP COLUMN correspondents_accepted;
+            "ALTER TABLE thread DROP COLUMN custom_subject_key; ALTER TABLE thread DROP COLUMN date_custom_subject_modified;
+             ALTER TABLE account DROP COLUMN correspondents_accepted;
              PRAGMA user_version = 21;",
         )
         .unwrap();
@@ -501,6 +519,62 @@ fn version_22_adds_correspondents_accepted_flag() {
     assert_eq!(version, SCHEMA_VERSION);
 }
 
+/// Version 25 prepares the local data for the configuration sync between
+/// Macs (`synchronisation-configuration.md`): a titled thread gets its key
+/// and the date of its last rename; automatic decisions and proposed roles
+/// are dated 0; what the user chose keeps its date.
+#[test]
+fn version_25_keys_the_titles_and_dates_the_automatic_choices_0() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v24.db");
+    version_1(&path);
+    drop(Store::open(&path).unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_26).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE thread DROP COLUMN custom_subject_key; ALTER TABLE thread DROP COLUMN date_custom_subject_modified;
+             UPDATE thread SET custom_subject = 'Titre', custom_subject_norm = 'titre' WHERE id = 1;
+             INSERT INTO audit_log (date_created, created_by, entity, entity_id, action, detail) VALUES
+                 (600, 'app', 'message', 1, 'rename_thread', '{\"after\": \"Avant\"}'),
+                 (700, 'app', 'message', 1, 'rename_thread', '{\"after\": \"Titre\"}');
+             -- Bob: chosen by the user, then removed, then given inbox as a
+             -- correspondent: the latest is automatic.
+             UPDATE address SET screening_target = 'inbox', date_screening_modified = 800 WHERE id = 2;
+             INSERT INTO audit_log (date_created, created_by, entity, entity_id, action, detail) VALUES
+                 (400, 'cli', 'address', 2, 'screening', '{\"after\": \"banned\"}'),
+                 (800, 'core', 'address', 2, 'screening', '{\"after\": \"inbox\", \"reason\": \"sent_correspondent\"}');
+             -- Carol: automatic first, then chosen by the user.
+             UPDATE address SET screening_target = 'paperwork', date_screening_modified = 900 WHERE id = 3;
+             INSERT INTO audit_log (date_created, created_by, entity, entity_id, action, detail) VALUES
+                 (500, 'imap', 'address', 3, 'screening', '{\"after\": \"inbox\", \"reason\": \"sent_to\"}'),
+                 (900, 'app', 'address', 3, 'screening', '{\"after\": \"paperwork\"}');
+             -- The Inbox was proposed, Sent chosen.
+             UPDATE folder SET date_role_modified = 50 WHERE id = 1;
+             UPDATE folder SET date_role_modified = 60 WHERE id = 2;
+             INSERT INTO audit_log (date_created, created_by, entity, entity_id, action, detail) VALUES
+                 (50, 'imap', 'folder', 1, 'role', '{\"after\": \"inbox\", \"reason\": \"proposed\"}'),
+                 (60, 'cli', 'folder', 2, 'role', '{\"after\": \"sent\"}');
+             PRAGMA user_version = 24;",
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let c = store.conn();
+    let (key, date): (Option<String>, Option<i64>) =
+        c.query_row("SELECT custom_subject_key, date_custom_subject_modified FROM thread WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(key.as_deref(), Some("abc@x.org"), "the first mail that has a Message-ID");
+    assert_eq!(date, Some(700), "the last rename");
+    let decision = |id: i64| -> Option<i64> {
+        c.query_row("SELECT date_screening_modified FROM address WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(decision(2), Some(0), "the latest decision is automatic");
+    assert_eq!(decision(3), Some(900), "the latest decision is the user's");
+    assert_eq!(decision(1), None, "no decision, nothing to date");
+    let role = |id: i64| -> Option<i64> { c.query_row("SELECT date_role_modified FROM folder WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
+    assert_eq!((role(1), role(2)), (Some(0), Some(60)));
+}
+
 /// Version 23 turns `message_keyword.keyword` into `COLLATE NOCASE` (merging
 /// case-differing duplicates) and adds the four performance indexes.
 #[test]
@@ -511,6 +585,7 @@ fn version_23_deduplicates_case_differing_keywords() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_26).unwrap();
         // Recreate v22's BINARY `message_keyword` with case-differing duplicates.
         conn.execute_batch(
             "DROP TABLE message_keyword;
@@ -521,6 +596,7 @@ fn version_23_deduplicates_case_differing_keywords() {
              ) STRICT, WITHOUT ROWID;
              CREATE INDEX idx_message_keyword_kw ON message_keyword (keyword, message_id);
              INSERT INTO message_keyword (message_id, keyword) VALUES (1, 'Equipe'), (1, 'equipe');
+             ALTER TABLE thread DROP COLUMN custom_subject_key; ALTER TABLE thread DROP COLUMN date_custom_subject_modified;
              PRAGMA user_version = 22;",
         )
         .unwrap();

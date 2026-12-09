@@ -190,6 +190,21 @@ pub mod method {
     /// Compares, folder by folder, the server and the database: UIDs,
     /// flags, raw files of complete messages.
     pub const SYNC_VERIFY: &str = "sync_verify";
+    /// The settings shared between Macs, for each account that shares them
+    /// or for one: folder, problem, changes waiting to leave or for their
+    /// conversation, authors seen (`synchronisation-configuration.md`,
+    /// sections 7 and 8).
+    pub const CONFIG_SYNC_STATUS: &str = "config_sync_status";
+    /// Refuses the changes of an author of the shared settings on an
+    /// account, or accepts them again (section 8). Reserved to people.
+    pub const SET_SYNC_AUTHOR_REFUSED: &str = "set_sync_author_refused";
+    /// Puts back, entry by entry, the values an author's changes replaced,
+    /// unless they changed since ("Annuler ses décisions", section 8).
+    /// Reserved to people.
+    pub const REVERT_SYNC_AUTHOR: &str = "revert_sync_author";
+    /// Compares the folder `nicemailer-sync` on the server and the
+    /// database, entry by entry, both ways. Changes nothing.
+    pub const CONFIG_SYNC_VERIFY: &str = "config_sync_verify";
     /// Tries the server of an account not created yet: capabilities,
     /// folders with the proposed roles, counts for the import screen
     /// (`import-initial.md`, sections 2 and 3).
@@ -542,6 +557,22 @@ pub mod reason {
         COMPOSE_FORMAT_UNKNOWN = "compose_format_unknown": "no mode {format}: text or html";
         /// An empty password given.
         PASSWORD_EMPTY = "password_empty": "empty password";
+        /// Sharing settings asked, or the mailbox shares them already, and
+        /// no author name given (`synchronisation-configuration.md`,
+        /// section 7, "Ajout d'un compte").
+        CONFIG_SYNC_AUTHOR_MISSING = "config_sync_author_missing": "the settings of this mailbox are shared between Macs: give the name the other Macs will see (config_sync_author)";
+        /// An author name of several lines, or too long.
+        CONFIG_SYNC_AUTHOR_INVALID = "config_sync_author_invalid": "author name {author}: one line, 64 characters at most";
+        /// Sharing settings asked for an account only looked at.
+        CONFIG_SYNC_READ_ONLY = "config_sync_read_only": "a read-only account does not share its settings";
+        /// A method of the shared settings on an account that does not
+        /// share them (`config_sync` off in `accounts.toml`).
+        CONFIG_SYNC_OFF = "config_sync_off": "account {account} does not share its settings";
+        /// The folder `nicemailer-sync` of the account was not found or
+        /// created yet: its first read is not done.
+        CONFIG_SYNC_NOT_READ = "config_sync_not_read": "the shared settings of account {account} were not read yet";
+        /// A name never seen in the shared settings of the account.
+        SYNC_AUTHOR_UNKNOWN = "sync_author_unknown": "no author {author} in the shared settings of this account";
         /// An empty SMTP password given.
         SMTP_PASSWORD_EMPTY = "smtp_password_empty": "empty SMTP password";
         /// An SMTP password for an account without SMTP server.
@@ -1136,6 +1167,17 @@ pub enum Event {
     /// API key was saved or removed: read `ai_status` again. The
     /// Preferences follow it.
     AiStatusChanged,
+    /// The state of the settings shared by an account changed: a problem
+    /// appeared or went (`folder_gone`, `clock_ahead`, `format_newer`,
+    /// `stock_too_big`), an author was refused or accepted again. Read it
+    /// again with `config_sync_status`. Not sent for the changes waiting to
+    /// leave, which come and go all the time.
+    ConfigSyncChanged { account_id: i64 },
+    /// A name never seen before on this account wrote in its folder
+    /// `nicemailer-sync`: the app alerts the user, who may refuse its
+    /// changes (`synchronisation-configuration.md`, section 8, "Nouvel
+    /// auteur"). Followed by `ConfigSyncChanged`.
+    ConfigSyncNewAuthor { account_id: i64, author: String },
 }
 
 // ---------------------------------------------------------------------------
@@ -3269,6 +3311,10 @@ pub struct ListHistoryParams {
     /// empty. What an AI agent did is `["mcp"]` (`mcp.md`, `agent_history`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
+    /// Only the changes received from these authors of the shared settings
+    /// (`tracabilite.md`, section 6); every line when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<String>,
 }
 
 /// One `audit_log` line.
@@ -3289,6 +3335,10 @@ pub struct HistoryEntry {
     pub summary: String,
     /// The raw JSON `detail` of the line.
     pub detail: Value,
+    /// For a change received from another Mac (`source` `config_sync`):
+    /// the author it declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
 }
 
 /// Parameters of `list_history_groups`: cursor pagination, newest first.
@@ -3313,6 +3363,10 @@ pub struct ListHistoryGroupsParams {
     /// did it, the filter of the History screen. Every source when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
+    /// Only the changes received from these authors of the shared settings:
+    /// "the decisions received from bob". Every line when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<String>,
 }
 
 /// Consecutive `audit_log` lines of one action: one source doing the same
@@ -3328,6 +3382,10 @@ pub struct HistoryGroup {
     pub date: i64,
     /// Who did it: `app`, `cli`, `core`…
     pub source: String,
+    /// For changes received from another Mac (`config_sync`): the author
+    /// they declared. Two authors make two groups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
     /// `message`, `address`, `account`… and the id of the newest line's.
     pub entity: String,
     pub entity_id: i64,
@@ -3538,6 +3596,15 @@ pub struct AccountView {
     /// this is `false`.
     #[serde(default)]
     pub correspondents_accepted: bool,
+    /// `config_sync = true` in `accounts.toml`: the settings of the mailbox
+    /// are shared with the other Macs (`synchronisation-configuration.md`).
+    #[serde(default)]
+    pub config_sync: bool,
+    /// `config_sync_author` of an active account, kept in the file even
+    /// when the sharing is off: the name a client proposes when it is
+    /// turned on again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_sync_author: Option<String>,
 }
 
 /// Params of `set_password`. The password is never logged nor stored
@@ -4613,9 +4680,30 @@ pub struct TestAccountReport {
     pub archive_unread: u64,
     /// The folder each workflow role would get, in sidebar order, Inbox
     /// first: what `add_account` does without `roles` (`dossiers.md`, "A
-    /// la création du compte IMAP dans niceMailer").
+    /// la création du compte IMAP dans niceMailer"). In a mailbox whose
+    /// settings are shared, the roles the other Macs set come first.
     #[serde(default)]
     pub roles: Vec<RolePlan>,
+    /// The mailbox shares its settings between Macs already (folder
+    /// `nicemailer-sync`): `add_account` turns the sharing on and applies
+    /// them first (`synchronisation-configuration.md`, section 7, "Ajout
+    /// d'un compte"). `None`: not shared.
+    #[serde(default)]
+    pub shared: Option<SharedSettings>,
+}
+
+/// What `test_account` read in the folder `nicemailer-sync` of a mailbox,
+/// without writing anything.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedSettings {
+    /// The authors of its messages, by name: the screen says who shares
+    /// the mailbox.
+    pub authors: Vec<String>,
+    /// Entries read (decisions, roles, tags, groups, titles).
+    pub entries: u64,
+    /// A message was written by a newer NiceMailer: this one reads what it
+    /// understands.
+    pub newer_format: bool,
 }
 
 /// The folder of a workflow role, as planned.
@@ -4736,6 +4824,16 @@ pub struct AddAccountParams {
     /// `set_password` with `smtp` would. Refused without `smtp`.
     #[serde(default)]
     pub smtp_password: Option<String>,
+    /// Share the settings of the mailbox with the other Macs
+    /// (`config_sync = true`). Turned on whatever this says when the
+    /// mailbox shares them already.
+    #[serde(default)]
+    pub config_sync: bool,
+    /// The name the other Macs see for this one's changes
+    /// (`config_sync_author`); the app proposes the short name of the
+    /// macOS user. Required when the settings are shared.
+    #[serde(default)]
+    pub config_sync_author: Option<String>,
 }
 
 fn yes() -> bool {
@@ -4753,6 +4851,12 @@ pub struct AddAccountResult {
     pub correspondents: u64,
     /// The server-side archiving is queued; `sync status` follows it.
     pub archive_queued: bool,
+    /// The account shares its settings with the other Macs.
+    #[serde(default)]
+    pub config_sync: bool,
+    /// Entries of the shared settings applied before anything else.
+    #[serde(default)]
+    pub shared_applied: u64,
 }
 
 /// Params of `accept_correspondents`.
@@ -4790,6 +4894,15 @@ pub struct UpdateAccountParams {
     /// `None` leaves the state unchanged.
     #[serde(default)]
     pub active: Option<bool>,
+    /// `Some(true)` shares the settings of the mailbox with the other Macs
+    /// (`config_sync = true`, with `config_sync_author`), `Some(false)`
+    /// stops sharing on this Mac, `None` leaves it unchanged.
+    #[serde(default)]
+    pub config_sync: Option<bool>,
+    /// The author name, with `config_sync: true`; omitted: the one already
+    /// in the file.
+    #[serde(default)]
+    pub config_sync_author: Option<String>,
 }
 
 /// What `update_account` left in place.
@@ -4799,6 +4912,143 @@ pub struct UpdateAccountResult {
     pub key: String,
     /// Resulting active state (`true` if active in `accounts.toml`, `false` if inactive).
     pub active: bool,
+    /// Whether the account shares its settings after the update.
+    #[serde(default)]
+    pub config_sync: bool,
+}
+
+/// Params of `config_sync_status`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConfigSyncStatusParams {
+    /// Account key; every account that shares its settings if omitted.
+    #[serde(default)]
+    pub account: Option<String>,
+}
+
+/// Result of `config_sync_status`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConfigSyncStatus {
+    /// The accounts that share their settings (`config_sync = true`), in
+    /// the order of `list_accounts`.
+    pub accounts: Vec<AccountConfigSync>,
+}
+
+/// The shared settings of one account.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AccountConfigSync {
+    pub account_id: i64,
+    pub key: String,
+    /// The name this Mac writes under (`config_sync_author`).
+    pub author: String,
+    /// The path of the folder on the server; `None` until the worker found
+    /// or created it.
+    pub folder: Option<String>,
+    /// Whether the folder was read once: `false` while the activation is
+    /// not done.
+    pub read: bool,
+    /// Why the sharing is stopped or limited: `folder_gone`, `clock_ahead`,
+    /// `format_newer`, `stock_too_big` (`docs/config-sync.md`, "Problems").
+    pub problem: Option<String>,
+    /// Changes of this Mac waiting to leave, and the date of the oldest.
+    pub outbox: u64,
+    pub outbox_since: Option<i64>,
+    /// Entries received, waiting for their conversation, folder or group.
+    pub pending: u64,
+    /// The other names seen in the folder, by name.
+    pub authors: Vec<SyncAuthorView>,
+}
+
+/// An author seen in the folder of an account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncAuthorView {
+    pub name: String,
+    /// When this Mac first read a change of theirs (Unix time).
+    pub first_seen: i64,
+    /// When the user refused their changes; `None`: accepted.
+    pub refused: Option<i64>,
+}
+
+/// Params of `set_sync_author_refused`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetSyncAuthorRefusedParams {
+    /// Account key.
+    pub account: String,
+    pub author: String,
+    /// `true` refuses their changes from the next read on; `false` accepts
+    /// them again, and the whole folder is read again.
+    pub refused: bool,
+}
+
+/// Result of `set_sync_author_refused`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetSyncAuthorRefusedResult {
+    /// Whether the state of the author changed.
+    pub changed: bool,
+}
+
+/// Params of `revert_sync_author`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevertSyncAuthorParams {
+    /// Account key.
+    pub account: String,
+    pub author: String,
+}
+
+/// Result of `revert_sync_author`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevertSyncAuthorResult {
+    /// Entries put back; those changed since the author's change stay.
+    pub reverted: u64,
+}
+
+/// Params of `config_sync_verify`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigSyncVerifyParams {
+    /// Account key.
+    pub account: String,
+}
+
+/// Result of `config_sync_verify`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConfigSyncVerifyReport {
+    pub account: String,
+    /// No difference left unexplained: every difference is a change waiting
+    /// to leave, a refused author's, or an entry waiting for its target.
+    pub ok: bool,
+    /// Entries (or attributes of an address or a domain) on the server,
+    /// checked and merged, and those of this Mac compared with them.
+    pub server_entries: u64,
+    pub local_entries: u64,
+    /// Every difference, most unexplained first, at most 100;
+    /// `differences_count` counts them all.
+    pub differences: Vec<ConfigSyncDifference>,
+    pub differences_count: u64,
+    pub seconds: f64,
+}
+
+/// One entry that differs between the server and the database.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConfigSyncDifference {
+    /// `addresses`, `domains`, `folder_roles`, `tags`, `groups`,
+    /// `group_members`, `thread_titles`.
+    pub section: String,
+    pub key: String,
+    /// The attribute of an address or a domain (`screening`…); empty for an
+    /// entry replaced whole.
+    pub attribute: String,
+    /// The value and its date on each side; `None` where it is missing.
+    pub local: Option<Value>,
+    pub local_at: Option<i64>,
+    pub server: Option<Value>,
+    pub server_at: Option<i64>,
+    /// The author of the server's value.
+    pub server_author: Option<String>,
+    /// Why: `outbox` (this Mac's change waits to leave), `refused` (the
+    /// server's value is of a refused author), `pending` (it waits for its
+    /// conversation, folder or group), or the unexplained `not_sent` (this
+    /// Mac's change is newer and nothing will send it) and `not_applied`
+    /// (the server's is newer and was not applied).
+    pub why: String,
 }
 
 /// Params of `discover_account`.

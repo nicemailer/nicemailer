@@ -553,6 +553,44 @@ fn compose_and_save_sent() {
     assert_eq!(p.key.as_deref(), Some("accounts.perso.save_sent"));
 }
 
+/// `[config_sync]` and `config_sync_author` (`synchronisation-configuration.md`,
+/// section 12).
+#[test]
+fn the_configuration_sync_settings_and_author() {
+    let c = settings("").unwrap().config.config_sync;
+    assert_eq!(
+        (c.poll_interval_secs, c.push_delay_secs, c.push_max_delay_secs, c.compact_max_updates, c.compact_max_age_days),
+        (120, 60, 300, 200, 14)
+    );
+    let c = settings("[config_sync]\npoll_interval_secs = 60\npush_delay_secs = 0\ncompact_max_updates = 50\n").unwrap().config.config_sync;
+    assert_eq!((c.poll_interval_secs, c.push_delay_secs, c.compact_max_updates), (60, 0, 50));
+    for (key, bad) in [("poll_interval_secs", 10), ("push_delay_secs", 3_601), ("compact_max_updates", 5), ("compact_max_age_days", 0)] {
+        let p = refused(&format!("[config_sync]\n{key} = {bad}\n"));
+        assert_eq!(p.key.as_deref(), Some(format!("config_sync.{key}").as_str()), "{key}");
+    }
+    let p = refused("[config_sync]\npush_delay_secs = 120\npush_max_delay_secs = 60\n");
+    assert_eq!(p.key.as_deref(), Some("config_sync.push_max_delay_secs"));
+
+    // No author: fine while the sync is off.
+    let c = accounts(EXAMPLE).unwrap().config;
+    assert_eq!(c.accounts["perso"].config_sync_author, None);
+    // On, the author is required.
+    let p = refused_accounts(&EXAMPLE.replace("config_sync = false", "config_sync = true"));
+    assert_eq!((p.key.as_deref(), p.message.as_str()), (Some("accounts.perso.config_sync_author"), "required key missing"));
+    // Trimmed; `_`, spaces and accents are fine (the author is all that
+    // follows the second `_` of the subject).
+    let c = accounts(&EXAMPLE.replace("config_sync = false", "config_sync = true\nconfig_sync_author = \" jean_Hélène M \""))
+        .unwrap()
+        .config;
+    assert_eq!(c.accounts["perso"].config_sync_author.as_deref(), Some("jean_Hélène M"));
+    // Two lines, or too long: refused on the key.
+    let long = "x".repeat(config::SYNC_AUTHOR_MAX_CHARS + 1);
+    for bad in ["jean\\nmarc", "jean\\tmarc", long.as_str()] {
+        let p = refused_accounts(&EXAMPLE.replace("config_sync = false", &format!("config_sync = true\nconfig_sync_author = \"{bad}\"")));
+        assert_eq!(p.key.as_deref(), Some("accounts.perso.config_sync_author"), "{bad}");
+    }
+}
+
 #[test]
 fn the_title_bar_is_the_themes_unless_written() {
     // `themes.md`, section 9: replaced by `window.title_bar` of the theme,

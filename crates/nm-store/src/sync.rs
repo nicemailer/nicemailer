@@ -244,9 +244,12 @@ impl Store {
         let has_roles = existing.values().any(|(_, role, _)| role.is_some());
         let listed_paths: BTreeSet<&str> = listed.iter().map(|l| l.path.as_str()).collect();
         // Role folders gone from the listing: candidates for a rename.
+        // The `config` folder (`nicemailer-sync`) is managed by config_sync
+        // itself and is never exposed to clients or reported as missing
+        // (`synchronisation-configuration.md`, section 4).
         let mut gone: Vec<(&String, i64, Option<u32>)> = existing
             .iter()
-            .filter(|(p, (_, role, _))| role.is_some() && !listed_paths.contains(p.as_str()))
+            .filter(|(p, (_, role, _))| role.is_some() && role.as_deref() != Some("config") && !listed_paths.contains(p.as_str()))
             .map(|(p, (id, _, uv))| (p, *id, *uv))
             .collect();
 
@@ -260,7 +263,9 @@ impl Store {
             {
                 let (old, id, _) = gone.remove(pos);
                 tx.execute(
-                    "UPDATE folder SET path = ?2, delimiter = ?3, date_modified = unixepoch(), modified_by = 'imap' WHERE id = ?1",
+                    "UPDATE folder SET path = ?2, delimiter = ?3, date_modified = unixepoch(),
+                            modified_by = CASE WHEN modified_by = 'config_sync' THEN 'config_sync' ELSE 'imap' END
+                      WHERE id = ?1",
                     params![id, l.path, l.delimiter],
                 )?;
                 change.renamed.push((old.clone(), l.path.clone()));
@@ -268,9 +273,12 @@ impl Store {
                 continue;
             }
             let role = if has_roles { None } else { l.proposed_role };
+            // A role proposed here is dated 0: a role the user chose, here
+            // or on another Mac, wins over it (`synchronisation-configuration.md`,
+            // section 5).
             tx.execute(
                 "INSERT INTO folder (account_id, path, delimiter, role, date_role_modified, created_by, modified_by)
-                 VALUES (?1, ?2, ?3, ?4, CASE WHEN ?4 IS NULL THEN NULL ELSE unixepoch() END, 'imap', 'imap')",
+                 VALUES (?1, ?2, ?3, ?4, CASE WHEN ?4 IS NULL THEN NULL ELSE 0 END, 'imap', 'imap')",
                 params![account_id, l.path, l.delimiter, role],
             )?;
             let id = tx.last_insert_rowid();

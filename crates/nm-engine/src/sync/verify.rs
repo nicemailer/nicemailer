@@ -204,7 +204,7 @@ fn push(list: &mut Vec<u32>, count: &mut u64, uid: u32) {
 /// renewed, and a new one once if the server refuses it (`oauth2.md`,
 /// section 6). The verification read a password only, and an OAuth2
 /// account, which has none, could not be verified.
-async fn login(s: &mut Session, spec: &AccountSpec, secrets: &dyn Secrets, oauth: &Oauth) -> Result<(), String> {
+pub(super) async fn login(s: &mut Session, spec: &AccountSpec, secrets: &dyn Secrets, oauth: &Oauth) -> Result<(), String> {
     let cfg = &spec.config;
     let user = &cfg.imap.username;
     if cfg.auth != AuthMethod::Oauth2 {

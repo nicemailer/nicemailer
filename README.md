@@ -73,6 +73,7 @@ crates/
   nm-store/    SQLite storage: schema, paginated queries, mutations, raw message files
   nm-engine/   configuration, accounts, secrets, synchronization
   nm-proto/    network: IMAP and SMTP clients, one-click unsubscribe
+  nm-sync/     settings shared between Macs: the message format, the merge, the checks
   nm-ai/       AI assistance: providers and prompts
   nm-api/      the contract: methods, views, events, error codes
   nm-daemon/   nicemailer-core, the JSON-RPC server

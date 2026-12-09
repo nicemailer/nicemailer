@@ -290,6 +290,15 @@ final class AppModel {
     /// they are open: the one of the alert clicked in the top bar. The pane
     /// sets it back to `nil` once done.
     var preferencesAccountRequest: String?
+    /// The accounts that share their settings with other Macs, as
+    /// `config_sync_status` last gave them (`AppModel+ConfigSync.swift`).
+    var configSyncAccounts: [AccountConfigSync] = []
+    /// Monotonic counter guarding `loadConfigSync()` against out-of-order
+    /// responses when several events overlap.
+    @ObservationIgnored var configSyncGeneration = 0
+    /// Other Macs never seen before on an account, said in the status bar
+    /// until the user opens the account's settings.
+    var syncAuthorAlerts: [SyncAuthorAlert] = []
 
     /// The reply being written (`AppModel+Compose.swift`); nil when the
     /// reader shows the mail.
@@ -1330,6 +1339,9 @@ final class AppModel {
         virtual = .everything
         selectedFolderId = nil
         lastEvent = nil
+        syncAuthorAlerts = []
+        configSyncAccounts = []
+        configSyncGeneration += 1
         if CoreAgent.register() == .enabled {
             CoreAgent.kickstart(restart: true)
             await connect()
@@ -1380,6 +1392,7 @@ final class AppModel {
                 await loadKeymap()
                 await loadTheme()
                 await loadAccountAlerts()
+                await loadConfigSync()
             }
             return
         }
@@ -1398,6 +1411,7 @@ final class AppModel {
             accountsRevision += 1
             Task { await loadUISettings() }
             Task { await loadAccountAlerts() }
+            Task { await loadConfigSync() }
             return
         case "KeymapChanged":
             Task { await loadKeymap() }
@@ -1443,6 +1457,8 @@ final class AppModel {
                 accountErrorEvent(e.params)
             } else {
                 Task { await loadAccountAlerts() }
+                // Turned on or off with the account (`update_account`).
+                Task { await loadConfigSync() }
                 // An account added has its folders already (`add_account`
                 // writes them), but no `FolderChanged` until its first
                 // mails come in, which may take minutes (an Inbox waiting
@@ -1451,6 +1467,14 @@ final class AppModel {
                 // chosen at once.
                 scheduleRefresh(full: false)
             }
+            return
+        case "ConfigSyncChanged", "ConfigSyncNewAuthor":
+            // The shared settings of an account: their state, a Mac never
+            // seen before (`AppModel+ConfigSync.swift`). The page of the
+            // account reads them again with the accounts.
+            accountsRevision += 1
+            if e.method == "ConfigSyncNewAuthor" { syncAuthorEvent(e.params) }
+            Task { await loadConfigSync() }
             return
         case "DraftSent", "SendFailed", "SendPartial":
             draftEvent(e.method, e.params)
@@ -2375,6 +2399,7 @@ final class AppModel {
         // The accounts that cannot connect, for the top bar: an error
         // announced before this connection is in `list_accounts` only.
         async let alerts: Void = loadAccountAlerts()
+        async let sharing: Void = loadConfigSync()
         await reloadAll()
         await settings
         await keys
@@ -2382,6 +2407,7 @@ final class AppModel {
         openPendingDeepLink()
         // Waited for last: a slow answer must not hold the deep link back.
         await alerts
+        await sharing
     }
 
     /// Reloads the open thread (after a change of display preference).

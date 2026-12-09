@@ -88,7 +88,10 @@ impl Store {
     /// them (`dossiers.md`, "A la création du compte"). A folder not known
     /// yet gets a row; a role moves from the folder that had it; a folder
     /// listed with `None` loses its role. Each change has a `role` row in
-    /// `audit_log` with the client's source.
+    /// `audit_log` with the client's source. With `Source::Core` (a role
+    /// the user kept as proposed), the role is dated 0: an automatic
+    /// choice, never published, which any user's choice wins over
+    /// (`synchronisation-configuration.md`, section 5, "Dates").
     pub fn set_folder_roles(&mut self, account_id: i64, folders: &[RoleAssignment], source: Source) -> Result<ChangeSet> {
         let tx = self.transaction()?;
         let mut changes = ChangeSet::default();
@@ -104,18 +107,22 @@ impl Store {
             if before == after {
                 continue;
             }
+            let mut prev_role_date = 0i64;
             if let Some(role) = &after {
-                // One folder per role: whoever had it loses it.
-                let others: Vec<i64> = tx
-                    .prepare("SELECT id FROM folder WHERE account_id = ?1 AND role = ?2 AND id <> ?3")?
-                    .query_map(params![account_id, role, id], |r| r.get(0))?
+                // One folder per role: whoever had it loses it. Remember its
+                // previous date so moving a role beats a clock-ahead date
+                // (`synchronisation-configuration.md`, section 5, "Dates").
+                let others: Vec<(i64, i64)> = tx
+                    .prepare("SELECT id, coalesce(date_role_modified, 0) FROM folder WHERE account_id = ?1 AND role = ?2 AND id <> ?3")?
+                    .query_map(params![account_id, role, id], |r| Ok((r.get(0)?, r.get(1)?)))?
                     .collect::<std::result::Result<_, _>>()?;
-                for o in others {
-                    set_role(&tx, o, None, Some(role), source)?;
+                for (o, d) in others {
+                    prev_role_date = prev_role_date.max(d);
+                    set_role(&tx, o, None, Some(role), source, 0)?;
                     changes.folders.insert(o);
                 }
             }
-            set_role(&tx, id, after.as_deref(), before.as_deref(), source)?;
+            set_role(&tx, id, after.as_deref(), before.as_deref(), source, prev_role_date)?;
             changes.folders.insert(id);
         }
         tx.commit()?;
@@ -134,8 +141,10 @@ impl Store {
             "INSERT INTO address (addr, imported_from, created_by, modified_by) VALUES (?1, 'imap_initial', 'core', 'core')
              ON CONFLICT (addr) DO NOTHING",
         )?;
+        // Dated 0: an automatic decision loses against any decision of the
+        // user (`synchronisation-configuration.md`, section 5).
         let mut upd = tx.prepare(
-            "UPDATE address SET screening_target = 'inbox', date_screening_modified = unixepoch(),
+            "UPDATE address SET screening_target = 'inbox', date_screening_modified = 0,
                     date_modified = unixepoch(), modified_by = 'core'
               WHERE addr = ?1 AND screening_target IS NULL AND date_screening_modified IS NULL",
         )?;
@@ -381,23 +390,43 @@ impl Store {
 /// recomputed in the same transaction. At the creation of an account the
 /// folders are still empty; a role changed later, by the synchronized
 /// configuration, may recompute a whole folder, once.
-fn set_role(tx: &rusqlite::Transaction, folder: i64, role: Option<&str>, before: Option<&str>, source: Source) -> Result<()> {
+fn set_role(
+    tx: &rusqlite::Transaction,
+    folder: i64,
+    role: Option<&str>,
+    before: Option<&str>,
+    source: Source,
+    prev_role_date: i64,
+) -> Result<()> {
     tx.execute(
-        "UPDATE folder SET role = ?2, date_role_modified = unixepoch(), date_modified = unixepoch(), modified_by = ?3 WHERE id = ?1",
-        params![folder, role, source.as_str()],
+        // `max(now, previous + 1)`: a change made here always wins over what
+        // this Mac knew, even a date set ahead by another Mac's clock
+        // (`synchronisation-configuration.md`, section 5, "Dates").
+        "UPDATE folder SET role = ?2,
+                date_role_modified = CASE WHEN ?3 = 'core' THEN 0 ELSE max(unixepoch(), coalesce(date_role_modified, 0) + 1, ?4 + 1) END,
+                date_modified = unixepoch(), modified_by = ?3 WHERE id = ?1",
+        params![folder, role, source.as_str(), prev_role_date],
     )?;
-    let threads: Vec<i64> = tx
-        .prepare("SELECT DISTINCT thread_id FROM message WHERE folder_id = ?1 AND thread_id IS NOT NULL")?
-        .query_map([folder], |r| r.get(0))?
-        .collect::<std::result::Result<_, _>>()?;
-    for t in threads {
-        crate::refresh_thread(tx, t)?;
-    }
+    refresh_folder_threads(tx, folder)?;
     tx.execute(
         "INSERT INTO audit_log (created_by, entity, entity_id, action, detail)
          VALUES (?1, 'folder', ?2, 'role', json_object('before', ?3, 'after', ?4))",
         params![source.as_str(), folder, before, role],
     )?;
+    Ok(())
+}
+
+/// Recomputes every thread with a mail in `folder`, after its role changed:
+/// the folder of a conversation follows from the roles of its mails'
+/// folders (`dossiers.md`, "Dossier d'une conversation").
+pub(crate) fn refresh_folder_threads(tx: &rusqlite::Transaction, folder: i64) -> Result<()> {
+    let threads: Vec<i64> = tx
+        .prepare_cached("SELECT DISTINCT thread_id FROM message WHERE folder_id = ?1 AND thread_id IS NOT NULL")?
+        .query_map([folder], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    for t in threads {
+        crate::refresh_thread(tx, t)?;
+    }
     Ok(())
 }
 

@@ -947,10 +947,13 @@ fn clean(s: &str) -> String {
 }
 
 /// An unstructured value (the subject): as is when it is ASCII, else in
-/// RFC 2047 encoded words; folded at spaces to keep lines short.
-fn unstructured(s: &str) -> String {
+/// RFC 2047 encoded words; folded at spaces to keep lines short. Public:
+/// the configuration sync messages write their subject with it (`nm-sync`).
+pub fn unstructured(s: &str) -> String {
     let s = clean(s);
-    if s.is_ascii() {
+    // Encode ASCII text that contains `=?` as well, so a literal RFC 2047
+    // token in a subject (or a sync author name) is not decoded on read.
+    if s.is_ascii() && !s.contains("=?") {
         fold_words(&s, "Subject: ".len())
     } else {
         encoded_words(&s)

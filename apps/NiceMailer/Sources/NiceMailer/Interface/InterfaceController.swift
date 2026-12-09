@@ -479,6 +479,9 @@ final class InterfaceController {
     /// screen is left, like `historyIncludesRead`: the chip of the status
     /// bar says it is on (`historySourceChip`).
     var historySource: HistoryDisplay.SourceFilter = .everyone
+    /// One other Mac, by the name it chose: the screen shows its changes
+    /// only (`historySource` is then `.otherMacs`).
+    var historyAuthor: String?
     /// A mail was opened from the History screen: Escape goes back to it.
     var returnsToHistory = false
     /// A page of the screen is being read: scrolling asks for the next one
@@ -3415,6 +3418,14 @@ final class InterfaceController {
         overlay = .picker(.retitle(threadId: t.id, subject: t.subject, title: t.customSubject))
     }
 
+    /// Whether other Macs share the settings of the conversation's account,
+    /// and so see its private title: the panel says so in its title.
+    func retitleSeenElsewhere(_ threadId: Int) -> Bool {
+        guard let t = model.threads.first(where: { $0.id == threadId }),
+              let account = model.accountId(ofFolder: t.folderId) else { return false }
+        return model.sharedWithOthers(accountId: account)
+    }
+
     /// The row of the title panel: what Return does with the text typed
     /// (`ThreadTitle.plan`), or why it cannot. No row when nothing would
     /// change. Not filtered by the text typed: it is the title.
@@ -3522,11 +3533,21 @@ final class InterfaceController {
             }
         case .historySource:
             // The current filter is marked, as the current decision is.
-            return HistoryDisplay.SourceFilter.allCases.map { filter in
-                Entry(key: filter.key, label: filter.label, detail: filter == historySource ? "•" : nil) { [weak self] in
-                    self?.filterHistory(filter)
+            var entries = HistoryDisplay.SourceFilter.allCases.filter { $0 != .everyone }.map { filter in
+                Entry(key: filter.key, label: filter.label, detail: filter == historySource && historyAuthor == nil ? "•" : nil) {
+                    [weak self] in self?.filterHistory(filter)
                 }
             }
+            // Each other Mac by its name, under "another Mac": the digits,
+            // in the order of the names (`docs/config-sync.md`, "Authors").
+            for (i, author) in ConfigSyncDisplay.authors(model.configSyncAccounts).prefix(9).enumerated() {
+                entries.append(Entry(key: "\(i + 1)", label: author, detail: historyAuthor == author ? "•" : nil) { [weak self] in
+                    self?.filterHistory(.otherMacs, author: author)
+                })
+            }
+            entries.append(Entry(key: HistoryDisplay.SourceFilter.everyone.key, label: HistoryDisplay.SourceFilter.everyone.label,
+                                 detail: historySource == .everyone ? "•" : nil) { [weak self] in self?.filterHistory(.everyone) })
+            return entries
         case .deleteLabel(let kind, let name, let id, _):
             return [
                 Entry(key: "y", label: kind == .tag ? L("delete the tag") : L("delete the group")) { [weak self] in
@@ -4116,8 +4137,9 @@ final class InterfaceController {
 
     /// Shows the actions of `filter` only, from the top of the log: the
     /// rows read so far were of another filter.
-    func filterHistory(_ filter: HistoryDisplay.SourceFilter) {
+    func filterHistory(_ filter: HistoryDisplay.SourceFilter, author: String? = nil) {
         historySource = filter
+        historyAuthor = filter == .otherMacs ? author : nil
         screenIndex = 0
         Task { await loadHistory(reset: true) }
     }
@@ -4127,13 +4149,14 @@ final class InterfaceController {
     /// would not say that the others are hidden.
     var historySourceChip: String? {
         guard screen == .history, historySource != .everyone else { return nil }
-        return historySource.label
+        return historyAuthor ?? historySource.label
     }
 
     func loadHistory(reset: Bool) async {
         guard let client = model.core else { return }
         var params: [String: Any] = ["limit": 100, "include_read": historyIncludesRead]
         if !historySource.sources.isEmpty { params["sources"] = historySource.sources }
+        if let a = historyAuthor { params["authors"] = [a] }
         if !reset, let c = historyCursor { params["cursor"] = c }
         if reset { historyRequest += 1 }
         let request = historyRequest

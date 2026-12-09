@@ -48,6 +48,10 @@ Never moved: Todo, Waiting, Sent, Drafts, Deleted and Junk (your own commands), 
 
 `set_domain_screening` records a decision on a domain (`domain.screening_target`). It applies to the addresses of the domain, and of its subdomains (`news.shop.fr` belongs to `shop.fr`), that have no decision of their own; an address's own decision always wins. A favorable domain decision only files `pass` mails.
 
+## Decisions from another Mac
+
+When the account shares its settings ([config-sync.md](config-sync.md)), a decision taken on another Mac reaches this one within a couple of minutes, and applies to the next mails of the sender. It files none of the mails already here: the Mac that took it moved them on the server, and the mail sync brings those moves. The History names the Mac it came from.
+
 ## Drafts and Sent
 
 Sent offers the targets of the work and filing folders (`dossiers.md`, "Cibles proposées"): a conversation listed in Sent is filed from there as from its own folder. Its copies in Sent stay where the phone finds them, only the rest of the conversation moves, so it is still listed in Sent. A conversation with nothing but mails in Sent (a new mail, no answer yet) would not move at all: its mails in Sent go to the target instead, here and on the server through the spool, and it leaves Sent (`apply_move`). Put in Waiting, such a mail follows its conversation back to the Inbox when the answer arrives, not to Sent. The same filing is offered while the mail is being written: `⇧⌘↩` sends it and files it (`sending.md`, "A new mail files itself"), which the core does once the copy in Sent is made. Drafts has one target, Deleted (`FolderRole::move_targets`; `dossiers.md`, "Cibles proposées"): Delete in Drafts puts the conversation's drafts in Deleted, here and on the server through the spool, and nothing else of the conversation, which stays where it is filed (`move_thread`, the scope narrowed to the folder of the command). This is how a draft written by another client (Spark, the phone), which NiceMailer cannot open yet, is removed.

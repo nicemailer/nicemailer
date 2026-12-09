@@ -259,6 +259,16 @@ enum UIScript {
         preferencesSettings = s
     }
 
+    /// The shared settings of the account selected, while its page shows
+    /// them.
+    static private(set) weak var preferencesSharing: AccountSharing?
+
+    /// Called by the page of an account that can share its settings.
+    static func preferencesSharingShown(_ s: AccountSharing) {
+        guard isActive else { return }
+        preferencesSharing = s
+    }
+
     /// The new password of the account selected, while its page is shown.
     static private(set) weak var preferencesPassword: AccountPassword?
 
@@ -1293,6 +1303,8 @@ private final class Runner {
                 return w.detail.map { w.title + " | " + $0 } ?? w.title
             }(),
             "account_alert": m.accountAlertLine ?? "",
+            "sync_author_alert": m.syncAuthorAlertLine ?? "",
+            "config_sync_shared": ConfigSyncDisplay.sharedWithOthers(m.configSyncAccounts).sorted().map(String.init).joined(separator: ","),
             // The keys of the folders in the folder column (`;` menu), as
             // `i Inbox, t Todo…`.
             "folder_keys": c.scopeFolders.map { "\(c.gotoKeyLabel($0)) \($0.name)" }.joined(separator: ", "),
@@ -1439,6 +1451,9 @@ private final class Runner {
             // Whose actions are shown (`HistoryDisplay.SourceFilter`), and
             // the chip of the status bar that says it ("" when none).
             "history_source": c.historySource.rawValue,
+            "history_author": c.historyAuthor ?? "",
+            // The panel of `ctrl-r` says the title is seen on other Macs.
+            "retitle_seen_elsewhere": { if case .picker(.retitle(let id, _, _)) = c.overlay { return "\(c.retitleSeenElsewhere(id))" }; return "" }(),
             "history_source_chip": c.historySourceChip ?? "",
             "history_actions": c.historyRows.map { let a = HistoryDisplay.action($0.group, names: m.folderNames); return a.verb + " " + a.detail }.joined(separator: " | "),
             "tags_count": "\(c.tags.count)",
@@ -2108,6 +2123,7 @@ private final class Runner {
         let settings = UIScript.preferencesSettings
         let pw = UIScript.preferencesPassword
         let corr = UIScript.preferencesCorrespondents
+        let share = UIScript.preferencesSharing
         // A plan as one line: `role=folder` for each role, `+` before a
         // folder to create.
         func roles(_ p: ServerPlan?) -> String {
@@ -2189,6 +2205,19 @@ private final class Runner {
             "correspondents_offered": "\(correspondentsOffered)",
             "correspondents_done": corr?.done ?? "",
             "correspondents_error": corr?.error ?? "",
+            "setup_share": "\(s.shareSettings)",
+            "setup_share_author": s.syncAuthor,
+            "setup_share_locked": "\(s.sharingLocked)",
+            "setup_shared_authors": s.test?.shared?.authors.joined(separator: ",") ?? "",
+            "share_account": share?.key ?? "",
+            "share_on": "\(share?.isOn == true)",
+            "share_author": share?.author ?? "",
+            "share_state": share?.status.map(ConfigSyncDisplay.state) ?? "",
+            // The other Macs: `name`, or `name:refused`.
+            "share_authors": share?.status?.authors.map { $0.isRefused ? "\($0.name):refused" : $0.name }.joined(separator: ",") ?? "",
+            "share_confirming": share?.confirmingRevert ?? "",
+            "share_saved": share?.saved ?? "",
+            "share_error": share?.error ?? "",
         ]
         return accounts
     }

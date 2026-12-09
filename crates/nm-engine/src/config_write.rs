@@ -45,6 +45,10 @@ pub struct NewAccount {
     pub auth: Option<String>,
     /// `[accounts.<key>.smtp]`; none: the account cannot send.
     pub smtp: Option<NewServer>,
+    /// `config_sync = true` with this `config_sync_author`: the settings
+    /// of the mailbox are shared with the other Macs
+    /// (`synchronisation-configuration.md`). None: not written (off).
+    pub config_sync_author: Option<String>,
 }
 
 /// The SMTP server of a new account.
@@ -106,6 +110,10 @@ pub fn add_account(text: &str, a: &NewAccount) -> Result<String, String> {
     }
     if let Some(auth) = &a.auth {
         t["auth"] = value(auth.as_str());
+    }
+    if let Some(author) = &a.config_sync_author {
+        t["config_sync"] = value(true);
+        t["config_sync_author"] = value(author.as_str());
     }
     let imap = NewServer {
         host: a.host.clone(),
@@ -224,6 +232,30 @@ pub fn set_account_active(text: &str, key: &str, active: bool) -> Result<String,
         return Err(format!("could not deactivate {key} in {FILE}"));
     }
     Ok(out)
+}
+
+/// Shares the settings of the account with the other Macs (`Some(author)`:
+/// `config_sync = true` and `config_sync_author`), or stops (`None`:
+/// `config_sync = false`, the author kept for a later start). The other
+/// keys and the comments stay as they are.
+pub fn set_config_sync(text: &str, key: &str, author: Option<&str>) -> Result<String, String> {
+    let mut doc = doc(text)?;
+    let accounts = accounts(&mut doc)?;
+    let account = accounts
+        .get_mut(key)
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| format!("{FILE} has no account {key}"))?;
+    let set_preserving_decor = |table: &mut dyn toml_edit::TableLike, field: &str, mut val: toml_edit::Value| {
+        if let Some(old) = table.get(field).and_then(Item::as_value) {
+            *val.decor_mut() = old.decor().clone();
+        }
+        table.insert(field, Item::Value(val));
+    };
+    set_preserving_decor(account, "config_sync", toml_edit::Value::from(author.is_some()));
+    if let Some(author) = author {
+        set_preserving_decor(account, "config_sync_author", toml_edit::Value::from(author));
+    }
+    finish(doc)
 }
 
 /// Applies any combination of display-name change, key rename and active-state
@@ -1025,7 +1057,30 @@ port = 993\nsecurity = \"tls\"\n";
             read_only: false,
             auth: None,
             smtp: None,
+            config_sync_author: None,
         }
+    }
+
+    #[test]
+    fn sharing_the_settings_writes_both_keys_and_stopping_keeps_the_author() {
+        let mut a = new("bob");
+        a.config_sync_author = Some("Bob Martin".into());
+        let out = add_account(TEXT, &a).unwrap();
+        let parsed = config::parse("", &out).unwrap().config;
+        assert!(parsed.accounts["bob"].config_sync);
+        assert_eq!(parsed.accounts["bob"].config_sync_author.as_deref(), Some("Bob Martin"));
+
+        let off = set_config_sync(&out, "bob", None).unwrap();
+        let parsed = config::parse("", &off).unwrap().config;
+        assert!(!parsed.accounts["bob"].config_sync);
+        assert!(off.contains("config_sync_author = \"Bob Martin\""), "kept for a later start: {off}");
+        assert!(off.contains("# My accounts, in Git."), "comments kept");
+
+        let on = set_config_sync(TEXT, "perso", Some("alice")).unwrap();
+        let parsed = config::parse("", &on).unwrap().config;
+        assert!(parsed.accounts["perso"].config_sync);
+        assert!(set_config_sync(TEXT, "nobody", Some("alice")).is_err());
+        assert!(set_config_sync(TEXT, "perso", Some("two\nlines")).is_err(), "the author is checked as the file is read");
     }
 
     #[test]

@@ -16,7 +16,13 @@ How to write it:
 
 ### Added
 
+- **Accounts:** A mailbox used from several Macs can share its settings between them (`config_sync` and `config_sync_author`): screening decisions, folder roles, tags, contact groups and conversation titles sync through a `nicemailer-sync` folder on the server, managed from account setup, Settings, and `nicemailer config-sync status | refuse | accept | revert | push | verify`.
+- **History:** Changes received from other Macs show their author name in the "who" column, can be filtered by Mac (`f` then `o` or a digit), and a new Mac writing to a shared mailbox triggers a status-bar alert.
 - **Status bar:** Show menu (`v`) > Show keys / Hide keys (`v` `?`) shows or hides the key next to each block of the bar, whatever the theme. NiceMailer remembers the choice.
+
+### Changed
+
+- **Conversations:** When two conversations that both have a private title become one, the title given most recently is kept, instead of the older conversation's.
 
 ### Fixed
 
