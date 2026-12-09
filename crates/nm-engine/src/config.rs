@@ -67,8 +67,8 @@ pub const ACCOUNTS_FILE: &str = "accounts.toml";
 ///
 /// `Serialize` is used only to list the keys that changed between two
 /// versions of the file ([`changed_keys`]); the file itself is never
-/// written from this struct (writing arrives with `set_config`, through
-/// `toml_edit`, to keep the user's comments).
+/// written from this struct (writes go through `config_write` and
+/// `folder_settings` via `toml_edit`, preserving user comments).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Config {
     pub version: i64,
@@ -200,6 +200,7 @@ impl Default for ImportSettings {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RawSettings {
     /// Root of the raw store; `None` means `<data_dir>/raw.noindex`.
+    #[serde(serialize_with = "serialize_opt_path")]
     pub dir: Option<PathBuf>,
     /// 9: measured on 300 MB of a real mailbox (`nm-store`, `raw.rs`).
     pub zstd_level: u64,
@@ -248,18 +249,19 @@ pub struct UiSettings {
     pub export_directory: String,
 }
 
-/// The default of `ui.export_directory`: Téléchargements.
+/// The default of `ui.export_directory`: Downloads.
 pub const DEFAULT_EXPORT_DIRECTORY: &str = "~/Downloads";
 
 /// Expands a leading `~` (or `~/…`) of `path` to the home directory; any
 /// other path is kept as it is. Used for `ui.export_directory`, written as
 /// `~/Downloads` by default: the home is read at each use, so the setting
-/// follows a moved home.
+/// follows a moved home. Strips extra leading `/` after `~/` so `~//etc`
+/// cannot replace `HOME` via `PathBuf::join`.
 pub fn expand_tilde(path: &str) -> PathBuf {
     if path == "~" {
         home_dir()
     } else if let Some(rest) = path.strip_prefix("~/") {
-        home_dir().join(rest)
+        home_dir().join(rest.trim_start_matches('/'))
     } else {
         PathBuf::from(path)
     }
@@ -534,7 +536,7 @@ impl FolderOrder {
     /// on one of its sides).
     ///
     /// Used by the reader of the file and by the Preferences before they
-    /// write ([`crate::config_write::set_folders`]).
+    /// write ([`crate::folder_settings::apply_config`]).
     pub fn complete(written: &[String], ids: impl Iterator<Item = &'static str>) -> Result<Vec<String>, String> {
         let ids: Vec<&str> = ids.collect();
         let mut out: Vec<String> = Vec::new();
@@ -940,7 +942,7 @@ pub struct AiProviderSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access: Option<AiAccess>,
     /// The CLI binary (access `cli`); `None`: searched (`ia.md`, section 3).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "serialize_opt_path")]
     pub path: Option<PathBuf>,
     /// The server's address (Ollama, OpenAI-compatible).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1005,12 +1007,31 @@ pub fn ai_url_problem(url: &str) -> Option<&'static str> {
     if authority.is_empty() || authority.starts_with(':') {
         return Some("must name a server");
     }
-    if let Some(after_open) = authority.strip_prefix('[') {
+    let port_part = if let Some(after_open) = authority.strip_prefix('[') {
         let Some((v6, tail)) = after_open.split_once(']') else {
             return Some("must name a server");
         };
-        if v6.parse::<std::net::Ipv6Addr>().is_err() || (!tail.is_empty() && !tail.starts_with(':')) {
+        if v6.parse::<std::net::Ipv6Addr>().is_err() {
             return Some("must name a server");
+        }
+        if tail.is_empty() {
+            None
+        } else if let Some(p) = tail.strip_prefix(':') {
+            Some(p)
+        } else {
+            return Some("must name a server");
+        }
+    } else if let Some((host, p)) = authority.split_once(':') {
+        if host.is_empty() || p.contains(':') {
+            return Some("must name a server");
+        }
+        Some(p)
+    } else {
+        None
+    };
+    if let Some(p) = port_part {
+        if p.parse::<u16>().ok().filter(|&n| n >= 1).is_none() {
+            return Some("port must be between 1 and 65535");
         }
     }
     None
@@ -1118,6 +1139,9 @@ pub struct InactiveAccountConfig {
     pub display_name: Option<String>,
     pub auth: AuthMethod,
     pub read_only: bool,
+    /// Identities declared on the inactive account: still count as the user's
+    /// own addresses so `remove_own_from_groups` keeps them out of groups.
+    pub identities: Vec<Identity>,
 }
 
 enum ParsedAccount {
@@ -1126,20 +1150,41 @@ enum ParsedAccount {
 }
 
 /// Whether `text` (`accounts.toml`) contains a commented-out
-/// `[accounts.<key>.imap]` section header. Distinguishes an intentionally
-/// deactivated account (IMAP/SMTP commented out) from a hand-edited account
-/// that forgot its `[accounts.<key>.imap]` table.
+/// `[accounts.<key>.imap]` section header scoped under the live
+/// `[accounts.<key>]` table (never matching the commented-out example account
+/// `perso` in `accounts_template()`).
 pub fn has_commented_imap(text: &str, key: &str) -> bool {
-    let header = format!("[accounts.{key}.imap]");
-    text.lines().any(|line| {
+    let target = format!("accounts.{key}.imap");
+    let account_prefix = format!("accounts.{key}");
+    let account_sub = format!("accounts.{key}.");
+    let mut in_live_account = false;
+    for line in text.lines() {
         let t = line.trim_start();
-        let Some(rest) = t.strip_prefix('#') else { return false };
-        let after = rest.trim_start();
-        match after.strip_prefix(&header) {
-            Some(tail) => tail.trim_start().is_empty() || tail.trim_start().starts_with('#'),
-            None => false,
+        if let Some(rest) = t.strip_prefix('#') {
+            if !in_live_account {
+                continue;
+            }
+            let after = rest.trim_start();
+            if let Some(h) = parse_header_name(after)
+                && h == target
+            {
+                return true;
+            }
+        } else if let Some(h) = parse_header_name(t) {
+            in_live_account = h == account_prefix || h.starts_with(&account_sub);
         }
-    })
+    }
+    false
+}
+
+/// Extracts the section name from a TOML header line (`[a.b]` or `[[a.b]]`),
+/// ignoring a trailing `# ...` comment.
+fn parse_header_name(trimmed: &str) -> Option<&str> {
+    if !trimmed.starts_with('[') {
+        return None;
+    }
+    let body = trimmed.split('#').next().unwrap_or("").trim();
+    body.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")).or_else(|| body.strip_prefix('[').and_then(|s| s.strip_suffix(']')))
 }
 
 /// `auth`: how the core proves who it is to the servers.
@@ -1176,7 +1221,17 @@ pub struct ServerConfig {
     /// Extra certificate authority (PEM file) trusted for this server, on
     /// top of the system's: for a self-hosted server, and for the test
     /// servers (`dev/dovecot`). Certificate checks are never disabled.
+    #[serde(serialize_with = "serialize_opt_path")]
     pub ca_file: Option<PathBuf>,
+}
+
+/// Serializes an optional `PathBuf` lossily as UTF-8 so [`flatten`] never
+/// panics if `HOME` or a configured path contains non-UTF-8 bytes.
+fn serialize_opt_path<S: serde::Serializer>(path: &Option<PathBuf>, s: S) -> Result<S::Ok, S::Error> {
+    match path {
+        Some(p) => s.serialize_some(&p.to_string_lossy()),
+        None => s.serialize_none(),
+    }
 }
 
 /// One entry of `[[accounts.<key>.identities]]`.
@@ -1239,10 +1294,10 @@ pub struct Parsed {
 // Reading the file
 // ---------------------------------------------------------------------------
 
-/// Path of `config.toml`: `NICEMAILER_CONFIG` when set, otherwise
-/// `~/.config/nicemailer/config.toml` (`configuration.md`, section 3).
+/// Path of `config.toml`: `NICEMAILER_CONFIG` when set and non-empty,
+/// otherwise `~/.config/nicemailer/config.toml` (`configuration.md`, section 3).
 pub fn default_path() -> PathBuf {
-    if let Some(p) = std::env::var_os("NICEMAILER_CONFIG") {
+    if let Some(p) = std::env::var_os("NICEMAILER_CONFIG").filter(|p| !p.is_empty()) {
         return PathBuf::from(p);
     }
     home().join(".config/nicemailer").join(CONFIG_FILE)
@@ -1480,6 +1535,9 @@ impl<'t> Reader<'t> {
         let item = s.table.get(key);
         let Some(v) = self.string(s, key)? else { return Ok(None) };
         let path = match v.strip_prefix("~/") {
+            Some(rest) if rest.starts_with('/') => {
+                return Err(self.problem(item, s.key(key), "expected a path relative to ~/ (no extra leading /)"));
+            }
             Some(rest) => home().join(rest),
             None => PathBuf::from(&v),
         };
@@ -1495,7 +1553,12 @@ impl<'t> Reader<'t> {
         let item = s.table.get(key);
         let Some(v) = self.string(s, key)? else { return Ok(None) };
         match v.split_once('@') {
-            Some((local, domain)) if !local.is_empty() && !domain.is_empty() && !v.contains(char::is_whitespace) => {
+            Some((local, domain))
+                if !local.is_empty()
+                    && !domain.is_empty()
+                    && !v.contains(char::is_whitespace)
+                    && !v.contains(char::is_control) =>
+            {
                 Ok(Some(v.to_lowercase()))
             }
             _ => Err(self.problem(item, s.key(key), format!("not an email address: {v}"))),
@@ -2007,7 +2070,7 @@ impl<'t> Reader<'t> {
                     return Err(self.problem(
                         item,
                         all.key(key),
-                        "an account key is made of letters, digits, - _ . (64 at most)",
+                        "an account key is made of letters, digits, - and _ (64 at most)",
                     ));
                 }
                 let Some(table) = item.and_then(|i| i.as_table_like()) else {
@@ -2104,14 +2167,14 @@ impl<'t> Reader<'t> {
                 sync,
                 import,
             })),
-            None => Ok(ParsedAccount::Inactive(InactiveAccountConfig { email, display_name, auth, read_only })),
+            None => Ok(ParsedAccount::Inactive(InactiveAccountConfig { email, display_name, auth, read_only, identities })),
         }
     }
 
     fn server(&mut self, mut s: Section, email: &str, protocol: Protocol) -> R<ServerConfig> {
         let host_item = s.table.get("host");
         let host = self.string(&mut s, "host")?.ok_or_else(|| self.missing(&s, "host"))?.to_lowercase();
-        if host.contains(char::is_whitespace) || host.contains('/') || host.contains("://") {
+        if host.contains(char::is_whitespace) || host.contains(char::is_control) || host.contains('/') || host.contains("://") {
             return Err(self.problem(host_item, s.key("host"), "expected a host name, e.g. imap.example.com"));
         }
         let security_item = s.table.get("security");
@@ -2128,7 +2191,11 @@ impl<'t> Reader<'t> {
             ));
         }
         let port = self.int(&mut s, "port", protocol.default_port(security) as u64, 1..=65_535)? as u16;
+        let user_item = s.table.get("username");
         let username = self.string(&mut s, "username")?.unwrap_or_else(|| email.to_string());
+        if username.contains(char::is_control) {
+            return Err(self.problem(user_item, s.key("username"), "username must not contain control characters"));
+        }
         let ca_file = self.path(&mut s, "ca_file")?;
         // No secret in the file (`configuration.md`, section 2): a password
         // here is refused rather than ignored, so it does not stay, in clear
@@ -2205,10 +2272,11 @@ impl Protocol {
     }
 }
 
-/// Same rule as the names of archive accounts (`nm-store`, `import.rs`):
-/// keys end up in file names and Keychain entries.
+/// Same rule as `config_write::check_key`: letters, digits, `-` and `_`, up to
+/// 64 characters. Dots are forbidden so keys cannot collide with dotted TOML
+/// table headers (`[accounts.a.b]`), prefix checks, or relative paths.
 pub fn valid_account_key(key: &str) -> bool {
-    !key.is_empty() && key.len() <= 64 && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    !key.is_empty() && key.len() <= 64 && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
 /// A host that is this Mac: the only one allowed without encryption.
@@ -2386,7 +2454,7 @@ version = {FORMAT_VERSION}
 # # below.
 # email = "me@example.com"
 # display_name = "My Name"
-# auth = "password"            # or "oauth2" (not supported yet)
+# auth = "password"            # or "oauth2" (Microsoft 365 / Outlook.com)
 # # Share the decisions of this mailbox with the other Macs (or the other
 # # people) using it, through the mailbox itself: the screening of
 # # addresses and domains, the roles of the folders, the tags and the

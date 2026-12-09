@@ -156,18 +156,31 @@ pub fn default_key(id: &str) -> Option<String> {
 pub fn apply_keymap(text: &str, s: &FolderSettings) -> Result<String, String> {
     const FILE: &str = keymap::KEYMAP_FILE;
     keymap::parse(text).map_err(|p| format!("{FILE} is refused, fix it first: {p}"))?;
-    let mut lines = Lines::new(text);
+    // Detect conflicts where two folders in this batch ask for the same key
+    // before modifying anything.
+    let mut assigned: BTreeMap<Chord, String> = BTreeMap::new();
     for (id, key) in &s.keys {
         if !FolderOrder::folder_ids().chain(FolderOrder::screen_ids()).any(|i| i == id) {
             return Err(format!("{id:?} names no folder nor screen"));
         }
+        let default = default_key(id).ok_or_else(|| format!("goto.{id} has no default key"))?;
+        let effective = key.as_deref().unwrap_or(&default);
+        if key.is_some() && !valid_folder_key(effective) {
+            return Err(format!("{effective:?} cannot be the key of a folder: one character, without ctrl, alt or cmd"));
+        }
+        let chord = Chord::parse(effective).map_err(|e| format!("{effective:?}: {e}"))?;
+        if let Some(prev) = assigned.insert(chord, id.clone()) {
+            return Err(format!("key {effective:?} cannot be assigned to both {prev} and {id}"));
+        }
+    }
+    let mut lines = Lines::new(text);
+    for (id, key) in &s.keys {
         let action = format!("goto.{id}");
         let default = default_key(id).ok_or_else(|| format!("{action} has no default key"))?;
         let key = key.as_deref().filter(|k| *k != default);
         let chord = match key {
             None => None,
-            Some(k) if valid_folder_key(k) => Some(Chord::parse(k).map_err(|e| format!("{k:?}: {e}"))?),
-            Some(k) => return Err(format!("{k:?} cannot be the key of a folder: one character, without ctrl, alt or cmd")),
+            Some(k) => Some(Chord::parse(k).map_err(|e| format!("{k:?}: {e}"))?),
         };
         // Another action's line on the new key: the key is now this one's.
         if let Some(chord) = chord {
@@ -219,21 +232,68 @@ fn key_value(line: &str) -> Option<(String, Value)> {
     Some((key.to_string(), item.as_value()?.clone()))
 }
 
+/// Parses a `key = value` entry starting at `lines[start]` (within `end`),
+/// supporting both single-line entries and multi-line `[...]` arrays (such as
+/// a hand-formatted `[folder_order]` list). Returns `(span_len, key, value)`.
+fn key_value_at(lines: &[String], start: usize, end: usize) -> Option<(usize, String, Value)> {
+    let first = lines[start].trim();
+    if first.is_empty() || first.starts_with('#') || first.starts_with('[') {
+        return None;
+    }
+    if let Some((k, v)) = key_value(&lines[start]) {
+        return Some((1, k, v));
+    }
+    // Check for a multi-line value (e.g. `folders = [\n  "inbox",\n]`) by
+    // accumulating lines within the current section until `DocumentMut` parses.
+    if !first.contains('=') {
+        return None;
+    }
+    let mut joined = lines[start].clone();
+    for offset in 1..(end - start) {
+        joined.push('\n');
+        joined.push_str(&lines[start + offset]);
+        if let Some((k, v)) = key_value(&joined) {
+            return Some((offset + 1, k, v));
+        }
+    }
+    None
+}
+
 /// The `key = value` of a commented-out line (`# t = "goto.todo"`).
 fn commented(line: &str) -> Option<(String, Value)> {
     let rest = line.trim_start().strip_prefix('#')?;
     key_value(rest.strip_prefix(' ').unwrap_or(rest))
 }
 
-/// The name of the table a header line opens (`[menu.goto]` → `menu.goto`).
-/// An array of tables (`[[…]]`) opens none of ours.
+/// Whether `line` opens any TOML table header (`[...]` or `[[...]]`), used to
+/// bound the end of a section so `[[...]]` tables are never folded into the
+/// preceding table.
+fn is_any_header(line: &str) -> bool {
+    let t = line.trim_start();
+    if !t.starts_with('[') {
+        return false;
+    }
+    let body = t.split('#').next().unwrap_or("").trim();
+    (body.starts_with("[[") && body.ends_with("]]") && body.len() > 4)
+        || (body.starts_with('[') && body.ends_with(']') && body.len() > 2)
+}
+
+/// The name of the table a header line opens (`[menu.goto]` or `['menu'.'goto']`
+/// → `menu.goto`). An array of tables (`[[…]]`) opens none of ours.
 fn header(line: &str) -> Option<String> {
-    let t = line.trim();
-    let inner = t.strip_prefix('[')?.split(']').next()?;
-    if inner.starts_with('[') {
+    let t = line.trim_start();
+    if !t.starts_with('[') || t.starts_with("[[") {
         return None;
     }
-    Some(inner.split('.').map(|p| p.trim().trim_matches('"')).collect::<Vec<_>>().join("."))
+    let body = t.split('#').next().unwrap_or("").trim();
+    let inner = body.strip_prefix('[')?.strip_suffix(']')?;
+    Some(
+        inner
+            .split('.')
+            .map(|p| p.trim().trim_matches('"').trim_matches('\''))
+            .collect::<Vec<_>>()
+            .join("."),
+    )
 }
 
 /// A file as lines, changed table by table.
@@ -241,44 +301,57 @@ struct Lines {
     lines: Vec<String>,
     /// The file ended with a line break.
     final_newline: bool,
+    /// Preserve CRLF when the input used Windows line endings.
+    crlf: bool,
 }
 
 impl Lines {
     fn new(text: &str) -> Lines {
+        let crlf = text.contains("\r\n");
         let final_newline = text.is_empty() || text.ends_with('\n');
-        let body = text.strip_suffix('\n').unwrap_or(text);
-        let lines = if body.is_empty() { Vec::new() } else { body.split('\n').map(str::to_string).collect() };
-        Lines { lines, final_newline }
+        let body = text.strip_suffix("\r\n").or_else(|| text.strip_suffix('\n')).unwrap_or(text);
+        let lines = if body.is_empty() {
+            Vec::new()
+        } else {
+            body.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).collect()
+        };
+        Lines { lines, final_newline, crlf }
     }
 
     fn text(&self) -> String {
-        let mut out = self.lines.join("\n");
+        let sep = if self.crlf { "\r\n" } else { "\n" };
+        let mut out = self.lines.join(sep);
         if self.final_newline && !out.is_empty() {
-            out.push('\n');
+            out.push_str(sep);
         }
         out
     }
 
     /// The lines of `table`: from the line after its header to the next
-    /// header (or the end); `None` when the file has no such header.
+    /// header (`[...]` or `[[...]]`, or the end); `None` when the file has
+    /// no such header.
     fn section(&self, table: &str) -> Option<std::ops::Range<usize>> {
         let start = self.lines.iter().position(|l| header(l).as_deref() == Some(table))? + 1;
-        let end = self.lines[start..].iter().position(|l| header(l).is_some()).map_or(self.lines.len(), |i| start + i);
+        let end = self.lines[start..].iter().position(|l| is_any_header(l)).map_or(self.lines.len(), |i| start + i);
         Some(start..end)
     }
 
-    /// Removes the lines of `table` whose `key = value` `matches`; returns
-    /// where the first one was.
+    /// Removes the entries (single- or multi-line) of `table` whose
+    /// `key = value` `matches`; returns where the first one was.
     fn remove(&mut self, table: &str, matches: impl Fn(&str, &Value) -> bool) -> Option<usize> {
         let range = self.section(table)?;
         let mut first = None;
         let mut i = range.start;
         let mut end = range.end;
         while i < end {
-            if key_value(&self.lines[i]).is_some_and(|(k, v)| matches(&k, &v)) {
-                self.lines.remove(i);
-                first.get_or_insert(i);
-                end -= 1;
+            if let Some((span, k, v)) = key_value_at(&self.lines, i, end) {
+                if matches(&k, &v) {
+                    self.lines.drain(i..i + span);
+                    first.get_or_insert(i);
+                    end -= span;
+                } else {
+                    i += span;
+                }
             } else {
                 i += 1;
             }
@@ -300,11 +373,21 @@ impl Lines {
     ) -> Result<(), String> {
         // Already as asked: the line stays as the user wrote it.
         if let Some(range) = self.section(table) {
-            let active: Vec<(String, Value)> =
-                self.lines[range].iter().filter_map(|l| key_value(l)).filter(|(k, v)| matches(k, v)).collect();
+            let mut active: Vec<(usize, String, Value)> = Vec::new();
+            let mut i = range.start;
+            while i < range.end {
+                if let Some((span, k, v)) = key_value_at(&self.lines, i, range.end) {
+                    if matches(&k, &v) {
+                        active.push((span, k, v));
+                    }
+                    i += span;
+                } else {
+                    i += 1;
+                }
+            }
             match (&new, active.as_slice()) {
                 (None, []) => return Ok(()),
-                (Some((key, value)), [(k, v)]) if same_key(k, key) && bare(v) == bare(value) => return Ok(()),
+                (Some((key, value)), [(1, k, v)]) if same_key(k, key) && bare(v) == bare(value) => return Ok(()),
                 _ => {}
             }
         } else if new.is_none() {
@@ -314,14 +397,28 @@ impl Lines {
 
         // The comment after the value of the line replaced.
         let range = self.section(table).expect("checked above, or added below");
-        let suffix_of = |line: &str| {
+        let suffix_of_val = |v: &Value| v.decor().suffix().and_then(|s| s.as_str()).map(str::to_string).unwrap_or_default();
+        let suffix_of_line = |line: &str| {
             key_value(line)
                 .or_else(|| commented(line))
-                .and_then(|(_, v)| v.decor().suffix().and_then(|s| s.as_str()).map(str::to_string))
+                .map(|(_, v)| suffix_of_val(&v))
                 .unwrap_or_default()
         };
-        let first_active = self.lines[range.clone()].iter().position(|l| key_value(l).is_some_and(|(k, v)| matches(&k, &v)));
-        let suffix = first_active.map(|i| suffix_of(&self.lines[range.start + i])).unwrap_or_default();
+        let mut suffix = String::new();
+        {
+            let mut i = range.start;
+            while i < range.end {
+                if let Some((span, k, v)) = key_value_at(&self.lines, i, range.end) {
+                    if matches(&k, &v) {
+                        suffix = suffix_of_val(&v);
+                        break;
+                    }
+                    i += span;
+                } else {
+                    i += 1;
+                }
+            }
+        }
         let at = self.remove(table, &matches);
         let range = self.section(table).expect("still there");
         let commented_at = self.lines[range.clone()]
@@ -335,7 +432,7 @@ impl Lines {
                 match (at, commented_at) {
                     (Some(at), _) => self.lines.insert(at, line(&suffix)),
                     (None, Some(c)) => {
-                        let suffix = suffix_of(&self.lines[c]);
+                        let suffix = suffix_of_line(&self.lines[c]);
                         self.lines[c] = line(&suffix);
                     }
                     (None, None) => {
@@ -351,7 +448,9 @@ impl Lines {
             }
             None => {
                 if let (Some(at), None) = (at, commented_at) {
-                    self.lines.insert(at, restore);
+                    // Preserve any trailing inline comment (e.g. `# Todo`) on
+                    // the restored commented-out default line.
+                    self.lines.insert(at, format!("{restore}{suffix}"));
                 }
             }
         }
