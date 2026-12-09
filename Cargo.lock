@@ -1652,7 +1652,7 @@ dependencies = [
 
 [[package]]
 name = "nm-sync"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "idna",
  "mail-parser",
