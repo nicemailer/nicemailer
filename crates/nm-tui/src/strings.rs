@@ -21,15 +21,31 @@ pub const UPDATING: &str = "Updating NiceMailer…";
 /// The banner shown at the top of the screen while the core is unreachable
 /// (section 10).
 pub const CORE_UNREACHABLE: &str = "Core unreachable · retrying";
+/// The banner shown when reconnection stopped on a non-retriable error.
+pub const CORE_UNREACHABLE_FATAL: &str = "Core unreachable";
 /// A key pressed while the core is unreachable is refused, never queued
 /// silently (section 10).
 pub const NOT_CONNECTED: &str = "Not connected to the core";
+
+/// Empty / loading list placeholders.
+pub const LOADING: &str = "Loading…";
+pub const NO_MAIL: &str = "No mail";
+
+/// Virtual scope titles.
+pub const SCOPE_WORK: &str = "Work";
+pub const SCOPE_ALL_MAIL: &str = "All Mail";
+pub const SCOPE_EVERYTHING: &str = "Everything";
+pub const SCOPE_ALL_ACCOUNTS: &str = "All";
 
 /// The reader, when a body is not downloaded yet (section 7.3).
 pub const DOWNLOADING: &str = "Downloading…";
 /// A hidden segment, folded: `… quoted text (12 lines)` (section 7.3).
 pub fn quoted_text(lines: usize) -> String {
-    format!("… quoted text ({lines} lines)")
+    if lines == 1 {
+        "… quoted text (1 line)".to_string()
+    } else {
+        format!("… quoted text ({lines} lines)")
+    }
 }
 /// A message that only quotes earlier ones (`docs/thread-display.md`).
 pub const ONLY_QUOTES: &str = "(only quotes)";
@@ -45,15 +61,38 @@ pub const HELP_HINT: &str = "?";
 pub fn marked(count: usize) -> String {
     format!("{count} marked")
 }
+/// Marks cleared with Esc.
+pub fn marks_removed(count: usize) -> String {
+    if count == 1 {
+        "1 mark removed".to_string()
+    } else {
+        format!("{count} marks removed")
+    }
+}
 /// After a move (section 8.2).
 pub fn moved_one(subject: &str, folder: &str) -> String {
     format!("“{}” moved to {folder}", crate::text::truncate(subject, 50))
 }
 pub fn moved_many(count: usize, folder: &str) -> String {
-    format!("{count} threads moved to {folder}")
+    if count == 1 {
+        format!("1 thread moved to {folder}")
+    } else {
+        format!("{count} threads moved to {folder}")
+    }
 }
+pub const NOT_MOVED: &str = "Not moved";
+pub const NO_MOVE_TARGET: &str = "No move target from this folder";
+pub const MOVE_NOT_ALLOWED: &str = "Move not allowed from this folder";
 /// After an undo (section 8.2).
 pub const UNDONE: &str = "Undone";
+pub fn undone(detail: &str) -> String {
+    if detail.is_empty() {
+        UNDONE.to_string()
+    } else {
+        format!("Undone: {detail}")
+    }
+}
+pub const NOTHING_TO_UNDO: &str = "Nothing to undo";
 
 /// An action of the app that the terminal does not do yet (section 4, "Exclus
 /// de la v1").
@@ -76,19 +115,27 @@ pub const NO_ATTACHMENTS: &str = "No attachment in this mail";
 pub fn opened(name: &str) -> String {
     format!("Opened {name}")
 }
+pub fn open_failed(err: &str) -> String {
+    format!("Open failed: {err}")
+}
 /// A file was saved (section 7.3).
 pub fn saved_to(path: &str) -> String {
     format!("Saved to {path}")
+}
+pub fn save_failed(err: &str) -> String {
+    format!("Save failed: {err}")
 }
 /// Text was copied, locally with `pbcopy` (section 9).
 pub const COPIED: &str = "Copied to the clipboard";
 /// Text was copied over SSH, through OSC 52 (section 9).
 pub const COPIED_OSC52: &str = "Copied to the clipboard (OSC 52)";
+pub const COPY_FAILED: &str = "Could not copy to the clipboard";
 /// Opening a file on the Mac's screen is local only (section 9).
 pub const OPEN_ONLY_LOCAL: &str = "Opening a file is only available on this Mac";
 
 /// The reply screen (section 8.5).
 pub const EDIT_BODY_HINT: &str = "Edit the body in the editor: e";
+pub const BODY_PLACEHOLDER: &str = "(body: e to edit in $EDITOR)";
 /// A proposal left without anything written leaves nothing (reponse.md, section 5).
 pub const NOTHING_WRITTEN: &str = "Nothing written: no draft kept";
 /// esc kept the draft (it is a line of Drafts now).
@@ -117,6 +164,8 @@ pub const DRAFT_FILE_UNREADABLE: &str = "The draft file could not be read back";
 pub const UNSAVED_RESTORED: &str = "Unsaved text restored";
 /// An unsaved text is kept, proposed when its draft reopens (section 8.5).
 pub const UNSAVED_KEPT: &str = "Unsaved text kept for when the draft reopens";
+pub const UNSAVED_ORPHAN_PROMPT: &str = "Unsaved draft text found on disk — restore? y/n";
+pub const UNSAVED_NEWER_PROMPT: &str = "Unsaved text found on disk for this draft — restore? y/n";
 /// A draft written in the app's formatted mode is read-only here (8.5).
 pub const FORMATTED_DRAFT: &str = "Formatted draft: edit it in the app";
 /// `h` over SSH: the browser is on the Mac's screen (section 9).
@@ -136,6 +185,20 @@ pub const REPLY_BEING_SENT: &str = "This reply is being sent · z to cancel";
 pub const UNSAVED_FILE_KEPT: &str = "The unsaved text stays in tui-drafts/ and is proposed when the draft reopens";
 /// The marks were dropped because the list changed (section 8.2).
 pub const MARKS_CLEARED: &str = "Marks removed: another list";
+/// Suspect sender confirmation prompt.
+pub fn suspect_prompt(addr: &str, verdict: &str) -> String {
+    format!("Probable spoofing of {addr} (verdict {verdict}): move anyway? y/n")
+}
+/// Sync & config notifications.
+pub fn keymap_refused(err: &str) -> String {
+    format!("keymap.toml refused: {err}")
+}
+pub fn account_error(msg: &str) -> String {
+    format!("Account error: {msg}")
+}
+pub fn config_error(file: &str, msg: &str) -> String {
+    format!("{file}: {msg}")
+}
 /// Progress of the first synchronization of a folder (`SyncProgress`, the
 /// status bar of the app: "Importing Inbox: 12,300 of 44,829").
 pub fn importing_folder(folder: &str, done: u64, total: u64) -> String {
@@ -151,10 +214,36 @@ pub fn downloading_left(left: u64) -> String {
 }
 /// An mbox import in progress (`ImportProgress`).
 pub fn importing_file(file: &str, imported: u64) -> String {
-    format!("Importing {file}: {} mails", crate::text::thousands(imported))
+    if imported == 1 {
+        format!("Importing {file}: 1 mail")
+    } else {
+        format!("Importing {file}: {} mails", crate::text::thousands(imported))
+    }
 }
 /// The help line of the quoted text a key unfolds (section 7.3).
 pub const QUOTES_SHOWN: &str = "Quoted text shown";
 pub const QUOTES_HIDDEN: &str = "Quoted text hidden";
 /// `S` with no quote further down (section 7.3).
 pub const NO_MORE_QUOTES: &str = "No more quoted text";
+
+/// Picker titles.
+pub const PICKER_ACCOUNTS: &str = "Accounts";
+pub const PICKER_SEARCH: &str = "Search";
+pub const PICKER_FILTER: &str = "Filter";
+pub const PICKER_ATTACHMENTS: &str = "Attachments";
+pub const PICKER_SENDERS: &str = "Send from";
+
+/// Help overlay strings.
+pub const HELP_TITLE: &str = "Keys (? or Esc to close)";
+pub const HELP_OPTION_NOTE: &str = "macOS: Option sends alt- when 'Use Option as Meta key' is on in your terminal.";
+pub const HELP_AMBIGUOUS_NOTE: &str = "(needs modern terminal) — key unavailable without the kitty keyboard protocol.";
+
+/// Compose command bar labels.
+pub const COMPOSE_SEND: &str = "send";
+pub const COMPOSE_FILE_SEND: &str = "file & send";
+pub const COMPOSE_EDIT: &str = "edit body";
+pub const COMPOSE_BCC: &str = "Bcc";
+pub const COMPOSE_KEEP: &str = "keep";
+pub const COMPOSE_ABANDON: &str = "abandon";
+pub const COMPOSE_AFTER: &str = "After";
+pub const COMPOSE_FILING_CYCLE: &str = "Enter/Space to change";

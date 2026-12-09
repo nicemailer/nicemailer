@@ -80,6 +80,8 @@ tokio-stream = "0.1"
 # Display width of a string in terminal columns (accents, emoji, CJK), so the
 # columns of the list never shift (`specifications/tui.md`, section 5.4).
 unicode-width = "0.2"
+# Grapheme clusters for safe terminal truncation and wrapping (already built for ratatui).
+unicode-segmentation = "1"
 # Splits an editor command like a shell would, to accept `code --wait`
 # (`$VISUAL`/`$EDITOR`, specifications/tui.md, section 8.5).
 shell-words = "1"

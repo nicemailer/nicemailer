@@ -1718,7 +1718,6 @@ dependencies = [
  "nm-client",
  "nm-core",
  "nm-engine",
- "nm-signing",
  "nm-store",
  "serde_json",
  "tempfile",
@@ -1884,6 +1883,7 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "tracing-subscriber",
+ "unicode-segmentation",
  "unicode-width 0.2.0",
 ]
 

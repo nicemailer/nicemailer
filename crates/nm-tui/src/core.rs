@@ -128,9 +128,14 @@ impl Core for ClientCore {
         let (tx, out) = mpsc::channel(nm_client::EVENTS_CAPACITY);
         tokio::spawn(async move {
             while let Some(v) = raw.recv().await {
-                if let Ok(e) = serde_json::from_value::<Event>(v) {
-                    if tx.send(e).await.is_err() {
-                        break;
+                match serde_json::from_value::<Event>(v) {
+                    Ok(e) => {
+                        if tx.send(e).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        tracing::debug!(%err, "ignoring unrecognized core event");
                     }
                 }
             }

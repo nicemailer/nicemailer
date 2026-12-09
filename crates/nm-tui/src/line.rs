@@ -26,6 +26,7 @@ pub fn len(text: &str) -> usize {
 
 /// Inserts `s` at the cursor and moves the cursor after it.
 pub fn insert(text: &mut String, cursor: &mut usize, s: &str) {
+    *cursor = (*cursor).min(len(text));
     let at = byte_at(text, *cursor);
     text.insert_str(at, s);
     *cursor += len(s);
@@ -34,6 +35,7 @@ pub fn insert(text: &mut String, cursor: &mut usize, s: &str) {
 /// ⌫: deletes the character before the cursor. Returns whether something was
 /// deleted (an empty line has a meaning of its own in an address line).
 pub fn backspace(text: &mut String, cursor: &mut usize) -> bool {
+    *cursor = (*cursor).min(len(text));
     if *cursor == 0 {
         return false;
     }
@@ -85,6 +87,7 @@ fn word_end(text: &str, cursor: usize) -> usize {
 /// `right`, `del`). Returns whether the action is one of the line's, so the
 /// caller can say "no command" for the others.
 pub fn apply(action: &str, text: &mut String, cursor: &mut usize) -> bool {
+    *cursor = (*cursor).min(len(text));
     match action {
         "line.start" => *cursor = 0,
         "line.end" => *cursor = len(text),
@@ -126,10 +129,11 @@ pub fn native_action(key: crate::keys::Key) -> Option<&'static str> {
     }
 }
 
-/// Text pasted into a line (bracketed paste): one line, the line breaks and
-/// tabs become spaces ("paste, on one line", `raccourcis.md`).
+/// Text pasted into a line (bracketed paste): one line, line breaks and tabs
+/// become spaces, and terminal/bidi control characters are stripped ("paste,
+/// on one line", `raccourcis.md`).
 pub fn one_line(pasted: &str) -> String {
-    pasted.replace("\r\n", " ").replace(['\n', '\r', '\t'], " ")
+    crate::text::sanitize_inline(pasted).into_owned()
 }
 
 #[cfg(test)]
@@ -161,6 +165,17 @@ mod tests {
     }
 
     #[test]
+    fn out_of_bounds_cursor_is_clamped() {
+        let mut t = "ab".to_string();
+        let mut c = 99;
+        insert(&mut t, &mut c, "c");
+        assert_eq!((t.as_str(), c), ("abc", 3));
+        c = 50;
+        assert!(backspace(&mut t, &mut c));
+        assert_eq!((t.as_str(), c), ("ab", 2));
+    }
+
+    #[test]
     fn the_line_edit_actions() {
         assert_eq!(edit("re: devis toiture", 17, "line.start"), ("re: devis toiture".into(), 0));
         assert_eq!(edit("re: devis", 0, "line.end"), ("re: devis".into(), 9));
@@ -177,7 +192,8 @@ mod tests {
     }
 
     #[test]
-    fn a_paste_is_one_line() {
-        assert_eq!(one_line("alice@x.fr,\r\nbob@y.fr\tcarol"), "alice@x.fr, bob@y.fr carol");
+    fn a_paste_is_one_line_and_strips_controls() {
+        assert_eq!(one_line("alice@example.org,\r\nbob@example.com\tcarol"), "alice@example.org, bob@example.com carol");
+        assert_eq!(one_line("hi\x1b[31m\x07\u{2028}there"), "hi[31m there");
     }
 }

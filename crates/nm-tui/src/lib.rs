@@ -24,6 +24,7 @@ pub mod terminal;
 pub mod text;
 pub mod view;
 
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -61,7 +62,15 @@ struct Args {
 pub fn main() -> ExitCode {
     let args = Args::parse();
     if let Some(log) = &args.log {
-        let file = std::fs::File::create(log).expect("--log file");
+        // The debug log can contain pasted text, draft bodies or mail metadata:
+        // create it owner-only (0600) from the start rather than 0644.
+        let file = match std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(log) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("nicemailer-tui: cannot open log file {}: {e}", log.display());
+                return ExitCode::from(1);
+            }
+        };
         tracing_subscriber::fmt().with_writer(std::sync::Mutex::new(file)).with_ansi(false).init();
     } else {
         tracing_subscriber::fmt().with_writer(std::io::sink).init();

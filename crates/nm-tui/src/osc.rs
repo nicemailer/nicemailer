@@ -3,6 +3,10 @@
 //! through it, when the terminal accepts it — one that does not ignores the
 //! sequence). Locally, `pbcopy` is used instead.
 
+/// Maximum raw byte length encoded into an OSC 52 payload (~100 kB base64,
+/// the common limit of xterm, iTerm2, tmux and Kitty).
+pub const MAX_OSC52_BYTES: usize = 74_994;
+
 /// Base64 with the standard alphabet, as OSC 52 expects for the `c`
 /// clipboard. Written here: it is fifteen lines, and the TUI has no base64
 /// crate for one call.
@@ -23,10 +27,16 @@ pub fn base64(data: &[u8]) -> String {
 }
 
 /// The OSC 52 sequence that sets the clipboard of the terminal client to
-/// `text`: `ESC ] 52 ; c ; <base64> BEL`.
+/// `text`: `ESC ] 52 ; c ; <base64> BEL`. Truncates on a UTF-8 boundary above
+/// [`MAX_OSC52_BYTES`] so oversized copies do not choke terminals with a
+/// 100 kB OSC limit.
 pub fn osc52_clipboard(text: &str) -> Vec<u8> {
+    let mut end = text.len().min(MAX_OSC52_BYTES);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
     let mut out = b"\x1b]52;c;".to_vec();
-    out.extend_from_slice(base64(text.as_bytes()).as_bytes());
+    out.extend_from_slice(base64(&text.as_bytes()[..end]).as_bytes());
     out.push(0x07);
     out
 }
@@ -44,12 +54,15 @@ mod tests {
         assert_eq!(base64(b"foob"), "Zm9vYg==");
         assert_eq!(base64(b"fooba"), "Zm9vYmE=");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
-        assert_eq!(base64(b"alice@example.fr"), "YWxpY2VAZXhhbXBsZS5mcg==");
+        assert_eq!(base64(b"alice@example.org"), "YWxpY2VAZXhhbXBsZS5vcmc=");
     }
 
     #[test]
-    fn osc52_wraps_the_base64_payload() {
+    fn osc52_wraps_and_caps_the_base64_payload() {
         let seq = osc52_clipboard("hi");
         assert_eq!(seq, b"\x1b]52;c;aGk=\x07".to_vec());
+        let big = "é".repeat(MAX_OSC52_BYTES);
+        let capped = osc52_clipboard(&big);
+        assert!(capped.len() <= 8 + (MAX_OSC52_BYTES + 2) / 3 * 4);
     }
 }

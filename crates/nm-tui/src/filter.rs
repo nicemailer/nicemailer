@@ -56,7 +56,7 @@ impl AttrField {
     /// clavier »), in English: the TUI is English-only in v1.
     pub fn hidden(self) -> &'static str {
         match self {
-            AttrField::From => "from sender exp editor",
+            AttrField::From => "from sender author",
             AttrField::To => "to cc recipient copy",
             AttrField::Text => "text body words content",
             AttrField::Subject => "subject title object",
@@ -140,10 +140,12 @@ pub fn toggle_flag(f: &mut ThreadFilter, flag: Flag, value: bool) {
     flag.set(f, new);
 }
 
-/// Folds a label or a query for the ranking: lowercase, without accents, so
-/// the ranking ignores case and accents (ui.md, « Accès au clavier »).
+/// Folds a label or a query for the ranking: lowercase, without accents
+/// (including NFD combining diacritics from macOS pastes), so the ranking
+/// ignores case and accents (ui.md, « Accès au clavier »).
 pub fn fold(s: &str) -> String {
     s.chars()
+        .filter(|&c| !('\u{0300}'..='\u{036F}').contains(&c))
         .flat_map(|c| c.to_lowercase())
         .map(|c| match c {
             'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
@@ -159,6 +161,18 @@ pub fn fold(s: &str) -> String {
         .collect()
 }
 
+/// Strips the status-marker prefix (`"• "`, `"− "`, or leading spaces) that
+/// [`attribute_rows`] puts in front of a row label, so ranking matches the
+/// label itself.
+fn strip_row_prefix(label: &str) -> &str {
+    let trimmed = label.trim_start();
+    trimmed
+        .strip_prefix("• ")
+        .or_else(|| trimmed.strip_prefix("− "))
+        .unwrap_or(trimmed)
+        .trim()
+}
+
 /// The rank of a row for a query, `None` when the query does not match. The
 /// four rules of ui.md, « Accès au clavier », best first: the label starts
 /// with the query; each typed word starts a word of the label; the typed
@@ -166,18 +180,15 @@ pub fn fold(s: &str) -> String {
 /// two letters); each typed word appears anywhere in the label (label and
 /// hidden words).
 pub fn rank(label: &str, hidden: &str, query: &str) -> Option<u8> {
-    let q = fold(query);
+    let q = fold(query.trim());
     if q.is_empty() {
         return Some(0);
     }
-    // The rows carry a margin ("  Unread"); the ranking reads the label
-    // without it.
-    let label = label.trim();
-    let text = format!("{label} {hidden}");
+    let label = strip_row_prefix(label);
     let l = fold(label);
-    let all = fold(&text);
+    let all = format!("{l} {}", fold(hidden));
     let qwords: Vec<&str> = q.split_whitespace().collect();
-    if l.starts_with(&q) || all.starts_with(&q) {
+    if l.starts_with(&q) {
         return Some(1);
     }
     let lwords: Vec<&str> = l.split_whitespace().collect();
@@ -231,7 +242,7 @@ pub fn attribute_rows(filter: &ThreadFilter, query: &str) -> Vec<(String, String
     if !filter.is_empty() {
         rows.push(("  Clear all attributes".to_string(), "attr.clear".to_string()));
     }
-    if query.is_empty() {
+    if query.trim().is_empty() {
         return rows;
     }
     let hidden_of = |action: &str| -> String {
@@ -266,17 +277,26 @@ pub fn attribute_rows(filter: &ThreadFilter, query: &str) -> Vec<(String, String
     ranked.into_iter().map(|(_, _, row)| row).collect()
 }
 
+/// Pushes `v` into `list` if no case-insensitive match is already present.
+fn push_unique_ci(list: &mut Vec<String>, v: &str) {
+    if !list.iter().any(|existing| existing.eq_ignore_ascii_case(v)) {
+        list.push(v.to_string());
+    }
+}
+
 /// Commits a typed value into the filter, per field (ui.md, « Sélecteur
 /// d'attributs »): from / to append a value (`-value` excludes it, into
-/// `not_from` / `not_to`); text / subject replace; the dates set their bound.
-/// Returns an error message when the value cannot be read.
+/// `not_from` / `not_to`); text / subject replace (empty clears); the dates
+/// set their bound (respecting an explicit `before ` / `after ` prefix, or
+/// clearing on empty input). Returns an error message when the value cannot
+/// be read.
 pub fn commit_value(filter: &mut ThreadFilter, field: &str, value: &str) -> Result<(), String> {
     let value = value.trim();
-    if value.is_empty() {
-        return Err("Empty value".to_string());
-    }
     match field {
         "from" | "to" => {
+            if value.is_empty() {
+                return Err("Empty value".to_string());
+            }
             let (neg, v) = match value.strip_prefix('-') {
                 Some(rest) => (true, rest.trim()),
                 None => (false, value),
@@ -286,37 +306,44 @@ pub fn commit_value(filter: &mut ThreadFilter, field: &str, value: &str) -> Resu
             }
             if field == "from" {
                 if neg {
-                    if !filter.not_from.contains(&v.to_string()) {
-                        filter.not_from.push(v.to_string());
-                    }
-                } else if !filter.from.contains(&v.to_string()) {
-                    filter.from.push(v.to_string());
+                    push_unique_ci(&mut filter.not_from, v);
+                } else {
+                    push_unique_ci(&mut filter.from, v);
                 }
             } else if neg {
-                if !filter.not_to.contains(&v.to_string()) {
-                    filter.not_to.push(v.to_string());
-                }
-            } else if !filter.to.contains(&v.to_string()) {
-                filter.to.push(v.to_string());
+                push_unique_ci(&mut filter.not_to, v);
+            } else {
+                push_unique_ci(&mut filter.to, v);
             }
             Ok(())
         }
         "text" => {
-            filter.text = Some(value.to_string());
+            filter.text = (!value.is_empty()).then(|| value.to_string());
             Ok(())
         }
         "subject" => {
-            filter.subject = Some(value.to_string());
+            filter.subject = (!value.is_empty()).then(|| value.to_string());
             Ok(())
         }
         "after" | "before" | "mail_after" | "mail_before" => {
-            let (bound, unix) = parse_date_bound(value).ok_or_else(|| format!("Not a date: {value} (after YYYY-MM-DD / before YYYY-MM-DD)"))?;
-            let slot = match (field, bound) {
-                ("after", false) | ("after", true) => &mut filter.after,
-                ("before", _) => &mut filter.before,
-                ("mail_after", _) => &mut filter.mail_after,
-                ("mail_before", _) => &mut filter.mail_before,
-                _ => unreachable!(),
+            if value.is_empty() {
+                match field {
+                    "after" => filter.after = None,
+                    "before" => filter.before = None,
+                    "mail_after" => filter.mail_after = None,
+                    "mail_before" => filter.mail_before = None,
+                    _ => unreachable!(),
+                }
+                return Ok(());
+            }
+            let (explicit_bound, unix) =
+                parse_date_bound_explicit(value).ok_or_else(|| format!("Not a date: {value} (YYYY-MM-DD, after YYYY-MM-DD, or before YYYY-MM-DD)"))?;
+            let is_before = explicit_bound.unwrap_or(matches!(field, "before" | "mail_before"));
+            let slot = match (matches!(field, "mail_after" | "mail_before"), is_before) {
+                (false, false) => &mut filter.after,
+                (false, true) => &mut filter.before,
+                (true, false) => &mut filter.mail_after,
+                (true, true) => &mut filter.mail_before,
             };
             *slot = Some(unix);
             Ok(())
@@ -327,24 +354,34 @@ pub fn commit_value(filter: &mut ThreadFilter, field: &str, value: &str) -> Resu
 
 /// Parses one date bound: `after 2026-10-01`, `before 2026-10-01`, or a bare
 /// `2026-10-01` (read as "after", the lower bound of the interval, ui.md,
-/// « Deux critères de date »). Returns (is_before, Unix time at 00:00 UTC).
+/// « Deux critères de date »). Returns `(is_before, Unix time at local midnight)`.
 /// The v1 reads ISO dates only; the app's full grammar (durations, regional
 /// orders) stays in the app.
 pub fn parse_date_bound(s: &str) -> Option<(bool, i64)> {
+    let (bound, unix) = parse_date_bound_explicit(s)?;
+    Some((bound.unwrap_or(false), unix))
+}
+
+/// Like [`parse_date_bound`], returning `Some(true)` for an explicit `before`
+/// prefix, `Some(false)` for an explicit `after` prefix, and `None` for a bare
+/// ISO date.
+fn parse_date_bound_explicit(s: &str) -> Option<(Option<bool>, i64)> {
     let s = s.trim();
-    let (is_before, rest) = match s.strip_prefix("before ").or_else(|| s.strip_prefix("avant ")) {
-        Some(rest) => (true, rest.trim()),
-        None => match s.strip_prefix("after ").or_else(|| s.strip_prefix("après ").or_else(|| s.strip_prefix("apres "))) {
-            Some(rest) => (false, rest.trim()),
-            None => (false, s),
-        },
+    let lower = s.to_lowercase();
+    let (bound, rest) = if let Some(prefix_len) = ["before ", "avant "].iter().find_map(|p| lower.starts_with(p).then_some(p.len())) {
+        (Some(true), s[prefix_len..].trim())
+    } else if let Some(prefix_len) = ["after ", "après ", "apres "].iter().find_map(|p| lower.starts_with(p).then_some(p.len())) {
+        (Some(false), s[prefix_len..].trim())
+    } else {
+        (None, s)
     };
     let (y, m, d) = parse_iso_date(rest)?;
     // Local midnight: a day of the user's calendar, as in the app.
-    Some((is_before, crate::text::local_midnight(y, m, d)))
+    Some((bound, crate::text::local_midnight(y, m, d)))
 }
 
-/// `YYYY-MM-DD` (also `/` or `.` separators), a real calendar day.
+/// `YYYY-MM-DD` (also `/` or `.` separators), a real calendar day in `1..=9999`
+/// (preventing integer overflow in Unix timestamp conversion).
 pub fn parse_iso_date(s: &str) -> Option<(i64, u32, u32)> {
     let parts: Vec<&str> = s.split(['-', '/', '.']).collect();
     if parts.len() != 3 {
@@ -353,7 +390,7 @@ pub fn parse_iso_date(s: &str) -> Option<(i64, u32, u32)> {
     let y: i64 = parts[0].parse().ok()?;
     let m: u32 = parts[1].parse().ok()?;
     let d: u32 = parts[2].parse().ok()?;
-    if !(1..=12).contains(&m) || d < 1 || d > days_in_month(y, m) {
+    if !(1..=9999).contains(&y) || !(1..=12).contains(&m) || d < 1 || d > days_in_month(y, m) {
         return None;
     }
     Some((y, m, d))
@@ -379,7 +416,8 @@ fn days_in_month(y: i64, m: u32) -> u32 {
 }
 
 /// The chips of the status bar (ui.md, « Sélecteur d'attributs »: the
-/// pastilles keep the lowercase), one per active attribute.
+/// pastilles keep the lowercase), one per active attribute, in English
+/// (`specifications/tui.md`, section 2, principle 5).
 pub fn chips(filter: &ThreadFilter) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(v) = filter.seen {
@@ -401,16 +439,16 @@ pub fn chips(filter: &ThreadFilter) -> Vec<String> {
         out.push(if v { "human".into() } else { "robot".into() });
     }
     for v in &filter.from {
-        out.push(format!("de: {v}"));
+        out.push(format!("from: {v}"));
     }
     for v in &filter.not_from {
-        out.push(format!("not de: {v}"));
+        out.push(format!("not from: {v}"));
     }
     for v in &filter.to {
-        out.push(format!("à: {v}"));
+        out.push(format!("to: {v}"));
     }
     for v in &filter.not_to {
-        out.push(format!("not à: {v}"));
+        out.push(format!("not to: {v}"));
     }
     if let Some(v) = &filter.text {
         out.push(format!("text: {v}"));
@@ -433,10 +471,9 @@ pub fn chips(filter: &ThreadFilter) -> Vec<String> {
     out
 }
 
-/// `YYYY-MM-DD` of a Unix time (UTC), for the chips.
+/// `YYYY-MM-DD` of a Unix time (in the user's local calendar), for the chips.
 pub fn iso_date(unix: i64) -> String {
-    // The day of the user's calendar the bound starts.
-    let days = (unix + crate::text::utc_offset(unix)).div_euclid(86_400);
+    let days = unix.saturating_add(crate::text::utc_offset(unix)).div_euclid(86_400);
     let (y, m, d) = civil_from_days(days);
     format!("{y:04}-{m:02}-{d:02}")
 }
@@ -450,17 +487,23 @@ mod tests {
     fn ranking_follows_the_four_rules_of_the_app() {
         // 1. the label starts with the query.
         assert_eq!(rank("Unread", "", "un"), Some(1));
+        // Active-flag markers (`• `, `− `) do not degrade prefix or initials ranking.
+        assert_eq!(rank("− Unread", "", "un"), Some(1));
+        assert_eq!(rank("− Not flagged", "flag", "nf"), Some(3));
+        assert_eq!(rank("• With attachments", "file", "wa"), Some(3));
+        // Whitespace-only query behaves like empty query.
+        assert_eq!(rank("Unread", "", "   "), Some(0));
         // 2. each typed word starts a word of the label, any order.
         assert_eq!(rank("Without attachments", "", "attachments without"), Some(2));
         // 3. initials, one typed word of at least two letters.
-        assert_eq!(rank("Unread", "", "un"), Some(1)); // starts with, actually
         assert_eq!(rank("Not flagged", "flag drapeau", "nf"), Some(3));
         // 4. each typed word appears anywhere (hidden words included).
-        assert_eq!(rank("From…", "from sender exp", "fro"), Some(1));
-        assert_eq!(rank("From…", "from sender exp", "send"), Some(4));
-        assert_eq!(rank("From…", "from sender exp", "zzz"), None);
-        // case and accents are ignored.
+        assert_eq!(rank("From…", "from sender", "fro"), Some(1));
+        assert_eq!(rank("From…", "from sender", "send"), Some(4));
+        assert_eq!(rank("From…", "from sender", "zzz"), None);
+        // Case and accents (NFC and NFD) are ignored.
         assert_eq!(rank("Pièce jointe", "", "PIECE"), Some(1));
+        assert_eq!(rank("Pie\u{0300}ce jointe", "", "piece"), Some(1));
     }
 
     #[test]
@@ -468,14 +511,14 @@ mod tests {
         let mut f = ThreadFilter::default();
         let rows = attribute_rows(&f, "");
         assert!(rows.iter().any(|(_, a)| a == "attr.toggle.seen.true"));
-        assert!(rows.iter().any(|(_, a)| a == "attr.clear") == false);
+        assert!(!rows.iter().any(|(_, a)| a == "attr.clear"));
         f.seen = Some(false);
         let rows = attribute_rows(&f, "");
         let (label, _) = rows.iter().find(|(_, a)| a == "attr.toggle.seen.false").unwrap();
         assert!(label.starts_with('−'), "the active opposite is marked: {label}");
         assert!(rows.iter().any(|(_, a)| a == "attr.clear"));
-        // A query sorts by rank: "un" finds Unread first.
-        let rows = attribute_rows(&ThreadFilter::default(), "un");
+        // A query sorts by rank: "un" finds Unread first even when active.
+        let rows = attribute_rows(&f, "un");
         assert_eq!(rows[0].1, "attr.toggle.seen.false");
     }
 
@@ -483,33 +526,47 @@ mod tests {
     fn commit_values_into_the_filter() {
         let mut f = ThreadFilter::default();
         commit_value(&mut f, "from", "alice").unwrap();
-        commit_value(&mut f, "from", "-@acme.fr").unwrap();
+        commit_value(&mut f, "from", "-@example.org").unwrap();
         commit_value(&mut f, "to", "bob").unwrap();
-        commit_value(&mut f, "text", "facture -devis").unwrap();
-        commit_value(&mut f, "subject", "devis").unwrap();
+        commit_value(&mut f, "text", "invoice -quote").unwrap();
+        commit_value(&mut f, "subject", "quote").unwrap();
         assert_eq!(f.from, vec!["alice".to_string()]);
-        assert_eq!(f.not_from, vec!["@acme.fr".to_string()]);
+        assert_eq!(f.not_from, vec!["@example.org".to_string()]);
         assert_eq!(f.to, vec!["bob".to_string()]);
-        assert_eq!(f.text.as_deref(), Some("facture -devis"));
+        assert_eq!(f.text.as_deref(), Some("invoice -quote"));
         assert!(commit_value(&mut f, "from", "").is_err());
-        // A duplicate is not added twice.
-        commit_value(&mut f, "from", "alice").unwrap();
+        // Case-insensitive duplicate is not added twice.
+        commit_value(&mut f, "from", "ALICE").unwrap();
         assert_eq!(f.from.len(), 1);
+        // Empty clears single-value attributes.
+        commit_value(&mut f, "text", "").unwrap();
+        assert_eq!(f.text, None);
     }
 
     #[test]
-    fn date_bounds_parse_iso_dates() {
+    fn date_bounds_parse_iso_dates_and_respect_prefixes() {
         // The tests read dates in UTC (every test that forces the zone
         // forces this same one).
         crate::text::set_utc_offset(Some(0));
         let (before, unix) = parse_date_bound("2026-10-01").unwrap();
         assert!(!before);
         assert_eq!(unix, days_from_civil(2026, 10, 1) * 86_400);
+        // Case-insensitive prefix.
+        let (b, u) = parse_date_bound("BEFORE 2026-10-01").unwrap();
+        assert!(b && u == unix);
+        // Out-of-range year is rejected without overflowing.
+        assert!(parse_date_bound("999999999999999-01-01").is_none());
+        assert!(parse_date_bound("0000-01-01").is_none());
         // 2026-02-30 is not a real day: no match.
         assert!(parse_date_bound("before 2026-02-30").is_none());
         assert!(parse_date_bound("after 2026-13-01").is_none());
         let (b, u) = parse_date_bound("before 1970-01-01").unwrap();
         assert!(b && u == 0);
+        // Explicit `before` typed in `after` sets `before` instead of inverting.
+        let mut f = ThreadFilter::default();
+        commit_value(&mut f, "after", "before 2026-10-01").unwrap();
+        assert_eq!(f.after, None);
+        assert_eq!(f.before, Some(unix));
         // round trip through the chip
         assert_eq!(iso_date(days_from_civil(2026, 10, 1) * 86_400), "2026-10-01");
         assert_eq!(iso_date(0), "1970-01-01");
@@ -528,15 +585,21 @@ mod tests {
     }
 
     #[test]
-    fn chips_list_the_active_attributes() {
+    fn chips_list_the_active_attributes_in_english() {
         let mut f = ThreadFilter::default();
         assert!(chips(&f).is_empty());
         f.seen = Some(false);
         f.from.push("alice".into());
+        f.not_from.push("bot".into());
+        f.to.push("bob".into());
+        f.not_to.push("list".into());
         f.after = Some(days_from_civil(2026, 10, 1) * 86_400);
         let c = chips(&f);
         assert!(c.contains(&"unread".to_string()));
-        assert!(c.contains(&"de: alice".to_string()));
+        assert!(c.contains(&"from: alice".to_string()));
+        assert!(c.contains(&"not from: bot".to_string()));
+        assert!(c.contains(&"to: bob".to_string()));
+        assert!(c.contains(&"not to: list".to_string()));
         assert!(c.contains(&"after 2026-10-01".to_string()));
     }
 }

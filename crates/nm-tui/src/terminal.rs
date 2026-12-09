@@ -2,9 +2,10 @@
 //! alternate screen, raw mode, hidden cursor — and above all the guarantee
 //! that the terminal is always left in its original state: a `Drop` guard, a
 //! panic hook, `SIGTERM` / `SIGHUP`, and `ctrl-z` suspends like vim after
-//! having rendered the terminal, unless `keymap.toml` binds `ctrl-z`.
+//! having restored the terminal, unless `keymap.toml` binds `ctrl-z`.
 
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
@@ -15,11 +16,35 @@ use ratatui::backend::CrosstermBackend;
 
 pub type AppTerminal = Terminal<CrosstermBackend<io::Stdout>>;
 
+/// Process-wide terminal mode state so restoration (from `Drop`, `suspend`,
+/// or the panic hook) runs **at most once** per active session, pops the
+/// kitty keyboard protocol only when it was actually pushed, and never touches
+/// the terminal when suspended for `$EDITOR`.
+const MODE_INACTIVE: u8 = 0;
+const MODE_BASIC: u8 = 1;
+const MODE_ENHANCED: u8 = 2;
+
+static ACTIVE_MODE: AtomicU8 = AtomicU8::new(MODE_INACTIVE);
+
+/// Restores the terminal if it is currently active; a no-op if already
+/// restored or suspended.
+fn restore_if_active() {
+    let prev = ACTIVE_MODE.swap(MODE_INACTIVE, Ordering::SeqCst);
+    if prev == MODE_INACTIVE {
+        return;
+    }
+    let mut out = io::stdout();
+    let _ = leave_sequences(&mut out, prev == MODE_ENHANCED);
+    let _ = disable_raw_mode();
+    let _ = out.flush();
+}
+
 /// Restores the terminal on drop, whatever happens: normal exit, error,
-/// panic (the panic hook calls [`restore`] before printing), signal (the
-/// loop restores before exiting).
+/// panic (the panic hook calls [`restore_if_active`] before printing), or
+/// signal (the loop restores before exiting).
 pub struct TerminalGuard {
-    /// Whether the kitty keyboard protocol was pushed, to pop it back.
+    /// Whether the terminal supports the kitty keyboard protocol, so
+    /// [`TerminalGuard::resume`] pushes it again after `$EDITOR` or `SIGCONT`.
     enhancements: bool,
 }
 
@@ -28,6 +53,11 @@ pub struct TerminalGuard {
 pub fn enter() -> io::Result<(AppTerminal, TerminalGuard)> {
     install_panic_hook();
     enable_raw_mode()?;
+    // Create the guard immediately after enabling raw mode so any `?` error
+    // below still unwinds through `Drop` and restores the terminal cleanly.
+    ACTIVE_MODE.store(MODE_BASIC, Ordering::SeqCst);
+    let mut guard = TerminalGuard { enhancements: false };
+
     let mut out = io::stdout();
     // No mouse capture is ever enabled (section 3: no mouse in the v1), so
     // none is touched on the way out either: enabling it at exit would leave
@@ -42,9 +72,11 @@ pub fn enter() -> io::Result<(AppTerminal, TerminalGuard)> {
     let enhancements = supports_keyboard_enhancement().unwrap_or(false);
     if enhancements {
         execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
+        ACTIVE_MODE.store(MODE_ENHANCED, Ordering::SeqCst);
+        guard.enhancements = true;
     }
     let terminal = Terminal::new(CrosstermBackend::new(out))?;
-    Ok((terminal, TerminalGuard { enhancements }))
+    Ok((terminal, guard))
 }
 
 impl TerminalGuard {
@@ -54,16 +86,13 @@ impl TerminalGuard {
         self.enhancements
     }
 
-    /// Renders the terminal back to its original state. Called by `Drop`, by
-    /// the panic hook and by the signal handlers; safe to call twice.
+    /// Restores the terminal back to its original state. Safe to call twice:
+    /// the second call is a no-op until [`TerminalGuard::resume`] runs.
     pub fn restore(&self) {
-        let mut out = io::stdout();
-        let _ = leave_sequences(&mut out, self.enhancements);
-        let _ = disable_raw_mode();
-        let _ = out.flush();
+        restore_if_active();
     }
 
-    /// Renders the terminal for a suspend (`ctrl-z`) or the external editor:
+    /// Restores the terminal for a suspend (`ctrl-z`) or the external editor:
     /// raw mode off, alternate screen left, cursor back.
     /// [`TerminalGuard::resume`] takes it again.
     pub fn suspend(&self) {
@@ -73,13 +102,20 @@ impl TerminalGuard {
     /// Takes the terminal again after a `SIGCONT` or the editor.
     pub fn resume(&self) -> io::Result<()> {
         enable_raw_mode()?;
-        let mut out = io::stdout();
-        execute!(out, EnterAlternateScreen, Hide, EnableBracketedPaste)?;
-        if self.enhancements {
-            execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
+        ACTIVE_MODE.store(MODE_BASIC, Ordering::SeqCst);
+        let res = (|| -> io::Result<()> {
+            let mut out = io::stdout();
+            execute!(out, EnterAlternateScreen, Hide, EnableBracketedPaste)?;
+            if self.enhancements {
+                execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
+                ACTIVE_MODE.store(MODE_ENHANCED, Ordering::SeqCst);
+            }
+            out.flush()
+        })();
+        if res.is_err() {
+            restore_if_active();
         }
-        out.flush()?;
-        Ok(())
+        res
     }
 }
 
@@ -111,11 +147,7 @@ fn install_panic_hook() {
     ONCE.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            // Best effort: a terminal already restored is left alone.
-            let _ = disable_raw_mode();
-            let mut out = io::stdout();
-            let _ = leave_sequences(&mut out, true);
-            let _ = out.flush();
+            restore_if_active();
             previous(info);
         }));
     });
@@ -141,5 +173,12 @@ mod tests {
             assert!(text.contains("?2004l"), "the bracketed paste is turned off: {text:?}");
             assert_eq!(text.contains("\x1b[<"), enhancements, "the keyboard protocol is popped when pushed: {text:?}");
         }
+    }
+
+    #[test]
+    fn restore_if_active_is_idempotent_when_inactive() {
+        ACTIVE_MODE.store(MODE_INACTIVE, Ordering::SeqCst);
+        restore_if_active();
+        assert_eq!(ACTIVE_MODE.load(Ordering::SeqCst), MODE_INACTIVE);
     }
 }

@@ -62,7 +62,11 @@ impl Keymap {
     /// is already bound in the same context — or two translations land on the
     /// same key — the native binding wins and the translated one is dropped.
     pub fn from_view(view: &KeymapView) -> Keymap {
-        let mut out = Keymap { error: view.error.as_ref().map(|e| format!("line {}: {}", e.line.unwrap_or(0), e.message)), ..Default::default() };
+        let error = view.error.as_ref().map(|e| match e.line {
+            Some(line) => format!("line {line}: {}", e.message),
+            None => e.message.clone(),
+        });
+        let mut out = Keymap { error, ..Default::default() };
         for (context, bindings) in &view.contexts {
             out.contexts.insert(context.clone(), translate_bindings(bindings, context, &mut out.collisions));
         }
@@ -113,11 +117,11 @@ fn translate_bindings(bindings: &[KeyBinding], context: &str, collisions: &mut V
             native.push((key, b));
         }
     }
-    let mut out: Vec<Binding> = Vec::new();
-    let mut taken: Vec<Key> = native.iter().map(|(k, _)| *k).collect();
-    for (key, _) in &native {
-        let b = native.iter().find(|(k, _)| k == key).unwrap().1;
-        out.push(Binding { key: *key, action: b.action.clone(), needs_modern_terminal: keys::is_ambiguous_without_enhancements(*key) });
+    let mut out: Vec<Binding> = Vec::with_capacity(native.len() + translated.len());
+    let mut taken: Vec<Key> = Vec::with_capacity(native.len() + translated.len());
+    for (key, b) in native {
+        taken.push(key);
+        out.push(Binding { key, action: b.action.clone(), needs_modern_terminal: keys::is_ambiguous_without_enhancements(key) });
     }
     for (key, b) in translated {
         // The native binding wins; so does the first translation on a key.
@@ -148,6 +152,124 @@ pub fn chain(context: &str) -> &'static [&'static str] {
         "compose" => &["compose", "everywhere"],
         "normal" => &["normal", "everywhere"],
         _ => &["everywhere"],
+    }
+}
+
+/// Whether the terminal implements `action` (section 4, "Exclu de la v1"): an
+/// action it does not do says "Not available in the terminal yet" and is left
+/// out of the help.
+pub fn in_terminal(action: &str) -> bool {
+    const EXCLUDED: &[&str] = &[
+        "picker.tag",
+        "picker.group",
+        "menu.save",
+        "mail.unsubscribe",
+        "mail.rename",
+        "sender.card",
+        "sender.mails",
+        "compose.toggle_plain",
+        "compose.attach",
+        "compose.paste",
+        "compose.paste_plain",
+        "goto.contacts",
+        "goto.tags",
+        "goto.groups",
+        "goto.files",
+        "goto.history",
+        "window.full_screen",
+        "text.bigger",
+        "text.smaller",
+        "text.reset",
+        "view.reset_columns_width",
+        "view.toggle_remote_images",
+        "view.choose_theme",
+        "view.toggle_key_hints",
+        "line.select_all",
+        "line.copy",
+        "line.cut",
+        "line.paste",
+    ];
+    !(action.starts_with("ai.") || action.starts_with("files.") || action.starts_with("save.") || EXCLUDED.contains(&action))
+}
+
+/// The English label of an action, for the menus and the help (`?`). Actions
+/// excluded from v1 are filtered out of the help via [`in_terminal`]; labels
+/// still exist for menus they may appear in.
+pub fn action_label(action: &str) -> String {
+    (match action {
+        "app.quit" => "Quit",
+        "app.reload" => "Reload",
+        "help.show" => "Help",
+        "menu.goto" => "Go to folder…",
+        "menu.view" => "View…",
+        "menu.move" => "Move to…",
+        "picker.accounts" => "Accounts…",
+        "list.down" => "Next mail",
+        "list.up" => "Previous mail",
+        "list.mark_down" => "Mark and go down",
+        "list.mark_up" => "Mark and go up",
+        "list.mark_all" => "Mark all",
+        "list.half_page_down" => "Half page down",
+        "list.half_page_up" => "Half page up",
+        "mail.open" => "Open",
+        "reader.open_or_page_down" => "Open / page down",
+        "reader.page_down" => "Page down",
+        "reader.page_up" => "Page up",
+        "reader.toggle_all" => "Unfold / fold all",
+        "message.next" => "Next message",
+        "message.previous" => "Previous message",
+        "view.toggle_html" => "Text / HTML",
+        "view.one_column" => "One column",
+        "view.two_columns" => "Two columns",
+        "view.three_columns" => "Three columns",
+        "view.toggle_list_layout" => "List: one / three lines",
+        "view.cycle_status_bar" => "Status bar: bottom / top / hidden",
+        "view.sort_received" => "Sort by date",
+        "view.sort_modified" => "Sort by change",
+        "undo.last" => "Undo",
+        "mail.archive" => "Done (archive)",
+        "mail.delete" => "Delete",
+        "mail.toggle_seen" => "Read / unread",
+        "mail.mark_seen" => "Mark read",
+        "mail.toggle_flag" => "Flag",
+        "compose.reply_all" => "Reply to all",
+        "compose.reply_sender" => "Reply to sender",
+        "compose.forward" => "Forward",
+        "compose.new" => "New mail",
+        "picker.search" => "Search…",
+        "picker.attributes" => "Filter…",
+        "picker.links" => "Attachments…",
+        "reader.skip_quoted" => "Skip the quoted text",
+        "sender.copy" | "sender.card_or_copy" => "Copy the sender's address",
+        "compose.send" => "Send",
+        "compose.file_and_send" => "Choose the filing, then send",
+        "compose.filing" => "Filing after sending",
+        "compose.abandon" => "Abandon the draft",
+        "compose.from" => "Sending address…",
+        "compose.bcc" => "Bcc line",
+        "compose.next_field" => "Next field",
+        "compose.previous_field" => "Previous field",
+        other if other.starts_with("goto.") => return goto_label(other),
+        other if other.starts_with("move.") => return goto_label(&format!("goto.{}", other.strip_prefix("move.").unwrap_or(other))),
+        _ => return action.replace('.', " "),
+    })
+    .to_string()
+}
+
+fn goto_label(action: &str) -> String {
+    let role = action.strip_prefix("goto.").unwrap_or(action);
+    match role {
+        "work" => "Work".into(),
+        "all_mail" => "All Mail".into(),
+        "everything" => "Everything".into(),
+        other => {
+            let name = nm_api::FolderRole::parse(other).map(|r| r.as_str().to_string()).unwrap_or_else(|| other.to_string());
+            let mut c = name.chars();
+            match c.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                None => name,
+            }
+        }
     }
 }
 
@@ -271,110 +393,13 @@ mod tests {
         let m = km.menu("move").unwrap();
         assert_eq!(m.entries[1].key.to_canonical(), "alt-enter");
     }
-}
 
-/// The English label of an action, for the menus and the help (`?`). The
-/// actions of the v1 the terminal does not do yet are not listed in the help
-/// (section 4); their label exists for the menus they appear in.
-/// Whether the terminal does `action` (section 4, "Exclu de la v1"): an
-/// action it does not do says "Not available in the terminal yet" and is
-/// left out of the help.
-pub fn in_terminal(action: &str) -> bool {
-    const EXCLUDED: &[&str] = &[
-        "picker.tag",
-        "picker.group",
-        "menu.save",
-        "mail.unsubscribe",
-        "sender.mails",
-        "compose.toggle_plain",
-        "compose.attach",
-        "compose.paste",
-        "compose.paste_plain",
-        "goto.contacts",
-        "goto.tags",
-        "goto.groups",
-        "goto.history",
-        "window.full_screen",
-        "text.bigger",
-        "text.smaller",
-        "text.reset",
-        "view.reset_columns_width",
-    ];
-    !(action.starts_with("ai.") || EXCLUDED.contains(&action))
-}
-
-pub fn action_label(action: &str) -> String {
-    (match action {
-        "app.quit" => "Quit",
-        "app.reload" => "Reload",
-        "help.show" => "Help",
-        "menu.goto" => "Go to folder…",
-        "menu.view" => "View…",
-        "menu.move" => "Move to…",
-        "picker.accounts" => "Accounts…",
-        "list.down" => "Next mail",
-        "list.up" => "Previous mail",
-        "list.mark_down" => "Mark and go down",
-        "list.mark_up" => "Mark and go up",
-        "list.mark_all" => "Mark all",
-        "list.half_page_down" => "Half page down",
-        "list.half_page_up" => "Half page up",
-        "mail.open" => "Open",
-        "reader.open_or_page_down" => "Open / page down",
-        "reader.page_down" => "Page down",
-        "reader.page_up" => "Page up",
-        "reader.toggle_all" => "Unfold / fold all",
-        "message.next" => "Next message",
-        "message.previous" => "Previous message",
-        "view.toggle_html" => "Text / HTML",
-        "view.one_column" => "One column",
-        "view.two_columns" => "Two columns",
-        "view.three_columns" => "Three columns",
-        "view.toggle_list_layout" => "List: one / three lines",
-        "view.cycle_status_bar" => "Status bar: bottom / top / hidden",
-        "view.sort_received" => "Sort by date",
-        "view.sort_modified" => "Sort by change",
-        "undo.last" => "Undo",
-        "mail.archive" => "Done (archive)",
-        "mail.delete" => "Delete",
-        "mail.toggle_seen" => "Read / unread",
-        "mail.mark_seen" => "Mark read",
-        "mail.toggle_flag" => "Flag",
-        "compose.reply_all" => "Reply to all",
-        "compose.reply_sender" => "Reply to sender",
-        "compose.forward" => "Forward",
-        "compose.new" => "New mail",
-        "picker.search" => "Search…",
-        "picker.attributes" => "Filter…",
-        "picker.links" => "Attachments…",
-        "reader.skip_quoted" => "Skip the quoted text",
-        "sender.card_or_copy" => "Copy the sender's address",
-        "compose.send" => "Send",
-        "compose.file_and_send" => "Choose the filing, then send",
-        "compose.abandon" => "Abandon the draft",
-        "compose.from" => "Sending address…",
-        "compose.bcc" => "Bcc line",
-        "compose.next_field" => "Next field",
-        "compose.previous_field" => "Previous field",
-        other if other.starts_with("goto.") => return goto_label(other),
-        other if other.starts_with("move.") => return goto_label(&format!("goto.{}", &other[5..])),
-        _ => return action.replace('.', " "),
-    }).to_string()
-}
-
-fn goto_label(action: &str) -> String {
-    let role = action.strip_prefix("goto.").unwrap_or(action);
-    match role {
-        "work" => "Work".into(),
-        "all_mail" => "All Mail".into(),
-        "everything" => "Everything".into(),
-        other => {
-            let name = nm_api::FolderRole::parse(other).map(|r| r.as_str().to_string()).unwrap_or_else(|| other.to_string());
-            let mut c = name.chars();
-            match c.next() {
-                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-                None => name,
-            }
-        }
+    #[test]
+    fn error_without_line_omits_line_zero() {
+        let mut v = view(&[], &[]);
+        v.error = Some(ConfigProblem { file: "keymap.toml".into(), line: None, key: None, message: "bad syntax".into() });
+        assert_eq!(Keymap::from_view(&v).error.as_deref(), Some("bad syntax"));
+        v.error.as_mut().unwrap().line = Some(7);
+        assert_eq!(Keymap::from_view(&v).error.as_deref(), Some("line 7: bad syntax"));
     }
 }
