@@ -741,7 +741,7 @@ pub async fn rename_account(core: &Arc<Core>, p: RenameAccountParams, source: So
         (engine.accounts_path(), engine.secrets())
     };
     if let Some(syncer) = core.syncer.get() {
-        syncer.stop_and_join(&p.from, Duration::from_secs(5));
+        syncer.stop_and_join_async(&p.from, Duration::from_secs(5)).await;
     }
     let (from, to) = (p.from.clone(), p.to.clone());
     with_store(core, move |st| st.rename_account(&from, &to, source)).await?;
@@ -800,7 +800,7 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
     if (rename_to.is_some() || (was_active && !final_active))
         && let Some(syncer) = core.syncer.get()
     {
-        syncer.stop_and_join(&p.account, Duration::from_secs(5));
+        syncer.stop_and_join_async(&p.account, Duration::from_secs(5)).await;
     }
     if let Some(ref to) = rename_to {
         let (from, to2) = (p.account.clone(), to.clone());
@@ -839,7 +839,7 @@ pub async fn remove_account(core: &Arc<Core>, p: RemoveAccountParams, source: So
         (engine.accounts_path(), engine.secrets())
     };
     if let Some(syncer) = core.syncer.get() {
-        syncer.stop_and_join(&p.account, Duration::from_secs(5));
+        syncer.stop_and_join_async(&p.account, Duration::from_secs(5)).await;
     }
     let key = p.account.clone();
     write_file(core, move |t| config_write::remove_account(t, &key), &path).await?;

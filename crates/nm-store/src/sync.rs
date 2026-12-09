@@ -401,6 +401,19 @@ impl Store {
         Ok(())
     }
 
+    /// The UIDs currently stored for a folder, in ascending order. Lighter
+    /// than [`known_messages`](Self::known_messages): skips the
+    /// `message_keyword` join and flag columns when the caller only needs to
+    /// diff UID presence (CONDSTORE passes and large QRESYNC `VANISHED`
+    /// ranges).
+    pub fn known_uids(&self, folder_id: i64) -> Result<Vec<u32>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT uid FROM message WHERE folder_id = ?1 AND uid IS NOT NULL ORDER BY uid",
+        )?;
+        let rows = stmt.query_map([folder_id], |r| r.get::<_, u32>(0))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
     /// The messages of a folder, by UID, with their flags: what the
     /// comparison with the server needs on a server without QRESYNC.
     pub fn known_messages(&self, folder_id: i64) -> Result<Vec<KnownMessage>> {

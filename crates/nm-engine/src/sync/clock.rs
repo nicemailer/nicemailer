@@ -91,10 +91,32 @@ pub(crate) async fn slept() {
     }
 }
 
+/// Whether the Mac slept since `(start_continuous, start_awake)` were read:
+/// either the continuous clock pulled ahead of the awake clock by more than
+/// [`SLEEP_MIN`], or `kern.waketime` shows a wake that happened after the
+/// readings were taken (catching short sleeps and immediate TCP resets that
+/// arrive before [`slept`]'s 15 s tick fires).
+pub(crate) fn slept_during(start_continuous: Duration, start_awake: Duration) -> bool {
+    let dc = now().saturating_sub(start_continuous);
+    let da = awake().saturating_sub(start_awake);
+    if slept_between(dc, da) {
+        return true;
+    }
+    // Wake happened after `start_continuous` iff `since_wake < dc`. Leave a
+    // 1 s cushion for `timeval` rounding between `kern.waketime` and the
+    // continuous clock.
+    since_wake().is_some_and(|w| w.saturating_add(Duration::from_secs(1)) < dc)
+}
+
 /// How long ago the Mac last woke, `None` if it never slept since boot.
+///
+/// If the wall clock jumped backwards so a wake timestamp lies in the future,
+/// `duration_since` returns `Err` and we ignore that reading instead of
+/// clamping to zero (which would otherwise keep delaying logins as if the Mac
+/// had just woken).
 pub(crate) fn since_wake() -> Option<Duration> {
-    let real = os::wake_time().map(|t| SystemTime::now().duration_since(t).unwrap_or_default());
-    let fake = simulated().and_then(|s| s.woke).map(|t| SystemTime::now().duration_since(t).unwrap_or_default());
+    let real = os::wake_time().and_then(|t| SystemTime::now().duration_since(t).ok());
+    let fake = simulated().and_then(|s| s.woke).and_then(|t| SystemTime::now().duration_since(t).ok());
     // The most recent of the two wakes.
     match (real, fake) {
         (Some(r), Some(f)) => Some(r.min(f)),
