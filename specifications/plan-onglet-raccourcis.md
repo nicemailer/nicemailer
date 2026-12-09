@@ -73,7 +73,7 @@ Nouveau fichier `nm-engine/src/keymap/edit.rs` :
 ### Étape 6 — App : l'onglet
 
 - `PreferencesTab.shortcuts`, `Preferences/ShortcutsPane.swift` (vue) et `ShortcutsModel` (`@Observable`, `@MainActor`) : chargé depuis `AppModel.keymap`, rechargé à `KeymapChanged` ; chaque action appelle `keymap_set` puis garde le dernier avis et son annulation ; erreur sous la ligne jusqu'au changement suivant ; mode lecture seule quand `keymap.error` ; avertissements en orange.
-- Vue : champ de recherche (⌘F) avec bouton « chercher une touche », interrupteur « Modifiés seulement », liste en sections, pastilles (+, ×, double clic), Rétablir, ligne d'avis avec Annuler, sections de menus avec suite complète, lien « Modifier dans Dossiers » (`preferencesTab = .folders`), « Ouvrir keymap.toml » et « Afficher dans le Finder ».
+- Vue : champ de recherche (⌘F) avec bouton « chercher une touche », interrupteur « Modifiés seulement », liste en sections, pastilles (+, ×, clic pour remplacer), Rétablir, ligne d'avis avec Annuler, sections de menus avec suite complète, lien « Modifier dans Dossiers » (`preferencesTab = .folders`), « Ouvrir keymap.toml » et « Afficher dans le Finder ».
 - `.uiTarget(...)` sur chaque élément cliquable ; `Runner.state()` expose les lignes visibles (libellé, table, touches), l'avis, l'erreur de ligne, le mode lecture seule.
 - `InterfaceController` / `FakeCore` : `keymap_set` dans `FakeCore`, qui enregistre l'appel et rend une réponse préparée (la logique est dans le cœur, testée à l'étape 2).
 - Tests unitaires du modèle avec `FakeCore` : chaque geste produit le bon `keymap_set` ; avis et Annuler ; erreur ; lecture seule.

@@ -1,0 +1,117 @@
+# Settings > Shortcuts (docs/keymap.md, "Settings > Shortcuts";
+# raccourcis.md, section 12): every key by section, changed without opening
+# keymap.toml. Each change goes through the core (keymap_set), which
+# writes this scenario's keymap.toml (fixtures/keymap-settings.keymap.toml,
+# with a line written by hand: G goes to the Inbox from the mail screen).
+
+preferences shortcuts
+expect prefs_tab = shortcuts
+expect prefs_shortcuts_readonly = false
+# The line of the file shows on the row of goto.inbox, with its table.
+expect prefs_shortcuts_keys ~ menu.goto goto.inbox=;+i [mail]G |
+expect prefs_shortcuts_modified = menu.goto goto.inbox
+snap preferences-shortcuts
+
+# A key added: e archives too. The search keeps the rows it finds.
+click prefs:shortcuts-search
+type archive
+expect prefs_shortcuts_shown ~ mail mail.archive
+snap preferences-shortcuts-search
+click prefs:shortcut-add-mail-mail.archive
+expect prefs_shortcuts_capture = add:mail mail.archive
+snap preferences-shortcuts-capture
+key e
+expect prefs_shortcuts_capture = 
+expect prefs_shortcuts_keys ~ mail mail.archive=e d |
+expect prefs_shortcuts_saves = 1
+expect prefs_shortcuts_error = 
+snap preferences-shortcuts-added
+
+# The main window has the key at once.
+preferences close
+key e
+expect flash ~ moved to Archive
+preferences shortcuts
+
+# A key another action has: it goes to the new one, which the notice
+# says, and Undo puts the file back.
+click prefs:shortcuts-search
+type flag
+click prefs:shortcut-add-mail-mail.toggle_flag
+key d
+expect prefs_shortcuts_keys ~ mail mail.toggle_flag=d 
+expect prefs_shortcuts_keys ~ mail mail.archive=e |
+expect prefs_shortcuts_notice ~ no longer does
+expect prefs_shortcuts_undo = true
+snap preferences-shortcuts-notice
+click prefs:shortcuts-undo
+expect prefs_shortcuts_notice = 
+expect prefs_shortcuts_undo = false
+expect prefs_shortcuts_keys ~ mail mail.archive=e d |
+expect prefs_shortcuts_keys !~ mail mail.toggle_flag=d 
+
+# A default key removed.
+click prefs:shortcuts-search-clear
+click prefs:shortcuts-search
+type archive
+click prefs:shortcut-remove-mail-mail.archive-d
+expect prefs_shortcuts_keys ~ mail mail.archive=e |
+
+# Back to the defaults: e goes, d comes back.
+click prefs:shortcut-reset-mail-mail.archive
+expect prefs_shortcuts_keys ~ mail mail.archive=d |
+expect prefs_shortcuts_modified = menu.goto goto.inbox
+
+# The second key of a menu row: T in s, for "as text file, then open it".
+click prefs:shortcuts-search-clear
+click prefs:shortcuts-search
+type save.text_open
+expect prefs_shortcuts_keys ~ menu.save save.text_open=s+T |
+click prefs:shortcut-key-menu.save-save.text_open-T
+expect prefs_shortcuts_capture = replace:menu.save save.text_open:T
+key Y
+expect prefs_shortcuts_keys ~ menu.save save.text_open=s+Y |
+snap preferences-shortcuts-menu
+
+# The key that opens s: the rows of the menu follow.
+click prefs:shortcuts-search-clear
+click prefs:shortcuts-search
+type menu.save
+click prefs:shortcut-add-mail-menu.save
+key S
+expect prefs_shortcuts_keys ~ mail menu.save=S s |
+# S skipped the quoted text: it no longer does, which the notice says.
+expect prefs_shortcuts_notice ~ no longer does
+expect prefs_shortcuts_keys ~ menu.save save.text_open=S+Y |
+snap preferences-shortcuts-opener
+
+# A key refused: a letter types in a reply. Said under the row, nothing
+# written.
+click prefs:shortcuts-search-clear
+click prefs:shortcuts-search
+type compose.send
+click prefs:shortcut-add-compose-compose.send
+key a
+expect prefs_shortcuts_error ~ compose compose.send: 
+expect prefs_shortcuts_keys !~ compose compose.send=a
+snap preferences-shortcuts-refused
+
+# Escape stops a capture, nothing written.
+click prefs:shortcut-add-compose-compose.send
+key esc
+expect prefs_shortcuts_capture = 
+
+# Search by key: what uses ⌃D?
+click prefs:shortcuts-search-clear
+click prefs:shortcuts-search-key
+expect prefs_shortcuts_capture = search
+key ctrl-d
+expect prefs_shortcuts_key_filter = ctrl-d
+expect prefs_shortcuts_shown = mail list.half_page_down,screen screen.half_page_down
+click prefs:shortcuts-search-key-clear
+
+# Modified only.
+click prefs:shortcuts-modified
+expect prefs_shortcuts_shown ~ mail menu.save
+expect prefs_shortcuts_shown !~ mail mail.archive
+snap preferences-shortcuts-modified

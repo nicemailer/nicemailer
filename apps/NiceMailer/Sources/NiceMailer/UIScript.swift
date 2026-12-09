@@ -241,6 +241,25 @@ enum UIScript {
         preferencesFolders = s
     }
 
+    /// The model of the Shortcuts tab, once it appeared.
+    static private(set) weak var preferencesShortcuts: ShortcutsModel?
+
+    /// Called by `ShortcutsPane` once it has read the keymap.
+    static func preferencesShortcutsOpened(_ s: ShortcutsModel) {
+        guard isActive else { return }
+        preferencesShortcuts = s
+    }
+
+    /// The name of a tab in `prefs_tab`.
+    static func tabName(_ tab: PreferencesTab) -> String {
+        switch tab {
+        case .accounts: "accounts"
+        case .ai: "ai"
+        case .folders: "folders"
+        case .shortcuts: "shortcuts"
+        }
+    }
+
     /// The organizing of an account only looked at, once asked for.
     static private(set) weak var preferencesActivation: AccountActivation?
 
@@ -689,6 +708,12 @@ private final class Runner {
                 UIScript.openPreferences()
                 if !(await waitUntil(seconds: 5, { UIScript.preferencesFolders?.loaded == true })) {
                     fail(lineNumber, line, "the Preferences did not load the folders")
+                }
+            } else if arg == "shortcuts" {
+                model.preferencesTab = .shortcuts
+                UIScript.openPreferences()
+                if !(await waitUntil(seconds: 5, { UIScript.preferencesShortcuts?.loaded == true })) {
+                    fail(lineNumber, line, "the Preferences did not load the shortcuts")
                 }
             } else if arg == "ai" {
                 model.preferencesTab = .ai
@@ -2015,7 +2040,7 @@ private final class Runner {
             "editor_messages": (m.editor as? EditorBridge).map { $0.received.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",") } ?? "",
             "editor_in_window": "\(controller.editorView.window != nil)",
         ]
-        return main.merging(preferencesState()) { $1 }.merging(aiPreferencesState()) { $1 }.merging(preferencesFoldersState()) { $1 }
+        return main.merging(preferencesState()) { $1 }.merging(aiPreferencesState()) { $1 }.merging(preferencesFoldersState()) { $1 }.merging(preferencesShortcutsState()) { $1 }
     }
 
     /// `title_controls_order`: the controls of the title line shown, from
@@ -2079,7 +2104,7 @@ private final class Runner {
             "ai_prompts_files": ai.openedPromptsFolder.map { dir in
                 ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix(".toml") }.sorted().joined(separator: ",")
             } ?? "",
-            "prefs_tab": model.preferencesTab == .ai ? "ai" : model.preferencesTab == .folders ? "folders" : "accounts",
+            "prefs_tab": UIScript.tabName(model.preferencesTab),
         ]
     }
 
@@ -2093,7 +2118,7 @@ private final class Runner {
         let problems = f.problems
         return [
             // Also given by the AI tab, which may not have appeared.
-            "prefs_tab": model.preferencesTab == .ai ? "ai" : model.preferencesTab == .folders ? "folders" : "accounts",
+            "prefs_tab": UIScript.tabName(model.preferencesTab),
             "prefs_folders": rows(f.folders),
             "prefs_screens": rows(f.screens),
             "prefs_folder_names": all.filter { !$0.name.isEmpty }.map { "\($0.id)=\($0.name)" }.joined(separator: ","),
@@ -2112,6 +2137,40 @@ private final class Runner {
             // The window can be resized (its style, `PreferencesWindow`).
             "prefs_resizable": "\(UIScript.preferencesWindow?.styleMask.contains(.resizable) ?? false)",
             "prefs_folders_error": f.error ?? "",
+        ]
+    }
+
+    /// The Shortcuts tab (`UITests/README.md`): empty while closed. Each
+    /// row as `table action=keys`, its keys separated by spaces, a row of a
+    /// menu as `opener+key` (`-` without an opener); the rows shown by id.
+    func preferencesShortcutsState() -> [String: String] {
+        guard let s = UIScript.preferencesShortcuts else { return [:] }
+        func keys(_ r: ShortcutRow) -> String {
+            // A key of another table (section 12.6) as `[table]key`.
+            r.keys.map { k in
+                if k.fromFile { return "[\(k.table)]\(k.key)" }
+                guard let openers = r.openers else { return k.key }
+                return "\(openers.first ?? "-")+\(k.key)"
+            }.joined(separator: " ")
+        }
+        let capture: String = switch s.capture {
+        case .add(let id): "add:\(id)"
+        case .replace(let id, let key): "replace:\(id):\(key)"
+        case .search: "search"
+        case nil: ""
+        }
+        return [
+            "prefs_tab": UIScript.tabName(model.preferencesTab),
+            "prefs_shortcuts_keys": s.sections.flatMap(\.rows).map { "\($0.id)=\(keys($0))" }.joined(separator: " | "),
+            "prefs_shortcuts_shown": s.shown.flatMap(\.rows).map(\.id).joined(separator: ","),
+            "prefs_shortcuts_modified": s.sections.flatMap(\.rows).filter(\.modified).map(\.id).joined(separator: ","),
+            "prefs_shortcuts_notice": (s.notices.map(\.text) + [s.undoError].compactMap { $0 }).joined(separator: " | "),
+            "prefs_shortcuts_undo": "\(s.undo != nil)",
+            "prefs_shortcuts_error": s.rowError.map { "\($0.row): \($0.text)" } ?? "",
+            "prefs_shortcuts_readonly": "\(s.readOnly)",
+            "prefs_shortcuts_capture": capture,
+            "prefs_shortcuts_key_filter": s.keyFilter ?? "",
+            "prefs_shortcuts_saves": "\(s.saves)",
         ]
     }
 

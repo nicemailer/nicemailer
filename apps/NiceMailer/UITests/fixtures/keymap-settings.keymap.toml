@@ -1,0 +1,7 @@
+# The keys of the scenario keymap-settings: a line written by hand in a
+# table where its action has no default key (raccourcis.md, section 12.6),
+# which Settings > Shortcuts shows on the row of the action, with a mark.
+version = 1
+
+[mail]
+G = "goto.inbox"   # straight to the Inbox

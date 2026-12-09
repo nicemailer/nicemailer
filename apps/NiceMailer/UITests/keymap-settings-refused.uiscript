@@ -1,0 +1,12 @@
+# Settings > Shortcuts with a refused keymap.toml
+# (fixtures/keymap-settings-refused.keymap.toml, raccourcis.md, section
+# 12.9): the keys in effect, greyed and not editable, under the error and
+# its line, with "Open keymap.toml" and "Show in Finder".
+
+preferences shortcuts
+expect prefs_tab = shortcuts
+expect prefs_shortcuts_readonly = true
+snap preferences-shortcuts-refused-file
+click prefs:shortcut-add-mail-mail.archive
+expect prefs_shortcuts_capture = 
+expect prefs_shortcuts_saves = 0

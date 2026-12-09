@@ -5,11 +5,13 @@ enum PreferencesTab: Hashable {
     case accounts
     case ai
     case folders
+    case shortcuts
 }
 
 /// The Preferences window (the app menu's "Settings…", ⌘,): the accounts
 /// (`docs/accounts.md`, "In the app"), the AI (`docs/ai.md`, "Settings")
-/// and the folders (`docs/configuration.md`, "Folder names").
+/// the folders (`docs/configuration.md`, "Folder names") and the keys
+/// (`docs/keymap.md`, "Settings > Shortcuts").
 ///
 /// Its controls are the Mac's standard ones in either theme: a window of
 /// settings is not a place for the geek theme's keys.
@@ -46,6 +48,11 @@ struct PreferencesView: View {
                         .navigationTitle(L("Folders"))
                         .tabItem { Label(L("Folders"), systemImage: "folder") }
                         .tag(PreferencesTab.folders)
+                    ShortcutsPane(client: core)
+                        .preferencesPane()
+                        .navigationTitle(L("Shortcuts"))
+                        .tabItem { Label(L("Shortcuts"), systemImage: "keyboard") }
+                        .tag(PreferencesTab.shortcuts)
                 }
                 // A new connection (the core restarted) makes new panes:
                 // the old ones would keep calling a closed socket. The
