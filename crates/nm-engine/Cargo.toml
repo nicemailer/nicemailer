@@ -24,6 +24,7 @@ notify.workspace = true
 # tests (`oauth2.rs`).
 ureq.workspace = true
 security-framework.workspace = true
+security-framework-sys.workspace = true
 core-foundation.workspace = true
 
 [dev-dependencies]

@@ -88,6 +88,11 @@ async fn attempt(
     token: Option<&SecretString>,
     server: &ImapParams,
 ) -> (&'static str, Option<String>) {
+    // OAuth2: validate allowlist and forbid custom `ca_file` BEFORE opening
+    // any TCP/TLS connection to the candidate SMTP server.
+    if token.is_some() && (!crate::oauth2::smtp_host_allowed(&imap.host, &server.host) || server.ca_file.is_some()) {
+        return ("failed", Some("the OAuth2 token is not sent to this server: it is not in the provider's table".into()));
+    }
     let spec = match setup::spec_of(server) {
         Ok(s) => s,
         Err(e) => return ("failed", Some(e)),
@@ -109,10 +114,6 @@ async fn attempt(
             let offered = auth.join(" ");
             client.quit().await;
             return ("failed", Some(format!("the server does not offer XOAUTH2 (it offers {offered})")));
-        }
-        if !crate::oauth2::smtp_host_allowed(&imap.host, &server.host) {
-            client.quit().await;
-            return ("failed", Some("the OAuth2 token is not sent to this server: it is not in the provider's table".into()));
         }
         let r = client.login_oauth2(&user, t).await;
         client.quit().await;

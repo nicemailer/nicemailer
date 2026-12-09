@@ -261,7 +261,7 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
         (Some(pw), _) if pw.is_empty() => return Err(refused(reason::SMTP_PASSWORD_EMPTY)),
         (Some(_), None) => return Err(refused(reason::SMTP_PASSWORD_WITHOUT_SERVER)),
         (Some(pw), Some(s)) => Some(Credential {
-            binding: Binding { host: s.host.clone(), username: s.username.clone() },
+            binding: Binding::with_ca_file(&s.host, &s.username, s.ca_file.as_deref().map(std::path::Path::new)),
             secret: nm_engine::config::SecretString::new(pw.clone()),
         }),
     };
@@ -344,8 +344,14 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
     let key = p.key.clone();
     let secrets2 = secrets.clone();
     let oauth2 = core.oauth.clone();
-    let (flow, email2, host2, user2, password2) =
-        (p.oauth.as_ref().map(|o| o.flow.clone()), p.email.clone(), p.imap.host.clone(), user.clone(), p.password.clone());
+    let (flow, email2, host2, user2, ca2, password2) = (
+        p.oauth.as_ref().map(|o| o.flow.clone()),
+        p.email.clone(),
+        p.imap.host.clone(),
+        user.clone(),
+        p.imap.ca_file.clone(),
+        p.password.clone(),
+    );
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         match &flow {
             Some(flow) => {
@@ -353,7 +359,7 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
             }
             None => {
                 let credential = Credential {
-                    binding: Binding { host: host2, username: user2 },
+                    binding: Binding::with_ca_file(&host2, &user2, ca2.as_deref().map(std::path::Path::new)),
                     secret: nm_engine::config::SecretString::new(password2),
                 };
                 secrets2.set_imap(&key, &credential)?;
@@ -750,6 +756,9 @@ pub async fn rename_account(core: &Arc<Core>, p: RenameAccountParams, source: So
         if let Some(c) = secrets.imap(&from)? {
             secrets.set_imap(&to, &c)?;
             secrets.remove_imap(&from)?;
+        } else if let Some(c) = secrets.oauth(&from)? {
+            secrets.set_oauth(&to, &c)?;
+            secrets.remove_imap(&from)?;
         }
         // The SMTP password saved apart follows the account too.
         if let Some(c) = secrets.smtp(&from)? {
@@ -761,6 +770,7 @@ pub async fn rename_account(core: &Arc<Core>, p: RenameAccountParams, source: So
     .await
     .map_err(|e| RpcError::internal(e))?
     .map_err(|e| RpcError::new(error_code::SECRETS, reason::KEYCHAIN.with("system_text", e)))?;
+    core.oauth.rename_account(&p.from, &p.to);
     let (from, to) = (p.from.clone(), p.to.clone());
     write_file(core, move |t| config_write::rename_account(t, &from, &to), &path).await
 }
@@ -810,6 +820,9 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
             if let Some(c) = secrets.imap(&from)? {
                 secrets.set_imap(&to2, &c)?;
                 secrets.remove_imap(&from)?;
+            } else if let Some(c) = secrets.oauth(&from)? {
+                secrets.set_oauth(&to2, &c)?;
+                secrets.remove_imap(&from)?;
             }
             if let Some(c) = secrets.smtp(&from)? {
                 secrets.set_smtp(&to2, &c)?;
@@ -820,6 +833,7 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
         .await
         .map_err(|e| RpcError::internal(e))?
         .map_err(|e| RpcError::new(error_code::SECRETS, reason::KEYCHAIN.with("system_text", e)))?;
+        core.oauth.rename_account(&p.account, to);
     }
 
     let (key, display_name, new_key, active) = (p.account.clone(), p.display_name.clone(), rename_to.clone(), p.active);
@@ -851,6 +865,7 @@ pub async fn remove_account(core: &Arc<Core>, p: RemoveAccountParams, source: So
         Ok(())
     })
     .await?;
+    core.oauth.forget_account(&p.account);
     let key = p.account.clone();
     tokio::task::spawn_blocking(move || secrets.remove_imap(&key).and_then(|()| secrets.remove_smtp(&key)))
         .await

@@ -55,8 +55,24 @@ pub fn imap_spec(account: &AccountConfig) -> ServerSpec {
 /// caller, after the binding to the server was checked
 /// (`secrets::imap_password`), or taken from a finished OAuth2 flow.
 pub async fn probe(spec: &ServerSpec, username: &str, cred: Cred<'_>, timeouts: Timeouts) -> Result<ProbeReport, ImapError> {
+    let (mut s, report, _entries) = probe_open(spec, username, cred, timeouts).await?;
+    s.logout().await;
+    Ok(report)
+}
+
+/// Runs the probe and returns the open read-only session along with the raw
+/// `ListEntry` list so [`crate::setup::test_account`] can reuse the single
+/// IMAP login and preserve wire `MailboxName`s without reconnecting.
+pub(crate) async fn probe_open(
+    spec: &ServerSpec,
+    username: &str,
+    cred: Cred<'_>,
+    timeouts: Timeouts,
+) -> Result<(Session, ProbeReport, Vec<ListEntry>), ImapError> {
     let started = Instant::now();
     let mut s = Session::connect(spec, timeouts).await?;
+    // Defense-in-depth: a probe never writes anything on the server.
+    s.forbid_writes();
     let connect_ms = started.elapsed().as_millis() as u64;
     let before: Vec<String> = s.capabilities().names().map(str::to_string).collect();
 
@@ -95,7 +111,6 @@ pub async fn probe(spec: &ServerSpec, username: &str, cred: Cred<'_>, timeouts: 
     };
     let list_ms = started.elapsed().as_millis() as u64;
     let capabilities: Vec<String> = s.capabilities().names().map(str::to_string).collect();
-    s.logout().await;
 
     let entries: Vec<ListEntry> = listed.iter().map(|(e, _)| e.clone()).collect();
     let roles = propose_roles(&entries, namespace.as_ref());
@@ -116,7 +131,7 @@ pub async fn probe(spec: &ServerSpec, username: &str, cred: Cred<'_>, timeouts: 
     // INBOX first, then by name: the order servers list in varies.
     folders.sort_by(|a, b| (a.proposed_role.as_deref() != Some("inbox"), &a.name).cmp(&(b.proposed_role.as_deref() != Some("inbox"), &b.name)));
 
-    Ok(ProbeReport {
+    let report = ProbeReport {
         server: format!("{}:{}", spec.host, spec.port),
         security: match spec.security {
             Security::Tls => "tls",
@@ -132,5 +147,6 @@ pub async fn probe(spec: &ServerSpec, username: &str, cred: Cred<'_>, timeouts: 
         connect_ms,
         login_ms,
         list_ms,
-    })
+    };
+    Ok((s, report, entries))
 }

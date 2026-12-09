@@ -184,8 +184,9 @@ async fn smtp(sx: &Sender<'_>, job: &SendJob) -> Step {
     };
     let oauth2 = cfg.auth == crate::config::AuthMethod::Oauth2;
     // A token is sent only to a server of the account's provider, in the
-    // compiled table (`specifications/oauth2.md`, section 7).
-    if oauth2 && !crate::oauth2::smtp_host_allowed(&cfg.imap.host, &smtp.host) {
+    // compiled table, using the system trust store (`specifications/oauth2.md`,
+    // section 7).
+    if oauth2 && (!crate::oauth2::smtp_host_allowed(&cfg.imap.host, &smtp.host) || smtp.ca_file.is_some()) {
         return failed(sx, job, nm_api::reason::OAUTH2_UNKNOWN_SERVER.with("host", smtp.host.as_str()));
     }
     let password = match if oauth2 {
