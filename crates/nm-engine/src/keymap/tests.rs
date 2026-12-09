@@ -490,3 +490,24 @@ fn the_view_spells_keys_canonically() {
     assert!(contexts["mail"].iter().any(|b| b.key == "ctrl-shift-c"));
     assert_eq!(menus.len(), 4);
 }
+
+#[test]
+fn navigation_action_names_cannot_be_user_menus() {
+    for reserved in ["next", "previous", "choose", "choose_alt"] {
+        assert!(!catalog::valid_menu_name(reserved), "{reserved}");
+        let err = parse(&format!("[menu.{reserved}]\na = \"mail.archive\"\n")).unwrap_err();
+        assert!(err.message.contains("reserved for menu navigation"), "{reserved}: {err}");
+    }
+}
+
+#[test]
+fn multiple_new_keys_for_same_action_keep_declaration_order() {
+    let k = ok("[mail]\nx = \"mail.archive\"\ny = \"mail.archive\"\n").keymap;
+    let archive_keys: Vec<String> = k.contexts[&Context::Mail]
+        .iter()
+        .filter(|b| b.action.as_deref() == Some("mail.archive"))
+        .map(|b| b.chord.canonical())
+        .collect();
+    // User's keys appear before the default (`d`) in their declared order (`x`, `y`).
+    assert_eq!(archive_keys, vec!["x", "y", "d"]);
+}

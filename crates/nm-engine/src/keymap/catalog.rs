@@ -144,14 +144,25 @@ pub fn menu_name(id: &str) -> Option<&str> {
 /// the openers of the menus.
 const NAVIGATION: [&str; 4] = ["next", "previous", "choose", "choose_alt"];
 
+/// Whether `name` is one of the reserved `menu.<name>` navigation actions
+/// (`next`, `previous`, `choose`, `choose_alt`), which must never be used as
+/// a user menu name.
+pub fn is_navigation_action(name: &str) -> bool {
+    NAVIGATION.contains(&name)
+}
+
 /// The menus the app provides (`raccourcis.md`, section 7). A table
 /// `[menu.<name>]` with another name creates a menu of the user.
 pub const BUILTIN_MENUS: [&str; 4] = ["move", "goto", "save", "view"];
 
 /// Whether `name` can name a menu of the user: `[a-z0-9_]`, 1 to 32
-/// characters, so it reads as a word in the status bar and in the help.
+/// characters, and not one of the reserved menu-navigation actions
+/// (`next`, `previous`, `choose`, `choose_alt`), so it reads as a word in
+/// the status bar and cannot collide with `menu_navigation`.
 pub fn valid_menu_name(name: &str) -> bool {
-    (1..=32).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    (1..=32).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && !NAVIGATION.contains(&name)
 }
 
 /// Shorthand for the table below.

@@ -54,6 +54,7 @@ notify = "8"
 # The macOS Keychain, where the core keeps the passwords of the accounts
 # (`nm-engine`, `keychain.rs`), and the Core Foundation types it takes.
 security-framework = "3"
+security-framework-sys = "2"
 core-foundation = "0.10"
 # IMAP client of nm-proto (`nm-proto/src/imap/`). imap-codec parses the
 # server's responses; it is an alpha, pinned to the exact version tried in

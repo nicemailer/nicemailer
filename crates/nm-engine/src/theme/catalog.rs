@@ -105,9 +105,6 @@ pub const SYSTEM_COLORS: &[&str] = &[
     "gray",
 ];
 
-/// The fonts of the system a theme may name instead of a family.
-pub const SYSTEM_FONTS: &[&str] = &["system", "system-mono", "system-serif", "system-rounded"];
-
 const fn k(table: &'static str, name: &'static str, kind: Kind, role: &'static str) -> Key {
     Key { table, name, kind, role }
 }
@@ -222,10 +219,11 @@ pub const MIN_CONTRAST: f64 = 4.5;
 /// are listed.
 pub const BUILTINS: &[&str] = &["geek", "clean", "regular", "minimal"];
 
-/// The default theme (`themes.md`, "The default theme"): the one of a new
-/// install, the parent of a theme that does not say its own, and the one
-/// applied in place of a theme that cannot be. An install from before the
-/// themes keeps geek instead (`config_write::keep_geek_for_earlier_install`).
+/// The default theme (`docs/themes.md`, "The default theme"; `themes.md`,
+/// "Choix du thème"): the one of a new install, the parent of a theme that
+/// does not say its own, and the one applied in place of a theme that cannot
+/// be. An install from before the themes keeps geek instead
+/// (`config_write::keep_geek_for_earlier_install`).
 pub const DEFAULT_THEME: &str = "clean";
 
 /// Whether `name` can name a theme file: lowercase letters, digits and

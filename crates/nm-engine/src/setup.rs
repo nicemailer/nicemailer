@@ -15,10 +15,13 @@ use nm_proto::imap::{FetchItems, ImapError, MailboxName, SearchKey, Security, Se
 use nm_store::ingest::parse_headers;
 
 use crate::config::ImportSettings;
-use crate::probe::{self, probe};
+use crate::probe;
 
 /// Headers of Sent fetched per command.
 const SENT_BATCH: usize = 500;
+/// Maximum number of most-recent Sent messages inspected for initial
+/// correspondents so a 50,000-message Sent folder never stalls account setup.
+const SENT_MAX: usize = 2_000;
 
 /// The server of `ImapParams`, for `nm-proto`.
 pub fn spec_of(p: &ImapParams) -> Result<ServerSpec, String> {
@@ -44,7 +47,8 @@ pub async fn open(spec: &ServerSpec, username: &str, cred: probe::Cred<'_>) -> R
 }
 
 /// The test connection of the creation screen: the probe (capabilities,
-/// folders, proposed roles), then the counts of the import screen.
+/// folders, proposed roles), then the counts of the import screen — all on a
+/// single read-only IMAP login.
 pub async fn test_account(
     spec: &ServerSpec,
     username: &str,
@@ -53,15 +57,19 @@ pub async fn test_account(
     import: &ImportSettings,
     today: i64,
 ) -> Result<TestAccountReport, ImapError> {
-    let report = probe(spec, username, cred, Timeouts::default()).await?;
-    let mut s = open(spec, username, cred).await?;
-    // Only reading here: a test of a production mailbox writes nothing.
-    s.forbid_writes();
+    let (mut s, report, entries) = probe::probe_open(spec, username, cred, Timeouts::default()).await?;
     let st = s.status(&MailboxName::inbox()).await?;
     let uidnext = st.uid_next.unwrap_or(1);
-    let sent = report.folders.iter().find(|f| f.proposed_role.as_deref() == Some("sent")).map(|f| f.name.clone());
-    let correspondents = match sent {
-        Some(path) => sent_recipients(&mut s, &path, own).await?.len() as u64,
+    let sent_name = report.folders.iter().find(|f| f.proposed_role.as_deref() == Some("sent")).map(|f| f.name.as_str());
+    let sent_mailbox = sent_name.map(|path| {
+        entries
+            .iter()
+            .find(|e| e.name.name == path)
+            .map(|e| e.name.clone())
+            .unwrap_or_else(|| MailboxName::new(path))
+    });
+    let correspondents = match sent_mailbox {
+        Some(mailbox) => sent_recipients_mailbox(&mut s, &mailbox, own).await?.len() as u64,
         None => 0,
     };
     let messages = st.messages.unwrap_or(0) as u64;
@@ -132,18 +140,26 @@ fn role_plan(report: &nm_api::ProbeReport) -> Vec<RolePlan> {
         .collect()
 }
 
-/// The recipients (To, Cc, Bcc) of every mail of Sent, lowercase, without
-/// the account's own addresses: the people the user wrote to
-/// (`import-initial.md`, section 4).
+/// The recipients (To, Cc, Bcc) of up to [`SENT_MAX`] most-recent mails of
+/// Sent, lowercase, without the account's own addresses: the people the user
+/// wrote to (`import-initial.md`, section 4).
 pub async fn sent_recipients(s: &mut Session, sent: &str, own: &[String]) -> Result<Vec<String>, ImapError> {
-    let sel = s.examine(&MailboxName::new(sent), None).await?;
+    sent_recipients_mailbox(s, &MailboxName::new(sent), own).await
+}
+
+async fn sent_recipients_mailbox(s: &mut Session, mailbox: &MailboxName, own: &[String]) -> Result<Vec<String>, ImapError> {
+    let sel = s.examine(mailbox, None).await?;
     if sel.exists == 0 {
         return Ok(Vec::new());
     }
-    let uids = s.uid_search(&SearchKey::All).await?;
+    let mut uids = s.uid_search(&SearchKey::All).await?;
+    uids.sort_unstable();
+    // Cap to the most recent `SENT_MAX` messages (highest UIDs) so huge Sent
+    // mailboxes do not download tens of thousands of headers during setup.
+    let recent = if uids.len() > SENT_MAX { &uids[uids.len() - SENT_MAX..] } else { &uids[..] };
     let mut out: BTreeSet<String> = BTreeSet::new();
     let items = FetchItems { header: true, ..FetchItems::default() };
-    for chunk in uids.chunks(SENT_BATCH) {
+    for chunk in recent.chunks(SENT_BATCH) {
         for m in s.uid_fetch(&Uids::Set(UidSet::from_uids(chunk.iter().copied())), &items).await? {
             let h = parse_headers(m.header.as_deref().unwrap_or(b""));
             for a in h.to.iter().chain(&h.cc).chain(&h.bcc) {
@@ -172,17 +188,32 @@ pub fn archive_key(boundary: u32, seen: bool, before: &str) -> Option<SearchKey>
 }
 
 /// The UIDs the archiving would move, read and unread, the Inbox opened
-/// read-only first.
+/// read-only first. Returns an error if a provided date is invalid instead
+/// of silently returning zero UIDs.
 pub async fn archive_uids(s: &mut Session, boundary: u32, read_before: Option<&str>, unread_before: Option<&str>) -> Result<(Vec<u32>, Vec<u32>), ImapError> {
+    let read_key = match read_before {
+        Some(d) => Some(archive_key(boundary, true, d).ok_or_else(|| ImapError::Bad {
+            command: "SEARCH",
+            text: format!("invalid archive date {d:?}"),
+        })?),
+        None => None,
+    };
+    let unread_key = match unread_before {
+        Some(d) => Some(archive_key(boundary, false, d).ok_or_else(|| ImapError::Bad {
+            command: "SEARCH",
+            text: format!("invalid archive date {d:?}"),
+        })?),
+        None => None,
+    };
     s.examine(&MailboxName::inbox(), None).await?;
-    let mut read = Vec::new();
-    let mut unread = Vec::new();
-    if let Some(key) = read_before.and_then(|d| archive_key(boundary, true, d)) {
-        read = s.uid_search(&key).await?;
-    }
-    if let Some(key) = unread_before.and_then(|d| archive_key(boundary, false, d)) {
-        unread = s.uid_search(&key).await?;
-    }
+    let read = match read_key {
+        Some(key) => s.uid_search(&key).await?,
+        None => Vec::new(),
+    };
+    let unread = match unread_key {
+        Some(key) => s.uid_search(&key).await?,
+        None => Vec::new(),
+    };
     Ok((read, unread))
 }
 
@@ -212,13 +243,33 @@ pub fn day(unix: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// `YYYY-MM-DD` read, checked.
+/// `YYYY-MM-DD` read and checked against the real Gregorian calendar
+/// (including leap years, so `2026-02-31` and `2025-02-29` are rejected).
 pub fn parse_day(s: &str) -> Option<(i32, u32, u32)> {
     let mut it = s.trim().splitn(3, '-');
     let y: i32 = it.next()?.parse().ok()?;
     let m: u32 = it.next()?.parse().ok()?;
     let d: u32 = it.next()?.parse().ok()?;
-    ((1970..=9999).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d)).then_some((y, m, d))
+    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) {
+        return None;
+    }
+    let max_d = days_in_month(y, m);
+    (1..=max_d).contains(&d).then_some((y, m, d))
+}
+
+fn days_in_month(y: i32, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
 }
 
 /// The civil date of a day number since 1970-01-01 (Howard Hinnant's
@@ -246,6 +297,12 @@ mod tests {
         assert_eq!(day(1_793_952_000), "2026-11-06");
         assert_eq!(day(951_782_400), "2000-02-29");
         assert_eq!(parse_day("2026-10-07"), Some((2026, 10, 7)));
+        assert_eq!(parse_day("2024-02-29"), Some((2024, 2, 29)));
+        assert_eq!(parse_day("2000-02-29"), Some((2000, 2, 29)));
+        assert_eq!(parse_day("2025-02-29"), None);
+        assert_eq!(parse_day("2100-02-29"), None);
+        assert_eq!(parse_day("2026-02-31"), None);
+        assert_eq!(parse_day("2026-04-31"), None);
         assert_eq!(parse_day("07/10/2026"), None);
         assert_eq!(parse_day("2026-13-01"), None);
         assert!(archive_key(100, true, "2026-10-07").is_some());

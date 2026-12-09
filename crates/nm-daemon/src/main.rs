@@ -1781,22 +1781,18 @@ async fn folders_set(core: &Arc<Core>, p: nm_api::FoldersSetParams) -> Result<nm
     let settings = folder_settings::FolderSettings { names: p.names, keys: p.keys, folders: p.folders, screens: p.screens };
     let core2 = core.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<nm_api::FoldersSetResult, String> {
-        let read = |path: &std::path::Path| match std::fs::read_to_string(path) {
-            Ok(t) => Ok(t),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-            Err(e) => Err(format!("{}: {e}", path.display())),
-        };
-        // A dry run of both: the errors before anything is written.
-        let config_before = read(&config_path)?;
-        let keymap_before = read(&keymap_path)?;
-        let config_changes = folder_settings::apply_config(&config_before, &settings)? != config_before;
-        let keymap_changes = folder_settings::apply_keymap(&keymap_before, &settings)? != keymap_before;
+        // Validate and write both files under a single `WRITE_LOCK` so no
+        // TOCTOU race can occur between dry-run validation and writing.
+        let (config_changes, keymap_changes) = config_write::update_pair(
+            &config_path,
+            |t| folder_settings::apply_config(t, &settings),
+            &keymap_path,
+            |t| folder_settings::apply_keymap(t, &settings),
+        )?;
         if config_changes {
-            config_write::update(&config_path, |t| folder_settings::apply_config(t, &settings))?;
             reload_config(&core2);
         }
         if keymap_changes {
-            config_write::update(&keymap_path, |t| folder_settings::apply_keymap(t, &settings))?;
             reload_keymap(&core2);
         }
         Ok(nm_api::FoldersSetResult { config_written: config_changes, keymap_written: keymap_changes })

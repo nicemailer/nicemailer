@@ -108,12 +108,23 @@ pub struct FolderListChange {
 }
 
 /// The flags of a message on the server: system flags and keywords.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Eq)]
 pub struct ServerFlags {
     pub flags: Flags,
     /// Keywords as the server spells them (`$Forwarded`, `$NmWasTodo`…),
     /// sorted, without duplicates (compared without case).
     pub keywords: Vec<String>,
+}
+
+/// Rust note: IMAP keywords are case-insensitive (RFC 3501), so `ServerFlags`
+/// implements `PartialEq` manually rather than deriving byte-exact string
+/// equality on `keywords`. Both lists are kept sorted by ASCII lowercase.
+impl PartialEq for ServerFlags {
+    fn eq(&self, other: &Self) -> bool {
+        self.flags == other.flags
+            && self.keywords.len() == other.keywords.len()
+            && self.keywords.iter().zip(&other.keywords).all(|(a, b)| a.eq_ignore_ascii_case(b))
+    }
 }
 
 impl ServerFlags {
@@ -399,6 +410,19 @@ impl Store {
     pub fn start_folder(&mut self, folder_id: i64, uidvalidity: u32) -> Result<()> {
         self.conn.execute("UPDATE folder SET uidvalidity = ?2 WHERE id = ?1 AND uidvalidity IS NULL", params![folder_id, uidvalidity])?;
         Ok(())
+    }
+
+    /// The UIDs currently stored for a folder, in ascending order. Lighter
+    /// than [`known_messages`](Self::known_messages): skips the
+    /// `message_keyword` join and flag columns when the caller only needs to
+    /// diff UID presence (CONDSTORE passes and large QRESYNC `VANISHED`
+    /// ranges).
+    pub fn known_uids(&self, folder_id: i64) -> Result<Vec<u32>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT uid FROM message WHERE folder_id = ?1 AND uid IS NOT NULL ORDER BY uid",
+        )?;
+        let rows = stmt.query_map([folder_id], |r| r.get::<_, u32>(0))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Into::into)
     }
 
     /// The messages of a folder, by UID, with their flags: what the

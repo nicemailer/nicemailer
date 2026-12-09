@@ -261,7 +261,7 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
         (Some(pw), _) if pw.is_empty() => return Err(refused(reason::SMTP_PASSWORD_EMPTY)),
         (Some(_), None) => return Err(refused(reason::SMTP_PASSWORD_WITHOUT_SERVER)),
         (Some(pw), Some(s)) => Some(Credential {
-            binding: Binding { host: s.host.clone(), username: s.username.clone() },
+            binding: Binding::with_ca_file(&s.host, &s.username, s.ca_file.as_deref().map(std::path::Path::new)),
             secret: nm_engine::config::SecretString::new(pw.clone()),
         }),
     };
@@ -287,10 +287,9 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
         let paths: Vec<String> = roles.values().cloned().collect();
         setup::create_folders(&mut s, &paths).await.map_err(server)?
     };
-    let boundary = match p.uidnext {
-        Some(u) => u,
-        None => s.status(&nm_proto::imap::MailboxName::inbox()).await.map_err(server)?.uid_next.unwrap_or(1),
-    };
+    let inbox_status = s.status(&nm_proto::imap::MailboxName::inbox()).await.map_err(server)?;
+    let boundary = p.uidnext.unwrap_or_else(|| inbox_status.uid_next.unwrap_or(1));
+    let inbox_uidvalidity = inbox_status.uid_validity;
     let recipients = if p.correspondents && let Some(sent) = roles.get(&FolderRole::Sent) {
         setup::sent_recipients(&mut s, sent, &own).await.map_err(server)?
     } else {
@@ -313,6 +312,7 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
     let archive = (p.archive_read_before.is_some() || p.archive_unread_before.is_some()).then(|| ArchiveCriteria {
         from_path: "INBOX".into(),
         to_path: archive_to,
+        from_uidvalidity: inbox_uidvalidity,
         boundary,
         read_before: p.archive_read_before.clone(),
         unread_before: p.archive_unread_before.clone(),
@@ -344,8 +344,14 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
     let key = p.key.clone();
     let secrets2 = secrets.clone();
     let oauth2 = core.oauth.clone();
-    let (flow, email2, host2, user2, password2) =
-        (p.oauth.as_ref().map(|o| o.flow.clone()), p.email.clone(), p.imap.host.clone(), user.clone(), p.password.clone());
+    let (flow, email2, host2, user2, ca2, password2) = (
+        p.oauth.as_ref().map(|o| o.flow.clone()),
+        p.email.clone(),
+        p.imap.host.clone(),
+        user.clone(),
+        p.imap.ca_file.clone(),
+        p.password.clone(),
+    );
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         match &flow {
             Some(flow) => {
@@ -353,7 +359,7 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
             }
             None => {
                 let credential = Credential {
-                    binding: Binding { host: host2, username: user2 },
+                    binding: Binding::with_ca_file(&host2, &user2, ca2.as_deref().map(std::path::Path::new)),
                     secret: nm_engine::config::SecretString::new(password2),
                 };
                 secrets2.set_imap(&key, &credential)?;
@@ -533,10 +539,9 @@ pub async fn activate_account(core: &Arc<Core>, p: ActivateAccountParams, source
     let roles = roles_for(&p.roles, &entries, namespace.as_ref());
     let paths: Vec<String> = roles.values().cloned().collect();
     let created = setup::create_folders(&mut s, &paths).await.map_err(server)?;
-    let boundary = match p.uidnext {
-        Some(u) => u,
-        None => s.status(&nm_proto::imap::MailboxName::inbox()).await.map_err(server)?.uid_next.unwrap_or(1),
-    };
+    let inbox_status = s.status(&nm_proto::imap::MailboxName::inbox()).await.map_err(server)?;
+    let boundary = p.uidnext.unwrap_or_else(|| inbox_status.uid_next.unwrap_or(1));
+    let inbox_uidvalidity = inbox_status.uid_validity;
     let recipients = match (p.correspondents, roles.get(&FolderRole::Sent)) {
         (true, Some(sent)) => setup::sent_recipients(&mut s, sent, &own).await.map_err(server)?,
         _ => Vec::new(),
@@ -557,6 +562,7 @@ pub async fn activate_account(core: &Arc<Core>, p: ActivateAccountParams, source
     let archive = (p.archive_read_before.is_some() || p.archive_unread_before.is_some()).then(|| ArchiveCriteria {
         from_path: "INBOX".into(),
         to_path: roles.get(&FolderRole::Archive).cloned().unwrap_or_default(),
+        from_uidvalidity: inbox_uidvalidity,
         boundary,
         read_before: p.archive_read_before.clone(),
         unread_before: p.archive_unread_before.clone(),
@@ -741,7 +747,7 @@ pub async fn rename_account(core: &Arc<Core>, p: RenameAccountParams, source: So
         (engine.accounts_path(), engine.secrets())
     };
     if let Some(syncer) = core.syncer.get() {
-        syncer.stop_and_join(&p.from, Duration::from_secs(5));
+        syncer.stop_and_join_async(&p.from, Duration::from_secs(5)).await;
     }
     let (from, to) = (p.from.clone(), p.to.clone());
     with_store(core, move |st| st.rename_account(&from, &to, source)).await?;
@@ -749,6 +755,9 @@ pub async fn rename_account(core: &Arc<Core>, p: RenameAccountParams, source: So
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         if let Some(c) = secrets.imap(&from)? {
             secrets.set_imap(&to, &c)?;
+            secrets.remove_imap(&from)?;
+        } else if let Some(c) = secrets.oauth(&from)? {
+            secrets.set_oauth(&to, &c)?;
             secrets.remove_imap(&from)?;
         }
         // The SMTP password saved apart follows the account too.
@@ -761,6 +770,7 @@ pub async fn rename_account(core: &Arc<Core>, p: RenameAccountParams, source: So
     .await
     .map_err(|e| RpcError::internal(e))?
     .map_err(|e| RpcError::new(error_code::SECRETS, reason::KEYCHAIN.with("system_text", e)))?;
+    core.oauth.rename_account(&p.from, &p.to);
     let (from, to) = (p.from.clone(), p.to.clone());
     write_file(core, move |t| config_write::rename_account(t, &from, &to), &path).await
 }
@@ -800,7 +810,7 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
     if (rename_to.is_some() || (was_active && !final_active))
         && let Some(syncer) = core.syncer.get()
     {
-        syncer.stop_and_join(&p.account, Duration::from_secs(5));
+        syncer.stop_and_join_async(&p.account, Duration::from_secs(5)).await;
     }
     if let Some(ref to) = rename_to {
         let (from, to2) = (p.account.clone(), to.clone());
@@ -809,6 +819,9 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
         tokio::task::spawn_blocking(move || -> Result<(), String> {
             if let Some(c) = secrets.imap(&from)? {
                 secrets.set_imap(&to2, &c)?;
+                secrets.remove_imap(&from)?;
+            } else if let Some(c) = secrets.oauth(&from)? {
+                secrets.set_oauth(&to2, &c)?;
                 secrets.remove_imap(&from)?;
             }
             if let Some(c) = secrets.smtp(&from)? {
@@ -820,6 +833,7 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
         .await
         .map_err(|e| RpcError::internal(e))?
         .map_err(|e| RpcError::new(error_code::SECRETS, reason::KEYCHAIN.with("system_text", e)))?;
+        core.oauth.rename_account(&p.account, to);
     }
 
     let (key, display_name, new_key, active) = (p.account.clone(), p.display_name.clone(), rename_to.clone(), p.active);
@@ -839,7 +853,7 @@ pub async fn remove_account(core: &Arc<Core>, p: RemoveAccountParams, source: So
         (engine.accounts_path(), engine.secrets())
     };
     if let Some(syncer) = core.syncer.get() {
-        syncer.stop_and_join(&p.account, Duration::from_secs(5));
+        syncer.stop_and_join_async(&p.account, Duration::from_secs(5)).await;
     }
     let key = p.account.clone();
     write_file(core, move |t| config_write::remove_account(t, &key), &path).await?;
@@ -851,6 +865,7 @@ pub async fn remove_account(core: &Arc<Core>, p: RemoveAccountParams, source: So
         Ok(())
     })
     .await?;
+    core.oauth.forget_account(&p.account);
     let key = p.account.clone();
     tokio::task::spawn_blocking(move || secrets.remove_imap(&key).and_then(|()| secrets.remove_smtp(&key)))
         .await

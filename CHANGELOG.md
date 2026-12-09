@@ -18,6 +18,16 @@ How to write it:
 
 - **Status bar:** Show menu (`v`) > Show keys / Hide keys (`v` `?`) shows or hides the key next to each block of the bar, whatever the theme. NiceMailer remembers the choice.
 
+### Fixed
+
+- **Sync:** Body downloads and queued folder changes now check the folder and its IMAP `UIDVALIDITY` before writing to the mailbox or acting on the server, preventing stale operations from affecting the wrong message after a folder rebuild.
+- **Sync:** Syncing recovers more cleanly after Mac sleep, transient connection drops, and servers that rename or refuse a folder during a pass, without hanging or losing progress.
+- **Sending:** A sent message whose local save fails is no longer sent a second time on retry, and a draft whose remote copy is already gone no longer stalls draft synchronization.
+- **Accounts:** OAuth2 sign-in now binds strictly to loopback with a timeout and per-attempt cancellation, Keychain updates no longer lose credentials on error, and server changes are re-verified across IPv6/port formatting differences.
+- **Accounts:** Editing, deactivating, renaming or deleting an account named `perso` no longer interferes with the commented example in `accounts.toml`, and removing the last account keeps the template comments intact.
+- **Themes:** Deleting the active custom theme file now falls back cleanly to the default theme, and an edit that breaks a theme's inheritance chain no longer disrupts other themes that extend it.
+- **Keys:** Multiple keys assigned to the same action in `keymap.toml` now keep their declared order, reserved menu navigation names (`next`, `previous`, `choose`, `choose_alt`) are rejected as custom menu names, and multi-line `[folder_order]` lists are edited cleanly by Settings > Folders.
+
 ## 0.3.5 — 2026-12-07
 
 A version updated by hand no longer refuses to open, and an account that cannot connect says why in Settings > Accounts too, even after a restart.

@@ -58,6 +58,7 @@ fn criteria() -> ArchiveCriteria {
     ArchiveCriteria {
         from_path: "INBOX".into(),
         to_path: "Archive".into(),
+        from_uidvalidity: Some(42),
         boundary: 120,
         read_before: Some("2026-11-07".into()),
         unread_before: Some("2026-10-07".into()),

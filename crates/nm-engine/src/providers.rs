@@ -283,21 +283,29 @@ pub fn key_from_email(email: &str) -> String {
 /// (`secrets.rs`, `docs/sending.md`): the IMAP password is only ever tried
 /// where it would be used.
 pub fn same_organization(a: &str, b: &str) -> bool {
-    let (a, b) = (a.to_ascii_lowercase(), b.to_ascii_lowercase());
-    a == b || nm_store::auth::organizational_domain(&a) == nm_store::auth::organizational_domain(&b)
+    crate::secrets::same_organization_with(a, b, nm_store::auth::organizational_domain)
 }
 
 /// The SMTP servers to try for an IMAP host the user gave
 /// (`docs/accounts.md`): the host with `imap` replaced by `smtp` in its
-/// first label holding it (`imap.example.fr`: `smtp.example.fr`), then the
-/// host itself; each on the two submission ports, 465 (TLS from the first
-/// byte, preferred by RFC 8314) then 587 (STARTTLS). Port 25 is left out:
-/// it is for servers relaying between them, and providers block it.
+/// first subdomain label holding it (`imap.example.org`: `smtp.example.org`),
+/// then the host itself; each on the two submission ports, 465 (TLS from the
+/// first byte, preferred by RFC 8314) then 587 (STARTTLS). Port 25 is left
+/// out: it is for servers relaying between them, and providers block it.
+///
+/// Only subdomain labels strictly to the left of the organizational domain
+/// are rewritten so a domain such as `myimap.example` is never turned into an
+/// unrelated third-party domain `mysmtp.example`.
 pub fn smtp_guesses(imap: &ImapParams) -> Vec<ServerCandidate> {
     let host = imap.host.to_ascii_lowercase();
     let mut hosts = Vec::new();
+    let org = nm_store::auth::organizational_domain(&host);
+    // Count how many leading labels belong to subdomains (strictly left of
+    // the organizational domain).
     let labels: Vec<&str> = host.split('.').collect();
-    if let Some(i) = labels.iter().position(|l| l.contains("imap")) {
+    let org_labels = if org.is_empty() { labels.len() } else { org.split('.').count() };
+    let subdomain_count = labels.len().saturating_sub(org_labels);
+    if let Some(i) = labels[..subdomain_count].iter().position(|l| l.contains("imap")) {
         let mut renamed = labels.clone();
         let label = labels[i].replacen("imap", "smtp", 1);
         renamed[i] = &label;
@@ -399,7 +407,8 @@ pub fn plan(
                     port: 587,
                     security: "starttls".into(),
                     username: used.server.username.clone(),
-                    ca_file: used.server.ca_file.clone(),
+                    // OAuth2 never uses a custom CA file.
+                    ca_file: None,
                 },
                 origin: "provider".into(),
             });
@@ -890,6 +899,15 @@ mod tests {
         assert!(same_organization("imap.gmail.com", "SMTP.gmail.com"));
         assert!(same_organization("mail.infomaniak.com", "mail.infomaniak.com"));
         assert!(!same_organization("imap.a.co.uk", "smtp.b.co.uk"));
+        assert!(!same_organization("192.168.0.1", "203.0.0.1"));
+        assert!(!same_organization("", "."));
+
+        // `smtp_guesses` rewrites subdomain labels only, never the
+        // organizational domain itself.
+        let sub = hosts(&smtp_guesses(&given("imap.company.example")));
+        assert!(sub.iter().any(|h| h.starts_with("smtp.company.example:")), "{sub:?}");
+        let apex = hosts(&smtp_guesses(&given("myimap.example")));
+        assert!(!apex.iter().any(|h| h.contains("mysmtp")), "{apex:?}");
     }
 
     #[test]

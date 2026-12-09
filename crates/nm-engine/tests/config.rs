@@ -21,25 +21,25 @@ poll_interval_secs = 300
 const EXAMPLE: &str = r#"version = 1
 
 [accounts.perso]
-email = "Prenom@Exemple.fr"
+email = "Prenom@Example.org"
 display_name = "Prénom Nom"
 auth = "password"
 config_sync = false
 
 [accounts.perso.imap]
-host = "imap.exemple.fr"
+host = "imap.example.org"
 port = 993
 security = "tls"
 username = "prenom"
 
 [accounts.perso.smtp]
-host = "smtp.exemple.fr"
+host = "smtp.example.org"
 port = 465
 security = "tls"
 username = "prenom"
 
 [[accounts.perso.identities]]
-email = "contact@exemple.fr"
+email = "contact@example.org"
 name = "Prénom Nom"
 "#;
 
@@ -103,16 +103,16 @@ fn the_example_of_the_specification_is_read() {
     assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
     let a = &parsed.config.accounts["perso"];
     // Addresses are lowercased; names are kept as written.
-    assert_eq!(a.email, "prenom@exemple.fr");
+    assert_eq!(a.email, "prenom@example.org");
     assert_eq!(a.display_name.as_deref(), Some("Prénom Nom"));
     assert_eq!(a.auth, AuthMethod::Password);
-    assert_eq!(a.imap.host, "imap.exemple.fr");
+    assert_eq!(a.imap.host, "imap.example.org");
     assert_eq!(a.imap.port, 993);
     assert_eq!(a.imap.security, Security::Tls);
     assert_eq!(a.imap.username, "prenom");
     assert_eq!(a.smtp.as_ref().unwrap().port, 465);
     assert_eq!(a.identities.len(), 1);
-    assert_eq!(a.identities[0].email, "contact@exemple.fr");
+    assert_eq!(a.identities[0].email, "contact@example.org");
     assert_eq!(a.sync.poll_interval_secs, 300);
 }
 

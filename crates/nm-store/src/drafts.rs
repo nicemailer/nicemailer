@@ -148,6 +148,13 @@ pub struct SendJob {
     pub message_id_hdr: String,
     /// The server may have the mail already (see the header of this file).
     pub data_sent: bool,
+    /// The SMTP server already returned 250 OK for this mail, but storing
+    /// the raw file or recording `send_accepted` failed and is being retried:
+    /// never re-send via SMTP.
+    pub smtp_accepted: bool,
+    /// Recipients refused during SMTP acceptance, carried for retry of
+    /// `send_accepted` when `smtp_accepted` is true.
+    pub smtp_refused: Vec<String>,
     pub attempts: i64,
 }
 
@@ -1137,6 +1144,8 @@ impl Store {
                 copy,
                 message_id_hdr: msgid.to_string(),
                 data_sent: p["data_sent"] == true,
+                smtp_accepted: p["smtp_accepted"] == true,
+                smtp_refused: p["smtp_refused"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect(),
                 attempts,
             });
         }
@@ -1159,6 +1168,17 @@ impl Store {
         self.conn.execute(
             "UPDATE pending_action SET payload = json_set(payload, '$.data_sent', json('true')) WHERE id = ?1",
             [action_id],
+        )?;
+        Ok(())
+    }
+
+    /// The SMTP server accepted the mail, but local persistence (`raw.write`
+    /// or `send_accepted`) failed: record the acceptance so retries only
+    /// finish local persistence and never send the mail a second time.
+    pub fn send_smtp_accepted(&mut self, action_id: i64, refused: &[String]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE pending_action SET payload = json_set(payload, '$.smtp_accepted', json('true'), '$.smtp_refused', json(?2)) WHERE id = ?1",
+            params![action_id, json!(refused).to_string()],
         )?;
         Ok(())
     }
@@ -1362,14 +1382,21 @@ impl Store {
     pub fn send_retry(&mut self, action_id: i64, error: &str) -> Result<ChangeSet> {
         let (attempts, payload): (i64, String) =
             self.conn.query_row("SELECT attempts + 1, payload FROM pending_action WHERE id = ?1", [action_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        let append = serde_json::from_str::<Value>(&payload).is_ok_and(|p| p["phase"] == "append");
+        let p = serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null);
+        let append = p["phase"] == "append";
+        let smtp_accepted = p["smtp_accepted"] == true;
         if attempts >= crate::spool::MAX_ATTEMPTS {
             let why = nm_api::reason::ATTEMPTS_FAILED.with("attempts", attempts).with("server_text", error);
             let reason = why.message();
-            if append {
+            if append || smtp_accepted {
+                let msg = if append {
+                    format!("sent, but not copied to Sent: {reason}")
+                } else {
+                    format!("sent, but not stored locally: {reason}")
+                };
                 self.conn.execute(
                     "UPDATE pending_action SET state = 'done', attempts = ?2, last_error = ?3, date_modified = unixepoch() WHERE id = ?1",
-                    params![action_id, attempts, format!("sent, but not copied to Sent: {reason}")],
+                    params![action_id, attempts, msg],
                 )?;
                 return Ok(ChangeSet::default());
             }

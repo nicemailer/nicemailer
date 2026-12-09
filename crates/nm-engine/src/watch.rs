@@ -20,16 +20,57 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
-use notify::{RecursiveMode, Watcher as _};
+use notify::{EventKind, RecursiveMode, Watcher as _};
 
 /// How long the directory must stay quiet before the file is read.
 pub const QUIET: Duration = Duration::from_millis(150);
+/// Maximum total time events are debounced before firing `on_change`, so a
+/// continuously written file cannot starve reloads indefinitely.
+const MAX_WAIT: Duration = Duration::from_secs(2);
 
-/// A running watch. Dropping it stops the watch and its thread.
+/// A running watch. Dropping it stops the watch and joins its thread cleanly.
 pub struct Watcher {
-    _inner: notify::RecommendedWatcher,
+    inner: Option<notify::RecommendedWatcher>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        // Drop the `notify` watcher first so its handler drops `tx`, closing
+        // the channel and letting the debounce thread exit cleanly.
+        self.inner.take();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Inserts a directory into `dirs` using its canonical path when available
+/// (deduplicating macOS `/var` vs `/private/var` aliases).
+fn insert_dir(dirs: &mut BTreeSet<PathBuf>, dir: PathBuf) {
+    dirs.insert(std::fs::canonicalize(&dir).unwrap_or(dir));
+}
+
+/// Resolves a symlink (even if dangling) to its target path so we can watch
+/// the target's parent directory as soon as it exists.
+fn symlink_target(path: &Path) -> Option<PathBuf> {
+    if let Ok(target) = std::fs::canonicalize(path) {
+        return (target != path).then_some(target);
+    }
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_symlink() {
+        return None;
+    }
+    let link = std::fs::read_link(path).ok()?;
+    let resolved = if link.is_absolute() {
+        link
+    } else {
+        path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).join(link)
+    };
+    Some(resolved)
 }
 
 /// Starts watching `paths`; `on_change` runs on a thread of its own after
@@ -47,17 +88,18 @@ pub fn watch(paths: &[&Path], on_change: impl Fn() + Send + 'static) -> Result<W
     for path in paths {
         let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        dirs.insert(dir);
+        insert_dir(&mut dirs, dir);
         if let Some(n) = path.file_name() {
             names.insert(n.to_os_string());
         }
-        // Rust note: `if let … && let …` chains two pattern matches; the
-        // block runs only if both succeed.
-        if let Ok(target) = std::fs::canonicalize(path)
-            && target != *path
+        // Watch the target's directory too, even when the symlink is dangling
+        // and its target file has not been created yet (dotfiles setup).
+        if let Some(target) = symlink_target(path)
             && let (Some(d), Some(n)) = (target.parent(), target.file_name())
         {
-            dirs.insert(d.to_path_buf());
+            if d.is_dir() {
+                insert_dir(&mut dirs, d.to_path_buf());
+            }
             names.insert(n.to_os_string());
         }
     }
@@ -73,9 +115,12 @@ pub fn watch(paths: &[&Path], on_change: impl Fn() + Send + 'static) -> Result<W
 /// directory it points to is watched too.
 pub fn watch_dir(dir: &Path, on_change: impl Fn() + Send + 'static) -> Result<Watcher, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let mut dirs = BTreeSet::from([dir.to_path_buf()]);
-    if let Ok(target) = std::fs::canonicalize(dir) {
-        dirs.insert(target);
+    let mut dirs = BTreeSet::new();
+    insert_dir(&mut dirs, dir.to_path_buf());
+    if let Some(target) = symlink_target(dir)
+        && target.is_dir()
+    {
+        insert_dir(&mut dirs, target);
     }
     // The watch is not recursive: every event is about a file of the
     // directory.
@@ -89,18 +134,22 @@ fn start(
     relevant: impl Fn(&Path) -> bool + Send + 'static,
     on_change: impl Fn() + Send + 'static,
 ) -> Result<Watcher, String> {
-    // The watcher calls its handler on a thread of `notify`; the handler
-    // only forwards to a channel, and a thread of ours does the grouping.
-    let (tx, rx) = mpsc::channel::<()>();
+    // Bounded channel of size 1: bursts coalesce without unbounded memory
+    // growth, because the debounce thread only needs to know that at least
+    // one relevant event occurred.
+    let (tx, rx) = mpsc::sync_channel::<()>(1);
     let handler = move |res: notify::Result<notify::Event>| {
         let relevant = match res {
+            // Pure access/read events never modify the file; ignore them so
+            // reading the config does not trigger spurious reloads.
+            Ok(event) if matches!(event.kind, EventKind::Access(_)) => false,
             Ok(event) => event.paths.is_empty() || event.paths.iter().any(|p| relevant(p)),
             // An error of the watch (events lost by the system): read the
             // file again to be sure.
             Err(_) => true,
         };
         if relevant {
-            let _ = tx.send(());
+            let _ = tx.try_send(());
         }
     };
     let mut inner = notify::recommended_watcher(handler).map_err(|e| e.to_string())?;
@@ -108,15 +157,22 @@ fn start(
         inner.watch(d, RecursiveMode::NonRecursive).map_err(|e| format!("cannot watch {}: {e}", d.display()))?;
     }
 
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("nicemailer-config-watch".into())
         .spawn(move || {
             // `recv` fails once the watcher, which owns the sending side
             // through its handler, is dropped: the thread then ends.
             while rx.recv().is_ok() {
-                // Wait until no event arrived for `QUIET`.
+                // Wait until no event arrived for `QUIET`, capped at
+                // `MAX_WAIT` from the first event so continuous writes cannot
+                // starve `on_change`.
+                let max_deadline = Instant::now() + MAX_WAIT;
                 loop {
-                    match rx.recv_timeout(QUIET) {
+                    let remaining = max_deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    match rx.recv_timeout(QUIET.min(remaining)) {
                         Ok(()) => continue,
                         Err(mpsc::RecvTimeoutError::Timeout) => break,
                         Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -126,5 +182,5 @@ fn start(
             }
         })
         .map_err(|e| e.to_string())?;
-    Ok(Watcher { _inner: inner })
+    Ok(Watcher { inner: Some(inner), thread: Some(thread) })
 }
