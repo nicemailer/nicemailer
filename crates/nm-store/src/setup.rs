@@ -125,36 +125,88 @@ impl Store {
     /// many got the decision.
     pub fn add_correspondents(&mut self, addrs: &[String], own: &[String]) -> Result<u64> {
         let tx = self.transaction()?;
+        let own_lower: std::collections::HashSet<String> = own.iter().map(|a| a.trim().to_lowercase()).collect();
+        let mut ins = tx.prepare(
+            "INSERT INTO address (addr, imported_from, created_by, modified_by) VALUES (?1, 'imap_initial', 'core', 'core')
+             ON CONFLICT (addr) DO NOTHING",
+        )?;
+        let mut upd = tx.prepare(
+            "UPDATE address SET screening_target = 'inbox', date_screening_modified = unixepoch(),
+                    date_modified = unixepoch(), modified_by = 'core'
+              WHERE addr = ?1 AND screening_target IS NULL AND date_screening_modified IS NULL",
+        )?;
+        let mut audit = tx.prepare(
+            "INSERT INTO audit_log (created_by, entity, entity_id, action, detail)
+             SELECT 'core', 'address', id, 'screening',
+                    json_object('before', NULL, 'after', 'inbox', 'reason', 'sent_correspondent')
+               FROM address WHERE addr = ?1",
+        )?;
         let mut n = 0;
         for addr in addrs {
             let addr = addr.trim().to_lowercase();
-            if !addr.contains('@') || own.contains(&addr) {
+            if !addr.contains('@') || own_lower.contains(&addr) {
                 continue;
             }
-            tx.execute(
-                "INSERT INTO address (addr, imported_from, created_by, modified_by) VALUES (?1, 'imap_initial', 'core', 'core')
-                 ON CONFLICT (addr) DO NOTHING",
-                [&addr],
-            )?;
-            let updated = tx.execute(
-                "UPDATE address SET screening_target = 'inbox', date_screening_modified = unixepoch(),
-                        date_modified = unixepoch(), modified_by = 'core'
-                  WHERE addr = ?1 AND screening_target IS NULL AND date_screening_modified IS NULL",
-                [&addr],
-            )?;
+            ins.execute([&addr])?;
+            let updated = upd.execute([&addr])?;
             if updated > 0 {
-                tx.execute(
-                    "INSERT INTO audit_log (created_by, entity, entity_id, action, detail)
-                     SELECT 'core', 'address', id, 'screening',
-                            json_object('before', NULL, 'after', 'inbox', 'reason', 'sent_correspondent')
-                       FROM address WHERE addr = ?1",
-                    [&addr],
-                )?;
+                audit.execute([&addr])?;
                 n += 1;
             }
         }
+        drop((ins, upd, audit));
         tx.commit()?;
         Ok(n)
+    }
+
+    /// Marks that Sent correspondents have been accepted into the Inbox for
+    /// `account_id` (`schema.sql`, version 22), so Settings no longer offers
+    /// the one-time action for this account.
+    pub fn mark_correspondents_accepted(&mut self, account_id: i64) -> Result<()> {
+        self.conn.execute("UPDATE account SET correspondents_accepted = 1 WHERE id = ?1", [account_id])?;
+        Ok(())
+    }
+
+    /// Path of the folder assigned the `sent` role for `account_id`, if any.
+    pub fn sent_folder_path(&self, account_id: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT path FROM folder WHERE account_id = ?1 AND role = 'sent' LIMIT 1", [account_id], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// An enabled archive account (`kind = 'archive'`) by its key: returns
+    /// `(id, address)` if found and enabled, `None` otherwise.
+    pub fn enabled_archive_account(&self, key: &str) -> Result<Option<(i64, Option<String>)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, address FROM account WHERE config_key = ?1 AND kind = 'archive' AND disabled_at IS NULL",
+                [key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Distinct recipients (`To`, `Cc`, `Bcc`) of messages stored locally in
+    /// the account's `Sent` folder, lowercase, excluding `own`
+    /// (`import-initial.md`, section 4). Used for archive accounts (no IMAP
+    /// server) and merged with IMAP `Sent` recipients for active accounts.
+    pub fn sent_recipients_of(&self, account_id: i64, own: &[String]) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT a.addr FROM message m
+               JOIN folder f ON f.id = m.folder_id
+               JOIN message_address ma ON ma.message_id = m.id AND ma.role IN ('to', 'cc', 'bcc')
+               JOIN address a ON a.id = ma.address_id
+              WHERE m.account_id = ?1 AND f.role = 'sent'
+              ORDER BY a.addr",
+        )?;
+        let rows: Vec<String> = stmt.query_map([account_id], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|a| a.trim().to_lowercase())
+            .filter(|a| a.contains('@') && !own.contains(a))
+            .collect())
     }
 
     /// Queues the server-side archiving of the initial import: one action
@@ -192,7 +244,16 @@ impl Store {
             .collect::<std::result::Result<_, _>>()?;
         let mut out = Vec::new();
         for (id, payload) in rows {
-            let Some(criteria) = criteria_of(&payload) else { continue };
+            let Some(criteria) = criteria_of(&payload) else {
+                // Corrupt payload: fail it so `pending_initial_archive` does
+                // not block the Inbox forever.
+                tx.execute(
+                    "UPDATE pending_action SET state = 'reverted', last_error = 'corrupt initial_archive payload',
+                            date_modified = unixepoch() WHERE id = ?1",
+                    [id],
+                )?;
+                continue;
+            };
             tx.execute("UPDATE pending_action SET state = 'running', date_modified = unixepoch() WHERE id = ?1", [id])?;
             out.push(AccountAction { id, criteria });
         }

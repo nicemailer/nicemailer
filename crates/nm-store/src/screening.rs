@@ -85,19 +85,44 @@ impl Outcome {
     }
 }
 
+/// Closest domain rule covering `addr` (`news.example.com`, then
+/// `example.com`), looked up by exact `UNIQUE (domain)` probes so SQL `LIKE`
+/// wildcards (`%`, `_`) can never match unintended domains and no full table
+/// scan is ever needed.
+fn closest_domain_rule(conn: &Connection, addr: &str) -> Result<Option<(String, ScreeningTarget)>> {
+    let Some(domain) = domain_of(addr) else { return Ok(None) };
+    let mut stmt = conn.prepare_cached("SELECT screening_target FROM domain WHERE domain = ?1 AND screening_target IS NOT NULL")?;
+    let mut cur = domain.as_str();
+    loop {
+        if let Some(t) = stmt.query_row([cur], |r| r.get::<_, String>(0)).optional()?
+            && let Some(target) = ScreeningTarget::parse(&t)
+        {
+            return Ok(Some((cur.to_string(), target)));
+        }
+        match cur.split_once('.') {
+            Some((_, parent)) if parent.contains('.') => cur = parent,
+            _ => break,
+        }
+    }
+    Ok(None)
+}
+
 /// Decision of the domain of `addr`, or of its closest parent domain with
 /// one (`news.example.com`, then `example.com`).
 pub fn domain_target(conn: &Connection, addr: &str) -> Result<Option<ScreeningTarget>> {
-    let Some(domain) = domain_of(addr) else { return Ok(None) };
-    let t: Option<String> = conn
-        .prepare_cached(
-            "SELECT screening_target FROM domain
-              WHERE screening_target IS NOT NULL AND (domain = ?1 OR ?1 LIKE '%.' || domain)
-              ORDER BY length(domain) DESC LIMIT 1",
-        )?
-        .query_row([domain], |r| r.get(0))
-        .optional()?;
-    Ok(t.as_deref().and_then(ScreeningTarget::parse))
+    Ok(closest_domain_rule(conn, addr)?.map(|(_, t)| t))
+}
+
+/// Escapes SQL `LIKE` wildcards (`\`, `%`, `_`) for use with `ESCAPE '\'`.
+fn escape_like(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Options of a move, for a thread whose mail is suspected of spoofing.
@@ -147,7 +172,11 @@ pub(crate) fn move_message(
     let old_uid: Option<u32> = conn.prepare_cached("SELECT uid FROM message WHERE id = ?1")?.query_row([message_id], |r| r.get(0))?;
     let back = crate::spool::enqueue_move(conn, message_id, from_folder, old_uid, to_folder, source.as_str(), changes)?;
     conn.prepare_cached(
-        "UPDATE message SET folder_id = ?2, uid = ?4, date_modified = unixepoch(), modified_by = ?3 WHERE id = ?1",
+        "UPDATE message SET folder_id = ?2,
+                uid = CASE WHEN ?4 IS NOT NULL AND EXISTS (SELECT 1 FROM message o WHERE o.folder_id = ?2 AND o.uid = ?4 AND o.id <> ?1)
+                           THEN NULL ELSE ?4 END,
+                date_modified = unixepoch(), modified_by = ?3
+          WHERE id = ?1",
     )?
     .execute(params![message_id, to_folder, source.as_str(), back])?;
     // `json_patch` merges `extra` into the before/after object.
@@ -183,11 +212,13 @@ pub(crate) fn refresh_all(conn: &Connection, threads: &BTreeSet<i64>, changes: &
     Ok(())
 }
 
-/// Current decision of an address or a domain row.
-fn current_target(conn: &Connection, kind: RuleKind, id: i64) -> Result<Option<ScreeningTarget>> {
-    let sql = format!("SELECT screening_target FROM {} WHERE id = ?1", kind.table());
-    let t: Option<String> = conn.prepare_cached(&sql)?.query_row([id], |r| r.get(0))?;
-    Ok(t.as_deref().and_then(ScreeningTarget::parse))
+/// Current decision and its modification timestamp of an address or domain row,
+/// or `None` if the row no longer exists.
+fn current_target_and_date(conn: &Connection, kind: RuleKind, id: i64) -> Result<Option<(Option<ScreeningTarget>, Option<i64>)>> {
+    let sql = format!("SELECT screening_target, date_screening_modified FROM {} WHERE id = ?1", kind.table());
+    let row: Option<(Option<String>, Option<i64>)> =
+        conn.prepare_cached(&sql)?.query_row([id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    Ok(row.map(|(t, d)| (t.as_deref().and_then(ScreeningTarget::parse), d)))
 }
 
 /// Records `target` on an address or domain row, with its audit row, unless
@@ -205,20 +236,51 @@ pub(crate) fn record_decision(
     undo_of: Option<i64>,
     source: Source,
 ) -> Result<Option<ScreeningTarget>> {
-    let before = current_target(conn, kind, id)?;
+    record_decision_with_date(conn, kind, id, target, None, trigger, undo_of, source)
+}
+
+/// Like [`record_decision`], with an optional explicit `restore_date` used by
+/// [`Store::undo`] so undoing a first-time decision clears `date_screening_modified`
+/// instead of leaving a permanent tombstone.
+#[allow(clippy::too_many_arguments)]
+fn record_decision_with_date(
+    conn: &Connection,
+    kind: RuleKind,
+    id: i64,
+    target: Option<ScreeningTarget>,
+    restore_date: Option<Option<i64>>,
+    trigger: Option<i64>,
+    undo_of: Option<i64>,
+    source: Source,
+) -> Result<Option<ScreeningTarget>> {
+    let Some((before, before_date)) = current_target_and_date(conn, kind, id)? else {
+        return Ok(None);
+    };
     if before == target {
         return Ok(before);
     }
-    let sql = format!(
-        "UPDATE {} SET screening_target = ?2, date_screening_modified = unixepoch(),
-                date_modified = unixepoch(), modified_by = ?3 WHERE id = ?1",
-        kind.table()
-    );
-    conn.prepare_cached(&sql)?.execute(params![id, target.map(|t| t.as_str()), source.as_str()])?;
+    match restore_date {
+        Some(ts) => {
+            let sql = format!(
+                "UPDATE {} SET screening_target = ?2, date_screening_modified = ?3,
+                        date_modified = unixepoch(), modified_by = ?4 WHERE id = ?1",
+                kind.table()
+            );
+            conn.prepare_cached(&sql)?.execute(params![id, target.map(|t| t.as_str()), ts, source.as_str()])?;
+        }
+        None => {
+            let sql = format!(
+                "UPDATE {} SET screening_target = ?2, date_screening_modified = unixepoch(),
+                        date_modified = unixepoch(), modified_by = ?3 WHERE id = ?1",
+                kind.table()
+            );
+            conn.prepare_cached(&sql)?.execute(params![id, target.map(|t| t.as_str()), source.as_str()])?;
+        }
+    }
     conn.prepare_cached(
         "INSERT INTO audit_log (created_by, entity, entity_id, action, detail)
          VALUES (?1, ?2, ?3, 'screening',
-                 json_object('before', ?4, 'after', ?5, 'message_id', ?6, 'undo_of', ?7))",
+                 json_object('before', ?4, 'after', ?5, 'before_date', ?6, 'message_id', ?7, 'undo_of', ?8))",
     )?
     .execute(params![
         source.as_str(),
@@ -226,6 +288,7 @@ pub(crate) fn record_decision(
         id,
         before.map(|t| t.as_str()),
         target.map(|t| t.as_str()),
+        before_date,
         trigger,
         undo_of
     ])?;
@@ -290,12 +353,14 @@ pub(crate) fn file_address(
     // Up to six roles; unused parameters are NULL and match nothing.
     let mut roles: Vec<Option<&str>> = sources.iter().map(|r| Some(r.as_str())).collect();
     roles.resize(6, None);
-    // Runs on idx_message_from (from_address_id, folder_id).
+    // Runs on idx_message_from (from_address_id, folder_id). Read-only
+    // accounts are excluded directly in SQL: their mail is never filed.
     let rows: Vec<FilingRow> = conn
         .prepare_cached(
             "SELECT m.id, m.thread_id, m.folder_id, m.account_id, f.role, m.auth_result, m.is_flagged, ac.kind
                FROM message m JOIN folder f ON f.id = m.folder_id JOIN account ac ON ac.id = m.account_id
-              WHERE m.from_address_id = ?1 AND f.role IN (?2, ?3, ?4, ?5, ?6, ?7)",
+              WHERE m.from_address_id = ?1 AND f.role IN (?2, ?3, ?4, ?5, ?6, ?7)
+                AND NOT EXISTS (SELECT 1 FROM temp.read_only_account ro WHERE ro.id = m.account_id)",
         )?
         .query_map(params![address_id, roles[0], roles[1], roles[2], roles[3], roles[4], roles[5]], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
@@ -309,14 +374,6 @@ pub(crate) fn file_address(
     let mut filed = 0;
     for (id, thread, folder, account, role, verdict, flagged, kind) in rows {
         if role == "inbox" && flagged {
-            continue;
-        }
-        // A read-only account's mail is not filed: the move could not reach
-        // its server, and the next synchronization would undo it.
-        let read_only: bool = conn
-            .prepare_cached("SELECT EXISTS (SELECT 1 FROM temp.read_only_account WHERE id = ?1)")?
-            .query_row([account], |r| r.get(0))?;
-        if read_only {
             continue;
         }
         if target.is_favorable() && kind != "archive" {
@@ -358,17 +415,23 @@ fn file_domain(
     changes: &mut ChangeSet,
     threads: &mut BTreeSet<i64>,
 ) -> Result<usize> {
-    let ids: Vec<i64> = conn
+    let escaped = escape_like(domain);
+    let rows: Vec<(i64, String)> = conn
         .prepare_cached(
-            "SELECT id FROM address
+            "SELECT id, addr FROM address
               WHERE screening_target IS NULL
-                AND (addr LIKE '%@' || ?1 OR addr LIKE '%@%.' || ?1)",
+                AND (addr LIKE '%@' || ?1 ESCAPE '\\' OR addr LIKE '%@%.' || ?1 ESCAPE '\\')",
         )?
-        .query_map([domain], |r| r.get(0))?
+        .query_map([&escaped], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<std::result::Result<_, _>>()?;
     let mut folders = HashMap::new();
     let mut filed = 0;
-    for id in ids {
+    for (id, addr) in rows {
+        // Respect any more specific subdomain rule: only file addresses whose
+        // closest matching domain rule is `domain` itself.
+        if closest_domain_rule(conn, &addr)?.is_some_and(|(matched, _)| matched != domain) {
+            continue;
+        }
         filed += file_address(conn, id, target, true, source, &mut folders, changes, threads)?;
     }
     Ok(filed)
@@ -376,8 +439,9 @@ fn file_domain(
 
 /// The sender a move decides on: the author of the thread's latest
 /// received mail, leaving out the user's own (Sent, Drafts, or from the
-/// account's address). The user chose this rule over asking which sender
-/// when a thread has several: `dossiers.md`, "Décision sur l'expéditeur".
+/// account's address or any of the user's `own_address` identities). The user
+/// chose this rule over asking which sender when a thread has several:
+/// `dossiers.md`, "Décision sur l'expéditeur".
 /// Returns the address id, the address, the id of that mail, and whether
 /// a mail of this sender in the thread is suspected of spoofing.
 pub(crate) fn thread_sender(conn: &Connection, thread_id: i64) -> Result<Option<(i64, String, i64, bool)>> {
@@ -389,6 +453,7 @@ pub(crate) fn thread_sender(conn: &Connection, thread_id: i64) -> Result<Option<
                JOIN address a ON a.id = m.from_address_id
               WHERE m.thread_id = ?1 AND coalesce(f.role, '') NOT IN ('sent', 'drafts')
                 AND (ac.address IS NULL OR a.addr <> ac.address COLLATE NOCASE)
+                AND NOT EXISTS (SELECT 1 FROM own_address o WHERE o.addr = a.addr)
               ORDER BY m.date_received DESC, m.id DESC LIMIT 1",
         )?
         .query_row([thread_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -451,7 +516,14 @@ impl Store {
     /// authenticated mail.
     pub fn set_domain_screening(&mut self, domain: &str, target: Option<ScreeningTarget>, source: Source) -> Result<Outcome> {
         let domain = domain.trim().trim_start_matches('@').to_lowercase();
-        if domain.is_empty() || domain.contains('@') || !domain.contains('.') {
+        if domain.is_empty()
+            || domain.contains('@')
+            || !domain.contains('.')
+            || domain.starts_with('.')
+            || domain.ends_with('.')
+            || domain.contains("..")
+            || domain.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '%' | '_'))
+        {
             return Err(StoreError::Invalid(nm_api::reason::DOMAIN_INVALID.with("domain", domain)));
         }
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -487,7 +559,7 @@ impl Store {
         let bad = || StoreError::InvalidParams(format!("invalid undo token: {token}"));
         let (first, last) = token.split_once(':').ok_or_else(bad)?;
         let (first, last): (i64, i64) = (first.parse().map_err(|_| bad())?, last.parse().map_err(|_| bad())?);
-        if first < 1 || last < first {
+        if first < 1 || last < first || last - first > 10_000 {
             return Err(bad());
         }
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -495,7 +567,9 @@ impl Store {
         let rows: Vec<(i64, String, i64, String, String)> = tx
             .prepare(
                 "SELECT id, entity, entity_id, action, detail FROM audit_log
-                  WHERE id BETWEEN ?1 AND ?2 AND action IN ('move', 'screening', 'auth_policy', 'sender_kind')
+                  WHERE id BETWEEN ?1 AND ?2
+                    AND action IN ('move', 'screening', 'auth_policy', 'sender_kind', 'rename_thread')
+                    AND created_by NOT IN ('core', 'config_sync')
                   ORDER BY id DESC",
             )?
             .query_map(params![first, last], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
@@ -515,17 +589,23 @@ impl Store {
                     else {
                         continue;
                     };
-                    let now: Option<(i64, Option<i64>)> = tx
-                        .query_row("SELECT folder_id, thread_id FROM message WHERE id = ?1", [id], |r| {
-                            Ok((r.get(0)?, r.get(1)?))
+                    let now: Option<(i64, Option<i64>, i64)> = tx
+                        .query_row("SELECT folder_id, thread_id, account_id FROM message WHERE id = ?1", [id], |r| {
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                         })
                         .optional()?;
                     let folder_exists: bool =
                         tx.query_row("SELECT EXISTS (SELECT 1 FROM folder WHERE id = ?1)", [before], |r| r.get(0))?;
-                    if let Some((current, thread)) = now
+                    if let Some((current, thread, account_id)) = now
                         && current == after
                         && folder_exists
                     {
+                        let ro: bool = tx
+                            .prepare_cached("SELECT EXISTS (SELECT 1 FROM temp.read_only_account WHERE id = ?1)")?
+                            .query_row([account_id], |r| r.get(0))?;
+                        if ro {
+                            return Err(StoreError::ReadOnly);
+                        }
                         move_message(&tx, id, thread, after, before, source, &undo_of, &mut out.changes, &mut threads)?;
                         out.moved += 1;
                     }
@@ -533,14 +613,19 @@ impl Store {
                 ("address" | "domain", "screening") => {
                     let kind = if entity == "address" { RuleKind::Address } else { RuleKind::Domain };
                     let parse = |v: &Value| v.as_str().and_then(ScreeningTarget::parse);
-                    if current_target(&tx, kind, id)? == parse(&detail["after"]) {
-                        record_decision(&tx, kind, id, parse(&detail["before"]), None, Some(row), source)?;
+                    if let Some((cur, _)) = current_target_and_date(&tx, kind, id)?
+                        && cur == parse(&detail["after"])
+                    {
+                        // Restore `before_date` when recorded so undoing a
+                        // first-time decision does not leave a permanent tombstone.
+                        let restore_date = detail.get("before_date").map(|v| v.as_i64());
+                        record_decision_with_date(&tx, kind, id, parse(&detail["before"]), restore_date, None, Some(row), source)?;
                     }
                 }
                 ("address", "auth_policy") => {
-                    let current: String =
-                        tx.query_row("SELECT auth_policy FROM address WHERE id = ?1", [id], |r| r.get(0))?;
-                    if Some(current.as_str()) == detail["after"].as_str()
+                    let current: Option<String> =
+                        tx.query_row("SELECT auth_policy FROM address WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+                    if current.as_deref() == detail["after"].as_str()
                         && let Some(p) = detail["before"].as_str().and_then(AuthPolicy::parse)
                     {
                         record_auth_policy(&tx, id, p, Some(row), source)?;
@@ -550,12 +635,19 @@ impl Store {
                 // section 9): back to the previous choice, or to the
                 // computation, if nobody changed it since.
                 ("address", "sender_kind") => {
-                    let current: Option<String> =
-                        tx.query_row("SELECT sender_kind_user FROM address WHERE id = ?1", [id], |r| r.get(0))?;
-                    if current.as_deref() == detail["after"].as_str() {
+                    let current: Option<Option<String>> =
+                        tx.query_row("SELECT sender_kind_user FROM address WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+                    if let Some(current) = current
+                        && current.as_deref() == detail["after"].as_str()
+                    {
                         let before = detail["before"].as_str().and_then(nm_core::SenderKind::parse);
                         crate::senders::force_sender_kind(&tx, id, before, Some(row), source)?;
                     }
+                }
+                // The private title of a thread (`thread_title.rs`): back to
+                // the previous one, if nobody changed it since.
+                ("message", "rename_thread") => {
+                    crate::thread_title::undo_rename(&tx, row, id, &detail, source, &mut out.changes)?;
                 }
                 _ => {}
             }

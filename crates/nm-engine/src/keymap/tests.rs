@@ -48,8 +48,13 @@ fn the_defaults_are_those_of_the_app_until_now() {
     let d = defaults();
     let at = |c: Context, k: &str| d.resolve(c, &chord(k)).map(str::to_string);
     assert_eq!(at(Context::Mail, "d").as_deref(), Some("mail.archive"));
-    assert_eq!(at(Context::Quarantine, "d").as_deref(), Some("move.deleted"));
-    assert_eq!(at(Context::Quarantine, "j").as_deref(), Some("list.down"));
+    // `d` and `i` in Quarantine: Deleted and Inbox, the keys of `;`.
+    let q = quarantine(d);
+    assert_eq!(q.iter().map(|(c, a)| (c.as_str(), *a)).collect::<Vec<_>>(), [("i", "move.inbox"), ("n", "move.newsletter"), ("p", "move.paperwork"), ("x", "move.junk"), ("b", "move.banned"), ("d", "move.deleted")]);
+    // `i`: the images mode of the mail shown (`ui.md`, "Pièces jointes"),
+    // except in Quarantine, where it moves to the Inbox (no images are
+    // shown there anyway).
+    assert_eq!(at(Context::Mail, "i").as_deref(), Some("view.toggle_remote_images"));
     assert_eq!(at(Context::Mail, "J").as_deref(), Some("list.mark_down"));
     assert_eq!(at(Context::Mail, "shift-j").as_deref(), Some("list.mark_down"));
     assert_eq!(at(Context::Mail, "ctrl-C").as_deref(), Some("sender.mails"));
@@ -134,7 +139,7 @@ fn none_removes_a_key_and_hides_the_parent() {
     let k = ok("[mail]\nd = \"none\"\n").keymap;
     assert_eq!(k.resolve(Context::Mail, &chord("d")), None);
     // Quarantine has its own `d`.
-    assert_eq!(k.resolve(Context::Quarantine, &chord("d")), Some("move.deleted"));
+    assert!(quarantine(&k).contains(&("d".into(), "move.deleted")));
     // `none` in a child hides the parent's key there only.
     let k = ok("[contacts]\n\"?\" = \"none\"\n").keymap;
     assert_eq!(k.resolve(Context::Contacts, &chord("?")), None);
@@ -176,22 +181,84 @@ fn rows<'a>(k: &'a Keymap, menu: &str) -> Vec<(String, &'a str)> {
     k.menu(menu).unwrap().entries.iter().map(|(c, a)| (c.canonical(), a.as_str())).collect()
 }
 
+/// The direct moves of Quarantine: (key, action), in their order.
+fn quarantine(k: &Keymap) -> Vec<(String, &str)> {
+    k.quarantine.iter().map(|(c, a)| (c.canonical(), a.as_str())).collect()
+}
+
 /// A key given to an action in a menu replaces its default key there, at
 /// its place: the menu shows one row per action, with the file's key.
 #[test]
 fn a_new_key_in_a_menu_replaces_the_default_key_of_its_action() {
-    let k = ok("[menu.move]\nf = \"move.todo\"\n").keymap;
-    let move_rows = rows(&k, "move");
-    let defaults_rows = rows(defaults(), "move");
-    assert_eq!(move_rows.len(), defaults_rows.len());
+    let k = ok("[menu.save]\nx = \"save.text\"\n").keymap;
+    let save = rows(&k, "save");
+    let defaults_rows = rows(defaults(), "save");
+    assert_eq!(save.len(), defaults_rows.len());
     let at = defaults_rows.iter().position(|(c, _)| c == "t").unwrap();
-    assert_eq!(move_rows[at], ("f".into(), "move.todo"));
-    assert!(!move_rows.iter().any(|(c, _)| c == "t"));
+    assert_eq!(save[at], ("x".into(), "save.text"));
+    assert!(!save.iter().any(|(c, _)| c == "t"));
 
     // Two keys written for one action in the file: both kept, together.
-    let k = ok("[menu.move]\nf = \"move.todo\"\nF = \"move.todo\"\n").keymap;
-    let move_rows = rows(&k, "move");
-    assert_eq!(&move_rows[at..at + 2], &[("f".into(), "move.todo"), ("F".into(), "move.todo")]);
+    let k = ok("[menu.save]\nx = \"save.text\"\nX = \"save.text\"\n").keymap;
+    let save = rows(&k, "save");
+    assert_eq!(&save[at..at + 2], &[("x".into(), "save.text"), ("X".into(), "save.text")]);
+}
+
+// --- The keys of the folders (`docs/keymap.md`, "Folder keys") ------------
+
+/// The move menu is the menu `;` restricted to the folders a mail can go
+/// to, with the same keys, in the same order.
+#[test]
+fn the_move_menu_takes_the_keys_of_the_goto_menu() {
+    let d = defaults();
+    assert_eq!(
+        rows(d, "move"),
+        [
+            ("i".into(), "move.inbox"),
+            ("t".into(), "move.todo"),
+            ("w".into(), "move.waiting"),
+            ("a".into(), "move.archive"),
+            ("n".into(), "move.newsletter"),
+            ("p".into(), "move.paperwork"),
+            ("q".into(), "move.quarantine"),
+            ("d".into(), "move.deleted"),
+            ("x".into(), "move.junk"),
+            ("b".into(), "move.banned"),
+        ]
+    );
+    // A key changed in `;` changes in `m` and in Quarantine.
+    let k = ok("[menu.goto]\nf = \"goto.todo\"\nl = \"goto.newsletter\"\n").keymap;
+    let m = rows(&k, "move");
+    assert!(m.contains(&("f".into(), "move.todo")) && m.contains(&("l".into(), "move.newsletter")));
+    assert!(!m.iter().any(|(c, _)| c == "t" || c == "n"));
+    assert_eq!(quarantine(&k)[1], ("l".into(), "move.newsletter"));
+    // Todo is no target of Quarantine: its key is not there.
+    assert!(!quarantine(&k).iter().any(|(_, a)| *a == "move.todo"));
+    // A folder `;` leaves without a key has no row.
+    let k = ok("[menu.goto]\nn = \"none\"\n").keymap;
+    assert!(!rows(&k, "move").iter().any(|(_, a)| *a == "move.newsletter"));
+    assert!(!quarantine(&k).iter().any(|(_, a)| *a == "move.newsletter"));
+}
+
+/// The tables of the older format are ignored, silently: the file stays
+/// valid, and their keys do nothing.
+#[test]
+fn the_retired_tables_are_ignored() {
+    let p = ok("[quarantine]\nl = \"move.newsletter\"\n\n[menu.move]\nf = \"move.todo\"\n");
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    assert_eq!(&p.keymap, defaults());
+    // Even when they would be invalid now.
+    assert_eq!(&ok("[quarantine]\nj = \"compose.send\"\n[menu.move]\nz = \"menu.save\"\n").keymap, defaults());
+    assert_eq!(Context::from_name("quarantine"), None);
+}
+
+/// The app receives the direct moves of Quarantine as a context, as before.
+#[test]
+fn the_app_receives_quarantine_as_a_context() {
+    let (contexts, menus) = view(defaults());
+    let q: Vec<(&str, &str)> = contexts["quarantine"].iter().map(|b| (b.key.as_str(), b.action.as_str())).collect();
+    assert_eq!(q, [("i", "move.inbox"), ("n", "move.newsletter"), ("p", "move.paperwork"), ("x", "move.junk"), ("b", "move.banned"), ("d", "move.deleted")]);
+    assert_eq!(menus[0].name, "move");
 }
 
 /// The menu `;` of a real file: keys swapped between folders, one taken
@@ -238,25 +305,22 @@ fn a_row_keeps_the_place_of_its_action() {
     let goto = rows(&k, "goto");
     let at = |action: &str| goto.iter().find(|(_, a)| *a == action).map(|(c, _)| c.as_str()).unwrap();
     assert_eq!((at("goto.todo"), at("goto.work"), at("goto.contacts"), at("goto.tags")), ("f", "t", "C", "T"));
-    // The screens together, History last.
-    assert_eq!(&actions[actions.len() - 4..], ["goto.contacts", "goto.tags", "goto.groups", "goto.history"]);
+    // The screens together, Files last of the block, History on its own.
+    assert_eq!(&actions[actions.len() - 5..], ["goto.contacts", "goto.tags", "goto.groups", "goto.files", "goto.history"]);
 }
 
 /// In a context, an action may have several keys: the default key stays,
 /// but the file's comes first, as the app shows the first one.
 #[test]
 fn a_new_key_in_a_context_comes_before_the_default_key_of_its_action() {
-    let k = ok("[quarantine]\nl = \"move.newsletter\"\n").keymap;
-    let keys: Vec<String> = k.contexts[&Context::Quarantine]
-        .iter()
-        .filter(|b| b.action.as_deref() == Some("move.newsletter"))
-        .map(|b| b.chord.canonical())
-        .collect();
-    assert_eq!(keys, ["l", "n"]);
-    assert_eq!(k.resolve(Context::Quarantine, &chord("n")), Some("move.newsletter"));
+    let k = ok("[mail]\nL = \"list.down\"\n").keymap;
+    let keys: Vec<String> =
+        k.contexts[&Context::Mail].iter().filter(|b| b.action.as_deref() == Some("list.down")).map(|b| b.chord.canonical()).collect();
+    assert_eq!(keys, ["L", "j", "down"]);
+    assert_eq!(k.resolve(Context::Mail, &chord("j")), Some("list.down"));
     // A key that is new for an action the context did not have: at the end.
-    let k = ok("[quarantine]\nX = \"move.todo\"\n").keymap;
-    assert_eq!(k.contexts[&Context::Quarantine].last().unwrap().chord.canonical(), "X");
+    let k = ok("[mail]\nX = \"move.todo\"\n").keymap;
+    assert_eq!(k.contexts[&Context::Mail].last().unwrap().chord.canonical(), "X");
 }
 
 #[test]
@@ -338,11 +402,11 @@ fn keys_allowed_where_text_is_typed() {
 
 #[test]
 fn an_action_of_a_parent_in_a_child() {
-    // `goto.*` belong to `normal`: allowed on the mail screen and in
-    // Quarantine; `move.*` to `mail`, allowed in Quarantine.
-    let k = ok("[mail]\nI = \"goto.inbox\"\n[quarantine]\nt = \"move.todo\"\n").keymap;
-    assert_eq!(k.resolve(Context::Quarantine, &chord("I")), Some("goto.inbox"));
-    assert_eq!(k.resolve(Context::Quarantine, &chord("t")), Some("move.todo"));
+    // `goto.*` belong to `normal`: allowed on the mail screen and on the
+    // Contacts screen, under `screen`.
+    let k = ok("[mail]\nI = \"goto.inbox\"\n[contacts]\nI = \"goto.todo\"\n").keymap;
+    assert_eq!(k.resolve(Context::Mail, &chord("I")), Some("goto.inbox"));
+    assert_eq!(k.resolve(Context::Contacts, &chord("I")), Some("goto.todo"));
 }
 
 #[test]

@@ -59,10 +59,23 @@ final class CoreClient: @unchecked Sendable {
     enum ConnectionError: LocalizedError {
         case socket(String)
         case closed
+        /// The program on the socket failed the check of its signature
+        /// (`CoreSignature`): nothing was sent to it. `AppModel` restarts
+        /// the core when its program was replaced on disk
+        /// (`Refusal.programReplaced`), and shows the error otherwise.
+        case notOurCore(socket: String, refusal: CoreSignature.Refusal)
         var errorDescription: String? {
             switch self {
             case .socket(let m): return m
             case .closed: return L("The connection to the core was closed.")
+            case .notOurCore(let socket, let refusal):
+                if refusal.programReplaced {
+                    return L("The core still running is the one of the version of NiceMailer that was replaced: the app does not talk to it. Try Again restarts it on the new version.")
+                }
+                if let program = refusal.program {
+                    return L("The program at %@ is not NiceMailer's core (%@): the app does not talk to it.", socket, program)
+                }
+                return L("The program at %@ is not NiceMailer's core: the app does not talk to it.", socket)
             }
         }
     }
@@ -148,10 +161,10 @@ final class CoreClient: @unchecked Sendable {
         // its code signature before anything is sent (`CoreSignature`,
         // `architecture.md`, section 9). A few milliseconds; nothing is
         // checked in a debug build.
-        if let why = CoreSignature.refusal(fd: sock) {
+        if let refusal = CoreSignature.refusal(fd: sock) {
             close(sock)
-            CoreSignature.log.error("refused \(socketPath, privacy: .public): \(why, privacy: .public)")
-            throw ConnectionError.socket(L("The program at %@ is not NiceMailer's core: the app does not talk to it.", socketPath))
+            CoreSignature.log.error("refused \(socketPath, privacy: .public): \(refusal.why, privacy: .public)\(refusal.programReplaced ? " (program replaced)" : "", privacy: .public)")
+            throw ConnectionError.notOurCore(socket: socketPath, refusal: refusal)
         }
         // Stored properties are assigned only now: Swift forbids using `self`
         // (even in a closure) before every stored property is initialized,

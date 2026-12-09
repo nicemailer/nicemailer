@@ -4,6 +4,9 @@
 # mail, and `fixture`, the archive account, both sending with the fake
 # network); the choice is kept in the draft and the mail leaves from it.
 expect folder = Inbox
+# `r` answers the open mail: wait for the reader to show it, or under
+# the load of the whole run the key comes before it and does nothing.
+expect reader_subject != 
 key r
 expect composing = true
 expect compose_from_account = perso
@@ -38,3 +41,33 @@ key cmd-ret
 expect composing = false
 wait 4500
 expect flash ~ Sent
+# A new mail answers nothing: sent from another account, it is that
+# account's draft, not one of the account it was started from. Its
+# Drafts (the 6 of the fake mail) do not list it.
+key @
+type perso
+key ret
+expect account = perso
+key ;
+key r
+expect folder = Drafts
+expect thread_count = 6
+key c
+expect composing = true
+expect compose_from_account = perso
+type eve@exemple.fr
+key tab
+key tab
+type Parti d'ailleurs
+key alt-cmd-f
+expect choice = Send from
+key 2
+expect compose_from_account = fixture
+key esc
+expect composing = false
+expect flash ~ kept in Drafts
+expect folder = Drafts
+# The list follows the change in a moment: give it that moment, or the
+# count is read before a wrong row could arrive.
+wait 1500
+expect thread_count = 6

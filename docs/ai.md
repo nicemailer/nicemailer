@@ -2,20 +2,26 @@
 
 NiceMailer can ask a language model to help with mail: proofread a draft, summarize a conversation, suggest where a mail of the Quarantine should go. The rules are in `specifications/ia.md` (in French). This page describes what is built so far and how it is tested.
 
-**Status (November 2026):** the core runs the prompts of the compose screen, those of several conversations (sorting the Quarantine) (proofread, rewrite, translate, subjects) and those of a mail or a conversation (summary, translation, quick replies, security check, dates, contact card) through the contract, with the user's own `claude` binary. The CLI (`nicemailer ai`) and the app (⌃I in a reply) run the first ones. The core also sorts several conversations in batches, and the app shows the targets on the rows of the Quarantine; writing a mail from notes and summarizing an attachment (PDF, DOCX, text, HTML, a mail attached) run too. The API-key provider comes next.
+**Status (November 2026):** the core runs the prompts of the compose screen, those of several conversations (sorting the Quarantine) (proofread, rewrite, translate, subjects) and those of a mail or a conversation (summary, translation, quick replies, security check, dates, contact card) through the contract, with the user's own `claude` binary. The CLI (`nicemailer ai`) and the app (⌃I in a reply) run the first ones. The core also sorts several conversations in batches, and the app shows the targets on the rows of the Quarantine; writing a mail from notes and summarizing an attachment (PDF, DOCX, text, HTML, a mail attached) run too.
+
+**Status (December 2026):** the user chooses a provider among six (Claude, ChatGPT, Gemini, Mistral, Ollama, an OpenAI-compatible server) and the model of each level, in the AI tab of the Settings or with `nicemailer ai provider set` and `ai model set` ("Choosing the provider", below). This version runs every route but the subscriptions of ChatGPT and Gemini (`codex`, `antigravity`), whose CLIs cannot be run without tools (their phase 0, `ia.md`, section 3, refused both in December 2026): Claude by the subscription (`claude-code`), and by an API key Claude, ChatGPT, Gemini and Mistral, Ollama and OpenAI-compatible servers ("Routes over HTTP", below). Unavailable accesses are not shown in Settings, and refused with `ai_provider_unsupported` if chosen in `config.toml`. API keys are saved in the Keychain ("API keys", below).
 
 ## Providers
 
-`nm_ai::Provider` is the provider the configuration chose (`ai.provider`). Each one takes an `AiRequest` (system prompt, message, model, optional JSON Schema) and returns an `AiOutcome` (text, structured answer, tokens, cost) or an `AiError`, whose `code()` is the error code of the contract (`ai_not_logged_in`, `ai_provider_unsafe`…). Text answers come in fragments, given to a callback as they arrive. To cancel a call, drop its future.
+`nm_ai::Provider` is the route of the provider the configuration chose ("Choosing the provider", below). Each one takes an `AiRequest` (system prompt, message, model, optional JSON Schema) and returns an `AiOutcome` (text, structured answer, tokens, cost) or an `AiError`, whose `code()` is the error code of the contract (`ai_not_logged_in`, `ai_provider_unsafe`…). Text answers come in fragments, given to a callback as they arrive. To cancel a call, drop its future.
 
 | Provider | What it is |
 | --- | --- |
 | `claude-code` (`nm_ai::claude_code`) | The user's `claude` binary (Claude Code), signed in with their Claude subscription. NiceMailer stores no credential |
+| `anthropic-api` (`nm_ai::anthropic`) | The Messages API of Anthropic, with the user's API key, billed per use ("Routes over HTTP") |
+| `openai-api`, `mistral-api`, `openai-compatible` (`nm_ai::chat_completions`) | OpenAI's Chat Completions format, which OpenAI, Mistral and the compatible servers speak |
+| `gemini-api` (`nm_ai::gemini`) | Google's Gemini API, with a key of Google AI Studio |
+| `ollama` (`nm_ai::ollama`) | A model run by Ollama, on this Mac or the network, no key |
 | `fake` (`nm_ai::fake`) | Answers from a table, keyed by the `TASK=<id>` first line of the system prompt. For the tests of the layers above |
 
 ### The `claude` binary
 
-The binary is `ai.claude_path`, or the first executable found in `~/.local/bin/claude`, `~/.claude/local/claude`, `/opt/homebrew/bin/claude`, `/usr/local/bin/claude`. The core runs under launchd, without the shell's `PATH`, so the search is explicit (`claude_code::find_binary`).
+The binary is `ai.claude.path`, or the first executable found in `~/.local/bin/claude`, `~/.claude/local/claude`, `/opt/homebrew/bin/claude`, `/usr/local/bin/claude`. The core runs under launchd, without the shell's `PATH`, so the search is explicit (`claude_code::find_binary`).
 
 Each call is one process, started in its own process group, in an empty work directory, with options that leave it no tool, no MCP server, no settings, no hooks and no memory (`claude_code::args`; the list and the reason for each option are in `ia.md`, section 3, "L'appel"). The content of a mail is never a command-line argument, since arguments are visible to every process of the Mac.
 
@@ -33,6 +39,58 @@ The process only announces itself after a first message, hence the probe. The ch
 **Ending a call.** Whatever the way out (answer, error, timeout, cancel), the process group gets `SIGKILL`, grandchildren included. The group is killed before the process is reaped: the group id is the process's pid, which could name another process once reaped.
 
 `ClaudeCode::status` gives the version of Claude Code and the subscription ("Claude Pro") from the `initialize` control request alone, without calling the model.
+
+## Routes over HTTP
+
+`nm_ai::api` is what the routes reached over HTTP share. A call runs on a blocking thread (`ureq`, the workspace's HTTP client, already used by `nm-proto` and OAuth2) and its text fragments come to the async side through a channel (`run_blocking`). Cancelling drops the future, which sets a flag the reading loop checks at each line: the connection is closed at the next line, and a read stuck between two lines ends at the agent's timeout (`ai.timeout_secs` and 5 s). No redirect is followed, so a key never goes to another host; the key is in a header only, never in an address nor in an error, and `ApiKey` hides it from every `Debug` print. HTTP errors become the codes of the contract (`Refusal::error`): 401 and 403 `ai_key_rejected`, 404 `ai_model_unknown`, 429 `ai_rate_limited` with the time of `retry-after`, 5xx and 529 `ai_overloaded`, anything else `ai_failed` with the provider's own message; no answer at all is `ai_unreachable`. Every API route asks for the answer's length plus 8,000 tokens (`output_budget`, at most 32,000): the current models reason before they answer, and the APIs count those tokens in the limit, which cut a summary of 1,200 tokens before its first word. The schema of a structured answer is sent closed and without the constraints of numbers, lengths and list sizes, which the strict modes of the APIs refuse (`strict_schema`): the core checks the answer against the prompt's own rules anyway.
+
+**`anthropic-api`** (`nm_ai::anthropic`): `POST /v1/messages`, header `x-api-key` and `anthropic-version: 2026-10-21`, `stream: true`, the system prompt and one user message, no tool, `max_tokens` of the prompt or 16,000. A structured answer is asked with `output_config.format` (`json_schema`) and read whole at the end; a text answer is given as its `text_delta`s come. Thinking blocks, which current models stream with empty text, and any block that is not text are skipped. The tokens are those of `message_start` (cached ones included) and `message_delta`; the API gives no price, so `cost_usd` stays empty and `billed` is true. A `refusal` stop is `ai_failed`; a structured answer cut at `max_tokens` is `ai_invalid_output`. For the models that accept it (Claude Fable 5.2 and 5.1, Opus 5.5 and 5, Sonnet 5.5), the request asks for the server-side fallback (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`): a summary of a phishing mail declined on a safety ground is handed to another model rather than failing. **Test** lists the models (`GET /v1/models`), which proves the key and must hold the models chosen; `ai_models` gives the same list to the menus of the Settings. The answers of the tests are written from the API's documentation; a run against the real service, with a real key, is still to be made.
+
+**`openai-api`, `mistral-api`, `openai-compatible`** (`nm_ai::chat_completions`): one client for OpenAI's Chat Completions, `POST <base>/chat/completions`, the key as `Authorization: Bearer` (none for a compatible server without key), `stream_options.include_usage` for the tokens, the answer's length as `max_completion_tokens` for OpenAI and `max_tokens` for the others. A structured answer is asked with `response_format` (`json_schema`, strict); a compatible server that refuses that field (a 400 that names it) is asked once more without it. The lists of models keep those that write text: OpenAI's by their names (`gpt-`, `o3`…, without embeddings, images, sound), Mistral's by `capabilities.completion_chat`. A compatible server's calls are billed unless its address is this Mac. A model that reasons (Mistral Large 4) streams its content as a list of parts, its reasoning (`thinking`), skipped, then the first characters of its answer (`text`), kept, and the rest as text: both shapes are read. Mistral is asked for as little reasoning as each model allows (`reasoning_effort`: `none` for Small, `low` for the others, Large 4 always reasoning); a model that refuses the field is asked once more without it. Measured on 1 December 2026: to proofread four words, Large 4 reasoned 2,400 tokens at its default `high`.
+
+**`gemini-api`** (`nm_ai::gemini`): `POST /v1beta/models/<model>:streamGenerateContent?alt=sse`, the key in `x-goog-api-key` (never `?key=`), the system prompt in `systemInstruction`, a structured answer with `responseMimeType` and `responseJsonSchema`. A model id that would change the address (`/`, `?`) is refused before anything is sent. Parts marked `thought` are skipped; the tokens of the reasoning count as output. A wrong key is a 400 there (`API_KEY_INVALID`), read as `ai_key_rejected`. A `SAFETY` (or similar) end is `ai_failed`.
+
+**`ollama`** (`nm_ai::ollama`): the native API, `POST <url>/api/chat`, one JSON object per line, because only it sets the context: Ollama cuts an input longer than its context without a word. The core estimates the input (one token per three characters, more than any language needs), asks for a context holding it and the answer, rounded up to 1024 and at least 4096 (`options.num_ctx`), and refuses beyond `ai.ollama.context` with `ai_input_too_long` before sending anything. A reasoning written between `<think>` and `</think>` at the start of the answer is neither shown nor kept. A model not installed is `ai_model_unknown` (`ollama pull`). **Test** gives Ollama's version (`/api/version`) and checks that the models chosen are installed (`/api/tags`). Nothing is billed.
+
+Mistral (`mistral-large-4-0`) was tested live on 1 December 2026; the test answers for Anthropic, OpenAI, Gemini and Ollama are written from each API's documentation, and a live run against those services is still to be made.
+
+`NICEMAILER_AI_BASE_URL` points every API route to another address: the tests of the core use it for their fake server (`nm-ai/tests/support`).
+
+## Choosing the provider
+
+The user chooses a **provider** (`ai.provider`: `claude`, `openai` shown as ChatGPT, `gemini`, `mistral`, `ollama`, `openai-compatible`) and, for Claude, ChatGPT and Gemini, an **access** (`ai.<provider>.access`): `cli`, the user's subscription through the provider's own command-line tool, or `api`, an API key. The pair is a **route** (`AiRoute` in `nm-engine/src/config.rs`): `claude-code`, `anthropic-api`, `codex`, `openai-api`, `antigravity`, `gemini-api`, `mistral-api`, `ollama`, `openai-compatible`. The layers below know only the route, and the history records it (`ai_run.provider`). One provider is in use at a time; the tables of the others are kept, so coming back to one asks nothing again. A provider that fails is never replaced by another: the mail would go where the user did not send it.
+
+```toml
+[ai]
+enabled = true
+provider = "ollama"
+
+[ai.claude]
+access = "cli"                  # or "api"; the key is in the Keychain, never here
+path = "~/.local/bin/claude"    # searched when left out
+models = { fast = "claude-haiku-5-5", default = "claude-sonnet-5-5", high = "claude-opus-5-5" }
+
+[ai.ollama]
+url = "http://localhost:11434"
+context = 32768
+models = { default = "qwen3:14b" }
+```
+
+**Levels, not models.** A prompt asks for a level (`level = "fast"`, `"default"` or `"high"`, `nm_ai::prompt::Level`), and each provider maps each level to one of its models (`AiSettings::model`): the prompts stay the same whatever the provider. `fast` and `high` left out take the model of `default`. `high` is the most capable model (Claude Opus 5.5, `gpt-6.2-astra`, `gemini-4-neon`; for Mistral, Large 4 as the standard level, Mistral having nothing above it); no built-in prompt asks for it yet: a prompt of the user's can. Claude, ChatGPT, Gemini and Mistral have default models (`AiProvider::default_models`, reviewed at each version); Ollama and OpenAI-compatible servers have none, since their models are what the user installed: until `default` is chosen, `ai_status` says `ai_model_unknown` and `ai_run` refuses before writing anything. The old key `model` of a prompt, an Anthropic id, still wins with Claude; with another provider it is ignored, and `ai_status` warns about it. The built-in sort of the Quarantine asks for `fast`.
+
+**Keys of before.** `ai.provider = "claude-code"` or `"anthropic-api"`, `ai.model` and `ai.claude_path` are still read, each with a warning that gives its new form; a new key written as well wins. The first change made through `config_set_ai` writes the new form and removes the old keys (`config_write::set_ai`).
+
+**What the file refuses.** An API key in `config.toml` (`ai.<provider>.key`) refuses the whole file, rather than leaving it in a repository with a warning; an address that is not `http` or `https`, or that holds a user name or password; a model id with a space. An `http` address to another machine is accepted, and said (`ai_url_in_clear`): the mail goes in clear text over the network.
+
+**Through the contract.** `config_set_ai` writes the keys asked for, and only the AI keys (`config_write::ai_keys`): a value equal to its default removes the key. It answers `ai_status`, which gives the provider in use, its access, route and models, whether a run can start (`reason`, `reason_code`, and `reason_why` for the app to say it in the user's language), the warnings, and every provider with its settings and whether this version runs each of its accesses (`route_available` in `nm-daemon/src/ai.rs`). `AiStatusChanged` follows any change of an `ai.` key, made by a client or by hand in the file.
+
+## API keys
+
+The key of a provider is a generic password of the Keychain, service `NiceMailer`, account `ai:<provider>` (`claude`, `openai`, `gemini`, `mistral`, `openai-compatible`; Ollama takes none), labelled "NiceMailer: <provider> (API key)", local to this Mac like the IMAP passwords (`Keychain::set_ai_key`). The core creates it and alone reads it: the app and the CLI give it with `set_ai_key` (`nicemailer ai key set <provider>`, read without echo or from a pipe, never as an argument), and no method gives it back. The item's comment holds its last four characters (`{"hint": "a1b2"}`, none for a key shorter than 12 characters), which `ai_status` reads without the key (`key_saved`, `key_hint`) each time the Settings show. Only the key's form is checked (not empty, no space; the spaces around it, often copied with it, are removed); whether the provider takes it is for the test to say. An agent cannot give a key (`agent_cannot_set_ai_key`). `config.toml` never holds one: a `key` in a provider's table refuses the file.
+
+## Settings
+
+The AI tab of the Settings (⌘,, `Preferences/AIPane.swift`), titled AI with the sparkles of the status bar's AI block, shows the switch `ai.enabled`, the provider in a pop-up menu whose rows say whether each is configured (`configured` in `ai_status`: usable as it is set, were it chosen), with a sentence saying that several can be set up but only the one chosen is used, the accesses this version runs (as radio buttons only when there are two; ChatGPT and Gemini show the key alone, without a greyed-out subscription row), its program (access `cli`, with "Choose…"), its address and name (Ollama, OpenAI-compatible, with a warning under an address in clear text), the API key when the provider is reached with one (a secure field sent on Return then tested at once; once saved, only its last four characters, with Replace and Remove, and a link to the page where the provider gives keys), **Test**, the model of each level, fast, standard and powerful (empty: the provider's default), a sentence on what the provider does with the mail with a link to its terms, and a button that opens the prompts folder (created and populated with the two example prompts the first time). The sections follow the order of the setting up: the provider, its connection, **Test**, then the models. Every change is sent at once, a text field on Return or when it is left (`AISettings`), through `config_set_ai`: the app never writes `config.toml`. **Test** calls `ai_status` with `check`, which asks the provider without sending anything of the user's; it shows once there is something to test (a key saved or typed; always for a CLI, Ollama or a compatible server), and saves a key typed before testing it (`testOrSaveKey`), as Return does. The tab reads `ai_status` again at each `AiStatusChanged`.
 
 ## Prompts
 
@@ -62,7 +120,9 @@ Proofread, rewrite and translate work on the passage selected when there is one,
 
 ### Writing your own
 
-Copy a built-in prompt to start from (`nicemailer ai prompts export <id>`, coming with the CLI), or write a file:
+**Two examples to start from.** The first time "Open the Prompts Folder" in the Settings prepares the prompts folder (`ai_prompts_dir`), whether it is missing, empty or holds files of the user's, NiceMailer writes two example prompts in it, never over a file; `nicemailer ai prompts examples` writes them too (`crates/nm-ai/prompts/examples/`, `catalog::EXAMPLES`): `accept-request.toml` and `decline-request.toml`, which accept or decline what a mail asks for (a meeting or a job interview, an application, an invitation, extra work, a favour or a recommendation, an offer of a supplier or a partnership). They work while editing a reply (`⌃I`, then "accept" or "decline", hidden on a new mail or a forward): three replies to choose from, the one chosen inserted into the reply above the quotation (undoable with ⌘Z), with a placeholder in brackets (`[day and time]`) where the user must decide. Commented key by key, they are there to be changed and copied into other prompts. They are written once: a marker of the core's data (`ai.noindex/examples-written`) records it, and an example changed or deleted afterwards stays so. A first rule, "when the folder is created", left them out of every folder an earlier version had created empty. `nicemailer ai prompts examples` writes those missing, never over a file.
+
+Copy a built-in prompt to start from (`nicemailer ai prompts export <id>`), or write a file:
 
 ```toml
 version = 1
@@ -114,7 +174,7 @@ The prompts of one mail take `thread_id` (and `message_id` for a mail of it; abs
 | Input | What the model gets |
 | --- | --- |
 | `message.text` | What the sender wrote: interleaved quotes marked `> `, the quoted history at the end and the copies of earlier mails left out (`docs/thread-display.md`); 16,000 characters at most, `[…]` when cut |
-| `message.headers` | From, Reply-To when there is one, To, Cc, the date (at the mail's own offset of this Mac's time zone: a mail of June is in summer time), Subject, the files attached |
+| `message.headers` | From, Reply-To when there is one, To, Cc, the date (at the mail's own offset of this Mac's time zone: a mail of June is in summer time), Subject, the private title of the conversation when it has one (with the rule never to write it in a mail; never given to the inputs of a draft, [thread-titles.md](thread-titles.md)), the files attached |
 | `thread.text` | Every mail, oldest first, each as above and cut at 3,500 characters, the user's marked "(the user)"; beyond 16,000 in all, the oldest are left out and the section says how many |
 | `message.auth` | The authentication verdict, and what the core found: a failed authentication, a link whose text names another site than it opens (organizational domains compared, `nm_store::auth`), a link to a bare IP address |
 | `sender.history` | The decision on the address and on its domain, the mails received from it, whether the user wrote to it, person or robot |
@@ -197,21 +257,27 @@ Every run is a row of `ai_run` (`crates/nm-store/src/ai_runs.rs`; schema version
 | `ai_runs_purge(before)` | The texts of the runs created before that date are forgotten (`ai.history_days`); the rest of the row stays |
 | `ai_suggestions_add` | The suggestions of a batch, in one transaction; a suggestion goes with its conversation |
 
-Each change checks the state it starts from: a run ends once and is decided once, so a second answer for the same run is refused instead of written over the first. Nothing calls these yet; the core will, with the contract.
+Each change checks the state it starts from: a run ends once and is decided once, so a second answer for the same run is refused instead of written over the first. The core records every run through these calls (`crates/nm-daemon/src/ai.rs`).
 
 ## The contract
 
 | Method | Does |
 | --- | --- |
-| `ai_status {check?}` | On or off, the provider and model, whether a run can start (`ready`, else `reason`), the problems of the prompt files. With `check`, asks the `claude` binary its version and the subscription (0.3 s, no call to the model) |
-| `ai_list_prompts {screen, folder?, lang?}` | The prompts of a palette (`compose`, `compose-selection`, `mail`, `selection`, `attachment`: see "What the palette works on"), labels in `lang`, with `available`: whether this version can run them yet |
+| `ai_status {check?}` | On or off, provider, access, route, models by level, whether a run can start (`ready`, else `reason`/`reason_code`/`reason_why`), warnings, all providers and their settings, prompt problems. With `check`, tests the active provider (Claude Code version/subscription, API key and models, or Ollama version and installed models; no call to a model) |
+| `config_set_ai {changes}` | Writes AI settings in `config.toml` (app and CLI only); answers `ai_status` and emits `AiStatusChanged` |
+| `set_ai_key {provider, key}` | Saves or removes (`null`) a provider's API key in the Keychain (app and CLI only); answers `ai_status` and emits `AiStatusChanged` |
+| `ai_models {provider}` | Lists the models a provider offers (live when askable, else defaults with `defaults: true`) |
+| `ai_prompts_dir` | Prepares the user's prompts folder (creating it and writing the two example prompts once) and returns its path |
+| `ai_list_prompts {screen, folder?, lang?, reply?}` | The prompts of a palette (`compose`, `compose-selection`, `mail`, `selection`, `attachment`: see "What the palette works on"), labels in `lang`, with `available`: whether this version can run them yet |
 | `ai_run {prompt, variant?, draft_id, revision, selection?, lang}` | Starts a run and answers `{run_id, streamed}` at once |
 | `ai_get_run {run_id}` | State, decision, error, and the proposal while it can be applied |
 | `ai_apply {run_id, revision, choice?}` | Applies the proposal to the draft, if the draft is still at the revision the run read; answers the draft saved |
 | `ai_dismiss {run_id}` | Turns the proposal down, or cancels a run still going |
-| `ai_cancel {run_id}` | Stops a run; its process group is killed |
+| `ai_cancel {run_id}` | Stops a run: kills the CLI process group or closes the HTTP connection |
+| `ai_suggestions {folder}` | Pending suggested targets for the conversations shown |
+| `ai_dismiss_suggestion {run_id, thread}` | Sets one suggested target aside |
 
-Events: `AiDelta {run_id, text}`, transient, the fragments of a text answer; `AiDone {run_id}`; `AiFailed {run_id, code, message, why}`, `code` `ai_cancelled` for a cancel, `why` the reason of the failure (`docs/contract.md`, "Errors"). Errors: `AI_DISABLED` (1017) when `ai.enabled` is off, `AI` (1018) with the AI error code in `data.code` and the reason of the failure in `data.reason` (`docs/contract.md`, "Errors"), `REVISION_CONFLICT` (1012) when the draft changed.
+Events: `AiDelta {run_id, text}`, transient, the fragments of a text answer; `AiDone {run_id}`; `AiFailed {run_id, code, message, why}`, `code` `ai_cancelled` for a cancel, `why` the reason of the failure (`docs/contract.md`, "Errors"); `AiStatusChanged` when AI settings or keys change. Errors: `AI_DISABLED` (1017) when `ai.enabled` is off, `AI` (1018) with the AI error code in `data.code` and the reason of the failure in `data.reason` (`docs/contract.md`, "Errors"), `REVISION_CONFLICT` (1012) when the draft changed.
 
 A run is checked before anything is written or sent: the AI on, the prompt known and wired, its variant, the draft's revision, some text of the user's. Then its row is written (`running`), the run waits for one of the `ai.max_parallel` places, the text comes as `AiDelta`, the answer is checked (`answer::read`) and kept as a proposal, in memory, for `ai_apply`. `ai_cancel` and the end of a run take it out of the running ones under one lock, so only one of them decides how it ended.
 
@@ -272,9 +338,15 @@ The rules are pure functions (`AI.swift`: the key answers, the hint, the cursor,
 ## From the terminal
 
 ```sh
-nicemailer ai status [--check]          # on or off, provider, model, ready; --check: claude's version and subscription
+nicemailer ai status [--check]          # on or off, provider, access, models, ready; --check tests the active provider
+nicemailer ai provider set <provider> [--access cli|api] [--path …] [--url …] [--name …]   # "" for the default
+nicemailer ai model set <fast|default|high> <model> [--provider …]                         # "" for the default
+nicemailer ai models [<provider>]       # models offered by the provider, with chosen levels marked
+nicemailer ai key set <provider>        # save the API key in the Keychain (read without echo, then tested if active)
+nicemailer ai key remove <provider>     # remove the API key from the Keychain
 nicemailer ai prompts list [--screen compose|compose-selection|mail|selection|attachment] [--folder quarantine] [--lang fr]
 nicemailer ai prompts export [<id>…] [--dir …]   # copies of built-in prompts to start from; never overwrites
+nicemailer ai prompts examples [--dir …]          # the two example prompts (accept, decline a request); never overwrites
 nicemailer ai prompts check [<dir>]     # your prompt files checked without the core; status 1 if one is refused
 nicemailer ai run <prompt> --draft <id> [--variant k] [--lang fr] [--apply] [--choice N]
 ```
@@ -292,7 +364,17 @@ Tried on 14 November 2026 with Claude Code 2.1.325, Claude Pro, `claude-haiku-5-
 | `cargo test -p nm-ai` (unit, `src/`) | The safety check (every way an announcement can fail), the reading of the stream, the fake provider |
 | `tests/fixtures.rs` | The recordings of the real binary (`tests/fixtures/claude-code/`, described in their README) show what they claim, and name no user or machine |
 | `tests/claude_code.rs` | The provider against a fake `claude`, a shell script that replays the recordings turn by turn and keeps what it read: the order probe, interrupt, message; a process announcing tools gets the probe only; not signed in is found before the content is sent; the safety options are passed; a timeout and a cancel kill the process group, grandchildren included; a missing binary |
-| `tests/catalog.rs` | Every built-in prompt loads without problem or warning, has English and French labels, and builds a system prompt for each variant; the menus of the spec; replacing, adding and disabling; a file refused alone; each rule refused with its line; keys shared across a screen; the hash, unchanged by comments, labels and key order, changed by the text, inputs or model |
+| `tests/catalog.rs` | Every built-in prompt loads without problem or warning, has English and French labels, and builds a system prompt for each variant; the menus of the spec; replacing, adding and disabling; a file refused alone; each rule refused with its line; keys shared across a screen; the hash, unchanged by comments, labels and key order, changed by the text, inputs, level or model; `level` read and refused when unknown |
+| `nm-engine` (`tests/config.rs`, `config_write.rs`) | The `[ai]` table and the tables of the providers: defaults, routes, addresses, models by level, an API key refusing the file, the keys of before read with their warning; `set_ai` keeps the rest of the file, removes a value back to its default, refuses any other key and an invalid value, and replaces the keys of before |
+| `nm-daemon` (`tests/ai_rpc.rs`) | `config_set_ai` and `ai_status` through the real core: the providers listed with their accesses, a route this version does not run refused before anything is written, an address in clear text warned about, `AiStatusChanged` after a change by a client and by hand; a run takes the model of its level, and is refused without one |
+| `AISettingsTests` (Swift) | The AI tab against a fake core: what it reads, what it writes (once per value, empty for the default), a refused change, Test, the address in clear text, the sentence on the data, the reasons said in the user's language; a key sent then tested, refused, removed |
+| `preferences-ai.uiscript`, `preferences-ai-key.uiscript` | The AI tab in the app, and its API key (`UITests/README.md`) |
+| `nm-ai` (`api.rs`, `anthropic.rs`, `tests/anthropic.rs`) | The schema made strict, the HTTP errors as codes, a fenced JSON read; against a local fake server: the key in its header and never in the address nor in a `Debug` print, the body (stream, schema, no tool), the text as it comes, a structured answer whole, each refusal of the API, no server, a stream too slow timed out, a cancel closing the connection, the models listed |
+| `nm-ai` (`chat_completions.rs`, `gemini.rs`, `ollama.rs`, `tests/http_routes.rs`) | The body of each API, the reading of each stream, the lists of models filtered; against a fake server: the key's header, never in the address, a compatible server without key and its second try without the schema, Gemini's 400 for a bad key and its model in the path, Ollama's context, a text too long refused before sending, a model not installed, Ollama not running |
+| `nm-engine` (`tests/keychain.rs`) | An API key on a throwaway Keychain file: saved per provider, read back, its hint read without it, replaced, removed, shown in Keychain Access by its label and hint, never its value |
+| `nm-daemon` (`tests/ai_rpc.rs`, `claude_by_an_api_key_runs_through_the_core`) | `anthropic-api` through the real core and a fake server: refused without a key before anything is sent, tested by the models once a key is saved, a run streamed and recorded as billed, `ai_models` read from the provider or by default |
+| `nm-daemon` (`tests/ai_rpc.rs`, `ollama_runs_through_the_core_at_its_address`, `mistral_runs_through_the_core_with_its_key`) | Ollama at the address of its settings, tested by its version and its models, a run with its context, billed 0; Mistral with its key, a model by default it does not offer said by the test, a run billed |
+| `nm-daemon` (`tests/ai_rpc.rs`, `an_api_key_is_saved_and_never_given_back`) | `set_ai_key` through the real core: the key never in an answer, its hint, replaced, removed; refused when not a key, for Ollama, for an unknown provider, and to an agent |
 | `nm-ai` (unit, `diff.rs`) | The word diff: order removed-then-added, both texts rebuilt, spacing alone not a change, no glued words, huge texts replaced whole |
 | `nm-core` (unit, `segments.rs`) | Replies, answers between quoted lines, signatures, forwards in English and French, Windows line ends; unchanged segments give the body back byte for byte, also on 3,000 random bodies made of every kind of line, none of whose segments holds a quoted line, a signature or a forwarded mail |
 | `nm-ai` (unit, `message.rs`) | The segments sent and read back; the tags hidden from the streamed text however the answer is cut, from 1 byte to whole; a `<` of the text kept; text outside the segments not shown |

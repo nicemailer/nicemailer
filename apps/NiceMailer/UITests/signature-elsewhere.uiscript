@@ -1,0 +1,29 @@
+# Tremble writes once in this conversation, with the signature of all his
+# mails (his name, his offices, a motto), pasted as a table without any
+# marker. His mail in another conversation tells it is a signature
+# (clean.rs, split_repeated_signature; queries.rs, signatures_elsewhere):
+# hidden in the text view, and in the HTML view from the core's marker
+# (html_tail.rs, data-nm-tail; docs/thread-display.md).
+# (fixtures/signature-elsewhere.mbox and .config.toml: clean, in HTML.)
+expect theme = clean
+key @
+type fixture
+key ret
+key ;
+key a
+expect selected_subject = Promesse de vente
+expect body_format = html
+expect html_text ~ Bravo pour cette étape et merci beaucoup.
+expect html_text !~ Architecte
+expect html_text !~ Merci de votre confiance
+snap signature-elsewhere-html
+# The text view: the same, the signature behind "···".
+click format:text
+expect body_format = text
+expect reader_text ~ Bravo pour cette étape et merci beaucoup.
+expect reader_text !~ Architecte
+expect reader_text !~ Merci de votre confiance
+snap signature-elsewhere-text
+# T shows everything.
+key T
+expect reader_text ~ Architecte

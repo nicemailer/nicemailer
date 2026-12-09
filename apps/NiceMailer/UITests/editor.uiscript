@@ -4,6 +4,9 @@
 # the last key typed sent with ⌘↩; ⌘⎋ abandons.
 appearance light
 expect folder = Inbox
+# The fake mail's first conversation is a newer exchange; `j` goes down
+# to "La facture de mars", a single mail from Victor.
+key j
 expect reader_subject ~ La facture de mars
 key r
 expect composing = true
@@ -22,11 +25,14 @@ key space
 clipboard Merci.\nAlex
 key shift-alt-cmd-v
 expect compose_text ~ à jeudi. Merci.\nAlex|
-# ⇧⇥ outside a list: back to the subject; a click in the text would give
-# it the keys again, ⇥ from the subject does.
+# ⇧⇥ outside a list: back to the line "Filing", then the subject; a
+# click in the text would give it the keys again, ⇥ does.
+key shift-tab
+expect compose_focus = filing
 key shift-tab
 expect compose_focus = subject
 expect editor_focused = false
+key tab
 key tab
 expect compose_focus = body
 expect editor_focused = true

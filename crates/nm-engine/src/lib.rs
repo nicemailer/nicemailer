@@ -26,6 +26,7 @@
 pub mod config;
 pub mod config_write;
 pub mod discover;
+pub mod folder_settings;
 pub mod folders;
 pub mod keychain;
 pub mod keymap;
@@ -76,14 +77,32 @@ pub struct Engine {
     ids: BTreeMap<String, i64>,
     /// Why an account cannot connect, by account id.
     account_errors: BTreeMap<i64, nm_api::Why>,
-    /// Why a worker stopped trying an account, by account id, when only a
-    /// person can unblock it: an OAuth2 refresh token refused at run time
-    /// (`oauth2.md`, section 6). The static check above cannot see it (the
-    /// Keychain item is there), so the worker reports it through
-    /// [`Engine::set_worker_error`]. Forgotten at the next check of the
-    /// accounts (a new sign-in, a password saved, the file changed): the
-    /// new credential has not been refused yet.
-    worker_errors: BTreeMap<i64, nm_api::Why>,
+    /// Why a worker cannot connect its account, by account id, as it last
+    /// announced it (`AccountError`): a refused login, an OAuth2 refresh
+    /// token refused at run time (`oauth2.md`, section 6), a server that
+    /// does not answer or locks the account. The static check above cannot
+    /// see these (the Keychain item is there), so the worker reports them
+    /// through [`Engine::set_worker_error`], and `list_accounts` gives them:
+    /// without it, the Preferences showed a refused account as connected
+    /// while the window's bar said it could not connect. An error only a
+    /// person can mend ([`WorkerError::needs_person`]) is forgotten at the
+    /// next check of the accounts (a new sign-in, a password saved, the
+    /// file changed): the new credential has not been refused yet. The
+    /// others stay until the worker connects again.
+    worker_errors: BTreeMap<i64, WorkerError>,
+}
+
+/// Why a worker cannot connect its account, as it reports it to the
+/// engine ([`Engine::set_worker_error`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkerError {
+    /// The reason, as `AccountError` carries it.
+    pub why: nm_api::Why,
+    /// Whether the worker stopped trying until a person acts (a refused
+    /// password or refresh token, IMAP disabled for the mailbox), rather
+    /// than trying again on its own (a server out of reach, a lock for too
+    /// many logins).
+    pub needs_person: bool,
 }
 
 impl Engine {
@@ -188,6 +207,7 @@ impl Engine {
             .accounts
             .values()
             .flat_map(|a| std::iter::once(a.email.to_lowercase()).chain(a.identities.iter().map(|i| i.email.to_lowercase())))
+            .chain(self.config.inactive_accounts.values().map(|a| a.email.to_lowercase()))
             .collect();
         store.remove_own_from_groups(&own, Source::ConfigSync)?;
         Ok(events)
@@ -258,10 +278,18 @@ impl Engine {
     /// (`secrets::check`): safe with the locks held.
     fn account_errors_for(&mut self, ids: &BTreeMap<String, i64>) -> (Vec<Event>, Vec<i64>) {
         let mut errors = BTreeMap::new();
-        // The workers' verdicts are about the old credential: dropped, and
-        // announced as gone (`AccountChanged`) unless the static check
-        // finds an error of its own.
-        let stale: Vec<i64> = ids.values().filter(|id| self.worker_errors.remove(id).is_some()).copied().collect();
+        // The workers' verdicts that wait for a person are about the old
+        // credential: dropped, and announced as gone (`AccountChanged`)
+        // unless the static check finds an error of its own; the worker
+        // says it again if the new one is refused too. The others (a
+        // server out of reach) do not depend on the credential: they stay
+        // until the worker connects. The errors of accounts no longer
+        // active go silently: their `AccountChanged` comes with the change.
+        let stale: Vec<i64> = ids.values().filter(|id| self.worker_errors.get(id).is_some_and(|e| e.needs_person)).copied().collect();
+        for id in &stale {
+            self.worker_errors.remove(id);
+        }
+        self.worker_errors.retain(|id, _| ids.values().any(|v| v == id));
         for (key, id) in ids {
             let account = &self.config.accounts[key];
             if let Err(refusal) = secrets::check(self.secrets.as_ref(), key, account) {
@@ -286,12 +314,16 @@ impl Engine {
         (errored, cleared)
     }
 
-    /// Records (`Some`) or forgets (`None`) why the worker of `account_id`
-    /// stopped trying until a person acts. Returns whether it changed, so
-    /// that the caller announces it only then.
-    pub fn set_worker_error(&mut self, account_id: i64, why: Option<nm_api::Why>) -> bool {
-        match why {
-            Some(w) => self.worker_errors.insert(account_id, w.clone()).as_ref() != Some(&w),
+    /// Records (`Some`) or forgets (`None`, the worker connects) why the
+    /// worker of `account_id` cannot connect. Returns whether it changed:
+    /// the worker announces it again then, even with the same text, since
+    /// a check of the accounts may have dropped it meanwhile. An account
+    /// that is not active (any more) has no worker: what a stopping worker
+    /// reports late is ignored.
+    pub fn set_worker_error(&mut self, account_id: i64, error: Option<WorkerError>) -> bool {
+        match error {
+            Some(_) if !self.ids.values().any(|id| *id == account_id) => false,
+            Some(e) => self.worker_errors.insert(account_id, e.clone()).as_ref() != Some(&e),
             None => self.worker_errors.remove(&account_id).is_some(),
         }
     }
@@ -299,33 +331,44 @@ impl Engine {
     /// The error `list_accounts` gives for an account: the static check's
     /// first (no credential, wrong binding), else the worker's.
     fn account_error(&self, id: i64) -> Option<&nm_api::Why> {
-        self.account_errors.get(&id).or_else(|| self.worker_errors.get(&id))
+        self.account_errors.get(&id).or_else(|| self.worker_errors.get(&id).map(|e| &e.why))
     }
 
     /// The `list_accounts` view of the rows of the database: their address
-    /// and name come from the file, their error from the engine.
+    /// and name come from the file (active or inactive), their error from the engine.
     pub fn account_views(&self, rows: Vec<AccountRow>) -> Vec<AccountView> {
+        let auth_str = |auth: config::AuthMethod| {
+            match auth {
+                config::AuthMethod::Password => "password",
+                config::AuthMethod::Oauth2 => "oauth2",
+            }
+            .to_string()
+        };
         rows.into_iter()
             .map(|row| {
-                let account = (row.kind == "imap" && !row.disabled)
+                let active = (row.kind == "imap" && !row.disabled)
                     .then(|| self.config.accounts.get(&row.config_key))
+                    .flatten();
+                let inactive = (row.kind == "imap" && row.disabled)
+                    .then(|| self.config.inactive_accounts.get(&row.config_key))
                     .flatten();
                 AccountView {
                     id: row.id,
-                    email: account.map(|a| a.email.clone()).or(row.address),
-                    display_name: account.and_then(|a| a.display_name.clone()),
+                    email: active
+                        .map(|a| a.email.clone())
+                        .or_else(|| inactive.map(|a| a.email.clone()))
+                        .or(row.address),
+                    display_name: active
+                        .and_then(|a| a.display_name.clone())
+                        .or_else(|| inactive.and_then(|a| a.display_name.clone())),
                     enabled: !row.disabled,
                     error: self.account_error(row.id).map(|w| w.message()),
                     why: self.account_error(row.id).map(|w| w.data()),
                     position: row.position,
-                    read_only: account.is_some_and(|a| a.read_only),
-                    auth: account.map(|a| {
-                        match a.auth {
-                            config::AuthMethod::Password => "password",
-                            config::AuthMethod::Oauth2 => "oauth2",
-                        }
-                        .to_string()
-                    }),
+                    read_only: active.is_some_and(|a| a.read_only),
+                    auth: active.map(|a| auth_str(a.auth)).or_else(|| inactive.map(|a| auth_str(a.auth))),
+                    in_config: active.is_some() || inactive.is_some(),
+                    correspondents_accepted: row.correspondents_accepted,
                     key: row.config_key,
                     kind: row.kind,
                 }

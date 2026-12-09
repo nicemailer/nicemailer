@@ -131,6 +131,12 @@ async fn senders(core: &Arc<Core>) -> Result<Vec<Candidate>, RpcError> {
 /// accounts' addresses it holds itself).
 pub(crate) fn declared_addresses(core: &Arc<Core>) -> Vec<String> {
     let engine = core.engine.lock().unwrap();
+    declared_of(&engine)
+}
+
+/// `declared_addresses` of an engine already locked (`reload_config`, which
+/// holds the store then the engine).
+pub(crate) fn declared_of(engine: &nm_engine::Engine) -> Vec<String> {
     engine
         .config()
         .accounts
@@ -417,8 +423,18 @@ pub async fn update(core: &Arc<Core>, p: UpdateDraftParams, source: Source) -> R
         bcc: list(p.bcc),
         from,
         body_format: p.body_format,
+        after_send: p.after_send,
     };
-    let revision = with_store(core, move |s| s.edit_draft(p.id, p.revision, &edit, source)).await?;
+    // A new mail whose sender changed account moves to that account: its
+    // row of Drafts and its copy on the old server go (`edit_draft_changes`).
+    let core2 = core.clone();
+    let revision = with_store(core, move |s| {
+        let (revision, changes) = s.edit_draft_changes(p.id, p.revision, &edit, source)?;
+        core2.events.lock().unwrap().emit(&changes);
+        sync::wake(&core2, &changes);
+        Ok(revision)
+    })
+    .await?;
     Ok(UpdateDraftResult { revision })
 }
 

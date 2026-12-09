@@ -445,8 +445,9 @@ struct InterfaceControllerTests {
         // Four blocks (`ui.md`, "Dossiers virtuels"), each virtual folder
         // ending the block it gathers: Inbox, Todo, Work (`o`); Archive;
         // All Mail (`m`), alone here with no Sent nor Drafts; Deleted,
-        // Everything (`e`); then the screens.
-        #expect(keys == ["i", "t", "o", "a", "m", "d", "e", "c", "T", "g", "h"])
+        // Everything (`e`); then the screens: Contacts, Tags, Groups, Files
+        // (`F`, `specifications/fichiers.md` §1), History apart after them.
+        #expect(keys == ["i", "t", "o", "a", "m", "d", "e", "c", "T", "g", "F", "h"])
         // A gap before each new block.
         let gaps = controller.menuEntries(.goto).filter(\.gapBefore).map(\.key)
         #expect(gaps == ["a", "m", "d", "c", "h"])
@@ -493,24 +494,81 @@ struct InterfaceControllerTests {
             InterfaceController.ScopeFolder(folderId: i, role: r, name: r ?? "Projets", letter: "", unread: 0)
         }
         let sorted = InterfaceController.ordered(folders)
+        // The folder of the user is not shown (December 2026,
+        // `configuration.md`, "Folder order").
         #expect(sorted.map(\.name) == [
             "inbox", "todo", "waiting",
             "archive", "newsletter", "paperwork", "quarantine",
-            "Projets",
             "sent", "drafts",
             "deleted", "junk", "banned",
         ])
-        // Blocks: 0 to deal with, 2 filed, 3 the user's, 4 sent, 6 thrown away.
-        #expect(sorted.map(\.group) == [0, 0, 0, 2, 2, 2, 2, 3, 4, 4, 6, 6, 6])
+        // Blocks: the gaps of the standard order.
+        #expect(sorted.map(\.group) == [0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3])
         // With the virtual folders, each ends its block, whatever the order.
         let all = InterfaceController.ordered(AppModel.Virtual.allCases.reversed().map { InterfaceController.virtualFolder($0) } + folders)
         #expect(all.map(\.name) == [
             "inbox", "todo", "waiting", "Work",
             "archive", "newsletter", "paperwork", "quarantine",
-            "Projets",
             "sent", "drafts", "All Mail",
             "deleted", "junk", "banned", "Everything",
         ])
+    }
+
+    /// `[folder_order]` of the user: its order and its gaps, the virtual
+    /// folders where it puts them.
+    @Test func foldersFollowTheOrderOfTheFile() {
+        let order = FolderOrder(
+            folders: ["everything", "|", "todo", "inbox", "|", "waiting", "work", "archive", "newsletter", "paperwork",
+                      "quarantine", "sent", "drafts", "all_mail", "deleted", "junk", "banned"],
+            screens: FolderOrder.standard.screens
+        )
+        let folders = ["inbox", "todo", "waiting", "archive"].enumerated().map { i, r in
+            InterfaceController.ScopeFolder(folderId: i, role: r, name: r, letter: "", unread: 0)
+        }
+        let all = InterfaceController.ordered(AppModel.Virtual.allCases.map { InterfaceController.virtualFolder($0) } + folders, by: order)
+        #expect(all.map(\.name) == ["Everything", "todo", "inbox", "waiting", "Work", "archive", "All Mail"])
+        #expect(all.map(\.group) == [0, 1, 1, 2, 2, 2, 2])
+        // A role the order lacks (a newer core) goes at the end.
+        let odd = InterfaceController.ordered([InterfaceController.ScopeFolder(folderId: 9, role: "later", name: "later", letter: "", unread: 0)] + folders, by: order)
+        #expect(odd.last?.name == "later")
+    }
+
+    @Test func theRolesAreSortedAsTheFolders() {
+        let order = FolderOrder(folders: ["deleted", "|", "junk", "inbox"], screens: [])
+        #expect(order.sorted(roles: ["inbox", "newsletter", "junk", "deleted"]) == ["deleted", "junk", "inbox", "newsletter"])
+        #expect(FolderOrder.position(of: "inbox", in: order.folders)! == (1, 2))
+        #expect(FolderOrder.position(of: "nothing", in: order.folders) == nil)
+    }
+
+    /// The menu `;`: the screens in the order of `[folder_order]`, with its
+    /// gaps, named by `[folder_names]` when the file names them.
+    @Test func theScreensOfTheGotoMenuFollowTheOrderAndTheNames() async {
+        model.folderOrder = FolderOrder(folders: FolderOrder.standard.folders, screens: ["history", "|", "files", "contacts", "tags", "groups"])
+        model.folderNames = FolderNames(byRole: ["history": "Journal", "files": "Files"])
+        press(";")
+        let rows = controller.menuEntries(.goto)
+        let screens = rows.suffix(5)
+        #expect(screens.map(\.label) == ["Journal", L("Files"), L("Contacts"), L("Tags"), L("Groups")])
+        #expect(screens.map(\.gapBefore) == [true, true, false, false, false])
+        press("esc")
+        // The name of the screen in the status bar.
+        press(";")
+        press("h")
+        #expect(controller.locationLabel == "Journal")
+    }
+
+    /// The menu `m` and the targets of Quarantine in the order of the folders.
+    @Test func theMoveMenuFollowsTheOrderOfTheFolders() {
+        model.folderOrder = FolderOrder(
+            folders: ["banned", "junk", "deleted", "|", "inbox", "todo", "waiting", "work", "archive", "newsletter",
+                      "paperwork", "quarantine", "sent", "drafts", "all_mail", "everything"],
+            screens: FolderOrder.standard.screens
+        )
+        press("m")
+        let labels = controller.menuEntries(.move).map(\.label)
+        // The targets of the fixture's folder: Todo, Waiting, Archive,
+        // Deleted, Junk; Junk and Deleted first now.
+        #expect(labels == ["Junk", "Deleted", "Todo", "Waiting", "Archive"], "\(labels)")
     }
 
     @Test func theMoveSaveAndDisplayBlocksOpenTheirMenus() {
@@ -685,6 +743,100 @@ struct InterfaceControllerTests {
         #expect(await eventually { core.calls("set_group_member").count == 2 })
         #expect(core.calls("set_group_member").map { $0["remove"] as? Bool } == [false, false])
         #expect(core.calls("set_group_member").map { $0["thread_id"] as? Int } == [1, 2])
+    }
+
+    // MARK: Private title (`ui.md`, "Titre privé d'une conversation")
+
+    @Test func ctrlRGivesTheConversationAPrivateTitle() async {
+        let id = model.threads[0].id
+        let subject = model.threads[0].subject
+        press("ctrl-r")
+        let kind = InterfaceController.PickerKind.retitle(threadId: id, subject: subject, title: nil)
+        #expect(controller.overlay == .picker(kind))
+        // The panel opens on the subject, selected: typing replaces it, and
+        // with nothing typed there is nothing to do.
+        #expect(controller.pickerQuery == subject)
+        #expect(controller.pickerEntries(kind).isEmpty)
+        type("Payer")
+        #expect(controller.pickerQuery == "Payer")
+        #expect(controller.pickerEntries(kind).map(\.label) == [L("private title: %@", "Payer")])
+        let undo = model.undoStack.count
+        press("ret")
+        #expect(controller.overlay == .none)
+        #expect(await eventually { core.calls("rename_thread").count == 1 })
+        let call = core.calls("rename_thread")[0]
+        #expect(call["thread_id"] as? Int == id && call["title"] as? String == "Payer")
+        // Shown at once: the row, and the reader above the subject; the
+        // subject of the mail does not change.
+        #expect(model.threads[0].customSubject == "Payer")
+        #expect(model.threads[0].shownSubject == "Payer")
+        #expect(model.threads[0].subject == subject)
+        #expect(model.openThread?.customSubject == "Payer")
+        #expect(await eventually { model.flash == L("Private title: %@ · z: undo", "Payer") })
+        #expect(model.undoStack.count == undo + 1)
+        #expect(model.undoStack.last?.tokens == ["21:21"])
+    }
+
+    @Test func anEmptyTitleGivesTheSubjectBack() async {
+        let id = model.threads[0].id
+        let subject = model.threads[0].subject
+        model.retitleShown(id, "Payer")
+        press("ctrl-r")
+        let kind = InterfaceController.PickerKind.retitle(threadId: id, subject: subject, title: "Payer")
+        #expect(controller.overlay == .picker(kind))
+        // On the title in effect this time.
+        #expect(controller.pickerQuery == "Payer")
+        press("del")
+        #expect(controller.pickerEntries(kind).map(\.label) == [L("show the subject again: %@", subject)])
+        press("ret")
+        #expect(await eventually { core.calls("rename_thread").count == 1 })
+        // No title: the core takes it away.
+        #expect(core.calls("rename_thread")[0]["title"] == nil)
+        #expect(model.threads[0].customSubject == nil)
+        #expect(await eventually { model.flash == L("Subject shown again: %@ · z: undo", subject) })
+    }
+
+    @Test func aTitleTooLongIsRefusedInThePanel() {
+        let t = model.threads[0]
+        press("ctrl-r")
+        let kind = InterfaceController.PickerKind.retitle(threadId: t.id, subject: t.subject, title: nil)
+        controller.pickerQuery = String(repeating: "x", count: ThreadTitle.maxChars + 1)
+        let rows = controller.pickerEntries(kind)
+        #expect(rows.map(\.label) == [L("%@ characters at most, on one line", "200")])
+        #expect(rows.first?.disabled == true)
+        press("ret")
+        #expect(core.calls("rename_thread").isEmpty)
+    }
+
+    @Test func ctrlRIsForOneConversation() {
+        press("shift-down")
+        #expect(!model.marked.isEmpty)
+        press("ctrl-r")
+        #expect(controller.overlay == .none)
+        #expect(model.flash == L("A private title is for one conversation: unmark the mails first (esc)"))
+    }
+
+    @Test func zUndoesAPrivateTitle() async {
+        press("ctrl-r"); type("Payer"); press("ret")
+        #expect(await eventually { model.undoStack.last?.tokens == ["21:21"] })
+        press("z")
+        #expect(await eventually { core.calls("undo").count == 1 })
+        #expect(core.calls("undo")[0]["token"] as? String == "21:21")
+        // No mail was moved: the message does not count any.
+        let label = L("private title of “%@”", Format.flashSubject(model.threads[0].subject))
+        #expect(await eventually { model.flash == L("Undone: %@", label) })
+    }
+
+    @Test func aMoveNamesTheConversationByItsTitle() async {
+        model.retitleShown(model.threads[0].id, "Payer")
+        press("d")
+        #expect(model.flash?.contains("Payer") == true)
+    }
+
+    @Test func theMarkdownLinkUsesThePrivateTitle() async {
+        model.retitleShown(model.threads[0].id, "Payer")
+        controller.copyMailLink(markdown: true)
+        #expect(controller.pasteboard.string(forType: .string)?.hasPrefix("[Payer](") == true)
     }
 
     // MARK: Tags and Groups screens: rename, delete (`ui.md`, "Écrans Tags et Groupes")
@@ -1034,6 +1186,73 @@ struct InterfaceControllerTests {
         model.openDeepLink(URL(string: "nicemailer://x/1")!)
         #expect(model.lastError == L("Not a link to a NiceMailer mail: %@", "nicemailer://x/1"))
         #expect(core.calls("locate_message").count == 1)
+    }
+
+    // MARK: The same exchange in another account
+
+    /// A conversation of another account as the core names it in
+    /// `get_thread` (`RelatedThread`).
+    private static func related(_ position: String, account: String, thread: Int, message: Int, folder: Int) -> [String: Any] {
+        ["thread_id": thread, "account_id": 2, "account_name": account, "subject": "Subject \(thread)",
+         "custom_subject": NSNull(), "message_count": 9, "date_first": 1_773_140_000, "date_last": 1_784_800_000,
+         "position": position, "message_id": message, "folder_id": folder]
+    }
+
+    /// Thread 2 continues an exchange begun in "hey" (thread 5, in
+    /// Archive) and goes on in "bertes" (thread 6, in the Inbox).
+    private func answerRelated() {
+        core.handler = { method, params in
+            guard method == "get_thread", params["thread_id"] as? Int == 2 else { return Fixture.answer(method, params) }
+            var t = Fixture.threadView(2)
+            t["related"] = [Self.related("earlier", account: "hey", thread: 5, message: 50, folder: 3),
+                            Self.related("later", account: "bertes", thread: 6, message: 60, folder: 1)]
+            return t
+        }
+    }
+
+    /// A click on the line opens that conversation where it is filed, on
+    /// the message the core chose, as a deep link does, without asking the
+    /// core where it is: `get_thread` said so.
+    @Test func openingTheOtherAccountShowsItsConversationOnItsMessage() async {
+        answerRelated()
+        model.selectedThreadId = 2
+        #expect(await eventually { model.openThread?.related?.count == 2 })
+        controller.openRelated(model.openThread!.related![0])
+        #expect(model.selectedFolderId == 3)
+        #expect(model.selectedThreadId == 5)
+        #expect(await eventually { model.openThread?.id == 5 })
+        #expect(controller.readerState.current == 50)
+        #expect(core.calls("locate_message").isEmpty)
+    }
+
+    /// In the links panel, after the link to this mail: one row per other
+    /// part, found by its account's name; Return opens it and closes the
+    /// panel.
+    @Test func theOtherAccountsAreRowsOfTheLinksPanel() async {
+        answerRelated()
+        model.selectedThreadId = 2
+        #expect(await eventually { model.openThread?.related?.count == 2 })
+        press("l")
+        let rows = controller.pickerEntries(.links)
+        #expect(rows[0].label == L("Link to this mail"))
+        #expect(rows[1].label == L("Earlier in %@", "hey"))
+        #expect(rows[1].icon == "arrow.turn.left.up")
+        #expect(rows[2].label == L("Continued in %@", "bertes"))
+        #expect(rows[2].detail?.hasPrefix(L("%lld mails", 9)) == true)
+        type("bertes")
+        #expect(controller.pickerEntries(.links).first?.label == L("Continued in %@", "bertes"))
+        press("ret")
+        #expect(controller.overlay == .none)
+        #expect(model.selectedThreadId == 6)
+        #expect(model.selectedFolderId == 1)
+    }
+
+    /// The usual case: no other account, no row.
+    @Test func aThreadOfOneAccountHasNoRowOfAnotherAccount() async {
+        model.selectedThreadId = 2
+        #expect(await eventually { model.openThread?.id == 2 })
+        press("l")
+        #expect(!controller.pickerEntries(.links).contains { $0.icon == "arrow.turn.left.up" || $0.icon == "arrow.turn.down.right" })
     }
 
     @Test func unreadCountsStandOutAndInformationStaysMuted() {
@@ -1386,7 +1605,7 @@ struct InterfaceControllerTests {
     /// block but the first.
     @Test func theDisplayMenuIsInFourBlocks() {
         let rows = controller.menuEntries(.view)
-        #expect(rows.map(\.key) == ["h", "i", "1", "2", "3", "t", "l", "s", "r", "c", "m"])
+        #expect(rows.map(\.key) == ["h", "i", "1", "2", "3", "t", "l", "r", "?", "c", "m"])
         #expect(rows.filter(\.gapBefore).map(\.key) == ["1", "t", "c"])
     }
 
@@ -1397,7 +1616,8 @@ struct InterfaceControllerTests {
         let view = controller.menuEntries(.view)
         #expect(view.first { $0.key == "h" }?.label == C(L("text / HTML")))
         #expect(view.first { $0.key == "1" }?.label == C(L("one column")))
-        #expect(view.first { $0.key == "s" }?.label == C(L("status bar: bottom, top, hidden")))
+        #expect(view.first { $0.key == "l" }?.label == C(L("list: one line or three per mail")))
+        #expect(view.first { $0.key == "s" } == nil)
         let save = controller.menuEntries(.save)
         #expect(save.first { $0.key == "p" }?.label == C(L("as PDF")))
         #expect(save.first { $0.key == "c" }?.label == C(L("to clipboard")))
@@ -1409,21 +1629,21 @@ struct InterfaceControllerTests {
         // stay one block, set apart from the next.
         #expect(KeyAction.viewSortReceived.viewBlock == KeyAction.viewSortModified.viewBlock)
         #expect(KeyAction.viewToggleHtml.viewBlock != KeyAction.viewOneColumn.viewBlock)
-        #expect(KeyAction.viewChooseTheme.viewBlock == KeyAction.viewCycleStatusBar.viewBlock)
-        #expect(KeyAction.viewResetColumnsWidth.viewBlock == KeyAction.viewCycleStatusBar.viewBlock)
+        #expect(KeyAction.viewChooseTheme.viewBlock == KeyAction.viewToggleListLayout.viewBlock)
+        #expect(KeyAction.viewResetColumnsWidth.viewBlock == KeyAction.viewToggleListLayout.viewBlock)
         #expect(KeyAction.mailToggleFlag.viewBlock == nil)
     }
 
     @Test func theDisplayMenuChangesAndRemembersTheLayout() {
         press("v"); press("3")
         #expect(controller.columns == 3)
-        // At the top by default; `vs` hides it.
-        #expect(controller.statusPosition == .top)
+        // `v s` no longer exists: the status bar is always at the top.
         press("v"); press("s")
-        #expect(controller.statusPosition == .hidden)
+        #expect(controller.overlay == .none)
+        #expect(model.flash == L("No command %@%@", "v", "s"))
         // A new controller reads the remembered choices.
         let again = InterfaceController(model: model, defaults: defaults)
-        #expect(again.columns == 3 && again.statusPosition == .hidden)
+        #expect(again.columns == 3)
     }
 
     /// `v` `l` (`ui.md`, "Liste", "Deux présentations"): one line per
@@ -1693,13 +1913,30 @@ struct InterfaceControllerTests {
         #expect(core.calls("set_body_format").last?["format"] as? String == "images")
         #expect(core.calls("set_body_format").last?["addr"] as? String == "sender3@example.org")
         #expect(model.remoteImagesOnce == nil)
-        // `vi` again: HTML without images; `vh` from images: text.
+        // `vi` again: back to the display before, text here; `vh` from
+        // images: text; from HTML, `vi` then `vi` comes back to HTML.
         press("v"); press("i")
-        #expect(await eventually { model.bodyFormat == "html" })
-        #expect(core.calls("set_body_format").last?["format"] as? String == "html")
+        #expect(await eventually { model.bodyFormat == "text" })
+        #expect(core.calls("set_body_format").last?["format"] as? String == "text")
         press("v"); press("i")
         #expect(await eventually { model.bodyFormat == "images" })
         press("v"); press("h")
+        #expect(await eventually { model.bodyFormat == "text" })
+        press("v"); press("h")
+        #expect(await eventually { model.bodyFormat == "html" })
+        press("v"); press("i")
+        #expect(await eventually { model.bodyFormat == "images" })
+        press("v"); press("i")
+        #expect(await eventually { model.bodyFormat == "html" })
+    }
+
+    @Test func iIsTheKeyOfTheImagesMode() async {
+        remoteImages()
+        await openThree()
+        press("i")
+        #expect(await eventually { model.bodyFormat == "images" })
+        #expect(core.calls("set_body_format").last?["format"] as? String == "images")
+        press("i")
         #expect(await eventually { model.bodyFormat == "text" })
     }
 
@@ -1715,7 +1952,7 @@ struct InterfaceControllerTests {
             model.flash == L("Images loaded for this conversation only: %@ is not authenticated", "sender3@example.org")
         })
         press("v"); press("i")
-        #expect(await eventually { model.bodyFormat == "html" })
+        #expect(await eventually { model.bodyFormat == "text" })
         #expect(model.remoteImagesOnce == nil)
     }
 
@@ -1742,7 +1979,195 @@ struct InterfaceControllerTests {
         #expect(await eventually { model.openThread?.id == 3 })
         #expect(!model.imagesOffered)
         press("v"); press("i")
-        #expect(core.calls("set_body_format").isEmpty && model.flash == L("This mail has no remote images"))
+        #expect(core.calls("set_body_format").isEmpty && model.flash == L("This mail has no images to show"))
+        // `i` alike, and the help leaves it out.
+        press("i")
+        #expect(core.calls("set_body_format").isEmpty)
+        #expect(!helpKeys(imagesOffered: model.imagesOffered).contains("i"))
+    }
+
+    /// The keys of the help's lines.
+    func helpKeys(imagesOffered: Bool) -> [String] {
+        Help.groups(controller.keymap, chain: controller.helpChain, imagesOffered: imagesOffered).flatMap(\.entries).map(\.key)
+    }
+
+    // MARK: Previews of attachments (images mode)
+
+    /// Thread 4: a text mail with a PDF, a photo and a zip (the fixture),
+    /// from a sender whose mail is `auth`, in `role`; `from_body_format`
+    /// follows `set_body_format`, as with the core.
+    func attachedFiles(auth: String = "unknown", role: String = "inbox", remembered: String? = nil,
+                       files: [[String: Any]] = Fixture.attachments) {
+        var format: Any = remembered ?? NSNull()
+        core.handler = { method, params in
+            switch method {
+            case "set_body_format":
+                format = params["format"] ?? NSNull()
+                return ["changed": 1]
+            case "get_thread" where params["thread_id"] as? Int == 4:
+                var thread = Fixture.threadView(4)
+                var m = (thread["messages"] as! [[String: Any]])[0]
+                m["auth_result"] = auth
+                m["folder_role"] = role
+                m["from_body_format"] = format
+                m["attachments"] = files
+                thread["messages"] = [m]
+                return thread
+            default:
+                return Fixture.answer(method, params)
+            }
+        }
+    }
+
+    func openFour() async {
+        press("j"); press("j"); press("j")
+        _ = await eventually { model.openThread?.id == 4 }
+        await model.reloadOpenThread()
+    }
+
+    @Test func aTextMailWithAPDFOffersTheImagesModeAndGoesBackToText() async {
+        attachedFiles()
+        await openFour()
+        #expect(model.latestReceived?.bodyHtml == nil)
+        #expect(model.imagesOffered && model.bodyFormat == "text")
+        #expect(helpKeys(imagesOffered: model.imagesOffered).contains("i"))
+        press("i")
+        #expect(await eventually { model.bodyFormat == "images" })
+        // Not authenticated: for this conversation only, as remote images.
+        #expect(core.calls("set_body_format").last?["format"] as? String == "images")
+        #expect(model.remoteImagesOnce == 4)
+        // Back to text, the mail having no HTML.
+        press("i")
+        #expect(await eventually { model.bodyFormat == "text" })
+        #expect(core.calls("set_body_format").last?["format"] as? String == "text")
+        // `vh` still has no HTML to show.
+        press("v"); press("h")
+        #expect(model.flash == L("This mail has no HTML version"))
+    }
+
+    @Test func choosingImagesUnfoldsTheMessagesThatHaveSome() async {
+        // A conversation whose screenshot is in an older, folded message,
+        // the latest one unfolded without files: `i` unfolds the first,
+        // otherwise the mode would show nothing.
+        core.handler = { method, params in
+            guard method == "get_thread", params["thread_id"] as? Int == 4 else { return Fixture.answer(method, params) }
+            var thread = Fixture.threadView(4)
+            var first = (thread["messages"] as! [[String: Any]])[0]
+            var second = first
+            first["id"] = 41
+            first["expanded"] = false
+            second["id"] = 42
+            second["attachments"] = [[String: Any]]()
+            thread["messages"] = [first, second]
+            return thread
+        }
+        await openFour()
+        #expect(model.imagesOffered)
+        #expect(controller.readerState.folding[41] == nil)
+        press("i")
+        #expect(await eventually { model.bodyFormat == "images" })
+        #expect(controller.readerState.folding[41] == true)
+        // The message without anything to show keeps its default.
+        #expect(controller.readerState.folding[42] == nil)
+        // A click on the word does the same.
+        press("i")
+        #expect(await eventually { model.bodyFormat == "text" })
+        controller.readerState.folding[41] = false
+        controller.chooseBodyFormat("images")
+        #expect(controller.readerState.folding[41] == true)
+    }
+
+    @Test func anAuthenticatedRememberedSenderShowsItsPreviewsByItself() async {
+        attachedFiles(auth: "pass", remembered: "images")
+        await openFour()
+        #expect(model.bodyFormat == "images")
+        attachedFiles(auth: "none", remembered: "images")
+        await model.reloadOpenThread()
+        #expect(model.bodyFormat == "text")
+    }
+
+    @Test func smallImagesAndOtherFilesOfferNoImagesMode() async {
+        attachedFiles(files: [["id": 61, "filename": "notes.txt", "mime_type": "text/plain", "size": 120],
+                              ["id": 62, "filename": "logo.png", "mime_type": "image/png", "size": 2_000, "small": true]])
+        await openFour()
+        #expect(!model.imagesOffered)
+        press("i")
+        #expect(core.calls("set_body_format").isEmpty)
+    }
+
+    @Test func wordAndPowerPointFilesOfferTheImagesModeButNotSpreadsheets() async {
+        let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        let xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        attachedFiles(files: [["id": 63, "filename": "devis.docx", "mime_type": docx, "size": 40_000]])
+        await openFour()
+        #expect(model.imagesOffered)
+        press("i")
+        #expect(await eventually { model.bodyFormat == "images" })
+        attachedFiles(files: [["id": 64, "filename": "budget.xlsx", "mime_type": xlsx, "size": 40_000]])
+        await model.reloadOpenThread()
+        #expect(!model.imagesOffered)
+    }
+
+    /// A conversation the core cannot read (a bug of the core, a thread of
+    /// 22 mails in November 2026): the reader says so with the core's
+    /// error, rather than "No mail"; once it can be read again, the mail
+    /// is shown and the failure forgotten.
+    @Test func aConversationTheCoreCannotReadIsSaidInTheReader() async {
+        var broken = true
+        core.handler = { method, params in
+            if method == "get_thread", params["thread_id"] as? Int == 4, broken {
+                return CoreClient.RPCError(code: -32603, message: "internal error: task 330 panicked")
+            }
+            return Fixture.answer(method, params)
+        }
+        await openFour()
+        #expect(await eventually { model.threadFailure?.id == 4 })
+        #expect(model.threadFailure?.message.contains("task 330 panicked") == true)
+        #expect(model.openThread?.id != 4)
+        broken = false
+        await model.reloadOpenThread()
+        #expect(model.openThread?.id == 4)
+        #expect(model.threadFailure == nil)
+    }
+
+    @Test func previewsAreNeverOfferedInJunk() async {
+        attachedFiles(role: "junk")
+        await openFour()
+        #expect(!model.imagesOffered)
+        press("v"); press("i")
+        #expect(core.calls("set_body_format").isEmpty)
+        #expect(model.flash == L("Images are never loaded in Junk, Quarantine or Banned"))
+    }
+
+    @Test func aClickOnAPreviewSavesTheFileAndOpensIt() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nicemailer-preview-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        model.exportDirectory = dir.path
+        // Records what would be opened (no app is launched by the tests).
+        var opened: [URL] = []
+        model.openFile = { opened.append($0) }
+        attachedFiles()
+        await openFour()
+        // No ⌘ needed: a click on a preview asks for the whole document.
+        #expect(controller.readerLink(URL(string: "nm://preview/41")!, command: false))
+        let saved = dir.appendingPathComponent("devis.pdf")
+        #expect(await eventually { opened.count == 1 })
+        // The copy in Downloads is opened, not the core's own file.
+        #expect(opened.first?.path == saved.path)
+        #expect(FileManager.default.fileExists(atPath: saved.path))
+        #expect(controller.filesQuickLook == nil)
+    }
+
+    @Test func leavingTheImagesModeGoesBackToTheDisplayBefore() {
+        // Remembered for this conversation: back to it.
+        #expect(AppModel.formatAfterImages(before: (4, "text"), thread: 4, hasHtml: true) == "text")
+        #expect(AppModel.formatAfterImages(before: (4, "html"), thread: 4, hasHtml: true) == "html")
+        // Another conversation, or nothing remembered: HTML, or text
+        // without HTML.
+        #expect(AppModel.formatAfterImages(before: (3, "text"), thread: 4, hasHtml: true) == "html")
+        #expect(AppModel.formatAfterImages(before: nil, thread: 4, hasHtml: true) == "html")
+        #expect(AppModel.formatAfterImages(before: nil, thread: 4, hasHtml: false) == "text")
+        #expect(AppModel.formatAfterImages(before: (4, "html"), thread: 4, hasHtml: false) == "text")
     }
 
     @Test func textHtmlIsRefusedForATextOnlyMail() {
@@ -2258,6 +2683,55 @@ struct InterfaceControllerTests {
         #expect(controller.pickerEntries(.attributes).first?.label == L("To…"))
     }
 
+    /// My last word / Their last word (`ui.md`, "Dernier mot"): a pair of
+    /// yes / no values, sent as `last_word_mine`, each replacing the other,
+    /// reached by their first two letters (`mo`, `le` in French).
+    @Test func theLastWordIsAPairSentToTheCore() async {
+        for (value, label) in [(true, L("my last word")), (false, L("their last word"))] {
+            press("f"); type(String(PickerMatch.normalize(label).prefix(2)))
+            let typed = String(PickerMatch.normalize(label).prefix(2))
+            #expect(controller.pickerEntries(.attributes).first?.label == ThreadFilter.capitalizedFirst(label),
+                    "typed \(typed): \(controller.pickerEntries(.attributes).prefix(3).map(\.label)) overlay \(String(describing: controller.overlay))")
+            press("ret")
+            #expect(model.attributes.lastWordMine == value)
+            #expect(await eventually { (core.calls("list_threads").last?["filter"] as? [String: Any])?["last_word_mine"] as? Bool == value })
+        }
+        #expect(model.attributes.chips.map(\.label) == [L("their last word")])
+        // One letter keeps reaching the row listed first among those it
+        // starts: in French, `m` is "mails seuls", listed before "mon
+        // dernier mot" (the conversation, then the user's part in it). A
+        // regression: the last word came first and took `m`.
+        model.attributes.remove("last_word_mine")
+        let single = ThreadFilter.capitalizedFirst(L("single mail"))
+        let m = String(PickerMatch.normalize(single).prefix(1))
+        if PickerMatch.normalize(L("my last word")).hasPrefix(m) {
+            press("f"); type(m)
+            #expect(controller.pickerEntries(.attributes).first?.label == single)
+            press("esc")
+        }
+        model.attributes.remove("last_word_mine")
+        #expect(model.attributes.isEmpty)
+    }
+
+    /// With… (`ui.md`, "Avec…"): its first two letters reach it before
+    /// "with my reply" (`av` in French), which its initials reach (`am`);
+    /// its panel suggests contacts and sends `with`.
+    @Test func withIsReachedByItsTwoLettersAndSendsWith() async {
+        let two = String(PickerMatch.normalize(L("With…")).prefix(2))
+        press("f"); type(two)
+        #expect(controller.pickerEntries(.attributes).first?.label == L("With…"))
+        press("esc")
+        let initials = String(PickerMatch.words(PickerMatch.normalize(L("with my reply"))).compactMap(\.first).prefix(2))
+        press("f"); type(initials)
+        #expect(controller.pickerEntries(.attributes).first?.label == ThreadFilter.capitalizedFirst(L("with my reply")))
+        press("esc")
+        press("f"); type(two); press("ret")
+        #expect(controller.overlay == .picker(.attributeValue(.with)))
+        type("helen"); press("ret")
+        #expect(model.attributes.with == ["helen"])
+        #expect(await eventually { (core.calls("list_threads").last?["filter"] as? [String: Any])?["with"] as? [String] == ["helen"] })
+    }
+
     @Test func theSelectorListsItsRowsInPairsWithALineBetween() {
         // `ui.md`, "Sélecteur d'attributs": the order asked for, every row
         // with a capital, a thin line before each pair but the first.
@@ -2268,29 +2742,34 @@ struct InterfaceControllerTests {
         #expect(entries.map(\.label) == [
             C(L("unread")), C(L("read")),
             C(L("flagged")), C(L("not flagged")),
-            L("From…"), L("To…"),
+            L("From…"), L("To…"), L("With…"),
             L("Subject…"), L("Text…"),
             L("Conversation date…"), L("Mail date…"),
             L("Group…"), L("Tag…"),
             C(L("human")), C(L("robot")),
             C(L("with attachments")), C(L("without attachments")),
-            C(L("with my reply")), C(L("without my reply")),
             C(L("conversation")), C(L("single mail")),
+            C(L("with my reply")), C(L("without my reply")),
+            C(L("my last word")), C(L("their last word")),
             C(L("clear all attributes")),
         ])
         #expect(entries.allSatisfy { $0.label.first.map { String($0) == String($0).uppercased() } ?? false })
-        // A line before rows 2, 4, 6…, and before "clear".
-        #expect(entries.indices.filter { entries[$0].gapBefore } == [2, 4, 6, 8, 10, 12, 14, 16, 18, 20])
+        // A line before each group — the pairs, and the trio From… / To… /
+        // With… — and before "clear".
+        #expect(entries.indices.filter { entries[$0].gapBefore } == [2, 4, 7, 9, 11, 13, 15, 17, 19, 21, 23])
         // Typed: ranked rows, no line.
         type("a")
         #expect(controller.pickerEntries(.attributes).allSatisfy { !$0.gapBefore })
-        // Every attribute is in the layout once.
+        // Every attribute is in the layout once. `filesType` is the
+        // exception: its row is added only on the Files screen
+        // (`fichiers.md`, section 2), never here.
         let rows = ThreadFilter.selectorLayout.joined()
-        #expect(rows.count == ThreadFilter.Flag.allCases.count * 2 + AttributeField.allCases.count)
+        #expect(rows.count == ThreadFilter.Flag.allCases.count * 2
+                + AttributeField.allCases.filter { $0 != .filesType }.count)
         #expect(Set(rows.map { "\($0)" }).count == rows.count)
         // The panel is tall enough for the rows and the lines.
         #expect(PickerPopup.height(.attributes, scale: 1)
-            == PickerPopup.headerHeight + 1 + CGFloat(entries.count) * PickerPopup.rowHeight + 10 * PickerPopup.gapHeight + 4)
+            == PickerPopup.headerHeight + 1 + CGFloat(entries.count) * PickerPopup.rowHeight + 11 * PickerPopup.gapHeight + 4)
     }
 
     @Test func withMyReplyIsStillFoundByItsFormerName() {

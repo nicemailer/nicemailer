@@ -4,9 +4,14 @@
 # the line, ⌫ taking the last address back, a pasted list, the Bcc button and ⌥⌘B, the
 # subject, a click on a line; kept in the draft (Escape, then `r`), sent.
 expect folder = Inbox
+# The mail under the cursor open in the reader before `r`: sent sooner,
+# under load, `r` finds no mail to answer.
+expect reader_is_selected = true
 key r
 expect composing = true
 expect compose_focus = body
+key shift-tab
+expect compose_focus = filing
 key shift-tab
 expect compose_focus = subject
 key shift-tab
@@ -69,10 +74,10 @@ expect compose_to !~ marc@exemple.fr
 # first of three (the one the reply was addressed to), which ⌫ removes.
 type dan@exemple.fr
 key ret
-expect compose_to = victor.fontaine@agence-hublot.fr,luc@exemple.fr,dan@exemple.fr
+expect compose_to = manon.fontaine@studio-lumen.example,luc@exemple.fr,dan@exemple.fr
 click compose:to-0
 expect compose_focus = to
-expect compose_line = victor.fontaine@agence-hublot.fr|
+expect compose_line = manon.fontaine@studio-lumen.example|
 expect compose_line_selected = true
 expect compose_to = luc@exemple.fr,dan@exemple.fr
 key del

@@ -16,13 +16,135 @@ How to write it:
 
 ### Added
 
+- **Status bar:** Show menu (`v`) > Show keys / Hide keys (`v` `?`) shows or hides the key next to each block of the bar, whatever the theme. NiceMailer remembers the choice.
 - **Terminal:** A terminal interface, `nicemailer-tui`, lists and reads your mail (docs/tui.md).
 - **Terminal:** In `nicemailer-tui`, the keys of the app's geek theme (`keymap.toml`, translated `cmd-` to `alt-`), the `;` and `v` menus, the folder column (`v3`), the one/three-line list, the status bar position, the accounts (`@`) and the help (`?`); the layout is remembered.
 - **Terminal:** In `nicemailer-tui`, process your mail: the move menu (`m`) and the direct keys, the Quarantine targets, marks and grouped actions, undo (`z`), read / unread (`u` `U`), flag (`I`), the confirmation of a suspect sender, and the "read after one second" rule.
-- **Terminal:** In `nicemailer-tui`, search (`/`) and filter by attributes (`f`, with the chips in the status bar), and handle attachments: open (`l` then Enter) or save to Downloads (`alt-enter`), copy an address (`ctrl-c`, OSC 52 over SSH).
+- **Terminal:** In `nicemailer-tui`, search (`/`) and filter by attributes (`f`, with the chips in the status bar), and handle attachments: open (`l` then Enter) or save to Downloads (`alt-enter`), copy an address (`ctrl-y`, OSC 52 over SSH).
 - **Terminal:** In `nicemailer-tui`, reply (`r` `R` `F` `c`): the reply screen with the headers and suggestions, the body in your `$VISUAL` / `$EDITOR`, send (`alt-enter`) with the 5 s cancellation (`z`), filing after sending (`alt-shift-enter`), keep on Esc, abandon (`alt-esc`) and restore (`z`), and drafts reopened from Drafts — unsaved texts are recovered from `tui-drafts/` after a crash.
 - **Terminal:** `nicemailer-tui` is in the app bundle (`Contents/Helpers/`), signed `eu.nicemailer.tui`, which the core accepts as a client.
 - **Terminal:** In `nicemailer-tui`, the reader wraps the text to its width and scrolls by screens, `T` shows the hidden quotes and `S` skips them, links are clickable in terminals that support it (OSC 8), dates are in your time zone, the status bar follows the synchronization, the text lines of the reply have a cursor and accept a paste, the After field chooses the filing without sending, and `ctrl-z` suspends like vim.
+
+## 0.3.5 — 2026-12-07
+
+A version updated by hand no longer refuses to open, and an account that cannot connect says why in Settings > Accounts too, even after a restart.
+
+### Fixed
+
+- **Updates:** A new version installed by hand (dragged into Applications rather than installed by the updater) no longer opens on "is not NiceMailer's core": the app restarts the core of the previous version on the new one, upgrading the mailbox if needed.
+- **Accounts:** An account that cannot connect (a refused password, a server out of reach, a pause for too many logins) shows its error in Settings > Accounts too, not only in the window's bar, and the bar no longer forgets it when another account changes or when the app is restarted. An account waiting out a pause the server imposed for too many logins says so, with the time of the next attempt, even after NiceMailer restarts.
+- **Accounts:** The same wrong password saved twice is said to be refused again, instead of the account then showing as connected.
+
+## 0.3.4 — 2026-12-04
+
+Settings has a Folders tab to rename the folders, choose their keys and their order, and a reply now says where the conversation goes after sending. A folder now has a single key in the whole app: if you changed keys in the `[quarantine]` or `[menu.move]` tables of `keymap.toml`, set them in `[menu.goto]` instead.
+
+### Added
+
+- **Folders:** Settings has a Folders tab: rename each folder and each screen of the `;` menu, choose its key, and drag the rows to change their order and the gaps between blocks, everywhere folders are listed. A key or a name already taken turns red as you type, and nothing is saved until it is fixed. It writes `config.toml` and `keymap.toml` for you, keeping your comments.
+- **Folders:** The order of the folders and screens can also be set by hand in `[folder_order]` of `config.toml`, and the screens (Contacts, Tags, Groups, Files, History) renamed in `[folder_names]`.
+- **Writing:** The headers of a reply have a line "Filing" saying where the conversation goes after sending; a click on it, ⌥⌘R, or Return once Tab reached it changes that folder without sending, so ⌘↩ then sends to it.
+
+### Changed
+
+- **Reading:** The sender's line ends with four icons: the address book (struck out when the sender is not in Contacts; a click opens the card, or creates it), every mail of the sender, the address copied, and whether a person or a robot writes. Each tooltip gives its key. `ctrl-c` now creates the card of a sender who has none instead of copying the address: `ctrl-y` copies it.
+- **Writing:** The choices of ⇧⌘↩ use the keys and names of Settings > Folders for Archive, Waiting and Todo, and "leave it where it is" is no longer marked as a trial. The lines "From" and "Filing" of a reply say in a tooltip that a click changes them, with their key.
+- **Settings:** The window can be made taller, to see more of a long tab (Folders, AI) at once.
+- **Keys:** A folder now has a single key in the whole app, the one of the `;` menu: the move menu `m` and the direct moves of Quarantine use it too, so changing it in `[menu.goto]` of `keymap.toml` changes it everywhere. The `[quarantine]` and `[menu.move]` tables are no longer read.
+- **Accounts:** While a new account is first synchronized, its empty Inbox says what it waits for instead of "No mail": the old mail being moved to Archive on the server, then the mail being imported, with how far each has gone (the status bar says the moving too).
+- **Help:** The list of keys (`?`) starts with the menus of the bar, in the bar's order (`@` `;` `f` `v` `m` `s` `a` `?`): the keys the others depend on, together at the top.
+
+### Fixed
+
+- **Accounts:** The first account added to NiceMailer shows its Inbox at once: the list no longer stays empty, with no folder chosen, while the status bar says the mail is coming in.
+- **Sending:** The mail you reply to is marked read when your reply leaves, here and on the server: it no longer stays unread when you pressed `r` right after opening it.
+- **Drafts:** Removing the copy of a sent or abandoned draft from the server is no longer done again at every start, nor counted for ever among the changes to send in `nicemailer sync status`.
+- **Drafts:** A new draft no longer takes the number of one just sent or abandoned, which could leave it out of the server's Drafts folder.
+
+### Removed
+
+- **Folders:** The folders of your mail server that have no role in the workflow are no longer shown in the folder column and the `;` menu, for now; their mail is still in All Mail, Everything and the search.
+
+## 0.3.3 — 2026-12-03
+
+The AI can now run on an API key of Anthropic, OpenAI, Google or Mistral, or on a local model (Ollama, LM Studio), chosen in a new AI tab of Settings. The Regular toolbar has been reworked and many fixes make sending, sync, screening and the reader more robust.
+
+### Added
+
+- **AI:** Settings has an AI tab: turn the AI on, choose the provider and the model used for each kind of work (fast, standard, powerful), save an API key (kept in the Keychain, never shown again), test the connection, and open your prompts folder. From the terminal: `nicemailer ai provider set`, `ai model set`, `ai models`, `ai key set | remove`, and `ai prompts examples`.
+- **AI:** Besides Claude by its Claude Code subscription, the AI can use an API key of Anthropic, OpenAI (ChatGPT), Google (Gemini) or Mistral, a model run by Ollama on your Mac or your network, or any server that speaks OpenAI's format (LM Studio, OpenRouter…); the Settings list the models each one offers. ChatGPT and Gemini subscriptions through their CLIs stay unavailable (neither CLI can be run without tools yet).
+- **AI:** Two example prompts to accept or decline what a mail asks for (an interview, an application, an invitation, extra work, a favour, an offer of a supplier or a partner): offered while editing a reply (`⌃I`), they propose three replies to choose from and insert the one you pick above the quotation; they are written once in your prompts folder, the first time Settings > AI opens it, commented, for you to adapt them and write your own.
+- **App:** NiceMailer > About NiceMailer shows the copyright and links to the website, nicemailer.org (its French pages when the app is in French), and to the licence, the GNU AGPL v3.
+
+### Changed
+
+- **Themes (Regular):** Restructured the Regular toolbar: the `;` menu title now keeps a constant width on the far left and stays a clickable menu button with a downward chevron on non-folder screens too (Contacts, Tags, Groups, Files, History), followed by Account, Filter and Show at a fixed position (with active filter chips placed after Show so the controls never shift), messages and sync progress in the center, and Quarantine displaying a dedicated button (SF Symbol + name) for every sorting target alongside AI on the right. In narrow windows, Regular switches all toolbar buttons cleanly to icons alone (with tooltips) without truncating labels, and every clickable toolbar control now highlights on hover and while its menu is open.
+- **Status bar:** In tall top bars (Regular and Clean), long compound messages (such as a move with a sender decision and undo hint) now break cleanly onto two lines, and simultaneous notices (such as an action message alongside a marked count) stack on two lines so both stay readable and leave more horizontal room for menu buttons. Whenever an action feedback message (move, send, undo…) is shown, it temporarily takes the place of persistent initial-import progress, which returns automatically once the feedback clears.
+- **Navigation:** Pressing `u` (read / unread) on a single selected mail now also advances to the next mail in the list; when multiple mails are selected, all of them toggle while keeping the selection intact.
+
+### Fixed
+
+- **Security:** Incoming messages that claim to come from one of your own addresses now go through DMARC/DKIM authentication and are quarantined when authentication fails, instead of bypassing screening; attachment names also strip Unicode bidirectional override characters.
+- **Reader:** Stronger HTML/CSS and tracking-pixel filtering blocks `position: -webkit-sticky`, obfuscated remote image URLs and quoted-attribute link spoofing, preserves non-image inline parts in the attachment list, and avoids crashes on malformed encoded headers, unclosed UTF-8 tags or extreme list numbering.
+- **Reader:** A notice sent twice, word for word but for a name, a date or the greeting (the same bank statement for each of your companies, the same privacy notice for each of your addresses), is no longer taken for a signature: the reader shows it in full, where only its first line or its greeting was left.
+- **Reader:** A wide newsletter whose CSS forces `html { width: 100% !important }` (600–640 px templates) now also fits the HTML view, instead of clipping on the right with a horizontal scrollbar.
+- **Sending:** Large mails with attachments no longer time out over a slow upload connection, and SMTP servers advertising `AUTH=` (such as `AUTH=PLAIN LOGIN`) or internationalized addresses (`SMTPUTF8`) are now handled properly.
+- **Sync:** New mail arriving at the exact moment `IDLE` starts is now picked up at once instead of waiting for the next renewal, concurrent flag updates no longer drop a body being downloaded, and an unavailable message (`NIL`) is no longer saved truncated.
+- **Sync & Drafts:** Moving, flagging or deleting messages and drafts while actions are queued in the spool now keeps pending actions consistent, avoids dropping drafts during sync, preserves `undo` cleanly for first-time screening decisions, and uses safer atomic backups on schema upgrades.
+- **Unsubscribe:** One-click unsubscribe now refuses unsafe local/private addresses and redirects that drop the one-click request (falling back to the browser instead), and reports errors in English rather than hard-coded French.
+- **Search & Lists:** Full-text search now honours `-word` exclusions (including on privately titled conversations), pagination no longer emits empty trailing pages in History or panics on zero limits, and contact, file and tag listings are faster with new database indexes.
+
+### Removed
+
+- **Status bar:** Removed the **Status bar: bottom, top, hidden** (`v s`) item from the Show menu and the `window.status_bar_position` theme setting; the status bar is now always at the top of the window.
+
+## 0.3.2 — 2026-12-02
+
+Account settings have been redesigned to edit each account's display name, account name, and active/inactive state directly in `accounts.toml`, with status indicators in the sidebar, a collapsed password section, a one-time correspondents action, and a clear banner if configuration is refused. Wide HTML mails now fit cleanly without horizontal scrolling, the folder column in three-column view is resizable, and **Help > NiceMailer Help** opens the online documentation.
+
+### Added
+
+- **Accounts:** In Settings, each account's page is now organized into four sections: read-only address, editable settings saved directly to `accounts.toml` (name shown in "From", account name in the accounts list, and an Active / Inactive toggle that comments out or uncomments the account's IMAP and SMTP sections), a password section collapsed behind a **Change password** button until clicked, and a one-time **Correspondents** section shown only when Sent correspondents were not already accepted during setup, activation or mbox import (hiding once done, without changing existing decisions). A colored indicator in the accounts sidebar shows at a glance which accounts are active, inactive, or failing to connect, and a banner at the top of Settings (and in the window bar) explains when `config.toml` or `accounts.toml` is refused. Also available from the CLI as `nicemailer account set <key>` and `nicemailer account correspondents <key>`.
+- **Layout:** In the three-column mail view (`v3`), drag the separator beside the folder list to resize the folder column; its width is remembered across launches, and `v r` resets it along with the mail list.
+- **Help:** **Help > NiceMailer Help** opens the online documentation in your default browser (in French when the app runs in French, in English otherwise).
+
+### Fixed
+
+- **Reader:** In the HTML view, a mail wider than the theme's reading column (such as a 600 px newsletter in Clean) now widens its centered frame into the available reader space, and scales down to fit when the pane itself is narrower, instead of clipping on the right with a horizontal scrollbar.
+
+## 0.3.1 — 2026-12-01
+
+NiceMailer now has a Files screen (`;F`) that gathers every attachment of your mail, to find, preview and save them, and it can become your Mac's mail app, so that `mailto:` links open a new mail in NiceMailer. The images mode also previews attached photos, PDFs and Office documents, and many fixes make long or unusual mails display in full, with their signatures and quoted history folded away.
+
+### Added
+
+- **Files:** New Files screen (`;F`): every attachment of the current list, received or sent, to save (one file with `↩`, all the selected ones or as a single zip with the `s` menu, whose first row says how many files it saves), preview or open its mail. The Type… filter finds a file by its kind (PDF, text, image, spreadsheet…), even when it was sent without its proper type, as Word documents and photos often are. Marked rows are highlighted with a background fill, as in the mail list; saving a file again never overwrites the copy already in Downloads ("devis (2).pdf").
+- **Mail:** NiceMailer can now be your Mac's mail app: choose **Make NiceMailer the Default Mail App…** in the app's menu, and `mailto:` links clicked anywhere open a new mail in NiceMailer, with their recipients, subject and text. A link asking to attach a file is not followed, and the app says so. `mailto:` links in your mails, and unsubscribing by mail, now open a new mail in NiceMailer instead of Mail.
+- **Mail:** Give a conversation a private title with `ctrl-r` ("Pay the March invoice" for a mail titled "Re: suite"): the lists show it, with a small pencil, and the reader shows it above the subject. It stays on this Mac: replies, forwards and the evidence PDF keep the subject of the mail. `/` finds a conversation by its title, `z` undoes it, and an empty title gives the subject back.
+- **Reader:** `i` (or the word `images` at the top of the mail) now also shows a preview of the attached photos, of the first page of the attached PDFs and Word documents, and of the first slide of PowerPoint presentations, above the attachment tiles, even on a plain-text mail; a click on a preview saves the file to Downloads and opens it. The messages of a conversation that hold such files unfold. Logos and signature icons get none, and nothing is ever previewed in Junk, Quarantine or Banned. `i` again goes back to the display you had before.
+- **Reader:** An exchange that moved to another account (an old mailbox kept as an archive, then the new one) shows, under the title, a line to its other part: "Earlier in hey · 9 mails" or "Continued in bertes". A click, or Return on its row in `l`, opens it. Copies of the same mails in two accounts are not named.
+- **Accounts:** An account that cannot connect (a refused password, most often) is now said in red in the window's bar, until it connects again; a click there opens its settings to give the password again.
+- **Filters:** New With… attribute (`f`): the mails exchanged with a person, from them or to them. In French, `av` now reaches Avec… and `am` Avec ma réponse; in English, `wi` reaches With… and `wa` With attachments.
+- **Filters:** New My last word / Their last word attributes: the conversations whose latest mail you wrote (to follow up), or someone else did.
+- **Saving:** New `ui.export_directory` in `config.toml` (`~/Downloads` by default, `~` is your home): where the app writes the files you save — the attachments of the Files screen and of the Save menu (`s`), and a mail exported as .eml, text, Markdown or PDF.
+- **Saving:** The PDF saved as "PDF with technical information" (`si`) now prints the mail's deep link (`nicemailer://m/…`, the one `l` copies) in its technical record, between the Message-ID and the date: the evidence names the mail as NiceMailer opens it.
+
+### Changed
+
+- **AI:** The panel of an AI answer (a summary, a proofreading, subjects, dates) has as much room around its text as the help, and more between its lines and paragraphs: an answer is easier to read.
+
+### Fixed
+
+- **Reader:** A conversation the app cannot read now says so in the reader, with the error, instead of showing "No mail" as if it were empty; and a fault in folding quotes or signatures, or in finding links, no longer keeps a whole conversation from opening: it opens without that step.
+- **Reader:** A mail written in Gmail from an older one now shows its whole text in the HTML view, not only its first line.
+- **Reader:** An HTML mail built from a newsletter template (Mailchimp and the like) is no longer cut at the height of the window: the whole mail shows and scrolls.
+- **Reader:** The quoted history of a reply sent from HEY is now folded away, in the text view and in the HTML view, as for other mail apps.
+- **Reader:** The signature and confidentiality notice of a mail written in Outlook are now folded away when the sender wrote their closing ("Bien à vous,") under them, in the text view and in the HTML view.
+- **Reader:** The signature of someone who writes once in a conversation is now folded away when they sign their other mails the same way, in the text view and in the HTML view.
+- **Reader:** In the HTML view, a click on the address book icon next to the sender now shows their card (or copies the address), as in the text view; it did nothing.
+- **Writing:** A new mail whose sender you change to another account (`⌥⌘F`) now goes to that account's Drafts, here and on its server, instead of staying in the Drafts of the account it was started from.
+- **Accounts:** The "New password" field of an account's settings can be typed in again: it was drawn with no width.
+- **Status bar:** In a narrow window, the bar no longer cuts the name of the folder ("Qu…" in Quarantine): it first narrows its gaps, then shows Filter, Show and AI by their icon, with their name and key in the tooltip.
 
 ## 0.3.0 — 2026-11-26
 

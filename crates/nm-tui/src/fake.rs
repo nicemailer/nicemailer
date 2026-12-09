@@ -110,6 +110,8 @@ pub fn account(id: i64, key: &str) -> AccountView {
         position: id,
         read_only: false,
         auth: Some("password".into()),
+        in_config: true,
+        correspondents_accepted: true,
     }
 }
 
@@ -126,6 +128,7 @@ pub fn folder(id: i64, account_id: i64, role: Option<nm_api::FolderRole>, name: 
         account_id,
         account_name: "perso".into(),
         account_kind: "imap".into(),
+        first_sync_pending: false,
     }
 }
 
@@ -133,6 +136,7 @@ pub fn thread(id: i64, subject: &str, unread: i64, folder_id: i64) -> ThreadSumm
     ThreadSummary {
         id,
         subject: subject.into(),
+        custom_subject: None,
         participants: vec!["Alice".into()],
         correspondent: Some("Alice".into()),
         correspondent_kind: None,
@@ -167,10 +171,12 @@ pub fn thread_view(id: i64, subject: &str) -> ThreadView {
     ThreadView {
         id,
         subject: subject.into(),
+        custom_subject: None,
         messages: vec![],
         tags: vec![],
         correspondent: Some("Alice".into()),
         correspondent_groups: vec![],
+        related: vec![],
         as_of: pos(),
     }
 }
@@ -226,7 +232,9 @@ pub fn attachment(id: i64, filename: &str, size: i64) -> nm_api::AttachmentView 
         filename: Some(filename.into()),
         mime_type: "application/pdf".into(),
         size,
+        kind: nm_api::AttachmentKind::default(),
         readable: true,
+        small: false,
     }
 }
 
@@ -258,6 +266,7 @@ pub fn message(id: i64, from: &str, body: Option<&str>, segments: Vec<SegmentVie
         body_html: None,
         has_remote_content: false,
         from_body_format: None,
+        from_kind: None,
         segments,
         only_quotes: false,
         no_text: false,

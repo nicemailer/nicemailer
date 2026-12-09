@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use nm_api::Event;
-use nm_engine::Engine;
+use nm_engine::{Engine, WorkerError};
 use nm_engine::config::SecretString;
 use nm_engine::secrets::{self, Binding, Credential, MemorySecrets, Refusal, Secrets};
 use nm_store::Store;
@@ -403,9 +403,10 @@ fn a_worker_error_shows_in_the_account_until_it_is_checked_again() {
     engine.reload(&mut s.store, true).unwrap();
     let id = engine.account_id("perso").unwrap();
     let why = nm_api::reason::OAUTH_REAUTH_NEEDED.with("account", "perso");
-    assert!(engine.set_worker_error(id, Some(why.clone())));
+    let error = WorkerError { why, needs_person: true };
+    assert!(engine.set_worker_error(id, Some(error.clone())));
     // The same verdict again is no change.
-    assert!(!engine.set_worker_error(id, Some(why)));
+    assert!(!engine.set_worker_error(id, Some(error)));
     let view = &engine.account_views(s.store.list_account_rows().unwrap())[0];
     assert_eq!(view.why.as_ref().unwrap()["reason"], "oauth_reauth_needed", "{view:?}");
     assert!(view.error.as_deref().unwrap().contains("account login perso"), "{view:?}");
@@ -415,6 +416,67 @@ fn a_worker_error_shows_in_the_account_until_it_is_checked_again() {
     assert!(engine.account_views(s.store.list_account_rows().unwrap())[0].why.is_none());
     assert!(engine.recheck_accounts().is_empty());
     assert!(!engine.set_worker_error(id, None));
+}
+
+/// A server that refuses the login or locks the account, as the worker
+/// announces it (`AccountError`): `list_accounts` gives it too, so that
+/// the Preferences show it on the account. Before, only the window's bar,
+/// which heard the event, said it: the account's page showed it connected.
+/// Not about the credential, it outlives a check of the accounts, and goes
+/// when the worker connects again.
+#[test]
+fn a_connection_error_shows_in_the_account_until_the_worker_connects() {
+    let mut s = Setup::new();
+    s.accounts(&account("perso", "imap.example.com"));
+    let mut engine = s.engine(stored("perso", "imap.example.com"));
+    engine.reload(&mut s.store, true).unwrap();
+    let id = engine.account_id("perso").unwrap();
+    let why = nm_api::reason::IMAP_FAILED.with("server_text", "Invalid credentials (Failure) (next attempt in 60 min)");
+    assert!(engine.set_worker_error(id, Some(WorkerError { why: why.clone(), needs_person: false })));
+    let view = &engine.account_views(s.store.list_account_rows().unwrap())[0];
+    assert_eq!(view.why.as_ref().unwrap()["reason"], "imap_failed", "{view:?}");
+    assert!(view.error.as_deref().unwrap().contains("Invalid credentials"), "{view:?}");
+
+    // A password saved, the file changed: still the worker's last word.
+    assert!(engine.recheck_accounts().is_empty());
+    s.accounts(&format!("{}display_name = \"Perso\"\n", account("perso", "imap.example.com")));
+    engine.reload(&mut s.store, false).unwrap();
+    assert!(engine.account_views(s.store.list_account_rows().unwrap())[0].why.is_some());
+
+    // The worker connects.
+    assert!(engine.set_worker_error(id, None));
+    assert!(engine.account_views(s.store.list_account_rows().unwrap())[0].why.is_none());
+    assert!(!engine.set_worker_error(id, None));
+}
+
+/// The worker's error of an account made inactive is not given: the
+/// account has no worker any more, and a later activation starts clean.
+#[test]
+fn a_connection_error_goes_with_the_account_made_inactive() {
+    let mut s = Setup::new();
+    s.accounts(&format!("{}{}", account("perso", "h"), account("pro", "h2")));
+    let mut engine = s.engine(stored("perso", "h"));
+    engine.reload(&mut s.store, true).unwrap();
+    let id = engine.account_id("perso").unwrap();
+    let why = nm_api::reason::IMAP_FAILED.with("server_text", "connection refused");
+    engine.set_worker_error(id, Some(WorkerError { why: why.clone(), needs_person: false }));
+
+    s.accounts(&account("pro", "h2"));
+    engine.reload(&mut s.store, false).unwrap();
+    let views = engine.account_views(s.store.list_account_rows().unwrap());
+    let v = views.iter().find(|v| v.id == id).unwrap();
+    assert!(!v.enabled && v.why.is_none(), "{v:?}");
+
+    // Reported late by the stopping worker: ignored.
+    assert!(!engine.set_worker_error(id, Some(WorkerError { why, needs_person: false })));
+    let views = engine.account_views(s.store.list_account_rows().unwrap());
+    assert!(views.iter().find(|v| v.id == id).unwrap().why.is_none());
+
+    // Active again: no error until its new worker says one.
+    s.accounts(&format!("{}{}", account("perso", "h"), account("pro", "h2")));
+    engine.reload(&mut s.store, false).unwrap();
+    let views = engine.account_views(s.store.list_account_rows().unwrap());
+    assert!(views.iter().find(|v| v.id == id).unwrap().why.is_none(), "{views:?}");
 }
 
 #[test]

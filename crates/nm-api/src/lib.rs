@@ -35,6 +35,10 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// from a client asking for 100 000 rows at once.
 pub const DEFAULT_LIMIT: u32 = 50;
 pub const MAX_LIMIT: u32 = 200;
+/// Default page size of `list_attachments` (the Files screen), and the most
+/// it accepts (`fichiers.md`, section 9: 200 by default, 500 at most).
+pub const ATTACHMENT_PAGE_DEFAULT: u32 = 200;
+pub const ATTACHMENT_PAGE_MAX: u32 = 500;
 
 /// Method names, gathered in one place to avoid typos.
 ///
@@ -63,6 +67,11 @@ pub mod method {
     pub const SET_THREAD_SEEN: &str = "set_thread_seen";
     /// Flags or unflags one or several threads.
     pub const SET_THREAD_FLAGGED: &str = "set_thread_flagged";
+    /// Gives a thread a private title shown instead of its subject in the
+    /// lists, or takes it away (`ui.md`, "Titre privé d'une
+    /// conversation"); returns an undo token. Local to the Mac: never
+    /// written in a mail, never sent to the server.
+    pub const RENAME_THREAD: &str = "rename_thread";
     /// Starts the import of an mbox file into an archive account; the work
     /// continues in the background and reports through `ImportProgress` and
     /// `ImportFinished` events.
@@ -81,6 +90,9 @@ pub mod method {
     pub const MESSAGE_RECORD: &str = "message_record";
     /// The file of an attachment, extracted from the raw message on first use.
     pub const GET_ATTACHMENT: &str = "get_attachment";
+    /// A page of the attachments of the current list (the Files screen,
+    /// `fichiers.md`): same perimeter as `list_threads`, one row per file.
+    pub const LIST_ATTACHMENTS: &str = "list_attachments";
     /// The text of an attachment (text, HTML, PDF, DOCX, mail attached),
     /// one page of characters at a time (`mcp.md`, section 8).
     pub const ATTACHMENT_TEXT: &str = "attachment_text";
@@ -149,6 +161,11 @@ pub mod method {
     /// as it is: the mode ⇧⌘T converted a draft to becomes the mode of the
     /// next mails (`ConfigSetComposeFormatParams`, `edition.md`, section 3).
     pub const CONFIG_SET_COMPOSE_FORMAT: &str = "config_set_compose_format";
+    /// Settings > Folders: writes the names and the order of the folders
+    /// and of the screens in `config.toml`, and their keys in `[menu.goto]`
+    /// of `keymap.toml`, the rest of both files kept as it is
+    /// (`FoldersSetParams`, `configuration.md`, "Folder names").
+    pub const FOLDERS_SET: &str = "folders_set";
     /// Changes the display order of the accounts (account picker, sidebar).
     pub const SET_ACCOUNT_ORDER: &str = "set_account_order";
     /// Saves the IMAP password of an account in the Keychain, for the
@@ -200,8 +217,16 @@ pub mod method {
     /// folders, roles, boundary, correspondents, archiving
     /// (`docs/accounts.md`, "Looking first").
     pub const ACTIVATE_ACCOUNT: &str = "activate_account";
+    /// Accepts the recipients of an account's Sent folder without a decision
+    /// yet into the Inbox (`import-initial.md`, section 4): lets the user run
+    /// the correspondents step later if they skipped it at setup or activation.
+    pub const ACCEPT_CORRESPONDENTS: &str = "accept_correspondents";
     /// Renames the key of an account, keeping its data.
     pub const RENAME_ACCOUNT: &str = "rename_account";
+    /// Updates an account's display name, key and/or active state in
+    /// `accounts.toml` (deactivating comments out its IMAP and SMTP sections;
+    /// reactivating uncomments them).
+    pub const UPDATE_ACCOUNT: &str = "update_account";
     /// Deletes an account, its data and its password.
     pub const REMOVE_ACCOUNT: &str = "remove_account";
     /// Runs the garbage collector of the raw store now.
@@ -255,6 +280,21 @@ pub mod method {
     /// The AI assistance (`ia.md`, section 10): on or off, the provider and
     /// whether it is ready, the problems of the prompt files.
     pub const AI_STATUS: &str = "ai_status";
+    /// Writes AI settings in `config.toml` (`[ai]` and the tables of the
+    /// providers), the rest of the file kept as it is (`ConfigSetAiParams`,
+    /// `ia.md`, section 10). Answers `ai_status`.
+    pub const CONFIG_SET_AI: &str = "config_set_ai";
+    /// Saves the API key of an AI provider in the Keychain, or removes it
+    /// (`SetAiKeyParams`, `ia.md`, section 3). The app and the CLI only.
+    /// Answers `ai_status`; the key is never given back.
+    pub const SET_AI_KEY: &str = "set_ai_key";
+    /// The user's prompts folder, ready to open: created when missing, the
+    /// example prompts written in it the first time (`AiPromptsDirResult`, `ia.md`,
+    /// section 4).
+    pub const AI_PROMPTS_DIR: &str = "ai_prompts_dir";
+    /// The models a provider offers, read from it when it can be asked
+    /// (`AiModelsParams`, `ia.md`, section 10).
+    pub const AI_MODELS: &str = "ai_models";
     /// The prompts of one screen's AI menu, in a folder.
     pub const AI_LIST_PROMPTS: &str = "ai_list_prompts";
     /// Starts a run; answers at once with its id, the rest comes by events
@@ -454,11 +494,13 @@ pub mod reason {
         /// An AI agent may not send mail yet.
         AGENT_CANNOT_SEND = "agent_cannot_send": "AI agents cannot send mail yet: the draft is in Drafts, where the user can review and send it from NiceMailer";
         /// An AI agent may not file mail yet.
-        AGENT_CANNOT_FILE = "agent_cannot_file": "AI agents cannot file mail yet (move, mark, flag, tag): ask the user to do it in NiceMailer";
+        AGENT_CANNOT_FILE = "agent_cannot_file": "AI agents cannot file mail yet (move, mark, flag, tag, give a private title): ask the user to do it in NiceMailer";
         /// An AI agent may not unsubscribe: it confirms the mail was read.
         AGENT_CANNOT_UNSUBSCRIBE = "agent_cannot_unsubscribe": "unsubscribing sends a request to an address the sender chose, which confirms the mail was read: only the user can do it, in NiceMailer";
         /// An AI agent may not give a password.
         AGENT_CANNOT_SET_PASSWORD = "agent_cannot_set_password": "passwords are given in NiceMailer only";
+        /// An agent tried to give an API key.
+        AGENT_CANNOT_SET_AI_KEY = "agent_cannot_set_ai_key": "API keys are given in NiceMailer only";
         /// Any other method an AI agent may not call.
         AGENT_NOT_ALLOWED = "agent_not_allowed": "{method} is not available to AI agents";
         /// An AI agent may not change a draft the user wrote.
@@ -494,6 +536,11 @@ pub mod reason {
         /// `config_set_theme` could not write `config.toml`: the file is
         /// refused as it is, or cannot be written.
         CONFIG_NOT_WRITTEN = "config_not_written": "config.toml was not changed: {detail}";
+        /// `folders_set` could not write `config.toml` or `keymap.toml`: a
+        /// file is refused as it is, the change would make it invalid (two
+        /// folders with the same name), or it cannot be written. Neither
+        /// file is changed then, unless the second one could not be written.
+        FOLDERS_NOT_WRITTEN = "folders_not_written": "the folders were not changed: {detail}";
         /// `config_set_compose_format` with a mode the editor does not have.
         COMPOSE_FORMAT_UNKNOWN = "compose_format_unknown": "no mode {format}: text or html";
         /// An empty password given.
@@ -565,6 +612,12 @@ pub mod reason {
         IMAP_UNREACHABLE = "imap_unreachable": "the server could not be reached: {server_text}";
         /// Any other failure of the IMAP server.
         IMAP_FAILED = "imap_failed": "the server failed: {server_text}";
+        /// No login before the end of a pause the server imposed by
+        /// refusing the last ones (`docs/sync.md`, "Pace of the
+        /// connections"): said when the pause outlived a restart of the
+        /// core, which forgot the server's own words. `time`: the next
+        /// attempt, local time of the Mac, `HH:MM`.
+        IMAP_LOGINS_HELD_BACK = "imap_logins_held_back": "logins held back after the server refused them: at most {limit} an hour, next attempt at {time}";
 
         // --- Replying and sending ---
 
@@ -619,6 +672,8 @@ pub mod reason {
 
         /// A tag name empty or over 64 characters.
         TAG_NAME_INVALID = "tag_name_invalid": "a tag name has 1 to 64 characters";
+        /// A private title over 200 characters, or with a line break.
+        THREAD_TITLE_INVALID = "thread_title_invalid": "a private title has at most 200 characters, on one line";
         /// Another tag has that name.
         TAG_EXISTS = "tag_exists": "the tag {tag} exists already";
         /// A group name empty or over 64 characters.
@@ -648,17 +703,36 @@ pub mod reason {
         // --- The AI (`ia.md`); `data.code` keeps the AI error code ---
 
         /// The AI assistance is off.
-        AI_DISABLED = "ai_disabled": "the AI assistance is off: set ai.enabled = true in config.toml";
+        AI_DISABLED = "ai_disabled": "the AI assistance is off: turn it on in Settings > AI, or set ai.enabled = true in config.toml";
         /// No `claude` binary.
-        AI_PROVIDER_MISSING = "ai_provider_missing": "the claude binary was not found; install Claude Code or set ai.claude_path";
+        AI_PROVIDER_MISSING = "ai_provider_missing": "the claude binary was not found; install Claude Code or give its path in Settings > AI (ai.claude.path)";
         /// Claude Code is not signed in.
         AI_NOT_LOGGED_IN = "ai_not_logged_in": "Claude Code is not signed in; run `claude` in a terminal to sign in";
         /// The provider announced tools: nothing was sent.
         AI_PROVIDER_UNSAFE = "ai_provider_unsafe": "the claude binary announced tools ({tools}) and MCP servers ({mcp_servers}); nothing was sent to it";
         /// This provider is not supported yet.
-        AI_PROVIDER_UNSUPPORTED = "ai_provider_unsupported": "the {provider} provider is not available yet: set ai.provider = \"claude-code\" in config.toml";
+        AI_PROVIDER_UNSUPPORTED = "ai_provider_unsupported": "{provider} is not available in this version of NiceMailer yet: choose another provider or access in Settings > AI (nicemailer ai provider set)";
+        /// A provider name that is not one, or one without a key (Ollama).
+        AI_PROVIDER_UNKNOWN = "ai_provider_unknown": "{provider} is not an AI provider that takes an API key";
+        /// Not an API key: empty, or with a space or a control character.
+        AI_KEY_INVALID = "ai_key_invalid": "this is not an API key: {detail}";
+        /// No model chosen for the level a prompt asks for (Ollama and
+        /// OpenAI-compatible servers have no default).
+        AI_MODEL_UNKNOWN = "ai_model_unknown": "no model is chosen for {provider}: choose one in Settings > AI (nicemailer ai model set default <model>)";
         /// The usage limit of the subscription is reached.
-        AI_RATE_LIMITED = "ai_rate_limited": "the usage limit of the Claude subscription is reached";
+        AI_RATE_LIMITED = "ai_rate_limited": "the usage limit of the AI provider is reached";
+        /// No API key saved for the provider in use.
+        AI_KEY_MISSING = "ai_key_missing": "no API key is saved for {provider}: give one in Settings > AI (nicemailer ai key set)";
+        /// The provider refused the key.
+        AI_KEY_REJECTED = "ai_key_rejected": "{provider} refused the API key: check it, or give another one in Settings > AI";
+        /// The provider is overloaded or failing.
+        AI_OVERLOADED = "ai_overloaded": "the AI provider is overloaded or failing, try again later: {provider_text}";
+        /// The provider's server cannot be reached.
+        AI_UNREACHABLE = "ai_unreachable": "the AI provider cannot be reached: {system_text}";
+        /// The provider has no such model (or Ollama has not installed it).
+        AI_MODEL_NOT_FOUND = "ai_model_not_found": "the AI provider has no model {model}: choose another one in Settings > AI";
+        /// The text is longer than the context allowed; nothing was sent.
+        AI_INPUT_TOO_LONG = "ai_input_too_long": "the text is too long for the model (about {tokens} tokens, {limit} at most): nothing was sent";
         /// No answer in time.
         AI_TIMEOUT = "ai_timeout": "the AI did not answer in time";
         /// The answer could not be read.
@@ -1007,9 +1081,13 @@ pub enum Event {
     /// turns into a notification. Not sent for the first synchronization
     /// of a folder, whose every mail would be "new".
     MessageArrived { message_id: i64, folder_id: i64 },
-    /// Progress of a synchronization: `done` of `total` (messages whose
-    /// headers or bodies are fetched). Transient: without sequence number,
-    /// never replayed (`evenements.md`), at most a few per second.
+    /// Progress of a synchronization: `done` of `total` messages, by
+    /// `stage`: `headers` (of the folder `folder_id`), `bodies` (of the
+    /// account, `folder_id` null), or `archiving` (the old mail of the
+    /// Inbox moved to Archive on the server at the initial import, before
+    /// the Inbox is synchronized; `folder_id` null). Transient: without
+    /// sequence number, never replayed (`evenements.md`), at most a few per
+    /// second.
     SyncProgress { account_id: i64, folder_id: Option<i64>, stage: String, done: u64, total: u64 },
     /// The server refused for good a change made in NiceMailer (`kind`:
     /// `move`, `set_flags`): it was undone locally, with the later changes
@@ -1057,6 +1135,10 @@ pub enum Event {
     /// A batch of a run gave targets for these conversations: reload their
     /// suggestions (`ai_suggestions`).
     AiSuggestions { run_id: i64, thread_ids: Vec<i64> },
+    /// An AI setting changed (`config.toml`, by a client or by hand) or an
+    /// API key was saved or removed: read `ai_status` again. The
+    /// Preferences follow it.
+    AiStatusChanged,
 }
 
 // ---------------------------------------------------------------------------
@@ -1198,6 +1280,16 @@ pub struct ThreadFilter {
     /// messages in the folder is to one of them.
     #[serde(default)]
     pub not_to: Vec<String>,
+    /// With one of these (same values as `from`), OR-ed: a message is from
+    /// it or to it (To, Cc). The mails exchanged with a person, both ways
+    /// (`ui.md`, "Avec…"): on the Files screen, the files received from
+    /// them and those sent to them (`fichiers.md`, section 3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<String>,
+    /// With none of these: a thread is left out as soon as one of its
+    /// messages in the folder is from or to one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_with: Vec<String>,
     /// Words anywhere: subject, sender, recipients or body. The widest
     /// search, the one of `/` (full text, every word as a prefix, like
     /// `search`). In this field and the two below, a word written `-word`
@@ -1283,6 +1375,12 @@ pub struct ThreadFilter {
     /// with no overlap and no gap.
     #[serde(default)]
     pub human: Option<bool>,
+    /// Who wrote the latest mail of the conversation (`ui.md`, "Dernier
+    /// mot"): the user (`true`, My last word: the list's arrow) or someone
+    /// else (`false`, Their last word). Every folder counts, drafts and
+    /// the rejected mails aside, as for the arrow (`thread.last_is_mine`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_word_mine: Option<bool>,
     /// Only these conversations, among those the list holds: a client
     /// that knows which conversations changed (`FolderChanged` with
     /// `threads_announced`) reloads them alone, with the scope and the
@@ -1313,6 +1411,149 @@ pub enum ThreadSort {
     /// Latest change by the user (move, flag, read…) to a message of the
     /// thread in the folder: "what did I just do".
     Modified,
+}
+
+/// Params of `list_attachments`, the Files screen (`fichiers.md`,
+/// section 9). The perimeter is exactly that of `list_threads`: exactly one
+/// of `folder_id`, `folder_ids`, `everything`, and the same `filter` type —
+/// the criteria that apply to a message are applied to the message, the
+/// ones that only apply to the conversation to the whole conversation.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListAttachmentsParams {
+    /// The folder to list…
+    #[serde(default)]
+    pub folder_id: Option<i64>,
+    /// …or several folders listed together…
+    #[serde(default)]
+    pub folder_ids: Option<Vec<i64>>,
+    /// …or the virtual folder "Everything" (`EverythingScope`, as in
+    /// `list_threads`).
+    #[serde(default)]
+    pub everything: Option<EverythingScope>,
+    /// Attributes narrowing the list, applied to the message that carries
+    /// each attachment (`fichiers.md`, section 3).
+    #[serde(default)]
+    pub filter: ThreadFilter,
+    /// The `/` filter of the Files screen: part of the file name, without
+    /// case or accents.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Wanted categories, OR-ed (the Type… attribute).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<AttachmentKind>,
+    /// Excluded categories ("hors type").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_kinds: Vec<AttachmentKind>,
+    /// Shows the small images (under 20 Ko) too, hidden by default.
+    #[serde(default)]
+    pub small_images: bool,
+    /// Only the files received, or only those the user sent (the Received /
+    /// Sent attributes, `fichiers.md`, section 2); absent, both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<AttachmentDirection>,
+    /// Sort key. Default: date.
+    #[serde(default)]
+    pub sort: AttachmentSort,
+    /// Ascending (default: descending, newest first for the date).
+    #[serde(default)]
+    pub ascending: bool,
+    /// Opaque cursor returned as `next_cursor` by the previous page. Absent
+    /// for the first page. A cursor is only valid with the `sort` it was
+    /// produced with.
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// The direction of a file on the Files screen (`fichiers.md`, section 3):
+/// received, or sent by the user — a mail of theirs by the rule of the
+/// mail list (one of the mailbox's addresses sent it, or it is in Sent or
+/// Drafts), wherever it is filed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttachmentDirection {
+    Received,
+    Sent,
+}
+
+/// Order of the Files screen's list (`fichiers.md`, section 5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttachmentSort {
+    /// Reception date of the message that carries the file.
+    #[default]
+    Date,
+    /// File name, without case or accents.
+    Name,
+    /// The name the From / To column shows: the sender, or for a file the
+    /// user sent, its first recipient (the contact's name, else the
+    /// address).
+    Sender,
+    /// Decoded size.
+    Size,
+    /// Category (`AttachmentKind`).
+    Kind,
+}
+
+/// One row of the Files screen (`fichiers.md`, sections 4 and 9): with these
+/// fields, the line is displayed, `o` opens its mail and the reading column
+/// fills, without another request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttachmentRow {
+    pub attachment_id: i64,
+    pub message_id: i64,
+    pub thread_id: Option<i64>,
+    pub folder_id: i64,
+    pub account_id: i64,
+    /// Reception date of the message, the sort key of the default order.
+    pub date: i64,
+    /// Name given by the sender; `None` when it gave none.
+    pub filename: Option<String>,
+    pub mime_type: String,
+    pub kind: AttachmentKind,
+    /// Decoded size in bytes.
+    pub size: i64,
+    /// The sender's contact name (`address.name`), else its display name.
+    pub sender_name: Option<String>,
+    pub sender_address: Option<String>,
+    /// The message is the user's (`AttachmentDirection::Sent`): the From /
+    /// To column shows "→" and its first recipient (`fichiers.md`,
+    /// section 4).
+    #[serde(default)]
+    pub sent: bool,
+    /// The first recipient of a sent message (To before Cc): the contact's
+    /// name, else nothing, and the address. Only when `sent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_address: Option<String>,
+    /// The subject of the message that carries the file.
+    pub subject: String,
+    /// The private title of its thread, shown instead of `subject` in the
+    /// Subject column (`ui.md`, "Titre privé d'une conversation").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_subject: Option<String>,
+    /// The deep-link key of the message (`nicemailer://m/<key>`), when it
+    /// has one.
+    pub link_key: Option<i64>,
+}
+
+/// Result of `list_attachments`: a page of rows, the cursor of the next one,
+/// and, with the first page, how many small images the scope holds hidden
+/// (counted up to 1 000, `fichiers.md`, section 3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentPage {
+    pub items: Vec<AttachmentRow>,
+    /// Cursor to pass to get the next page; `None` on the last page.
+    pub next_cursor: Option<String>,
+    /// Small images left out by the default, counted up to 1 000. Only on
+    /// the first page (no `cursor`): the next ones have the same scope and
+    /// filters, so the same count, and leave the field out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_small_images: Option<u32>,
+    pub as_of: Position,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1666,6 +1907,36 @@ pub struct SetThreadFlaggedParams {
     pub flagged: bool,
 }
 
+/// Parameters of `rename_thread`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenameThreadParams {
+    pub thread_id: i64,
+    /// The private title. `None`, or a text empty once trimmed, takes the
+    /// title away: the lists show the subject again.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+/// Most characters of a private title (`ui.md`, "Titre privé d'une
+/// conversation"): a list line, not a note.
+pub const THREAD_TITLE_MAX_CHARS: usize = 200;
+
+/// The private title to store for the text the user typed: trimmed,
+/// `None` when nothing is left (the title is taken away), `Err` when it is
+/// longer than [`THREAD_TITLE_MAX_CHARS`] or holds a line break (a list
+/// line has one line; a pasted paragraph is refused rather than joined).
+///
+/// One definition for the core and its tests; the app applies the same
+/// rule before sending, to say why rather than wait for the refusal.
+pub fn thread_title(text: &str) -> Result<Option<String>, Why> {
+    let t = text.trim();
+    if t.chars().any(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')) || t.chars().count() > THREAD_TITLE_MAX_CHARS {
+        return Err(reason::THREAD_TITLE_INVALID.into());
+    }
+    Ok((!t.is_empty()).then(|| t.to_string()))
+}
+
 /// The threads of a command: `thread_id` or `thread_ids`, exactly one.
 /// `None` when both or neither are given.
 pub fn thread_list(one: Option<i64>, several: Option<Vec<i64>>) -> Option<Vec<i64>> {
@@ -1705,6 +1976,15 @@ pub struct FolderView {
     /// `"imap"`, or `"archive"` for an account created by an mbox import,
     /// which never has a server.
     pub account_kind: String,
+    /// A folder of an IMAP account not synchronized completely yet
+    /// (`folder.date_last_sync` empty): an account just added, an Inbox
+    /// waiting for the archiving of its old mail, a folder fetched again
+    /// after its `UIDVALIDITY` changed. A client says so rather than "No
+    /// mail" while its list is empty (`docs/sync.md`, "Progress").
+    /// Rust note: `#[serde(default)]` reads a missing key as `false`, so a
+    /// client built against an older core still decodes the answer.
+    #[serde(default)]
+    pub first_sync_pending: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1719,7 +1999,15 @@ pub struct FolderList {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThreadSummary {
     pub id: i64,
+    /// The subject of the thread's first mail, as it was written. Always
+    /// this one, even when the user gave the thread a private title.
     pub subject: String,
+    /// The private title the user gave the thread (`rename_thread`), shown
+    /// instead of `subject` in the lists; `None` without one. It is the
+    /// user's alone: a client never writes it in a mail (reply, forward,
+    /// evidence PDF), which take `subject` or the mail's own.
+    #[serde(default)]
+    pub custom_subject: Option<String>,
     /// Names of the senders of the thread's messages, from oldest to
     /// newest, without duplicates. Like the counters, without the mails of
     /// Deleted, Junk and Banned unless the thread has only such mails.
@@ -1882,6 +2170,13 @@ pub struct MessageView {
     /// ([`deep_link::url`], `docs/deep-links.md`).
     #[serde(default)]
     pub link: String,
+    /// Who the sender's address is: a person or a robot, the user's choice
+    /// when they made one (`set_sender_kind`), else the core's verdict
+    /// (`expediteurs.md`, section 6), as the contacts screen shows it.
+    /// `None` before any mail of the address was counted. The reader shows
+    /// it as an icon at the end of the sender's line (`ui.md`, "Expéditeur").
+    #[serde(default)]
+    pub from_kind: Option<SenderKind>,
 }
 
 /// A link of a message (`MessageView.links`).
@@ -1930,12 +2225,283 @@ pub struct AttachmentView {
     pub mime_type: String,
     /// Decoded size in bytes.
     pub size: i64,
+    /// The category of the file, computed by the core when the body arrives
+    /// (`AttachmentKind::of`): the single source for the Files screen's
+    /// Type column and filter, and for the icon of the tiles
+    /// (`fichiers.md`, section 4). Read as `AttachmentKind::File` when an
+    /// older core does not send it.
+    #[serde(default)]
+    pub kind: AttachmentKind,
     /// Whether the core can read its text, for the AI to summarize it
     /// (`ia.md`, section 5, `attachment.text`): text, HTML, PDF, DOCX, a
     /// mail attached. Not whether it holds any: a scanned PDF has none,
     /// which reading it says.
     #[serde(default)]
     pub readable: bool,
+    /// Whether it is a small image: an image under 20 kB, a logo or a
+    /// signature icon rather than a photo (`fichiers.md`, section 3). The
+    /// Files screen hides them; the reader shows no preview of them
+    /// (`ui.md`, "Pièces jointes"). Computed by the core, so the app never
+    /// keeps a threshold of its own that could drift from the core's
+    /// (`SMALL_IMAGE_BYTES`). False when an older core does not send it.
+    #[serde(default)]
+    pub small: bool,
+}
+
+/// The category of an attachment, for the Files screen's Type column and
+/// Type… filter (`fichiers.md`, sections 4 and 9). Computed once, when the
+/// body is ingested, from the MIME type and the name the sender gave (the
+/// extension first, as the Finder does: Office files often arrive as
+/// `application/octet-stream`), and stored in the `attachment` table, so a
+/// paginated query filters on a column rather than on a function.
+///
+/// The app keeps only the mapping from a category to its SF Symbol and its
+/// localized name.
+///
+/// Rust note: `#[serde(rename_all = "lowercase")]` maps the variants to the
+/// JSON strings `"image"`, `"pdf"`, …; `#[default]` marks the value of
+/// `Default::default()`, read back when an older core omits the field.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttachmentKind {
+    Image,
+    Pdf,
+    /// A text: plain text, HTML, or a word-processor document.
+    Text,
+    Spreadsheet,
+    Presentation,
+    Archive,
+    Audio,
+    Video,
+    Code,
+    /// An agenda file (`.ics`, `text/calendar`).
+    Calendar,
+    /// A contact card (`.vcf`, `text/vcard`).
+    Contact,
+    /// An attached mail (`.eml`, `message/rfc822`).
+    Mail,
+    /// Anything else.
+    #[default]
+    File,
+}
+
+impl AttachmentKind {
+    /// The category of a file, from its MIME type and the name the sender
+    /// gave it. The extension wins, as in the Finder: senders often send
+    /// Office files as `application/octet-stream` (`fichiers.md`,
+    /// section 4, "Une seule source pour la catégorie"; the cases tested
+    /// were those of the app's `AttachmentDisplayTests`, moved here).
+    pub fn of(mime_type: &str, filename: Option<&str>) -> AttachmentKind {
+        let mime = mime_type.to_lowercase();
+        // The extension is what follows the last '.', when the name has one
+        // that is not its last character ("archive.tar.gz" → "gz",
+        // "noext." → none).
+        let ext = filename
+            .and_then(|n| n.rsplit_once('.'))
+            .filter(|(_, e)| !e.is_empty())
+            .map(|(_, e)| e.to_lowercase())
+            .unwrap_or_default();
+        // Every category has its extensions: a file sent as
+        // `application/octet-stream` (Office files, photos from some phones)
+        // is then still found by the Type… filter (`docs/files-screen.md`
+        // lists them). A change here needs a schema version that computes
+        // the stored column again, as version 21 does (`migrations.rs`).
+        match ext.as_str() {
+            "pdf" => return AttachmentKind::Pdf,
+            "ics" => return AttachmentKind::Calendar,
+            "vcf" => return AttachmentKind::Contact,
+            "eml" => return AttachmentKind::Mail,
+            "jpg" | "jpeg" | "png" | "gif" | "heic" | "heif" | "webp" | "tif" | "tiff" | "bmp" | "svg" | "ico" => {
+                return AttachmentKind::Image;
+            }
+            // A word-processor document is a text, as its MIME type says
+            // below; an HTML file too: attached to a mail, it is a page to
+            // read (a receipt, a saved article), not source code.
+            "txt" | "md" | "rtf" | "doc" | "docx" | "docm" | "odt" | "pages" | "html" | "htm" => {
+                return AttachmentKind::Text;
+            }
+            "xls" | "xlsx" | "xlsm" | "numbers" | "csv" | "tsv" | "ods" => return AttachmentKind::Spreadsheet,
+            "ppt" | "pptx" | "pptm" | "pps" | "ppsx" | "key" | "odp" => return AttachmentKind::Presentation,
+            "zip" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "7z" | "rar" | "tar" | "sit" | "dmg" => return AttachmentKind::Archive,
+            "mp3" | "m4a" | "aac" | "wav" | "aif" | "aiff" | "flac" | "ogg" | "opus" => return AttachmentKind::Audio,
+            "mp4" | "m4v" | "mov" | "avi" | "mkv" | "webm" => return AttachmentKind::Video,
+            "swift" | "rs" | "py" | "js" | "ts" | "json" | "xml" | "yaml" | "yml" | "toml" | "sh" | "css" | "c"
+            | "h" | "cpp" | "java" | "go" | "rb" | "php" | "sql" => return AttachmentKind::Code,
+            _ => {}
+        }
+        match mime.as_str() {
+            "application/pdf" => AttachmentKind::Pdf,
+            "text/calendar" => AttachmentKind::Calendar,
+            "text/vcard" | "text/x-vcard" => AttachmentKind::Contact,
+            "message/rfc822" => AttachmentKind::Mail,
+            "application/zip" | "application/x-zip-compressed" | "application/gzip" | "application/x-gzip"
+            | "application/x-bzip2" | "application/x-xz" | "application/zstd" | "application/x-tar"
+            | "application/x-7z-compressed" | "application/vnd.rar" | "application/x-rar-compressed" => {
+                AttachmentKind::Archive
+            }
+            // The same files as the extensions of `Code` above: checked
+            // before `text/*`, which would make `text/xml` a text.
+            "application/json" | "application/xml" | "text/xml" | "application/javascript" | "text/javascript"
+            | "text/css" | "application/x-sh" | "application/sql" => AttachmentKind::Code,
+            _ => {
+                if mime.contains("spreadsheet") || mime.contains("excel") {
+                    AttachmentKind::Spreadsheet
+                } else if mime.contains("presentation") || mime.contains("powerpoint") {
+                    AttachmentKind::Presentation
+                } else if mime.contains("wordprocessing")
+                    || mime.contains("msword")
+                    || mime.contains("ms-word")
+                    || mime.contains("opendocument.text")
+                {
+                    AttachmentKind::Text
+                } else if let Some(top) = mime.split('/').next() {
+                    match top {
+                        "image" => AttachmentKind::Image,
+                        "audio" => AttachmentKind::Audio,
+                        "video" => AttachmentKind::Video,
+                        "text" => AttachmentKind::Text,
+                        _ => AttachmentKind::File,
+                    }
+                } else {
+                    AttachmentKind::File
+                }
+            }
+        }
+    }
+
+    /// The string form stored in the `attachment.kind` column and sent in
+    /// JSON (`"pdf"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AttachmentKind::Image => "image",
+            AttachmentKind::Pdf => "pdf",
+            AttachmentKind::Text => "text",
+            AttachmentKind::Spreadsheet => "spreadsheet",
+            AttachmentKind::Presentation => "presentation",
+            AttachmentKind::Archive => "archive",
+            AttachmentKind::Audio => "audio",
+            AttachmentKind::Video => "video",
+            AttachmentKind::Code => "code",
+            AttachmentKind::Calendar => "calendar",
+            AttachmentKind::Contact => "contact",
+            AttachmentKind::Mail => "mail",
+            AttachmentKind::File => "file",
+        }
+    }
+
+    /// Reads a stored category back. Unknown (a newer core): `File`.
+    pub fn parse(s: &str) -> AttachmentKind {
+        match s {
+            "image" => AttachmentKind::Image,
+            "pdf" => AttachmentKind::Pdf,
+            "text" => AttachmentKind::Text,
+            "spreadsheet" => AttachmentKind::Spreadsheet,
+            "presentation" => AttachmentKind::Presentation,
+            "archive" => AttachmentKind::Archive,
+            "audio" => AttachmentKind::Audio,
+            "video" => AttachmentKind::Video,
+            "code" => AttachmentKind::Code,
+            "calendar" => AttachmentKind::Calendar,
+            "contact" => AttachmentKind::Contact,
+            "mail" => AttachmentKind::Mail,
+            _ => AttachmentKind::File,
+        }
+    }
+
+    /// Every category, in the order of the Files screen's Type… selector.
+    pub const ALL: [AttachmentKind; 13] = [
+        AttachmentKind::Image,
+        AttachmentKind::Pdf,
+        AttachmentKind::Text,
+        AttachmentKind::Spreadsheet,
+        AttachmentKind::Presentation,
+        AttachmentKind::Archive,
+        AttachmentKind::Audio,
+        AttachmentKind::Video,
+        AttachmentKind::Code,
+        AttachmentKind::Calendar,
+        AttachmentKind::Contact,
+        AttachmentKind::Mail,
+        AttachmentKind::File,
+    ];
+}
+
+/// A file name normalized for the Files screen's `/` filter and name sort
+/// (`fichiers.md`, sections 2 and 5): lowercase, accents removed, so that
+/// "Dévis" matches "devis". Stored in `attachment.name_norm` at ingestion,
+/// so the paginated query filters and sorts on a column. Kept short: a
+/// filter word is matched inside it with `LIKE '%…%'`.
+///
+/// The accents of the Latin-1 and Latin Extended-A blocks are folded by
+/// hand: the app's languages are the Latin ones, and pulling a full Unicode
+/// decomposition for this one comparison would cost more than it saves.
+///
+/// A name can also carry its accents decomposed (Unicode NFD): the base
+/// letter, then a combining accent (U+0300 to U+036F) — "signé" as `e` and
+/// U+0301. The Finder of macOS writes the names of files that way, and a
+/// Mac mail client sends them as they are. Those combining accents are
+/// dropped, so both forms fold to the same text: a regression, the NFD
+/// "signé" folded to "signe" plus the accent, and neither `/signe` nor a
+/// typed `/signé` (precomposed) found it.
+pub fn fold_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    // Lowercase first, then fold the accents: the table below holds the
+    // lowercase letters only. A regression: folded before lowercasing, an
+    // uppercase "É" became "é" and kept its accent ("SIGNÉ" was not
+    // "signe"). `to_lowercase` yields an iterator: 'İ' (Turkish) gives "i"
+    // and a combining dot, which the next test drops.
+    for c in name.chars().flat_map(char::to_lowercase) {
+        // The combining diacritical marks: the accent of a decomposed
+        // letter, whose base letter is already written.
+        if ('\u{0300}'..='\u{036F}').contains(&c) {
+            continue;
+        }
+        out.push(match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+            'ç' | 'ć' | 'č' | 'ĉ' | 'ċ' => 'c',
+            'ď' | 'đ' | 'ð' => 'd',
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+            'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+            'ĥ' | 'ħ' => 'h',
+            'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
+            'ĵ' => 'j',
+            'ķ' => 'k',
+            'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => 'l',
+            'ñ' | 'ń' | 'ņ' | 'ň' | 'ŋ' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
+            'ŕ' | 'ŗ' | 'ř' => 'r',
+            'ś' | 'ŝ' | 'ş' | 'š' => 's',
+            'ţ' | 'ť' | 'ŧ' => 't',
+            'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+            'ŵ' => 'w',
+            'ý' | 'ÿ' | 'ŷ' => 'y',
+            'ź' | 'ż' | 'ž' => 'z',
+            'ß' => 's',
+            'æ' => 'a',
+            'œ' => 'o',
+            'þ' => 't',
+            _ => c,
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod fold_name_tests {
+    use super::fold_name;
+
+    #[test]
+    fn precomposed_and_decomposed_accents_fold_alike() {
+        // "signé": precomposed (U+00E9), then decomposed (e, U+0301).
+        assert_eq!(fold_name("Sign\u{e9}"), "signe");
+        assert_eq!(fold_name("Sign\u{65}\u{301}"), "signe");
+        assert_eq!(fold_name("E\u{301}LODIE"), "elodie");
+        // Uppercase accented letters fold too, precomposed or not.
+        assert_eq!(fold_name("SIGN\u{c9} ÉLODIE Ç"), "signe elodie c");
+        assert_eq!(fold_name("Dévis ß"), "devis s");
+        // Characters outside the combining block stay.
+        assert_eq!(fold_name("a\u{2019}b"), "a\u{2019}b");
+    }
 }
 
 /// A piece of a message's text (`MessageView.segments`).
@@ -1962,6 +2528,10 @@ pub struct SegmentView {
 pub struct ThreadView {
     pub id: i64,
     pub subject: String,
+    /// The private title of the thread (`ThreadSummary::custom_subject`):
+    /// the reader shows it small above the subject, which stays the mail's.
+    #[serde(default)]
+    pub custom_subject: Option<String>,
     /// Every message of the thread, across all folders, sorted by date.
     pub messages: Vec<MessageView>,
     /// Names of the thread's tags, sorted: shown in the header (`ui.md`,
@@ -1974,7 +2544,58 @@ pub struct ThreadView {
     /// Groups of that person, in display order, shown in the header.
     #[serde(default)]
     pub correspondent_groups: Vec<String>,
+    /// The conversations of the other accounts that this one continues, or
+    /// that continue it (`RelatedThread`; `ui.md`, "Conversation suivie
+    /// dans un autre compte"), earlier ones first. Empty in the usual case.
+    #[serde(default)]
+    pub related: Vec<RelatedThread>,
     pub as_of: Position,
+}
+
+/// Where a related conversation stands against the open one: it started
+/// before it (`Earlier`: the beginning of the exchange, in the old account)
+/// or after it (`Later`: its continuation).
+///
+/// Rust note: `rename_all = "snake_case"` writes the variants `"earlier"`
+/// and `"later"` in JSON, the form every other value of the contract has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelatedPosition {
+    Earlier,
+    Later,
+}
+
+/// A conversation of another account linked to the open one by the same
+/// rules as the threading (`modele de donnees.md`, `thread`): one of its
+/// messages has the `Message-ID` of a message of the open conversation, or
+/// one cited there, or cites one of them. Threading never joins two
+/// accounts ("Une conversation par compte"), so an exchange that moved from
+/// one account to another (a new address, an old mailbox kept as an mbox
+/// archive) is two conversations: this entry lets the reader go from one
+/// to the other (`docs/thread-display.md`, "Conversation continued in
+/// another account").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RelatedThread {
+    pub thread_id: i64,
+    pub account_id: i64,
+    /// The account's name (`account.config_key`), as the folder list shows it.
+    pub account_name: String,
+    pub subject: String,
+    #[serde(default)]
+    pub custom_subject: Option<String>,
+    /// Its messages, as the list counts them (`thread.message_count`:
+    /// without those in Deleted, Junk and Banned).
+    pub message_count: i64,
+    /// Reception dates of its first and latest messages, Unix seconds.
+    pub date_first: i64,
+    pub date_last: i64,
+    pub position: RelatedPosition,
+    /// The message to open, and the folder to show the conversation in:
+    /// its latest received message outside the bins, and outside Sent and
+    /// Drafts when it has another, as a deep link chooses
+    /// (`Store::locate_link`).
+    pub message_id: i64,
+    pub folder_id: i64,
 }
 
 /// One search result. Results are messages, not threads.
@@ -1985,6 +2606,10 @@ pub struct SearchHit {
     pub folder_id: i64,
     pub folder_role: Option<FolderRole>,
     pub subject: String,
+    /// The private title of the message's thread, if it has one: a hit may
+    /// have been found by it (`search`).
+    #[serde(default)]
+    pub custom_subject: Option<String>,
     pub from_name: Option<String>,
     pub from_addr: Option<String>,
     pub date_received: i64,
@@ -2093,6 +2718,12 @@ pub struct UpdateDraftParams {
     /// switches mode (`⇧⌘T`).
     #[serde(default)]
     pub body_format: Option<String>,
+    /// Where to file the conversation after sending, chosen on the line
+    /// "Filing" of the reply before sending (`reponse.md`, section 8):
+    /// saved in the draft as `send_draft`'s `after_send` is, and applied
+    /// by the next send. Absent: unchanged.
+    #[serde(default)]
+    pub after_send: Option<AfterSend>,
 }
 
 /// The address a draft is sent from, and the account it belongs to.
@@ -2899,6 +3530,17 @@ pub struct AccountView {
     /// second. `None` for an archive, or an account no longer in the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<String>,
+    /// Whether the account has a table in `accounts.toml` (active, or inactive
+    /// with its IMAP and SMTP sections commented out): such an account can be
+    /// edited (display name, key, active state) via `update_account`.
+    #[serde(default)]
+    pub in_config: bool,
+    /// Whether the recipients of this account's Sent folder have already been
+    /// accepted into the Inbox (initial setup, activation, mbox import, or
+    /// `accept_correspondents`). Settings only shows the one-time button while
+    /// this is `false`.
+    #[serde(default)]
+    pub correspondents_accepted: bool,
 }
 
 /// Params of `set_password`. The password is never logged nor stored
@@ -3062,8 +3704,6 @@ pub struct ThemeView {
 pub struct ThemeWindow {
     /// `status_bar` or `toolbar`.
     pub bar_type: String,
-    /// `top`, `bottom` or `hidden`.
-    pub status_bar_position: String,
     /// `shown`, `hidden` or `merged`.
     pub title_bar: String,
     pub key_hints: bool,
@@ -3198,6 +3838,38 @@ pub struct ConfigSetThemeParams {
     pub name: String,
 }
 
+/// Parameters of `folders_set` (`configuration.md`, "Folder names" and
+/// "Folder order"; `keymap.md`, "Folder keys"). What is left out is not
+/// changed; Settings > Folders sends its whole state at each change, and
+/// the core writes only what differs from the files.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FoldersSetParams {
+    /// The name of each folder, virtual folder or screen, by id (`waiting`,
+    /// `all_mail`, `history`); `null`, an empty name or the English name
+    /// go back to the English name.
+    #[serde(default)]
+    pub names: BTreeMap<String, Option<String>>,
+    /// The key of each folder or screen in the menu `;`, by id: one
+    /// character, without ctrl, alt or cmd; `null` or the default key go
+    /// back to the default key. The menu `m` and Quarantine follow.
+    #[serde(default)]
+    pub keys: BTreeMap<String, Option<String>>,
+    /// The order of the folders, `"|"` between blocks.
+    #[serde(default)]
+    pub folders: Option<Vec<String>>,
+    /// The order of the screens, `"|"` between blocks.
+    #[serde(default)]
+    pub screens: Option<Vec<String>>,
+}
+
+/// Result of `folders_set`: which files changed. The changes arrive as
+/// usual, `ConfigChanged` and `KeymapChanged`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FoldersSetResult {
+    pub config_written: bool,
+    pub keymap_written: bool,
+}
+
 /// Parameters of `config_set_compose_format`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigSetComposeFormatParams {
@@ -3257,14 +3929,31 @@ pub struct ConfigStatus {
     pub unsubscribe: UnsubscribeConfig,
     /// `[folder_names]`: the name the app shows for each folder of the
     /// workflow, by role id (`inbox`, `waiting`…), and for the virtual
-    /// folders of the app (`work`, `all_mail`, `everything`): always these
-    /// 15, English unless the file names it (`configuration.md`, "Noms des
-    /// dossiers"). For display only: `FolderView.name`, the CLI and the MCP
-    /// agent keep the English names. Empty from an older core: the client
-    /// then shows its own English names.
+    /// folders of the app (`work`, `all_mail`, `everything`), and for the
+    /// screens of the menu `;` (`contacts`, `tags`, `groups`, `files`,
+    /// `history`): always these 20, English unless the file names it
+    /// (`configuration.md`, "Folder names"). For display only:
+    /// `FolderView.name`, the CLI and the MCP agent keep the English names.
+    /// Empty from an older core: the client then shows its own names.
     #[serde(default)]
     pub folder_names: BTreeMap<String, String>,
+    /// `[folder_order]`: the order of the folders and of the screens, with
+    /// `"|"` for a gap between two blocks, every id present once
+    /// (`configuration.md`, "Folder order"). Absent from an older core: the
+    /// client keeps its own order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_order: Option<FolderOrderConfig>,
     pub as_of: Position,
+}
+
+/// `[folder_order]` of `config.toml` (`configuration.md`, "Folder order"),
+/// as `config_status` sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderOrderConfig {
+    /// The 12 roles and the 3 virtual folders, with `"|"` between blocks.
+    pub folders: Vec<String>,
+    /// The 5 screens, with `"|"` between blocks.
+    pub screens: Vec<String>,
 }
 
 /// The settings of `[mcp]` of `config.toml` (`mcp.md`, section 11): the
@@ -3311,6 +4000,13 @@ pub struct UiConfig {
     /// `ui.status_bar_text_size`: the text size of the status bar.
     #[serde(default)]
     pub status_bar_text_size: Option<u64>,
+    /// `ui.export_directory`: where the files the user asks to save are
+    /// written (attachments of the Files screen and of the Save menu, a mail
+    /// exported as .eml, text, Markdown or PDF), as written in the file —
+    /// `~/Downloads` by default, `~` means the home. `None` when absent, for
+    /// a client reading an older core: it keeps its own default.
+    #[serde(default)]
+    pub export_directory: Option<String>,
 }
 
 /// `[unsubscribe]` of `config.toml`, sent with `config_status`: the app
@@ -4062,6 +4758,52 @@ pub struct AddAccountResult {
     pub archive_queued: bool,
 }
 
+/// Params of `accept_correspondents`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcceptCorrespondentsParams {
+    /// Key of the account in `accounts.toml` (or archive account key).
+    pub account: String,
+}
+
+/// What `accept_correspondents` did (`import-initial.md`, section 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptCorrespondentsResult {
+    /// Correspondents that newly got the decision `inbox` (addresses without
+    /// a prior decision or tombstone).
+    pub correspondents: u64,
+    /// Distinct recipients found in the account's Sent folder, excluding the
+    /// account's own addresses.
+    pub total: u64,
+}
+
+/// Params of `update_account`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateAccountParams {
+    /// Current key of the account in `accounts.toml`.
+    pub account: String,
+    /// New display name shown in "From": `Some("")` removes `display_name`,
+    /// `None` leaves it unchanged.
+    #[serde(default)]
+    pub display_name: Option<String>,
+    /// New key in `accounts.toml`; `None` or equal to `account` leaves it unchanged.
+    #[serde(default)]
+    pub new_key: Option<String>,
+    /// `Some(true)` activates the account (uncomments IMAP and SMTP sections),
+    /// `Some(false)` deactivates it (comments out IMAP and SMTP sections),
+    /// `None` leaves the state unchanged.
+    #[serde(default)]
+    pub active: Option<bool>,
+}
+
+/// What `update_account` left in place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateAccountResult {
+    /// Account key after the update (equals `new_key` if renamed).
+    pub key: String,
+    /// Resulting active state (`true` if active in `accounts.toml`, `false` if inactive).
+    pub active: bool,
+}
+
 /// Params of `discover_account`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoverAccountParams {
@@ -4245,31 +4987,186 @@ pub struct RawGcResult {
 /// Params of `ai_status`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AiStatusParams {
-    /// Asks the provider itself (about 0.3 s for the `claude` binary, no
-    /// call to the model): its version and the subscription.
+    /// Tests the active provider (no call to a model): asks the `claude`
+    /// binary its version and subscription, checks an API key and configured
+    /// models against the provider's model list, or checks Ollama's version
+    /// and installed models.
     #[serde(default)]
     pub check: bool,
 }
 
-/// Result of `ai_status`.
+/// Result of `ai_status`, and of `config_set_ai`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AiStatusResult {
     /// `ai.enabled`.
     pub enabled: bool,
-    /// `claude-code` or `anthropic-api`.
+    /// The provider in use: `claude`, `openai`, `gemini`, `mistral`,
+    /// `ollama`, `openai-compatible` (`ia.md`, section 3).
     pub provider: String,
+    /// Its access, `cli` or `api`; absent for a provider without the choice.
+    #[serde(default)]
+    pub access: Option<String>,
+    /// The route of the provider and its access, as the history records it
+    /// (`claude-code`, `anthropic-api`, `ollama`…).
+    #[serde(default)]
+    pub route: String,
+    /// The model of the level `default`; empty when none is chosen.
     pub model: String,
+    /// The model of each level, for the provider in use.
+    #[serde(default)]
+    pub models: AiModelsView,
     /// Whether a run can start now; `reason` says why not.
     pub ready: bool,
     pub reason: Option<String>,
+    /// The error code of `reason` when it is one (`ai_provider_missing`,
+    /// `ai_model_unknown`…), for a client to choose what to show.
+    #[serde(default)]
+    pub reason_code: Option<String>,
+    /// The reason of `reason` and its values (`Why::data`), for a client to
+    /// say it in the user's language.
+    #[serde(default)]
+    pub reason_why: Option<Value>,
     /// With `check`: the provider's version and the account's subscription
     /// ("Claude Pro").
     pub version: Option<String>,
     pub subscription: Option<String>,
+    /// What does not stop a run but deserves a word: an address in clear
+    /// text to another machine, a prompt's `model` ignored by a provider
+    /// other than Claude.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    /// Every provider, in the order of the Preferences, with its settings.
+    #[serde(default)]
+    pub providers: Vec<AiProviderView>,
+    /// The user's prompts folder, for "Open the prompts folder".
+    #[serde(default)]
+    pub prompts_dir: String,
     /// The prompt files refused, and their warnings, as "file, line N,
     /// key: message".
     pub prompt_problems: Vec<String>,
     pub prompt_warnings: Vec<String>,
+}
+
+/// The model of each level (`ia.md`, section 3, "Modèle").
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AiModelsView {
+    pub fast: Option<String>,
+    pub default: Option<String>,
+    /// The most capable model, for the prompts that ask for it.
+    #[serde(default)]
+    pub high: Option<String>,
+}
+
+/// A provider in `ai_status`: what the Preferences show for it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AiProviderView {
+    /// `claude`, `openai`…
+    pub id: String,
+    /// The accesses it offers, each with its route and whether this version
+    /// runs it; empty for a provider reached at an address.
+    pub accesses: Vec<AiAccessView>,
+    /// The access chosen.
+    pub access: Option<String>,
+    /// Whether this version runs the route of the access chosen.
+    pub available: bool,
+    /// Whether it could be used as it is set, were it chosen: its route
+    /// runs, its key is saved (or its binary found, its address given), a
+    /// model is chosen. What the Settings mark in the list of providers.
+    #[serde(default)]
+    pub configured: bool,
+    /// Access `cli`: the binary written in the file, absent when searched.
+    pub path: Option<String>,
+    /// Ollama, OpenAI-compatible: the server's address.
+    pub url: Option<String>,
+    /// OpenAI-compatible: the name the user gave it.
+    pub name: Option<String>,
+    /// Ollama: the largest context asked for, in tokens.
+    pub context: Option<u64>,
+    /// The models chosen, and those of the provider by default.
+    pub models: AiModelsView,
+    pub default_models: AiModelsView,
+    /// Whether an API key is saved for it in the Keychain, and its last
+    /// four characters; the key itself is never given to a client.
+    pub key_saved: bool,
+    pub key_hint: Option<String>,
+}
+
+/// An access of a provider: `cli` or `api`, its route, and whether this
+/// version runs it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AiAccessView {
+    pub access: String,
+    pub route: String,
+    pub available: bool,
+}
+
+/// Params of `config_set_ai`: the AI settings to write.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigSetAiParams {
+    pub changes: Vec<AiSettingChange>,
+}
+
+/// Result of `ai_prompts_dir`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AiPromptsDirResult {
+    /// The folder, next to `config.toml`.
+    pub path: String,
+    /// Whether the example prompts were written in it now: the first time
+    /// it is prepared, whatever it held.
+    pub examples: bool,
+}
+
+/// Params of `ai_models`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiModelsParams {
+    /// `claude`, `openai`, `gemini`, `mistral`, `ollama`, `openai-compatible`.
+    pub provider: String,
+}
+
+/// Result of `ai_models`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AiModelsResult {
+    pub models: Vec<AiModelView>,
+    /// `true`: the provider could not be asked (no key, a CLI, a route not
+    /// run yet): these are its models by default.
+    pub defaults: bool,
+}
+
+/// A model of `ai_models`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AiModelView {
+    pub id: String,
+    /// The name it shows, when the provider gives one.
+    pub name: Option<String>,
+}
+
+/// Params of `set_ai_key`.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SetAiKeyParams {
+    /// `claude`, `openai`, `gemini`, `mistral`, `openai-compatible`.
+    pub provider: String,
+    /// The key; `null` removes it.
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+/// Rust note: written by hand, so that printing the params never shows the
+/// key (as `SetPasswordParams`).
+impl std::fmt::Debug for SetAiKeyParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetAiKeyParams").field("provider", &self.provider).field("key", &self.key.as_ref().map(|_| "***")).finish()
+    }
+}
+
+/// One AI setting: its key under `[ai]` (`enabled`, `provider`,
+/// `claude.access`, `ollama.url`, `ollama.models.fast`…) and its value, a
+/// boolean, a number or a string; `null` goes back to the default, which
+/// removes the key from the file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiSettingChange {
+    pub key: String,
+    #[serde(default)]
+    pub value: Value,
 }
 
 /// Params of `ai_list_prompts`.
@@ -4653,5 +5550,121 @@ mod reason_tests {
         assert_eq!(e.message, "the database is being upgraded (version 9 to 13)");
         assert_eq!(e.reason(), Some("migration"));
         assert_eq!(e.code, error_code::MAINTENANCE);
+    }
+}
+
+#[cfg(test)]
+mod attachment_kind_tests {
+    use super::AttachmentKind;
+
+    /// The cases of the app's `AttachmentDisplayTests`, moved here with the
+    /// category (`fichiers.md`, section 4, "Une seule source pour la
+    /// catégorie"): the extension first, as the Finder does, then the MIME
+    /// type.
+    #[test]
+    fn the_category_comes_from_the_extension_then_the_mime_type() {
+        let of = AttachmentKind::of;
+        // By extension, whatever the MIME type (Office files often arrive
+        // as octet-stream).
+        assert_eq!(of("application/octet-stream", Some("budget.XLSX")), AttachmentKind::Spreadsheet);
+        assert_eq!(of("application/octet-stream", Some("slides.pptx")), AttachmentKind::Presentation);
+        assert_eq!(of("application/octet-stream", Some("script.sh")), AttachmentKind::Code);
+        assert_eq!(of("application/pdf", Some("devis.pdf")), AttachmentKind::Pdf);
+        assert_eq!(of("image/png", Some("logo.png")), AttachmentKind::Image);
+        assert_eq!(of("application/octet-stream", Some("invite.ics")), AttachmentKind::Calendar);
+        assert_eq!(of("application/octet-stream", Some("card.vcf")), AttachmentKind::Contact);
+        assert_eq!(of("application/octet-stream", Some("mail.eml")), AttachmentKind::Mail);
+        assert_eq!(of("application/octet-stream", Some("a.zip")), AttachmentKind::Archive);
+        assert_eq!(of("application/octet-stream", Some("notes.txt")), AttachmentKind::Text);
+        // A page attached to a mail is read, not run: a text, by its
+        // extension as by its MIME type.
+        assert_eq!(of("application/octet-stream", Some("page.html")), AttachmentKind::Text);
+        assert_eq!(of("text/html", None), AttachmentKind::Text);
+        // By MIME type when the name has no usable extension.
+        assert_eq!(of("application/pdf", Some("sans-extension")), AttachmentKind::Pdf);
+        assert_eq!(of("image/jpeg", None), AttachmentKind::Image);
+        assert_eq!(of("audio/mpeg", Some("a.mp3")), AttachmentKind::Audio);
+        assert_eq!(of("video/mp4", Some("v.mp4")), AttachmentKind::Video);
+        assert_eq!(of("text/calendar", Some("invite")), AttachmentKind::Calendar);
+        assert_eq!(of("text/vcard", None), AttachmentKind::Contact);
+        assert_eq!(of("message/rfc822", None), AttachmentKind::Mail);
+        assert_eq!(of("application/zip", Some("a")), AttachmentKind::Archive);
+        assert_eq!(of("text/plain", Some("notes")), AttachmentKind::Text);
+        assert_eq!(
+            of("application/vnd.openxmlformats-officedocument.wordprocessingml.document", Some("a.docx")),
+            AttachmentKind::Text
+        );
+        // Unknown: a plain file.
+        assert_eq!(of("application/octet-stream", Some("data.bin")), AttachmentKind::File);
+        assert_eq!(of("application/octet-stream", None), AttachmentKind::File);
+        // No '.' or a trailing one: no extension.
+        assert_eq!(of("application/pdf", Some("rapport.")), AttachmentKind::Pdf);
+        assert_eq!(of("image/png", Some(".png")), AttachmentKind::Image);
+    }
+
+    /// Every category has extensions: a file sent as
+    /// `application/octet-stream` still gets its category, as a `.docx`
+    /// did not (the Type… filter of the Files screen did not find it).
+    #[test]
+    fn every_category_is_found_by_its_extension_alone() {
+        let of = |name| AttachmentKind::of("application/octet-stream", Some(name));
+        for name in ["rapport.docx", "lettre.DOC", "note.odt", "compte-rendu.pages", "a.docm", "page.htm"] {
+            assert_eq!(of(name), AttachmentKind::Text, "{name}");
+        }
+        for name in ["photo.JPG", "photo.jpeg", "capture.png", "anim.gif", "iphone.heic", "a.heif", "a.webp",
+                     "scan.tif", "scan.tiff", "a.bmp", "logo.svg", "favicon.ico"] {
+            assert_eq!(of(name), AttachmentKind::Image, "{name}");
+        }
+        for name in ["message.mp3", "memo.m4a", "a.aac", "a.wav", "a.aif", "a.aiff", "a.flac", "a.ogg", "a.opus"] {
+            assert_eq!(of(name), AttachmentKind::Audio, "{name}");
+        }
+        for name in ["film.mp4", "a.m4v", "a.mov", "a.avi", "a.mkv", "a.webm"] {
+            assert_eq!(of(name), AttachmentKind::Video, "{name}");
+        }
+        for name in ["a.bz2", "a.xz", "a.zst", "a.tgz", "a.rar", "a.7z", "a.tar", "a.dmg"] {
+            assert_eq!(of(name), AttachmentKind::Archive, "{name}");
+        }
+        for name in ["a.ts", "a.css", "a.yaml", "a.yml", "a.toml", "a.c", "a.h", "a.cpp", "a.java", "a.go",
+                     "a.rb", "a.php", "a.sql", "a.json", "a.xml"] {
+            assert_eq!(of(name), AttachmentKind::Code, "{name}");
+        }
+        assert_eq!(of("a.xlsm"), AttachmentKind::Spreadsheet);
+        assert_eq!(of("a.tsv"), AttachmentKind::Spreadsheet);
+        assert_eq!(of("a.pptm"), AttachmentKind::Presentation);
+        assert_eq!(of("diaporama.pps"), AttachmentKind::Presentation);
+        assert_eq!(of("a.ppsx"), AttachmentKind::Presentation);
+        assert_eq!(of("vieux.sit"), AttachmentKind::Archive);
+    }
+
+    /// A file named without extension gets the same category from its MIME
+    /// type as from its extension.
+    #[test]
+    fn the_mime_type_gives_the_category_the_extension_would() {
+        let of = |mime| AttachmentKind::of(mime, Some("sans-extension"));
+        assert_eq!(of("application/msword"), AttachmentKind::Text);
+        assert_eq!(of("application/vnd.ms-word.document.macroEnabled.12"), AttachmentKind::Text);
+        assert_eq!(of("application/vnd.oasis.opendocument.text"), AttachmentKind::Text);
+        for mime in ["application/json", "application/xml", "text/xml", "text/javascript", "text/css"] {
+            assert_eq!(of(mime), AttachmentKind::Code, "{mime}");
+        }
+        for mime in ["application/vnd.rar", "application/x-rar-compressed", "application/x-tar", "application/x-bzip2",
+                     "application/x-xz", "application/zstd", "application/x-gzip", "application/x-zip-compressed"] {
+            assert_eq!(of(mime), AttachmentKind::Archive, "{mime}");
+        }
+    }
+
+    #[test]
+    fn kinds_serialize_lowercase() {
+        assert_eq!(serde_json::to_string(&AttachmentKind::Pdf).unwrap(), "\"pdf\"");
+        assert_eq!(serde_json::from_str::<AttachmentKind>("\"calendar\"").unwrap(), AttachmentKind::Calendar);
+        // An older core that omits the field: a plain file.
+        let v: serde_json::Value = serde_json::from_str("{}").unwrap();
+        #[derive(serde::Deserialize)]
+        struct WithKind {
+            #[serde(default)]
+            kind: AttachmentKind,
+        }
+        let w: WithKind = serde_json::from_value(v).unwrap();
+        assert_eq!(w.kind, AttachmentKind::File);
     }
 }

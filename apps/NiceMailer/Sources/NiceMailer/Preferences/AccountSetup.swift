@@ -187,6 +187,19 @@ struct AccountInfo: Decodable, Identifiable, Equatable {
     /// How the core signs in to it: `password` or `oauth2`; `nil` for an
     /// archive, an account no longer in accounts.toml, or an older core.
     var auth: String? = nil
+    /// Whether the account has a table in `accounts.toml` (active, or
+    /// inactive with its IMAP and SMTP sections commented out): such an
+    /// account can be edited (display name, key, active state).
+    var inConfig: Bool? = nil
+
+    var isInConfig: Bool { inConfig ?? (kind == "imap" && enabled) }
+
+    /// Whether Sent correspondents have already been accepted into the Inbox
+    /// for this account (`account.correspondents_accepted`). Absent from an
+    /// older core (`nil`: treated as `false`).
+    var correspondentsAccepted: Bool? = nil
+
+    var isCorrespondentsAccepted: Bool { correspondentsAccepted == true }
 
     /// The account's error in the user's language (`CoreReason`).
     var shownError: String? { CoreReason.text(why: why?.values, message: error) }
@@ -746,7 +759,7 @@ final class AccountSetup {
             // the flow is running, even before it finished.
             oauthFlow = b.flow
             oauthUrl = b.url
-            if let u = URL(string: b.url) { NSWorkspace.shared.open(u) }
+            if let u = URL(string: b.url) { client.openExternally(u) }
             while let ev = await client.waitEvent("OAuthFinished") {
                 guard ev.params["flow"]?.string == b.flow else { continue }
                 if ev.params["ok"]?.bool == true {
@@ -790,7 +803,7 @@ final class AccountSetup {
     /// Reopens the authorization page ("Reopen the page").
     func reopenSignIn() {
         guard !oauthSignedIn else { return }
-        if let u = oauthUrl.flatMap({ URL(string: $0) }) { NSWorkspace.shared.open(u) }
+        if let u = oauthUrl.flatMap({ URL(string: $0) }) { client.openExternally(u) }
     }
 
     /// The `why` of an event (`{"reason": …, …values}`), as text with the
@@ -1070,15 +1083,18 @@ final class AccountActivation {
 @Observable
 @MainActor
 final class AccountPassword {
-    let key: String
+    var key: String
     let email: String
+    /// Collapsed behind "Change password" on an existing account until the
+    /// user asks to enter a new one; collapses again once saved.
+    private(set) var editing = false
     /// The password typed; emptied once saved.
     var password = "" {
         didSet { if password != oldValue { saved = nil; error = nil } }
     }
     private(set) var busy: String?
     private(set) var error: String?
-    /// Said once saved, until the field is edited again.
+    /// Said once saved, until edited again.
     private(set) var saved: String?
 
     private let client: any CoreCalling
@@ -1089,6 +1105,13 @@ final class AccountPassword {
         self.client = client
         self.key = key
         self.email = email
+    }
+
+    /// Reveals the password input field and Save button.
+    func startEditing() {
+        editing = true
+        saved = nil
+        error = nil
     }
 
     /// The provider of the account, when it asks for an app password.
@@ -1108,7 +1131,104 @@ final class AccountPassword {
             let _: IgnoredResult = try await client.call("set_password", ["account": key, "password": password])
             // Emptied first: the field's `didSet` forgets what was said.
             password = ""
+            editing = false
             saved = L("Password saved: NiceMailer connects with it now.")
+            await onSaved?()
+        } catch {
+            self.error = AccountSetup.message(error)
+        }
+    }
+}
+
+// MARK: - Editing account settings in accounts.toml
+
+/// Response of `update_account` (`nm_api::UpdateAccountResult`).
+struct UpdateAccountResult: Decodable, Sendable, Equatable {
+    let key: String
+    let active: Bool
+}
+
+/// Edits an account's display name, key in `accounts.toml`, and active state
+/// (`update_account`, `docs/accounts.md`). Deactivating comments out the
+/// account's IMAP and SMTP sections in `accounts.toml`; activating uncomments
+/// them.
+@Observable
+@MainActor
+final class AccountSettingsEdit {
+    private(set) var originalKey: String
+    private(set) var originalDisplayName: String
+    private(set) var originalActive: Bool
+
+    var displayName: String {
+        didSet { if displayName != oldValue { saved = nil; error = nil } }
+    }
+    var key: String {
+        didSet { if key != oldValue { saved = nil; error = nil } }
+    }
+    var isActive: Bool {
+        didSet { if isActive != oldValue { saved = nil; error = nil } }
+    }
+    private(set) var busy: String?
+    private(set) var error: String?
+    private(set) var saved: String?
+
+    private let client: any CoreCalling
+    var onSaved: (() async -> Void)?
+
+    init(client: any CoreCalling, account: AccountInfo) {
+        self.client = client
+        self.originalKey = account.key
+        self.originalDisplayName = account.displayName ?? ""
+        self.originalActive = account.enabled
+        self.displayName = account.displayName ?? ""
+        self.key = account.key
+        self.isActive = account.enabled
+    }
+
+    /// True when at least one editable field differs from what `accounts.toml` holds.
+    var hasChanges: Bool {
+        displayName.trimmingCharacters(in: .whitespaces) != originalDisplayName
+            || key.trimmingCharacters(in: .whitespaces) != originalKey
+            || isActive != originalActive
+    }
+
+    /// Refreshes the baseline when the account reloads from the core, unless
+    /// the user currently has unsaved edits in progress.
+    func sync(from account: AccountInfo) {
+        guard !hasChanges, busy == nil else { return }
+        originalKey = account.key
+        originalDisplayName = account.displayName ?? ""
+        originalActive = account.enabled
+        key = account.key
+        displayName = account.displayName ?? ""
+        isActive = account.enabled
+    }
+
+    func save() async {
+        guard busy == nil, hasChanges else { return }
+        let trimmedName = displayName.trimmingCharacters(in: .whitespaces)
+        let trimmedKey = key.trimmingCharacters(in: .whitespaces)
+        guard !trimmedKey.isEmpty else {
+            error = L("Enter a key for the account.")
+            return
+        }
+        var params: [String: Any] = ["account": originalKey]
+        if trimmedName != originalDisplayName { params["display_name"] = trimmedName }
+        if trimmedKey != originalKey { params["new_key"] = trimmedKey }
+        if isActive != originalActive { params["active"] = isActive }
+        error = nil
+        saved = nil
+        busy = L("Saving account settings…")
+        defer { busy = nil }
+        do {
+            let r: UpdateAccountResult = try await client.call("update_account", params)
+            originalKey = r.key
+            originalDisplayName = trimmedName
+            originalActive = r.active
+            key = r.key
+            displayName = trimmedName
+            isActive = r.active
+            saved = L("Account settings saved.")
             await onSaved?()
         } catch {
             self.error = AccountSetup.message(error)
@@ -1126,7 +1246,7 @@ final class AccountPassword {
 @Observable
 @MainActor
 final class AccountOAuth {
-    let key: String
+    var key: String
     /// The flow running: the page says it waits for the browser.
     private(set) var flow: String?
     private(set) var busy: String?
@@ -1153,7 +1273,7 @@ final class AccountOAuth {
         do {
             let b: OauthBeginResult = try await client.call("oauth_begin", ["account": key])
             flow = b.flow
-            if let u = URL(string: b.url) { NSWorkspace.shared.open(u) }
+            if let u = URL(string: b.url) { client.openExternally(u) }
             while let ev = await client.waitEvent("OAuthFinished") {
                 guard ev.params["flow"]?.string == b.flow else { continue }
                 flow = nil
@@ -1181,5 +1301,63 @@ final class AccountOAuth {
         if let f = flow {
             do { let _: IgnoredResult = try await client.call("oauth_cancel", ["flow": f]) } catch { }
         }
+    }
+}
+
+// MARK: - Accepting correspondents of an active account
+
+/// Response of `accept_correspondents` (`nm_api::AcceptCorrespondentsResult`).
+struct AcceptCorrespondentsResult: Decodable, Sendable, Equatable {
+    /// Correspondents that newly got the decision `inbox`.
+    let correspondents: Int
+    /// Distinct recipients found in Sent, excluding the account's own addresses.
+    let total: Int
+}
+
+/// Runs `accept_correspondents` for an already active account from its page
+/// in Preferences (`docs/accounts.md`): lets the user accept the people they
+/// have written to if they skipped the option during setup or activation, or
+/// want to run it again later without touching existing decisions.
+@Observable
+@MainActor
+final class AccountCorrespondents {
+    var key: String
+    private(set) var busy: String?
+    private(set) var error: String?
+    private(set) var done: String?
+
+    private let client: any CoreCalling
+    var onDone: (() async -> Void)?
+
+    init(client: any CoreCalling, key: String) {
+        self.client = client
+        self.key = key
+    }
+
+    func run() async {
+        guard busy == nil else { return }
+        error = nil
+        done = nil
+        busy = L("Reading Sent mails…")
+        defer { busy = nil }
+        do {
+            let r: AcceptCorrespondentsResult = try await client.call("accept_correspondents", ["account": key])
+            done = Self.summary(r)
+            await onDone?()
+        } catch {
+            self.error = AccountSetup.message(error)
+        }
+    }
+
+    /// User-facing summary of `AcceptCorrespondentsResult`; pure function,
+    /// tested on its own (`AccountCorrespondentsTests`).
+    static func summary(_ r: AcceptCorrespondentsResult) -> String {
+        if r.correspondents > 0 {
+            return L("%lld correspondents now arrive straight in the Inbox.", r.correspondents)
+        }
+        if r.total > 0 {
+            return L("All %lld correspondents already have a decision.", r.total)
+        }
+        return L("No correspondents found in Sent.")
     }
 }

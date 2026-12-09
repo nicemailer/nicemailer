@@ -24,7 +24,7 @@ fn spec(port: u16) -> ServerSpec {
 
 async fn open(port: u16, user: &str) -> Session {
     let mut s = Session::connect(&spec(port), Timeouts::default()).await.unwrap();
-    s.login(user, "nicemailer").await.unwrap();
+    s.login(user, &nm_core::secret::SecretString::new("nicemailer")).await.unwrap();
     s
 }
 

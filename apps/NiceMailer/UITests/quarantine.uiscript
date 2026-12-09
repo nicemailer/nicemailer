@@ -8,7 +8,7 @@ expect status_targets =
 key ;
 key q
 expect folder = Quarantine
-expect status_targets = inbox,newsletter,paperwork,junk,banned,deleted
+expect status_targets = inbox,newsletter,paperwork,deleted,junk,banned
 snap targets
 # Viewing never marks read: a mail chosen by hand, shown longer than the
 # one-second rule, keeps its unread dot.
@@ -57,7 +57,7 @@ expect flash = In Quarantine, a mail can only be moved or flagged
 # m does not open a menu: the status bar already shows the targets.
 key m
 expect overlay = none
-expect flash ~ press the folder's key: i n p x b d
+expect flash ~ press the folder's key: i n p d x b
 # The flag stays.
 expect selected_flagged = false
 key I
@@ -100,7 +100,7 @@ snap sender-kind
 key ;
 key c
 key /
-type louis@conseil-digital360.fr
+type louis@conseil-digital360.example
 expect contacts_count = 1
 key ret
 key o
@@ -118,7 +118,7 @@ snap sender-person
 key ;
 key c
 expect contacts_count = 1
-expect contact_addr = louis@conseil-digital360.fr
+expect contact_addr = louis@conseil-digital360.example
 key o
 key -
 expect contact_origin = robot

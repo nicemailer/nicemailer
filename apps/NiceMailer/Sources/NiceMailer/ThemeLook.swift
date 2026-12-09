@@ -27,9 +27,6 @@ enum Look {
     /// status bar.
     static var toolbar: Bool { theme.window.barType == "toolbar" }
 
-    /// The blocks of the status bar remind their key (`window.key_hints`).
-    static var keyHints: Bool { theme.window.keyHints }
-
     /// Each block of the status bar in a pill, the account and the folder
     /// in bold, the block whose menu is open highlighted
     /// (`window.block_style = "pill"`, clean).
@@ -100,6 +97,12 @@ enum Look {
     static var mergedBarHeight: CGFloat {
         toolbar ? max(barHeight, 38) : max(barHeight, 28)
     }
+
+    /// Whether the top bar is tall enough to stack status messages on two
+    /// lines (`regular` at 44 pt and `clean` at 40 pt; `minimal` at 30 pt and
+    /// `geek` at 20 pt stay single-line). Both `bar_height` and the bar font
+    /// scale together, so checking the unscaled height holds at every text size.
+    static var twoLineMessages: Bool { theme.window.barHeight >= 36 }
 
     /// Height of a row of the menus and pickers (`layout.menu_row_height`),
     /// for a 12 pt text; nil: the height of its text (geek).
@@ -269,10 +272,12 @@ enum Look {
     /// with a bound, a body at most that wide plus its padding, centered by
     /// its automatic side margins. `vertical`: its room above and below.
     ///
-    /// The page gives its column the same width as the text reader's: a
-    /// mail laid out wider (a newsletter of 600 px in clean's 560) scrolls
-    /// sideways in its frame (`MailFrame`, `overflow-x: auto`) rather than
-    /// widen the column.
+    /// The page gives its column the same width as the text reader's so
+    /// fluid HTML replies keep the theme's reading column aligned with the
+    /// title. A mail laid out wider (a 600 px newsletter in clean's 560)
+    /// expands its frame (`MailFrame.fitUserScript`) centered into the
+    /// reader's available width, and scales down to fit if the pane itself
+    /// is narrower.
     ///
     /// `zoom`: the web view's zoom (`HTMLReader`, the text size), by which
     /// it multiplies every CSS pixel. The column is given in points, as

@@ -16,6 +16,9 @@
 # Quarantine, `a` `s` sorts the folder, the rows show their target, Return
 # moves one there.
 expect folder = Inbox
+# The fake mail's first conversation is a newer exchange; `j` goes down
+# to "La facture de mars", a single mail from Victor.
+key j
 expect reader_subject ~ La facture de mars
 key r
 expect composing = true
@@ -99,6 +102,9 @@ expect ai_title = Proofread
 expect ai_diff ~ [-merci -]{+Merci, +}
 expect ai_diff ~ [-vien jeudi-]{+viens jeudi.+}
 snap ai-proposal
+# The answer has room around it, as the help has: 14 pt from the frame
+# at a 12 pt text, plus the theme's extra (`AIPanel.inset`).
+expect ai_panel_inset = 14,14
 # A letter is not typed while the panel is open.
 key x
 expect compose_text ~ merci je vien jeudi|
@@ -322,5 +328,49 @@ expect picker_rows !~ Translate my reply
 snap ai-new-mail-menu
 key esc
 expect ai_placement = none
+key cmd-esc
+expect composing = false
+# The example prompts (accept-request, decline-request), created when the
+# prompts folder is opened: hidden on a mail and on a new mail, offered
+# when editing a reply (⌃I), the one chosen inserted above the quotation
+# and undoable with ⌘Z.
+preferences ai
+click prefs:ai-prompts
+expect ai_prompts_files = accept-request.toml,decline-request.toml
+preferences close
+key ;
+key i
+expect folder = Inbox
+key a
+expect ai_placement = palette
+expect picker_rows !~ Accept
+expect picker_rows !~ Decline
+key esc
+key c
+expect composing = true
+key ctrl-i
+expect ai_placement = palette
+expect picker_rows !~ Accept
+expect picker_rows !~ Decline
+key esc
+key cmd-esc
+expect composing = false
+key r
+expect composing = true
+expect editor_focused = true
+key ctrl-i
+expect ai_placement = palette
+expect picker_rows ~ Accept
+expect picker_rows ~ Decline
+type a
+key ret
+expect ai_state = proposal
+expect ai_result ~ 2. Gladly — I suggest [day and time].
+key 2
+expect ai_state = none
+expect compose_text ~ Gladly — I suggest [day and time].
+expect compose_text ~ wrote:
+key cmd-z
+expect compose_text !~ Gladly
 key cmd-esc
 expect composing = false

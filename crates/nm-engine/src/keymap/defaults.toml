@@ -36,8 +36,10 @@ space = "reader.open_or_page_down"            # open the mail (one column), else
 T = "reader.toggle_all"                       # show / hide quotes, signatures, folded mails
 S = "reader.skip_quoted"                      # skip to the text after the next quote
 h = "view.toggle_html"                        # text / HTML of the mail shown (also v h)
+i = "view.toggle_remote_images"               # images mode: remote images, previews of attachments (also v i)
 l = "picker.links"                            # links of the mail
-"ctrl-c" = "sender.card_or_copy"              # sender's card in Contacts, or copy the address
+"ctrl-c" = "sender.card"                      # sender's card in Contacts, created when missing
+"ctrl-y" = "sender.copy"                      # copy the sender's address
 "ctrl-shift-c" = "sender.mails"               # mails of the sender
 d = "mail.archive"                            # done (archive)
 m = "menu.move"                               # move to a folder
@@ -48,6 +50,7 @@ U = "mail.mark_seen"                          # mark as read
 I = "mail.toggle_flag"                          # flag
 t = "picker.tag"                              # add / remove a tag
 g = "picker.group"                            # add / remove a group
+"ctrl-r" = "mail.rename"                      # private title of the conversation
 s = "menu.save"                               # save
 "cmd-u" = "mail.unsubscribe"                  # unsubscribe from the list
 r = "compose.reply_all"                       # reply to all
@@ -59,14 +62,6 @@ a = "ai.menu"                                 # AI menu of the mail or of the li
 f = "picker.attributes"                       # filter by attributes
 "@" = "picker.accounts"                       # go to an account
 v = "menu.view"                               # display
-
-[quarantine]
-i = "move.inbox"                              # move to Inbox, without `m`
-n = "move.newsletter"                         # move to Newsletter
-p = "move.paperwork"                          # move to Paperwork
-x = "move.junk"                               # move to Junk
-b = "move.banned"                             # move to Banned
-d = "move.deleted"                            # move to Deleted
 
 [screen]
 j = "screen.down"                             # next row
@@ -95,6 +90,20 @@ d = "label.delete"                            # delete the group
 [history]
 u = "history.toggle_read"                     # show or hide the mails marked as read
 f = "history.filter_source"                   # only the actions of me, NiceMailer, the terminal or an AI agent
+
+[files]
+enter = "files.save"                           # save the file(s) to Downloads
+"cmd-enter" = "files.save_open"                # save, then open with the default app
+o = "files.open_mail"                          # go to the mail that carries the file
+space = "files.preview"                        # Quick Look preview
+"/" = "files.filter_name"                      # filter on the file name
+f = "picker.attributes"                        # the attribute selector, with Type… and Small images (`fichiers.md`, section 2)
+J = "files.mark_down"                          # mark and move down
+"shift-down" = "files.mark_down"               # mark and move down
+K = "files.mark_up"                            # mark and move up
+"shift-up" = "files.mark_up"                   # mark and move up
+v = "menu.view"                                # display: on Files, its sort block lists the columns (`fichiers.md`, section 5)
+s = "menu.save"                                # save: on Files, its rows are the files' ones — all the selected files, or as a zip (`fichiers.md`, section 7)
 
 [menu_navigation]
 down = "menu.next"                            # highlight the next row
@@ -153,25 +162,18 @@ up = "ai.previous"                            # previous row
 "cmd-shift-t" = "compose.toggle_plain"        # text only or formatted text
 "cmd-shift-a" = "compose.attach"              # attach files
 "cmd-alt-f" = "compose.from"                  # the address and account the mail is sent from
+"cmd-alt-r" = "compose.filing"                # where the conversation goes after sending, without sending
 "cmd-alt-b" = "compose.bcc"                   # the Bcc line
 tab = "compose.next_field"                    # next field (outside the text)
 "shift-tab" = "compose.previous_field"        # previous field (outside the text)
 "cmd-v" = "compose.paste"                     # files of the Finder attached, else the text pasted
 "cmd-alt-shift-v" = "compose.paste_plain"     # paste the text alone
 
-[menu.move]
-i = "move.inbox"                              # Inbox
-t = "move.todo"                               # Todo
-w = "move.waiting"                            # Waiting
-a = "move.archive"                            # Archive
-n = "move.newsletter"                         # Newsletter
-p = "move.paperwork"                          # Paperwork
-q = "move.quarantine"                         # Quarantine
-d = "move.deleted"                            # Deleted
-x = "move.junk"                               # Junk
-b = "move.banned"                             # Banned
-
 [menu.goto]
+# The keys of the folders, for the whole app: the move menu `m` gives each
+# folder its key here (`mt` moves to Todo as `;t` goes there), and so do the
+# direct moves of Quarantine (`i` moves to Inbox). There is no table of
+# its own for either (docs/keymap.md, "Folder keys").
 i = "goto.inbox"                              # Inbox
 t = "goto.todo"                               # Todo
 w = "goto.waiting"                            # Waiting
@@ -190,6 +192,7 @@ e = "goto.everything"                         # Everything
 c = "goto.contacts"                           # the Contacts screen
 T = "goto.tags"                               # the Tags screen
 g = "goto.groups"                             # the Groups screen
+F = "goto.files"                              # the Files screen (attachments)
 h = "goto.history"                            # the History screen
 
 [menu.save]
@@ -205,6 +208,10 @@ p = "save.pdf"                                # as PDF
 P = "save.pdf_open"                           # as PDF, then open it
 i = "save.pdf_evidence"                       # as PDF with technical information
 I = "save.pdf_evidence_open"                  # as PDF with technical information, then open it
+# On the Files screen, the rows of the Save menu are the files' own ones
+# (`fichiers.md`, section 7); on the mail list they never show.
+f = "files.save_all"                          # Files: all the selected files
+z = "files.save_zip"                          # Files: the selected files as one zip
 
 [menu.view]
 # In four blocks, a gap between them (`ui.md`, menu `v`): the mail shown,
@@ -216,7 +223,13 @@ i = "view.toggle_remote_images"               # remote images
 3 = "view.three_columns"                      # three columns
 t = "view.choose_theme"                       # theme…
 l = "view.toggle_list_layout"                 # list: one line or three per mail
-s = "view.cycle_status_bar"                   # status bar: bottom, top, hidden
 r = "view.reset_columns_width"                # reset the list column to its standard width
+"?" = "view.toggle_key_hints"                 # show or hide the keys in the bar
 c = "view.sort_received"                      # sort by reception date
 m = "view.sort_modified"                      # sort by modification date
+# On the Files screen, the sort block lists the five columns instead (`fichiers.md`, section 5).
+d = "files.sort_date"                         # Files: sort by date
+n = "files.sort_name"                         # Files: sort by name
+e = "files.sort_sender"                       # Files: sort by sender
+z = "files.sort_size"                         # Files: sort by size
+k = "files.sort_kind"                         # Files: sort by type

@@ -29,15 +29,37 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
     private let real: any CoreCalling
     private let lock = NSLock()
     private var added: [[String: Any]] = []
+    /// Accounts whose correspondents were already accepted in this session
+    /// (first call accepts 12, later calls report 0 new of 12).
+    private var correspondentsAccepted: Set<String> = []
     /// Every creation method answered here, in order: `method key=value…`,
     /// passwords reduced to whether they were given.
     private var recorded: [String] = []
+    /// The API keys "saved" (`set_ai_key`), by provider: their last four
+    /// characters, `nil` once removed. Never the real core's: it would
+    /// write the Keychain of the Mac running the scenario.
+    private var aiKeys: [String: String?] = [:]
+    /// Each `set_ai_key` answered: `provider=… key=set|removed`, never the
+    /// key.
+    private var aiKeyRecorded: [String] = []
+
+    /// The pages the app asked to open outside it (the OAuth2 sign-in):
+    /// recorded, never opened, as the rest of the script mode keeps off the
+    /// user's screen.
+    private var openedURLs: [String] = []
 
     init(real: any CoreCalling) {
         self.real = real
     }
 
+    var opened: [String] { lock.withLock { openedURLs } }
+
+    func openExternally(_ url: URL) {
+        lock.withLock { openedURLs.append(url.absoluteString) }
+    }
+
     var calls: [String] { lock.withLock { recorded } }
+    var aiKeyCalls: [String] { lock.withLock { aiKeyRecorded } }
 
     func call<R: Decodable>(_ method: String, _ params: [String: Any]) async throws -> R {
         let answer: Any
@@ -48,6 +70,8 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
         case "add_account": answer = add(params)
         case "prepare_activation": answer = try prepare(params)
         case "activate_account": answer = try activate(params)
+        case "accept_correspondents": answer = acceptCorrespondents(params)
+        case "update_account": answer = try updateAccount(params)
         // Never the real core's: it would write the scenario's Keychain.
         case "set_password": answer = ["changed": 0]
         // The OAuth2 flow of `…@outlook.test`: answered here, the
@@ -59,16 +83,108 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
             // Swift note: `withLock` holds the lock for the closure only,
             // the way to lock from an `async` function.
             let mine = lock.withLock { added }
-            answer = ["items": r.items + mine]
+            answer = ["items": UIScriptAccountErrors.shared.apply(to: r.items) + mine]
         case "set_account_order":
             var p = params
             p["account_ids"] = (params["account_ids"] as? [Int] ?? []).filter { $0 < 9001 }
             return try await real.call(method, p)
+        case "set_ai_key":
+            let provider = params["provider"] as? String ?? ""
+            let key = params["key"] as? String
+            let trimmed = key?.trimmingCharacters(in: .whitespacesAndNewlines)
+            lock.withLock {
+                // Swift note: assigning `.some(nil)` keeps the entry, with
+                // "no key" as its value; assigning `nil` would remove it.
+                aiKeys[provider] = .some(trimmed.map { $0.count >= 12 ? String($0.suffix(4)) : "" })
+                aiKeyRecorded.append("provider=\(provider) key=\(trimmed == nil ? "removed" : "set")")
+            }
+            return try await withAIKeys("ai_status", [:])
+        // A scenario never reaches an external AI provider: `check` is dropped
+        // (what the core knows without asking stays), and `ai_models` returns
+        // the provider's defaults. Keychain writes go to the scenario's own
+        // throwaway keychain (`NICEMAILER_KEYCHAIN`), or are intercepted here
+        // in setup-mock mode.
+        case "ai_status":
+            var p = params
+            p["check"] = false
+            return try await withAIKeys(method, p)
+        case "config_set_ai":
+            return try await withAIKeys(method, params)
+        case "ai_models":
+            let raw: AnyJSON = try await real.call("ai_status", [:])
+            let providers = (raw.value as? [String: Any])?["providers"] as? [[String: Any]] ?? []
+            let defaults = providers.first { $0["id"] as? String == params["provider"] as? String }?["defaultModels"] as? [String: Any] ?? [:]
+            // Each model once: a provider may give two levels the same one.
+            let ids = ["fast", "default", "high"].compactMap { defaults[$0] as? String }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+            answer = ["models": ids.map { ["id": $0, "name": NSNull()] }, "defaults": true]
         default:
             return try await real.call(method, params)
         }
         record(method, params)
         let data = try JSONSerialization.data(withJSONObject: answer, options: .fragmentsAllowed)
+        return try CoreClient.decoder.decode(R.self, from: data)
+    }
+
+    private func acceptCorrespondents(_ p: [String: Any]) -> [String: Any] {
+        let key = p["account"] as? String ?? ""
+        let first = lock.withLock {
+            if let i = added.firstIndex(where: { $0["key"] as? String == key }) {
+                added[i]["correspondents_accepted"] = true
+            }
+            return correspondentsAccepted.insert(key).inserted
+        }
+        return ["correspondents": first ? 12 : 0, "total": 12]
+    }
+
+    private func updateAccount(_ p: [String: Any]) throws -> [String: Any] {
+        let key = p["account"] as? String ?? ""
+        return try lock.withLock {
+            guard let i = added.firstIndex(where: { $0["key"] as? String == key }) else {
+                throw CoreClient.RPCError(code: 1001, message: "unknown account \(key)",
+                                          data: ["reason": "account_unknown", "account": key])
+            }
+            var newKey = key
+            if let to = (p["new_key"] as? String)?.trimmingCharacters(in: .whitespaces), !to.isEmpty, to != key {
+                added[i]["key"] = to
+                newKey = to
+            }
+            if let name = p["display_name"] as? String {
+                let trimmed = name.trimmingCharacters(in: .whitespaces)
+                added[i]["display_name"] = trimmed.isEmpty ? NSNull() : trimmed
+            }
+            if let active = p["active"] as? Bool {
+                added[i]["enabled"] = active
+            }
+            let active = added[i]["enabled"] as? Bool ?? true
+            return ["key": newKey, "active": active]
+        }
+    }
+
+    /// The real core's `ai_status` (or `config_set_ai`), with the keys
+    /// saved here in place of the Keychain's.
+    private func withAIKeys<R: Decodable>(_ method: String, _ params: [String: Any]) async throws -> R {
+        let raw: AnyJSON = try await real.call(method, params)
+        guard var status = raw.value as? [String: Any] else { return try decode(raw.value) }
+        let keys = lock.withLock { aiKeys }
+        // The keys came through the decoder's `convertFromSnakeCase`: they
+        // are camel case here, which decoding again leaves as they are.
+        status["providers"] = (status["providers"] as? [[String: Any]] ?? []).map { p in
+            var p = p
+            if let id = p["id"] as? String, let saved = keys[id] {
+                let hasKey = saved != nil
+                p["keySaved"] = hasKey
+                p["keyHint"] = saved.flatMap { $0.isEmpty ? nil : $0 } ?? NSNull()
+                if (p["access"] as? String) == "api" {
+                    p["configured"] = hasKey && (p["available"] as? Bool ?? false)
+                }
+            }
+            return p
+        }
+        return try decode(status)
+    }
+
+    private func decode<R: Decodable>(_ value: Any) throws -> R {
+        let data = try JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed)
         return try CoreClient.decoder.decode(R.self, from: data)
     }
 
@@ -229,6 +345,8 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
                 "display_name": p["display_name"] ?? NSNull(), "enabled": true, "error": NSNull(), "position": 1000 + id,
                 "read_only": p["read_only"] as? Bool ?? false,
                 "auth": p["oauth"] != nil ? "oauth2" : "password",
+                "in_config": true,
+                "correspondents_accepted": p["correspondents"] as? Bool ?? true,
             ])
             return id
         }
@@ -264,8 +382,53 @@ extension UIScriptSetupCore {
             return path.flatMap { existing.contains($0) ? nil : $0 }
         }
         setReadOnly(at: i, false)
+        if p["correspondents"] as? Bool ?? true {
+            lock.withLock { added[i]["correspondents_accepted"] = true }
+        }
         return ["created": created, "roles": p["roles"] ?? [String: String](), "correspondents": 0,
                 "archive_queued": p["archive_read_before"] != nil || p["archive_unread_before"] != nil]
+    }
+}
+
+/// The errors the scenario's events gave the accounts, kept as the real
+/// core keeps those of its workers for `list_accounts`
+/// (`docs/sync.md`, "Failures"). The core of a scenario has no mail
+/// server, so its workers never fail: `event AccountError {…}` plays the
+/// failure, and without this the Preferences would list the account as
+/// connected while the window's bar says it cannot connect, the very bug
+/// the real core had. `AccountChanged` stands for the account connecting
+/// again. Shared by every opening of the Preferences: the event may come
+/// while they are closed. Laid on any row, even inactive: the accounts of
+/// a scenario are not in its `accounts.toml` (no worker may try a real
+/// server), so its `perso` plays an active account here, as it does for
+/// the window's bar. The real core gives no error to an inactive account
+/// (`crates/nm-engine/tests/engine.rs`).
+final class UIScriptAccountErrors: @unchecked Sendable {
+    static let shared = UIScriptAccountErrors()
+    private let lock = NSLock()
+    /// `error` and `why` of each account in error, by account id.
+    private var byId: [Int: [String: Any]] = [:]
+
+    /// An event the script sends (`event …`), before the app handles it.
+    func event(_ method: String, _ params: [String: Any]) {
+        guard let id = params["account_id"] as? Int else { return }
+        lock.withLock {
+            switch method {
+            case "AccountError": byId[id] = ["error": params["error"] ?? NSNull(), "why": params["why"] ?? NSNull()]
+            case "AccountChanged": byId[id] = nil
+            default: break
+            }
+        }
+    }
+
+    /// The rows of `list_accounts` with the errors of the events laid over.
+    func apply(to items: [Any]) -> [Any] {
+        let errors = lock.withLock { byId }
+        return items.map { item in
+            guard var row = item as? [String: Any], let id = row["id"] as? Int, let e = errors[id] else { return item }
+            row.merge(e) { _, new in new }
+            return row
+        }
     }
 }
 
@@ -288,8 +451,41 @@ private struct AccountInfoListJSON: Decodable {
         init(from decoder: Decoder) throws {
             let a = try AccountInfo(from: decoder)
             json = ["id": a.id, "key": a.key, "kind": a.kind, "email": a.email ?? NSNull(), "display_name": a.displayName ?? NSNull(),
-                    "enabled": a.enabled, "error": a.error ?? NSNull(), "position": a.position, "read_only": a.isReadOnly,
-                    "auth": a.auth ?? NSNull()]
+                    "enabled": a.enabled, "error": a.error ?? NSNull(), "why": a.why?.values ?? NSNull(),
+                    "position": a.position, "read_only": a.isReadOnly,
+                    "auth": a.auth ?? NSNull(), "in_config": a.isInConfig,
+                    "correspondents_accepted": a.isCorrespondentsAccepted]
+        }
+    }
+}
+
+/// Any JSON, read as Foundation values (`[String: Any]`, `[Any]`, strings,
+/// numbers, booleans, `NSNull`), to pass an answer on with a change.
+private struct AnyJSON: Decodable {
+    let value: Any
+
+    init(from decoder: Decoder) throws {
+        struct Key: CodingKey {
+            var stringValue: String
+            var intValue: Int? { nil }
+            init(stringValue: String) { self.stringValue = stringValue }
+            init?(intValue: Int) { nil }
+        }
+        if let c = try? decoder.container(keyedBy: Key.self) {
+            var out: [String: Any] = [:]
+            for k in c.allKeys { out[k.stringValue] = try c.decode(AnyJSON.self, forKey: k).value }
+            value = out
+        } else if var c = try? decoder.unkeyedContainer() {
+            var out: [Any] = []
+            while !c.isAtEnd { out.append(try c.decode(AnyJSON.self).value) }
+            value = out
+        } else {
+            let c = try decoder.singleValueContainer()
+            if c.decodeNil() { value = NSNull() }
+            else if let b = try? c.decode(Bool.self) { value = b }
+            else if let i = try? c.decode(Int.self) { value = i }
+            else if let d = try? c.decode(Double.self) { value = d }
+            else { value = try c.decode(String.self) }
         }
     }
 }

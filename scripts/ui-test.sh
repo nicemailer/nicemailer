@@ -50,7 +50,19 @@ for script in "${scripts[@]}"; do
     # a number of conversations), to go deep into a list.
     threads=300
     if [ -f "$APP/UITests/fixtures/$name.seed" ]; then threads=$(cat "$APP/UITests/fixtures/$name.seed"); fi
-    NICEMAILER_DATA_DIR="$dir" "$CLI" seed --threads "$threads" --seed 1 >/dev/null
+    # A scenario may start without any account, as a first launch
+    # (fixtures/<scenario>.empty, an empty file): no seed, no import.
+    empty=false
+    if [ -f "$APP/UITests/fixtures/$name.empty" ]; then empty=true; fi
+    if [ "$empty" = false ]; then
+        NICEMAILER_DATA_DIR="$dir" "$CLI" seed --threads "$threads" --seed 1 >/dev/null
+    fi
+    # A scenario may change the seeded database before its core starts
+    # (fixtures/<scenario>.sql): an account in a state no seed makes,
+    # such as an IMAP account whose folders were never synchronized.
+    if [ "$empty" = false ] && [ -f "$APP/UITests/fixtures/$name.sql" ]; then
+        sqlite3 "$dir/nicemailer.db" < "$APP/UITests/fixtures/$name.sql"
+    fi
     # A scenario may have settings of its own (fixtures/<scenario>.config.toml),
     # read by the core when it starts.
     # Without one, the text sizes are 12 pt: the size the layout is
@@ -62,6 +74,24 @@ for script in "${scripts[@]}"; do
     else
         printf '[ui]\ntext_size = 12\nstatus_bar_text_size = 12\n' >"$dir/config.toml"
     fi
+    # The exports of the scenario go to a directory of its own, set by
+    # `ui.export_directory` in its config.toml (read by the core, sent to
+    # the app with `config_status`): never to ~/Downloads.
+    mkdir -p "$dir/exports"
+    python3 - "$dir/config.toml" "$dir/exports" <<'PYEOF'
+import sys
+path, target = sys.argv[1], sys.argv[2]
+lines = open(path).read().splitlines()
+out, in_ui = [], False
+for line in lines:
+    out.append(line)
+    if line.strip() == "[ui]":
+        out.append('export_directory = "%s"' % target)
+        in_ui = True
+if not in_ui:
+    out += ["", "[ui]", 'export_directory = "%s"' % target]
+open(path, "w").write("\n".join(out) + "\n")
+PYEOF
     # ... and keys of its own (fixtures/<scenario>.keymap.toml, docs/keymap.md),
     # next to config.toml, where the core reads them.
     if [ -f "$APP/UITests/fixtures/$name.keymap.toml" ]; then
@@ -81,6 +111,15 @@ for script in "${scripts[@]}"; do
     else
         unset NICEMAILER_FAKE_AI
     fi
+    # A keychain of the scenario's own, never the login keychain of the
+    # Mac: a password or an API key saved there (`ai:openai`…) must neither
+    # change what a scenario sees nor be used by it. Created unlocked, with
+    # no timeout; `security create-keychain` does not add it to the user's
+    # search list. Every process of the scenario (core, CLI, app) uses it.
+    export NICEMAILER_KEYCHAIN="$dir/test.keychain-db"
+    /usr/bin/security create-keychain -p test "$NICEMAILER_KEYCHAIN" >/dev/null
+    /usr/bin/security unlock-keychain -p test "$NICEMAILER_KEYCHAIN" >/dev/null
+    /usr/bin/security set-keychain-settings "$NICEMAILER_KEYCHAIN" >/dev/null
     # No request leaves the machine (one-click unsubscribe).
     NICEMAILER_DATA_DIR="$dir" NICEMAILER_CONFIG="$dir/config.toml" NICEMAILER_FAKE_NETWORK=1 "$CORE" 2>"$dir/core.log" &
     # Mailboxes for "Change Mailbox…" (mailbox.uiscript): one of an earlier
@@ -96,7 +135,7 @@ for script in "${scripts[@]}"; do
     # (fixtures/<scenario>.single-account, an empty file): no account
     # "fixture", neither the sample mbox nor the scenario's own.
     single=false
-    if [ -f "$APP/UITests/fixtures/$name.single-account" ]; then single=true; fi
+    if [ -f "$APP/UITests/fixtures/$name.single-account" ] || [ "$empty" = true ]; then single=true; fi
     if [ "$single" = false ]; then
         NICEMAILER_DATA_DIR="$dir" "$CLI" import-mbox "$APP/UITests/fixtures/sample.mbox" \
             --account fixture --address me@example.com >/dev/null 2>&1
@@ -107,7 +146,13 @@ for script in "${scripts[@]}"; do
         NICEMAILER_DATA_DIR="$dir" "$CLI" import-mbox "$APP/UITests/fixtures/$name.mbox" \
             --account fixture --address me@example.com >/dev/null 2>&1
     fi
-    mkdir -p "$dir/exports"
+    # A scenario may need a second account (fixtures/<scenario>.old.mbox):
+    # imported into the archive account "old" (address me@old.example), as
+    # an old mailbox kept after moving to another one.
+    if [ "$single" = false ] && [ -f "$APP/UITests/fixtures/$name.old.mbox" ]; then
+        NICEMAILER_DATA_DIR="$dir" "$CLI" import-mbox "$APP/UITests/fixtures/$name.old.mbox" \
+            --account old --address me@old.example >/dev/null 2>&1
+    fi
     # `-AppleLanguages (en)`: English UI whatever the machine's language, so
     # that expected messages do not depend on it. A scenario may ask for
     # another language (fixtures/<scenario>.language: `fr`) and for the
@@ -120,7 +165,7 @@ for script in "${scripts[@]}"; do
     if [ -f "$APP/UITests/fixtures/$name.locale" ]; then locale=$(cat "$APP/UITests/fixtures/$name.locale"); fi
     # perl's alarm gives the app 120 s at most (macOS has no `timeout`).
     if NICEMAILER_DATA_DIR="$dir" NICEMAILER_CLI="$CLI" NICEMAILER_MCP="$MCP" NICEMAILER_UI_SCRIPT="$script" NICEMAILER_UI_OUT="$OUT/$name" \
-        NICEMAILER_EXPORT_DIR="$dir/exports" perl -e 'alarm shift; exec @ARGV' 120 "$BIN" -AppleLanguages "($language)" -AppleLocale "$locale" 2>"$OUT/$name.log"; then
+        perl -e 'alarm shift; exec @ARGV' 120 "$BIN" -AppleLanguages "($language)" -AppleLocale "$locale" 2>"$OUT/$name.log"; then
         echo "PASS $name"
     else
         echo "FAIL $name"

@@ -72,7 +72,8 @@ extension AppModel {
         // already on another mail, so "Moved to Archive" alone does not say
         // which one left. The core's answer may complete the message with
         // the decision on the sender (`Workflow.moveFlash`).
-        flash = Workflow.moveFlash(subjects: allowed.map(\.subject), folder: folderNames.name(role), decision: nil, filed: 0)
+        // As the list names it: its private title, if it has one.
+        flash = Workflow.moveFlash(subjects: allowed.map(\.shownSubject), folder: folderNames.name(role), decision: nil, filed: 0)
         // One request for every thread (`ui.md`, "Actions groupées"): one
         // transaction, one batch of events, one undo token. A thread whose
         // sender is suspected of spoofing is left by the core and asked
@@ -88,7 +89,7 @@ extension AppModel {
                 return
             }
             if let s = r.suspects.first, let t = allowed.first(where: { $0.id == s.threadId }), suspectMove == nil {
-                suspectMove = SuspectMove(threadId: t.id, folderId: t.folderId, target: role, subject: t.subject,
+                suspectMove = SuspectMove(threadId: t.id, folderId: t.folderId, target: role, subject: t.shownSubject,
                                           addr: s.addr, verdict: s.verdict)
             }
             let refused = !r.suspects.isEmpty || !r.refused.isEmpty
@@ -101,7 +102,7 @@ extension AppModel {
             if let s = suspectMove {
                 flash = L("Probable spoofing of %@: confirm or cancel", s.addr)
             } else if decision != nil || filed > 0 {
-                flash = Workflow.moveFlash(subjects: moved.map(\.subject), folder: folderNames.name(role), decision: decision, filed: filed)
+                flash = Workflow.moveFlash(subjects: moved.map(\.shownSubject), folder: folderNames.name(role), decision: decision, filed: filed)
             }
             if listFilter != nil || refused || mayStay { await reloadThreads(keepDepth: true) }
             // The question is about that mail: the cursor goes back to it.
@@ -110,10 +111,20 @@ extension AppModel {
     }
 
     /// Read / unread for the target threads (`u`): all become read if one of
-    /// them is unread, else all become unread.
+    /// them is unread, else all become unread. When a single mail is selected,
+    /// also advances selection to the next mail in the list; when several
+    /// mails are selected, keeps the selection untouched.
     func toggleSeenTargets() {
         let targets = targetThreads
+        guard !targets.isEmpty else { return }
         setSeen(targets.contains { $0.unreadCount > 0 }, of: targets)
+        if targets.count == 1 {
+            let id = targets[0].id
+            if !marked.isEmpty { marked = [] }
+            if let i = threads.firstIndex(where: { $0.id == id }) {
+                selectedThreadId = threads[min(threads.count - 1, i + 1)].id
+            }
+        }
     }
 
     /// Marks the target threads read (`U`), whatever their state: unlike `u`,
@@ -132,6 +143,7 @@ extension AppModel {
     private func setSeen(_ seen: Bool, of targets: [ThreadSummary]) {
         guard let client = core, !targets.isEmpty else { return }
         let ids = Set(targets.map(\.id))
+        cancelAutoSeen(for: ids)
         // Unread: every mail of the thread, as the core does.
         threads = threads.map { ids.contains($0.id) ? $0.with(unreadCount: seen ? 0 : $0.messageCount, isFlagged: $0.isFlagged) : $0 }
         Task {
@@ -262,6 +274,48 @@ extension AppModel {
         return true
     }
 
+    /// `ctrl-r`, once Return is pressed: gives the conversation `id` its
+    /// private title, or takes it away (`plan`, `ThreadTitle.plan`). Shown
+    /// at once in the list and the reader, then confirmed by the core's
+    /// events; on an error, the list is read again. `z` undoes it through
+    /// the core's token, like a move.
+    func renameThread(_ id: Int, plan: ThreadTitle.Plan, subject: String) async {
+        guard let client = core else { return }
+        let title: String?
+        switch plan {
+        case .set(let t): title = t
+        case .clear: title = nil
+        case .unchanged, .invalid: return
+        }
+        retitleShown(id, title)
+        do {
+            // No `title` key: the core takes the title away.
+            var params: [String: Any] = ["thread_id": id]
+            if let title { params["title"] = title }
+            let r: WorkflowResult = try await client.call("rename_thread", params)
+            if let token = r.undo {
+                pushUndo(UndoStep(tokens: [token], label: L("private title of “%@”", Format.flashSubject(subject)),
+                                  threads: [id], putsBack: false))
+            }
+            flash = ThreadTitle.flash(plan, subject: subject)
+        } catch {
+            report(error)
+            await reloadThreads(keepDepth: true)
+        }
+    }
+
+    /// The row of the list and the open conversation with another private
+    /// title, before the core's events confirm it.
+    func retitleShown(_ id: Int, _ title: String?) {
+        threads = threads.map { t in
+            guard t.id == id else { return t }
+            var copy = t
+            copy.customSubject = title
+            return copy
+        }
+        retitleOpenThread(id, title)
+    }
+
     /// `d` on the Tags or Groups screen, once confirmed: deletes the tag
     /// (taken off every mail, on the server too) or the group (its mails
     /// do not change).
@@ -324,22 +378,30 @@ extension AppModel {
     /// "Images distantes"). The choice remembered for the sender of its
     /// latest received message; without one, the theme's
     /// (`reader.body_format`, `themes.md`, section 6.6: text in geek, HTML
-    /// in clean and regular). A mail without HTML is text in every theme.
-    /// A remembered "images" only applies when that mail's images load by
-    /// themselves (`RemoteImages.automatic`: authenticated, in a folder
-    /// that allows them); otherwise the thread is shown as HTML, without
-    /// its images, unless the user asked for them (`remoteImagesOnce`).
+    /// in clean and regular). A mail without HTML is text in every theme,
+    /// unless it is shown in the images mode for the previews of its
+    /// attachments (`AttachmentPreviews`): the HTML reader then shows its
+    /// text, and the previews under it.
+    /// A remembered "images" only applies when that mail's images or
+    /// previews show by themselves (`RemoteImages.remembered`:
+    /// authenticated, in a folder that allows them); otherwise the thread
+    /// is shown without them, unless the user asked for them
+    /// (`remoteImagesOnce`).
     var bodyFormat: String {
-        guard let m = latestReceived, m.bodyHtml != nil else { return "text" }
+        guard let m = latestReceived else { return "text" }
         if let once = remoteImagesOnce, once == openThread?.id, imagesOffered { return "images" }
         let format = m.fromBodyFormat ?? theme.current.reader.bodyFormat
-        return format == "images" && !RemoteImages.automatic(m) ? "html" : format
+        if format == "images" && (RemoteImages.automatic(m) || AttachmentPreviews.automatic(m)) { return "images" }
+        guard m.bodyHtml != nil else { return "text" }
+        return format == "images" ? "html" : format
     }
 
-    /// Whether the open thread has remote images that may be loaded: the
-    /// "images" switch is shown only then.
+    /// Whether the open thread has something the images mode shows: remote
+    /// images that may be loaded, or attached images and PDFs to preview
+    /// (`ui.md`, "Pièces jointes"). The "images" switch and `i` act only
+    /// then.
     var imagesOffered: Bool {
-        openThread?.messages.contains(where: RemoteImages.offered) ?? false
+        openThread?.messages.contains { RemoteImages.offered($0) || AttachmentPreviews.offered($0) } ?? false
     }
 
     /// Tracking pixels removed from the mails of the open thread.
@@ -353,35 +415,62 @@ extension AppModel {
         setBodyFormat(bodyFormat == "text" ? "html" : "text")
     }
 
-    /// Switches the open thread between HTML with and without its remote
-    /// images (`vi`).
-    func toggleRemoteImages() {
-        setBodyFormat(bodyFormat == "images" ? "html" : "images")
+    /// Switches the open thread in and out of the images mode (`i`, `vi`):
+    /// out of it, back to the display it had before (text or HTML), as
+    /// `formatBeforeImages` remembers it; for a conversation opened in the
+    /// images mode, HTML, or text when the mail has no HTML. Returns the
+    /// display asked for, or nil when it was refused.
+    @discardableResult
+    func toggleRemoteImages() -> String? {
+        guard bodyFormat == "images" else {
+            return setBodyFormat("images") ? "images" : nil
+        }
+        let back = Self.formatAfterImages(before: formatBeforeImages, thread: openThread?.id,
+                                          hasHtml: latestReceived?.bodyHtml != nil)
+        return setBodyFormat(back) ? back : nil
+    }
+
+    /// The display to go back to when the images mode is left: the one
+    /// remembered before it for this conversation, else HTML, else text
+    /// for a mail without HTML.
+    static func formatAfterImages(before: (thread: Int, format: String)?, thread: Int?, hasHtml: Bool) -> String {
+        if let before, before.thread == thread, before.format != "images", before.format == "text" || hasHtml {
+            return before.format
+        }
+        return hasHtml ? "html" : "text"
     }
 
     /// Shows the open thread as `format` ("text", "html", "images") and
     /// remembers the choice for the sender of its latest received mail
-    /// (`vh`, `vi`, or a click on the switch of the reading pane).
+    /// (`vh`, `vi`, `i`, or a click on the switch of the reading pane).
     ///
     /// "images" is remembered even when that mail is not authenticated, but
     /// then it applies to this conversation only (`remoteImagesOnce`): the
-    /// next mails of the sender load their images by themselves only if
-    /// they are authenticated (`RemoteImages.automatic`).
-    func setBodyFormat(_ format: String) {
-        guard let client = core, let thread = openThread, let m = latestReceived, let addr = m.fromAddr else { return }
-        guard m.bodyHtml != nil else {
+    /// next mails of the sender show their images by themselves only if
+    /// they are authenticated (`RemoteImages.remembered`).
+    ///
+    /// Returns whether the choice was accepted (it is then applied once the
+    /// core has it): false when the mail has no HTML for "html", or nothing
+    /// for "images", or is in a folder where images are never shown.
+    @discardableResult
+    func setBodyFormat(_ format: String) -> Bool {
+        guard let client = core, let thread = openThread, let m = latestReceived, let addr = m.fromAddr else { return false }
+        if format == "html", m.bodyHtml == nil {
             flash = L("This mail has no HTML version")
-            return
+            return false
         }
         if format == "images" {
             guard !RemoteImages.blockedRoles.contains(m.folderRole ?? "") else {
                 flash = L("Images are never loaded in Junk, Quarantine or Banned")
-                return
+                return false
             }
             guard imagesOffered else {
-                flash = L("This mail has no remote images")
-                return
+                flash = L("This mail has no images to show")
+                return false
             }
+            // What `i` goes back to (`toggleRemoteImages`).
+            let current = bodyFormat
+            if current != "images" { formatBeforeImages = (thread.id, current) }
         }
         let once = format == "images" && m.authResult != "pass"
         Task {
@@ -394,6 +483,7 @@ extension AppModel {
                     : L("%@ shown as %@", addr, format)
             } catch { report(error) }
         }
+        return true
     }
 
     /// The target threads (marked, or the one under the cursor) as read by
@@ -414,15 +504,20 @@ extension AppModel {
     }
 
     /// `se`, `st`, `sm`: saves one message of each target thread (the
-    /// marked ones, or the one under the cursor) to `exportDirectory`, by
-    /// default ~/Downloads (chosen by the core): in the conversation shown,
+    /// marked ones, or the one under the cursor) to `saveDirectory`
+    /// (`ui.export_directory` of `config.toml`, ~/Downloads by default):
+    /// in the conversation shown,
     /// the one the reader is on (`current`, `exportMessage`), elsewhere the
     /// latest. One file: its path in the status bar; several: how many.
     /// `sT`, `sM` (`open`): then opens the files in front, 5 at most
     /// (`maxOpened`).
     func export(_ format: String, open: Bool = false, current: Int? = nil) {
         guard let client = core, !targetThreads.isEmpty else { return }
-        let dir = exportDirectory
+        // The core wants an absolute path: `~` of `ui.export_directory` is
+        // expanded here, and the folder is made when it does not exist yet
+        // (the core refuses a missing one).
+        let dir = exportDirectory.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+        if let dir { Self.ensureDirectory(dir) }
         let shown = openThread?.id
         Task {
             var paths: [String] = []
@@ -430,7 +525,7 @@ extension AppModel {
             for thread in await targetThreadViews(client: client) {
                 guard let m = Self.exportMessage(thread, current: thread.id == shown ? current : nil) else { continue }
                 var params: [String: Any] = ["message_id": m.id, "format": format]
-                if let dir { params["dir"] = dir }
+                if let dir { params["dir"] = dir.path }
                 do {
                     let r: ExportResult = try await client.call("export_message", params)
                     paths.append(r.path)
@@ -449,10 +544,14 @@ extension AppModel {
     /// `sp`); the latest of every other target thread. The core gives the
     /// record of the mail, read from its raw message (`message_record`);
     /// the app lays it out, since only it has the text layout and fonts of
-    /// macOS. `open`: then opens the files in front, as `sT` does.
+    /// macOS. The evidence (`si`) also prints the mail's deep link
+    /// (`DeepLink.url(of:)`, the one `l` copies) in its technical record,
+    /// between the Message-ID and the date. `open`: then opens the files in
+    /// front, as `sT` does.
     func exportPDF(_ kind: MailPDF.Kind, open: Bool = false, current: Int? = nil) {
         guard let client = core, !targetThreads.isEmpty else { return }
         let dir = saveDirectory
+        Self.ensureDirectory(dir)
         let shown = openThread?.id
         Task {
             var paths: [String] = []
@@ -461,9 +560,12 @@ extension AppModel {
                 guard let m = Self.exportMessage(thread, current: thread.id == shown ? current : nil) else { continue }
                 do {
                     let record: MessageRecord = try await client.call("message_record", ["message_id": m.id])
+                    // The deep link of the evidence PDF (`si`): the one the
+                    // core wrote for this message, as `l` copies it.
+                    let link = DeepLink.url(of: m).absoluteString
                     // Laid out on the main actor: TextKit 1 objects belong
                     // to one thread, and a mail takes milliseconds.
-                    let data = MailPDF.render(record, kind: kind)
+                    let data = MailPDF.render(record, kind: kind, link: link)
                     let name = MailPDF.fileName(subject: record.subject, received: record.dateReceived)
                     // Written off the main thread: a long mail with many
                     // pages is a few MB.
@@ -575,7 +677,8 @@ extension AppModel {
 
     /// Unsubscribes from the list of the latest received message (`ui.md`,
     /// "Désabonnement"): the core does it with one click, or gives the page
-    /// or address to open, which `openFile` opens (browser, Mail). A failed
+    /// or address to open: a page in the browser (`openFile`), an address in
+    /// a new mail of this app, ready to send (`startMail`). A failed
     /// one-click attempt falls back to the page.
     func unsubscribe() {
         guard let client = core, let m = latestReceived, unsubscribeOffer != nil else {
@@ -593,23 +696,36 @@ extension AppModel {
                     return
                 }
                 guard let s = r.open, let url = URL(string: s) else { return }
+                // A `mailto:` opens a new mail here, ready to send; a page,
+                // in the browser.
+                if let link = MailtoLink.parse(url) {
+                    await startMail(from: link, saying: L("Unsubscribe mail ready: send it to unsubscribe"))
+                    return
+                }
                 openFile(url)
                 if let error = r.error {
                     flash = L("One-click unsubscribe failed (%@): page opened", error)
                 } else {
-                    flash = r.method == "mail" ? L("Unsubscribe mail opened") : L("Unsubscribe page opened")
+                    flash = L("Unsubscribe page opened")
                 }
             } catch { report(error) }
         }
     }
 
-    /// Opens a link of a mail with the system: a web page in the browser,
-    /// a `mailto:` in the mail app, a `tel:` number with the phone (FaceTime
+    /// Opens a link of a mail: a `mailto:` in a new mail of this app; with
+    /// the system, a web page in the browser, a `tel:` number with the phone (FaceTime
     /// through the iPhone). With `ui.auto_confirm_calls`, the confirmation
     /// macOS shows before calling is pressed by the app (`CallConfirmation`;
     /// `docs/geek-ui.md`, "Calling a number"), and the status bar says how
     /// it went.
     func openLink(_ url: URL) {
+        // A `mailto:` is written here (`openMailto`): handed to the system,
+        // it would open another mail app, or come back to this one once it
+        // is the default.
+        if url.scheme?.lowercased() == MailtoLink.scheme {
+            openMailto(url)
+            return
+        }
         guard url.scheme?.lowercased() == "tel", autoConfirmCalls else {
             openFile(url)
             return
@@ -667,6 +783,20 @@ extension AppModel {
     /// reader (`InlineImageLoader`): the part the core extracts, read from
     /// its file. Nil when the core cannot give it, or when it is not an
     /// image that can be shown (`InlineImages.showable`).
+    /// The preview of attachment `id` for the HTML reader
+    /// (`AttachmentPreviews`): the file extracted by the core
+    /// (`get_attachment`), drawn off the main thread by `PreviewRenderer`,
+    /// which keeps it. Nil when the file is not an image or a PDF that can
+    /// be previewed.
+    func attachmentPreview(_ id: Int) async -> (data: Data, mimeType: String)? {
+        guard let client = core,
+              let file: AttachmentFileView = try? await client.call("get_attachment", ["attachment_id": id]),
+              file.size <= AttachmentPreviews.maxBytes,
+              case let type = AttachmentDisplay.contentType(mimeType: file.mimeType, filename: file.filename),
+              let kind = AttachmentPreviews.kind(type) else { return nil }
+        return await PreviewRenderer.shared.preview(path: file.path, kind: kind, type: type)
+    }
+
     func inlineImage(_ id: Int) async -> (data: Data, mimeType: String)? {
         guard let client = core,
               let file: AttachmentFileView = try? await client.call("get_attachment", ["attachment_id": id]),
@@ -678,11 +808,21 @@ extension AppModel {
         return (data, file.mimeType)
     }
 
-    /// Where attachments are saved: `exportDirectory`, by default
-    /// ~/Downloads.
+    /// Where the saved files are written: `ui.export_directory` of
+    /// `config.toml` (`exportDirectory`, `~/Downloads` by default), with its
+    /// `~` expanded to the home; ~/Downloads when nothing says otherwise.
+    /// The Files screen, the Save menu of the mail list and the exports of a
+    /// mail all write there.
     var saveDirectory: URL {
-        exportDirectory.map { URL(fileURLWithPath: $0) }
+        exportDirectory.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
             ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+    }
+
+    /// Creates `dir` (and its parents) when it does not exist yet — a
+    /// configured `ui.export_directory` may point to a folder not made yet.
+    /// `nonisolated`: also called from the detached tasks of the saves.
+    nonisolated private static func ensureDirectory(_ dir: URL) {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 
     /// Asks the core for the file of attachment `id` and copies it to
@@ -695,6 +835,7 @@ extension AppModel {
         // thread; `.value` waits for its result.
         return try await Task.detached {
             let fm = FileManager.default
+            Self.ensureDirectory(dir)
             let dest = AttachmentDisplay.freeURL(in: dir, name: file.filename) { fm.fileExists(atPath: $0.path) }
             try fm.copyItem(at: URL(fileURLWithPath: file.path), to: dest)
             // The core's copy is read-only; the user's is not. The quarantine
@@ -748,6 +889,128 @@ extension AppModel {
                 flash = L("%lld attachments saved to %@", saved.count, place)
             }
         }
+    }
+
+    /// ↩ / ⌘↩ on the Files screen (`fichiers.md`, section 7): saves the
+    /// files of the given attachment ids to `saveDirectory` (Téléchargements),
+    /// never overwriting, then opens them when `open` says so — at most
+    /// `maxOpened`, as the menu `s` does. A file the core cannot give is said
+    /// and does not stop the others.
+    func saveAttachmentFiles(_ ids: [Int], open: Bool) {
+        guard let client = core, !ids.isEmpty else { return }
+        Task {
+            var saved: [URL] = []
+            var failed = 0
+            var firstError: Error?
+            // One after the other: names are chosen against the files
+            // already there ("devis (2).pdf"), so two copies cannot race.
+            for id in ids {
+                do { saved.append(try await copyAttachment(id, client: client)) } catch {
+                    failed += 1
+                    firstError = firstError ?? error
+                }
+            }
+            let place = FileManager.default.displayName(atPath: saveDirectory.path)
+            let opening = open && saved.count <= Self.maxOpened
+            if opening {
+                for url in saved { openFile(url) }
+            }
+            if saved.isEmpty, let firstError {
+                report(firstError)
+            } else if failed > 0 {
+                flash = L("%lld files saved to %@, %lld not available", saved.count, place, failed)
+            } else if saved.count == 1 {
+                flash = opening
+                    ? L("%@ saved to %@ and opened", saved[0].lastPathComponent, place)
+                    : L("%@ saved to %@", saved[0].lastPathComponent, place)
+            } else if opening {
+                flash = L("%lld files saved to %@ and opened", saved.count, place)
+            } else if open {
+                flash = L("%lld files saved to %@, not opened: more than %lld", saved.count, place, Self.maxOpened)
+            } else {
+                flash = L("%lld files saved to %@", saved.count, place)
+            }
+        }
+    }
+
+    /// `s` `z` on the Files screen (`fichiers.md`, section 7): the files of
+    /// `ids` as one zip archive in `saveDirectory` (Téléchargements), under
+    /// a name no file has yet ("Attachments (2).zip") — re-asking for an
+    /// archive already there never overwrites it, the same rule as a single
+    /// file. The core extracts each file (`get_attachment`, as ↩ does); the
+    /// app stages the copies in a temporary directory under unique names
+    /// (two selected files may share a name) and zips them with the system's
+    /// `zip` (`/usr/bin/zip`, `-j` to store the names alone). A file the core
+    /// cannot give is said and does not stop the others.
+    func saveAttachmentFilesZip(_ ids: [Int]) {
+        guard let client = core, !ids.isEmpty else { return }
+        Task {
+            let fm = FileManager.default
+            // Staging directory, removed whatever happens.
+            let staging = fm.temporaryDirectory.appendingPathComponent("nicemailer-zip-\(UUID().uuidString)")
+            try? fm.createDirectory(at: staging, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: staging) }
+            var staged: [URL] = []
+            var failed = 0
+            var firstError: Error?
+            // One after the other: the staged names are chosen against the
+            // ones already staged, so two copies cannot race.
+            for id in ids {
+                do {
+                    let file: AttachmentFileView = try await client.call("get_attachment", ["attachment_id": id])
+                    let dest = AttachmentDisplay.freeURL(in: staging, name: file.filename) { fm.fileExists(atPath: $0.path) }
+                    try await Task.detached {
+                        try fm.copyItem(at: URL(fileURLWithPath: file.path), to: dest)
+                    }.value
+                    staged.append(dest)
+                } catch {
+                    failed += 1
+                    firstError = firstError ?? error
+                }
+            }
+            let place = fm.displayName(atPath: saveDirectory.path)
+            guard !staged.isEmpty else {
+                report(firstError ?? CocoaError(.fileNoSuchFile))
+                return
+            }
+            do {
+                let dir = saveDirectory
+                let zip = try await Task.detached {
+                    try Self.zipDirectory(staging, files: staged, into: dir)
+                }.value
+                if failed > 0 {
+                    flash = L("%@ saved to %@ (%lld of %lld files, %lld not available)",
+                              zip.lastPathComponent, place, staged.count, ids.count, failed)
+                } else {
+                    flash = L("%@ saved to %@ (%lld files)", zip.lastPathComponent, place, staged.count)
+                }
+            } catch {
+                report(error)
+            }
+        }
+    }
+
+    /// Zips `files` (staged in `staging`, their names alone thanks to `-j`)
+    /// into `dir`, under "Attachments.zip", or "Attachments (2).zip"… when a
+    /// file has the name already: never overwrites. Returns the archive.
+    /// `nonisolated`: it runs in a detached task, off the main actor.
+    nonisolated private static func zipDirectory(_ staging: URL, files: [URL], into dir: URL) throws -> URL {
+        let fm = FileManager.default
+        ensureDirectory(dir)
+        let dest = AttachmentDisplay.freeURL(in: dir, name: L("Attachments") + ".zip") { fm.fileExists(atPath: $0.path) }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        // Run from the staging directory, so that `-j` stores the names only.
+        p.currentDirectoryURL = staging
+        p.arguments = ["-j", "-q", dest.path] + files.map(\.lastPathComponent)
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try p.run()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: L("zip failed (status %lld)", p.terminationStatus)])
+        }
+        return dest
     }
 
     /// Links of the open thread for `l`, each once (`Link.merge`). The

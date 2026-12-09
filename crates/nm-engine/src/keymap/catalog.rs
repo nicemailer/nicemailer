@@ -17,12 +17,12 @@ pub enum Context {
     Everywhere,
     Normal,
     Mail,
-    Quarantine,
     Screen,
     Contacts,
     Tags,
     Groups,
     History,
+    Files,
     MenuNavigation,
     Picker,
     ContactFilter,
@@ -38,12 +38,12 @@ impl Context {
         Context::Everywhere,
         Context::Normal,
         Context::Mail,
-        Context::Quarantine,
         Context::Screen,
         Context::Contacts,
         Context::Tags,
         Context::Groups,
         Context::History,
+        Context::Files,
         Context::MenuNavigation,
         Context::Picker,
         Context::ContactFilter,
@@ -59,12 +59,12 @@ impl Context {
             Context::Everywhere => "everywhere",
             Context::Normal => "normal",
             Context::Mail => "mail",
-            Context::Quarantine => "quarantine",
             Context::Screen => "screen",
             Context::Contacts => "contacts",
             Context::Tags => "tags",
             Context::Groups => "groups",
             Context::History => "history",
+            Context::Files => "files",
             Context::MenuNavigation => "menu_navigation",
             Context::Picker => "picker",
             Context::ContactFilter => "contact_filter",
@@ -86,8 +86,7 @@ impl Context {
             Everywhere => None,
             Normal | MenuNavigation | LineEdit | Choice | AiPanel | Compose => Some(Everywhere),
             Mail | Screen => Some(Normal),
-            Quarantine => Some(Mail),
-            Contacts | Tags | Groups | History => Some(Screen),
+            Contacts | Tags | Groups | History | Files => Some(Screen),
             Picker | ContactFilter => Some(LineEdit),
         }
     }
@@ -114,7 +113,7 @@ pub struct Action {
     /// Its name in the file, e.g. `mail.archive`.
     pub id: &'static str,
     /// The highest context it can be bound in: it can be bound there and
-    /// in every descendant (`move.inbox`, of `mail`, also in `quarantine`),
+    /// in every descendant (`goto.inbox`, of `normal`, also in `mail`),
     /// nowhere else (`compose.send` makes no sense in `contacts`).
     pub scope: Context,
 }
@@ -160,7 +159,7 @@ const fn a(id: &'static str, scope: Context) -> Action {
     Action { id, scope }
 }
 
-use Context::{AiPanel, Choice, Compose, ContactFilter, Contacts, Everywhere, History, LineEdit, Mail, MenuNavigation, Normal, Picker, Screen};
+use Context::{AiPanel, Choice, Compose, ContactFilter, Contacts, Everywhere, Files, History, LineEdit, Mail, MenuNavigation, Normal, Picker, Screen};
 
 /// Every action, grouped as in the file of defaults. Each has at least one
 /// key by default (a test checks it): an action without a key would not
@@ -195,6 +194,7 @@ pub const ACTIONS: &[Action] = &[
     a("goto.contacts", Normal),
     a("goto.tags", Normal),
     a("goto.groups", Normal),
+    a("goto.files", Normal),
     a("goto.history", Normal),
     // mail
     a("list.down", Mail),
@@ -213,7 +213,8 @@ pub const ACTIONS: &[Action] = &[
     a("reader.toggle_all", Mail),
     a("reader.skip_quoted", Mail),
     a("picker.links", Mail),
-    a("sender.card_or_copy", Mail),
+    a("sender.card", Mail),
+    a("sender.copy", Mail),
     a("sender.mails", Mail),
     a("mail.archive", Mail),
     a("menu.move", Mail),
@@ -223,7 +224,13 @@ pub const ACTIONS: &[Action] = &[
     a("mail.toggle_flag", Mail),
     a("picker.tag", Mail),
     a("picker.group", Mail),
-    a("menu.save", Mail),
+    // The private title of the conversation (`ui.md`, "Titre privé d'une
+    // conversation"): a name for the lists, never written in a mail.
+    a("mail.rename", Mail),
+    // Scope Normal, not Mail: on the Files screen too, `s` opens the Save
+    // menu, whose rows are then the files' own ones (`fichiers.md`,
+    // section 7).
+    a("menu.save", Normal),
     a("mail.unsubscribe", Mail),
     a("compose.reply_all", Mail),
     a("compose.reply_sender", Mail),
@@ -231,9 +238,15 @@ pub const ACTIONS: &[Action] = &[
     a("compose.new", Mail),
     a("ai.menu", Mail),
     a("picker.search", Mail),
-    a("picker.attributes", Mail),
+    // Scope Normal, not Mail: on the Files screen too, `f` opens the
+    // attribute selector, on the screen's own copy of the attributes
+    // (`fichiers.md`, section 2).
+    a("picker.attributes", Normal),
     a("picker.accounts", Mail),
-    a("menu.view", Mail),
+    // Scope Normal, not Mail: on the Files screen too, `v` opens the
+    // Display menu, whose sort block then lists the columns
+    // (`fichiers.md`, section 5).
+    a("menu.view", Normal),
     a("move.inbox", Mail),
     a("move.todo", Mail),
     a("move.waiting", Mail),
@@ -263,8 +276,8 @@ pub const ACTIONS: &[Action] = &[
     a("view.sort_modified", Mail),
     a("view.toggle_html", Mail),
     a("view.toggle_remote_images", Mail),
-    a("view.cycle_status_bar", Mail),
     a("view.reset_columns_width", Mail),
+    a("view.toggle_key_hints", Mail),
     a("view.toggle_list_layout", Mail),
     a("view.choose_theme", Mail),
     // screens
@@ -275,6 +288,28 @@ pub const ACTIONS: &[Action] = &[
     a("screen.half_page_up", Screen),
     a("history.toggle_read", History),
     a("history.filter_source", History),
+    // files (the Files screen, `fichiers.md`)
+    a("files.save", Files),
+    a("files.save_open", Files),
+    a("files.open_mail", Files),
+    a("files.preview", Files),
+    a("files.filter_name", Files),
+    a("files.mark_down", Files),
+    a("files.mark_up", Files),
+    // The sort block of `menu.view` on the Files screen: the actions are
+    // scoped to `Normal` so they may be rows of a menu (`Action::in_menu`);
+    // the app shows them only on that screen.
+    a("files.sort_date", Normal),
+    a("files.sort_name", Normal),
+    a("files.sort_sender", Normal),
+    a("files.sort_size", Normal),
+    a("files.sort_kind", Normal),
+    // The rows of `menu.save` on the Files screen (`s`, `fichiers.md`
+    // section 7): save the selected files, or as one zip. Scoped to
+    // `Normal` for the same reason as the sorts: so they may be rows of a
+    // menu; the app shows them only on that screen.
+    a("files.save_all", Normal),
+    a("files.save_zip", Normal),
     a("contacts.filter", Contacts),
     a("contacts.decide_address", Contacts),
     a("contacts.decide_domain", Contacts),
@@ -321,6 +356,7 @@ pub const ACTIONS: &[Action] = &[
     a("compose.toggle_plain", Compose),
     a("compose.attach", Compose),
     a("compose.from", Compose),
+    a("compose.filing", Compose),
     a("compose.bcc", Compose),
     a("compose.next_field", Compose),
     a("compose.previous_field", Compose),
@@ -356,7 +392,10 @@ mod tests {
         for c in Context::ALL {
             assert!(c.within(Context::Everywhere), "{c:?}");
         }
-        assert!(Context::Quarantine.within(Context::Normal));
+        assert!(Context::Mail.within(Context::Normal));
+        // `[quarantine]` is no longer a context: its keys are those of the
+        // menu `;` (`docs/keymap.md`, "Folder keys").
+        assert_eq!(Context::from_name("quarantine"), None);
         assert!(Context::Tags.within(Context::Screen));
         assert!(!Context::Screen.within(Context::Mail));
         assert!(!Context::Compose.within(Context::Normal));

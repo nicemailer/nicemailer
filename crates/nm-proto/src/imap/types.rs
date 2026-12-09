@@ -210,7 +210,7 @@ impl UidSet {
         let mut ranges: Vec<(u32, u32)> = Vec::new();
         for u in v {
             match ranges.last_mut() {
-                Some((_, end)) if *end + 1 == u => *end = u,
+                Some((_, end)) if end.checked_add(1) == Some(u) => *end = u,
                 _ => ranges.push((u, u)),
             }
         }
@@ -281,7 +281,7 @@ impl UidSet {
         let mut current: Vec<(u32, u32)> = Vec::new();
         let mut len = 0;
         for &(a, b) in &self.0 {
-            let piece = if a == b { a.to_string().len() } else { a.to_string().len() + 1 + b.to_string().len() };
+            let piece = if a == b { digits(a) } else { digits(a) + 1 + digits(b) };
             if !current.is_empty() && len + 1 + piece > max_len {
                 out.push(UidSet(std::mem::take(&mut current)));
                 len = 0;
@@ -294,6 +294,11 @@ impl UidSet {
         }
         out
     }
+}
+
+/// Number of decimal digits of `n`, without allocating a `String`.
+fn digits(n: u32) -> usize {
+    (n.checked_ilog10().unwrap_or(0) + 1) as usize
 }
 
 /// The UIDs a command applies to: a set, or every UID from one on

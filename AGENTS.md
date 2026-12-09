@@ -9,6 +9,11 @@
 - Commit messages must be written in English (this overrides the global rule).
 - Never add attribution trailers to commit messages: no "Co-Authored-By", no "Claude-Session".
 
+## Personal data
+- Every piece of data in the repository is anonymized, always: code, comments, tests, fixtures (`.mbox`, `.eml`, SQL), UI scenarios, documentation, specifications, the changelog and commit messages. Use invented names, addresses (`example.org`, `example.com`, `.example` domains), phone numbers, postal addresses, companies and websites.
+- This includes a bug reproduced from a real mail: rewrite its content with invented data that keeps what triggers the bug (the characters, the structure, the layout), never paste the mail itself, nor the names, addresses, phrases or subjects it holds.
+- Never use the owner's name, their relatives', their correspondents' or any real person's, nor a real domain other than well-known providers named for their behaviour (Gmail, Outlook, HEY). The only exception is the copyright line of the README.
+
 ## Comment style
 
 This is the owner's first Rust, Swift and TypeScript project. Comments should be detailed enough to teach:
@@ -28,7 +33,7 @@ This is the owner's first Rust, Swift and TypeScript project. Comments should be
 
 ## Testing the app
 Every UI feature of the Swift app is tested twice, in the same change as the feature:
-- a unit test in `apps/NiceMailer/Tests/NiceMailerTests` (Swift Testing, `make swift-test`): logic as pure functions where possible, keys and actions through `GeekController` against `FakeCore`;
+- a unit test in `apps/NiceMailer/Tests/NiceMailerTests` (Swift Testing, `make swift-test`): logic as pure functions where possible, keys and actions through `InterfaceController` against `FakeCore`;
 - a scripted UI scenario in `apps/NiceMailer/UITests/*.uiscript` (`make ui-test`), which plays real keys and clicks in the app: add `.uiTarget(...)` to new clickable views and expose new state in `Runner.state()` (`UIScript.swift`).
 Run `make test` and `make ui-test` before saying a UI change works, and look at the snapshots of the scenarios when the change is visual. Never test the app by sending events to a window the user may be using: UI script mode keeps the app in the background, off screen and away from the keyboard.
 

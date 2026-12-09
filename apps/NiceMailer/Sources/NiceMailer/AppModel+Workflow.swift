@@ -20,6 +20,9 @@ struct UndoStep: Equatable {
     var cancelSend: Int? = nil
     /// The draft abandoned with ⌘⌫: `z` starts it again with its text.
     var restoreDraft: DiscardedDraft? = nil
+    /// The command moved mails, and the message of `z` says how many came
+    /// back. False for a private title (`renameThread`), which moves none.
+    var putsBack: Bool = true
 }
 
 /// What it takes to give back an abandoned draft: the mail it answers and
@@ -132,7 +135,7 @@ extension AppModel {
                 report(error)
             }
         }
-        flash = L("Undone: %@ (%lld mails put back)", step.label, moved)
+        flash = step.putsBack ? L("Undone: %@ (%lld mails put back)", step.label, moved) : L("Undone: %@", step.label)
         await reloadThreads(keepDepth: true)
         selectedThreadId = Workflow.cursorAfterUndo(restored: step.threads, listed: threads.map(\.id), current: selectedThreadId)
     }

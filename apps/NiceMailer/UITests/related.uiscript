@@ -1,0 +1,32 @@
+# The same exchange in another account (docs/thread-display.md,
+# "Conversation continued in another account"): an exchange begun in an
+# old mailbox kept as an archive (account "old", fixtures/related.old.mbox)
+# and continued in the account "fixture" by a correspondent with a new
+# address (fixtures/related.mbox). Each account keeps its conversation; the
+# reader names the other part under the title, a click opens it, and the
+# links panel `l` offers it too.
+key @
+type fixture
+key ret
+key ;
+key a
+expect selected_subject = Re: La Palme - offre d'achat
+expect reader_related ~ Earlier in old · 2 mails
+snap related
+click reader-related:0
+expect account = old
+expect selected_subject = La Palme - offre d'achat
+expect reader_related ~ Continued in fixture · 1 mail
+snap related-old
+# Back through the links panel, found by the account's name.
+key l
+expect picker_rows ~ Link to this mail | Continued in fixture
+type fixture
+expect picker_first = Continued in fixture
+key ret
+expect overlay = none
+expect account = fixture
+expect selected_subject = Re: La Palme - offre d'achat
+# A conversation of one account has no line.
+key j
+expect reader_related =

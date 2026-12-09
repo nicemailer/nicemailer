@@ -46,9 +46,9 @@ impl SyncHost for CoreHost {
         &self.0.raw
     }
 
-    fn account_blocked(&self, account_id: i64, why: Option<nm_api::Why>) {
+    fn worker_error(&self, account_id: i64, error: Option<nm_engine::WorkerError>) -> bool {
         // The engine's lock only, not held while anything else is taken.
-        self.0.engine.lock().unwrap().set_worker_error(account_id, why);
+        self.0.engine.lock().unwrap().set_worker_error(account_id, error)
     }
 }
 

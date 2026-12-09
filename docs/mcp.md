@@ -61,9 +61,9 @@ Every tool declares an input schema, an output schema and the annotations `readO
 | Tool | Arguments | Answer | Contract |
 | --- | --- | --- | --- |
 | `mailbox_overview` | — | Accounts (key, address, kind, error), folders (id, account, role, name, unread, total), tags | `list_accounts`, `list_folders`, `list_tags` |
-| `list_conversations` | `folder`, `account?`, `filter?`, `sort?`, `cursor?`, `limit?` (25, at most 100) | A page of conversations: id, subject, with whom, date, messages, unread, flags, folder, account, snippet, tags; `next_cursor` | `list_threads` |
+| `list_conversations` | `folder`, `account?`, `filter?`, `sort?`, `cursor?`, `limit?` (25, at most 100) | A page of conversations: id, subject, `private_title` (the user's name for it, never to be written in a mail), with whom, date, messages, unread, flags, folder, account, snippet, tags; `next_cursor` | `list_threads` |
 | `search_messages` | `query`, `limit?` | Messages found in every folder, with an excerpt, matches in `[brackets]` | `search` |
-| `get_conversation` | `thread_id`, `include_quoted?` | The messages, oldest first, reduced (below) | `get_thread` |
+| `get_conversation` | `thread_id`, `include_quoted?` | The subject, the `private_title` if any, the messages, oldest first, reduced (below), and `related`: the same exchange in another account (its `thread_id`, account, `earlier` or `later`, count, dates), when there is one | `get_thread` |
 | `get_message` | `message_id` or `link`, `offset?` | One message: header, its whole text in pages, attachments. `link` is a link to a mail the user pasted, `nicemailer://m/<key>` (from a note, say), or an old `nicemailer://m/<id>` | `locate_message`, `message_text`, `get_thread` |
 | `read_attachment` | `attachment_id`, `offset?` | The text of a PDF, DOCX, HTML, text or attached mail, in pages; for another file, `unreadable` and its local `path` | `attachment_text` |
 | `find_contacts` | `query`, `limit?` | Addresses exchanged with, the most written to first | `suggest_recipients` |

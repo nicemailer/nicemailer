@@ -1,0 +1,165 @@
+# The Files screen (`fichiers.md`): `;F` from a filtered Archive freezes the
+# perimeter of the list (folder and attribute as pastilles), the `/` filter
+# of the screen on the file name, navigation and marks; then, in the fixture
+# account whose imported mail has real files, ↩ saves to Downloads, `o`
+# goes to the mail of the row and Escape comes back on the same row, then to
+# the list as it was.
+expect folder = Inbox
+# The perimeter is frozen at entry: Archive, with an attribute.
+key ;
+key a
+expect folder = Archive
+key f
+type with a
+key ret
+expect filters = with attachments
+key ;
+key F
+expect screen = files
+expect files_scope = Archive
+expect files_chips ~ Archive
+expect files_chips ~ with attachments
+expect files_sort = date desc
+expect files_count > 0
+snap files-archive
+# Navigation: j/k, half pages, J/K mark while moving.
+key j
+expect files_index = 1
+key k
+expect files_index = 0
+key ctrl-d
+expect files_index > 0
+key ctrl-u
+expect files_index = 0
+key J
+expect files_marked_count = 1
+# The `/` filter of the screen, on the file name, kept as a pastille; a
+# click on the pastille removes it and widens the list.
+key /
+type devis
+key ret
+expect files_name = devis
+expect files_chips ~ /devis
+click chip-files:name
+expect files_name =
+expect files_chips !~ /devis
+# Back to the list, as it was; then the fixture account, whose imported
+# newsletter carries real files (the logo shown by its HTML is not listed).
+key esc
+expect screen = mail
+expect folder = Archive
+expect filters = with attachments
+key @
+type fixture
+key ret
+# The account keeps the role of the folder: the imported mail is filed in
+# Archive, and carries the real files.
+key ;
+key F
+expect screen = files
+expect files_scope = Archive
+expect files_count > 0
+snap files-fixture
+# ↩ saves the file of the row; the status bar says where.
+key ret
+expect flash ~ saved
+expect export_files = 1
+# Saving the same file again never overwrites it: the copy is numbered
+# (« devis (2).pdf »), no error.
+key ret
+expect flash ~ (2)
+expect export_files = 2
+# The Save menu (s) on the screen: same key and same icon (square.and.arrow
+# .down) as on the mail list; its rows are the files' ones. With rows
+# marked, `f` saves every one of them, `z` saves them as one zip.
+key J
+key J
+expect files_marked_count = 2
+snap files-marked
+key s
+expect overlay = menu(NiceMailer.InterfaceController.Prefix.save)
+# The first row says how many files it saves, in its label; the zip row
+# keeps its plain label.
+expect menu_rows ~ f The 2 selected files
+expect menu_rows ~ z As a zip archive
+snap files-save-menu
+key esc
+# The block of the status bar shows the same icon and key as on the mail
+# list, and opens the same menu from a click.
+click status:s
+expect overlay = menu(NiceMailer.InterfaceController.Prefix.save)
+key esc
+expect overlay = none
+key s
+expect overlay = menu(NiceMailer.InterfaceController.Prefix.save)
+snap files-save-menu
+key f
+expect overlay = none
+expect flash ~ 2 files saved
+expect export_files = 4
+# As a zip: one archive in the exports, named and numbered like a file.
+key s
+key z
+expect flash ~ .zip
+expect flash ~ 2 files
+expect export_files = 5
+key s
+key z
+expect flash ~ (2).zip
+expect export_files = 6
+key esc
+# Space: Quick Look on the file of the row, extracted by the core; it
+# follows the cursor; space closes it (the panel stays off screen here).
+key space
+expect files_quicklook = open
+expect files_quicklook_file !=
+expect files_quicklook_on_cursor = true
+key j
+expect files_quicklook_on_cursor = true
+key space
+expect files_quicklook =
+key k
+# J marks the row; `o` goes to the mail that carries the file of the
+# current row, whatever the marks.
+key J
+expect files_marked_count = 1
+key o
+expect screen = mail
+snap files-mail
+# Escape comes back to Files, on the same row, marks kept; a second one
+# drops the marks, a third one goes back to the list.
+key esc
+expect screen = files
+expect files_marked_count = 1
+key esc
+expect files_marked_count = 0
+expect screen = files
+key esc
+expect screen = mail
+# "Small images" in the attribute selector of Files: listed again with them,
+# shown as a pastille.
+key ;
+key F
+expect screen = files
+key f
+type small images
+key ret
+expect files_small = true
+expect files_chips ~ small images
+# The Filter block of the status bar opens the same selector, and stays on
+# Files (it used to go back to the mail list).
+click status:attributes
+expect screen = files
+expect overlay = picker(NiceMailer.InterfaceController.PickerKind.attributes)
+key esc
+expect overlay = none
+expect screen = files
+# After `o`, going to another folder forgets the way back: Escape is the
+# list's own again.
+key o
+expect screen = mail
+key ;
+key i
+expect folder = Inbox
+key esc
+expect screen = mail

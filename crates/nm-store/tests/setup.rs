@@ -129,3 +129,46 @@ fn renaming_keeps_the_data_and_removing_deletes_it() {
     assert_eq!(count(&s, "SELECT count(*) FROM account WHERE config_key = 'home'") + count(&s, "SELECT count(*) FROM folder WHERE account_id = 1"), 0);
     assert_eq!(count(&s, "SELECT count(*) FROM audit_log WHERE action IN ('rename', 'remove')"), 2, "the journal outlives the account");
 }
+
+#[test]
+fn sent_recipients_of_reads_local_sent_excluding_own_and_preserves_decisions() {
+    let mut s = Store::open_in_memory().unwrap();
+    let id = s.prepare_imap_account("perso", Source::Cli).unwrap();
+    s.set_folder_roles(id, &[assign("INBOX", FolderRole::Inbox), assign("Envoyés", FolderRole::Sent)], Source::Cli).unwrap();
+    assert_eq!(s.sent_folder_path(id).unwrap().as_deref(), Some("Envoyés"));
+    let sent: i64 = s.conn().query_row("SELECT id FROM folder WHERE account_id = ?1 AND role = 'sent'", [id], |r| r.get(0)).unwrap();
+    let inbox: i64 = s.conn().query_row("SELECT id FROM folder WHERE account_id = ?1 AND role = 'inbox'", [id], |r| r.get(0)).unwrap();
+    let mut ins = Inserter::new(Source::Imap, None);
+    let sent_msg = Arrival {
+        uid: 1,
+        flags: ServerFlags::default(),
+        date_received: 100,
+        size: Some(20),
+        modseq: None,
+        headers: parse_headers(
+            b"Message-ID: <s1@example.org>\r\nFrom: me@example.org\r\nTo: Alice <alice@example.com>, me@example.org\r\nCc: Bob <bob@example.com>\r\n\r\n",
+        ),
+    };
+    let inbox_msg = Arrival {
+        uid: 2,
+        flags: ServerFlags::default(),
+        date_received: 200,
+        size: Some(20),
+        modseq: None,
+        headers: parse_headers(b"Message-ID: <i1@example.org>\r\nFrom: stranger@example.net\r\nTo: me@example.org\r\n\r\n"),
+    };
+    s.insert_arrivals(&mut ins, id, sent, &[sent_msg], &mut BTreeMap::new(), &Reception::plain(false)).unwrap();
+    s.insert_arrivals(&mut ins, id, inbox, &[inbox_msg], &mut BTreeMap::new(), &Reception::plain(false)).unwrap();
+    // Bob already has a decision: must be kept.
+    s.set_address_screening("bob@example.com", Some(nm_core::ScreeningTarget::Newsletter), Source::Cli).unwrap();
+    let own = vec!["me@example.org".to_string()];
+    let recipients = s.sent_recipients_of(id, &own).unwrap();
+    assert_eq!(recipients, vec!["alice@example.com", "bob@example.com"], "Sent recipients only, own excluded");
+    assert_eq!(s.add_correspondents(&recipients, &own).unwrap(), 1, "Alice alone gets inbox");
+    assert_eq!(s.add_correspondents(&recipients, &own).unwrap(), 0, "idempotent on second run");
+    assert_eq!(count(&s, "SELECT count(*) FROM address WHERE addr = 'alice@example.com' AND screening_target = 'inbox'"), 1);
+    assert_eq!(count(&s, "SELECT count(*) FROM address WHERE addr = 'bob@example.com' AND screening_target = 'newsletter'"), 1);
+    assert!(!s.list_account_rows().unwrap()[0].correspondents_accepted);
+    s.mark_correspondents_accepted(id).unwrap();
+    assert!(s.list_account_rows().unwrap()[0].correspondents_accepted);
+}

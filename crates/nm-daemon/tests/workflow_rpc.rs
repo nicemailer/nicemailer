@@ -158,3 +158,59 @@ fn set_sender_kind_forces_the_verdict_of_a_contact() {
     let page = c.call("list_threads", json!({"folder_id": quarantine, "filter": {"human": false}})).unwrap();
     assert!(page["items"].is_array());
 }
+
+/// The private title of a thread through the socket (`ui.md`, "Titre privé
+/// d'une conversation"): shown by `list_threads`, `get_thread` and
+/// `search`, announced to the clients, undone by `z`'s token, refused to
+/// an AI agent.
+#[test]
+fn rename_thread_gives_a_private_title_and_undo_takes_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (quarantine, [first, _, _]) = prepare(dir.path());
+    // Its folder and dates, so that the lists show it (`prepare` writes
+    // the rows alone).
+    Store::open(&dir.path().join("nicemailer.db")).unwrap().refresh_thread_aggregates(first).unwrap();
+    let _core = start(dir.path());
+    let mut c = Client::connect(dir.path());
+    c.call("subscribe", json!({})).unwrap();
+    c.clear_events();
+
+    let r = c.call("rename_thread", json!({"thread_id": first, "title": "  Payer la facture "})).unwrap();
+    let token = r["undo"].as_str().unwrap().to_string();
+    // The clients reload the row: the thread, its folder announced.
+    let e = c.event("ThreadChanged", 5);
+    assert_eq!(e["thread_id"], first);
+    let e = c.event("FolderChanged", 5);
+    assert_eq!((e["folder_id"].as_i64(), e["threads_announced"].as_bool()), (Some(quarantine), Some(true)));
+
+    let list = c.call("list_threads", json!({"folder_id": quarantine})).unwrap();
+    let row = list["items"].as_array().unwrap().iter().find(|t| t["id"] == first).unwrap().clone();
+    assert_eq!((row["subject"].as_str(), row["custom_subject"].as_str()), (Some("sujet"), Some("Payer la facture")));
+    let t = c.call("get_thread", json!({"thread_id": first})).unwrap();
+    assert_eq!((t["subject"].as_str(), t["custom_subject"].as_str()), (Some("sujet"), Some("Payer la facture")));
+    assert_eq!(t["messages"][0]["subject"], "sujet", "the mail keeps its subject");
+    let hits = c.call("search", json!({"query": "facture"})).unwrap();
+    assert_eq!(hits["items"][0]["thread_id"], first);
+    assert_eq!(hits["items"][0]["custom_subject"], "Payer la facture");
+
+    // Refused: two lines, an unknown thread, an unknown parameter.
+    let err = c.call("rename_thread", json!({"thread_id": first, "title": "a\nb"})).unwrap_err();
+    assert_eq!((err["code"].as_i64(), err["data"]["reason"].as_str()), (Some(-32602), Some("thread_title_invalid")));
+    assert_eq!(c.call("rename_thread", json!({"thread_id": 9999, "title": "x"})).unwrap_err()["code"], 1001);
+    assert!(c.call("rename_thread", json!({"thread_id": first, "subject": "x"})).is_err());
+
+    // An AI agent reads the title but cannot give one.
+    let mut agent = Client::connect_as(dir.path(), "mcp");
+    let err = agent.call("rename_thread", json!({"thread_id": first, "title": "x"})).unwrap_err();
+    assert_eq!((err["code"].as_i64(), err["data"]["reason"].as_str()), (Some(1007), Some("agent_cannot_file")));
+
+    // `z`: the subject again.
+    c.call("undo", json!({"token": token})).unwrap();
+    let t = c.call("get_thread", json!({"thread_id": first})).unwrap();
+    assert_eq!(t["custom_subject"], json!(null));
+    // Taken away with no title.
+    c.call("rename_thread", json!({"thread_id": first, "title": "Payer"})).unwrap();
+    let r = c.call("rename_thread", json!({"thread_id": first})).unwrap();
+    assert!(r["undo"].is_string());
+    assert_eq!(c.call("get_thread", json!({"thread_id": first})).unwrap()["custom_subject"], json!(null));
+}

@@ -305,6 +305,63 @@ fn disclaimer(paragraph: &str) -> bool {
         && (l.contains("intended") || l.contains("recipient") || l.contains("destinataire") || l.contains("destiné"))
 }
 
+/// A closing written under the signature: a paragraph of at most three
+/// short lines ("Bien à vous,", "Best,\nAnna"). Outlook puts the signature
+/// where the cursor is, and some write their closing after it, between
+/// the signature and the quoted history (nicemailer://m/58ad3199f83a).
+fn closing(paragraph: &str) -> bool {
+    let lines: Vec<&str> = paragraph.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    !lines.is_empty() && lines.len() <= 3 && lines.iter().all(|l| l.chars().count() <= 40)
+}
+
+/// The words that open a greeting, lower case, in the languages of
+/// `WORDINGS`.
+const GREETINGS: &[&str] = &[
+    "bonjour", "bonsoir", "salut", "cher", "chère", "chers", "chères", "madame", "monsieur", "hello", "hi", "hey",
+    "dear", "greetings", "hallo", "guten tag", "liebe", "lieber", "sehr geehrte", "hola", "estimado", "estimada",
+    "buongiorno", "buonasera", "ciao", "gentile", "caro", "cara", "olá", "prezado", "prezada", "beste", "hoi", "hej",
+    "dzień dobry", "здравствуйте", "добрый день",
+];
+
+/// Words that also serve as signature closings when standing alone ("Ciao,",
+/// "Greetings,", "Salut,"): they only count as a greeting when followed by a
+/// recipient name ("Ciao Marco,", "Salut Jean,").
+const CLOSING_TOO: &[&str] = &["ciao", "greetings", "salut"];
+
+/// A greeting line: "Bonjour Jean,", "Hi jdupont,", "Dear customer:",
+/// "¡Hola Ana!", "Bonjour" alone. A greeting word at the start, followed by
+/// whitespace or punctuation (not `-` or `@`, so "Hi-Fi Audio!" and
+/// "hello@example.com," are not greetings), ending with `,`, `!`, `:` or
+/// nothing else; at most 60 characters. The punctuation is required after a
+/// name, so that a title in a signature ("Madame Claire Dupont") is not one.
+fn greeting(line: &str) -> bool {
+    let l = lower(line);
+    let l = l.trim_start_matches('¡');
+    if l.chars().count() > 60 {
+        return false;
+    }
+    GREETINGS.iter().any(|g| {
+        let Some(rest) = l.strip_prefix(g) else { return false };
+        // Must end the word cleanly: whitespace or greeting punctuation, not
+        // `-` ("Hi-Fi Paris!") or `@` ("hello@example.com,").
+        if let Some(next) = rest.chars().next()
+            && !next.is_whitespace()
+            && !matches!(next, ',' | '!' | ':')
+        {
+            return false;
+        }
+        let end = rest.trim_end();
+        let punctuated = end.is_empty() || end.ends_with(',') || end.ends_with('!') || end.ends_with(':');
+        if !punctuated {
+            return false;
+        }
+        if CLOSING_TOO.contains(g) && end.trim_end_matches([',', '!', ':']).trim().is_empty() {
+            return false;
+        }
+        true
+    })
+}
+
 /// Cuts the text of a message into segments, in order. See the module
 /// documentation.
 pub fn split(text: &str) -> Vec<Segment> {
@@ -356,12 +413,17 @@ pub fn split(text: &str) -> Vec<Segment> {
             }
             tail = start;
         } else if let Some(i) = (0..n).find(|&i| {
-            // An attribution followed only by quotes and blank lines is also
-            // a tail, even if new text is under it (top and bottom posting
-            // mixed are rare; an attribution in the middle is handled above).
-            attribution(lines[i], lines.get(i + 1).copied()) > 0
-                && lines[i + 1..].iter().all(|l| l.trim().is_empty() || quote_depth(l).0 > 0)
-                && lines[i + 1..].iter().any(|l| quote_depth(l).0 > 0)
+            // An attribution (before any forward marker) followed only by
+            // quotes and blank lines is also a tail, even if it spans two lines
+            // (`k == 2`).
+            if first_forward.is_some_and(|f| f <= i) {
+                return false;
+            }
+            let k = attribution(lines[i], lines.get(i + 1).copied());
+            k > 0
+                && i + k < n
+                && lines[i + k..].iter().all(|l| l.trim().is_empty() || quote_depth(l).0 > 0)
+                && lines[i + k..].iter().any(|l| quote_depth(l).0 > 0)
         }) {
             tail = i;
         }
@@ -379,6 +441,10 @@ pub fn split(text: &str) -> Vec<Segment> {
         end = s;
     }
     // Mentions on their own line and confidentiality paragraphs at the end.
+    // A short closing under a confidentiality paragraph (`closing`) goes
+    // with it, once: the signature and its notice are then found even when
+    // the sender wrote "Bien à vous," below them.
+    let mut closing_taken = false;
     loop {
         let mut e = end;
         while e > 0 && body[e - 1].trim().is_empty() {
@@ -388,7 +454,7 @@ pub fn split(text: &str) -> Vec<Segment> {
             break;
         }
         if mention(body[e - 1]) {
-            trailing.insert(0, Segment { kind: SegmentKind::Boilerplate, text: body[e - 1].trim().to_string(), depth: 0 });
+            trailing.push(Segment { kind: SegmentKind::Boilerplate, text: body[e - 1].trim().to_string(), depth: 0 });
             end = e - 1;
             continue;
         }
@@ -399,9 +465,27 @@ pub fn split(text: &str) -> Vec<Segment> {
         }
         let paragraph = join(&body[p..e]);
         if p > 0 && disclaimer(&paragraph) {
-            trailing.insert(0, Segment { kind: SegmentKind::Boilerplate, text: paragraph, depth: 0 });
+            trailing.push(Segment { kind: SegmentKind::Boilerplate, text: paragraph, depth: 0 });
             end = p;
             continue;
+        }
+        if !closing_taken && closing(&paragraph) {
+            // The paragraph above the closing, blank lines skipped.
+            let mut e2 = p;
+            while e2 > 0 && body[e2 - 1].trim().is_empty() {
+                e2 -= 1;
+            }
+            let mut p2 = e2;
+            while p2 > 0 && !body[p2 - 1].trim().is_empty() {
+                p2 -= 1;
+            }
+            if p2 > 0 && e2 > p2 && disclaimer(&join(&body[p2..e2])) {
+                // The notice and the closing, as written, in one segment.
+                trailing.push(Segment { kind: SegmentKind::Boilerplate, text: join(&body[p2..e]), depth: 0 });
+                end = p2;
+                closing_taken = true;
+                continue;
+            }
         }
         break;
     }
@@ -443,6 +527,9 @@ pub fn split(text: &str) -> Vec<Segment> {
     if let Some(f) = forward_at {
         push(&mut segments, SegmentKind::Forward, &body[f..end], 0);
     }
+    // `trailing` collected the signature first and earlier boilerplate blocks
+    // afterwards (walking backwards), so reversing restores document order in O(n).
+    trailing.reverse();
     segments.extend(trailing.into_iter().filter(|s| !s.text.trim().is_empty()));
     if tail < n {
         let tail_lines: Vec<&str> = lines[tail..].iter().map(|l| quote_depth(l).1).collect();
@@ -510,11 +597,28 @@ const MIN_COPY: usize = 40;
 /// Cleans a thread. `messages` are (sender address, text) in chronological
 /// order; the result is in the same order.
 pub fn clean_thread(messages: &[(Option<&str>, &str)]) -> Vec<CleanMessage> {
+    clean_thread_with(messages, &[])
+}
+
+/// [`clean_thread`], with mails of the same senders from outside the
+/// conversation: `elsewhere` is (sender address, text). A sender's closing
+/// lines repeated there are a signature here too (`split_repeated_signature`):
+/// a person who writes once in a conversation still signs every mail the
+/// same way. The core gives a few recent mails of each sender (`get_thread`).
+pub fn clean_thread_with(messages: &[(Option<&str>, &str)], elsewhere: &[(&str, &str)]) -> Vec<CleanMessage> {
     let mut seen = String::new();
     // New content of each earlier message, normalized.
     let mut earlier: Vec<String> = Vec::new();
     let mut out = Vec::with_capacity(messages.len());
     let split_all: Vec<Vec<Segment>> = messages.iter().map(|(_, t)| split(t)).collect();
+    // The last text the sender wrote in each mail from elsewhere, split once.
+    let elsewhere: Vec<(&str, String)> = elsewhere
+        .iter()
+        .filter_map(|(sender, text)| {
+            let last = split(text).into_iter().rev().find(|s| s.kind == SegmentKind::Text)?;
+            Some((*sender, last.text))
+        })
+        .collect();
     for (i, segments) in split_all.iter().enumerate() {
         let mut clean: Vec<CleanSegment> = Vec::new();
         for s in segments {
@@ -537,7 +641,8 @@ pub fn clean_thread(messages: &[(Option<&str>, &str)]) -> Vec<CleanMessage> {
             };
             clean.push(CleanSegment { segment: Segment { kind, ..s.clone() }, hidden, in_thread });
         }
-        split_repeated_signature(messages, &split_all, i, &mut clean);
+        split_repeated_signature(messages, &split_all, &elsewhere, i, &mut clean);
+        fold_last_quote(&mut clean, &seen);
         // "Only quotes earlier messages": nothing written shows, and what
         // the message holds is a quote or a copy of earlier ones. A message
         // with nothing written and nothing quoted (an empty body, a
@@ -564,7 +669,10 @@ pub fn clean_thread(messages: &[(Option<&str>, &str)]) -> Vec<CleanMessage> {
                     written.push_str(&norm);
                     seen.push_str(&norm);
                 }
-                SegmentKind::Copy | SegmentKind::Quote => seen.push_str(&norm),
+                // A signature too: a later reply that copies it unquoted
+                // (HEY leaves the signature of the mail it quotes outside
+                // the quote) shows a copy, not new text.
+                SegmentKind::Copy | SegmentKind::Quote | SegmentKind::Signature => seen.push_str(&norm),
                 _ => {}
             }
         }
@@ -574,40 +682,276 @@ pub fn clean_thread(messages: &[(Option<&str>, &str)]) -> Vec<CleanMessage> {
     out
 }
 
+/// A quote that ends what a message shows becomes part of its hidden
+/// history, with the attribution line above it.
+///
+/// `split` sees a quote as final only when every line under its
+/// attribution is quoted. Some clients break that: HEY quotes the mail it
+/// answers in a `<blockquote>` but leaves the signature of that mail (a
+/// table, with a logo) outside it, so the text version has unquoted lines
+/// between two quotes. `split` then keeps the first quote as an
+/// interleaved one, and only the thread (`clean_thread`) finds that the
+/// lines under it copy an earlier message. When everything under a visible
+/// quote is hidden and quoted history is part of it (a quote tail or a
+/// copy), that quote is the final one after all (`docs/thread-display.md`,
+/// "Segments"). A signature or a notice of the sender's own, hidden too,
+/// stays a segment of its own, ahead of the history.
+///
+/// `seen`: the content of the earlier messages, to tell whether the quote
+/// is in the conversation (`in_thread`).
+fn fold_last_quote(clean: &mut Vec<CleanSegment>, seen: &str) {
+    let Some(v) = clean.iter().rposition(|c| !c.hidden) else { return };
+    if clean[v].segment.kind != SegmentKind::Quote {
+        return;
+    }
+    let quoted = |c: &CleanSegment| matches!(c.segment.kind, SegmentKind::QuoteTail | SegmentKind::Copy);
+    if !clean[v + 1..].iter().any(quoted) {
+        return;
+    }
+    let found = seen.contains(&normalize(&clean[v].segment.text));
+    // Rust note: `split_off` cuts the vector in two and returns the end,
+    // owned: the segments from `v` move out without being copied.
+    let after = clean.split_off(v);
+    let mut parts: Vec<String> = Vec::new();
+    // The attribution line(s) closing the text above, if any: right above
+    // the quote, as `split` puts it in a tail.
+    let mut attribution_lines: Option<String> = None;
+    if let Some(above) = clean.last_mut().filter(|c| c.segment.kind == SegmentKind::Text && !c.hidden) {
+        let lines: Vec<&str> = above.segment.text.trim_end().lines().collect();
+        let n = lines.len();
+        let take = if n >= 2 && !lines[n - 2].trim().is_empty() && attribution(lines[n - 2], Some(lines[n - 1])) == 2 {
+            2
+        } else if n >= 1 && attribution_line(lines[n - 1]) {
+            1
+        } else {
+            0
+        };
+        if take > 0 {
+            attribution_lines = Some(lines[n - take..].join("\n"));
+            above.segment.text = lines[..n - take].join("\n").trim_end().to_string();
+            if above.segment.text.trim().is_empty() {
+                clean.pop();
+            }
+        }
+    }
+    let mut in_thread = found;
+    let mut own: Vec<CleanSegment> = Vec::new();
+    for c in after {
+        if c.segment.kind == SegmentKind::Quote || quoted(&c) {
+            in_thread &= c.segment.kind == SegmentKind::Quote || c.in_thread;
+            parts.push(c.segment.text);
+        } else {
+            own.push(c);
+        }
+    }
+    clean.extend(own);
+    let history = parts.join("\n\n");
+    let text = match attribution_lines {
+        Some(a) => format!("{a}\n{history}"),
+        None => history,
+    };
+    clean.push(CleanSegment {
+        segment: Segment { kind: SegmentKind::QuoteTail, text, depth: 1 },
+        hidden: true,
+        in_thread,
+    });
+}
+
+/// The attribution that opens a quoted history (`QuoteTail` text): its
+/// first line, or two when the client wrapped it, or `None` when the
+/// history starts otherwise (an Outlook header block). The core looks for
+/// it in the HTML of the message to hide the same history there
+/// (`html_tail.rs`).
+pub fn tail_attribution(tail: &str) -> Option<String> {
+    let mut lines = tail.lines().filter(|l| !l.trim().is_empty());
+    let first = lines.next()?;
+    match attribution(first, lines.next()) {
+        0 => None,
+        1 => Some(first.trim().to_string()),
+        _ => Some(tail.lines().filter(|l| !l.trim().is_empty()).take(2).collect::<Vec<_>>().join(" ")),
+    }
+}
+
 /// Closing lines a sender repeats in their messages, without the `-- `
 /// delimiter (name, title, phone…): the lines at the end of the last text
-/// segment that are identical in another message of the same sender become
-/// a hidden signature. At least two lines, and some text must remain.
+/// segment that are identical in another message of the same sender (in
+/// the conversation, or `elsewhere`) become a hidden signature. At least
+/// two lines, and some text must remain.
+///
+/// Lines are compared by their content (`content`): blank lines, links in
+/// angle brackets and `[image: …]` placeholders do not count, since the
+/// text a mail app makes from the same signature varies in them from one
+/// mail to the next (an extra blank line, a phone number made a link). The
+/// signature starts at the first line in common, or above it at the
+/// image or link lines that lead to it (a logo).
 fn split_repeated_signature(
     messages: &[(Option<&str>, &str)],
     split_all: &[Vec<Segment>],
+    elsewhere: &[(&str, String)],
     i: usize,
     clean: &mut Vec<CleanSegment>,
 ) {
     let Some(sender) = messages[i].0 else { return };
     let Some(pos) = clean.iter().rposition(|c| c.segment.kind == SegmentKind::Text && !c.hidden) else { return };
-    let mine: Vec<String> = clean[pos].segment.text.lines().map(|l| l.trim().to_string()).collect();
-    let mut best = 0;
-    for (j, (other_sender, _)) in messages.iter().enumerate() {
-        if j == i || *other_sender != Some(sender) {
-            continue;
+    let lines: Vec<&str> = clean[pos].segment.text.lines().collect();
+    // (line index, content) of the lines that have one.
+    let mine: Vec<(usize, String)> =
+        lines.iter().enumerate().map(|(n, l)| (n, content(l))).filter(|(_, c)| !c.is_empty()).collect();
+    let in_thread = messages
+        .iter()
+        .enumerate()
+        .filter(|(j, (other, _))| *j != i && other.is_some_and(|o| o.eq_ignore_ascii_case(sender)))
+        .filter_map(|(j, _)| split_all[j].iter().rev().find(|s| s.kind == SegmentKind::Text).map(|s| s.text.as_str()));
+    let outside = elsewhere.iter().filter(|(other, _)| other.eq_ignore_ascii_case(sender)).map(|(_, t)| t.as_str());
+    let trimmed: Vec<&str> = lines.iter().map(|l| l.trim()).collect();
+    // `best`: content lines in common; `raw`: lines in common as written,
+    // blank ones included (the rule before November 2026, which still
+    // hides a name alone under a blank line, "\nAlice Martin").
+    let (mut best, mut raw) = (0, 0);
+    for other in in_thread.chain(outside) {
+        let theirs: Vec<String> = other.lines().map(content).filter(|c| !c.is_empty()).collect();
+        let common = mine.iter().rev().zip(theirs.iter().rev()).take_while(|((_, a), b)| a == *b).count();
+        // A mail that holds all of this one (a copy of it in another
+        // account, or a later mail quoting it unquoted) says nothing about
+        // where the signature starts: left out, rather than ending the
+        // search.
+        if common < mine.len() {
+            best = best.max(common);
         }
-        let Some(other) = split_all[j].iter().rev().find(|s| s.kind == SegmentKind::Text) else { continue };
-        let theirs: Vec<String> = other.text.lines().map(|l| l.trim().to_string()).collect();
-        let common = mine.iter().rev().zip(theirs.iter().rev()).take_while(|(a, b)| a == b).count();
-        best = best.max(common);
+        let as_written = trimmed.iter().rev().zip(other.lines().rev()).take_while(|(a, b)| **a == b.trim()).count();
+        if as_written < lines.len() {
+            raw = raw.max(as_written);
+        }
     }
-    if best < 2 || best >= mine.len() {
+    let start = if best >= 2 {
+        // The first line in common, then up over the lines without
+        // content (blank, a logo's `[image: …]`, a bare link) that lead
+        // to it.
+        let mut start = mine[mine.len() - best].0;
+        let above = mine[mine.len() - best - 1].0;
+        while start > above + 1 && content(lines[start - 1]).is_empty() {
+            start -= 1;
+        }
+        // Not from a blank line: from the logo, or the first line.
+        while lines[start].trim().is_empty() {
+            start += 1;
+        }
+        start
+    } else if raw >= 2 && trimmed[..lines.len() - raw].iter().any(|l| !l.is_empty()) {
+        lines.len() - raw
+    } else {
+        return;
+    };
+    // A signature never greets. Lines in common that do are two copies of
+    // one notice, sent for two companies or two items (a bank statement
+    // for "SCI LES TILLEULS" and the same for "ATELIER DUPUIS"): what they
+    // share is the mail itself, and hiding it as a signature left only the
+    // line that differs (nicemailer://m/405fdb8b972d).
+    if lines[start..].iter().any(|l| greeting(l)) {
         return;
     }
-    let lines: Vec<&str> = clean[pos].segment.text.lines().collect();
-    let keep = lines[..lines.len() - best].join("\n").trim_end().to_string();
-    let sig = lines[lines.len() - best..].join("\n");
+    // Nor does a signature follow a greeting straight away: with nothing
+    // written between them, the lines in common are the mail itself, two
+    // copies of one notice sent to two people (a privacy notice sent to each
+    // of the user's accounts, "Bonjour Jean," in one and "Bonjour Marie," in
+    // the other). The greeting differs, so the check above does not see it,
+    // and hiding the rest left only "Bonjour Jean," (nicemailer://m/74ce274196c4).
+    // The cost: a mail that says nothing but a greeting above its signature
+    // (files sent without a word) shows that signature.
+    if lines[..start].iter().rev().find(|l| !content(l).is_empty()).is_some_and(|l| greeting(l)) {
+        return;
+    }
+    let keep = lines[..start].join("\n").trim_end().to_string();
+    // The signature as before: from its first line, blank ones above it
+    // included (`"\nAlice Martin"`).
+    let sig = lines[start..].join("\n");
     clean[pos].segment.text = keep;
     clean.insert(
         pos + 1,
         CleanSegment { segment: Segment { kind: SegmentKind::Signature, text: sig, depth: 0 }, hidden: true, in_thread: false },
     );
+}
+
+/// What a line says, to compare signatures: its letters and digits, lower
+/// case (`normalize`), without the links in angle brackets
+/// (`<https://…>`, `<+33148040643>`) and the `[image: …]` placeholders a
+/// mail app writes in the text of an HTML mail. Empty for a line that
+/// holds nothing else.
+fn content(line: &str) -> String {
+    normalize(&strip_links(line))
+}
+
+/// `line` without its links in angle brackets and its `[image: …]`
+/// placeholders, in a single linear pass over the bytes.
+fn strip_links(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    let mut kept_from = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'<' => {
+                // Advance to the next `>` (or `<` which starts a fresh bracket).
+                if let Some(rel) = bytes[i + 1..].iter().position(|&b| b == b'>' || b == b'<') {
+                    let close = i + 1 + rel;
+                    if bytes[close] == b'>' && looks_like_link(&line[i + 1..close]) {
+                        out.push_str(&line[kept_from..i]);
+                        i = close + 1;
+                        kept_from = i;
+                        continue;
+                    }
+                    i = close;
+                    continue;
+                }
+                break;
+            }
+            b'[' if bytes[i..].starts_with(b"[image:") => {
+                if let Some(rel) = bytes[i + 7..].iter().position(|&b| b == b']') {
+                    let close = i + 7 + rel;
+                    out.push_str(&line[kept_from..i]);
+                    i = close + 1;
+                    kept_from = i;
+                    continue;
+                }
+                i += 7;
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&line[kept_from..]);
+    out
+}
+
+/// What stands between `<` and `>` is a link a mail app added: an address
+/// with a scheme, a `mailto:`, or a phone number.
+fn looks_like_link(inner: &str) -> bool {
+    inner.contains("://")
+        || inner.starts_with("mailto:")
+        || inner.starts_with("tel:")
+        || (inner.starts_with('+') && inner[1..].chars().all(|c| c.is_ascii_digit() || c == ' '))
+}
+
+/// The first words of a hidden signature that are text of the mail (not a
+/// link or an image), at least `MIN` letters and digits: what the core
+/// looks for in the HTML to hide it there too (`html_tail.rs`). `None` when
+/// the signature says too little to be found surely ("Lucille").
+pub fn signature_anchor(signature: &str) -> Option<String> {
+    const MIN: usize = 15;
+    let mut lines: Vec<String> = Vec::new();
+    let mut len = 0;
+    for line in signature.lines() {
+        let text = strip_links(line);
+        let n = normalize(&text).chars().count();
+        if n == 0 {
+            continue;
+        }
+        lines.push(text.trim().to_string());
+        len += n;
+        if len >= MIN {
+            return Some(lines.join("\n"));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -794,6 +1138,36 @@ mod tests {
         );
     }
 
+    /// Outlook, nicemailer://m/58ad3199f83a: the signature and its notice
+    /// in one paragraph, then the closing typed under them, then the
+    /// history. The notice is found all the same, with the closing.
+    #[test]
+    fn a_closing_under_the_notice_goes_with_it() {
+        let text = "Bonjour Monsieur,\n\nNous restons disponibles.\n\nIris Montclar / Jade Lunel\n\n\
+Iris MONTCLAR\nAssociée / Partner\n75008 PARIS\nAVIS : Ce message est strictement confidentiel et destiné exclusivement au destinataire.\n\n\n\n\
+Bien à vous,\n\n\n\nDe : Paul Martin <a@x.org>\nEnvoyé : lundi 26 octobre 2026 10:46\nÀ : Jade <h@x.org>\nObjet : Re: le dossier\n\nBonjour,";
+        let s = split(text);
+        assert_eq!(s.iter().map(|s| s.kind).collect::<Vec<_>>(),
+                   vec![SegmentKind::Text, SegmentKind::Boilerplate, SegmentKind::QuoteTail]);
+        assert!(s[0].text.ends_with("Iris Montclar / Jade Lunel"), "{}", s[0].text);
+        assert!(s[1].text.starts_with("Iris MONTCLAR") && s[1].text.ends_with("Bien à vous,"), "{}", s[1].text);
+    }
+
+    /// Only a short closing, once, and only under a notice: a paragraph of
+    /// the sender's own after a notice, or a short line without one above
+    /// it, stays text.
+    #[test]
+    fn only_a_short_closing_under_a_notice_goes_with_it() {
+        let notice = "AVIS : Ce message est strictement confidentiel et destiné exclusivement au destinataire.";
+        let long = format!("Bonjour,\n\n{notice}\n\nJe reviens vers vous au sujet du devis que nous avons reçu hier soir.");
+        assert_eq!(split(&long).iter().map(|s| s.kind).collect::<Vec<_>>(), vec![SegmentKind::Text]);
+        let no_notice = split("Bonjour,\n\nVoici le devis.\n\nBien à vous,");
+        assert_eq!(no_notice.iter().map(|s| s.kind).collect::<Vec<_>>(), vec![SegmentKind::Text]);
+        let twice = split(&format!("Bonjour,\n\n{notice}\n\nMerci\n\nBien à vous,"));
+        assert_eq!(twice.iter().map(|s| s.kind).collect::<Vec<_>>(), vec![SegmentKind::Text]);
+        assert!(closing("Bien à vous,") && closing("Best,\nAnna") && !closing(""));
+    }
+
     #[test]
     fn confidentiality_notice_is_boilerplate() {
         let s = split("Voici le contrat.\n\nCe message et ses pièces jointes sont confidentiels et destinés exclusivement à leur destinataire.");
@@ -840,6 +1214,53 @@ mod tests {
         let c2 = clean_thread(&[(Some("b@x"), second)]);
         let t2 = c2[0].segments.iter().find(|s| s.segment.kind == SegmentKind::QuoteTail).unwrap();
         assert!(t2.hidden && !t2.in_thread);
+    }
+
+    /// A HEY reply (nicemailer://m/22444dae0bd7): the mail it answers is
+    /// quoted, but that mail's signature is left unquoted under the quote,
+    /// then comes the older history. Everything from the attribution down
+    /// is hidden, in one quoted history.
+    #[test]
+    fn a_quote_followed_only_by_hidden_history_is_the_final_quote() {
+        let first = "Coucou Lucille\nBravo pour cette étape et merci beaucoup.\n\nBel été à toi.\n\n\
+Tremble\nArchitecte\n12 rue des Tilleuls, Lyon 69003";
+        let second = "Super bravo Lucille !\nMerci\n\n\
+On July 23, 2026, \"Tremble\" <tremble@example.org> wrote:\n\
+> Coucou Lucille\n> Bravo pour cette étape et merci beaucoup.\n>\n> Bel été à toi.\n\n\
+Tremble\nArchitecte\n12 rue des Tilleuls, Lyon 69003\n\n\
+> Le jeu. 23 juil. 2026 à 16:25, Lucille <p@example.org> a écrit :\n> Voici la promesse de vente signée.";
+        let c = clean_thread(&[(Some("tremble@example.org"), first), (Some("me@example.org"), second)]);
+        let s = &c[1].segments;
+        assert_eq!(s.iter().map(|s| (s.segment.kind, s.hidden)).collect::<Vec<_>>(), vec![
+            (SegmentKind::Text, false),
+            (SegmentKind::QuoteTail, true)
+        ]);
+        assert_eq!(s[0].segment.text, "Super bravo Lucille !\nMerci");
+        assert!(s[1].segment.text.starts_with("On July 23, 2026, \"Tremble\" <tremble@example.org> wrote:\nCoucou Lucille"), "{:?}", s[1].segment.text);
+        assert!(s[1].segment.text.contains("12 rue des Tilleuls") && s[1].segment.text.contains("promesse de vente"));
+        // The quote and the signature are in the first message; the older
+        // history is not in this conversation.
+        assert!(!s[1].in_thread);
+        assert_eq!(tail_attribution(&s[1].segment.text).as_deref(), Some("On July 23, 2026, \"Tremble\" <tremble@example.org> wrote:"));
+        assert!(!c[1].only_quotes);
+    }
+
+    /// A point-by-point answer keeps its quotes: under the last one comes
+    /// text of the sender's, not hidden history.
+    #[test]
+    fn an_interleaved_quote_stays_when_the_sender_answers_under_it() {
+        let first = "Peux-tu venir jeudi pour voir le chantier de la toiture avec le couvreur ?";
+        let second = "> Peux-tu venir jeudi ?\nOui, à 10 h.\n\n\
+Le lun. 2 nov. 2026 à 09:00, Alice <a@example.org> a écrit :\n> Peux-tu venir jeudi pour voir le chantier de la toiture avec le couvreur ?";
+        let c = clean_thread(&[(Some("a@example.org"), first), (Some("b@example.org"), second)]);
+        let kinds: Vec<_> = c[1].segments.iter().map(|s| (s.segment.kind, s.hidden)).collect();
+        assert_eq!(kinds, vec![(SegmentKind::Quote, false), (SegmentKind::Text, false), (SegmentKind::QuoteTail, true)]);
+        // A tail that starts with an Outlook header block has no attribution.
+        assert_eq!(tail_attribution("From: Alice\nSent: Monday"), None);
+        assert_eq!(
+            tail_attribution("\nLe mar. 10 mars 2026 à 11:56, Lucille <p@example.org> a\nécrit :\nChères toutes").as_deref(),
+            Some("Le mar. 10 mars 2026 à 11:56, Lucille <p@example.org> a écrit :")
+        );
     }
 
     #[test]
@@ -897,6 +1318,151 @@ mod tests {
         assert!(c[2].segments[1].hidden);
         // The other sender's single message is untouched.
         assert_eq!(c[1].segments.len(), 1);
+    }
+
+    /// nicemailer://m/b00b99e7351c: Tremble writes once in the
+    /// conversation, with the signature of every mail of his (a logo, his
+    /// offices, a motto). His mails elsewhere tell it is one; their text
+    /// differs from this one in blank lines, the logo's placeholder and a
+    /// phone number made a link.
+    #[test]
+    fn a_signature_repeated_in_other_conversations_is_hidden() {
+        let here = "Coucou Lucille\nBravo pour cette étape.\n\nBel été à toi.\n\n\n\n\
+[image: https://www.tremble-atelier.example] <https://www.tremble-atelier.example>\n\nTremble\nArchitecte\n\n\n\n\
+12 rue des Tilleuls, Lyon 69003\n<https://www.google.fr/maps/place/82>\n\n\
+52 rue Bichat, Paris 75010\n<https://maps.google.com/?q=52>  | +331 48\n04 06 43\n\n\n\
+Merci de votre confiance.";
+        let other = "Bien à vous\n\n\n\n[image: photo] <http://www.tremble-atelier.example/>\n\nTremble\nArchitecte\n\n\n\
+12 rue des Tilleuls, Lyon 69003\n<https://www.google.fr/maps/place/82>\n\n\
+52 rue Bichat, Paris 75010\n<https://maps.google.com/?q=52>  | +331 48\n04 06 43 <+33148040643>\n\n\n\
+Merci de votre confiance.";
+        let thread = [(Some("p@example.org"), "Bonjour, voici la promesse."), (Some("tremble@example.org"), here)];
+        // Alone in the conversation, nothing tells it is a signature.
+        assert_eq!(clean_thread(&thread)[1].segments.len(), 1);
+        let c = clean_thread_with(&thread, &[("Tremble@example.org", other)]);
+        let s = &c[1].segments;
+        assert_eq!(s.iter().map(|s| (s.segment.kind, s.hidden)).collect::<Vec<_>>(), vec![
+            (SegmentKind::Text, false),
+            (SegmentKind::Signature, true)
+        ]);
+        assert_eq!(s[0].segment.text, "Coucou Lucille\nBravo pour cette étape.\n\nBel été à toi.");
+        // The logo above the first line in common is part of it.
+        assert!(s[1].segment.text.starts_with("[image: https://www.tremble-atelier.example]"), "{}", s[1].segment.text);
+        assert_eq!(signature_anchor(&s[1].segment.text).as_deref(), Some("Tremble\nArchitecte"));
+        // Another sender's mails elsewhere do not count.
+        assert_eq!(clean_thread_with(&thread, &[("x@example.org", other)])[1].segments.len(), 1);
+        // A copy of this very mail (in another account) does not stop the
+        // other mails from telling the signature.
+        let c = clean_thread_with(&thread, &[("tremble@example.org", here), ("tremble@example.org", other)]);
+        assert_eq!(c[1].segments.len(), 2);
+    }
+
+    /// nicemailer://m/405fdb8b972d: a bank sends the same statement notice
+    /// for each of the user's companies; the two mails differ only by the
+    /// company's name on the first line. All the rest is in common, and
+    /// was hidden as a signature: only the name was left.
+    #[test]
+    fn a_notice_sent_twice_is_not_a_signature() {
+        let notice = |company: &str| {
+            format!(
+                "{company}\n\nVotre relevé de novembre est disponible\n\nBonjour Jean,\n\n\
+Le relevé de votre compte pour novembre est prêt à être téléchargé.\n\n\
+Télécharger le relevé (PDF)\n\nMerci,\nL'équipe Banque Exemple\n\n\
+Banque Exemple SA,\n12 rue des Lilas, 75010 Paris"
+            )
+        };
+        let here = notice("SCI LES TILLEULS");
+        let other = notice("ATELIER DUPUIS");
+        let c = clean_thread_with(&[(Some("support@banque.example"), &here)], &[("support@banque.example", &other)]);
+        assert_eq!(c[0].segments.len(), 1, "{:?}", c[0].segments);
+        assert_eq!(c[0].segments[0].segment.text, here.trim());
+        // English, a greeting with a name: the same.
+        let item = |date: &str| format!("Themes from Market\n\n{date}\n\nHi jdupont,\n\nAn update to your item is ready.\n\nThe Market team\nMarket Pty Ltd");
+        let c = clean_thread_with(&[(Some("n@market.example"), &item("2nd December"))], &[(
+            "n@market.example",
+            &item("1st December"),
+        )]);
+        assert_eq!(c[0].segments.len(), 1);
+        // A greeting above the lines in common leaves the signature as it was.
+        let a = "Bonjour Paul,\nvoici le devis.\n\nCordialement,\nAlice Martin\nAtelier Dupuis";
+        let b = "Bonjour Marc,\nle devis est signé.\n\nCordialement,\nAlice Martin\nAtelier Dupuis";
+        let c = clean_thread_with(&[(Some("a@x"), b)], &[("a@x", a)]);
+        assert_eq!(c[0].segments[1].segment.kind, SegmentKind::Signature);
+    }
+
+    /// nicemailer://m/74ce274196c4: a provider sends the same privacy notice
+    /// to each of the user's accounts; the two mails differ by the address
+    /// above the greeting and the name in it. Everything under the greeting
+    /// is in common, and was hidden as a signature: only "Bonjour Jean,"
+    /// was left.
+    #[test]
+    fn a_notice_that_differs_by_its_greeting_is_not_a_signature() {
+        let notice = |addr: &str, name: &str| {
+            format!(
+                "Logo Exemple\n\n{addr}\n\nBonjour {name},\n\n\
+Nous mettons à jour nos paramètres de confidentialité.\n\n\
+Gérez-les depuis <(https://accounts.example/choose?Email={addr})>Mon activité.\n\n\
+© 2026 Exemple SARL, 1 rue de la Paix, 75002 Paris.\n\n\
+Cet e-mail vous informe de modifications importantes de votre compte."
+            )
+        };
+        let here = notice("jean@example.org", "Jean");
+        let other = notice("marie@example.com", "Marie");
+        let c = clean_thread_with(&[(Some("noreply@exemple.example"), &here)], &[("noreply@exemple.example", &other)]);
+        assert_eq!(c[0].segments.len(), 1, "{:?}", c[0].segments);
+        assert!(c[0].segments[0].segment.text.contains("Nous mettons à jour"));
+        // Blank lines between the greeting and the lines in common change
+        // nothing: the last line with content above them is the greeting.
+        let spaced = here.replace("Bonjour Jean,\n\n", "Bonjour Jean,\n\n\n\n");
+        let c = clean_thread_with(&[(Some("noreply@exemple.example"), &spaced)], &[("noreply@exemple.example", &other)]);
+        assert_eq!(c[0].segments.len(), 1);
+        // One line written under the greeting, and the signature is one again.
+        let a = "Bonjour Paul,\nvoici le devis.\n\nCordialement,\nAlice Martin\nAtelier Dupuis";
+        let b = "Bonjour Marc,\nci-joint.\n\nCordialement,\nAlice Martin\nAtelier Dupuis";
+        let c = clean_thread_with(&[(Some("a@x"), b)], &[("a@x", a)]);
+        assert_eq!(c[0].segments[0].segment.text, "Bonjour Marc,\nci-joint.");
+        assert_eq!(c[0].segments[1].segment.kind, SegmentKind::Signature);
+    }
+
+    #[test]
+    fn greetings_are_told_from_signature_lines() {
+        for l in [
+            "Bonjour Jean,",
+            "Bonjour",
+            "  Hi jdupont,",
+            "Dear customer,",
+            "Dear customer:",
+            "Estimado cliente:",
+            "Hola Ana!",
+            "¡Hola Ana!",
+            "Salut Jean,",
+            "Ciao Marco,",
+            "Sehr geehrte Frau Weber,",
+        ] {
+            assert!(greeting(l), "{l}");
+        }
+        for l in [
+            "Madame Claire Dupont",
+            "Hiver 2026",
+            "Hi-fi Paris",
+            "Hi-Fi Audio, Paris!",
+            "hello@example.com,",
+            "Ciao,",
+            "Greetings,",
+            "Salut,",
+            "Cher ami, voici ce que je pense de votre projet de rénovation complète",
+        ] {
+            assert!(!greeting(l), "{l}");
+        }
+    }
+
+    #[test]
+    fn links_and_images_are_not_content() {
+        assert_eq!(content("[image: photo] <http://www.x.org/>"), "");
+        assert_eq!(content("<https://maps.google.com/?q=52>  | +331 48"), "33148");
+        assert_eq!(content("04 06 43 <+33148040643>"), "040643");
+        assert_eq!(content("Lucille <p@example.org> <mailto:p@example.org>"), "lucillepexampleorg");
+        assert_eq!(signature_anchor("Lucille"), None);
     }
 
     #[test]

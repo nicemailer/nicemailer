@@ -23,3 +23,6 @@ expect choice = Das Tag Urgent löschen (von 1 Mail entfernt)?
 snap plural
 key esc
 expect choice =
+# Non-French interfaces open the English documentation in the default browser.
+menuitem NiceMailer-Hilfe
+expect opened_file = https://nicemailer.org/docs/

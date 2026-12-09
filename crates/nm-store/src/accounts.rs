@@ -48,6 +48,9 @@ pub struct AccountRow {
     pub disabled: bool,
     /// Display order: rows are listed by `position`, then `id`.
     pub position: i64,
+    /// Whether the recipients of Sent have already been accepted into the
+    /// Inbox for this account (`schema.sql`, version 22).
+    pub correspondents_accepted: bool,
 }
 
 /// What [`Store::sync_config_accounts`] changed.
@@ -142,7 +145,7 @@ impl Store {
     /// Every account, IMAP and archive, by id.
     pub fn list_account_rows(&self) -> Result<Vec<AccountRow>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT id, config_key, kind, address, disabled_at IS NOT NULL, position FROM account ORDER BY position, id",
+            "SELECT id, config_key, kind, address, disabled_at IS NOT NULL, position, correspondents_accepted FROM account ORDER BY position, id",
         )?;
         let rows = stmt
             .query_map([], |r| {
@@ -153,6 +156,7 @@ impl Store {
                     address: r.get(3)?,
                     disabled: r.get(4)?,
                     position: r.get(5)?,
+                    correspondents_accepted: r.get::<_, i64>(6)? != 0,
                 })
             })?
             .collect::<std::result::Result<_, _>>()?;

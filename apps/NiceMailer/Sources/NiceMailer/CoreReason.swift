@@ -34,6 +34,7 @@ enum CoreReason {
         "agent_cannot_file",
         "agent_cannot_unsubscribe",
         "agent_cannot_set_password",
+        "agent_cannot_set_ai_key",
         "agent_not_allowed",
         "compose_format_unknown",
         "draft_by_user",
@@ -89,6 +90,7 @@ enum CoreReason {
         case "account_read_only_send": L("This account is only looked at: it cannot send")
         case "theme_unknown": L("No theme %@: neither built in nor a file of the folder themes", v("theme"))
         case "config_not_written": L("config.toml was not changed: %@", v("detail"))
+        case "folders_not_written": L("The folders were not changed: %@", v("detail"))
         case "password_empty": L("Give the password")
         case "smtp_password_empty": L("Give the SMTP password")
         case "smtp_password_without_server": L("An SMTP password needs an SMTP server")
@@ -117,6 +119,8 @@ enum CoreReason {
         case "imap_auth_refused": L("The server refused the login: %@", v("server_text"))
         case "imap_unreachable": L("The server could not be reached: %@", v("server_text"))
         case "imap_failed": L("The server failed: %@", v("server_text"))
+        // `time` is the local time of the Mac, `HH:MM`, written by the core.
+        case "imap_logins_held_back": L("The server refused the last logins: next attempt at %1$@ (at most %2$@ logins an hour)", v("time"), v("limit"))
         case "mail_not_in_account": L("This mail is in an archive: it cannot be answered from here")
         case "no_account_can_send": L("No account can send: add an SMTP server to one")
         case "archive_cannot_send": L("This mail is in an archive account, which cannot send")
@@ -138,6 +142,7 @@ enum CoreReason {
         case "move_refused": L("This move is not offered from this folder")
         case "confirmation_required": L("The mail of %@ may be forged: confirm first", v("addr"))
         case "tag_name_invalid": L("A tag name has 1 to 64 characters")
+        case "thread_title_invalid": L("A private title has at most 200 characters, on one line")
         case "tag_exists": L("The tag %@ exists already", v("tag"))
         case "group_name_invalid": L("A group name has 1 to 64 characters")
         case "group_exists": L("The group %@ exists already", v("group"))
@@ -149,12 +154,21 @@ enum CoreReason {
         case "folder_missing": L("The folder %@ does not exist", v("path"))
         case "file_unreadable": L("%@ cannot be read: %@", v("path"), v("system_text"))
         case "database_not_empty": L("This mailbox already holds mail")
-        case "ai_disabled": L("The AI is off: set ai.enabled = true in config.toml")
-        case "ai_provider_missing": L("Claude Code is not installed: install it, or set ai.claude_path in config.toml")
+        case "ai_disabled": L("The AI is off: turn it on in Settings > AI")
+        case "ai_provider_missing": L("Claude Code is not installed: install it, or give its path in Settings > AI")
         case "ai_not_logged_in": L("Claude Code is not signed in: run claude in a terminal to sign in")
         case "ai_provider_unsafe": L("Claude Code announced tools: nothing was sent to it")
         case "ai_provider_unsupported": L("The AI provider %@ is not available yet", v("provider"))
-        case "ai_rate_limited": L("The usage limit of the Claude subscription is reached")
+        case "ai_provider_unknown": L("%@ does not take an API key", v("provider"))
+        case "ai_key_invalid": L("This is not an API key: it is empty, or holds a space")
+        case "ai_model_unknown": L("No model is chosen for %@: choose one in Settings > AI", v("provider"))
+        case "ai_rate_limited": L("The usage limit of the AI provider is reached")
+        case "ai_key_missing": L("No API key is saved for %@: give one in Settings > AI", v("provider"))
+        case "ai_key_rejected": L("%@ refused the API key: check it, or give another one in Settings > AI", v("provider"))
+        case "ai_overloaded": L("The AI provider is overloaded or failing: try again later")
+        case "ai_unreachable": L("The AI provider cannot be reached: %@", v("system_text"))
+        case "ai_model_not_found": L("The AI provider has no model %@: choose another one in Settings > AI", v("model"))
+        case "ai_input_too_long": L("The text is too long for the model: nothing was sent")
         case "ai_timeout": L("The AI did not answer in time")
         case "ai_invalid_output": L("The AI’s answer could not be read")
         case "ai_failed": L("The AI failed: %@", v("provider_text"))
@@ -216,6 +230,8 @@ struct CoreWhy: Decodable, Equatable, Sendable {
                 out[name] = s
             } else if let n = try? c.decode(Int.self, forKey: key) {
                 out[name] = String(n)
+            } else if let b = try? c.decode(Bool.self, forKey: key) {
+                out[name] = String(b)
             } else if let list = try? c.decode([String].self, forKey: key) {
                 out[name] = list.joined(separator: ", ")
             }

@@ -16,9 +16,11 @@ expect flash = No command m
 key M
 expect overlay = menu(NiceMailer.InterfaceController.Prefix.move)
 expect mode = M
-# f, given to move.todo, replaces its default t in the menu.
+# f, given to goto.todo in `;`, is Todo's key in the move menu too; the
+# z of the ignored [menu.move] is not there.
 expect menu_rows ~ f Todo
 expect menu_rows !~ t Todo
+expect menu_rows !~ z Todo
 key esc
 expect overlay = none
 # A menu of the user, on x: its rows, a row's key runs it.
@@ -54,7 +56,7 @@ expect help_rows !~ d done
 snap keymap-help
 key esc
 expect overlay = none
-# f in the move menu moves to Todo; t no longer does.
+# f in the move menu moves to Todo; t no longer does (the key of `;`).
 key M
 key t
 expect folder = Inbox

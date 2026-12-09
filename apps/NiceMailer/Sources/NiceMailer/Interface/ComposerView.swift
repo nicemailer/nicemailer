@@ -67,6 +67,7 @@ struct ComposerView: View {
                         }
                         .contentShape(Rectangle())
                         .onTapGesture { controller.chooseSender() }
+                        .help(Compose.fromHelp(key: model.keymap.mention(.composeFrom, in: Keymap.composeChain)))
                         .uiTarget("compose-from")
                     }
                     recipientLine(.to, L("To"), c)
@@ -111,11 +112,20 @@ struct ComposerView: View {
                     // in a corner of the window: its panel takes the place
                     // of the line "After sending: …", which is what it
                     // changes (`reponse.md`, section 8).
-                    if controller.activeChoice == .sendThen {
-                        ChoicePanel(controller: controller, choice: .sendThen)
+                    if controller.activeChoice == .sendThen || controller.activeChoice == .filing {
+                        ChoicePanel(controller: controller, choice: controller.activeChoice ?? .filing)
                             .padding(.top, scaled(2))
-                    } else if let after = Compose.afterSendLine(c.draft, names: model.folderNames) {
-                        Text(after).foregroundStyle(Palette.accentText).lineLimit(1)
+                    } else if let value = Compose.filingValue(c.draft, chosen: c.headers.afterSend, names: model.folderNames) {
+                        // Where the conversation goes after sending, as the
+                        // other lines: a click, ⌥⌘R or Return on it (Tab
+                        // reaches it) opens the choice, without sending.
+                        headerLine(L("Filing"), focused: c.focus == .filing) {
+                            filingValue(value, focused: c.focus == .filing)
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture { controller.chooseFiling() }
+                        .help(Compose.filingHelp(key: model.keymap.mention(.composeFiling, in: Keymap.composeChain)))
+                        .uiTarget("compose-filing")
                     }
                 }
                 .font(.interface(12))
@@ -151,10 +161,40 @@ struct ComposerView: View {
         HStack(alignment: .firstTextBaseline, spacing: scaled(6)) {
             Text(label)
                 .foregroundStyle(focused ? Palette.accentText : Palette.muted)
-                .frame(width: scaled(52), alignment: .leading)
+                .lineLimit(1)
+                .frame(width: Self.labelWidth(), alignment: .leading)
             content()
             Spacer(minLength: 0)
         }
+    }
+
+    /// The value of the line "Filing". The line has no caret to show it
+    /// has the keys (Tab reaches it from the text or the subject): while
+    /// it has them, its value is framed in the accent, as a field with
+    /// the focus ring, and a muted hint says what the keys do there.
+    @ViewBuilder private func filingValue(_ value: String, focused: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: scaled(8)) {
+            Text(value)
+                .lineLimit(1)
+                .padding(.horizontal, scaled(4))
+                .overlay(RoundedRectangle(cornerRadius: 3)
+                    .stroke(focused ? Palette.accentText : Color.clear, lineWidth: 1.5))
+            if focused {
+                Text(Compose.filingFocusHint).foregroundStyle(Palette.muted).lineLimit(1)
+            }
+        }
+    }
+
+    /// The width of the titles' column: the widest title of the headers in
+    /// the language and font in effect, at least 52 points at the default
+    /// size, so that a long title ("Rangement", "Destinataires") is never
+    /// cut or wrapped and every value still starts at the same place.
+    @MainActor static func labelWidth() -> CGFloat {
+        let font = Fonts.scaled(12)
+        let widest = [L("From"), L("To"), L("Cc"), L("Bcc"), L("Subject"), L("Files"), L("Filing")]
+            .map { ($0 as NSString).size(withAttributes: [.font: font]).width.rounded(.up) }
+            .max() ?? 0
+        return max(scaled(52), widest + scaled(2))
     }
 
     /// To, Cc or Bcc: an address per tag, then, while the line has the
@@ -396,10 +436,29 @@ struct AIPanel: View {
     /// How tall the text may grow before it scrolls.
     var maxTextHeight: CGFloat = scaled(220)
 
+    /// Room between the panel's frame and its text, on every side: the
+    /// margin of the help panel (`HelpPanel`), 14 pt at a 12 pt text plus
+    /// what the theme adds to the panels (`layout.popup_padding`,
+    /// `Look.popupExtra`). An answer is read, often at length, like the
+    /// help, not scanned like the rows of a menu: it gets the same room.
+    /// A pure function of the text scale and the theme's extra, so that a
+    /// test can check it without a window.
+    static func inset(scale: CGFloat, extra: CGFloat) -> CGFloat { 14 * scale + extra }
+
+    /// Room between the title line and the answer, as between the help's
+    /// title and its columns (10 pt at a 12 pt text).
+    static func titleGap(scale: CGFloat) -> CGFloat { 10 * scale }
+
+    /// Extra room between the lines of a paragraph of the answer, so that
+    /// a long summary or a rewritten text reads as a paragraph, not as a
+    /// block (3 pt at a 12 pt text).
+    static func lineGap(scale: CGFloat) -> CGFloat { 3 * scale }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: scaled(4)) {
+        let scale = TextSize.shared.scale
+        VStack(alignment: .leading, spacing: Self.titleGap(scale: scale)) {
             HStack(spacing: scaled(8)) {
-                Text(run.title).foregroundStyle(Palette.accentText)
+                Text(run.title).foregroundStyle(Palette.accentText).uiTarget("ai-panel-title")
                 if case .running = run.phase {
                     ProgressView().controlSize(.small)
                 }
@@ -407,7 +466,10 @@ struct AIPanel: View {
                 Spacer(minLength: 0)
             }
             ScrollView {
-                content.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                content
+                    .lineSpacing(Self.lineGap(scale: scale))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
             }
             // At most about a third of a window: the text below stays in
             // sight, and a long answer scrolls.
@@ -415,8 +477,7 @@ struct AIPanel: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         .font(.interface(12))
-        .padding(.horizontal, 12)
-        .padding(.vertical, scaled(6))
+        .padding(Self.inset(scale: scale, extra: Look.popupExtra))
         .background(Palette.popup)
         .uiTarget("ai-panel")
     }
@@ -431,7 +492,7 @@ struct AIPanel: View {
             if unchanged {
                 Text(L("The AI changes nothing.")).foregroundStyle(Palette.muted)
             } else {
-                VStack(alignment: .leading, spacing: scaled(6)) {
+                VStack(alignment: .leading, spacing: scaled(10)) {
                     ForEach(Array(segments.enumerated()), id: \.offset) { _, s in
                         Text(Self.diff(s.diff))
                     }
@@ -446,9 +507,13 @@ struct AIPanel: View {
                         Text(subject).foregroundStyle(Look.ink(Palette.text, selected: i == run.choice))
                         Spacer(minLength: 0)
                     }
+                    // Room inside the highlight, as in an appointment's
+                    // card (`AIEventCard`): the text does not touch its edge.
+                    .padding(.vertical, scaled(4))
+                    .padding(.horizontal, scaled(8))
                     // The text Return takes, highlighted as the row of a
                     // picker (`AIRun.choice`): the first until ↑ ↓ move it.
-                    .background(i == run.choice ? Palette.cursor : Color.clear)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(i == run.choice ? Palette.cursor : Color.clear))
                 }
             }
         case .proposal(.events(let items)) where items.isEmpty:
@@ -464,7 +529,7 @@ struct AIPanel: View {
                 }
             }
         case .proposal(.contact(let c)):
-            VStack(alignment: .leading, spacing: scaled(4)) {
+            VStack(alignment: .leading, spacing: scaled(8)) {
                 AIContactCard(contact: c)
                 if let line = AI.droppedLine(c) {
                     Text(line).foregroundStyle(Palette.muted)
@@ -478,10 +543,10 @@ struct AIPanel: View {
             Text(L("AI: %lld suggestions · %@ on a row moves it there", items.count, model.keymap.mention(.mailOpen, in: Keymap.mailChain)))
                 .foregroundStyle(Palette.muted)
         case .proposal(.summary(let summary, let actions)):
-            VStack(alignment: .leading, spacing: scaled(4)) {
+            VStack(alignment: .leading, spacing: scaled(6)) {
                 Text(summary).foregroundStyle(Palette.text)
                 if !actions.isEmpty {
-                    Text(L("To do")).foregroundStyle(Palette.accentText).padding(.top, scaled(4))
+                    Text(L("To do")).foregroundStyle(Palette.accentText).padding(.top, scaled(8))
                     ForEach(Array(actions.enumerated()), id: \.offset) { _, a in
                         HStack(alignment: .firstTextBaseline, spacing: scaled(6)) {
                             Text("–").foregroundStyle(Palette.muted)
@@ -493,7 +558,7 @@ struct AIPanel: View {
                 }
             }
         case .proposal(.verdict(let risk, let reasons, let raised)):
-            VStack(alignment: .leading, spacing: scaled(2)) {
+            VStack(alignment: .leading, spacing: scaled(6)) {
                 // The colour says the risk at a glance: high in the error
                 // colour, medium in the unread one, low in the accent one.
                 Text(AI.riskLabel(risk))

@@ -5,7 +5,7 @@ import SwiftUI
 // Shared pieces of the interface (`ui.md`): the preferences, the
 // localization helper, the bundled font and the geek palette.
 
-/// Where the app keeps its preferences (columns, status bar…).
+/// Where the app keeps its preferences (columns, list layout…).
 ///
 /// In UI script mode (`UIScript`), a separate, emptied domain is used, so
 /// automated tests always start from the defaults and never change the
@@ -109,7 +109,8 @@ func L(_ key: String, _ args: CVarArg...) -> String {
 }
 
 /// What `L` gives when the app shows `language` (`fr`), whatever the
-/// language of the Mac: for the tests, which check every translation.
+/// language of the Mac: for the tests, which check every translation, and
+/// for a text built for a language given (`AboutPanel.credits`).
 func L(in language: String, _ key: String, _ args: CVarArg...) -> String {
     guard let path = AppResources.bundle.path(forResource: language, ofType: "lproj"),
           let bundle = Bundle(path: path) else { return key }

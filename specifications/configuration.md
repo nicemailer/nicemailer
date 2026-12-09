@@ -173,7 +173,7 @@ Limite assumée, comme pour la confirmation des envois : un programme qui a les 
 | Tags, rôles de dossiers | Base (`tag`, `folder`) | Synchronisés entre Mac par `nicemailer-sync`, avec horodatage et pierres tombales |
 | Valeurs détectées (`authserv_id`) | Base (`account`) | État, pas intention |
 | Réglages protégés | Base (`protected_setting`) | Section 7 |
-| Clé API du fournisseur d'IA | Keychain (`ai:anthropic`) | Secret (`ia.md`, section 3) |
+| Clé API du fournisseur d'IA | Keychain (`ai:<fournisseur>`) | Secret (`ia.md`, section 3) |
 | Prompts | `prompts/*.toml` à côté de `config.toml` | Fichiers à part, un par prompt (`ia.md`, section 4) |
 
 **Les réglages des fichiers ne sont pas synchronisés par `nicemailer-sync`.** Le noyau ne modifie jamais un fichier existant de lui-même, et un fichier suivi par Git ne doit pas changer sans que son propriétaire l'ait voulu. L'utilisateur qui veut les mêmes réglages sur plusieurs Mac versionne son `config.toml`. Sur une boîte partagée, chaque personne garde ses propres réglages, comme elle garde déjà sa signature.
@@ -224,12 +224,17 @@ Les paramètres sont définis dans les spécifications qui les utilisent. Ce tab
 | `ui.view_threshold_ms` | Durée d'affichage avant `mark_viewed` | 2 000 | `tracabilite.md` |
 | `ui.text_size` | Taille du texte de la fenêtre, sauf la barre de statut, en points (9 à 32) | 16 | `ui.md` |
 | `ui.status_bar_text_size` | Taille du texte de la barre de statut, en points (9 à 32) | 18 | `ui.md` |
+| `ui.export_directory` | Dossier où sont écrits les fichiers enregistrés : pièces jointes de l'écran Files et du menu `s`, mail exporté en .eml, texte, Markdown ou PDF. Chemin absolu, ou commençant par `~/` (le home, relu à chaque usage) | `~/Downloads` | `ui.md`, `fichiers.md` |
 | `audit.retention_days` | Durée de conservation du journal | 365 | `tracabilite.md` |
 | `oauth.microsoft_client_id` | Identifiant de l'application Microsoft, à la place de celui compilé dans le noyau ; vide : celui du noyau | vide | `oauth2.md` |
 | `ai.enabled` | Autoriser l'envoi de mails au fournisseur d'IA, pour tous les comptes | faux | `ia.md` |
-| `ai.provider` | Fournisseur : `claude-code` (abonnement, binaire local) ou `anthropic-api` (clé dans le Keychain) | `claude-code` | `ia.md` |
-| `ai.model` | Modèle par défaut, qu'un prompt peut remplacer | `claude-sonnet-5-5` | `ia.md` |
-| `ai.claude_path` | Chemin du binaire `claude` ; vide : recherché | vide | `ia.md` |
+| `ai.provider` | Fournisseur actif : `claude`, `openai`, `gemini`, `mistral`, `ollama`, `openai-compatible` | `claude` | `ia.md` |
+| `ai.<fournisseur>.access` | `claude`, `openai`, `gemini` : `cli` (abonnement) ou `api` (clé dans le Keychain) ; `mistral` : `api` seul | `cli` pour `claude`, `api` sinon | `ia.md` |
+| `ai.<fournisseur>.path` | Accès `cli` : chemin du binaire ; vide : recherché | vide | `ia.md` |
+| `ai.<fournisseur>.models.fast`, `.models.default`, `.models.high` | Modèle de chaque niveau (rapide, standard, puissant) | Selon le fournisseur | `ia.md` |
+| `ai.ollama.url` | Adresse du serveur Ollama | `http://localhost:11434` | `ia.md` |
+| `ai.ollama.context` | Contexte maximal demandé à Ollama, en tokens | 32768 | `ia.md` |
+| `ai.openai-compatible.url`, `.name` | Adresse et nom affiché d'un serveur compatible OpenAI | vide | `ia.md` |
 | `ai.timeout_secs` | Délai maximal d'une exécution | 120 | `ia.md` |
 | `ai.max_parallel` | Exécutions simultanées | 2 | `ia.md` |
 | `ai.batch_size` | Conversations par appel pour un lot | 20 | `ia.md` |
@@ -260,6 +265,7 @@ Un nouveau paramètre est ajouté à la fois dans la spécification qui l'utilis
 - `accounts.toml` invalide avec un `config.toml` valide : les deux refusés, `ConfigError` nomme `accounts.toml`.
 - Fichier invalide au démarrage, puis en cours de route : configuration précédente conservée, `ConfigError` émis avec le bon fichier et la bonne ligne.
 - Clé inconnue : avertissement, le reste du fichier est appliqué.
+- `ui.export_directory` : `~/Downloads` par défaut ; chemin absolu ou commençant par `~/` accepté (le home est relu à chaque usage) ; chemin relatif ou valeur non texte refusé sur sa ligne ; la clé écrite au démarrage dans le fichier créé ; changement annoncé par `ui.export_directory` (`changed_keys`) et envoyé à l'app avec `config_status`.
 - Écriture par `set_config` : commentaires et ordre préservés ; une édition manuelle concurrente n'est pas écrasée.
 - Compte retiré du fichier puis remis : données intactes, synchronisation reprise.
 - Hôte IMAP modifié dans `accounts.toml` : aucune authentification envoyée au nouvel hôte avant confirmation dans l'app.

@@ -3621,6 +3621,7 @@ fn hit_summary(hit: &nm_api::SearchHit) -> Option<ThreadSummary> {
     Some(ThreadSummary {
         id,
         subject: hit.subject.clone(),
+        custom_subject: hit.custom_subject.clone(),
         participants: vec![who.clone()],
         correspondent: Some(who),
         correspondent_kind: None,

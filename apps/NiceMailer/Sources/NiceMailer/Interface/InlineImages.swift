@@ -62,6 +62,11 @@ enum InlineImages {
 /// attachments of the page it was given (`allowed`), with the bytes `load`
 /// returns (the part extracted by the core, `AppModel.inlineImage`).
 ///
+/// The same handler serves the previews of attachments, on the
+/// `nm-preview:` scheme (`AttachmentPreviews`): built with that scheme's
+/// `attachmentId`, it answers with the preview the app draws
+/// (`AppModel.attachmentPreview`).
+///
 /// Swift note: a closure stored in a property, `load`, lets the tests give
 /// the handler its parts without a core.
 @MainActor
@@ -70,12 +75,22 @@ final class InlineImageLoader: NSObject, WKURLSchemeHandler {
     var allowed: Set<Int> = []
     /// The bytes and MIME type of an attachment, nil if it cannot be shown.
     var load: (Int) async -> (data: Data, mimeType: String)? = { _ in nil }
+    /// The attachment id a URL of this handler's scheme names.
+    private let attachmentId: (URL) -> Int?
+    /// Counts an image served, for the UI scripts.
+    private let served: @MainActor () -> Void
+
+    init(attachmentId: @escaping (URL) -> Int? = InlineImages.attachmentId,
+         served: @escaping @MainActor () -> Void = { UIScript.inlineImagesShown += 1 }) {
+        self.attachmentId = attachmentId
+        self.served = served
+    }
     /// Tasks WebKit has not stopped: answering a stopped task raises an
     /// exception.
     private var active: Set<ObjectIdentifier> = []
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
-        guard let url = task.request.url, let id = InlineImages.attachmentId(url), allowed.contains(id) else {
+        guard let url = task.request.url, let id = attachmentId(url), allowed.contains(id) else {
             task.didFailWithError(URLError(.resourceUnavailable))
             return
         }
@@ -92,7 +107,7 @@ final class InlineImageLoader: NSObject, WKURLSchemeHandler {
                                         expectedContentLength: image.data.count, textEncodingName: nil))
             task.didReceive(image.data)
             task.didFinish()
-            if UIScript.isActive { UIScript.inlineImagesShown += 1 }
+            if UIScript.isActive { served() }
         }
     }
 

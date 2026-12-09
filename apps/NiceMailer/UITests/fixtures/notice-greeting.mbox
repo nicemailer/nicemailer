@@ -1,0 +1,59 @@
+From noreply Mon Nov 30 07:59:00 2026
+From: Exemple <noreply@exemple.example>
+To: marie@example.com
+Subject: Nouveaux paramètres de confidentialité
+Date: Mon, 30 Nov 2026 07:59:00 +0100
+Message-ID: <privacy2@exemple.example>
+Content-Type: multipart/alternative; boundary="P2"
+
+--P2
+Content-Type: text/plain; charset=utf-8
+
+Logo Exemple
+
+marie@example.com
+
+Bonjour Marie,
+
+Nous mettons à jour nos paramètres de confidentialité pour vous offrir plus de contrôle.
+
+Gérez-les depuis <(https://accounts.example/choose?Email=marie@example.com)>Mon activité.
+
+© 2026 Exemple SARL, 1 rue de la Paix, 75002 Paris.
+
+Cet e-mail vous informe de modifications importantes de votre compte.
+--P2
+Content-Type: text/html; charset=utf-8
+
+<div>Logo Exemple</div><div>marie@example.com</div><p>Bonjour Marie,</p><p>Nous mettons à jour nos paramètres de confidentialité pour vous offrir plus de contrôle.</p><p>Gérez-les depuis <a href="https://accounts.example/choose?Email=marie@example.com">Mon activité</a>.</p><p>© 2026 Exemple SARL, 1 rue de la Paix, 75002 Paris.</p><p>Cet e-mail vous informe de modifications importantes de votre compte.</p>
+--P2--
+
+From noreply Mon Nov 30 08:00:00 2026
+From: Exemple <noreply@exemple.example>
+To: me@example.com
+Subject: Nouveaux paramètres de confidentialité
+Date: Mon, 30 Nov 2026 08:00:00 +0100
+Message-ID: <privacy1@exemple.example>
+Content-Type: multipart/alternative; boundary="P1"
+
+--P1
+Content-Type: text/plain; charset=utf-8
+
+Logo Exemple
+
+me@example.com
+
+Bonjour Jean,
+
+Nous mettons à jour nos paramètres de confidentialité pour vous offrir plus de contrôle.
+
+Gérez-les depuis <(https://accounts.example/choose?Email=me@example.com)>Mon activité.
+
+© 2026 Exemple SARL, 1 rue de la Paix, 75002 Paris.
+
+Cet e-mail vous informe de modifications importantes de votre compte.
+--P1
+Content-Type: text/html; charset=utf-8
+
+<div>Logo Exemple</div><div>me@example.com</div><p>Bonjour Jean,</p><p>Nous mettons à jour nos paramètres de confidentialité pour vous offrir plus de contrôle.</p><p>Gérez-les depuis <a href="https://accounts.example/choose?Email=me@example.com">Mon activité</a>.</p><p>© 2026 Exemple SARL, 1 rue de la Paix, 75002 Paris.</p><p>Cet e-mail vous informe de modifications importantes de votre compte.</p>
+--P1--

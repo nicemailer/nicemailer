@@ -72,15 +72,14 @@ private struct WindowContent: View {
         // lazy rows to notice the change.
         let textSize = "\(TextSize.shared.size)-\(TextSize.shared.statusBarSize)-\(model.theme.revision)"
         VStack(spacing: 0) {
-            // A toolbar is always at the top (`window.bar_type`); the status
-            // bar where `v` put it.
-            if Look.toolbar || controller.statusPosition == .top { StatusBarView(controller: controller) }
+            // The status bar (or toolbar, `window.bar_type`) is always at
+            // the top of the window.
+            StatusBarView(controller: controller)
             ZStack(alignment: .bottomTrailing) {
                 content
                 clickCatcher
                 overlay
             }
-            if !Look.toolbar, controller.statusPosition == .bottom { StatusBarView(controller: controller) }
         }
         .background(Palette.background)
         .foregroundStyle(Palette.text)
@@ -95,6 +94,9 @@ private struct WindowContent: View {
         // The layout of a theme arrived from the core (`window.default_columns`).
         .onChange(of: model.theme.revision, initial: true) { _, _ in controller.applyThemeLayout() }
         .animation(Look.popupAnimation, value: controller.overlay)
+        // The reminder of the keys in the blocks of the bar: the user's
+        // choice (`v` `?`), else the theme's (`InterfaceController.keyHints`).
+        .environment(\.keyHints, controller.keyHints)
         .id(textSize)
     }
 
@@ -127,6 +129,8 @@ private struct WindowContent: View {
             NamesScreen(
                 controller: controller, title: L("Groups"),
                 rows: controller.groups.map { ($0.name, L("%lld members", $0.memberCount)) })
+        case .files:
+            FilesColumns(controller: controller)
         }
     }
 
@@ -185,7 +189,7 @@ private struct WindowContent: View {
     /// and ⇧⌘↩ the line "After sending: …" (`reponse.md`, sections 4 ter
     /// and 8), so the corner leaves them alone.
     private func drawnInPlace(_ choice: InterfaceController.Choice) -> Bool {
-        (choice == .sendFrom || choice == .sendThen) && model.composer != nil
+        (choice == .sendFrom || choice == .sendThen || choice == .filing) && model.composer != nil
     }
 
     @ViewBuilder private var menusAndPickers: some View {
@@ -204,10 +208,9 @@ private struct WindowContent: View {
             // inside it instead of the menu growing past the window, which
             // pushed the status bar out of sight.
             GeometryReader { geo in
-                if controller.statusPosition != .hidden, let x = controller.menuBlockX[prefix] {
-                    // Each menu drops down from its block of the status bar:
-                    // under it when the bar is at the top, above it when the
-                    // bar is at the bottom (`ui.md`).
+                if let x = controller.menuBlockX[prefix] {
+                    // Each menu drops down under its block of the status bar
+                    // (`ui.md`).
                     //
                     // A block near the right end (Save in the toolbar of
                     // regular) would push the menu out of the window: its right
@@ -231,16 +234,18 @@ private struct WindowContent: View {
                         Spacer(minLength: 8)
                     }
                     .padding(.vertical, 2)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity,
-                           alignment: controller.statusPosition == .bottom ? .bottom : .top)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 } else {
-                    // No block to drop from (status bar hidden, or another
-                    // screen): bottom-right corner, as in Helix.
+                    // No block to drop from (a user menu, or another screen):
+                    // bottom-right corner, as in Helix.
                     menu.capped(at: geo.size.height - 24).padding(12)
                 }
             }
         case .help:
-            HelpPanel(groups: Help.groups(controller.keymap, severalAccounts: controller.hasSeveralAccounts))
+            HelpPanel(groups: Help.groups(controller.keymap, chain: controller.helpChain,
+                                          severalAccounts: controller.hasSeveralAccounts,
+                                          imagesOffered: controller.model.imagesOffered,
+                                          order: controller.model.folderOrder))
         case .picker(let kind):
             // Swift note: a `GeometryReader` gives its content the size it
             // is offered, here the window's content: the links panel takes
@@ -251,7 +256,7 @@ private struct WindowContent: View {
                             available: geometry.size.height)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        case .none, .contactFilter, .choice:
+        case .none, .contactFilter, .filesFilter, .choice:
             EmptyView()
         }
     }
@@ -302,55 +307,237 @@ extension View {
 
 // MARK: - Status bar
 
+/// The single most urgent message the status bar or toolbar shows right now
+/// (error, flash, connection status, account alert, refused config/keymap/theme,
+/// startup phase, AI sort progress, or AI suggestion reason).
+struct StatusMessage: Equatable {
+    enum Tone: Equatable { case muted, error, accent }
+    let text: String
+    let tone: Tone
+    /// Non-nil when clicking the message opens that account's settings.
+    var alertAccountKey: String? = nil
+    /// Truncation mode when a line still overflows the available width.
+    var truncation: Text.TruncationMode = .middle
+
+    var color: Color {
+        switch tone {
+        case .muted: Palette.muted
+        case .error: Palette.error
+        case .accent: Palette.accentText
+        }
+    }
+
+    /// Computes the most urgent message currently active in `model` / `controller`.
+    @MainActor
+    static func current(model: AppModel, controller: InterfaceController) -> StatusMessage? {
+        if let error = model.lastError {
+            return StatusMessage(text: error, tone: .error, truncation: .tail)
+        } else if let flash = model.flash {
+            return StatusMessage(text: flash, tone: .muted, truncation: .middle)
+        } else if case .failed(let message) = model.status {
+            return StatusMessage(text: message, tone: .error, truncation: .tail)
+        } else if case .maintenance(_, let short) = model.status {
+            return StatusMessage(text: short, tone: .muted, truncation: .tail)
+        } else if let alert = model.accountAlertLine, let first = model.accountAlerts.first {
+            return StatusMessage(text: alert, tone: .error, alertAccountKey: first.key, truncation: .middle)
+        } else if let problem = model.configProblem {
+            // `config.toml` or `accounts.toml` refused (`configuration.md`,
+            // section 4): the previous settings stay (or defaults at start)
+            // until the file is fixed.
+            return StatusMessage(text: L("Configuration refused: %@", problem.text), tone: .error, truncation: .middle)
+        } else if let problem = model.keymapProblem {
+            // `keymap.toml` refused: the previous keys stay, and this
+            // stays until the file is fixed (`raccourcis.md`, 3).
+            return StatusMessage(text: L("keymap.toml refused, previous keys kept: %@", problem.text), tone: .error, truncation: .middle)
+        } else if let problem = model.themeProblem {
+            // A file of the theme refused: its last valid version
+            // stays, and this stays until the file is fixed
+            // (`themes.md`, section 3).
+            return StatusMessage(text: L("Theme file refused, last valid version kept: %@", problem.text), tone: .error, truncation: .middle)
+        } else if let starting = model.startupPhase.message {
+            return StatusMessage(text: starting, tone: .muted, truncation: .tail)
+        } else if let sort = model.aiSort {
+            return StatusMessage(text: AI.sortLine(sort), tone: .accent, truncation: .tail)
+        } else if controller.screen == .mail, model.composer == nil, let s = model.selectedSuggestion {
+            // Why the AI suggests a target for the mail under the cursor.
+            return StatusMessage(text: AI.suggestionLine(s, keymap: model.keymap, names: model.folderNames), tone: .accent, truncation: .tail)
+        }
+        return nil
+    }
+}
+
+/// Pure layout rules for stacking status bar / toolbar messages on up to two
+/// lines in bars tall enough to fit them (`Look.twoLineMessages`: `regular`
+/// and `clean`).
+enum StatusMessageLayout {
+    /// Minimum length before a two-clause `" · "` message splits onto two
+    /// lines. Short pairs like `"Sending in 5 s · z to cancel"` stay on one
+    /// line when alone; longer compound messages (or any message with 3+
+    /// clauses, such as move + sender decision + undo) split cleanly at a
+    /// `" · "` boundary so the bar never cramps them onto one clipped line.
+    static let splitThreshold = 45
+
+    /// Splits `text` into `(first, second)`:
+    /// - When `text` has clauses separated by `" · "` and either exceeds
+    ///   `threshold` characters or has 3+ clauses, breaks at the `" · "`
+    ///   boundary that minimizes `max(line1.count, line2.count)` (ties break
+    ///   earlier so the primary action stays on line 1 and the follow-up
+    ///   clauses stay together on line 2). The `" · "` at the break is dropped
+    ///   so line 2 starts cleanly with the next clause.
+    /// - Otherwise returns `(text, nil)`; in two-line mode, SwiftUI still
+    ///   allows natural wrapping up to 2 lines if the center zone is narrow.
+    static func lines(_ text: String, threshold: Int = splitThreshold) -> (first: String, second: String?) {
+        let sep = " · "
+        let parts = text.components(separatedBy: sep)
+        guard parts.count >= 2, text.count > threshold || parts.count >= 3 else {
+            return (text, nil)
+        }
+        var bestSplit = 1
+        var bestMax = Int.max
+        for i in 1..<parts.count {
+            let left = parts[0..<i].joined(separator: sep)
+            let right = parts[i..<parts.count].joined(separator: sep)
+            let longest = max(left.count, right.count)
+            if longest < bestMax {
+                bestMax = longest
+                bestSplit = i
+            }
+        }
+        let first = parts[0..<bestSplit].joined(separator: sep)
+        let second = parts[bestSplit..<parts.count].joined(separator: sep)
+        return (first, second)
+    }
+
+    /// Whether background sync/import progress should be shown in the top bar:
+    /// an action feedback message (move, send, undo, error…) temporarily takes
+    /// its place for readability, and sync progress returns as soon as the
+    /// message clears.
+    static func showsSync(syncLine: String?, message: String?) -> Bool {
+        syncLine != nil && message == nil
+    }
+
+    /// How many lines the status area explicitly stacks (0, 1 or 2), used
+    /// both for layout and for UI script assertions (`status_message_lines`).
+    /// Note: pass `hasSecondary` excluding `syncLine` whenever `message != nil`,
+    /// since an action message replaces sync progress rather than stacking with it.
+    static func explicitLines(message: String?, hasSecondary: Bool, twoLines: Bool) -> Int {
+        switch (message, hasSecondary) {
+        case (nil, false): return 0
+        case (nil, true): return 1
+        case (let text?, false):
+            guard twoLines else { return 1 }
+            return lines(text).second != nil ? 2 : 1
+        case (_?, true):
+            return twoLines ? 2 : 1
+        }
+    }
+}
+
+/// Renders a `StatusMessage` on one line or split cleanly across two lines.
+private struct StatusMessageView: View {
+    let message: StatusMessage
+    let twoLines: Bool
+    let alignment: HorizontalAlignment
+    let onOpenAccount: (String) -> Void
+
+    private var textAlignment: TextAlignment {
+        switch alignment {
+        case .leading: .leading
+        case .trailing: .trailing
+        default: .center
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if twoLines {
+            let split = StatusMessageLayout.lines(message.text)
+            if let second = split.second {
+                VStack(alignment: alignment, spacing: 1) {
+                    Text(split.first)
+                        .lineLimit(1)
+                        .truncationMode(message.truncation)
+                    Text(second)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .foregroundStyle(message.color)
+            } else {
+                Text(split.first)
+                    .foregroundStyle(message.color)
+                    .lineLimit(2)
+                    .multilineTextAlignment(textAlignment)
+                    .truncationMode(message.truncation)
+            }
+        } else {
+            Text(message.text)
+                .foregroundStyle(message.color)
+                .lineLimit(1)
+                .truncationMode(message.truncation)
+        }
+    }
+
+    var body: some View {
+        if let key = message.alertAccountKey {
+            // An account that cannot connect (a refused password, most
+            // often): said here until it connects again, and a click opens
+            // its settings (`docs/accounts.md`, "In the app").
+            Button { onOpenAccount(key) } label: { content }
+                .buttonStyle(.plain)
+                .help(L("Open the settings of this account"))
+                .uiTarget("status-account-alert")
+        } else {
+            content
+        }
+    }
+}
+
 /// Compact status bar (`ui.md`). Each element opens with one key and a
 /// click: the account with `@`, the folder with `;`, the menus `v` `m` `s`,
 /// and, at the right end, the list of keys with `?`.
 struct StatusBarView: View {
     @Environment(AppModel.self) private var model
+    /// SwiftUI note: the action that opens the `Settings` scene, as the app
+    /// menu's "Settings…" does (macOS 14 and later).
+    @Environment(\.openSettings) private var openSettings
     let controller: InterfaceController
+
+    /// The Preferences, on the account `key`. UI script mode opens its own
+    /// window, off screen (`UIScript.openPreferences`): its `Settings` scene
+    /// is empty.
+    private func openAccountSettings(_ key: String) {
+        model.requestAccountSettings(key)
+        if UIScript.isActive {
+            UIScript.openPreferences()
+        } else {
+            openSettings()
+        }
+    }
 
     var body: some View {
         // regular: a macOS toolbar, whose buttons are the same blocks
         // (`window.bar_type = "toolbar"`, `ToolbarView`); geek and clean:
         // the status bar.
         if Look.toolbar {
-            ToolbarView(controller: controller, messages: messageLine)
+            ToolbarView(controller: controller, message: currentMessage, onOpenAccount: openAccountSettings)
         } else {
             statusBar
         }
     }
 
-    /// What the app says now, on the right of the status bar or under the
-    /// title of the toolbar: an error, the result of an action, a file
-    /// refused, the start, the AI at work. One line, the most urgent.
-    @ViewBuilder var messageLine: some View {
-        if let error = model.lastError {
-            Text(error).foregroundStyle(Palette.error).lineLimit(1)
-        } else if let flash = model.flash {
-            Text(flash).foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.middle)
-        } else if case .failed(let message) = model.status {
-            Text(message).foregroundStyle(Palette.error).lineLimit(1)
-        } else if case .maintenance(_, let short) = model.status {
-            Text(short).foregroundStyle(Palette.muted).lineLimit(1)
-        } else if let problem = model.keymapProblem {
-            // `keymap.toml` refused: the previous keys stay, and this
-            // stays until the file is fixed (`raccourcis.md`, 3).
-            Text(L("keymap.toml refused, previous keys kept: %@", problem.text))
-                .foregroundStyle(Palette.error).lineLimit(1).truncationMode(.middle)
-        } else if let problem = model.themeProblem {
-            // A file of the theme refused: its last valid version
-            // stays, and this stays until the file is fixed
-            // (`themes.md`, section 3).
-            Text(L("Theme file refused, last valid version kept: %@", problem.text))
-                .foregroundStyle(Palette.error).lineLimit(1).truncationMode(.middle)
-        } else if let starting = model.startupPhase.message {
-            Text(starting).foregroundStyle(Palette.muted).lineLimit(1)
-        } else if let sort = model.aiSort {
-            Text(AI.sortLine(sort)).foregroundStyle(Palette.accentText).lineLimit(1)
-        } else if controller.screen == .mail, model.composer == nil, let s = model.selectedSuggestion {
-            // Why the AI suggests a target for the mail under the cursor.
-            Text(AI.suggestionLine(s, keymap: model.keymap, names: model.folderNames)).foregroundStyle(Palette.accentText).lineLimit(1).truncationMode(.tail)
-        }
+    var currentMessage: StatusMessage? {
+        StatusMessage.current(model: model, controller: controller)
+    }
+
+    /// Background sync/import progress shown only while no primary feedback
+    /// message is active (`StatusMessageLayout.showsSync`).
+    private var visibleSyncLine: String? {
+        StatusMessageLayout.showsSync(syncLine: model.syncLine, message: currentMessage?.text) ? model.syncLine : nil
+    }
+
+    /// Whether a visible secondary status (sync progress when no message is
+    /// shown, marked count, or modified sort) is active.
+    private var hasSecondaryStatus: Bool {
+        visibleSyncLine != nil || !model.marked.isEmpty || model.sort == "modified"
     }
 
     /// Whether the list shows mail (a folder, or a tag, group or contact
@@ -361,28 +548,50 @@ struct StatusBarView: View {
 
     /// Whether the block `name` has something to show now: no account
     /// block with a single account, no attributes off a list of mail, no
-    /// `m` and `s` in Quarantine (its targets are at the right end).
+    /// `m` and `s` in Quarantine (its targets are at the right end). On the
+    /// Files screen too, `s` opens the Save menu (its files rows,
+    /// `fichiers.md`, section 7): the block shows its icon there.
     private func draws(_ name: String) -> Bool {
         switch name {
         case "folder", "help": true
         case "account": listsMail && model.listFilter == nil && controller.hasSeveralAccounts
-        case "attributes": listsMail
-        case "view", "ai": controller.screen == .mail
-        case "move", "save": controller.screen == .mail && controller.directTargets.isEmpty
+        case "attributes": listsMail || controller.screen == .files
+        case "view", "ai": controller.screen == .mail || (controller.screen == .files && name == "view")
+        case "move": controller.screen == .mail && controller.directTargets.isEmpty
+        case "save": (controller.screen == .mail && controller.directTargets.isEmpty) || controller.screen == .files
         default: false
         }
     }
 
+    /// The status bar, in the first of its three fits that holds in the
+    /// width of the window (`BarFit`): whole, then with narrow gaps, then
+    /// with the actions by their icon alone.
+    ///
+    /// Swift note: `ViewThatFits` measures each of its children at its
+    /// ideal width (what it would take with no limit) and draws the first
+    /// one that fits the width it is offered, or the last one when none
+    /// does. Only the one drawn appears: the others are measured, never
+    /// shown, so their `onAppear` never runs.
     private var statusBar: some View {
+        ViewThatFits(in: .horizontal) {
+            statusBar(.full)
+            statusBar(.tight)
+            statusBar(.icons)
+        }
+    }
+
+    private func statusBar(_ fit: BarFit) -> some View {
         // The blocks in the order of the theme (`window.blocks`), the gaps
         // only between two blocks shown (`StatusLayout`).
         let items = StatusLayout.items(Look.theme.window.blocks, draws: draws)
         // Pills carry their own room: closer together (`window.block_style`).
         return HStack(spacing: Self.spacing) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                statusItem(item)
+                statusItem(item, fit)
             }
         }
+        // Which fit is drawn, for the UI scripts (`status_fit`).
+        .onAppear { if UIScript.isActive { UIScript.statusFit = fit.rawValue } }
         .font(.interfaceBar(Look.pillBlocks ? 12 : 11))
         .padding(.horizontal, Look.pillBlocks ? barScaled(10) : 6)
         // The window's buttons over its left end (`window.title_bar =
@@ -394,9 +603,8 @@ struct StatusBarView: View {
         // Its empty parts move the window, as a title bar does: the title
         // bar is hidden by default (`WindowChrome`).
         .background(ZStack { Palette.statusBar; WindowDragArea(onClick: controller.clickBarBackground) })
-        // A line between the bar and the mails (`window.bar_line`), on the
-        // side of the mails.
-        .overlay(alignment: controller.statusPosition == .bottom ? .top : .bottom) {
+        // A line between the bar and the mails (`window.bar_line`).
+        .overlay(alignment: .bottom) {
             if Look.barLine { Palette.separator.frame(height: 1) }
         }
     }
@@ -404,14 +612,15 @@ struct StatusBarView: View {
     /// The space between two elements of the bar.
     private static var spacing: CGFloat { Look.pillBlocks ? 2 : 10 }
 
-    /// One element of the status bar.
+    /// One element of the status bar, in the fit `fit` (`BarFit`).
     @ViewBuilder
-    private func statusItem(_ item: String) -> some View {
+    private func statusItem(_ item: String, _ fit: BarFit) -> some View {
         switch item {
         case StatusLayout.gap:
             // A wide gap between two groups: with the spacing of the bar on
-            // each side, 28 points apart at a 12 pt text.
-            Color.clear.frame(width: max(0, barScaled(28) - Self.spacing), height: 1)
+            // each side, 28 points apart at a 12 pt text. Narrowed to the
+            // spacing of the bar when the window is too narrow for it.
+            Color.clear.frame(width: fit.wideGaps ? max(0, barScaled(28) - Self.spacing) : 0, height: 1)
         case StatusLayout.spring:
             // The chips of the screens, the room left, then what the app
             // says, on the right.
@@ -419,8 +628,21 @@ struct StatusBarView: View {
             // Empty: a click there reaches the drag area under the bar
             // (`clickBarBackground`). Its place, for the UI scripts.
             Spacer(minLength: 8).uiTarget("status-empty", barType: "status_bar")
-            messageLine
-            rightEnd
+            // A message never asks for room: it takes what the blocks
+            // leave and is cut, rather than making the bar give up its
+            // labels while it shows (`idealWidth: 0` is the width
+            // `ViewThatFits` measures; drawn, it takes its own width).
+            if Look.twoLineMessages {
+                stackedRightStatus
+                    .frame(idealWidth: 0, alignment: .trailing)
+                quarantineTargets(fit)
+            } else {
+                if let msg = currentMessage {
+                    StatusMessageView(message: msg, twoLines: false, alignment: .trailing, onOpenAccount: openAccountSettings)
+                        .frame(idealWidth: 0, alignment: .trailing)
+                }
+                rightEnd(fit)
+            }
         case "account":
             // The account ("all" for the unified view), with its icon and
             // the key that opens its picker; a click opens it too.
@@ -428,17 +650,23 @@ struct StatusBarView: View {
                         strong: true, active: controller.overlay == .picker(.accounts))
                 .onTapGesture { controller.openPickerFromStatusBar(.accounts) }
                 .uiTarget("status-account", barType: "status_bar")
+                // Last: the HStack of the bar reads the priority of its
+                // own children only, not of a view inside them.
+                .modifier(BarPlace(fit: fit, place: true))
         case "folder":
             if listsMail, model.listFilter == nil {
                 StatusBlock(icon: InterfaceController.Prefix.goto.icon, text: model.currentFolderName,
-                            key: controller.menuKeyLabel(.goto), strong: true, active: controller.overlay == .menu(.goto))
+                            key: controller.menuKeyLabel(.goto), strong: true, active: controller.overlay == .menu(.goto),
+                            textTarget: "bar-folder-text")
                     .menuAnchor(.goto, controller)
                     .onTapGesture { controller.openMenuFromStatusBar(.goto) }
                     .uiTarget("status-folder", barType: "status_bar")
+                    .modifier(BarPlace(fit: fit, place: true))
             } else {
                 // A tag, group or contact list ("tag: Clients"), or a screen.
                 Text(controller.locationLabel)
                     .lineLimit(1)
+                    .modifier(BarPlace(fit: fit, place: true))
             }
         case "attributes":
             // Attributes narrowing the list, also in a tag, group or
@@ -446,10 +674,11 @@ struct StatusBarView: View {
             // opens the selector (`F`); each active attribute is a chip,
             // removed by a click.
             StatusBlock(icon: "magnifyingglass", text: "", key: controller.keyLabel(.pickerAttributes), label: L("Filter"),
-                        active: controller.overlay == .picker(.attributes))
+                        active: controller.overlay == .picker(.attributes), showsLabel: fit.labels)
+                .fixedSize(horizontal: true, vertical: false)
                 .onTapGesture { controller.openPickerFromStatusBar(.attributes) }
                 .uiTarget("status-attributes", barType: "status_bar")
-            ForEach(model.attributes.chips) { chip in
+            ForEach(controller.screen == .files ? [] : model.attributes.chips) { chip in
                 Text(chip.label + " ×")
                     .lineLimit(1)
                     .foregroundStyle(Palette.accentText)
@@ -458,13 +687,15 @@ struct StatusBarView: View {
                     .contentShape(Rectangle())
                     .onTapGesture { model.attributes.remove(chip.id) }
                     .uiTarget("chip-\(chip.id)")
+                    .modifier(BarPlace(fit: fit, place: false))
             }
         case "view", "move", "save":
             // A menu of a prefix, an icon and the key; the menu drops down
             // from the block.
             let p = InterfaceController.Prefix(name: item)
             StatusBlock(icon: p.icon, text: "", key: controller.menuKeyLabel(p), label: p.title,
-                        active: controller.overlay == .menu(p))
+                        active: controller.overlay == .menu(p), showsLabel: fit.labels)
+                .fixedSize(horizontal: true, vertical: false)
                 .menuAnchor(p, controller)
                 .onTapGesture { controller.openMenuFromStatusBar(p) }
                 .uiTarget("status-\(p.uiID)", barType: "status_bar")
@@ -473,7 +704,8 @@ struct StatusBarView: View {
             // works on the mail (or the reply) as `m` and `s` do.
             StatusBlock(icon: "sparkles", text: "",
                         key: controller.aiKeyLabel(composing: model.composer != nil), label: L("AI"),
-                        active: controller.overlay == .picker(.ai))
+                        active: controller.overlay == .picker(.ai), showsLabel: fit.labels)
+                .fixedSize(horizontal: true, vertical: false)
                 .onTapGesture { controller.openAIFromStatusBar() }
                 .help(L("AI assistance"))
                 .accessibilityLabel(L("AI assistance"))
@@ -483,6 +715,7 @@ struct StatusBarView: View {
             // for whoever has not learned it yet; a click opens it too.
             StatusBlock(icon: "questionmark.circle", text: "", key: controller.keyLabel(.helpShow),
                         active: controller.overlay == .help)
+                .fixedSize(horizontal: true, vertical: false)
                 .onTapGesture { controller.toggleHelpFromStatusBar() }
                 .help(L("Keys"))
                 .uiTarget("status-help", barType: "status_bar")
@@ -531,14 +764,82 @@ struct StatusBarView: View {
             }
             .foregroundStyle(Palette.accentText)
         }
+        // The Files screen: its perimeter as pastilles, each removed by a
+        // click (`fichiers.md`, section 2) — the folder, the tag, group or
+        // contact listed, then the search and the attributes, then the
+        // screen's own filters — and its `/` input line while it is open.
+        if controller.screen == .files {
+            ForEach(controller.filesChips) { chip in
+                Text(chip.label + " ×")
+                    .lineLimit(1)
+                    .foregroundStyle(Palette.accentText)
+                    .padding(.horizontal, barScaled(4))
+                    .overlay(Rectangle().stroke(Palette.accent.opacity(0.5), lineWidth: 1))
+                    .contentShape(Rectangle())
+                    .onTapGesture { controller.removeFilesChip(chip.id) }
+                    .help(L("Click to widen the list"))
+                    .uiTarget("chip-files-\(chip.id)")
+            }
+            if case .filesFilter = controller.overlay {
+                HStack(spacing: 0) {
+                    Text("/")
+                    CaretText(line: controller.filesLine)
+                }
+                .foregroundStyle(Palette.accentText)
+                .uiTarget("files-filter-line")
+            }
+        }
     }
 
-    /// The right end, after the message: the synchronization in progress,
-    /// the marks, the sort, the move targets of Quarantine. They are not
-    /// blocks: a theme cannot hide them (`themes.md`, section 6.1).
+    /// Stacked status area for tall status bars (`clean`, `bar_height >= 36`):
+    /// stacks a primary message above background sync / marked / sort when
+    /// both are shown, or breaks a long message cleanly onto two lines.
     @ViewBuilder
-    private var rightEnd: some View {
-        if let sync = model.syncLine {
+    private var stackedRightStatus: some View {
+        let msg = currentMessage
+        if let msg, hasSecondaryStatus {
+            VStack(alignment: .trailing, spacing: 1) {
+                StatusMessageView(message: msg, twoLines: false, alignment: .trailing, onOpenAccount: openAccountSettings)
+                secondaryStatusRow
+            }
+            .font(.interfaceBar(11))
+        } else if let msg {
+            StatusMessageView(message: msg, twoLines: true, alignment: .trailing, onOpenAccount: openAccountSettings)
+                .font(.interfaceBar(11))
+        } else if hasSecondaryStatus {
+            secondaryStatusRow
+        }
+    }
+
+    @ViewBuilder
+    private var secondaryStatusRow: some View {
+        HStack(spacing: barScaled(8)) {
+            if let sync = visibleSyncLine {
+                HStack(spacing: barScaled(4)) {
+                    Image(systemName: "arrow.down.circle")
+                        .accessibilityHidden(true)
+                    Text(sync)
+                }
+                .foregroundStyle(Palette.muted)
+                .lineLimit(1)
+                .uiTarget("status-sync")
+            }
+            if !model.marked.isEmpty {
+                Text(L("%lld marked", model.marked.count)).foregroundStyle(Palette.markedBar).lineLimit(1)
+            }
+            if model.sort == "modified" {
+                Text(L("by modification")).foregroundStyle(Palette.muted).lineLimit(1)
+            }
+        }
+    }
+
+    /// The right end, after the message: the synchronization in progress (when
+    /// no feedback message is shown), the marks, the sort, the move targets of
+    /// Quarantine. They are not blocks: a theme cannot hide them (`themes.md`,
+    /// section 6.1).
+    @ViewBuilder
+    private func rightEnd(_ fit: BarFit) -> some View {
+        if let sync = visibleSyncLine {
             // The first synchronization of an account, never cut: the app
             // must not look frozen (`ui.md`, "Avancement").
             HStack(spacing: barScaled(4)) {
@@ -555,7 +856,52 @@ struct StatusBarView: View {
             Text(L("%lld marked", model.marked.count)).foregroundStyle(Palette.markedBar)
         }
         if model.sort == "modified" { Text(L("by modification")).foregroundStyle(Palette.muted) }
-        quarantineTargets
+        quarantineTargets(fit)
+    }
+}
+
+/// How the status bar fits a window too narrow for all of it, from the
+/// most complete to the most compact (`docs/themes.md`, "Narrow windows").
+/// The bar is drawn in the first one that fits, so a wide window never
+/// loses anything.
+///
+/// Before, every text of the bar could shrink, and SwiftUI's `HStack`
+/// offers its flexible children equal shares of the room: in Quarantine,
+/// whose move targets take half the bar, "Quarantine" was cut to "Qu…" in
+/// a 1280 pt window that had room for it. Now a block keeps its width,
+/// and the bar gives up, in this order, what says the least:
+enum BarFit: String, CaseIterable {
+    /// Every block whole, the groups set apart by wide gaps.
+    case full
+    /// The gaps between groups narrowed to the spacing of the bar.
+    case tight
+    /// Also the actions (filter, show, move, save, AI) by their icon
+    /// alone, their name and key in the tooltip, as the buttons of the
+    /// reader's title line. Only here may a text be cut: the chips and
+    /// the move targets of Quarantine first, the account and the folder
+    /// last of all, as they say where the list is.
+    case icons
+
+    var wideGaps: Bool { self == .full }
+    /// Whether the actions show their name (when the theme gives them one,
+    /// `window.block_labels`).
+    var labels: Bool { self != .icons }
+}
+
+/// The width of a text of the status bar in a fit (`BarFit`): its own
+/// width, never cut, while the bar fits; in the last fit, a text that may
+/// be cut if nothing else is left, the place of the list (`place`: the
+/// account, the folder) after the others.
+private struct BarPlace: ViewModifier {
+    let fit: BarFit
+    let place: Bool
+
+    func body(content: Content) -> some View {
+        if fit == .icons {
+            content.layoutPriority(place ? 1 : 0)
+        } else {
+            content.fixedSize(horizontal: true, vertical: false)
+        }
     }
 }
 
@@ -605,8 +951,13 @@ extension StatusBarView {
     /// chips on the left, so the eye finds them without searching. The
     /// messages (result of a move) come before them, on their left.
     /// Empty elsewhere.
+    ///
+    /// They keep their width while the bar fits (`BarFit`). In the last
+    /// fit their names may be cut, before the folder's: a window too narrow
+    /// for them kept no room at all for "Quarantine", and could not be made
+    /// narrower than the targets.
     @ViewBuilder
-    fileprivate var quarantineTargets: some View {
+    fileprivate func quarantineTargets(_ fit: BarFit) -> some View {
         let targets = controller.directTargets
         if !targets.isEmpty {
             HStack(spacing: barScaled(8)) {
@@ -624,64 +975,211 @@ extension StatusBarView {
             // A wide gap on each side: the targets are a group of their
             // own, apart from the messages and from `?`.
             .padding(.horizontal, barScaled(18))
-            // Never squeezed: a long message on their left is cut instead.
-            .fixedSize(horizontal: true, vertical: false)
+            // Not squeezed while the bar fits: a long message on their
+            // left is cut instead.
+            .modifier(BarPlace(fit: fit, place: false))
         }
     }
 }
 
-/// The command of the window in regular (`window.bar_type = "toolbar"`,
-/// `themes.md`, section 6.1): a macOS toolbar. Its buttons are the blocks
-/// of the status bar, and open the same menus and pickers, dropped under
-/// them; the folder is the title, with what the app says (`messageLine`)
-/// and the synchronization under it, as Mail does.
-private struct ToolbarView<Messages: View>: View {
-    @Environment(AppModel.self) private var model
-    let controller: InterfaceController
-    let messages: Messages
+/// How the toolbar of regular (`window.bar_type = "toolbar"`, `ToolbarView`)
+/// adapts to a narrow window (`docs/themes.md`, "Narrow windows"): unlike the
+/// status bar of the other themes, it never truncates a button's label to one
+/// or two letters beside its icon — as soon as the full labels no longer fit,
+/// every button collapses to its icon alone, with its name in the tooltip.
+enum ToolbarFit: String, CaseIterable {
+    /// Every button whole with its icon and label, never truncated.
+    case full
+    /// Every button as its icon alone, no text beside it.
+    case icons
 
-    var body: some View {
-        let listsMail = controller.screen == .mail && (model.listFilter != nil || !model.listedFolderIds.isEmpty)
-        HStack(spacing: 8) {
-            // The title: the folder, or the list or screen shown; under
-            // it, the message of the moment, else the synchronization.
-            VStack(alignment: .leading, spacing: 1) {
-                if listsMail, model.listFilter == nil {
-                    HStack(spacing: 4) {
-                        Text(model.currentFolderName).font(.interfaceBar(15, weight: .bold))
-                        Image(systemName: "chevron.down").font(.system(size: barScaled(8), weight: .semibold))
-                            .foregroundStyle(Palette.muted)
-                    }
-                    .contentShape(Rectangle())
-                    .menuAnchor(.goto, controller, barType: "toolbar")
-                    .onTapGesture { controller.openMenuFromStatusBar(.goto) }
-                    .uiTarget("status-folder", barType: "toolbar")
-                } else {
-                    Text(controller.locationLabel).font(.interfaceBar(15, weight: .bold)).lineLimit(1)
-                }
-                HStack(spacing: 6) {
-                    messages
-                    if let sync = model.syncLine {
-                        Text(sync).foregroundStyle(Palette.muted).lineLimit(1).uiTarget("status-sync", barType: "toolbar")
-                    }
-                    if !model.marked.isEmpty {
-                        Text(L("%lld marked", model.marked.count)).foregroundStyle(Palette.markedBar)
-                    }
-                }
-                .font(.interfaceBar(10))
-            }
-            .padding(.trailing, barScaled(12))
-            // Empty: a click there reaches the drag area under the toolbar
-            // (`clickBarBackground`). Its place, for the UI scripts.
-            Spacer(minLength: 8).uiTarget("status-empty", barType: "toolbar")
-            // The buttons, in the order of the theme (`window.blocks`); the
-            // folder is the title, the room left is
-            // before the buttons already.
-            let items = StatusLayout.items(Look.theme.window.blocks.filter { $0 != "folder" }) { draws($0, listsMail) }
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                button(item, listsMail: listsMail)
+    /// Whether toolbar buttons draw their label beside their icon.
+    var labels: Bool { self == .full }
+}
+
+/// How the blocks of a toolbar (`window.bar_type = "toolbar"`) are grouped
+/// (`themes.md`, section 6.1), as a pure function, tested alone:
+/// - `left`: navigation and view controls (`account`, `attributes`, `view`),
+///   always aligned on the left right after the folder selector so they stay
+///   at the same place whatever the screen or folder;
+/// - `right`: actions on the current mail (`move`, `save`, `ai`; in
+///   Quarantine, `move` and `save` are replaced by the target buttons);
+/// - `help`: `?` at the far right end.
+/// `"folder"` is always the title on the far left and is omitted here.
+enum ToolbarLayout {
+    static let leftBlocks: Set<String> = ["account", "attributes", "view"]
+
+    struct Split: Equatable {
+        let left: [String]
+        let right: [String]
+        let help: Bool
+    }
+
+    static func split(_ blocks: [String], draws: (String) -> Bool) -> Split {
+        var left: [String] = []
+        var right: [String] = []
+        var help = false
+        for b in blocks {
+            guard b != "folder", b != StatusLayout.gap, b != StatusLayout.spring, draws(b) else { continue }
+            if b == "help" {
+                help = true
+            } else if leftBlocks.contains(b) {
+                left.append(b)
+            } else {
+                right.append(b)
             }
         }
+        return Split(left: left, right: right, help: help)
+    }
+
+    /// SF Symbol for a Quarantine move target button in the Regular toolbar.
+    static func targetIcon(for role: String) -> String {
+        switch role {
+        case "inbox": "tray"
+        case "newsletter": "newspaper"
+        case "paperwork": "doc.text"
+        case "junk": "xmark.bin"
+        case "banned": "hand.raised"
+        case "deleted": "trash"
+        default: "folder"
+        }
+    }
+
+    /// All standard titles reachable from the `;` menu (workflow folders,
+    /// virtual folders and screens), used to compute a constant horizontal
+    /// width for the Regular toolbar's `;` title slot so Account, Filter and
+    /// Show never shift when switching folder or screen.
+    static func gotoTitles(names: FolderNames) -> [String] {
+        let roles = ["inbox", "todo", "waiting", "archive", "newsletter",
+                     "paperwork", "quarantine", "sent", "drafts",
+                     "deleted", "junk", "banned"]
+        return roles.map(names.name)
+            + [names.name(of: .work), names.name(of: .allMail), names.name(of: .everything),
+               L("Contacts"), L("Tags"), L("Groups"), L("Files"), L("History")]
+    }
+
+    /// Constant horizontal slot width reserved for the `;` menu button on the
+    /// far left of the Regular toolbar: wide enough for the widest `;` menu
+    /// title (plus chevron and button padding), clamped to `[minWidth, maxWidth]`.
+    static func titleSlotWidth(titles: [String], measure: (String) -> CGFloat,
+                               chromeWidth: CGFloat, minWidth: CGFloat, maxWidth: CGFloat) -> CGFloat {
+        let widest = titles.map(measure).max() ?? 0
+        return min(maxWidth, max(minWidth, ceil(widest + chromeWidth)))
+    }
+}
+
+/// The command of the window in regular (`window.bar_type = "toolbar"`,
+/// `themes.md`, section 6.1): a macOS toolbar.
+///
+/// Layout:
+/// - Left: folder selector (or screen title), immediately followed by the
+///   navigation controls (Account, Filter, Show) so they stay in the same
+///   place across folders and screens, then any active filter chips;
+/// - Center: flexible drag space and status messages / sync / marked count;
+/// - Right: actions on the current mail (Move, Save, AI — or in Quarantine,
+///   one button per move target followed by AI), and Help (`?`) at the end.
+private struct ToolbarView: View {
+    @Environment(AppModel.self) private var model
+    let controller: InterfaceController
+    let message: StatusMessage?
+    let onOpenAccount: (String) -> Void
+
+    /// Background sync/import progress shown only when no action feedback
+    /// message is taking its place (`StatusMessageLayout.showsSync`).
+    private var visibleSyncLine: String? {
+        StatusMessageLayout.showsSync(syncLine: model.syncLine, message: message?.text) ? model.syncLine : nil
+    }
+
+    private var hasSecondaryStatus: Bool {
+        visibleSyncLine != nil || !model.marked.isEmpty || model.sort == "modified"
+    }
+
+    /// Drawn in the first fit that holds in the window's width (`ToolbarFit`):
+    /// either every button with its full label, or every button as its icon
+    /// alone (never partial truncated text beside an icon).
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            toolbar(.full)
+            toolbar(.icons)
+        }
+    }
+
+    /// Constant width reserved for the `;` menu button on the far left so
+    /// Account, Filter and Show stay at the exact same horizontal position
+    /// whatever folder or screen is selected.
+    private var titleSlotWidth: CGFloat {
+        let font = Fonts.interface(barScaled(15), weight: .bold)
+        let titles = ToolbarLayout.gotoTitles(names: model.folderNames)
+        return ToolbarLayout.titleSlotWidth(
+            titles: titles,
+            measure: { ($0 as NSString).size(withAttributes: [.font: font]).width },
+            chromeWidth: barScaled(26) + 4,
+            minWidth: barScaled(90),
+            maxWidth: barScaled(190)
+        )
+    }
+
+    private func toolbar(_ fit: ToolbarFit) -> some View {
+        let listsMail = controller.screen == .mail && (model.listFilter != nil || !model.listedFolderIds.isEmpty)
+        let layout = ToolbarLayout.split(Look.theme.window.blocks) { draws($0, listsMail) }
+        let targets = controller.directTargets
+        return HStack(spacing: 8) {
+            folderTitle(listsMail: listsMail)
+                .frame(width: titleSlotWidth, alignment: .leading)
+                .padding(.trailing, barScaled(4))
+                // Last: the HStack reads the priority of its direct children
+                // only, so the title slot keeps its fixed width over the
+                // center message and chips even in a narrow window.
+                .layoutPriority(1)
+            // Navigation controls aligned to the left, right after the folder
+            // selector, so they stay at the same place whatever the screen.
+            ForEach(layout.left, id: \.self) { item in
+                button(item, fit: fit)
+            }
+            // Active filter chips on the mail list (Files shows its own
+            // filters in its title line): placed after Show so adding or
+            // removing a chip never shifts Account, Filter or Show.
+            if controller.screen != .files {
+                ForEach(model.attributes.chips) { chip in
+                    ToolbarChip(id: chip.id, label: chip.label + " ×") {
+                        model.attributes.remove(chip.id)
+                    }
+                    .modifier(ToolbarFlexibleFit(fit: fit, priority: 0))
+                    .uiTarget("chip-\(chip.id)")
+                }
+            }
+            // Center zone: empty drag area + status messages / sync / marked.
+            // `idealWidth: 8` ensures `ViewThatFits` never drops button labels
+            // because of a long flash message or background sync progress, and
+            // stacking two lines leaves far more horizontal room for buttons.
+            if message == nil && !hasSecondaryStatus {
+                Spacer(minLength: 8).uiTarget("status-empty", barType: "toolbar")
+            } else {
+                ZStack {
+                    Color.clear
+                        .frame(minWidth: 8, idealWidth: 8, maxWidth: .infinity, maxHeight: .infinity)
+                        .uiTarget("status-empty", barType: "toolbar")
+                    centerStatus
+                        .padding(.horizontal, 4)
+                }
+                .frame(minWidth: 8, idealWidth: 8, maxWidth: .infinity)
+            }
+            // Right action group: in Quarantine, move targets replace Move and
+            // Save, followed by AI; elsewhere, Move, Save and AI.
+            if !targets.isEmpty {
+                ForEach(targets, id: \.self) { role in
+                    quarantineTargetButton(role, fit: fit)
+                }
+            }
+            ForEach(layout.right, id: \.self) { item in
+                button(item, fit: fit)
+            }
+            if layout.help {
+                button("help", fit: fit)
+            }
+        }
+        // Which fit is drawn, for the UI scripts (`status_fit`).
+        .onAppear { if UIScript.isActive { UIScript.statusFit = fit.rawValue } }
         .font(.interfaceBar(12))
         .padding(.horizontal, 12)
         .padding(.leading, model.titleBarMode == .merged ? Look.mergedButtonsWidth : 0)
@@ -690,10 +1188,91 @@ private struct ToolbarView<Messages: View>: View {
         .background(ZStack { Palette.statusBar; WindowDragArea(onClick: controller.clickBarBackground) })
         .overlay(alignment: .bottom) { Palette.separator.frame(height: 1) }
     }
+
+    /// `;` menu selector on the far left: always clickable with a downward
+    /// chevron, hover highlight and active tint — both for mail folders and
+    /// for non-folder panels (Contacts, Tags, Groups, Files, History, or a
+    /// filtered tag/group/contact list).
+    private func folderTitle(listsMail: Bool) -> some View {
+        let title = (listsMail && model.listFilter == nil) ? model.currentFolderName : controller.locationLabel
+        return ToolbarFolderButton(
+            title: title,
+            active: controller.overlay == .menu(.goto),
+            action: { controller.openMenuFromStatusBar(.goto) }
+        )
+        .menuAnchor(.goto, controller, barType: "toolbar")
+        .uiTarget("status-folder", barType: "toolbar")
+    }
+
+    /// Messages, synchronization progress, marked count and modified sort in
+    /// the center zone: stacks on two lines when both a message and a secondary
+    /// status (such as background import) are active, or when a single message
+    /// is long (`StatusMessageLayout`), maximizing readability and button room.
+    @ViewBuilder
+    private var centerStatus: some View {
+        let twoLines = Look.twoLineMessages
+        if let message, hasSecondaryStatus, twoLines {
+            VStack(alignment: .center, spacing: 1) {
+                StatusMessageView(message: message, twoLines: false, alignment: .center, onOpenAccount: onOpenAccount)
+                secondaryStatusLine
+            }
+            .font(.interfaceBar(11))
+        } else if let message {
+            StatusMessageView(message: message, twoLines: twoLines, alignment: .center, onOpenAccount: onOpenAccount)
+                .font(.interfaceBar(11))
+        } else if hasSecondaryStatus {
+            secondaryStatusLine
+                .font(.interfaceBar(11))
+        }
+    }
+
+    @ViewBuilder
+    private var secondaryStatusLine: some View {
+        HStack(spacing: barScaled(8)) {
+            if let sync = visibleSyncLine {
+                HStack(spacing: barScaled(4)) {
+                    Image(systemName: "arrow.down.circle")
+                        .accessibilityHidden(true)
+                    Text(sync)
+                }
+                .foregroundStyle(Palette.muted)
+                .lineLimit(1)
+                .uiTarget("status-sync", barType: "toolbar")
+            }
+            if !model.marked.isEmpty {
+                Text(L("%lld marked", model.marked.count))
+                    .foregroundStyle(Palette.markedBar)
+                    .lineLimit(1)
+            }
+            if model.sort == "modified" {
+                Text(L("by modification"))
+                    .foregroundStyle(Palette.muted)
+                    .lineLimit(1)
+            }
+        }
+    }
+}
+
+/// Width policy for flexible items in `ToolbarView` (the folder title and
+/// active filter chips): full width while `ToolbarFit.full` is measured;
+/// allowed to shrink only in `ToolbarFit.icons` (folder title last, via
+/// `priority: 1`). Buttons themselves always keep `.fixedSize` so their
+/// labels are never truncated to one or two letters.
+private struct ToolbarFlexibleFit: ViewModifier {
+    let fit: ToolbarFit
+    let priority: Double
+
+    func body(content: Content) -> some View {
+        if fit == .icons {
+            content.layoutPriority(priority)
+        } else {
+            content.fixedSize(horizontal: true, vertical: false)
+        }
+    }
 }
 
 /// A button of the toolbar: a real button (keyboard focus, accessibility,
-/// and a click AppKit delivers like any other), drawn as its block.
+/// hover and active highlight, and a click AppKit delivers like any other).
 extension ToolbarView {
     /// Whether the block `name` has something to show now (as in the
     /// status bar, `StatusBarView.draws`).
@@ -701,55 +1280,79 @@ extension ToolbarView {
         switch name {
         case "help": true
         case "account": listsMail && model.listFilter == nil && controller.hasSeveralAccounts
-        case "attributes": listsMail
-        case "view", "ai": controller.screen == .mail
-        case "move", "save": controller.screen == .mail && controller.directTargets.isEmpty
+        // On the Files screen too, as in the status bar: its Filter, its
+        // Display menu (the sort by column, `fichiers.md`, section 5) and
+        // its Save menu (the selected files, or as a zip, section 7).
+        case "attributes": listsMail || controller.screen == .files
+        case "view": controller.screen == .mail || controller.screen == .files
+        case "ai": controller.screen == .mail
+        case "move": controller.screen == .mail && controller.directTargets.isEmpty
+        case "save": (controller.screen == .mail && controller.directTargets.isEmpty) || controller.screen == .files
         default: false
         }
     }
 
-    /// One element of the toolbar: a button, or a gap between two groups.
+    /// One Quarantine move target button in the Regular toolbar: SF Symbol +
+    /// folder name in `.full`, icon alone with tooltip in `.icons`.
+    private func quarantineTargetButton(_ role: String, fit: ToolbarFit) -> some View {
+        let name = model.folderNames.name(role)
+        let key = KeyAction(rawValue: "move." + role).map(controller.keyLabel) ?? ""
+        return ToolbarItem(id: "target-\(role)", active: false, action: { controller.moveFromStatusBar(role) }) {
+            StatusBlock(icon: ToolbarLayout.targetIcon(for: role), text: "", key: key, label: name, showsLabel: fit.labels)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .uiTarget("status-target-\(role)", barType: "toolbar")
+    }
+
+    /// One toolbar button, with full label in `.full` and icon alone in `.icons`.
     @ViewBuilder
-    func button(_ item: String, listsMail: Bool) -> some View {
+    func button(_ item: String, fit: ToolbarFit) -> some View {
         switch item {
-        case StatusLayout.gap:
-            Color.clear.frame(width: barScaled(6), height: 1)
         case "account":
-            ToolbarItem(action: { controller.openPickerFromStatusBar(.accounts) }) {
-                StatusBlock(icon: "at", text: model.scopeName, key: controller.keyLabel(.pickerAccounts))
+            ToolbarItem(id: "account", active: controller.overlay == .picker(.accounts),
+                        action: { controller.openPickerFromStatusBar(.accounts) }) {
+                if fit.labels {
+                    StatusBlock(icon: "at", text: model.scopeName, key: controller.keyLabel(.pickerAccounts))
+                } else {
+                    StatusBlock(icon: "at", text: "", key: controller.keyLabel(.pickerAccounts),
+                                label: model.scopeName, showsLabel: false)
+                }
             }
+            .fixedSize(horizontal: true, vertical: false)
             .uiTarget("status-account", barType: "toolbar")
         case "attributes":
-            ToolbarItem(action: { controller.openPickerFromStatusBar(.attributes) }) {
+            ToolbarItem(id: "attributes", active: controller.overlay == .picker(.attributes),
+                        action: { controller.openPickerFromStatusBar(.attributes) }) {
                 StatusBlock(icon: "line.3.horizontal.decrease", text: "", key: controller.keyLabel(.pickerAttributes),
-                            label: L("Filter"))
+                            label: L("Filter"), showsLabel: fit.labels)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .uiTarget("status-attributes", barType: "toolbar")
-            ForEach(model.attributes.chips) { chip in
-                Text(chip.label + " ×")
-                    .lineLimit(1)
-                    .foregroundStyle(Palette.accentText)
-                    .toolbarCapsule()
-                    .onTapGesture { model.attributes.remove(chip.id) }
-                    .uiTarget("chip-\(chip.id)")
-            }
         case "view", "move", "save":
             let p = InterfaceController.Prefix(name: item)
-            ToolbarItem(action: { controller.openMenuFromStatusBar(p) }) {
-                StatusBlock(icon: p.icon, text: "", key: controller.menuKeyLabel(p), label: p.title)
-                    .menuAnchor(p, controller, barType: "toolbar")
+            ToolbarItem(id: p.uiID, active: controller.overlay == .menu(p),
+                        action: { controller.openMenuFromStatusBar(p) }) {
+                StatusBlock(icon: p.icon, text: "", key: controller.menuKeyLabel(p), label: p.title,
+                            showsLabel: fit.labels)
             }
+            .fixedSize(horizontal: true, vertical: false)
+            .menuAnchor(p, controller, barType: "toolbar")
             .uiTarget("status-\(p.uiID)", barType: "toolbar")
         case "ai":
-            ToolbarItem(action: { controller.openAIFromStatusBar() }) {
-                StatusBlock(icon: "sparkles", text: "", key: controller.aiKeyLabel(composing: model.composer != nil), label: L("AI"))
+            ToolbarItem(id: "ai", active: controller.overlay == .picker(.ai),
+                        action: { controller.openAIFromStatusBar() }) {
+                StatusBlock(icon: "sparkles", text: "", key: controller.aiKeyLabel(composing: model.composer != nil),
+                            label: L("AI"), showsLabel: fit.labels)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .help(L("AI assistance"))
             .uiTarget("status-ai", barType: "toolbar")
         case "help":
-            ToolbarItem(action: { controller.toggleHelpFromStatusBar() }) {
+            ToolbarItem(id: "help", active: controller.overlay == .help,
+                        action: { controller.toggleHelpFromStatusBar() }) {
                 StatusBlock(icon: "questionmark.circle", text: "", key: controller.keyLabel(.helpShow))
             }
+            .fixedSize(horizontal: true, vertical: false)
             .help(L("Keys"))
             .uiTarget("status-help", barType: "toolbar")
         default:
@@ -758,23 +1361,126 @@ extension ToolbarView {
     }
 }
 
+/// A capsule toolbar button with hover and active visual feedback (Regular
+/// theme only).
 private struct ToolbarItem<Label: View>: View {
+    let id: String
+    var active = false
     let action: () -> Void
     @ViewBuilder let label: () -> Label
 
+    /// Swift note: `@State` stores per-view hover state so hovering highlights
+    /// only this button without rebuilding the rest of the toolbar.
+    @State private var hovered = false
+
     var body: some View {
-        Button(action: action, label: label).buttonStyle(.plain)
+        Button(action: action, label: label)
+            .buttonStyle(.plain)
+            .toolbarCapsule(hovered: hovered, active: active)
+            .onHover { inside in
+                hovered = inside
+                if UIScript.isActive {
+                    if inside { UIScript.hoveredToolbar = id }
+                    else if UIScript.hoveredToolbar == id { UIScript.hoveredToolbar = "" }
+                }
+            }
+    }
+}
+
+/// The folder title button on the left of the Regular toolbar: shows a subtle
+/// rounded highlight on hover and an accent tint while the folder menu (`;`)
+/// is open.
+private struct ToolbarFolderButton: View {
+    let title: String
+    let active: Bool
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.interfaceBar(15, weight: .bold))
+                    .lineLimit(1)
+                    .uiTarget("bar-folder-text", barType: "toolbar")
+                Image(systemName: "chevron.down")
+                    .font(.system(size: barScaled(8), weight: .semibold))
+                    .foregroundStyle(Palette.muted)
+            }
+            .padding(.horizontal, barScaled(6))
+            .padding(.vertical, barScaled(4))
+            .background(
+                shape.fill(active ? Palette.accent.opacity(0.16)
+                           : (hovered ? Palette.text.opacity(0.08) : Color.clear))
+            )
+            .overlay(
+                shape.stroke(active ? Palette.accent.opacity(0.45) : Color.clear, lineWidth: 1)
+            )
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            hovered = inside
+            if UIScript.isActive {
+                if inside { UIScript.hoveredToolbar = "folder" }
+                else if UIScript.hoveredToolbar == "folder" { UIScript.hoveredToolbar = "" }
+            }
+        }
+    }
+}
+
+/// An active filter chip in the Regular toolbar, with capsule hover feedback.
+private struct ToolbarChip: View {
+    let id: String
+    let label: String
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .lineLimit(1)
+                .foregroundStyle(Palette.accentText)
+        }
+        .buttonStyle(.plain)
+        .toolbarCapsule(hovered: hovered, active: false)
+        .onHover { inside in
+            hovered = inside
+            if UIScript.isActive {
+                let tag = "chip-\(id)"
+                if inside { UIScript.hoveredToolbar = tag }
+                else if UIScript.hoveredToolbar == tag { UIScript.hoveredToolbar = "" }
+            }
+        }
     }
 }
 
 extension View {
-    /// A button of the toolbar: a capsule around its icon and its name.
+    /// A button of the toolbar: a capsule around its icon and its name, with
+    /// hover and active highlight so clickable buttons clearly react to the
+    /// pointer in both light and dark appearances.
     @MainActor
-    fileprivate func toolbarCapsule() -> some View {
+    fileprivate func toolbarCapsule(hovered: Bool = false, active: Bool = false) -> some View {
         padding(.horizontal, barScaled(9))
             .frame(height: barScaled(24))
-            .background(Capsule().fill(Palette.popup))
-            .overlay(Capsule().stroke(Palette.separator, lineWidth: 1))
+            .background(
+                ZStack {
+                    Capsule().fill(active ? Palette.accent.opacity(0.16) : Palette.popup)
+                    if hovered && !active {
+                        Capsule().fill(Palette.text.opacity(0.08))
+                    }
+                }
+            )
+            .overlay(
+                Capsule().stroke(
+                    active ? Palette.accent.opacity(0.5)
+                    : (hovered ? Palette.text.opacity(0.25) : Palette.separator),
+                    lineWidth: 1
+                )
+            )
             .contentShape(Capsule())
     }
 }
@@ -813,7 +1519,20 @@ extension View {
     }
 }
 
+extension EnvironmentValues {
+    /// Whether the blocks of the bar remind their key
+    /// (`InterfaceController.keyHints`): given once by the window rather
+    /// than to each of the many `StatusBlock`s of the status bar and the
+    /// toolbar.
+    ///
+    /// Swift note: `@Entry` declares a value of the SwiftUI environment and
+    /// its default; a view reads it with `@Environment(\.keyHints)`, and
+    /// `.environment(\.keyHints, …)` sets it for every view below.
+    @Entry var keyHints = false
+}
+
 private struct StatusBlock: View {
+    @Environment(\.keyHints) private var keyHints
     /// `nil`: no icon (a move target of Quarantine, after the group's arrow).
     let icon: String?
     let text: String
@@ -826,6 +1545,20 @@ private struct StatusBlock: View {
     var strong = false
     /// Its menu or picker is open: highlighted in a theme of pills.
     var active = false
+    /// Whether `label` is drawn: false when the window is too narrow for
+    /// it (`BarFit.icons`).
+    var showsLabel = true
+    /// The UI script target of `text` alone, to tell whether it is cut
+    /// (`status_folder_whole`).
+    var textTarget: String? = nil
+
+    /// The name the block would draw, when it draws none: its tooltip
+    /// then says it, with the key (the reminder of the key is not drawn
+    /// in every theme, `window.key_hints`, nor once the user hid it).
+    private var hiddenLabel: String? {
+        guard text.isEmpty, let label, !(Look.blockLabels && showsLabel) else { return nil }
+        return key.isEmpty ? label : L("%@ (%@)", label, key)
+    }
 
     var body: some View {
         let pill = Look.pillBlocks && !Look.toolbar
@@ -839,13 +1572,15 @@ private struct StatusBlock: View {
                 Text(text).lineLimit(1)
                     .fontWeight(pill && strong ? .semibold : nil)
                     .foregroundStyle(pill && !strong ? Palette.muted : Palette.text)
+                    .modifier(OptionalTarget(id: textTarget))
             }
-            if text.isEmpty, Look.blockLabels, let label {
+            if text.isEmpty, Look.blockLabels, showsLabel, let label {
                 Text(label).lineLimit(1).foregroundStyle(pill ? (active ? Palette.text : Palette.muted) : Palette.text)
             }
             // The reminder of the key, unless the theme leaves it out
-            // (`window.key_hints`): the key works either way.
-            if Look.keyHints {
+            // (`window.key_hints`) or the user hid it (`v` `?`): the key
+            // works either way.
+            if keyHints {
                 Text(key)
                     .font(.interfaceBar(9))
                     .foregroundStyle(Palette.muted)
@@ -860,32 +1595,157 @@ private struct StatusBlock: View {
         .padding(.vertical, pill ? barScaled(4) : 0)
         .background(Capsule().fill(pill && active ? Palette.cursor : Color.clear))
         .contentShape(Rectangle())
-        // A button of the toolbar in regular (`window.bar_type`).
-        .modifier(ToolbarButton(active: Look.toolbar))
+        .modifier(OptionalHelp(text: hiddenLabel))
+        .modifier(OptionalAccessibilityLabel(text: text.isEmpty && !showsLabel ? label : nil))
     }
 }
 
-/// The capsule of a toolbar button, or nothing.
-private struct ToolbarButton: ViewModifier {
-    let active: Bool
+/// A tooltip, or none.
+private struct OptionalHelp: ViewModifier {
+    let text: String?
     func body(content: Content) -> some View {
-        if active { content.toolbarCapsule() } else { content }
+        if let text { content.help(text) } else { content }
+    }
+}
+
+/// An accessibility label for an icon-only block when its text label is hidden.
+private struct OptionalAccessibilityLabel: ViewModifier {
+    let text: String?
+    func body(content: Content) -> some View {
+        if let text { content.accessibilityLabel(text) } else { content }
+    }
+}
+
+/// A UI script target, or none (`uiTarget`).
+private struct OptionalTarget: ViewModifier {
+    let id: String?
+    func body(content: Content) -> some View {
+        if let id { content.uiTarget(id, barType: "status_bar") } else { content }
     }
 }
 
 // MARK: - Columns
 
+/// How the width of the mail window is shared between the folder column
+/// (in three columns), the mail list and the reading pane (`ui.md`, `v1`
+/// `v2` `v3`): pure functions, tested on their own (`ListLayoutTests`).
+///
+/// The folder column is stored in points rather than as a window fraction:
+/// widening the window on a large display should give the extra room to
+/// the mail list and the reader, not stretch the sidebar. On display it is
+/// clamped so that a narrower window always keeps room for the list and
+/// the reader, without losing the wider width remembered for larger windows.
+enum MailSplit {
+    /// Where the folder column width is remembered (`AppDefaults.store`),
+    /// next to `geek.listFraction`.
+    static let folderWidthKey = "geek.folderWidth"
+    /// Default width of the folder column in points, and the width `v` `r`
+    /// (`view.reset_columns_width`) puts back in three columns.
+    static let defaultFolderWidth: CGFloat = 190
+    /// Narrowest folder column: keeps the key, the start of the folder name
+    /// and the unread badge legible without colliding.
+    static let folderMinimum: CGFloat = 120
+    /// Widest folder column: room for long folder or group names even at
+    /// large text sizes, without letting the sidebar take over a wide window.
+    static let folderMaximum: CGFloat = 450
+    /// Narrowest mail list beside the reader.
+    static let listMinimum: CGFloat = 220
+    /// Narrowest reading pane beside the mail list.
+    static let readerMinimum: CGFloat = 260
+    /// Width of each 1-point column separator (`Look.separator`).
+    static let separatorWidth: CGFloat = 1
+
+    /// Maximum width the folder column can take in a window `total` points
+    /// wide while leaving the list and the reader their minimums (plus the
+    /// two separators). Never smaller than `folderMinimum` so the range
+    /// stays valid even in a very narrow window.
+    static func maxFolderWidth(total: CGFloat) -> CGFloat {
+        let room = total - listMinimum - readerMinimum - 2 * separatorWidth
+        return max(folderMinimum, min(folderMaximum, room))
+    }
+
+    /// Displayed width of the folder column in a window `total` points wide.
+    static func folderWidth(total: CGFloat, stored: CGFloat) -> CGFloat {
+        let upper = maxFolderWidth(total: total)
+        return max(folderMinimum, min(upper, stored))
+    }
+
+    /// Width stored when the user drags the folder separator to `x` (from
+    /// the left edge of the columns): the width it would draw, so a drag
+    /// past a limit stores the limit, not a value that would jump when the
+    /// window gets wider (same rule as `FilesSplit.fraction(dragTo:total:)`).
+    static func draggedFolderWidth(to x: CGFloat, total: CGFloat) -> CGFloat {
+        guard total > 0 else { return defaultFolderWidth }
+        return folderWidth(total: total, stored: x)
+    }
+
+    /// Width of the mail list in `rest` points (the window minus the folder
+    /// column when shown).
+    static func listWidth(columns: Int, rest: CGFloat, fraction: Double) -> CGFloat {
+        guard columns > 1 else { return rest }
+        return max(listMinimum, min(rest - readerMinimum, rest * CGFloat(fraction)))
+    }
+
+    /// List fraction stored when the user drags the separator between the
+    /// mail list and the reader to `x` (from the left edge of the columns).
+    static func draggedListFraction(to x: CGFloat, folderWidth: CGFloat, rest: CGFloat) -> Double {
+        Double(max(0.15, min(0.7, (x - folderWidth) / max(rest, 1))))
+    }
+}
+
+/// A 1-point column separator with a wider invisible hit zone, resize
+/// cursor on hover, and drag gesture in the named coordinate space of its
+/// parent columns (`MailColumns`).
+///
+/// Swift note: tracking `hovering` in `@State` and popping the cursor in
+/// `.onDisappear` keeps `NSCursor.push` / `pop` balanced even when the
+/// separator vanishes mid-hover (for example switching from three columns
+/// to two with `v` `2`).
+private struct SplitDivider: View {
+    let target: String
+    let space: String
+    let onDrag: (CGFloat) -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Look.separator.frame(width: MailSplit.separatorWidth)
+            // A wider invisible zone makes the 1-point line easy to grab;
+            // `zIndex(1)` keeps both halves of the 7-point handle above the
+            // adjacent columns so the next column does not cover the right half.
+            .overlay(
+                Color.clear.frame(width: 7).contentShape(Rectangle())
+                    .onHover { inside in
+                        guard inside != hovering else { return }
+                        hovering = inside
+                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                    }
+                    .uiTarget(target)
+            )
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named(space)).onChanged { g in
+                onDrag(g.location.x)
+            })
+            .onDisappear {
+                if hovering {
+                    hovering = false
+                    NSCursor.pop()
+                }
+            }
+            .zIndex(1)
+    }
+}
+
 /// 1, 2 or 3 columns (`ui.md`, `v1` `v2` `v3`), separated by 1-pixel lines;
-/// the separator before the mail can be dragged.
+/// both the folder separator (3 columns) and the list separator can be dragged.
 private struct MailColumns: View {
     @Environment(AppModel.self) private var model
     let controller: InterfaceController
 
     var body: some View {
         GeometryReader { geo in
-            let folderWidth: CGFloat = controller.columns == 3 ? 190 : 0
+            let folderWidth: CGFloat = controller.columns == 3
+                ? MailSplit.folderWidth(total: geo.size.width, stored: controller.folderWidth) : 0
             let rest = geo.size.width - folderWidth
-            let listWidth = controller.columns == 1 ? rest : max(220, min(rest - 260, rest * controller.listFraction))
+            let listWidth = MailSplit.listWidth(columns: controller.columns, rest: rest, fraction: controller.listFraction)
             HStack(spacing: 0) {
                 if controller.columns == 1, controller.reading, model.selectedThreadId != nil || model.composer != nil {
                     // One column, Return pressed: the mail takes the whole
@@ -895,7 +1755,7 @@ private struct MailColumns: View {
                     // comes back rather than an empty reader.
                     ReaderColumn(controller: controller)
                 } else {
-                    columns(folderWidth: folderWidth, rest: rest, listWidth: listWidth)
+                    columns(total: geo.size.width, folderWidth: folderWidth, rest: rest, listWidth: listWidth)
                 }
             }
         }
@@ -904,21 +1764,18 @@ private struct MailColumns: View {
 
     /// The usual layout: folders (3 columns), list, and mail (2 or 3).
     @ViewBuilder
-    private func columns(folderWidth: CGFloat, rest: CGFloat, listWidth: CGFloat) -> some View {
+    private func columns(total: CGFloat, folderWidth: CGFloat, rest: CGFloat, listWidth: CGFloat) -> some View {
         if controller.columns == 3 {
-            FolderColumn(controller: controller).frame(width: folderWidth)
-            Look.separator.frame(width: 1)
+            FolderColumn(controller: controller).frame(width: folderWidth).clipped()
+            SplitDivider(target: "split-folders", space: "columns") { x in
+                controller.folderWidth = MailSplit.draggedFolderWidth(to: x, total: total)
+            }
         }
         ThreadColumn(controller: controller).frame(width: listWidth).clipped()
         if controller.columns > 1 {
-            Look.separator.frame(width: 1)
-                // A wider invisible zone makes the line easy to grab.
-                .overlay(Color.clear.frame(width: 7).contentShape(Rectangle()).onHover { inside in
-                    if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-                })
-                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("columns")).onChanged { g in
-                    controller.listFraction = Double(max(0.15, min(0.7, (g.location.x - folderWidth) / max(rest, 1))))
-                })
+            SplitDivider(target: "split-list", space: "columns") { x in
+                controller.listFraction = MailSplit.draggedListFraction(to: x, folderWidth: folderWidth, rest: rest)
+            }
             ReaderColumn(controller: controller)
         }
     }
@@ -934,6 +1791,7 @@ private struct FolderColumn: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 Text(model.scopeName)
+                    .lineLimit(1)
                     .foregroundStyle(Palette.muted)
                     .padding(.top, scaled(4)).padding(.bottom, scaled(2)).padding(.horizontal, Look.sidebarTextInset)
                     .contentShape(Rectangle())
@@ -950,7 +1808,9 @@ private struct FolderColumn: View {
                         // first, or after the count when the theme puts the
                         // keys on the right (`layout.menu_keys`).
                         if !Look.menuKeysRight {
-                            Text(controller.gotoKeyLabel(f)).foregroundStyle(onSelection ? Palette.selectionText : Palette.muted)
+                            Text(controller.gotoKeyLabel(f))
+                                .foregroundStyle(onSelection ? Palette.selectionText : Palette.muted)
+                                .fixedSize()
                         }
                         Group {
                             if f.virtual != nil {
@@ -967,14 +1827,18 @@ private struct FolderColumn: View {
                             // the right, a bare number when the key is first.
                             if KeyMenu.detailAsBadge(keysRight: Look.menuKeysRight, muted: false) {
                                 UnreadBadge(count: "\(f.unread)", onAccent: onSelection)
+                                    .fixedSize()
                                     .uiTarget("folder-badge-\(id)")
                             } else {
-                                Text("\(f.unread)").foregroundStyle(onSelection ? Palette.selectionText : Palette.unread)
+                                Text("\(f.unread)")
+                                    .foregroundStyle(onSelection ? Palette.selectionText : Palette.unread)
+                                    .fixedSize()
                             }
                         }
                         if Look.menuKeysRight {
                             Text(controller.gotoKeyLabel(f))
                                 .foregroundStyle(onSelection ? Palette.selectionText.opacity(0.8) : Palette.muted)
+                                .fixedSize()
                                 .uiTarget("folder-key-\(id)")
                                 // More room after a count, as in the menu `;`.
                                 .padding(.leading, f.unread > 0 ? scaled(KeyMenu.keyGapAfterBadge) : 0)
@@ -1022,6 +1886,7 @@ private struct ColumnGroups: View {
         let (rows, hidden) = controller.columnGroups
         if !rows.isEmpty {
             Text(L("Groups"))
+                .lineLimit(1)
                 .foregroundStyle(Palette.muted)
                 .padding(.top, scaled(14)).padding(.bottom, scaled(2)).padding(.horizontal, Look.sidebarTextInset)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1060,6 +1925,7 @@ private struct ColumnGroups: View {
             }
             if hidden > 0 {
                 Text(L("%lld more…", hidden))
+                    .lineLimit(1)
                     .foregroundStyle(Palette.muted)
                     .padding(.horizontal, Look.sidebarTextInset)
                     .frame(maxWidth: .infinity, minHeight: scaled(20), alignment: .leading)
@@ -1158,8 +2024,25 @@ private struct ThreadRows: View {
                         // During the launch, what is happening (the core
                         // starting, the list loading) rather than "No
                         // mail", which an empty list would otherwise say
-                        // of a full mailbox.
-                        Text(model.startupPhase.message ?? L("No mail")).foregroundStyle(Palette.muted)
+                        // of a full mailbox. Then, while a first
+                        // synchronization fills the folders, how far it is
+                        // (`AppModel.emptyListText`).
+                        if let starting = model.startupPhase.message {
+                            Text(starting).foregroundStyle(Palette.muted)
+                        } else if let waiting = model.emptyListText {
+                            VStack(spacing: 6) {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text(waiting.title)
+                                }
+                                if let detail = waiting.detail { Text(detail) }
+                            }
+                            .foregroundStyle(Palette.muted)
+                            .multilineTextAlignment(.center)
+                            .padding(24)
+                        } else {
+                            Text(L("No mail")).foregroundStyle(Palette.muted)
+                        }
                     }
                 }
             }
@@ -1397,8 +2280,7 @@ private struct ThreadRow: View {
             // The subject takes the remaining width; tags follow it and are
             // cut first.
             HStack(spacing: layout.char) {
-                Text(thread.subject.isEmpty ? L("(no subject)") : thread.subject).layoutPriority(1)
-                    .foregroundStyle(Look.ink(Palette.text, selected: on))
+                ThreadSubjectText(thread: thread, on: on).layoutPriority(1)
                 ForEach(thread.tags, id: \.self) { Text("#\($0)").foregroundStyle(Look.ink(Palette.accentText, selected: on)) }
                 Spacer(minLength: 0)
             }
@@ -1510,6 +2392,11 @@ private struct DraftClickLayer: View {
 /// when the subject is not cut.
 struct ReaderTitleBar<Controls: View>: View {
     let subject: String
+    /// The private title of the conversation (`ui.md`, "Titre privé d'une
+    /// conversation"), small and muted above the subject, which stays the
+    /// mail's: the reader shows what was written. Nil without one, and
+    /// always in a reply.
+    var privateTitle: String? = nil
     /// The thread's tags and the groups of the person it is with, after
     /// the subject (`ui.md`, "Tags et groupes dans l'en-tête"); none while
     /// a reply is written.
@@ -1533,22 +2420,9 @@ struct ReaderTitleBar<Controls: View>: View {
     @ViewBuilder let controls: () -> Controls
 
     var body: some View {
-        Group {
-            if alwaysTwoLines {
-                twoLines
-            } else if subject.isEmpty && tags.isEmpty && groups.isEmpty {
-                // Nothing to show before the controls (a new mail, its
-                // subject not typed yet): the controls alone, on one line.
-                // Two lines would open on an empty one.
-                HStack(spacing: scaled(8)) {
-                    Spacer(minLength: 0)
-                    controls()
-                }
-                .frame(minHeight: scaled(26))
-                .onAppear { Self.report(lines: 1) }
-            } else {
-                subjectAndControls
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            privateTitleLine
+            titleLines
         }
         // Room above and below in clean, whose title has no line to set it
         // apart (`layout.reader_title_padding`, `Look.readerTitleInsets`);
@@ -1566,6 +2440,47 @@ struct ReaderTitleBar<Controls: View>: View {
         // title leaves the same room, outside its column.
         .padding(.trailing, scrollerWidth)
         .uiTarget("reader-title")
+    }
+
+    /// The private title, on a line of its own above the subject: the
+    /// pencil of the list rows, then the title, cut at the end when long.
+    @ViewBuilder
+    private var privateTitleLine: some View {
+        if let privateTitle {
+            HStack(spacing: scaled(4)) {
+                Image(systemName: "pencil")
+                    .font(.system(size: scaled(10), weight: .semibold))
+                    .accessibilityLabel(L("private title"))
+                Text(privateTitle).lineLimit(1).truncationMode(.tail)
+                    .textSelection(.enabled)
+                    .help(privateTitle)
+            }
+            .font(.interface(11))
+            .foregroundStyle(Palette.muted)
+            .padding(.top, scaled(4))
+            .uiTarget("reader-private-title")
+        }
+    }
+
+    /// The subject and the controls, as the room allows.
+    private var titleLines: some View {
+        Group {
+            if alwaysTwoLines {
+                twoLines
+            } else if subject.isEmpty && tags.isEmpty && groups.isEmpty {
+                // Nothing to show before the controls (a new mail, its
+                // subject not typed yet): the controls alone, on one line.
+                // Two lines would open on an empty one.
+                HStack(spacing: scaled(8)) {
+                    Spacer(minLength: 0)
+                    controls()
+                }
+                .frame(minHeight: scaled(26))
+                .onAppear { Self.report(lines: 1) }
+            } else {
+                subjectAndControls
+            }
+        }
     }
 
     /// The subject and the controls, on one line or on two.
@@ -1659,20 +2574,25 @@ struct ReaderTitleBar<Controls: View>: View {
 
 /// The open thread, as text (iA Writer Mono V) or as sanitized HTML,
 /// following the choice remembered for the sender.
-private struct ReaderColumn: View {
+struct ReaderColumn: View {
     @Environment(AppModel.self) private var model
     let controller: InterfaceController
 
     var body: some View {
+        // On the Files screen (`v2`, `v3`), the reader shows the message
+        // that carries the file of the current row, unfolded, not marked
+        // read (`fichiers.md`, section 8).
+        let preview: (ThreadView, ThreadDisplay.State)? = controller.screen == .files
+            ? model.previewThread.map { ($0, controller.filesReaderState) } : nil
         if model.composer != nil {
             // The reply being written takes the reader's place
             // (`reponse.md`, section 6); Escape brings the mail back.
             ComposerView(controller: controller)
-        } else if let thread = model.openThread, thread.id == model.selectedThreadId {
-            let state = controller.readerState
+        } else if let thread = preview?.0 ?? (model.openThread.flatMap { $0.id == model.selectedThreadId ? $0 : nil }) {
+            let state = preview?.1 ?? controller.readerState
             // The address book's icons are part of the blocks: the text is
             // rebuilt when the cards arrive (`TextReader.refresh`).
-            let blocks = ThreadDisplay.blocks(thread, state, book: model.senderBook)
+            let blocks = ThreadDisplay.blocks(thread, state, book: model.senderBook, keys: model.keymap.senderIconKeys)
             // The controls of the title line, in the order the theme lists
             // them (`reader.title_actions`).
             let actions = ReaderTitleAction.shown(configured: ThemeStore.active.reader.titleActions, titleContext(state))
@@ -1680,18 +2600,28 @@ private struct ReaderColumn: View {
                 // The subject, then the controls of the mail; on two lines
                 // when the subject would not fit whole beside them
                 // (`ReaderTitleBar`).
-                ReaderTitleBar(subject: thread.subject, tags: thread.labels.tags, groups: thread.labels.groups,
+                ReaderTitleBar(subject: thread.subject, privateTitle: thread.customSubject,
+                               tags: thread.labels.tags, groups: thread.labels.groups,
                                maxWidth: Look.readerMaxWidth, scrollerWidth: controller.readerScrollerWidth) {
                     titleControls(actions, state)
                 }
                 .onAppear { UIScript.readerTitleActions = actions.map(\.rawValue) }
                 .onChange(of: actions) { _, new in UIScript.readerTitleActions = new.map(\.rawValue) }
+                // The same exchange in another account, earlier or later
+                // (`RelatedThreads`): one line each, under the title. Not on
+                // the Files screen, whose reader shows one mail for its file.
+                if preview == nil, let related = thread.related, !related.isEmpty {
+                    RelatedThreadsBar(related: related, scrollerWidth: controller.readerScrollerWidth) { r in
+                        controller.openRelated(r)
+                    }
+                }
                 Look.separator.frame(height: 1)
                 Group {
                     if model.bodyFormat != "text" {
                         let page = threadHTML(thread, state)
                         HTMLReader(html: page.html, allowedImages: page.images, inlineImages: page.inline,
-                                   darkMode: page.darkMode, zoom: TextSize.shared.scale, controller: controller)
+                                   previews: page.previews, darkMode: page.darkMode,
+                                   zoom: TextSize.shared.scale, controller: controller)
                     } else {
                         TextReader(blocks: blocks, threadId: thread.id, controller: controller)
                     }
@@ -1708,6 +2638,17 @@ private struct ReaderColumn: View {
                     }
                 }
             }
+        } else if let failure = model.threadFailure, failure.id == model.selectedThreadId {
+            // The core could not read this conversation: said here, with
+            // the core's error (selectable, to be copied into a bug
+            // report), rather than "No mail".
+            VStack(spacing: 8) {
+                Text(L("This conversation could not be opened")).foregroundStyle(Palette.error)
+                Text(failure.message).foregroundStyle(Palette.muted).textSelection(.enabled)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             Text(L("No mail")).foregroundStyle(Palette.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -1725,6 +2666,7 @@ private struct ReaderColumn: View {
             unsubscribeOffered: offer != nil && offer?.senderUnsubscribedAt == nil,
             flagged: model.threads.first(where: { $0.id == model.openThread?.id })?.isFlagged,
             hasHtml: model.latestReceived?.bodyHtml != nil,
+            imagesOffered: model.imagesOffered,
             quarantine: model.currentRole == "quarantine")
     }
 
@@ -1826,13 +2768,15 @@ private struct ReaderColumn: View {
                     .uiTarget("reader-flag")
                 }
             case .textOrHtml:
-                if model.latestReceived?.bodyHtml != nil {
-                    // The text | html | images switch (`ui.md`); also `vh`
-                    // and `vi`. Each word is clicked on its own; "images"
-                    // only when the thread has remote images. One frame, as
-                    // a segmented control (`FramedSegments`), the height of
+                if model.latestReceived?.bodyHtml != nil || model.imagesOffered {
+                    // The text | html | images switch (`ui.md`); also `vh`,
+                    // `vi` and `i`. Each word is clicked on its own; "html"
+                    // only when the mail has HTML, "images" only when the
+                    // thread has remote images or files to preview (a text
+                    // mail with a PDF: `text | images`). One frame, as a
+                    // segmented control (`FramedSegments`), the height of
                     // the buttons.
-                    FramedSegments(segments: formatSegments, current: model.bodyFormat) { model.setBodyFormat($0) }
+                    FramedSegments(segments: formatSegments, current: model.bodyFormat) { controller.chooseBodyFormat($0) }
                 }
             }
         }
@@ -1852,20 +2796,23 @@ private struct ReaderColumn: View {
     }
 
     /// The words of the text | html | images switch, with their tooltips;
-    /// "images" only when the thread has remote images.
+    /// "html" only when the mail has HTML, "images" only when the thread
+    /// has remote images or attachments to preview.
     ///
     /// Swift note: a `@ViewBuilder` body only lists views; a value built
     /// step by step (`append`) is computed in a plain property like this one.
     private var formatSegments: [FramedSegments.Segment] {
         let vh = controller.keyLabel(.viewToggleHtml)
-        var segments = [
-            FramedSegments.Segment(id: "text", label: "text", help: L("Show the mail as text (%@)", vh)),
-            FramedSegments.Segment(id: "html", label: "html", help: L("Show the mail as the sender laid it out (%@)", vh)),
-        ]
+        var segments = [FramedSegments.Segment(id: "text", label: "text", help: L("Show the mail as text (%@)", vh))]
+        if model.latestReceived?.bodyHtml != nil {
+            segments.append(FramedSegments.Segment(id: "html", label: "html",
+                                                   help: L("Show the mail as the sender laid it out (%@)", vh)))
+        }
         if model.imagesOffered {
             segments.append(FramedSegments.Segment(
                 id: "images", label: L("images"),
-                help: L("Show the mail with its remote images (%@)", controller.keyLabel(.viewToggleRemoteImages))))
+                help: L("Show the remote images and a preview of the attached images, PDFs, Word and PowerPoint files (%@)",
+                        controller.keyLabel(.viewToggleRemoteImages))))
         }
         return segments
     }
@@ -1881,22 +2828,20 @@ private struct ReaderColumn: View {
     /// authentication, or asked for this conversation); the others keep a
     /// source the web view ignores. Returns the page, the original URLs it
     /// may load, for the scheme handler (`RemoteImageLoader.allowed`), and
-    /// the attachments its embedded images show (`InlineImageLoader`).
+    /// the attachments its embedded images show (`InlineImageLoader`), and
+    /// the attachments it previews (`AttachmentPreviews`, the images mode).
     ///
     /// The sender's layout is kept (table widths, padding, alignment,
     /// fonts named in `<font face>`: `ingest.rs`, `LAYOUT_ATTRIBUTES`), but
     /// not its colours: every mail is shown in the theme's colours.
     private func threadHTML(_ thread: ThreadView, _ state: ThreadDisplay.State)
-        -> (html: String, images: Set<String>, inline: Set<Int>, darkMode: Bool) {
+        -> (html: String, images: Set<String>, inline: Set<Int>, previews: Set<Int>, darkMode: Bool) {
         func esc(_ s: String) -> String {
             s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
                 .replacingOccurrences(of: ">", with: "&gt;")
         }
-        // Markers kept by the core's sanitizer (`ingest.rs`, `sanitize_html`).
-        let hideQuotes = state.showAll ? "" : """
-        .gmail_quote, .gmail_signature, .moz-cite-prefix, .moz-signature, blockquote[type=cite],
-        #nm-divRplyFwdMsg, #nm-divRplyFwdMsg ~ *, hr:has(+ #nm-divRplyFwdMsg), #nm-appendonsend ~ * { display: none; }
-        """
+        // Markers kept by the core's sanitizer (`MailFrame.quoteHiding`).
+        let hideQuotes = state.showAll ? "" : MailFrame.quoteHiding
         // The reader's styles inside each message's frame.
         let frameStyle = MailFrame.baseStyle(hiding: hideQuotes)
         // Mails made for a white page, in the dark theme: Dark Reader adapts
@@ -1957,9 +2902,11 @@ private struct ReaderColumn: View {
         .att.rows a img { width: 16px; height: 16px; margin: 0; flex: none; vertical-align: 0; }
         .att.rows a b { font-weight: normal; overflow-wrap: anywhere; }
         .att.rows a span { display: inline; margin-left: 6px; white-space: nowrap; }
+        /* Previews of the attached images and PDFs (images mode). */
+        \(AttachmentPreviews.css)
         summary img { width: 11px; height: 11px; vertical-align: -1px; }
-        /* The address book's icon keeps its own proportions. */
-        summary a.book img { width: auto; }
+        /* The icons of the sender keep their own proportions. */
+        summary .book img { width: auto; }
         /* No scroll bar in the geek theme (ui.md). */
         html { scrollbar-width: none; }
         ::-webkit-scrollbar { display: none; }
@@ -1971,6 +2918,7 @@ private struct ReaderColumn: View {
         let conversation = thread.messages.count > 1
         var images = Set<String>()
         var inline = Set<Int>()
+        var previews = Set<Int>()
         for (i, m) in thread.messages.enumerated() {
             if i > 0 { html += "<hr>" }
             let unfolded = !conversation || state.showAll || (state.folding[m.id] ?? m.expanded)
@@ -1988,11 +2936,17 @@ private struct ReaderColumn: View {
                 let alert = ThreadDisplay.senderAlert(m) ? " alert" : ""
                 address = " · <a class=\"addr\(alert)\" href=\"nm://sender/\(m.id)\">\(esc(addr))</a>"
             }
-            // The address book's icon at the end of the line, as in the text
-            // reader: a link that does what `ctrl-c` does.
-            if unfolded, let book = model.senderBook[m.id] {
-                address += " &nbsp;<a class=\"book\" href=\"nm://book/\(m.id)\" title=\"\(esc(book.label))\">"
-                    + "<img src=\"\(Self.symbolDataURI(book.symbol))\" alt=\"\(esc(book.label))\"></a>"
+            // The icons at the end of the line, as in the text reader
+            // (`SenderIcon`): links that do what their keys do, but the
+            // person / robot, which only says.
+            if unfolded {
+                let icons = SenderIcon.icons(m, book: model.senderBook[m.id], keys: model.keymap.senderIconKeys)
+                for (i, icon) in icons.enumerated() {
+                    let img = "<img src=\"\(Self.iconDataURI(icon))\" alt=\"\(esc(icon.label))\">"
+                    address += i == 0 ? " &nbsp;" : " "
+                    address += icon.link.map { "<a class=\"book\" href=\"\($0)\" title=\"\(esc(icon.label))\">\(img)</a>" }
+                        ?? "<span class=\"book\" title=\"\(esc(icon.label))\">\(img)</span>"
+                }
             }
             var summary = unfolded ? "\(arrow)\(who) · \(date)\(address)"
                 : "\(arrow)\(who) · \(date)\(domain) — \(esc(ThreadDisplay.snippet(m)))"
@@ -2026,6 +2980,14 @@ private struct ReaderColumn: View {
                     }
                 }
             }
+            // The images mode: a preview of the attached images and of the
+            // first page of the PDFs, above the tiles (`ui.md`, "Pièces
+            // jointes"), for an unfolded message whose previews apply.
+            if AttachmentPreviews.shows(m, mode: mode, unfolded: unfolded, once: once) {
+                let files = AttachmentPreviews.files(m)
+                previews.formUnion(files.shown.map(\.id))
+                html += AttachmentPreviews.html(files.shown, more: files.more, esc: esc)
+            }
             if !m.attachments.isEmpty {
                 // The tiles link to nm://attachment/<id>, caught by the
                 // web view's navigation delegate (`HTMLReader`).
@@ -2049,7 +3011,7 @@ private struct ReaderColumn: View {
             }
             html += "</details>"
         }
-        return (html + "</body></html>", images, inline, darkMode)
+        return (html + "</body></html>", images, inline, previews, darkMode)
     }
 
 
@@ -2078,6 +3040,20 @@ private struct ReaderColumn: View {
     /// cannot draw SF Symbols), gray like the page's muted text. Rendered
     /// once per symbol.
     private static var symbolURIs: [String: String] = [:]
+    /// An icon of the sender's line as a PNG, cached by its symbol and
+    /// whether it is struck out (the tooltip is the `title` of its tag).
+    private static func iconDataURI(_ icon: SenderIcon) -> String {
+        guard icon.struck else { return symbolDataURI(icon.symbol) }
+        let key = icon.symbol + "/struck"
+        if let uri = symbolURIs[key] { return uri }
+        guard let image = icon.image(size: 32, color: NSColor(white: 0.53, alpha: 1)),
+              let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else { return "" }
+        let uri = "data:image/png;base64," + png.base64EncodedString()
+        symbolURIs[key] = uri
+        return uri
+    }
+
     private static func symbolDataURI(_ name: String) -> String {
         if let uri = symbolURIs[name] { return uri }
         let config = NSImage.SymbolConfiguration(pointSize: 32, weight: .regular)
@@ -2214,7 +3190,16 @@ private struct TextReader: NSViewRepresentable {
         /// in the mail) open normally.
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             guard let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)) else { return false }
-            return MainActor.assumeIsolated { controller?.readerLink(url) ?? false }
+            return MainActor.assumeIsolated {
+                if controller?.readerLink(url) == true { return true }
+                // A link of the mail: opened as the HTML reader opens one
+                // (`AppModel.openLink`), a `mailto:` in a new mail here,
+                // not handed by the text view to the system, which would
+                // open Mail.
+                guard let model = controller?.model else { return false }
+                model.openLink(url)
+                return true
+            }
         }
     }
 
@@ -2246,7 +3231,7 @@ private struct TextReader: NSViewRepresentable {
             switch b {
             case .separator:
                 add("\n", small)
-            case .header(let id, let folded, let title, let detail, let files, let address, let alert, let foldable, let book):
+            case .header(let id, let folded, let title, let detail, let files, let address, let alert, let foldable, let icons):
                 let titleAttrs: [NSAttributedString.Key: Any] = [
                     .font: Fonts.scaled(12, weight: folded ? .regular : .semibold),
                     .foregroundColor: folded ? muted : NSColor(Palette.text),
@@ -2265,13 +3250,12 @@ private struct TextReader: NSViewRepresentable {
                     add(" · ", small)
                     add(address, addressAttrs, link: "nm://sender/\(id)")
                 }
-                if let book {
-                    // At the end of the line: the sender is in the address
-                    // book, or not. A click does what `ctrl-c` does (opens
-                    // the card, or copies the address).
-                    add("  ", small)
-                    out.append(Self.symbol(book.symbol, size: scaled(11), color: muted, link: "nm://book/\(id)",
-                                           label: book.label))
+                // At the end of the line: the address book, the sender's
+                // mails, the address copied, a person or a robot
+                // (`SenderIcon`); a click on one does what its key does.
+                for (i, icon) in icons.enumerated() {
+                    add(i == 0 ? "  " : " ", small)
+                    out.append(Self.icon(icon, size: scaled(11), color: muted))
                 }
                 if folded && files > 0 {
                     // A paperclip and the number of files of the folded mail.
@@ -2315,6 +3299,22 @@ private struct TextReader: NSViewRepresentable {
     /// An SF Symbol as a character of the text, in `color`, aligned on the
     /// text around it.
     /// `label`: the tooltip, and what VoiceOver reads.
+    /// An icon of the sender's line (`SenderIcon`), as `symbol` draws one:
+    /// a link when it has one, its tooltip always.
+    static func icon(_ icon: SenderIcon, size: CGFloat, color: NSColor) -> NSAttributedString {
+        guard let image = icon.image(size: size, color: color, background: NSColor(Palette.background)) else {
+            return NSAttributedString()
+        }
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = CGRect(x: 0, y: -size * 0.2, width: image.size.width, height: image.size.height)
+        let s = NSMutableAttributedString(attachment: attachment)
+        let all = NSRange(location: 0, length: s.length)
+        if let link = icon.link, let url = URL(string: link) { s.addAttribute(.link, value: url, range: all) }
+        s.addAttribute(.toolTip, value: icon.label, range: all)
+        return s
+    }
+
     static func symbol(_ name: String, size: CGFloat, color: NSColor, link: String? = nil, label: String? = nil)
         -> NSAttributedString {
         let config = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
@@ -2413,13 +3413,16 @@ private struct TextReader: NSViewRepresentable {
         }
         guard UIScript.isActive, let storage = text.textStorage else { return }
         UIScript.readerText = storage.string
-        var n = 0, files = 0, senders = 0, books = 0
+        var n = 0, files = 0, senders = 0
+        var icons: [String: Int] = [:]
         storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
             guard let url = value as? URL, url.scheme == "nm" else { return }
-            if url.host == "book" {
-                // The address book's icon of an unfolded message.
-                UIScript.frames["reader-book-\(books)"] = text.convert(rect(range), to: nil)
-                books += 1
+            if let host = url.host, ["book", "mails", "copy"].contains(host) {
+                // An icon of the sender's line of an unfolded message
+                // (`SenderIcon`): `reader-book-0`, `reader-mails-0`…
+                let i = icons[host, default: 0]
+                UIScript.frames["reader-\(host)-\(i)"] = text.convert(rect(range), to: nil)
+                icons[host] = i + 1
                 return
             }
             if url.host == "sender" {
@@ -2457,6 +3460,8 @@ private struct HTMLReader: NSViewRepresentable {
     let allowedImages: Set<String>
     /// Attachment ids of the embedded images the page shows (`nm-cid:`).
     let inlineImages: Set<Int>
+    /// Attachment ids of the previews the page shows (`nm-preview:`).
+    let previews: Set<Int>
     /// Whether the page runs Dark Reader (`DarkMode`).
     let darkMode: Bool
     /// The zoom of the page: the text size (`TextSize.scale`, 1 at 12 pt).
@@ -2482,6 +3487,7 @@ private struct HTMLReader: NSViewRepresentable {
         // A scheme handler can only be set before the web view is created.
         config.setURLSchemeHandler(context.coordinator.images, forURLScheme: RemoteImages.scheme)
         config.setURLSchemeHandler(context.coordinator.inline, forURLScheme: InlineImages.scheme)
+        config.setURLSchemeHandler(context.coordinator.previews, forURLScheme: AttachmentPreviews.scheme)
         // Nothing in the page's own storage outlives the page.
         config.websiteDataStore = .nonPersistent()
         let view = WKWebView(frame: .zero, configuration: config)
@@ -2496,14 +3502,21 @@ private struct HTMLReader: NSViewRepresentable {
         let c = context.coordinator
         // ⌘+ ⌘−: the same page, zoomed.
         if view.pageZoom != zoom { view.pageZoom = zoom }
-        guard c.html != html || c.images.allowed != allowedImages || c.inline.allowed != inlineImages else { return }
+        guard c.html != html || c.images.allowed != allowedImages || c.inline.allowed != inlineImages
+            || c.previews.allowed != previews else { return }
         // Scripts of the app apply from the next load on: set before it.
+        // `MailFrame.fitUserScript()` always runs in its own content world so
+        // wide HTML mails expand into unused pane width and shrink-to-fit when
+        // narrower than the pane (`docs/thread-display.md`).
         let scripts = view.configuration.userContentController
         scripts.removeAllUserScripts()
+        scripts.addUserScript(MailFrame.fitUserScript())
         if darkMode, let script = DarkMode.userScript() { scripts.addUserScript(script) }
+        if UIScript.isActive { UIScript.remeasureHTML = nil }
         c.html = html
         c.images.allowed = allowedImages
         c.inline.allowed = inlineImages
+        c.previews.allowed = previews
         // The page is loaded once the block list is in place (compiled
         // once, then immediate). A newer page asked meanwhile wins.
         Task { @MainActor in
@@ -2524,6 +3537,7 @@ private struct HTMLReader: NSViewRepresentable {
         // model alive; it lives as long as the web view.
         let model = controller.model
         c.inline.load = { [weak model] id in await model?.inlineImage(id) }
+        c.previews.load = { [weak model] id in await model?.attachmentPreview(id) }
         return c
     }
 
@@ -2535,6 +3549,10 @@ private struct HTMLReader: NSViewRepresentable {
         let images = MainActor.assumeIsolated { RemoteImageLoader() }
         /// The handler of `nm-cid:` sources (embedded images).
         let inline = MainActor.assumeIsolated { InlineImageLoader() }
+        /// The handler of `nm-preview:` sources (previews of attachments).
+        let previews = MainActor.assumeIsolated {
+            InlineImageLoader(attachmentId: AttachmentPreviews.attachmentId, served: { UIScript.previewsShown += 1 })
+        }
         /// Whether the block list was added to the web view.
         var blocking = false
 
@@ -2563,6 +3581,29 @@ private struct HTMLReader: NSViewRepresentable {
                 }
             }
             guard UIScript.isActive else { return }
+            Self.measureHTML(webView)
+            UIScript.remeasureHTML = { [weak webView] in
+                if let webView { Self.measureHTML(webView) }
+            }
+            // Dark Reader, in its own world: whether it is on, and the
+            // requests it asked for (refused).
+            webView.evaluateJavaScript(
+                "typeof DarkReader === 'undefined' ? 'absent' : (DarkReader.isEnabled() ? 'on' : 'off') + ' ' + window.__nmDarkFetches",
+                in: nil, in: DarkMode.world
+            ) { result in
+                let value = (try? result.get()) as? String ?? "absent"
+                MainActor.assumeIsolated {
+                    let parts = value.split(separator: " ")
+                    UIScript.darkReader = parts.first.map(String.init) ?? "absent"
+                    UIScript.darkReaderFetches = parts.count > 1 ? String(parts[1]) : ""
+                }
+            }
+        }
+
+        /// Queries the loaded HTML page in UI script mode (`UIScript.html`);
+        /// also called via `UIScript.remeasureHTML` after a live window resize.
+        @MainActor
+        private static func measureHTML(_ webView: WKWebView) {
             // The messages are in shadow roots (`MailFrame`): each query
             // looks in the page and in every frame.
             let js = """
@@ -2576,6 +3617,11 @@ private struct HTMLReader: NSViewRepresentable {
                 font: document.fonts.check('14px "NM Mono"'),
                 family: getComputedStyle(document.body).fontFamily,
                 inline: all('img[src^="nm-cid:"]').filter(i => i.complete && i.naturalWidth > 0).length,
+                // The previews of attachments drawn, and the width in
+                // pixels of each image the app made (images mode).
+                previews: all('img[src^="nm-preview:"]').filter(i => i.complete && i.naturalWidth > 0).length,
+                previewSizes: all('img[src^="nm-preview:"]').map(i => i.naturalWidth + 'x' + i.naturalHeight).join(','),
+                previewMore: all('.pv .m').map(e => e.innerText).join(','),
                 authorFont: (f => f ? getComputedStyle(f).fontFamily : '')(first('font[face]')),
                 tableWidth: (t => t ? t.offsetWidth : '')(first('table[width]')),
                 csp: !!document.querySelector('meta[http-equiv="Content-Security-Policy"]'),
@@ -2602,6 +3648,27 @@ private struct HTMLReader: NSViewRepresentable {
                 ptLine: (e => e ? e.getBoundingClientRect().height : '')(first('.probe-pt')),
                 smallLine: (e => e ? e.getBoundingClientRect().height : '')(first('.probe-small')),
                 styledBackground: (e => e ? getComputedStyle(e).backgroundColor : '')(first('.probe-background')),
+                // A mail's last line inside its frame (which clips what
+                // overflows it), and a page taller than the window: the
+                // whole mail can be scrolled to (`MailFrame.bodyStyle`).
+                endInFrame: (e => e ? frames.find(r => r.contains(e)).host.getBoundingClientRect().bottom
+                    >= e.getBoundingClientRect().bottom : '')(first('.probe-end')),
+                pageTaller: document.documentElement.scrollHeight > window.innerHeight,
+                // Frame fitting (`MailFrame.fitUserScript`): drawn width of the
+                // first open frame, scale applied to its body, whether any
+                // horizontal overflow remains, and whether `.probe-right` fits
+                // inside its frame without clipping.
+                frameWidth: frames[0] ? Math.round(frames[0].host.getBoundingClientRect().width) : '',
+                frameScale: (() => {
+                    const b = bodies[0];
+                    if (!b) return '';
+                    const m = getComputedStyle(b).transform.match(/^matrix\\(([^,]+)/);
+                    return m ? Number(m[1]).toFixed(2) : '1.00';
+                })(),
+                overflowX: (document.documentElement.scrollWidth > document.documentElement.clientWidth + 1
+                    || frames.some(r => r.host.scrollWidth > r.host.clientWidth + 1 && !r.host.classList.contains('nm-scaled'))) ? 1 : 0,
+                rightInFrame: (e => e ? (frames.find(r => r.contains(e)).host.getBoundingClientRect().right + 1
+                    >= e.getBoundingClientRect().right ? 1 : 0) : '')(first('.probe-right')),
             });
             })()
             """
@@ -2612,32 +3679,16 @@ private struct HTMLReader: NSViewRepresentable {
                     UIScript.html = obj.mapValues { "\($0)" }
                 }
             }
-            // Dark Reader, in its own world: whether it is on, and the
-            // requests it asked for (refused).
-            webView.evaluateJavaScript(
-                "typeof DarkReader === 'undefined' ? 'absent' : (DarkReader.isEnabled() ? 'on' : 'off') + ' ' + window.__nmDarkFetches",
-                in: nil, in: DarkMode.world
-            ) { result in
-                let value = (try? result.get()) as? String ?? "absent"
-                MainActor.assumeIsolated {
-                    let parts = value.split(separator: " ")
-                    UIScript.darkReader = parts.first.map(String.init) ?? "absent"
-                    UIScript.darkReaderFetches = parts.count > 1 ? String(parts[1]) : ""
-                }
-            }
         }
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-            // An attachment tile: saved, and opened too with ⌘.
-            if let url = action.request.url, url.scheme == "nm", url.host == "attachment",
-               let id = Int(url.lastPathComponent) {
-                let open = action.modifierFlags.contains(.command)
-                MainActor.assumeIsolated { controller?.model.saveAttachment(id, open ? .saveAndOpen : .save) }
-                decisionHandler(.cancel)
-                return
-            }
-            // The sender's address: copied, or the list filtered on it.
-            if let url = action.request.url, url.scheme == "nm", url.host == "sender" {
+            // The app's own links (`nm:`): an attachment tile (saved, and
+            // opened too with ⌘), a preview (saved and opened), the sender's
+            // address (copied, or the list filtered on it), the address
+            // book's icon. All go to the controller, as the text reader's
+            // do; none ever reaches `openLink`, which would hand the system
+            // a URL no app opens: the click would do nothing.
+            if let url = action.request.url, url.scheme == "nm" {
                 let command = action.modifierFlags.contains(.command)
                 MainActor.assumeIsolated { _ = controller?.readerLink(url, command: command) }
                 decisionHandler(.cancel)
@@ -3032,11 +4083,13 @@ struct PickerPopup: View {
     /// The attribute selector (`f`) is as tall as all its rows: its rows
     /// are few and fixed, and one that had to be scrolled to was missed
     /// (Mail date… and "clear" were below the edge until November 2026).
-    static func height(_ kind: InterfaceController.PickerKind, scale: CGFloat) -> CGFloat {
+    static func height(_ kind: InterfaceController.PickerKind, scale: CGFloat, filesScreen: Bool = false) -> CGFloat {
         switch kind {
         case .attributes:
-            (headerHeight + 1 + CGFloat(InterfaceController.attributeRowCount) * rowHeight
-                + CGFloat(InterfaceController.attributeGapCount) * gapHeight + 4) * scale
+            // On the Files screen, the selector has two more rows (Type…,
+            // Petites images) and one more gap (`fichiers.md`, section 2).
+            (headerHeight + 1 + CGFloat(InterfaceController.attributeRowCount + (filesScreen ? InterfaceController.filesAttributeRowCount : 0)) * rowHeight
+                + CGFloat(InterfaceController.attributeGapCount + (filesScreen ? InterfaceController.filesAttributeGapCount : 0)) * gapHeight + 4) * scale
         case .attributeValue, .search, .links: 440 * scale
         default: 320 * scale
         }
@@ -3058,8 +4111,8 @@ struct PickerPopup: View {
 
     /// `height`, kept inside a window `available` points tall, with a
     /// margin above and below: in a short window, the rows scroll.
-    static func height(_ kind: InterfaceController.PickerKind, scale: CGFloat, available: CGFloat) -> CGFloat {
-        min(height(kind, scale: scale), max(available - 2 * 16 * scale, 120 * scale))
+    static func height(_ kind: InterfaceController.PickerKind, scale: CGFloat, available: CGFloat, filesScreen: Bool = false) -> CGFloat {
+        min(height(kind, scale: scale, filesScreen: filesScreen), max(available - 2 * 16 * scale, 120 * scale))
     }
 
     var body: some View {
@@ -3163,7 +4216,9 @@ struct PickerPopup: View {
         .popupChrome()
     }
 
-    private var panelHeight: CGFloat { Self.height(kind, scale: TextSize.shared.scale, available: available) }
+    private var panelHeight: CGFloat {
+        Self.height(kind, scale: TextSize.shared.scale, available: available, filesScreen: controller.screen == .files)
+    }
 
     /// Rows that fit below the input line without scrolling (UI scripts).
     private var visibleRows: Int {
@@ -3189,6 +4244,7 @@ struct PickerPopup: View {
         case .ai: controller.aiVariantsOf?.label ?? L("AI")
         case .rename(.tag, _, _): L("Rename the tag")
         case .rename(.group, _, _): L("Rename the group")
+        case .retitle: L("Private title")
         case .themes: L("Theme")
         }
     }
@@ -3202,6 +4258,8 @@ struct PickerPopup: View {
         case .ai: L("No AI prompt matches")
         case .themes: L("No theme")
         case .rename: controller.pickerQuery.trimmingCharacters(in: .whitespaces).isEmpty ? L("Type a name") : ""
+        // Nothing to do: the text typed is the title in effect.
+        case .retitle: L("Type a title")
         // The value panels: the input line shows the hint while nothing is
         // typed; text that gives no row (a date that is none) shows it
         // here instead.

@@ -42,6 +42,16 @@ final class FakeCore: CoreCalling, @unchecked Sendable {
         return try CoreClient.decoder.decode(R.self, from: data)
     }
 
+    /// The pages and folders `openExternally` was asked to open, in order: recorded,
+    /// never opened, so that a test never drives the browser of the Mac
+    /// running it.
+    private var openedURLs: [URL] = []
+    var opened: [URL] { lock.withLock { openedURLs } }
+
+    func openExternally(_ url: URL) {
+        lock.withLock { openedURLs.append(url) }
+    }
+
     /// Waiters of one event each, as `CoreClient` keeps them.
     private var eventWaiters: [(method: String, continuation: CheckedContinuation<CoreEvent?, Never>)] = []
 
@@ -131,8 +141,97 @@ enum Fixture {
     /// Files attached to the message of thread 6: a text file and a logo.
     static let otherAttachments: [[String: Any]] = [
         ["id": 61, "filename": "notes.txt", "mime_type": "text/plain", "size": 120, "readable": true],
-        ["id": 62, "filename": "logo.png", "mime_type": "image/png", "size": 2_000],
+        ["id": 62, "filename": "logo.png", "mime_type": "image/png", "size": 2_000, "small": true],
     ]
+
+    /// A row of `list_attachments`, as the core gives it (`AttachmentRow`
+    /// in nm-api, snake_case): with these fields the line is drawn, `o`
+    /// opens its mail and the reading column fills, without another
+    /// request (`fichiers.md`, section 9).
+    /// `sentTo`: a file the user sent, to that first recipient
+    /// (`fichiers.md`, section 3).
+    static func attachmentRow(_ id: Int, message: Int, thread: Int, filename: String?, mime: String,
+                              kind: String, size: Int, date: Int, sender: String, subject: String,
+                              sentTo: String? = nil) -> [String: Any] {
+        var row: [String: Any] = [
+            "attachment_id": id, "message_id": message, "thread_id": thread, "folder_id": 1, "account_id": 1,
+            "date": date, "filename": filename ?? NSNull(), "mime_type": mime, "kind": kind, "size": size,
+            "sender_name": sender, "sender_address": "sender\(thread)@example.org", "subject": subject,
+            "link_key": NSNull(), "sent": sentTo != nil,
+        ]
+        if let sentTo {
+            row["recipient_name"] = sentTo
+            row["recipient_address"] = "helen@example.org"
+        }
+        return row
+    }
+
+    /// The rows of the Files screen: the attachments of the messages of
+    /// threads 4 and 6, newest first. 62 (logo.png, 2 Ko) is a small image:
+    /// hidden unless `small_images` is asked.
+    static let attachmentRows: [[String: Any]] = [
+        attachmentRow(41, message: 40, thread: 4, filename: "devis.pdf", mime: "application/pdf",
+                      kind: "pdf", size: 245_000, date: 1_789_999_760, sender: "Sender 4", subject: "Subject 4"),
+        attachmentRow(42, message: 40, thread: 4, filename: "photo.jpg", mime: "image/jpeg",
+                      kind: "image", size: 1_200_000, date: 1_789_999_760, sender: "Sender 4", subject: "Subject 4"),
+        attachmentRow(43, message: 40, thread: 4, filename: nil, mime: "application/zip",
+                      kind: "archive", size: 512, date: 1_789_999_760, sender: "Sender 4", subject: "Subject 4"),
+        // A file the user sent, to Helen Martin.
+        attachmentRow(61, message: 60, thread: 6, filename: "notes.txt", mime: "text/plain",
+                      kind: "text", size: 120, date: 1_789_999_640, sender: "Me", subject: "Subject 6",
+                      sentTo: "Helen Martin"),
+        attachmentRow(62, message: 60, thread: 6, filename: "logo.png", mime: "image/png",
+                      kind: "image", size: 2_000, date: 1_789_999_640, sender: "Sender 6", subject: "Subject 6"),
+    ]
+
+    /// The rows of `list_attachments` after its filters, sorted: the fake
+    /// applies the same parameters as the core, so the tests see the
+    /// rows in the order the screen shows them.
+    static func filteredAttachments(_ params: [String: Any]) -> ([[String: Any]], Int) {
+        let small = params["small_images"] as? Bool ?? false
+        var items = attachmentRows
+        if !small {
+            // Small images are hidden by default (`fichiers.md`, section 3).
+            items = items.filter { !($0["kind"] as? String == "image" && ($0["size"] as? Int ?? 0) < 20_480) }
+        }
+        if let name = (params["name"] as? String)?.lowercased(), !name.isEmpty {
+            items = items.filter { ($0["filename"] as? String ?? "").lowercased().contains(name) }
+        }
+        if let kinds = params["kinds"] as? [String], !kinds.isEmpty {
+            items = items.filter { kinds.contains($0["kind"] as? String ?? "") }
+        }
+        if let notKinds = params["not_kinds"] as? [String], !notKinds.isEmpty {
+            items = items.filter { !notKinds.contains($0["kind"] as? String ?? "") }
+        }
+        if let direction = params["direction"] as? String {
+            items = items.filter { ($0["sent"] as? Bool ?? false) == (direction == "sent") }
+        }
+        let sort = params["sort"] as? String ?? "date"
+        let ascending = params["ascending"] as? Bool ?? false
+        items.sort { a, b in
+            // The primary key in the asked direction; equal keys by id, so
+            // that the order is stable between pages (`fichiers.md`,
+            // section 5).
+            func cmp(_ x: [String: Any], _ y: [String: Any]) -> Int {
+                switch sort {
+                case "name": return (x["filename"] as? String ?? "").localizedCaseInsensitiveCompare(y["filename"] as? String ?? "").rawValue
+                // The name the From / To column shows: the recipient of a
+                // sent file.
+                case "sender":
+                    func shown(_ r: [String: Any]) -> String { (r["recipient_name"] ?? r["sender_name"]) as? String ?? "" }
+                    return shown(x).localizedCaseInsensitiveCompare(shown(y)).rawValue
+                case "size": return ((x["size"] as? Int ?? 0) < (y["size"] as? Int ?? 0)) ? -1 : ((x["size"] as? Int ?? 0) > (y["size"] as? Int ?? 0)) ? 1 : 0
+                case "kind": return (x["kind"] as? String ?? "").compare(y["kind"] as? String ?? "").rawValue
+                default: return ((x["date"] as? Int ?? 0) < (y["date"] as? Int ?? 0)) ? -1 : ((x["date"] as? Int ?? 0) > (y["date"] as? Int ?? 0)) ? 1 : 0
+                }
+            }
+            let c = cmp(a, b)
+            if c != 0 { return ascending ? c < 0 : c > 0 }
+            return (a["attachment_id"] as? Int ?? 0) < (b["attachment_id"] as? Int ?? 0)
+        }
+        let hidden = small ? 0 : attachmentRows.filter { $0["kind"] as? String == "image" && ($0["size"] as? Int ?? 0) < 20_480 }.count
+        return (items, hidden)
+    }
 
     /// How to unsubscribe, by thread: 5 one click, 3 one click that fails,
     /// 7 a page of the list, 8 an address, 2 a link of the body.
@@ -273,6 +372,13 @@ enum Fixture {
                  "groups": [], "message_count": $0, "sender_kind": kinds[$0 - 1], "sender_kind_forced": $0 == 2]
             }
             return ["items": items, "next_cursor": NSNull(), "as_of": position]
+        case "list_attachments":
+            let (items, hidden) = filteredAttachments(params)
+            return ["items": items, "next_cursor": NSNull(), "hidden_small_images": hidden, "as_of": position]
+        case "locate_message":
+            // Message ids are thread ids × 10 in the fixture.
+            let message = params["message_id"] as? Int ?? params["id"] as? Int ?? 10
+            return ["message_id": message, "thread_id": message / 10, "folder_id": 1, "account_id": 1]
         case "list_history":
             return ["items": [], "next_cursor": NSNull(), "as_of": position]
         case "list_history_groups":
@@ -312,6 +418,8 @@ enum Fixture {
                     "undo": "7:9"]
         case "set_sender_kind":
             return ["changed": 0, "moved": 0, "filed": 0, "decision": NSNull(), "undo": "11:11"]
+        case "rename_thread":
+            return ["changed": 0, "moved": 0, "filed": 0, "decision": NSNull(), "undo": "21:21"]
         case "set_group_member":
             return ["group_id": 1, "addr": "sender1@example.org", "changed": true]
         case "rename_tag", "rename_group":

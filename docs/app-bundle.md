@@ -110,6 +110,16 @@ A core newer than the mailbox it opens upgrades its database first ([migrations.
 
 Sparkle updates the app, its core and its helpers together, from the GitHub releases: **NiceMailer > Check for Updates…**, or once a day in the background. The core is put in maintenance while the bundle is replaced, then restarted from the new one. Everything is in [updates.md](updates.md).
 
+## About
+
+**NiceMailer > About NiceMailer** opens AppKit's standard panel. From top to bottom:
+
+- the icon, the name, and the version and build number ([Versions](#versions)), which AppKit reads from Info.plist (`CFBundleIconFile`, `CFBundleName`, `CFBundleShortVersionString`, `CFBundleVersion`);
+- the credits: a link to the website, `nicemailer.org`, which opens the French home (`https://nicemailer.org/fr/`) when the app is in French and the English one otherwise; then "Free software under the GNU AGPL v3.", translated, whose licence name links to the `LICENSE` of the repository (the same text as the `Contents/Resources/LICENSE` of the bundle, which the AGPL asks to give with the program);
+- the copyright, from Info.plist too (`NSHumanReadableCopyright`). `make-bundle.sh` takes it from the licence section of the README (`scripts/copyright.py`: `Copyright (C) 2026 Name.` becomes `Copyright © 2026 Name`), the only place of the repository that names the holder, and stops if it finds none.
+
+AppKit's own item would show the panel without the credits, so the app replaces it (`CommandGroup(replacing: .appInfo)`) with one that gives the panel its credits (`AboutPanel.swift`); the item's title, which macOS no longer provides, is in the String Catalog. The credits are built in code rather than read from a `Credits.rtf` of the bundle, so that they follow the app's language, show in a `swift run` build too, and are checked by `AboutPanelTests` and `UITests/about.uiscript`. A `swift run` build has no Info.plist: its panel shows a generic icon, no version and no copyright.
+
 ## Signature
 
 `make bundle` signs the app and its helpers from the inside out (the core, the CLI, the TUI, the MCP server, then the app), all with the **hardened runtime**, which notarization requires. A development build is signed the same way, so that it meets the same restrictions every day rather than on the day of a release.
@@ -181,11 +191,11 @@ A release bumps `version` in `Cargo.toml` in a commit of its own, then is tagged
 4. The ticket stapled to the image (`stapler`), so that the first launch is accepted offline.
 5. Gatekeeper's verdict (`spctl`) on the image and on the app in it.
 
-It publishes nothing: it ends by printing the SHA-256 and the commands that tag and create the GitHub release with `--notes-file <dist/…/notes.md>`. `make release-check` skips step 0 and stops after step 2, to check the signature without Apple, between two releases too. Before publishing, the image is tried on another Mac or user account (`specifications/plan-release.md`, section 5).
+It publishes nothing: it ends by printing the SHA-256, the commands that tag and create the GitHub release with `--notes-file <dist/…/notes.md>`, and those that refresh the Homebrew cask and check it ("Homebrew cask" below). `make release-check` skips step 0 and stops after step 2, to check the signature without Apple, between two releases too. Before publishing, the image is tried on another Mac or user account (`specifications/plan-release.md`, section 5).
 
 ### Homebrew cask
 
-The same disk image is installable with Homebrew from the tap [`nicemailer/homebrew-tap`](https://github.com/nicemailer/homebrew-tap): `brew install --cask nicemailer/tap/nicemailer` (one command, no `brew tap` needed). The cask installs the app from the release DMG, links the CLI of `Contents/Helpers` into Homebrew's `bin`, and on `brew uninstall` quits the app and unregisters the `eu.nicemailer.core` agent (`uninstall launchctl:`); `--zap` also removes the preferences and the mailbox. Its `version` and `sha256` are refreshed by the tap's own workflow (`.github/workflows/update-cask.yml`) within an hour of each release; run that workflow by hand from the tap's Actions tab to refresh at once. The app itself keeps updating through Sparkle, not Homebrew.
+The same disk image is installable with Homebrew from the tap [`nicemailer/homebrew-tap`](https://github.com/nicemailer/homebrew-tap): `brew install --cask nicemailer/tap/nicemailer` (one command, no `brew tap` needed). The cask installs the app from the release DMG, links the CLI of `Contents/Helpers` into Homebrew's `bin`, and on `brew uninstall` quits the app and unregisters the `eu.nicemailer.core` agent (`uninstall launchctl:`); `--zap` also removes the preferences and the mailbox. Its `version` and `sha256` are refreshed by the tap's own workflow (`.github/workflows/update-cask.yml`): it reads the latest release (not a pre-release), and when its version differs from the cask's, downloads the DMG, computes its SHA-256 and pushes the new cask. The workflow is scheduled every hour, but GitHub delays scheduled runs (several hours apart in practice) and disables them after 60 days without activity in the tap, so the schedule is only a fallback: `make release` prints, after the publishing commands, `gh workflow run update-cask.yml -R nicemailer/homebrew-tap` to refresh the cask right after the release, and a command that checks the cask's `sha256` is the one of the image just built. The app itself keeps updating through Sparkle, not Homebrew.
 
 ## Release notes
 

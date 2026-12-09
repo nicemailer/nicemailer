@@ -142,12 +142,17 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
     // bytes too ("zero-copy"); `.to_string()` / `.into_owned()` copy them
     // into owned `String`s that can outlive `raw`.
     let m = message.root();
-    let message_id = m.message_id().map(clean_id);
-    let in_reply_to = m.in_reply_to().and_then(|l| l.first().map(clean_id));
-    let mut references: Vec<String> = m
-        .references()
-        .map(|l| l.iter().map(clean_id).filter(|s| !s.is_empty()).collect())
-        .unwrap_or_default();
+    let message_id = m.message_id().map(clean_id).filter(|s| !s.is_empty());
+    let in_reply_to = m.in_reply_to().and_then(|l| l.first().map(clean_id)).filter(|s| !s.is_empty());
+    let mut references: Vec<String> = Vec::new();
+    if let Some(list) = m.references() {
+        for raw_ref in list.iter() {
+            let id = clean_id(raw_ref);
+            if !id.is_empty() && !references.contains(&id) {
+                references.push(id);
+            }
+        }
+    }
     if let Some(irt) = &in_reply_to
         && !references.contains(irt)
     {
@@ -193,7 +198,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
         converted.text
     };
     let text = m.text_body().next().and_then(|part| match part.kind() {
-        PartKind::Html => part.text().map(|h| from_html(&h)),
+        PartKind::Html => html_part.as_deref().map(&mut from_html).or_else(|| part.text().map(|h| from_html(&h))),
         _ => m.body_text(0).map(|t| {
             let entities = crate::html_text::has_entity(&t);
             match &html_part {
@@ -224,8 +229,9 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
     // otherwise the start of the text.
     let snippet = preview.as_deref().or(text.as_deref()).map(snippet).filter(|s| !s.is_empty());
 
+    let cids = html.as_deref().map(referenced_cids).unwrap_or_default();
     let mut attachments = Vec::new();
-    collect_attachments(m.root_part(), "", true, html.as_deref(), &mut attachments);
+    collect_attachments(m.root_part(), "", true, &cids, &mut attachments);
 
     // The raw values of the list headers: `unsubscribe.rs` reads the URLs
     // in them itself (mail-parser's address reading would drop `mailto:`
@@ -246,7 +252,6 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
         .collect();
     let from_count = m.from().map(|l| l.mailboxes().count()).unwrap_or(0);
     let from = m.from().and_then(|l| l.first()).and_then(|mb| address(mb.address(), mb.name()));
-    let message_id = message_id.filter(|s| !s.is_empty());
     // Rust note: `h.name()` returns a temporary value, so the name is copied
     // (`to_string`) to outlive it; the values borrow the raw bytes.
     let header_fields: Vec<(String, Cow<str>)> =
@@ -263,7 +268,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
         from_count,
         sender_signals,
         message_id,
-        in_reply_to: in_reply_to.filter(|s| !s.is_empty()),
+        in_reply_to,
         references,
         // `decode_leftovers`: encoded words `mail-parser` did not decode
         // because they are glued inside a word (`encoded_words.rs`).
@@ -343,10 +348,11 @@ fn address(addr: Option<&str>, name: Option<&str>) -> Option<ParsedAddress> {
 /// All the mailboxes of an address header, groups flattened, duplicates
 /// removed (keeping the first occurrence).
 fn addresses(list: Option<mail_parser::AddressList<'_>>) -> Vec<ParsedAddress> {
+    let mut seen = std::collections::HashSet::new();
     let mut out: Vec<ParsedAddress> = Vec::new();
     for mb in list.iter().flat_map(|l| l.mailboxes()) {
         if let Some(a) = address(mb.address(), mb.name())
-            && !out.iter().any(|o| o.addr == a.addr)
+            && seen.insert(a.addr.clone())
         {
             out.push(a);
         }
@@ -389,17 +395,122 @@ pub fn snippet(text: &str) -> String {
 ///
 /// `is_root` distinguishes the top-level part, which has no number of its
 /// own when it is a multipart.
+/// Extracts exact `Content-ID` values referenced by `src="cid:..."` attributes
+/// in HTML. Anchoring to `src` attribute boundaries prevents `cid:logo` from
+/// falsely matching `cid:logo2` or plain body text.
+pub(crate) fn referenced_cids(html: &str) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let bytes = html.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(rel) = html[i..].find('<') else { break };
+        i += rel + 1;
+        // Skip comments, declarations, closing tags.
+        if bytes.get(i).is_some_and(|b| matches!(b, b'!' | b'?' | b'/')) {
+            continue;
+        }
+        // Advance past the tag name.
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b':') {
+            i += 1;
+        }
+        // Scan attributes inside the opening tag, respecting quoted values.
+        while i < bytes.len() {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() || bytes[i] == b'>' {
+                i = (i + 1).min(bytes.len());
+                break;
+            }
+            if bytes[i] == b'/' {
+                i += 1;
+                continue;
+            }
+            let name_start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b'=' | b'>' | b'/') {
+                i += 1;
+            }
+            let name = &html[name_start..i];
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() || bytes[i] != b'=' {
+                continue;
+            }
+            i += 1; // '='
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let val = if i < bytes.len() && matches!(bytes[i], b'"' | b'\'') {
+                let q = bytes[i];
+                i += 1;
+                let start = i;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                let v = &html[start..i];
+                if i < bytes.len() {
+                    i += 1;
+                }
+                v
+            } else {
+                let start = i;
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+                    i += 1;
+                }
+                &html[start..i]
+            };
+            if name.eq_ignore_ascii_case("src") {
+                let trimmed = val.trim();
+                if trimmed.as_bytes().get(..4).is_some_and(|p| p.eq_ignore_ascii_case(b"cid:")) {
+                    let raw = trimmed[4..].replace("&amp;", "&");
+                    let decoded = percent_decode_cid(&raw);
+                    if !raw.is_empty() {
+                        out.insert(raw);
+                    }
+                    if !decoded.is_empty() {
+                        out.insert(decoded);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Decodes `%XX` sequences in a `cid:` reference (RFC 2392) into UTF-8.
+fn percent_decode_cid(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && b[i + 1].is_ascii_hexdigit()
+            && b[i + 2].is_ascii_hexdigit()
+            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn collect_attachments(
     part: MessagePart<'_>,
     prefix: &str,
     is_root: bool,
-    html: Option<&str>,
+    cids: &std::collections::HashSet<String>,
     out: &mut Vec<ParsedAttachment>,
 ) {
     if part.is_multipart() {
         for (i, child) in part.children().enumerate() {
             let id = if prefix.is_empty() { format!("{}", i + 1) } else { format!("{prefix}.{}", i + 1) };
-            collect_attachments(child, &id, false, html, out);
+            collect_attachments(child, &id, false, cids, out);
         }
         return;
     }
@@ -422,16 +533,16 @@ fn collect_attachments(
         .unwrap_or_else(|| "application/octet-stream".to_string())
         .to_lowercase();
     let content_id = part.content_id().map(clean_id).filter(|s| !s.is_empty());
-    // A part the HTML shows (`cid:`) is part of the body rather than a file
-    // the user downloads. Marked inline but shown by no HTML, it stays a
-    // file: otherwise nobody would see it.
-    let is_inline = match (&content_id, html) {
-        (Some(cid), Some(h)) => h.contains(&format!("cid:{cid}")),
-        _ => false,
-    };
+    // A part the HTML shows (`src="cid:..."`) is part of the body rather than
+    // a file the user downloads. Marked inline but shown by no HTML, it stays
+    // a file: otherwise nobody would see it.
+    let is_inline = content_id.as_deref().is_some_and(|cid| cids.contains(cid));
     out.push(ParsedAttachment {
         part_id,
-        filename: part.attachment_name().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()),
+        filename: part
+            .attachment_name()
+            .map(|n| crate::encoded_words::decode_leftovers(n.trim()).trim().to_string())
+            .filter(|n| !n.is_empty()),
         mime_type,
         size: part.decoded_len() as i64,
         content_id,
@@ -552,13 +663,21 @@ pub fn sanitize_html(html: &str) -> SanitizedHtml {
                 let css = crate::css::sanitize_declarations(value).css;
                 return (!css.is_empty()).then(|| css.into());
             }
-            if element == "img" && attribute == "src" && crate::remote_images::is_remote(value) {
-                if pixels.contains(value) {
-                    removed_in_filter.fetch_add(1, Ordering::Relaxed);
-                    return None;
+            if element == "img" && attribute == "src" {
+                if crate::remote_images::is_remote(value) {
+                    if pixels.contains(value) {
+                        removed_in_filter.fetch_add(1, Ordering::Relaxed);
+                        return None;
+                    }
+                    flag.store(true, Ordering::Relaxed);
+                    return Some(crate::remote_images::rewrite_source(value).into());
                 }
-                flag.store(true, Ordering::Relaxed);
-                return Some(crate::remote_images::rewrite_source(value).into());
+                // Strict allowlist for non-remote `img[src]`: only inline `cid:`
+                // or embedded `data:image/` payloads (never `ftp:`, `mailto:`, etc.).
+                let trimmed = value.trim().as_bytes();
+                let allowed = trimmed.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(b"cid:"))
+                    || trimmed.get(..11).is_some_and(|p| p.eq_ignore_ascii_case(b"data:image/"));
+                return allowed.then(|| value.into());
             }
             Some(value.into())
         })
@@ -623,12 +742,12 @@ Subject:  Bonjour =?utf-8?Q?=C3=A0_tous?= \r\nDate: Tue, 23 Jun 2020 21:20:56 +0
 
     #[test]
     fn decodes_encoded_words_glued_inside_names_and_subject() {
-        let raw = b"From: Acelin Bert=?ISO-8859-1?B?6A==?=s <A@x.org>\r\n\
-To: Herv=?ISO-8859-1?B?6SA=?=Mainguet <h@x.org>\r\n\
+        let raw = b"From: Albin Merc=?ISO-8859-1?B?6A==?=r <a@example.org>\r\n\
+To: Herv=?ISO-8859-1?B?6SA=?=Lemaire <h@example.org>\r\n\
 Subject: Re: 2=?ISO-8859-1?B?6A==?=me rappel\r\n\r\nbody";
         let p = parse(raw);
-        assert_eq!(p.from.unwrap().name.as_deref(), Some("Acelin Bertès"));
-        assert_eq!(p.to[0].name.as_deref(), Some("Hervé Mainguet"));
+        assert_eq!(p.from.unwrap().name.as_deref(), Some("Albin Mercèr"));
+        assert_eq!(p.to[0].name.as_deref(), Some("Hervé Lemaire"));
         assert_eq!(p.subject, "Re: 2ème rappel");
     }
 
@@ -651,10 +770,9 @@ Subject: Re: 2=?ISO-8859-1?B?6A==?=me rappel\r\n\r\nbody";
 
     #[test]
     fn a_text_part_with_html_markup_gives_way_to_the_html_part() {
-        // The text part of a Swiss Life notice: tags and attribute remains,
-        // no entity.
+        // A notice whose plain-text part keeps raw HTML tags and attribute fragments.
         let raw = b"Subject: s\r\nContent-Type: multipart/alternative; boundary=\"B\"\r\n\r\n\
---B\r\nContent-Type: text/plain; charset=utf-8\r\n\r\ndans votre <em>Espace Client</em>\r\n(https://x.fr)\" target=\"_blank\r\n\
+--B\r\nContent-Type: text/plain; charset=utf-8\r\n\r\ndans votre <em>Espace Client</em>\r\n(https://example.org)\" target=\"_blank\r\n\
 --B\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Cher Monsieur,</p><p>dans votre <em>Espace Client</em></p>\r\n\
 --B--\r\n";
         let text = parse(raw).text.unwrap();
@@ -671,13 +789,13 @@ Subject: Re: 2=?ISO-8859-1?B?6A==?=me rappel\r\n\r\nbody";
 
     #[test]
     fn entities_encoded_twice_are_removed_from_the_text_and_the_html() {
-        // The HTML of a Zoom invitation forwarded by Outlook.
+        // An HTML invitation forwarded by Outlook with double-encoded entities.
         let raw = b"Subject: s\r\nContent-Type: multipart/alternative; boundary=\"B\"\r\n\r\n\
---B\r\nContent-Type: text/plain\r\n\r\nZoom :&nbsp;https://zoom.us/j/1\r\n\
---B\r\nContent-Type: text/html\r\n\r\n<p>Zoom :&amp;nbsp;<a href=\"https://zoom.us/j/1?a=1&amp;b=2\">lien</a></p>\r\n--B--\r\n";
+--B\r\nContent-Type: text/plain\r\n\r\nMeeting :&nbsp;https://meet.example/j/1\r\n\
+--B\r\nContent-Type: text/html\r\n\r\n<p>Meeting :&amp;nbsp;<a href=\"https://meet.example/j/1?a=1&amp;b=2\">lien</a></p>\r\n--B--\r\n";
         let p = parse(raw);
         let text = p.text.unwrap();
-        assert!(text.starts_with("Zoom : lien"), "{text}");
+        assert!(text.starts_with("Meeting : lien"), "{text}");
         let html = p.html.unwrap();
         assert!(!html.contains("&amp;nbsp;") && html.contains("a=1&amp;b=2"), "{html}");
         // A text-only mail, entities encoded twice.
@@ -868,7 +986,7 @@ Content-Transfer-Encoding: base64\r\n\r\n/9j/4AAQ\r\n--C--\r\n";
         assert!(s.html.contains(r#"<p style="color:#09144b;">"#), "{}", s.html);
         assert!(!s.html.contains("fixed") && !s.html.contains("behavior") && !s.html.contains("x.org/a.css"), "{}", s.html);
         // The title of the document is not text of the mail.
-        let titled = sanitize_html("<html><head><title>TTSO du mardi</title></head><body><p>Bonjour</p></body></html>").html;
+        let titled = sanitize_html("<html><head><title>Bulletin du mardi</title></head><body><p>Bonjour</p></body></html>").html;
         assert_eq!(titled, "<p>Bonjour</p>");
         // A CSS background alone does not offer the images display yet:
         // the reader does not load them.

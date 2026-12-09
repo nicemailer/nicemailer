@@ -149,7 +149,10 @@ pub(crate) fn code(c: Code<'_>) -> RespCode {
         // Its Debug form (`Other(CodeOther(b"UNAVAILABLE"))`) was kept
         // until 21 November 2026, which nothing could match.
         Code::Other(o) => RespCode::Other(code_atom(o.inner())),
-        other => RespCode::Other(format!("{other:?}")),
+        // A code imap-codec knows as its own variant (`TryCreate`,
+        // `BadCharset`…): turn its variant name into the upper-case IMAP
+        // atom rather than keeping Rust's Debug formatting (`BadCharset { … }`).
+        other => RespCode::Other(debug_code_atom(&other)),
     }
 }
 
@@ -158,6 +161,15 @@ pub(crate) fn code(c: Code<'_>) -> RespCode {
 fn code_atom(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw);
     text.split_whitespace().next().unwrap_or("").to_ascii_uppercase()
+}
+
+/// Turns a `Code` variant's `Debug` representation (`TryCreate`,
+/// `BadCharset { allowed: … }`) into its upper-case IMAP atom (`TRYCREATE`,
+/// `BADCHARSET`).
+fn debug_code_atom(c: &impl std::fmt::Debug) -> String {
+    let s = format!("{c:?}");
+    let end = s.find(|ch: char| !ch.is_ascii_alphanumeric()).unwrap_or(s.len());
+    s[..end].to_ascii_uppercase()
 }
 
 /// A `UidElement` as a range.
@@ -169,20 +181,29 @@ fn uid_element(e: &imap_codec::imap_types::extensions::uidplus::UidElement) -> (
     }
 }
 
+/// Largest number of UID pairs accepted in one `COPYUID` response.
+const MAX_COPY_UIDS: usize = 1_000_000;
+
 /// The UIDs of `COPYUID` in the order given (not sorted: the order is what
 /// pairs a source with its destination). `3:1` counts down, as RFC 3501
-/// allows ranges in either direction. At most a million: a larger set is
-/// not a real answer.
+/// allows ranges in either direction. At most [`MAX_COPY_UIDS`]: the total
+/// size is checked *before* allocating, so a hostile or broken range such
+/// as `1:4294967295` cannot exhaust memory.
 fn uid_list(ranges: &[(u32, u32)]) -> Vec<u32> {
-    let mut out = Vec::new();
+    let mut total: u64 = 0;
+    for &(a, b) in ranges {
+        let count = u64::from(a.abs_diff(b)) + 1;
+        total = total.saturating_add(count);
+        if total > MAX_COPY_UIDS as u64 {
+            return Vec::new();
+        }
+    }
+    let mut out = Vec::with_capacity(total as usize);
     for &(a, b) in ranges {
         if a <= b {
             out.extend(a..=b);
         } else {
             out.extend((b..=a).rev());
-        }
-        if out.len() > 1_000_000 {
-            return Vec::new();
         }
     }
     out
@@ -241,7 +262,9 @@ fn data(d: Data<'_>) -> Data_ {
 }
 
 fn namespace(n: &CodecNamespace<'_>) -> Namespace {
-    Namespace { prefix: String::from_utf8_lossy(n.prefix.as_ref()).into_owned(), delimiter: n.delimiter.map(|d| d.inner()) }
+    let raw = n.prefix.as_ref();
+    let prefix = super::utf7::decode(raw).unwrap_or_else(|| String::from_utf8_lossy(raw).into_owned());
+    Namespace { prefix, delimiter: n.delimiter.map(|d| d.inner()) }
 }
 
 pub(crate) fn mailbox_name(m: &Mailbox<'_>) -> MailboxName {
@@ -276,26 +299,52 @@ fn fetched(seq: u32, items: Vec<MessageDataItem<'_>>) -> Fetched {
                 let bytes = nstring(data);
                 match section {
                     // BODY[HEADER]
-                    Some(Section::Header(None)) => f.header = Some(bytes),
+                    Some(Section::Header(None)) => f.header = bytes,
                     // BODY[] or BODY[]<origin>
-                    None => f.body = Some(bytes),
+                    None => f.body = bytes,
                     _ => {}
                 }
             }
-            MessageDataItem::Rfc822Header(data) => f.header = Some(nstring(data)),
-            MessageDataItem::Rfc822(data) => f.body = Some(nstring(data)),
+            MessageDataItem::Rfc822Header(data) => f.header = nstring(data),
+            MessageDataItem::Rfc822(data) => f.body = nstring(data),
             _ => {}
         }
     }
     f
 }
 
-/// The bytes of an `nstring`; `NIL` gives no bytes.
-fn nstring(n: NString<'_>) -> Vec<u8> {
+/// The bytes of an `nstring`; `NIL` is `None`, distinct from an empty
+/// string (`""` / `{0}`) which is `Some(Vec::new())`. Telling them apart
+/// lets [`super::Session::fetch_body`] notice a message that became
+/// unavailable (`NIL`) instead of treating it as a normal end of body.
+fn nstring(n: NString<'_>) -> Option<Vec<u8>> {
     match n.0 {
-        Some(IString::Literal(l)) => l.into_inner().into_owned(),
-        Some(IString::Quoted(q)) => q.into_inner().into_owned().into_bytes(),
-        None => Vec::new(),
+        Some(IString::Literal(l)) => Some(l.into_inner().into_owned()),
+        Some(IString::Quoted(q)) => Some(q.into_inner().into_owned().into_bytes()),
+        None => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uid_list_handles_direction_and_refuses_huge_ranges_before_allocating() {
+        assert_eq!(uid_list(&[(1, 3), (7, 5)]), vec![1, 2, 3, 7, 6, 5]);
+        assert_eq!(uid_list(&[(1, u32::MAX)]), Vec::<u32>::new());
+        assert_eq!(uid_list(&[(1, 600_000), (1, 600_000)]), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn debug_code_atom_normalizes_known_variants() {
+        #[derive(Debug)]
+        enum Sample {
+            TryCreate,
+            BadCharset { _allowed: &'static str },
+        }
+        assert_eq!(debug_code_atom(&Sample::TryCreate), "TRYCREATE");
+        assert_eq!(debug_code_atom(&Sample::BadCharset { _allowed: "UTF-8" }), "BADCHARSET");
     }
 }
 

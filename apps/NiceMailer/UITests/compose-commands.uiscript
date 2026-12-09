@@ -9,6 +9,9 @@ appearance light
 # Tooltips after 300 ms, not AppKit's second and a half (Tooltips.swift).
 expect tooltip_delay = 300
 expect folder = Inbox
+# The mail under the cursor open in the reader before `r`: sent sooner,
+# under load, `r` finds no mail to answer.
+expect reader_is_selected = true
 key r
 expect composing = true
 expect editor_ready = true

@@ -1,0 +1,13 @@
+# Settings of folderorder.uiscript: an order of the folders and of the
+# screens of the user (docs/configuration.md, "Folder order"), and a screen
+# renamed. The text sizes the layout is written for (12 pt).
+[ui]
+text_size = 12
+status_bar_text_size = 12
+
+[folder_names]
+history = "Journal"
+
+[folder_order]
+folders = ["todo", "inbox", "|", "everything", "|", "waiting", "work", "archive", "newsletter", "paperwork", "quarantine", "sent", "drafts", "all_mail", "deleted", "junk", "banned"]
+screens = ["history", "|", "files", "contacts", "tags", "groups"]

@@ -161,6 +161,7 @@ pub fn conversation_row(t: &ThreadSummary, folders: &[FolderView], accounts: &[A
     Obj::new()
         .num("id", t.id)
         .str("subject", &t.subject)
+        .opt("private_title", t.custom_subject.clone())
         .str("with", with)
         .str("date", iso(t.date_last_received))
         .num("messages", t.message_count)
@@ -186,6 +187,7 @@ pub fn search_hit(h: &SearchHit) -> Value {
         .val("thread_id", h.thread_id.map(Value::from).unwrap_or(Value::Null))
         .opt("folder", h.folder_role.as_ref().map(role_name))
         .str("subject", &h.subject)
+        .opt("private_title", h.custom_subject.clone())
         .str("from", person(h.from_name.as_deref(), h.from_addr.as_deref()))
         .str("date", iso(h.date_received))
         .str("excerpt", &h.highlight)
@@ -331,8 +333,28 @@ pub fn conversation(t: &ThreadView, quoted: bool, message_chars: usize, response
     Obj::new()
         .num("thread_id", t.id)
         .str("subject", &t.subject)
+        .opt("private_title", t.custom_subject.clone())
         .val("messages", Value::Array(messages))
         .flag("truncated", truncated)
+        // The same exchange in another account (`docs/thread-display.md`,
+        // "Conversation continued in another account"): the agent can read
+        // its beginning with `get_conversation` on that `thread_id`. Left
+        // out when there is none, the usual case.
+        .val("related", Value::Array(t.related.iter().map(related).collect()))
+        .done()
+}
+
+/// A conversation of another account linked to the one read.
+fn related(r: &nm_api::RelatedThread) -> Value {
+    Obj::new()
+        .num("thread_id", r.thread_id)
+        .str("account", &r.account_name)
+        .str("position", role_name(&r.position))
+        .str("subject", &r.subject)
+        .opt("private_title", r.custom_subject.clone())
+        .num("messages", r.message_count)
+        .str("first", iso(r.date_first))
+        .str("last", iso(r.date_last))
         .done()
 }
 
@@ -424,6 +446,7 @@ mod tests {
             links: vec![],
             verification_code: None,
             link: String::new(),
+            from_kind: None,
         }
     }
 
@@ -432,7 +455,35 @@ mod tests {
     }
 
     fn thread(messages: Vec<MessageView>) -> ThreadView {
-        ThreadView { id: 7, subject: "Devis".into(), messages, tags: vec![], correspondent: None, correspondent_groups: vec![], as_of: Position { epoch: "e".into(), seq: 0 } }
+        ThreadView { id: 7, subject: "Devis".into(), custom_subject: None, messages, tags: vec![], correspondent: None, correspondent_groups: vec![], related: vec![], as_of: Position { epoch: "e".into(), seq: 0 } }
+    }
+
+    #[test]
+    fn a_conversation_names_its_part_in_another_account_and_says_nothing_without_one() {
+        let m = message(1, vec![seg("text", "Oui.", 0, false)]);
+        let alone = conversation(&thread(vec![m.clone()]), false, 8_000, 40_000);
+        assert!(alone.get("related").is_none(), "{alone}");
+        let mut t = thread(vec![m]);
+        t.related = vec![nm_api::RelatedThread {
+            thread_id: 12,
+            account_id: 3,
+            account_name: "hey".into(),
+            subject: "La Palme".into(),
+            custom_subject: None,
+            message_count: 9,
+            date_first: 1_773_140_203,
+            date_last: 1_784_821_437,
+            position: nm_api::RelatedPosition::Earlier,
+            message_id: 40,
+            folder_id: 5,
+        }];
+        let c = conversation(&t, false, 8_000, 40_000);
+        let r = &c["related"][0];
+        assert_eq!(r["thread_id"], 12);
+        assert_eq!(r["account"], "hey");
+        assert_eq!(r["position"], "earlier");
+        assert_eq!(r["messages"], 9);
+        assert!(r["first"].as_str().unwrap().starts_with("2026-03-10"), "{r}");
     }
 
     #[test]
@@ -502,7 +553,7 @@ mod tests {
         m.verification_code = Some("123456".into());
         m.link = "nicemailer://m/3f9a0c2b7e41".into();
         m.reply_to = vec![AddressView { addr: "other@b.example".into(), name: Some("Bob".into()) }];
-        m.attachments = vec![AttachmentView { id: 9, filename: Some("devis.pdf".into()), mime_type: "application/pdf".into(), size: 1200, readable: true }];
+        m.attachments = vec![AttachmentView { id: 9, filename: Some("devis.pdf".into()), mime_type: "application/pdf".into(), size: 1200, kind: nm_api::AttachmentKind::Pdf, readable: true, small: false }];
         let msg = conversation(&thread(vec![m]), false, 8_000, 40_000)["messages"][0].clone();
         assert_eq!(msg["authentication"], "fail");
         assert_eq!(msg["unread"], true);

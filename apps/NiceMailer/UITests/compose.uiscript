@@ -5,7 +5,12 @@
 # conversation is filed in Archive, and `z` puts it back. The core of the
 # UI tests sends nothing anywhere (NICEMAILER_FAKE_NETWORK).
 expect folder = Inbox
+# The fake mail's first conversation is a newer exchange; `j` goes down
+# to "La facture de mars", a single mail from Victor.
+key j
 expect composing = false
+# `r` answers the open mail: wait for the reader to show it first.
+expect reader_subject != 
 key r
 expect composing = true
 expect mode = EDT
@@ -21,7 +26,7 @@ snap reply-open
 # Letters are text, not commands: `d` does not archive, `j` does not move.
 type Merci beaucoup, je regarde
 expect compose_text ~ Merci beaucoup, je regarde|
-expect selected = 0
+expect selected = 1
 key ret
 type Acelin
 expect compose_text ~ je regarde\nAcelin|
@@ -61,6 +66,12 @@ expect compose_selection = Merci beaucoup, je regarde\nAceli\n
 snap reply-paragraphs
 key shift-alt-up
 expect compose_selection = Merci beaucoup, je regarde\n
+# ⇧Tab from the text reaches first the line "Filing", whose title alone
+# turns to the accent, then the subject.
+key shift-tab
+expect compose_focus = filing
+expect compose_filing_hint ~ ↩ to change
+snap reply-filing-focused
 # The subject edits as a macOS field: ⌘A, ⌘C ⌘X ⌘V, ⇧⌥→ a word.
 key shift-tab
 expect compose_focus = subject
@@ -151,7 +162,22 @@ expect flash ~ Sending in
 key z
 expect composing = true
 expect compose_after = waiting
-expect compose_after_line ~ After sending: Waiting
+expect compose_filing = Waiting
+# The line "Filing": a click opens its choice in place, without sending;
+# Todo chosen, the line says so. Then ⌥⌘R and `w` bring Waiting back.
+expect compose_from_help ~ Click to send from another address (⌥⌘F)
+expect compose_filing_help ~ (⌥⌘R)
+click compose:filing
+expect choice ~ After sending, file the conversation in
+snap reply-filing
+key t
+expect composing = true
+expect sending_count = 0
+expect compose_filing = Todo
+snap reply-filing-chosen
+key alt-cmd-r
+key w
+expect compose_filing = Waiting
 # ⌘↩ keeps that choice; the delay goes by: sent, filed in Waiting.
 key cmd-ret
 expect composing = false
@@ -165,9 +191,11 @@ snap sent
 key z
 expect flash ~ Undone: filing of the reply
 expect selected_subject ~ La facture de mars
-# The trial option, on the next conversation (back in the Inbox from
+# The option "leave it where it is", on another conversation (back in the Inbox from
 # Todo, so preselected for Todo): sent with ⇧⌘↩ then `s`, it stays in
-# the Inbox.
+# the Inbox. The reply took "La facture de mars" to the top: the
+# conversation is two rows down, under the newer exchange.
+key j
 key j
 expect folder = Inbox
 expect selected_subject ~ Rappel : le déménagement

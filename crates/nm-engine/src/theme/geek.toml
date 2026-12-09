@@ -6,7 +6,6 @@ version = 1
 
 [window]
 bar_type = "status_bar"
-status_bar_position = "top"
 title_bar = "shown"
 block_labels = false
 bar_height = 20

@@ -15,7 +15,7 @@ const SCHEMA_V1: &str = include_str!("fixtures/schema_v1.sql");
 
 /// A version 1 database at `path`, with one account, two folders (Inbox
 /// and Sent), and one thread of two mails across them:
-/// - mail 1, received, Message-ID `abc@x.org`, from "Acelin Bert=?ISO-8859-1?B?6A==?=s" (an
+/// - mail 1, received, Message-ID `abc@x.org`, from "Albin Merc=?ISO-8859-1?B?6A==?=r" (an
 ///   encoded word glued inside a word), subject "2=?ISO-8859-1?B?6A==?=me
 ///   rappel", modified at 500;
 /// - mail 2, sent later, without Message-ID nor raw file, to an address
@@ -27,26 +27,26 @@ fn version_1(path: &Path) {
     conn.execute_batch(SCHEMA_V1).unwrap();
     conn.execute_batch(
         "INSERT INTO account (id, config_key, kind, address, created_by, modified_by)
-              VALUES (1, 'perso', 'archive', 'me@x.org', 'cli', 'cli');
+              VALUES (1, 'perso', 'archive', 'me@example.org', 'cli', 'cli');
          INSERT INTO folder (id, account_id, path, role, created_by, modified_by) VALUES
               (1, 1, 'Inbox', 'inbox', 'core', 'core'), (2, 1, 'Sent', 'sent', 'core', 'core');
          INSERT INTO address (id, addr, name, created_by, modified_by) VALUES
-              (1, 'acelin@x.org', NULL, 'core', 'core'),
-              (2, 'bob@x.org', '', 'core', 'core'),
-              (3, 'carol@x.org', 'Am=?ISO-8859-1?B?6Q==?=lie', 'core', 'core');
+              (1, 'albin@example.org', NULL, 'core', 'core'),
+              (2, 'bob@example.org', '', 'core', 'core'),
+              (3, 'carol@example.org', 'Am=?ISO-8859-1?B?6Q==?=lie', 'core', 'core');
          INSERT INTO thread (id, account_id, subject, date_last_received, message_count, unread_count)
               VALUES (1, 1, '2=?ISO-8859-1?B?6A==?=me rappel', 200, 2, 1);
          INSERT INTO message (id, account_id, folder_id, thread_id, message_id_hdr, subject, from_address_id, from_name, from_addr,
                               date_received, is_seen, date_modified, created_by, modified_by) VALUES
-              (1, 1, 1, 1, 'abc@x.org', '2=?ISO-8859-1?B?6A==?=me rappel', 1, 'Acelin Bert=?ISO-8859-1?B?6A==?=s', 'acelin@x.org',
+              (1, 1, 1, 1, 'abc@x.org', '2=?ISO-8859-1?B?6A==?=me rappel', 1, 'Albin Merc=?ISO-8859-1?B?6A==?=r', 'albin@example.org',
                100, 0, 500, 'core', 'core'),
-              (2, 1, 2, 1, NULL, 'Re: 2ème rappel', NULL, 'Me', 'me@x.org', 200, 1, 900, 'core', 'core');
+              (2, 1, 2, 1, NULL, 'Re: 2ème rappel', NULL, 'Me', 'me@example.org', 200, 1, 900, 'core', 'core');
          INSERT INTO message_address (message_id, role, position, address_id) VALUES (2, 'to', 0, 2);
          INSERT INTO thread_folder (thread_id, folder_id, date_last_received, date_last_modified, message_count, unread_count)
               VALUES (1, 1, 100, 500, 1, 1), (1, 2, 200, 900, 1, 0);
          INSERT INTO message_fts (rowid, subject, sender, recipients, body) VALUES
-              (1, '2=?ISO-8859-1?B?6A==?=me rappel', 'Acelin Bert=?ISO-8859-1?B?6A==?=s acelin@x.org', 'Me me@x.org', 'Bonjour'),
-              (2, 'Re: 2ème rappel', 'Me me@x.org', 'Herv=?ISO-8859-1?B?6SA=?=Mainguet bob@x.org', 'Merci');",
+              (1, '2=?ISO-8859-1?B?6A==?=me rappel', 'Albin Merc=?ISO-8859-1?B?6A==?=r albin@example.org', 'Me me@example.org', 'Bonjour'),
+              (2, 'Re: 2ème rappel', 'Me me@example.org', 'Henri=?ISO-8859-1?B?6SA=?=Lemaire bob@example.org', 'Merci');",
     )
     .unwrap();
 }
@@ -124,19 +124,19 @@ fn migration_repairs_names_and_subjects_and_fills_thread_dates() {
     assert_eq!(int("SELECT position FROM account WHERE id = 1"), 1);
     assert_eq!(int("SELECT count(*) FROM account WHERE disabled_at IS NOT NULL"), 0);
     // Encoded words glued inside words are decoded everywhere.
-    assert_eq!(text("SELECT from_name FROM message WHERE id = 1").as_deref(), Some("Acelin Bertès"));
+    assert_eq!(text("SELECT from_name FROM message WHERE id = 1").as_deref(), Some("Albin Mercèr"));
     assert_eq!(text("SELECT subject FROM message WHERE id = 1").as_deref(), Some("2ème rappel"));
     assert_eq!(text("SELECT subject FROM thread WHERE id = 1").as_deref(), Some("2ème rappel"));
     assert_eq!(text("SELECT name FROM address WHERE id = 3").as_deref(), Some("Amélie"));
-    assert_eq!(text("SELECT sender FROM message_fts WHERE rowid = 1").as_deref(), Some("Acelin Bertès acelin@x.org"));
+    assert_eq!(text("SELECT sender FROM message_fts WHERE rowid = 1").as_deref(), Some("Albin Mercèr albin@example.org"));
     assert_eq!(text("SELECT subject FROM message_fts WHERE rowid = 1").as_deref(), Some("2ème rappel"));
-    assert_eq!(text("SELECT recipients FROM message_fts WHERE rowid = 2").as_deref(), Some("Hervé Mainguet bob@x.org"));
+    assert_eq!(text("SELECT recipients FROM message_fts WHERE rowid = 2").as_deref(), Some("Henrié Lemaire bob@example.org"));
     // The search index finds the decoded words.
-    assert_eq!(int("SELECT count(*) FROM message_fts WHERE message_fts MATCH 'bertes'"), 1);
-    assert_eq!(int("SELECT count(*) FROM message_fts WHERE message_fts MATCH 'mainguet'"), 1);
+    assert_eq!(int("SELECT count(*) FROM message_fts WHERE message_fts MATCH 'mercer'"), 1);
+    assert_eq!(int("SELECT count(*) FROM message_fts WHERE message_fts MATCH 'lemaire'"), 1);
     // An address without a name gets the one of the mail it sent; one that
     // never sent a mail with a name keeps none.
-    assert_eq!(text("SELECT name FROM address WHERE id = 1").as_deref(), Some("Acelin Bertès"));
+    assert_eq!(text("SELECT name FROM address WHERE id = 1").as_deref(), Some("Albin Mercèr"));
     assert_eq!(text("SELECT modified_by FROM address WHERE id = 1").as_deref(), Some("core"));
     assert_eq!(text("SELECT name FROM address WHERE id = 2").as_deref(), Some(""));
     // The thread's last modification spans its folders.
@@ -145,7 +145,7 @@ fn migration_repairs_names_and_subjects_and_fills_thread_dates() {
     // Opening it again (now at version 2) changes nothing.
     let store = Store::open(&path).unwrap();
     let name: String = store.conn().query_row("SELECT from_name FROM message WHERE id = 1", [], |r| r.get(0)).unwrap();
-    assert_eq!(name, "Acelin Bertès");
+    assert_eq!(name, "Albin Mercèr");
 }
 
 #[test]
@@ -177,8 +177,8 @@ fn a_migrated_database_lists_everything() {
     // Version 10: the search index was moved to the body file as it was
     // (its shadow tables copied), and answers there.
     assert!(nm_store::body_path(&path).exists());
-    assert_eq!(store.search("mainguet", 10).unwrap().len(), 1);
-    assert_eq!(store.search("bertes", 10).unwrap().len(), 1);
+    assert_eq!(store.search("lemaire", 10).unwrap().len(), 1);
+    assert_eq!(store.search("mercer", 10).unwrap().len(), 1);
     store.conn().execute_batch("INSERT INTO message_fts (message_fts, rank) VALUES ('integrity-check', 1);").unwrap();
     let main_tables: i64 = store
         .conn()
@@ -186,7 +186,7 @@ fn a_migrated_database_lists_everything() {
         .unwrap();
     assert_eq!(main_tables, 0);
     // The From filter goes through the address, whose name was filled in.
-    let from = nm_api::ThreadFilter { from: vec!["bertès".into()], ..Default::default() };
+    let from = nm_api::ThreadFilter { from: vec!["mercèr".into()], ..Default::default() };
     let (items, _) = store.list_everything(None, None, 10, nm_api::ThreadSort::Received, &from, &[]).unwrap();
     assert_eq!(items.len(), 1);
     // Version 15: the link key of mail 1, from its Message-ID (the start of
@@ -255,6 +255,83 @@ fn version_5_keeps_the_drafts_and_accepts_stay() {
     assert_eq!(integrity, "ok");
 }
 
+/// Version 24 makes `draft.id` `AUTOINCREMENT`: the drafts keep their ids
+/// and attachments, and a new draft takes an id above every one a draft
+/// had, here or in an action of the spool that still names it. Before, the
+/// next id was the largest one present plus one: the id of the latest
+/// draft that left came back.
+#[test]
+fn version_24_never_gives_a_draft_id_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    version_1(&path);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO draft (id, account_id, from_addr, message_id_hdr, created_by, modified_by)
+                  VALUES (3, 1, 'me@example.org', 'd3@example.org', 'app', 'app'),
+                         (5, 1, 'me@example.org', 'd5@example.org', 'app', 'app');
+             INSERT INTO outgoing_blob (hash, size) VALUES (x'00', 4);
+             INSERT INTO draft_attachment (id, draft_id, hash, filename, mime_type, position)
+                  VALUES (1, 5, x'00', 'a.pdf', 'application/pdf', 0);
+             -- Draft 9 was sent and its row is gone; the removal of its copy
+             -- from the server still names it.
+             INSERT INTO pending_action (account_id, kind, payload, state, created_by)
+                  VALUES (1, 'delete', '{\"draft_id\":9,\"folder_id\":2,\"message_id_hdr\":\"d9@example.org\"}', 'running', 'app');",
+        )
+        .unwrap();
+    let store = Store::open(&path).unwrap();
+    let conn = store.conn();
+    let int = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let sql: String = conn.query_row("SELECT sql FROM sqlite_master WHERE name = 'draft'", [], |r| r.get(0)).unwrap();
+    assert!(sql.contains("AUTOINCREMENT"), "{sql}");
+    let ids: String = conn.query_row("SELECT group_concat(id, ',') FROM (SELECT id FROM draft ORDER BY id)", [], |r| r.get(0)).unwrap();
+    assert_eq!(ids, "3,5");
+    assert_eq!(int("SELECT count(*) FROM draft_attachment WHERE draft_id = 5"), 1);
+    // Above the 9 of the action, not the 5 of the table.
+    let insert = |hdr: &str| -> i64 {
+        conn.execute(
+            "INSERT INTO draft (account_id, from_addr, message_id_hdr, created_by, modified_by) VALUES (1, 'me@example.org', ?1, 'app', 'app')",
+            [hdr],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    };
+    assert_eq!(insert("d10@example.org"), 10);
+    // The latest draft leaves: its id does not come back.
+    conn.execute("DELETE FROM draft WHERE id = 10", []).unwrap();
+    assert_eq!(insert("d11@example.org"), 11);
+    // The attachments still follow their draft.
+    conn.execute("DELETE FROM draft WHERE id = 5", []).unwrap();
+    assert_eq!(int("SELECT count(*) FROM draft_attachment"), 0);
+}
+
+/// A database created at the latest version never gives a draft id twice
+/// either: `schema.sql` creates `draft` with `AUTOINCREMENT`.
+#[test]
+fn a_new_database_never_gives_a_draft_id_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new.db");
+    let store = Store::open(&path).unwrap();
+    let conn = store.conn();
+    conn.execute_batch(
+        "INSERT INTO account (id, config_key, kind, address, created_by, modified_by)
+              VALUES (1, 'perso', 'archive', 'me@example.org', 'cli', 'cli');",
+    )
+    .unwrap();
+    let insert = |hdr: &str| -> i64 {
+        conn.execute(
+            "INSERT INTO draft (account_id, from_addr, message_id_hdr, created_by, modified_by) VALUES (1, 'me@example.org', ?1, 'app', 'app')",
+            [hdr],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    };
+    let first = insert("a@example.org");
+    conn.execute("DELETE FROM draft WHERE id = ?1", [first]).unwrap();
+    assert_ne!(insert("b@example.org"), first);
+}
+
 /// A migration that fails halfway (`mise-a-jour.md`, section 7): a version
 /// 1 database that already holds a table `ai_run`, which version 13
 /// creates. Versions 2 to 12 are committed, then 13 fails: without the
@@ -274,7 +351,7 @@ fn a_migration_failing_halfway_puts_the_database_back() {
         matches!(&error, nm_store::upgrade::MigrationError::Migration { restored: Ok(()), .. }),
         "{error}"
     );
-    assert!(error.to_string().contains("remise dans son état"), "{error}");
+    assert!(error.to_string().contains("restored to its pre-upgrade state"), "{error}");
     // Each step committed was announced, up to the one before the failure:
     // versions 2 to 12. The bound is the failing version 13, not
     // `SCHEMA_VERSION`, which grows with each new migration after it.
@@ -285,7 +362,7 @@ fn a_migration_failing_halfway_puts_the_database_back() {
     // A name version 2 would have decoded is still encoded: the data is
     // the one of version 1.
     let from: String = conn.query_row("SELECT from_name FROM message WHERE id = 1", [], |r| r.get(0)).unwrap();
-    assert_eq!(from, "Acelin Bert=?ISO-8859-1?B?6A==?=s");
+    assert_eq!(from, "Albin Merc=?ISO-8859-1?B?6A==?=r");
     let left: Vec<String> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -311,5 +388,151 @@ fn a_successful_migration_keeps_its_backup_until_the_next_one() {
         Connection::open(&backup).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(version, 1);
     let version: i64 = Connection::open(&db).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+}
+
+/// Version 21 computes the categories again: a `.docx` sent as
+/// `application/octet-stream` was a plain file, which the Type… filter of
+/// the Files screen did not find; an HTML file was code. A category that
+/// stays is not written again.
+#[test]
+fn version_21_computes_the_categories_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v20.db");
+    version_1(&path);
+    drop(Store::open(&path).unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        // As version 20 left them.
+        conn.execute_batch(
+            "INSERT INTO attachment (id, message_id, part_id, filename, mime_type, size, kind, name_norm) VALUES
+                 (1, 1, '2', 'rapport.docx', 'application/octet-stream', 10, 'file', 'rapport.docx'),
+                 (2, 1, '3', 'photo.heic', 'application/octet-stream', 20, 'file', 'photo.heic'),
+                 (3, 1, '4', 'recu.html', 'text/html', 30, 'code', 'recu.html'),
+                 (4, 1, '5', 'devis.pdf', 'application/pdf', 40, 'pdf', 'devis.pdf'),
+                 (5, 1, '6', 'data.bin', 'application/octet-stream', 50, 'file', 'data.bin');
+             ALTER TABLE account DROP COLUMN correspondents_accepted;
+             PRAGMA user_version = 20;",
+        )
+        .unwrap();
+    }
+    drop(Store::open(&path).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    let kinds: Vec<String> = conn
+        .prepare("SELECT kind FROM attachment ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(kinds, ["text", "image", "text", "pdf", "file"]);
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+}
+
+/// Version 18 folds again the names of files whose accents are decomposed
+/// (NFD): version 17 had stored them with the combining accent, which the
+/// `/` filter of the Files screen could not find.
+#[test]
+fn version_18_folds_again_the_decomposed_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v17.db");
+    // A mailbox brought to the latest version, then put back to version
+    // 17 with the folded names that version stored.
+    version_1(&path);
+    drop(Store::open(&path).unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        // As version 17 left them: the decomposed name kept its combining
+        // accent once folded; a precomposed one was right already.
+        conn.execute(
+            "INSERT INTO attachment (id, message_id, part_id, filename, mime_type, size, kind, name_norm)
+             VALUES (1, 1, '2', ?1, 'application/pdf', 10, 'pdf', ?2),
+                    (2, 1, '3', 'Dévis.pdf', 'application/pdf', 20, 'pdf', 'devis.pdf')",
+            ["PV sign\u{65}\u{301}.pdf", "pv sign\u{65}\u{301}.pdf"],
+        )
+        .unwrap();
+        // What versions 19, 20 and 22 added goes too: the database is version
+        // 17's.
+        conn.execute_batch(
+            "DROP TABLE own_address; ALTER TABLE thread DROP COLUMN last_is_mine;
+             DROP INDEX idx_thread_custom_subject;
+             ALTER TABLE thread DROP COLUMN custom_subject_norm; ALTER TABLE thread DROP COLUMN custom_subject;
+             ALTER TABLE account DROP COLUMN correspondents_accepted;
+             PRAGMA user_version = 17;",
+        )
+        .unwrap();
+    }
+    drop(Store::open(&path).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    let norms: Vec<String> = conn
+        .prepare("SELECT name_norm FROM attachment ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(norms, ["pv signe.pdf", "devis.pdf"]);
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+}
+
+/// Version 22 adds `account.correspondents_accepted` (default 0) so Settings
+/// only offers the one-time correspondents action when it has not run yet.
+#[test]
+fn version_22_adds_correspondents_accepted_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v21.db");
+    version_1(&path);
+    drop(Store::open(&path).unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE account DROP COLUMN correspondents_accepted;
+             PRAGMA user_version = 21;",
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let rows = store.list_account_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].correspondents_accepted, "existing accounts start at 0");
+    let version: i64 = store.conn().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+}
+
+/// Version 23 turns `message_keyword.keyword` into `COLLATE NOCASE` (merging
+/// case-differing duplicates) and adds the four performance indexes.
+#[test]
+fn version_23_deduplicates_case_differing_keywords() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v22.db");
+    version_1(&path);
+    drop(Store::open(&path).unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        // Recreate v22's BINARY `message_keyword` with case-differing duplicates.
+        conn.execute_batch(
+            "DROP TABLE message_keyword;
+             CREATE TABLE message_keyword (
+                 message_id INTEGER NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+                 keyword    TEXT NOT NULL,
+                 PRIMARY KEY (message_id, keyword)
+             ) STRICT, WITHOUT ROWID;
+             CREATE INDEX idx_message_keyword_kw ON message_keyword (keyword, message_id);
+             INSERT INTO message_keyword (message_id, keyword) VALUES (1, 'Equipe'), (1, 'equipe');
+             PRAGMA user_version = 22;",
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let count: i64 = store.conn().query_row("SELECT count(*) FROM message_keyword WHERE message_id = 1", [], |r| r.get(0)).unwrap();
+    assert_eq!(count, 1);
+    let matched: i64 = store
+        .conn()
+        .query_row("SELECT count(*) FROM message_keyword WHERE keyword = 'EQUIPE'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(matched, 1);
+    let version: i64 = store.conn().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(version, SCHEMA_VERSION);
 }

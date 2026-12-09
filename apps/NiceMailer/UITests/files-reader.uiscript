@@ -1,0 +1,56 @@
+# The Files screen in three columns (`fichiers.md`, section 8): the reading
+# column shows the message that carries the file of the row under the
+# cursor, unfolded, without marking it read; the preview follows the
+# cursor after 150 ms without a move.
+key v
+key 3
+expect columns = 3
+key ;
+key F
+expect screen = files
+expect files_count > 0
+# The first row: the reader shows its message, after the anti-bounce pause.
+wait 400
+expect files_preview ~ déménagement
+expect reader_text ~ au sujet de le déménagement
+snap files-reader
+# The next row's file came with another mail: the reader follows. Checked
+# on the subject shown, not only on a preview being there (a regression:
+# the reader stayed on the first mail).
+key j
+expect files_index = 1
+expect files_preview ~ planning
+expect reader_text !~ au sujet de le déménagement
+expect files_preview_message !=
+key k
+expect files_preview ~ déménagement
+expect reader_text ~ au sujet de le déménagement
+key j
+# Moving fast sends one `get_thread` only, for the row the cursor rests on.
+key ctrl-d
+wait 400
+expect files_preview ~ :
+snap files-reader-moved
+# The separator between the list and the reader can be dragged; the Files
+# list keeps its own width, apart from the mail list's.
+# Two thirds for the list by default, a third for the mail.
+expect files_list_fraction = 0.67
+drag split:files -400
+expect files_list_fraction < 0.50
+expect files_fits = true
+snap files-reader-narrower
+# Dragged far to the left, the list keeps the width its columns need.
+drag split:files -2000
+expect files_list_fraction < 0.30
+expect files_fits = true
+# Far to the right, the reader keeps its own minimum.
+drag split:files 3000
+expect files_list_fraction > 0.75
+snap files-reader-wider
+# v r puts the standard width back.
+key v
+key r
+expect files_list_fraction = 0.67
+key esc
+key esc
+expect screen = mail

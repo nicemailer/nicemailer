@@ -1,8 +1,8 @@
 //! `nicemailer ai …`: the AI assistance from the terminal
 //! (`specifications/ia.md`, section 12). The CLI is the test bench of the
 //! contract: everything here goes through the same commands as the app,
-//! except `prompts export` and `prompts check`, which work on the files
-//! directly, like `config check`.
+//! except `prompts export`, `prompts examples` and `prompts check`, which
+//! work on the files directly, like `config check`.
 
 use std::path::{Path, PathBuf};
 
@@ -19,10 +19,33 @@ pub enum AiAction {
     /// Whether the AI is on, the provider and model, and whether a run can
     /// start; the problems of your prompt files.
     Status {
-        /// Also ask the claude binary its version and your subscription
-        /// (no call to the model).
+        /// Also test the active provider (no call to a model): Claude Code's
+        /// version and subscription, an API's key and chosen models, or
+        /// Ollama's version and installed models.
         #[arg(long)]
         check: bool,
+    },
+    /// Choose the AI provider in use, and how it is reached.
+    Provider {
+        #[command(subcommand)]
+        action: ProviderAction,
+    },
+    /// Choose the model of each level, for a provider.
+    Model {
+        #[command(subcommand)]
+        action: ModelAction,
+    },
+    /// The models a provider offers, asked to it when it can be (an API
+    /// whose key is saved); the one of each level marked.
+    Models {
+        /// claude, openai, gemini, mistral, ollama or openai-compatible; by
+        /// default, the one in use.
+        provider: Option<String>,
+    },
+    /// The API key of a provider, kept in the Keychain by the core.
+    Key {
+        #[command(subcommand)]
+        action: KeyAction,
     },
     /// The prompts in use, built-in or yours.
     Prompts {
@@ -52,6 +75,68 @@ pub enum AiAction {
         /// take, from 1.
         #[arg(long)]
         choice: Option<usize>,
+    },
+}
+
+/// `nicemailer ai provider …`.
+#[derive(Subcommand)]
+pub enum ProviderAction {
+    /// Make a provider the one in use: claude, openai (ChatGPT), gemini,
+    /// mistral, ollama or openai-compatible. Its settings are kept, and so
+    /// are the other providers'. Written in config.toml.
+    Set {
+        /// claude, openai, gemini, mistral, ollama or openai-compatible.
+        provider: String,
+        /// claude, openai, gemini: cli (your subscription, through the
+        /// provider's own command-line tool) or api (an API key).
+        #[arg(long)]
+        access: Option<String>,
+        /// With --access cli: the path of the provider's binary; "" to
+        /// search it again.
+        #[arg(long)]
+        path: Option<String>,
+        /// ollama, openai-compatible: the server's address; "" for the
+        /// default.
+        #[arg(long)]
+        url: Option<String>,
+        /// openai-compatible: the name shown for the server; "" for none.
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+/// `nicemailer ai key …`.
+#[derive(Subcommand)]
+pub enum KeyAction {
+    /// Save the API key of a provider in the Keychain, read without echo
+    /// (or from a pipe), never as an argument: it would stay in the shell's
+    /// history and be visible to the other processes. The key is never
+    /// shown again, only its last four characters.
+    Set {
+        /// claude, openai, gemini, mistral or openai-compatible.
+        provider: String,
+    },
+    /// Remove the API key of a provider from the Keychain.
+    Remove {
+        /// claude, openai, gemini, mistral or openai-compatible.
+        provider: String,
+    },
+}
+
+/// `nicemailer ai model …`.
+#[derive(Subcommand)]
+pub enum ModelAction {
+    /// Give a level its model: fast (quick and cheap, to sort the
+    /// Quarantine), default, or high (the most capable). `nicemailer ai status` shows the models.
+    Set {
+        /// fast, default or high.
+        level: String,
+        /// The model's id (claude-sonnet-5-5, qwen3:14b…); "" for the
+        /// provider's default.
+        model: String,
+        /// The provider; by default, the one in use.
+        #[arg(long)]
+        provider: Option<String>,
     },
 }
 
@@ -88,6 +173,15 @@ pub enum PromptsAction {
         #[arg(long)]
         dir: Option<PathBuf>,
     },
+    /// Write the example prompts in your prompts folder (accept or decline
+    /// what a mail asks for), commented key by key, to adopt them and make
+    /// others. An existing file is never overwritten.
+    Examples {
+        /// The folder to write to; by default the prompts folder next to
+        /// config.toml.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
     /// Check your prompt files without the core: each problem with its file
     /// and line. Exits with status 1 if a file is refused.
     Check {
@@ -111,6 +205,63 @@ pub fn run(data_dir: &Path, action: AiAction) -> anyhow::Result<()> {
             print!("{}", status_text(&s));
             Ok(())
         }
+        AiAction::Provider { action: ProviderAction::Set { provider, access, path, url, name } } => {
+            let mut changes = vec![json!({"key": "provider", "value": provider})];
+            for (key, value) in [("access", access), ("path", path), ("url", url), ("name", name)] {
+                if let Some(v) = value {
+                    changes.push(json!({"key": format!("{provider}.{key}"), "value": empty_is_default(v)}));
+                }
+            }
+            let mut c = connect(data_dir)?;
+            let s = c.call(method::CONFIG_SET_AI, json!({ "changes": changes }))?;
+            print!("{}", status_text(&s));
+            Ok(())
+        }
+        AiAction::Models { provider } => {
+            let mut c = connect(data_dir)?;
+            let status = c.call(method::AI_STATUS, json!({}))?;
+            let provider = provider.unwrap_or_else(|| status["provider"].as_str().unwrap_or_default().to_string());
+            let models = c.call(method::AI_MODELS, json!({ "provider": provider }))?;
+            print!("{}", models_text(&models, &status, &provider));
+            Ok(())
+        }
+        AiAction::Key { action: KeyAction::Set { provider } } => {
+            // Validate the provider and reach the core before prompting for a secret.
+            if !nm_engine::config::AiProvider::parse(&provider).is_some_and(|p| p.takes_key()) {
+                bail!("{provider} is not an AI provider that takes an API key");
+            }
+            let mut c = connect(data_dir)?;
+            let key = crate::read_secret(&format!("API key for {provider}: "), "empty API key")?;
+            let s = c.call(method::SET_AI_KEY, json!({ "provider": provider, "key": key }))?;
+            println!("{}", key_text(&s, &provider));
+            // Per `specifications/ia.md` section 12, test immediately when
+            // saving the key of the active provider.
+            if s["provider"].as_str() == Some(provider.as_str()) {
+                let checked = c.call(method::AI_STATUS, json!({ "check": true }))?;
+                print!("{}", status_text(&checked));
+            }
+            Ok(())
+        }
+        AiAction::Key { action: KeyAction::Remove { provider } } => {
+            let mut c = connect(data_dir)?;
+            let s = c.call(method::SET_AI_KEY, json!({ "provider": provider, "key": null }))?;
+            println!("{}", key_text(&s, &provider));
+            Ok(())
+        }
+        AiAction::Model { action: ModelAction::Set { level, model, provider } } => {
+            if !matches!(level.as_str(), "fast" | "default" | "high") {
+                bail!("the level is fast, default or high, not {level:?}");
+            }
+            let mut c = connect(data_dir)?;
+            let provider = match provider {
+                Some(p) => p,
+                None => c.call(method::AI_STATUS, json!({}))?["provider"].as_str().unwrap_or_default().to_string(),
+            };
+            let change = json!({"key": format!("{provider}.models.{level}"), "value": empty_is_default(model)});
+            let s = c.call(method::CONFIG_SET_AI, json!({ "changes": [change] }))?;
+            print!("{}", status_text(&s));
+            Ok(())
+        }
         AiAction::Prompts { action: PromptsAction::List { screen, folder, lang, new_mail } } => {
             let mut c = connect(data_dir)?;
             // Without --new-mail, every prompt (`reply` absent).
@@ -123,6 +274,13 @@ pub fn run(data_dir: &Path, action: AiAction) -> anyhow::Result<()> {
             let dir = dir.unwrap_or_else(prompts_dir);
             for line in export(&dir, &ids)? {
                 println!("{line}");
+            }
+            Ok(())
+        }
+        AiAction::Prompts { action: PromptsAction::Examples { dir } } => {
+            let dir = dir.unwrap_or_else(prompts_dir);
+            for (path, written) in nm_ai::catalog::write_new(&dir, nm_ai::catalog::EXAMPLES).with_context(|| format!("{}", dir.display()))? {
+                println!("{}: {}", path.display(), if written { "written" } else { "already there, kept" });
             }
             Ok(())
         }
@@ -148,18 +306,73 @@ pub fn run(data_dir: &Path, action: AiAction) -> anyhow::Result<()> {
     }
 }
 
+/// What `ai models` prints: one model per line, its name, and the level it
+/// is chosen for.
+fn models_text(m: &Value, status: &Value, provider: &str) -> String {
+    let chosen = status["providers"].as_array().into_iter().flatten().find(|p| p["id"] == provider).map(|p| p["models"].clone()).unwrap_or_default();
+    let mut out = String::new();
+    if m["defaults"] == true {
+        out.push_str(&format!("{provider} could not be asked: its models by default.\n"));
+    }
+    for model in m["models"].as_array().into_iter().flatten() {
+        let id = model["id"].as_str().unwrap_or("");
+        let levels: Vec<&str> = ["fast", "default", "high"].into_iter().filter(|l| chosen[*l].as_str() == Some(id)).collect();
+        let name = model["name"].as_str().map(|n| format!("  {n}")).unwrap_or_default();
+        let mark = if levels.is_empty() { String::new() } else { format!("  ← {}", levels.join(", ")) };
+        out.push_str(&format!("{id}{name}{mark}\n"));
+    }
+    out
+}
+
+/// What `ai key` prints once done: whether a key is saved for `provider`,
+/// and its last four characters.
+fn key_text(s: &Value, provider: &str) -> String {
+    let p = s["providers"].as_array().into_iter().flatten().find(|p| p["id"] == provider);
+    match p {
+        Some(p) if p["key_saved"] == true => match p["key_hint"].as_str() {
+            Some(h) => format!("The key of {provider} is saved (…{h})."),
+            None => format!("The key of {provider} is saved."),
+        },
+        _ => format!("{provider} has no key saved."),
+    }
+}
+
+/// `""` given for a setting means "back to the default": `null` for
+/// `config_set_ai`, which then removes the key from the file.
+fn empty_is_default(v: String) -> Value {
+    if v.trim().is_empty() { Value::Null } else { Value::String(v) }
+}
+
+/// What `ai status` prints: the switch, the provider and its access, the
+/// models, whether a run can start, then the warnings and the problems of
+/// the prompt files.
 fn status_text(s: &Value) -> String {
     let mut out = String::new();
     let on = if s["enabled"] == true { "on" } else { "off" };
-    out.push_str(&format!("AI: {on}, provider {}, model {}\n", s["provider"].as_str().unwrap_or(""), s["model"].as_str().unwrap_or("")));
+    let provider = s["provider"].as_str().unwrap_or("");
+    let access = match s["access"].as_str() {
+        Some("cli") => ", by your subscription",
+        Some("api") => ", by an API key",
+        _ => "",
+    };
+    out.push_str(&format!("AI: {on}, provider {provider}{access} ({})\n", s["route"].as_str().unwrap_or("")));
+    let model = |level: &str| s["models"][level].as_str().unwrap_or("none chosen").to_string();
+    out.push_str(&format!("Models: fast {}, default {}, high {}\n", model("fast"), model("default"), model("high")));
     if let Some(v) = s["version"].as_str() {
-        let sub = s["subscription"].as_str().unwrap_or("no subscription named");
-        out.push_str(&format!("claude {v}, {sub}\n"));
+        if s["route"].as_str() == Some("claude-code") {
+            let sub = s["subscription"].as_str().unwrap_or("no subscription named");
+            out.push_str(&format!("claude {v}, {sub}\n"));
+        } else {
+            out.push_str(&format!("{v}\n"));
+        }
     }
     match (s["ready"] == true, s["reason"].as_str()) {
         (true, _) => out.push_str("Ready.\n"),
         (false, Some(r)) => out.push_str(&format!("Not ready: {r}\n")),
         (false, None) => out.push_str("Not ready.\n"),
+    }
+    for w in s["warnings"].as_array().into_iter().flatten() {
+        out.push_str(&format!("warning: {}\n", w.as_str().unwrap_or("")));
     }
     for p in s["prompt_problems"].as_array().into_iter().flatten() {
         out.push_str(&format!("prompt refused: {}\n", p.as_str().unwrap_or("")));
@@ -250,7 +463,7 @@ fn proposal_text(p: &Value) -> String {
             }
             out
         }
-        Some("subjects") => p["items"]
+        Some("subjects") | Some("choices") => p["items"]
             .as_array()
             .into_iter()
             .flatten()
@@ -339,6 +552,7 @@ fn start_and_follow(
     }
     let choice = match (proposal["kind"].as_str(), choice) {
         (Some("subjects"), None) => bail!("choose a subject with --choice N"),
+        (Some("choices"), None) => bail!("choose a proposal with --choice N"),
         (_, Some(0)) => bail!("--choice counts from 1"),
         (_, c) => c.map(|n| n - 1),
     };
@@ -360,6 +574,7 @@ mod tests {
         assert_eq!(proposal_text(&p), "[-teh -]{+The +}text\n\n---\nYes.\n");
         assert_eq!(proposal_text(&json!({"kind": "replace", "unchanged": true})), "No change proposed.\n");
         assert_eq!(proposal_text(&json!({"kind": "subjects", "items": ["A", "B"]})), "1. A\n2. B\n");
+        assert_eq!(proposal_text(&json!({"kind": "choices", "items": ["Yes, glad to.", "Count me in."], "then": "insert"})), "1. Yes, glad to.\n2. Count me in.\n");
     }
 
     #[test]
@@ -386,12 +601,42 @@ mod tests {
 
     #[test]
     fn status_and_prompts_read_well() {
-        let s = json!({"enabled": true, "provider": "claude-code", "model": "claude-sonnet-5-5", "ready": true,
-                       "version": "2.1.325", "subscription": "Claude Pro", "prompt_problems": ["p.toml, line 3: x"], "prompt_warnings": []});
+        let s = json!({"enabled": true, "provider": "claude", "access": "cli", "route": "claude-code", "model": "claude-sonnet-5-5",
+                       "models": {"fast": "claude-haiku-5-5", "default": "claude-sonnet-5-5", "high": "claude-opus-5-5"}, "ready": true,
+                       "version": "2.1.325", "subscription": "Claude Pro", "warnings": [],
+                       "prompt_problems": ["p.toml, line 3: x"], "prompt_warnings": []});
         assert_eq!(
             status_text(&s),
-            "AI: on, provider claude-code, model claude-sonnet-5-5\nclaude 2.1.325, Claude Pro\nReady.\nprompt refused: p.toml, line 3: x\n"
+            "AI: on, provider claude, by your subscription (claude-code)\nModels: fast claude-haiku-5-5, default claude-sonnet-5-5, high claude-opus-5-5\n\
+             claude 2.1.325, Claude Pro\nReady.\nprompt refused: p.toml, line 3: x\n"
         );
+        // Ollama with --check prints its own version, never prefixed with "claude".
+        let s = json!({"enabled": true, "provider": "ollama", "route": "ollama", "models": {"fast": "qwen3", "default": "qwen3", "high": "qwen3"},
+                       "ready": true, "version": "Ollama 0.12.3", "warnings": []});
+        assert_eq!(
+            status_text(&s),
+            "AI: on, provider ollama (ollama)\nModels: fast qwen3, default qwen3, high qwen3\nOllama 0.12.3\nReady.\n"
+        );
+        // Ollama without a model, at an address in clear text.
+        let s = json!({"enabled": true, "provider": "ollama", "route": "ollama", "models": {"fast": null, "default": null, "high": null},
+                       "ready": false, "reason": "no model is chosen for Ollama", "warnings": ["ai.ollama.url is http"]});
+        assert_eq!(
+            status_text(&s),
+            "AI: on, provider ollama (ollama)\nModels: fast none chosen, default none chosen, high none chosen\n\
+             Not ready: no model is chosen for Ollama\nwarning: ai.ollama.url is http\n"
+        );
+        assert_eq!(empty_is_default(" ".into()), Value::Null);
+        let s = json!({"providers": [{"id": "openai", "key_saved": true, "key_hint": "a1b2"},
+                                     {"id": "mistral", "key_saved": true, "key_hint": null},
+                                     {"id": "gemini", "key_saved": false, "key_hint": null}]});
+        assert_eq!(key_text(&s, "openai"), "The key of openai is saved (…a1b2).");
+        assert_eq!(key_text(&s, "mistral"), "The key of mistral is saved.");
+        assert_eq!(key_text(&s, "gemini"), "gemini has no key saved.");
+        let status = json!({"providers": [{"id": "claude", "models": {"fast": "claude-haiku-5-5", "default": "claude-sonnet-5-5"}}]});
+        let m = json!({"defaults": false, "models": [{"id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5"}, {"id": "claude-haiku-5-5", "name": null}, {"id": "claude-opus-5-5", "name": null}]});
+        assert_eq!(models_text(&m, &status, "claude"), "claude-sonnet-5-5  Claude Sonnet 5.5  ← default\nclaude-haiku-5-5  ← fast\nclaude-opus-5-5\n");
+        assert!(models_text(&json!({"defaults": true, "models": []}), &status, "mistral").starts_with("mistral could not be asked"));
+        assert_eq!(empty_is_default("qwen3:14b".into()), json!("qwen3:14b"));
         let l = json!([{"key": "r", "id": "rewrite", "label": "Rewrite", "source": "builtin", "available": true,
                          "variants": [{"key": "c", "label": "Shorter"}]},
                         {"key": "w", "id": "write-from-notes", "label": "Write", "source": "builtin", "available": false, "variants": []}]);

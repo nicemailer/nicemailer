@@ -8,10 +8,12 @@ The core talks to mail servers through its own IMAP client, in `crates/nm-proto/
 | --- | --- |
 | `session.rs` | `Session`: one connection, the commands, IDLE, the sorting of responses |
 | `types.rs` | What the commands return: plain owned types (`Fetched`, `Selected`, `ListEntry`, `UidSet`…) |
-| `encode.rs` | Writing commands: atoms, quoted strings and literals |
+| `error.rs` | `ImapError` and fatal vs non-fatal classification (`is_fatal`) |
+| `encode.rs` | Writing commands: atoms, quoted strings and literals, SASL `XOAUTH2` |
 | `convert.rs` | From the types of `imap-codec` to ours |
 | `transport.rs` | TCP, TLS, STARTTLS, certificates |
 | `utf7.rs` | Modified UTF-7, the encoding of mailbox names |
+| `trace.rs` | Opt-in conversation log (`NICEMAILER_IMAP_LOG`) |
 
 Responses are parsed by [`imap-codec`](https://crates.io/crates/imap-codec), pinned to `2.0.0-alpha.10`, the version tried in phase 0. It is an alpha, so only `convert.rs` and `session.rs` see its types: if a later version changes them, those two files change and the rest of the core does not notice. Commands are written by `encode.rs` rather than by `imap-codec`, whose types cannot express some that NiceMailer sends (`LIST … RETURN (SPECIAL-USE)`, `SELECT … (QRESYNC …)`). Writing them is the easy half of IMAP; what must be right is the quoting of values that come from outside (user names, mailbox names, search values), and each of them goes through one function that picks an atom, a quoted string or a literal, so that no value can end the line early and inject a second command.
 
@@ -35,7 +37,8 @@ Responses are parsed by [`imap-codec`](https://crates.io/crates/imap-codec), pin
 
 - `AUTHENTICATE PLAIN` when the server announces `AUTH=PLAIN`, in one line with `SASL-IR`, else after the server's `+`. Any password, UTF-8 included, travels base64-encoded without quoting.
 - `LOGIN` otherwise, with the user name and the password quoted or sent as literals as needed.
-- A refusal is `ImapError::AuthFailed` with the server's text. The password is only ever written to the connection: never into an error, a log, or a `Debug` output.
+- `AUTHENTICATE XOAUTH2` (`login_oauth2`) for OAuth2 accounts (Microsoft 365, Outlook.com), over TLS only, answering a `+` error challenge with an empty line before reading the final `NO`.
+- A refusal is `ImapError::AuthFailed`, or `ImapError::Unavailable` when the server gives a temporary RFC 5530 code (`UNAVAILABLE`, `LIMIT`, `INUSE`). Credentials are passed as `SecretString` and only ever written to the connection: never into an error, a log, or a `Debug` output.
 - **The capabilities after login are the ones that count.** Many servers announce their extensions only once logged in (Infomaniak: `IMAP4rev1 UIDPLUS IDLE LITERAL+ QUOTA AUTH=PLAIN AUTH=LOGIN` before, `CONDSTORE QRESYNC MOVE SPECIAL-USE…` after). The client takes them from the `[CAPABILITY …]` code of the `OK`, or sends `CAPABILITY`. The earlier ones remain available (`capabilities_before_login`) but only served to choose how to log in.
 
 Then:
@@ -57,7 +60,7 @@ Then:
 | `select`, `examine` | `SELECT`, `EXAMINE`, with `(QRESYNC (uidvalidity modseq known-uids))` when QRESYNC is on and the caller knows the mailbox | `(CONDSTORE)`, or nothing |
 | `uid_fetch`, `uid_fetch_vanished` | `UID FETCH` of UID, flags, internal date, size, modseq, `BODY.PEEK[HEADER]`, `BODY.PEEK[]` whole or a piece; `(CHANGEDSINCE m VANISHED)` | modseq and `CHANGEDSINCE` need `CONDSTORE`, `VANISHED` needs `QRESYNC` |
 | `fetch_body` | the body of one message, given to a callback as it arrives (see below) | |
-| `uid_search` | `UID SEARCH` of `ALL`, `UID`, `SINCE`, `HEADER`, `UNSEEN`, `DELETED`, and their combination; `CHARSET UTF-8` when a value needs it | |
+| `uid_search` | `UID SEARCH` of `ALL`, `UID`, `SINCE`, `BEFORE`, `HEADER`, `UNSEEN`, `SEEN`, `FLAGGED`, `DELETED`, `NOT` and their combination; `CHARSET UTF-8` when a value needs it; large `UID` sets split under 4,000 characters | |
 | `uid_store` | `UID STORE ±FLAGS[.SILENT]`, with `(UNCHANGEDSINCE m)` | `UNCHANGEDSINCE` needs `CONDSTORE` |
 | `uid_copy` | `UID COPY`, with the new UIDs from `COPYUID` | without `UIDPLUS`, no new UIDs |
 | `uid_move` | `UID MOVE` | `UID COPY`, `\Deleted`, then `UID EXPUNGE` of those UIDs only (`UIDPLUS`). Without `UIDPLUS` either, the messages stay flagged `\Deleted` (`MoveResult::expunged` is false): a plain `EXPUNGE` would also expunge messages someone else flagged |
@@ -171,4 +174,4 @@ See [testing.md](testing.md), "IMAP client tests": a scripted server for what re
 
 - Commands are sent one at a time; pipelining several `FETCH` would cut the round trips of a first synchronization (phase 8, if measurements ask for it).
 - `COMPRESS=DEFLATE`, `UTF8=ACCEPT`, `BINARY`, `ESEARCH`: not used.
-- OAuth2 (`XOAUTH2`, `OAUTHBEARER`): `plan-imap.md`, section 6.
+- `OAUTHBEARER` (RFC 7628): not yet (`XOAUTH2` is implemented).

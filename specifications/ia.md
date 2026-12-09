@@ -1,10 +1,10 @@
 # NiceMailer : assistance par IA
 
-Statut : en cours (novembre 2026). Phases 0 à 7 faites, jalon 4 presque fini (section 14) ; restent le fournisseur `anthropic-api`, quelques entrées et sorties, et une partie du CLI. Complète `architecture.md` (sections 2 et 9), `configuration.md`, `schema.sql`, `tracabilite.md`, `reponse.md` (« Corps et citation ») et `dossiers.md` (« Cibles proposées »).
+Statut : en cours (décembre 2026). Phases 0 à 7 et étape 10 (fournisseurs par API, Keychain, onglet IA des Préférences, niveaux `fast`/`default`/`high`, prompts d'exemple) faites ; restent quelques entrées/sorties, `ai history` et l'essai réel des API autres que Mistral. Complète `architecture.md` (sections 2 et 9), `configuration.md`, `schema.sql`, `tracabilite.md`, `reponse.md` (« Corps et citation ») et `dossiers.md` (« Cibles proposées »).
 
 ## 1. Objet
 
-Ce document spécifie comment NiceMailer fait appel à un modèle de langage (Claude en premier) pour aider au traitement des mails : corriger ou rédiger un texte, résumer ou traduire un mail, proposer un rangement en Quarantine. Il définit le fournisseur et sa connexion, le format des prompts, ce que chaque prompt envoie et ce qu'il reçoit, l'application des résultats, l'historique, le contrat, le CLI et l'interface.
+Ce document spécifie comment NiceMailer fait appel à un modèle de langage (Claude, ChatGPT, Gemini, Mistral, ou un modèle local par Ollama) pour aider au traitement des mails : corriger ou rédiger un texte, résumer ou traduire un mail, proposer un rangement en Quarantine. Il définit le fournisseur et sa connexion, le format des prompts, ce que chaque prompt envoie et ce qu'il reçoit, l'application des résultats, l'historique, le contrat, le CLI et l'interface.
 
 ## 2. Principes
 
@@ -14,20 +14,85 @@ Ce document spécifie comment NiceMailer fait appel à un modèle de langage (Cl
 - **Toute la logique est dans le noyau** (`architecture.md`, principe 3) : choix du prompt, extraction des entrées, appel au fournisseur, validation de la réponse, historique. L'app affiche le menu, le flux de texte et la proposition ; le CLI a les mêmes commandes.
 - **Le contenu d'un mail est une donnée, jamais une instruction.** Un mail entrant est hostile (`architecture.md`, « Confirmation des envois demandés par un agent »). Le modèle n'a aucun outil, ses sorties à effet sont choisies dans une liste que fournit le noyau, et chaque prompt porte un garde-fou contre l'injection (section 6).
 - **Les prompts sont des intentions, leurs exécutions sont de l'état** (`configuration.md`, section 2). Les prompts sont dans des fichiers texte ; les exécutions, leurs entrées, réponses et coûts, sont en base.
-- **Le fournisseur est interchangeable.** Claude d'abord, par deux voies (section 3) ; un autre fournisseur s'ajoute par une implémentation du même trait, sans toucher aux prompts.
+- **Le fournisseur est interchangeable.** L'utilisateur le choisit dans les réglages (section 3) ; les prompts demandent un niveau de modèle, pas un modèle, et restent les mêmes quel que soit le fournisseur. Un nouveau fournisseur est une variante de plus de l'énumération des voies.
 
 ## 3. Fournisseurs et connexion
 
-Le noyau définit un type `Provider` (crate `nm-ai`), une énumération avec une variante par fournisseur plutôt qu'un trait : la liste des fournisseurs est fermée et connue du noyau. Un fournisseur reçoit une requête (système, message, modèle, schéma de sortie éventuel, limite de tokens), passe les fragments de texte au fil de l'eau, puis rend la réponse avec son usage et son coût, ou une erreur typée. L'annulation consiste à abandonner l'appel en cours. Deux fournisseurs réels en v1, plus un fournisseur factice pour les tests.
+Le noyau définit un type `Provider` (crate `nm-ai`), une énumération avec une variante par **voie** plutôt qu'un trait : la liste est fermée et connue du noyau. Une voie reçoit une requête (système, message, modèle, schéma de sortie éventuel, limite de tokens), passe les fragments de texte au fil de l'eau, puis rend la réponse avec son usage et, quand la voie le donne, son coût, ou une erreur typée. L'annulation consiste à abandonner l'appel en cours. Six fournisseurs au choix de l'utilisateur, par neuf voies (décembre 2026 ; Claude seul auparavant), plus un fournisseur factice pour les tests.
 
-### `claude-code` : l'abonnement Claude de l'utilisateur
+### Fournisseurs et voies
 
-Le noyau lance le binaire `claude` (Claude Code) installé et connecté par l'utilisateur, en mode non interactif (`claude -p`). C'est la **seule voie qui utilise un abonnement Pro ou Max** : Anthropic n'autorise pas une application tierce à proposer la connexion Claude.ai, ni à stocker ou relayer les identifiants d'un abonnement ; un utilisateur peut en revanche lancer le binaire `claude` non modifié avec son propre abonnement (`code.claude.com/docs/en/legal-and-compliance`).
+L'utilisateur choisit un **fournisseur** (`ai.provider`) et, pour Claude, ChatGPT et Gemini, un **accès** (`ai.<fournisseur>.access`) : son **abonnement**, par le CLI de l'éditeur qu'il a lui-même installé et connecté, ou une **clé API**, facturée à l'usage. Le couple donne la **voie** : c'est elle que connaissent les couches du dessous, et elle qu'enregistre l'historique (`ai_run.provider`, section 9).
 
-- **NiceMailer ne stocke aucune connexion.** Claude Code garde ses identifiants dans son propre trousseau. `config.toml` ne contient que le chemin du binaire (`ai.claude_path`, vide : cherché dans `~/.local/bin/claude` (installation par défaut, un lien vers `~/.local/share/claude/versions/<version>`), `~/.claude/local/claude`, `/opt/homebrew/bin/claude`, `/usr/local/bin/claude`). Le noyau, lancé par launchd, n'a pas le `PATH` du shell : la recherche est faite explicitement. Vérifié en phase 0 : avec l'environnement minimal d'un LaunchAgent (`HOME`, `USER`, `PATH=/usr/bin:/bin:/usr/sbin:/sbin`), le binaire trouve la connexion de l'abonnement.
+| Fournisseur (`ai.provider`) | Nom dans l'app | Accès | Voie | Connexion | `billed` |
+| --- | --- | --- | --- | --- | --- |
+| `claude` | Claude | `cli` | `claude-code` | Binaire `claude` (Claude Code), abonnement Pro ou Max | 0 |
+| | | `api` | `anthropic-api` | Clé de la console Anthropic | 1 |
+| `openai` | ChatGPT | `cli` | `codex` | Binaire `codex` (Codex CLI), abonnement ChatGPT | 0 |
+| | | `api` | `openai-api` | Clé de la plateforme OpenAI | 1 |
+| `gemini` | Gemini | `cli` | `antigravity` | Binaire `agy` (Antigravity, qui remplace Gemini CLI), compte Google | 0 |
+| | | `api` | `gemini-api` | Clé de Google AI Studio | 1 |
+| `mistral` | Mistral | `api` | `mistral-api` | Clé de la console Mistral | 1 |
+| `ollama` | Ollama | — | `ollama` | Adresse du serveur, `http://localhost:11434` par défaut | 0 |
+| `openai-compatible` | Compatible OpenAI (ou le nom donné) | — | `openai-compatible` | Adresse, clé facultative | 1, 0 pour une adresse locale |
+
+- **Un seul fournisseur actif à la fois.** Les réglages et les clés des autres sont gardés : revenir à un fournisseur ne redemande rien. **Aucun repli automatique** sur un autre fournisseur quand l'actif échoue : le mail partirait chez un fournisseur que l'utilisateur n'a pas choisi pour cet appel (principe « Rien ne part sans geste », section 2).
+- **ChatGPT** est le nom sous lequel l'utilisateur connaît OpenAI ; l'accès `api` appelle les modèles GPT de la plateforme OpenAI, pas l'application ChatGPT.
+- **Mistral** n'a que l'accès par clé : son CLI (Mistral Vibe) n'est pas pris en v1 (section 16). Son API suit le format d'OpenAI : la voie `mistral-api` est le client `openai-compatible` avec l'adresse de Mistral, nommée à part pour que l'app la présente et que l'historique la distingue.
+- **Compatible OpenAI** couvre les serveurs qui parlent le format Chat Completions d'OpenAI : LM Studio, vLLM, OpenRouter… L'utilisateur lui donne un nom affiché (`ai.openai-compatible.name`, « Compatible OpenAI » s'il est vide).
+- **Ce que devient le mail chez le fournisseur** (conservation, usage pour l'entraînement) dépend du fournisseur et de son offre : la clé gratuite de Gemini, par exemple, autorise Google à se servir du contenu pour améliorer ses produits et à le faire lire par des personnes, sauf dans l'Espace économique européen, en Suisse et au Royaume-Uni, où les conditions de l'offre payante s'appliquent à tous (conditions du 23 mars 2026). Le panneau des réglages le dit en une phrase neutre par fournisseur, avec un lien vers ses conditions (`ui.md`, « Préférences ») ; NiceMailer n'en décide pas à la place de l'utilisateur.
+
+### Règles communes à toutes les voies
+
+- **Aucun outil.** Le modèle n'a jamais d'outil (section 2) : une voie par API n'en déclare aucun ; une voie par CLI prouve à chaque appel qu'elle n'en a pas (« Voies par un CLI »).
+- **Le contenu n'est jamais dans un argument ni dans une adresse.** Les arguments d'un processus sont visibles de tous les processus du Mac, et une adresse finit dans les journaux d'un proxy : le contenu passe par l'entrée standard d'un CLI ou le corps d'une requête HTTP. Une clé passe par un en-tête, jamais par l'adresse (l'API de Gemini accepte `?key=`, il n'est pas utilisé).
+- **Sortie structurée** par le moyen propre à la voie (schéma JSON de l'API, option du CLI). La validation du noyau (section 6) est la même pour toutes : une réponse non conforme est `ai_invalid_output`, la réponse brute gardée, **sans nouvel essai automatique** (il doublerait le coût et la latence, pour un modèle qui risque d'échouer encore). Un petit modèle local y échoue plus souvent ; le message de l'erreur le dit et propose de choisir un modèle plus grand dans les réglages.
+- **Coût.** Seule `claude-code` donne un coût, son équivalent au tarif de l'API (`billed = 0`). Les API ne rendent que l'usage en tokens, qui est enregistré ; `cost_usd` reste NULL : un affichage du coût (section 14, étape 9) apportera sa table de prix, avec sa date. `billed` est fixé par la voie (tableau ci-dessus).
+- **Délai et annulation** : `ai.timeout_secs` vaut pour toutes. Annuler ferme la connexion HTTP, ou tue le groupe de processus d'un CLI (« Résultat, coût et erreurs » de `claude-code`).
+- **Erreurs.** Chaque voie traduit ses erreurs dans ces codes, avec un message qui dit quoi faire :
+
+| Erreur | Code | Ce que dit le message |
+| --- | --- | --- |
+| Voie pas encore validée (CLI dont la phase 0 n'est pas faite ou a échoué) | `ai_provider_unsupported` | Choisir l'accès par clé, ou un autre fournisseur |
+| Binaire introuvable | `ai_provider_missing` | Installer le CLI, ou donner son chemin dans les réglages |
+| CLI non connecté | `ai_not_logged_in` | Lancer le CLI dans un terminal pour se connecter |
+| CLI qui annonce un outil ou un serveur MCP | `ai_provider_unsafe` | Les outils annoncés ; mettre à jour NiceMailer ou passer par une clé |
+| Clé absente | `ai_key_missing` | La saisir dans Réglages > IA, ou `nicemailer ai key set <fournisseur>` |
+| Clé refusée (HTTP 401, 403) | `ai_key_rejected` | Vérifier ou remplacer la clé |
+| Limite d'usage, quota, débit (HTTP 429, limite d'abonnement) | `ai_rate_limited` | L'heure de reprise quand la voie la donne |
+| Fournisseur surchargé ou en panne (HTTP 5xx, 529) | `ai_overloaded` | Réessayer plus tard |
+| Fournisseur injoignable (nom inconnu, connexion refusée, TLS) | `ai_unreachable` | Pour Ollama : « Ollama est-il lancé ? » |
+| Modèle inconnu du fournisseur, ou non installé (Ollama) | `ai_model_unknown` | Choisir un modèle dans les réglages ; pour Ollama, `ollama pull <modèle>` |
+| Aucun modèle choisi (Ollama, Compatible OpenAI) | `ai_model_unknown` | Choisir un modèle dans les réglages |
+| Entrée trop longue pour le contexte du modèle | `ai_input_too_long` | Rien n'a été envoyé ; un modèle au contexte plus grand, ou `ai.ollama.context` |
+| Délai dépassé | `ai_timeout` | — |
+| Sortie illisible ou non conforme | `ai_invalid_output` | Un modèle plus grand, pour un modèle local |
+
+Tout ce qui se sait sans réseau (voie non validée, binaire introuvable, clé absente, aucun modèle choisi, adresse invalide) est vérifié par `ai_run` avant d'écrire la ligne de l'historique, comme les autres vérifications (section 10, « Réalisé »).
+
+### Voies par un CLI : `claude-code`, `codex`, `antigravity`
+
+Ces trois voies sont **les seules qui utilisent un abonnement** : aucun de ces éditeurs ne permet à une application tierce de proposer la connexion à son abonnement ni d'en stocker les identifiants, mais l'utilisateur peut lancer lui-même leur CLI non modifié. NiceMailer ne stocke aucune connexion : chaque CLI garde la sienne. Le statut est celui de `claude-code` (« usage personnel ») : si un éditeur restreint cet usage, l'accès par clé reste.
+
+Un CLI d'abonnement est un **agent** : avec ses options par défaut, il lance des commandes, écrit des fichiers, va sur le web. Un mail de la Quarantine lu par un tel agent pourrait le lui ordonner. Une voie par CLI n'est donc proposée que si le CLI remplit **quatre conditions**, établies pour chacun par une phase 0 avec une version précise, comme celle de Claude Code (section 14, étape 0) :
+
+1. **Sans outil** : ses options lui retirent tout outil (commandes, fichiers, web, agents), tout serveur MCP, et toute configuration, mémoire ou historique de l'utilisateur.
+2. **Annonce vérifiable** : à chaque lancement, **avant de recevoir le contenu**, il annonce la liste de ses outils et serveurs MCP actifs sous une forme que le noyau lit et vérifie (une liste vide, ou le seul outil interne de la sortie structurée). Une option seule ne suffit pas : une mise à jour du CLI peut en changer le sens, d'où une vérification à chaque appel et non une fois pour toutes (« Vérification à chaque appel » de `claude-code`).
+3. **Entrée standard** : le contenu passe par elle.
+4. **Conditions d'utilisation** : celles de l'éditeur permettent de lancer son CLI avec l'abonnement de l'utilisateur depuis une autre application ; la phase 0 cite le texte, comme `claude-code` cite celui d'Anthropic.
+
+Une voie qui ne les remplit pas n'est pas proposée : l'accès « Abonnement » de son fournisseur n'est pas affiché dans les réglages (`ui.md`, « Préférences »), et `ai_run` la refuse (`ai_provider_unsupported`) si `config.toml` la nomme. NiceMailer ne compense pas une annonce absente par un bac à sable (section 16).
+
+Chaque voie validée a, comme `claude-code` : son faux binaire qui rejoue des lignes enregistrées en phase 0 (tests sans réseau), un test `--ignored` avec le vrai binaire à relancer après une mise à jour du CLI, et sa recherche du binaire : `ai.<fournisseur>.path`, sinon une liste d'emplacements établie en phase 0 (le noyau, lancé par launchd, n'a pas le `PATH` du shell).
+
+#### `claude-code` : l'abonnement Claude de l'utilisateur
+
+Le noyau lance le binaire `claude` (Claude Code) installé et connecté par l'utilisateur, en mode non interactif (`claude -p`). C'est la **seule voie qui utilise un abonnement Claude Pro ou Max** : Anthropic n'autorise pas une application tierce à proposer la connexion Claude.ai, ni à stocker ou relayer les identifiants d'un abonnement ; un utilisateur peut en revanche lancer le binaire `claude` non modifié avec son propre abonnement (`code.claude.com/docs/en/legal-and-compliance`).
+
+- **NiceMailer ne stocke aucune connexion.** Claude Code garde ses identifiants dans son propre trousseau. `config.toml` ne contient que le chemin du binaire (`ai.claude.path`, vide : cherché dans `~/.local/bin/claude` (installation par défaut, un lien vers `~/.local/share/claude/versions/<version>`), `~/.claude/local/claude`, `/opt/homebrew/bin/claude`, `/usr/local/bin/claude`). Le noyau, lancé par launchd, n'a pas le `PATH` du shell : la recherche est faite explicitement. Vérifié en phase 0 : avec l'environnement minimal d'un LaunchAgent (`HOME`, `USER`, `PATH=/usr/bin:/bin:/usr/sbin:/sbin`), le binaire trouve la connexion de l'abonnement.
 - **Statut assumé : usage personnel.** Ce mode sert l'utilisateur qui a déjà Claude Code ; l'app le présente comme tel. Une distribution grand public ne doit pas en faire le mode principal : si Anthropic restreint cet usage ou si Claude Code change de comportement (le mode `--bare`, qui ne lit pas l'abonnement, est annoncé comme futur défaut de `-p`), le mode `anthropic-api` reste.
 
-#### L'appel
+##### L'appel
 
 Une exécution est un processus `claude`, lancé dans son propre groupe de processus, dans un dossier de travail vide propre au noyau (`<data_dir>/ai.noindex/work`, toujours le même : Claude Code range ses données par dossier de travail, un dossier fixe n'en crée qu'un), avec ces options :
 
@@ -41,10 +106,10 @@ Une exécution est un processus `claude`, lancé dans son propre groupe de proce
 | `--disable-slash-commands` | Ni commandes ni skills |
 | `--no-session-persistence`, `--settings '{"autoMemoryEnabled": false}'` | Rien n'est gardé : ni transcription, ni mémoire |
 | `--system-prompt <prompt>` | Le prompt de NiceMailer remplace celui de Claude Code |
-| `--model <modèle>` | `ai.model` ou celui du prompt |
+| `--model <modèle>` | Le modèle du niveau du prompt (`ai.claude.models`), ou sa clé `model` (« Modèle », plus bas) |
 | `--json-schema <schéma>` | Sorties JSON seulement (section 6) |
 
-#### Vérification à chaque appel
+##### Vérification à chaque appel
 
 Une mise à jour de Claude Code peut changer ses options ou leur sens : la vérification est refaite à chaque exécution, pas une fois pour toutes. **Le contenu n'est envoyé qu'à un processus qui a prouvé n'avoir aucun outil.**
 
@@ -59,11 +124,11 @@ Mesuré en phase 0 (Claude Code 2.1.325) : l'annonce arrive 0,3 à 0,6 s après 
 
 La sonde reste dans la conversation du processus, qui ne sert qu'à une exécution : son texte est choisi pour ne rien changer à la réponse (un premier essai, « Reply with OK. », faisait finir la réponse par « OK »).
 
-#### État du fournisseur
+##### État du fournisseur
 
 `ai_status` lance `claude` avec la seule requête de contrôle `initialize` (sans message, donc sans appel au modèle), qui répond en 0,3 s avec la version de Claude Code et le compte (`subscriptionType`, par exemple « Claude Pro »), puis le tue. Elle ne donne pas la liste des outils, d'où la vérification à chaque appel.
 
-#### Résultat, coût et erreurs
+##### Résultat, coût et erreurs
 
 - Le texte final est dans l'événement `result` (`result`), la sortie structurée dans `structured_output` ; les fragments dans les `stream_event` de type `content_block_delta`. Mesuré : premier fragment vers 1 s, réponse complète en 2 à 4 s pour un mail.
 - **Coût.** Le `total_cost_usd` de `result` est un équivalent au tarif de l'API : il n'est pas facturé sous abonnement. Il est enregistré avec `billed = 0` (section 9), avec l'usage en tokens.
@@ -81,17 +146,68 @@ La sonde reste dans la conversation du processus, qui ne sert qu'à une exécuti
 
 - **Annulation, délai et fin** : le groupe de processus reçoit `SIGKILL`, puis le processus est récupéré (`wait`). Pas de `SIGTERM` d'abord : la réponse est lue ou abandonnée, et le processus ne garde rien qui vaille d'être sauvé (aucune session n'est conservée). Le groupe est tué **avant** que le processus soit récupéré : son identifiant est celui du processus, réservé tant qu'il n'est pas récupéré ; après, il pourrait désigner un autre processus. Vérifié : tué en plein flux ou au délai, aucun processus ne reste, petits-enfants compris (`crates/nm-ai/tests/claude_code.rs`).
 
-### `anthropic-api` : une clé API
+#### `codex` : l'abonnement ChatGPT de l'utilisateur
 
-Le noyau appelle l'API Messages d'Anthropic directement (HTTPS, flux SSE), avec une clé créée dans la console Claude. C'est la voie officielle pour une application, facturée à l'usage.
+Le binaire `codex` (Codex CLI d'OpenAI), connecté par l'utilisateur avec son compte ChatGPT, en mode non interactif (`codex exec`, sortie en lignes JSON). À établir en phase 0, avant toute implémentation, et à écrire ici comme pour `claude-code` : les options qui satisfont les conditions 1 à 3 (l'outil shell, l'écriture de fichiers, la recherche web et les serveurs MCP doivent tous être retirés, pas seulement limités par le bac à sable de Codex) ; l'événement qui annonce les outils, s'il existe ; la sortie structurée (option de schéma de sortie) ; le flux de texte ; les signes d'une connexion absente et d'une limite atteinte ; l'état (version, compte) sans appel au modèle ; le dossier de travail et ce que Codex y écrit.
 
-- **La clé est dans le Keychain**, comme les mots de passe IMAP (`crates/nm-engine/src/keychain.rs`) : élément *generic password*, service `NiceMailer`, compte `ai:anthropic`. Elle est créée par le noyau, qui seul la lit ; l'app et le CLI la lui envoient (`set_ai_key`), elle n'est jamais renvoyée à un client.
-- Sortie structurée par le paramètre de schéma de l'API ; pas d'outils.
-- Erreurs reconnues : clé absente ou refusée, quota ou limite de débit (avec le délai annoncé), surcharge, délai dépassé.
+**Phase 0 du 1er décembre 2026 (Codex CLI 0.172.0) : refusé.** `codex exec --json --ephemeral --ignore-user-config -s read-only`, avec `web_search = "disabled"` et 17 fonctions désactivées (`shell_tool`, `apps`, `plugins`, `hooks`, `image_generation`, `browser_use`, `browser_use_external`, `computer_use`, `in_app_browser`, `multi_agent`, `sleep_tool`, `skill_search`, `tool_suggest`, `code_mode_host`, `incremental_tools`, `remote_plugin`, `skill_mcp_dependency_install`), lit le contenu sur l'entrée standard et accepte une sortie structurée (`--output-schema`). Mais : (1) **le flux `--json` n'annonce aucun outil** (`thread.started` ne donne qu'un identifiant) : condition 2 non remplie ; (2) `codex debug prompt-input` avec les mêmes options montre zéro outil, **alors que `codex exec` expose encore** `functions.exec` (refusé : « code-mode host is disabled ») et les outils `collaboration.*` (`spawn_agent`…) ; le modèle a tenté des appels sur un message piégé. Aucun fichier n'a été créé, aucune commande lancée, mais la condition 1 n'est pas prouvée et le seul moyen de voir les outils ment. La voie reste refusée (`ai_provider_unsupported`).
+
+#### `antigravity` : le compte Google de l'utilisateur
+
+Le binaire `agy` d'Antigravity, l'outil de Google qui remplace Gemini CLI (décembre 2026), connecté par l'utilisateur avec son compte Google, en mode non interactif (`agy -p`).
+
+**Phase 0 du 1er décembre 2026 (agy 1.5.21) : refusé.** Avec `--input-format stream-json --output-format stream-json`, `agy` annonce ses outils dans un événement `init` **avant tout message**, sans appel au modèle : la condition 2 serait remplie, mieux même que par Claude Code, sans sonde. Il lit le contenu sur l'entrée standard et accepte une sortie structurée (`--json-schema`). Mais il annonce toujours 60 outils, dont `run_command`, `write_to_file`, `search_web`, `read_url_content`, `open_browser_url`, `call_mcp_tool` et `invoke_subagent`, quelles que soient les options : `--mode plan`, `--sandbox`, `--disable-slash-commands`, `--settings` (qui refuse `allowedTools`, `enabledTools`, `disabledTools`, `excludeTools`, `disableBuiltInTools`, `browserEnabled`, et accepte `permissions.deny` sans rien retirer de la liste). Il lit aussi toujours la configuration de l'utilisateur (`~/.gemini/config/`, `GEMINI.md`, crochets, serveurs MCP), sans option pour l'ignorer. La condition 1 n'est pas remplie : la voie reste refusée (`ai_provider_unsupported`). Un crochet qui refuserait tout outil au moment de l'appel ne suffit pas : les outils restent proposés au modèle, et le refus dépendrait d'un fichier que n'importe quel programme peut modifier.
+
+### Voies par une API
+
+Une requête HTTPS par exécution, réponse en flux (SSE, ou lignes JSON pour Ollama), par le client HTTP du noyau. Ni outils ni recherche web ne sont déclarés. Chaque voie sait aussi **lister ses modèles** (`ai_models`, section 10) et **se tester** sans rien envoyer de l'utilisateur (« État d'une voie »).
+
+| Voie | Appel | Clé | Sortie structurée | Liste des modèles |
+| --- | --- | --- | --- | --- |
+| `anthropic-api` | API Messages, `https://api.anthropic.com/v1/messages` | En-tête `x-api-key` | Schéma JSON de l'API | `GET /v1/models` |
+| `openai-api` | Chat Completions, `https://api.openai.com/v1/chat/completions` | `Authorization: Bearer` | `response_format` de type `json_schema`, strict | `GET /v1/models`, filtrée : modèles de texte seulement |
+| `gemini-api` | `https://generativelanguage.googleapis.com/v1beta/models/<modèle>:streamGenerateContent?alt=sse` | En-tête `x-goog-api-key` | `responseMimeType = "application/json"` et schéma de réponse | `GET /v1beta/models`, filtrée : ceux qui génèrent du texte |
+| `mistral-api` | Chat Completions, `https://api.mistral.ai/v1/chat/completions` | `Authorization: Bearer` | `response_format` de type `json_schema` | `GET /v1/models` |
+| `ollama` | API native, `<adresse>/api/chat` | Aucune | `format` avec le schéma | `GET <adresse>/api/tags` (modèles installés) |
+| `openai-compatible` | Chat Completions, `<adresse>/chat/completions` | `Authorization: Bearer`, si une clé est enregistrée | `response_format` de type `json_schema` ; un serveur qui refuse ce paramètre (erreur 400 qui le nomme) : la requête est refaite une fois sans lui, le schéma n'est plus que dans la consigne, et la validation du noyau fait le reste | `GET <adresse>/models` |
+
+Les détails de chaque API (noms exacts des champs, événements du flux, usage en tokens en fin de flux, codes d'erreur, en-tête de reprise après une limite) sont vérifiés au moment de l'implémenter, contre une clé réelle, et notés dans `docs/ai.md` ; les tests rejouent des réponses enregistrées, sans réseau.
+
+**Un seul client pour le format d'OpenAI.** `openai-api`, `mistral-api` et `openai-compatible` partagent le client Chat Completions, qui ne diffère que par l'adresse, la clé et le filtre de la liste. Chat Completions plutôt que l'API Responses d'OpenAI : c'est le format que parlent Mistral et les serveurs compatibles.
+
+**Ollama par son API native**, et non par sa couche compatible OpenAI : seule l'API native permet de fixer la taille du contexte. Ollama **tronque sans prévenir** une entrée plus longue que son contexte (quelques milliers de tokens par défaut) : le modèle répondrait sur un mail coupé, sans que rien ne le signale. Le noyau estime donc la taille de l'entrée (en tokens, par une estimation prudente sur le nombre de caractères), fixe le contexte de la requête (`options.num_ctx`) à cette taille plus `max_output_tokens`, plafonné par `ai.ollama.context` ; au-delà du plafond, l'exécution échoue avec `ai_input_too_long`, sans rien envoyer. Un modèle absent de la liste installée est `ai_model_unknown`, avec la commande `ollama pull`.
+
+### Clés et adresses
+
+- **Les clés sont dans le Keychain**, comme les mots de passe IMAP (`crates/nm-engine/src/keychain.rs`) : élément *generic password*, service `NiceMailer`, compte `ai:<fournisseur>` (`ai:claude`, `ai:openai`, `ai:gemini`, `ai:mistral`, `ai:openai-compatible`). **Local à ce Mac** : non synchronisable par le trousseau iCloud, comme les mots de passe IMAP ; l'utilisateur saisit la clé sur chaque Mac.
+- Elles sont créées par le noyau, qui seul les lit. L'app et le CLI la lui envoient (`set_ai_key`) ; **une clé n'est jamais renvoyée à un client** : `ai_status` dit seulement si elle est enregistrée, et ses quatre derniers caractères, pour que l'utilisateur la reconnaisse.
+- **Aucune clé dans `config.toml`** : le fichier se versionne et se partage (`configuration.md`, section 2). Une clé `key` dans une table `ai.<fournisseur>` est une erreur qui refuse le fichier, avec un message qui renvoie vers `nicemailer ai key set` : un avertissement laisserait la clé dans un dépôt.
+- **Les adresses** (`ai.ollama.url`, `ai.openai-compatible.url`) sont dans `config.toml`. Refusées : un autre schéma que `http` ou `https`, et un nom d'utilisateur ou un mot de passe dans l'adresse (la clé va dans le Keychain).
+- **`http` vers une autre machine** : une adresse `http` qui n'est pas locale (ni `localhost`, ni `127.0.0.0/8`, ni `::1`) envoie les mails en clair sur le réseau. Elle est acceptée, pour un serveur Ollama sur le réseau de la maison, mais signalée : un avertissement permanent sous le champ de l'adresse dans les réglages, et dans `ai_status` (`warnings`).
 
 ### Modèle
 
-`ai.model` donne le modèle par défaut ; un prompt peut déclarer le sien (`model`), par exemple un modèle rapide pour le tri de la Quarantine. Les identifiants sont ceux d'Anthropic (`claude-sonnet-5-5`, `claude-haiku-5-5`…), acceptés par les deux fournisseurs.
+Un prompt ne nomme pas un modèle, mais un **niveau** : `fast` (rapide et peu cher, pour le tri de la Quarantine), `default`, ou `high` (le plus capable, pour les prompts qui le demandent). Chaque fournisseur associe un modèle à chaque niveau (`ai.<fournisseur>.models.fast`, `.default` et `.high`), si bien que les prompts restent les mêmes quel que soit le fournisseur.
+
+- **Valeurs par défaut** : pour Claude, `claude-haiku-5-5`, `claude-sonnet-5-5` et `claude-opus-5-5` ; pour Gemini, `gemini-4-neon` en `high` ; pour ChatGPT, Gemini et Mistral, des modèles fixés dans le code (`nm-ai`) et revus à chaque version de NiceMailer ; pour Ollama et Compatible OpenAI, aucun, puisque les modèles dépendent de ce que l'utilisateur a installé : tant que `default` est vide, le fournisseur n'est pas prêt (`ai_status`). `fast` et `high` vides prennent `default`.
+- **Le choix dans les réglages** se fait dans la liste que donne le fournisseur (`ai_models`), avec un champ libre en repli : modèle pas encore listé, liste injoignable, accès par CLI (un CLI ne liste pas ses modèles : le champ propose ceux de la voie API du même fournisseur, quand une clé est enregistrée, sinon les valeurs par défaut).
+- **La clé `model` des prompts**, qui nommait un identifiant d'Anthropic, reste lue pour ne pas casser les prompts existants : honorée quand le fournisseur est Claude, ignorée sinon, avec un avertissement au chargement (`prompt_problems` : « `model` n'est lu qu'avec Claude : utilisez `level` »). Le prompt intégré `triage-quarantine` passe de `model = "claude-haiku-5-5"` à `level = "fast"`.
+
+### Changer de fournisseur
+
+- Le changement vaut pour **la prochaine exécution**. La voie est fixée au lancement d'une exécution et enregistrée dans `ai_run` : une exécution en cours, lots d'un tri de la Quarantine compris, finit avec la voie de son lancement.
+- Les propositions et suggestions déjà affichées restent.
+- Changer de fournisseur ne vérifie rien et n'envoie rien : le panneau propose « Tester » (ci-dessous).
+
+### État d'une voie
+
+`ai_status` donne, sans réseau, ce qui empêche une exécution sur la voie active : voie non validée, binaire introuvable, clé absente, aucun modèle choisi, adresse refusée ; et les avertissements (adresse en clair, clé `model` ignorée). Avec `check`, il **interroge la voie**, sans rien envoyer de l'utilisateur et sans appel payant :
+
+- **CLI** : version et compte, sans appel au modèle (pour `claude-code`, la requête de contrôle `initialize` ; pour les autres, le moyen établi en phase 0) ;
+- **API** : la liste des modèles, qui prouve que la clé est acceptée et que les modèles choisis existent ;
+- **Ollama** : `/api/version`, puis la liste des modèles installés, qui doit contenir les modèles choisis.
+
+Le résultat est `ready` ou un des codes d'erreur ci-dessus, avec son message.
 
 ## 4. Les prompts
 
@@ -101,6 +217,8 @@ Le noyau appelle l'API Messages d'Anthropic directement (HTTPS, flux SSE), avec 
 - **Prompts de l'utilisateur** : `prompts/*.toml` à côté de `config.toml` (`~/.config/nicemailer/prompts/`). Ils se versionnent et se partagent comme la configuration, dans la langue que l'utilisateur veut. Un fichier dont l'`id` est celui d'un prompt intégré le **remplace** ; un autre `id` **ajoute** un prompt. `enabled = false` dans un fichier masque le prompt de cet `id`, intégré ou non ; le reste d'un tel fichier n'est pas vérifié, pour qu'on puisse mettre de côté un prompt en cours d'écriture. Deux fichiers de même `id` : le second, par ordre de nom, est refusé.
 
 Le dossier n'est pas créé au démarrage : `nicemailer ai prompts export [<id>…]` y écrit une copie des prompts intégrés, comme point de départ.
+
+**Deux prompts d'exemple** (décembre 2026) sont écrits dans le dossier **une fois**, la première fois que « Ouvrir le dossier des prompts » des Réglages le prépare (`ai_prompts_dir`), qu'il manque, soit vide ou contienne déjà des fichiers de l'utilisateur (jamais par-dessus un fichier), ou par `nicemailer ai prompts examples` : `accept-request.toml` et `decline-request.toml` (`crates/nm-ai/prompts/examples/`), qui acceptent ou refusent ce que demande un mail : une demande d'entretien, une candidature, une invitation, un travail en plus, un service ou une recommandation, un démarchage de fournisseur ou de partenariat. Portée `draft`, entrées `["draft.replied", "user.identity"]`, langue `replied` (proposés uniquement lors de l'édition d'une réponse, via `⌃I`, et masqués pour un nouveau mail ou un transfert), sortie `choices` puis `insert` : trois réponses au choix (pour accepter : courte, chaleureuse, qui nomme la suite ; pour refuser : nette, qui laisse la porte ouverte, qui oriente ailleurs), sans rien inventer, un repère entre crochets (`[jour et heure]`) là où l'utilisateur doit décider ; celle choisie s'insère en tête de la réponse au-dessus de la citation (⌘Z annule). Ce ne sont pas des prompts intégrés : ce sont des fichiers de l'utilisateur, actifs aussitôt (lettres `a` et `n`), commentés clé par clé pour qu'il se les approprie et en écrive d'autres. Un repère des données du noyau (`ai.noindex/examples-written`) dit que c'est fait : un exemple modifié ou supprimé ensuite le reste. Une première règle, « quand le dossier est créé », oubliait tout dossier qu'une version antérieure avait créé vide : c'était le cas du dossier de production.
 
 Le noyau surveille le dossier (FSEvents) et recharge les prompts sans redémarrage, comme la configuration (`configuration.md`, section 4) : un fichier invalide est refusé seul (les autres prompts restent valables, contrairement à `config.toml` : un prompt n'a pas d'effet sur les autres), avec l'événement `ConfigError {file, line, message}`. Clé inconnue : avertissement.
 
@@ -117,7 +235,7 @@ label = { en = "Proofread", fr = "Corriger" }
 input = ["draft.own_text"]
 output = "replace"
 lang = "content"             # content | app | variant
-model = ""                   # vide : ai.model
+level = "default"            # fast | default | high : le modèle vient des réglages du fournisseur
 max_output_tokens = 4000
 
 system = """
@@ -136,7 +254,9 @@ typos only. Do not change the wording, tone, meaning, names, numbers or line bre
 | `input` | Entrées envoyées, dans l'ordre (section 5) |
 | `output` | Sortie attendue et son application (section 6) |
 | `lang` | Langue de la réponse (section 7) : `content` (celle du texte traité), `app` (celle de l'app), `variant` (la variante choisie la dit, pour les traductions), `replied` (celle du mail auquel le brouillon répond : portée `draft` et entrée `draft.replied` obligatoires ; le prompt n'est alors proposé que dans une réponse, `ai_list_prompts` avec `reply: false` le retire, et `ai_run` le refuse sur un nouveau mail ou un transfert, `ai_reply_needed`). Par défaut : `content` pour la portée `draft`, `app` ailleurs |
-| `model`, `max_output_tokens` | Surcharges facultatives ; `max_output_tokens` entre 1 et 64 000 |
+| `level` | Niveau du modèle : `fast`, `default` (par défaut) ou `high`. Le modèle est celui que le fournisseur actif associe à ce niveau (section 3, « Modèle ») |
+| `model` | Ancienne clé, lue pour compatibilité : un identifiant d'Anthropic, honoré seulement avec Claude (section 3, « Modèle ») |
+| `max_output_tokens` | Facultatif, entre 1 et 64 000 |
 | `variants` | Facultatif : un sous-menu, une table par variante (`key`, `label`, `instruction`), par exemple les styles de reformulation ou les langues de traduction. L'instruction de la variante choisie remplace `{{variant}}` dans `system` |
 | `system` | La tâche, et elle seule : le noyau construit le prompt système autour (ci-dessous) |
 | `folders` | Facultatif : les rôles de dossiers où le prompt est proposé (`["quarantine"]`) ; absent : partout où sa portée a un sens |
@@ -162,7 +282,7 @@ Chacune est une erreur, avec le fichier et la ligne, qui refuse le fichier : une
 
 ### Hash
 
-Le hash est un SHA-256 de ce qui change le comportement du prompt, sous une forme fixe : un commentaire, l'ordre des clés ou un libellé traduit ne le changent pas ; un mot du texte, une entrée, le modèle ou une variante le changent.
+Le hash est un SHA-256 de ce qui change le comportement du prompt, sous une forme fixe : un commentaire, l'ordre des clés ou un libellé traduit ne le changent pas ; un mot du texte, une entrée, le niveau, le modèle ou une variante le changent.
 
 ## 5. Ce qu'un prompt envoie
 
@@ -325,8 +445,9 @@ CREATE TABLE ai_run (
     variant        TEXT,
     prompt_source  TEXT NOT NULL CHECK (prompt_source IN ('builtin','user')),
     prompt_hash    BLOB NOT NULL,          -- SHA-256 du prompt normalisé
-    provider       TEXT NOT NULL,          -- claude-code, anthropic-api
-    model          TEXT NOT NULL,
+    provider       TEXT NOT NULL,          -- la voie (section 3) : claude-code, anthropic-api, codex, openai-api,
+                                           -- antigravity, gemini-api, mistral-api, ollama, openai-compatible
+    model          TEXT NOT NULL,          -- le modèle effectivement demandé, après résolution du niveau
     scope          TEXT NOT NULL,
     target         TEXT NOT NULL,          -- JSON : {draft} | {message} | {thread} | {threads: […]} | {attachment}
     lang           TEXT NOT NULL,
@@ -338,8 +459,8 @@ CREATE TABLE ai_run (
     date_decided   INTEGER,
     input_tokens   INTEGER,
     output_tokens  INTEGER,
-    cost_usd       REAL,                   -- tel que le fournisseur le donne
-    billed         INTEGER NOT NULL,       -- 1 : facturé (clé API) ; 0 : équivalent (abonnement)
+    cost_usd       REAL,                   -- tel que le fournisseur le donne ; NULL quand il ne le donne pas (API)
+    billed         INTEGER NOT NULL,       -- 1 : facturé (clé API) ; 0 : abonnement ou modèle local
     duration_ms    INTEGER,
     date_purged    INTEGER
 ) STRICT;
@@ -357,7 +478,7 @@ CREATE TABLE ai_suggestion (
 - **Une ligne `ai_run` par exécution**, créée à son lancement (`running`), complétée à la fin. Une exécution laissée à `running` par un arrêt du noyau passe à `failed` au démarrage suivant.
 - **`decision`** : `accepted` quand la proposition est appliquée, `rejected` quand elle est refusée ou fermée, `partial` quand une partie des suggestions d'un lot est suivie. Elle mesure, avec `prompt_hash`, ce que vaut une version d'un prompt.
 - **`ai_suggestion`** garde chaque suggestion d'un lot : c'est elle que la liste affiche, tant que la conversation est dans le dossier où la suggestion a été faite. `accepted` : déplacée vers la cible suggérée ; `other` : déplacée ailleurs ; `dismissed` : suggestion écartée.
-- **Coût** : enregistré tel que le fournisseur le donne, avec `billed`. Aucun affichage en v1 ; une somme future ne devra additionner que les lignes facturées.
+- **Coût** : enregistré tel que le fournisseur le donne, avec `billed` ; seule `claude-code` en donne un, les autres voies n'enregistrent que les tokens (section 3, « Règles communes »). Aucun affichage en v1 ; une somme future ne devra additionner que les lignes facturées.
 - **Purge** : après `ai.history_days` jours, `input` et `output` passent à NULL (`date_purged`), les métadonnées restent. La purge est faite par le ramasse-miettes périodique (`gc.rs`). Les raisons de `ai_suggestion` encore affichées ne sont pas purgées.
 
 ### Journal
@@ -370,7 +491,7 @@ Une exécution dure plusieurs secondes. Or les commandes d'une connexion s'exéc
 
 | Commande ou requête | Effet |
 | --- | --- |
-| `ai_status()` | Activée ou non, fournisseur, modèle, prêt ou la raison (binaire introuvable, clé absente) |
+| `ai_status(check?)` | Activée ou non, fournisseur, accès, voie, modèles par niveau, prêt ou la raison (section 3, « État d'une voie »), avertissements ; pour chaque fournisseur, ses réglages et si une clé est enregistrée (avec ses quatre derniers caractères, jamais la clé). `check` : interroge la voie active, sans rien envoyer de l'utilisateur |
 | `ai_list_prompts(scope)` | Les prompts proposés dans la portée, avec touche, libellé dans la langue du client, variantes |
 | `ai_run(prompt, variant?, target, lang)` | Lance une exécution, renvoie `run_id`. Refusée si l'IA est désactivée ou si l'entrée est vide |
 | `ai_cancel(run_id)` | Annule ; le processus ou la requête est interrompu |
@@ -379,7 +500,10 @@ Une exécution dure plusieurs secondes. Or les commandes d'une connexion s'exéc
 | `ai_dismiss(run_id)` | Refuse la proposition. Marque `rejected` |
 | `ai_suggestions(folder, cursor)` | Les suggestions en cours pour les conversations d'une liste |
 | `ai_dismiss_suggestion(run_id, thread)` | Écarte une suggestion |
-| `set_ai_key(provider, key)` | Enregistre la clé dans le Keychain ; app et CLI seulement |
+| `set_ai_key(provider, key)` | Enregistre la clé du fournisseur dans le Keychain, ou la supprime (`key` nul) ; ne la vérifie pas (c'est le rôle de `ai_status(check)`). App et CLI seulement |
+| `ai_models(provider)` | Les modèles que le fournisseur propose (section 3, « Voies par une API ») : identifiant, nom affiché quand il en a un. Pour un fournisseur dont l'accès est `cli`, ceux de sa voie API si une clé est enregistrée, sinon les valeurs par défaut, marquées comme telles. Erreur typée si la liste est injoignable (`ai_key_missing`, `ai_key_rejected`, `ai_unreachable`) |
+| `config_set_ai(changes)` | Écrit dans `config.toml` les réglages IA donnés, et eux seuls : `enabled`, `provider`, et pour un fournisseur `access`, `path`, `url`, `name`, `context`, `models.fast`, `models.default`, `models.high`. Même règles que `config_set_theme` : reste du fichier gardé, commentaires compris, valeur par défaut = clé supprimée ; refuse une valeur hors liste ou une adresse refusée (section 3, « Clés et adresses ») et un `config.toml` refusé tel quel (`config_not_written`). App et CLI seulement. Répond l'état d'`ai_status` |
+| `ai_prompts_dir()` | Prépare le dossier `prompts/` de l'utilisateur à côté de `config.toml` (le crée s'il manque, écrit les deux prompts d'exemple une seule fois via un marqueur dans les données du noyau) et renvoie son chemin et `examples`. App et CLI seulement |
 
 Le déplacement qui suit une suggestion est le `move_to_folder` habituel, avec `ai_run` en paramètre facultatif : la décision sur l'expéditeur (`dossiers.md`, « Déplacement et décision sur l'expéditeur ») s'applique comme pour tout déplacement.
 
@@ -390,6 +514,7 @@ Le déplacement qui suit une suggestion est le `move_to_folder` habituel, avec `
 | `AiDone {run_id}` | Fin ; le client lit le résultat validé par `ai_get_run` |
 | `AiFailed {run_id, code, message}` | Échec, avec un code d'erreur typé : ceux de la section 3, `ai_invalid_output` (section 6) et `ai_bad_input` (rien n'a été envoyé : entrée vide, ou qui ne peut être envoyée telle quelle) |
 | `AiSuggestionsChanged {folder}` | De nouvelles suggestions à afficher |
+| `AiStatusChanged` | Un réglage IA, une clé ou le fichier `config.toml` a changé : relire `ai_status` (les réglages se mettent à jour même quand `config.toml` est modifié à la main) |
 
 ### Réalisé (novembre 2026)
 
@@ -453,6 +578,10 @@ Le jalon 1 est dans l'app (`docs/ai.md`, « In the app ») : ⌃I et son menu da
 - **Le jalon 3 dans l'app** (novembre 2026) : `a` `s` en Quarantine trie tout le dossier en tâche de fond, sans prendre les touches ; la barre de statut dit l'avancement (« 20 sur 47 triés ») et Échap l'arrête. Chaque ligne affiche sa cible après une flèche, la barre de statut la raison de celle sous le curseur, ↩ la déplace. Ailleurs, `a` `s` sur la liste suggère un rangement pour les mails marqués ou celui sous le curseur.
 - **Le jalon 2 dans l'app** (novembre 2026) : `a` ouvre le menu de lecture dès que le mail est affiché (deux ou trois colonnes, ou un mail lu en pleine fenêtre), le menu de la liste en une colonne sur la liste seule. Les deux menus ne peuvent pas n'en faire qu'un : leurs prompts partagent des lettres (`s`, analyse de sécurité et rangement). Ce choix par la disposition a été remplacé par le choix par la cible (« Contexte », plus haut). Le résultat d'un prompt **prend la place de la palette** où il a été choisi, pour une réponse comme pour un mail : même largeur, son haut au haut de la palette, et il s'allonge vers le bas à mesure que la réponse arrive. C'est la zone de focus principale tant qu'il est ouvert, et il prend toutes les touches. Le menu, lui, est la palette décrite plus haut. Une réponse rapide choisie ouvre la réponse au mail, le texte au-dessus de la citation, séparé par une ligne vide du texte d'une réponse déjà commencée.
 
+### Réglages
+
+L'onglet **IA** des Préférences (⌘,) choisit le fournisseur, sa connexion et ses modèles, et porte l'interrupteur `ai.enabled` (`ui.md`, « Préférences », où il est décrit). Il passe par `ai_status`, `ai_models`, `config_set_ai` et `set_ai_key` : l'app n'écrit ni `config.toml` ni le Keychain elle-même. Ce qu'il change vaut pour la prochaine exécution (section 3, « Changer de fournisseur »).
+
 ### Quarantine
 
 `a` `s` lance « Trier la Quarantine » sur les mails marqués, ou sur **tout le dossier** si rien n'est marqué (`unmarked = "folder"`) : c'est le tri du matin, et marquer d'abord chaque mail ôterait l'intérêt de la commande. Tout le dossier veut dire toutes ses conversations, demandées au noyau, et pas seulement les lignes déjà chargées par la liste. Elles partent par appels de `ai.batch_size` conversations, dans l'ordre de la liste, et les suggestions des premières s'affichent sans attendre les suivantes. Avant l'envoi, la barre de statut dit combien de conversations partent (« 47 conversations envoyées à l'IA ») ; `AiProgress` donne l'avancement, Échap arrête les appels restants. Chaque ligne reçoit alors, à droite, la cible suggérée dans la couleur de la cible (abrégée dans une liste étroite, « → Newsl… », pour laisser la place au sujet ; la barre de statut la nomme en entier), et la raison s'affiche dans la barre de statut quand la ligne est sous le curseur. La touche de la cible (`i`, `n`, `p`, `x`, `b`, `d` ; `ui.md`, « Quarantine ») déplace comme avant ; la suggestion ne fait que la montrer. `↩` sur une ligne suggérée accepte la suggestion, c'est-à-dire tape la touche de la cible suggérée. Une suggestion ne disparaît que quand la conversation quitte le dossier ou qu'on l'écarte.
@@ -461,38 +590,65 @@ Le jalon 1 est dans l'app (`docs/ai.md`, « In the app ») : ⌃I et son menu da
 
 | Commande | Effet |
 | --- | --- |
-| `nicemailer ai status` | Activation, fournisseur, modèle, état |
-| `nicemailer ai key set` | Lit la clé API sur l'entrée standard (jamais en argument : elle resterait dans l'historique du shell) et l'enregistre |
+| `nicemailer ai status [--check]` | Activation, fournisseur, accès, voie, modèles, état, avertissements ; `--check` interroge la voie active (section 3, « État d'une voie ») |
+| `nicemailer ai provider set <fournisseur> [--access cli\|api] [--path …] [--url …] [--name …]` | Choisit le fournisseur actif et, au besoin, son accès, le chemin de son CLI, son adresse, son nom (`config_set_ai`) |
+| `nicemailer ai model set <fast\|default\|high> <modèle> [--provider …]` | Associe un modèle à un niveau, pour le fournisseur actif ou celui donné |
+| `nicemailer ai models [<fournisseur>]` | Les modèles proposés par le fournisseur (`ai_models`) ; celui de chaque niveau marqué |
+| `nicemailer ai key set <fournisseur>` | Lit la clé API sur l'entrée standard (jamais en argument : elle resterait dans l'historique du shell et serait visible des autres processus) et l'enregistre ; puis lance le même test qu'`ai status --check` si c'est le fournisseur actif |
+| `nicemailer ai key remove <fournisseur>` | Supprime la clé du Keychain |
 | `nicemailer ai prompts list [--scope …]` | Les prompts chargés, leur source (intégré, utilisateur, remplacé) et leur touche |
 | `nicemailer ai prompts export [<id>…]` | Écrit les prompts intégrés dans le dossier des prompts de l'utilisateur, sans écraser un fichier existant |
+| `nicemailer ai prompts examples [--dir …]` | Écrit les deux prompts d'exemple dans le dossier des prompts, sans écraser un fichier existant |
 | `nicemailer ai prompts check` | Valide les fichiers de l'utilisateur, sans rien appliquer |
 | `nicemailer ai run <prompt> [--variant …] --draft <id> \| --message <id> \| --thread <id>… [--apply]` | Exécute et affiche le résultat au fil de l'eau ; `--apply` applique la proposition (brouillon seulement) |
 | `nicemailer ai history [--prompt …] [--limit …]` | Les dernières exécutions : prompt, version, décision, durée, coût |
 
 `ai run` sert aussi à mettre au point un prompt de l'utilisateur sans l'app.
 
-Réalisé (novembre 2026, `docs/ai.md`, « From the terminal ») : `ai status [--check]`, `ai prompts list | export | check` et `ai run <prompt> --draft <id>` ; le résultat d'`ai run` est un diff mot à mot au format de `wdiff` (`[-supprimé-]{+ajouté+}`), lisible sans couleurs. Restent `ai key set`, avec le fournisseur `anthropic-api`, et `ai history`, qui demande une requête de l'historique dans le contrat.
+Réalisé (décembre 2026, `docs/ai.md`, « From the terminal ») : `ai status [--check]`, `ai provider set`, `ai model set <fast|default|high>`, `ai models`, `ai key set | remove`, `ai prompts list | export | examples | check` et `ai run <prompt> --draft <id>` ; le résultat d'`ai run` est un diff mot à mot au format de `wdiff` (`[-supprimé-]{+ajouté+}`), lisible sans couleurs. Reste `ai history`, qui demande une requête de l'historique dans le contrat.
 
 ## 13. Configuration
 
 | Clé | Rôle | Valeur par défaut |
 | --- | --- | --- |
 | `ai.enabled` | Autoriser l'envoi de mails au fournisseur d'IA. Un seul interrupteur, pour tous les comptes | faux |
-| `ai.provider` | `claude-code` ou `anthropic-api` | `claude-code` |
-| `ai.model` | Modèle par défaut | `claude-sonnet-5-5` |
-| `ai.claude_path` | Chemin du binaire `claude` ; vide : recherche (section 3) | vide |
+| `ai.provider` | Fournisseur actif : `claude`, `openai`, `gemini`, `mistral`, `ollama`, `openai-compatible` (section 3) | `claude` |
+| `ai.<fournisseur>.access` | `claude`, `openai`, `gemini` : `cli` (abonnement) ou `api` (clé) | `cli` pour `claude`, `api` pour les autres |
+| `ai.<fournisseur>.path` | Accès `cli` : chemin du binaire ; vide : recherche (section 3) | vide |
+| `ai.<fournisseur>.models.fast`, `.models.default`, `.models.high` | Modèle de chaque niveau (section 3, « Modèle ») ; `fast` et `high` vides : celui de `default` | Selon le fournisseur ; vide pour `ollama` et `openai-compatible` |
+| `ai.ollama.url` | Adresse du serveur Ollama | `http://localhost:11434` |
+| `ai.ollama.context` | Contexte maximal demandé à Ollama, en tokens (section 3, « Voies par une API ») | 32768 |
+| `ai.openai-compatible.url` | Adresse de base du serveur (avec `/v1`) | vide |
+| `ai.openai-compatible.name` | Nom affiché du fournisseur | vide : « Compatible OpenAI » |
 | `ai.timeout_secs` | Délai maximal d'une exécution | 120 |
 | `ai.max_parallel` | Exécutions simultanées | 2 |
 | `ai.batch_size` | Conversations par appel pour `selection` | 20 |
 | `ai.max_folder_items` | Conversations au plus pour un prompt `unmarked = "folder"` ; au-delà, les plus récentes, et la barre de statut le dit | 500 |
 | `ai.history_days` | Durée avant la purge du contenu de l'historique | 30 |
 
+Exemple :
+
+```toml
+[ai]
+enabled = true
+provider = "ollama"
+
+[ai.claude]
+access = "api"                 # la clé est dans le Keychain, jamais ici
+
+[ai.ollama]
+url = "http://localhost:11434"
+models = { fast = "llama3.2:3b", default = "qwen3:14b" }
+```
+
+**Anciennes clés** (avant décembre 2026), lues pour ne pas casser une configuration existante, avec un avertissement qui donne la nouvelle forme : `ai.provider = "claude-code"` vaut `provider = "claude"` et `access = "cli"` ; `"anthropic-api"` vaut `provider = "claude"` et `access = "api"` ; `ai.model` vaut `ai.claude.models.default` ; `ai.claude_path` vaut `ai.claude.path`. Le noyau ne réécrit pas le fichier de lui-même (`configuration.md`, section 5) : la première écriture d'un réglage IA par `config_set_ai` remplace les anciennes clés par les nouvelles. Une ancienne et une nouvelle clé pour le même réglage : la nouvelle l'emporte, avec un avertissement.
+
 L'interrupteur est global : un compte ne peut pas être exclu en v1. Le format le permettra (`[accounts.<clé>.ai] enabled = false`) sans migration.
 
 ## 14. Feuille de route
 
 0. **Vérifier le CLI `claude`** : fait le 14 novembre 2026 avec Claude Code 2.1.325 (section 3, « L'appel » et « Vérification à chaque appel »). Restent à observer : la limite d'usage atteinte, et le fournisseur `anthropic-api`, faute de clé API pendant l'essai. Après une mise à jour de Claude Code, `cargo test -p nm-ai --test real_claude -- --ignored` refait les essais essentiels avec le vrai binaire.
-1. **Crate `nm-ai`** : fait pour les fournisseurs `claude-code` et factice, le format, le chargement et la validation des prompts, les prompts intégrés et la lecture des réponses avec le plancher du verdict (`docs/ai.md`) ; restent `AnthropicApiProvider` et le rechargement des prompts (FSEvents, dans le noyau). La construction du message dépend des entrées : elle vient avec la phase 2. Testée sans réseau.
+1. **Crate `nm-ai`** : fait pour les fournisseurs `claude-code`, toutes les voies HTTP (`anthropic-api`, `openai-api`, `mistral-api`, `openai-compatible`, `gemini-api`, `ollama`) et factice, le format, le chargement et la validation des prompts, les prompts intégrés, les prompts d'exemple et la lecture des réponses avec le plancher du verdict (`docs/ai.md`). Testée sans réseau.
 2. **Entrées dans le noyau** : découpage en segments de `draft.own_text` et reconstruction (fait), entrées d'un mail et d'une conversation (faites) ; `selection.items` et `targets` d'une sélection (faits), `draft.replied` et `attachment.text` (faits, novembre 2026) ; restent `message.eml`, `draft.full` et `targets` hors sélection.
 3. **Contrat et historique** : fait pour les prompts du brouillon (section 10, « Réalisé ») ; les autres portées viendront avec leurs entrées.
 4. **CLI** (section 12) : fait, sauf `ai key set` et `ai history`.
@@ -500,9 +656,32 @@ L'interrupteur est global : un compte ne peut pas être exclu en v1. Le format l
 6. **Jalon 2, la lecture** : fait (section 11, « Réalisé »).
 7. **Jalon 3, la Quarantine** : fait (section 10, « Tri de plusieurs conversations » ; section 11, « Réalisé »).
 8. **Jalon 4, le reste** : reformuler, traduire le brouillon, objets (faits) ; rédiger à partir de notes et résumé de pièce jointe, avec l'extraction du texte des PDF et DOCX (faits, novembre 2026) ; reste la documentation des prompts de l'utilisateur au-delà de `docs/ai.md`.
-9. **Plus tard** : affichage du coût, exclusion par compte, prompts exposés au client MCP, autres fournisseurs.
+9. **Plus tard** : affichage du coût, exclusion par compte, prompts exposés au client MCP.
+10. **Fournisseurs et réglages** (spécifié en décembre 2026), dans cet ordre, chaque étape livrable seule :
+    1. **Configuration et niveaux** : nouvelles clés et lecture des anciennes (section 13), `level` dans les prompts, `ai_status` étendu, `config_set_ai`, `AiStatusChanged`, `nicemailer ai provider set` et `ai model set`. Avec la seule voie `claude-code`, rien ne change pour l'utilisateur. **Fait** (décembre 2026, ci-dessous).
+    2. **Onglet IA des Préférences** (`ui.md`, « Préférences ») avec Claude par abonnement ; les autres fournisseurs y sont grisés tant que leur voie n'existe pas. **Fait** (décembre 2026, ci-dessous).
+    3. **Clés** : Keychain, `set_ai_key`, `nicemailer ai key set | remove`, `ai_status(check)` pour les API, `ai_models`. **Fait** pour le Keychain, `set_ai_key`, le CLI et l'onglet (décembre 2026, ci-dessous) ; `ai_status(check)` pour les API et `ai_models` demandent un client HTTP par voie : ils viennent avec l'étape 4.
+    4. **`anthropic-api`**, puis le client Chat Completions (**`openai-api`**, **`mistral-api`**, **`openai-compatible`**), **`gemini-api`** et **`ollama`** ; chacun vérifié contre le vrai service (une clé réelle, un Ollama local), puis testé sur des réponses enregistrées. **Fait** (décembre 2026) : les six voies par API, testées contre un faux serveur sur des réponses écrites d'après la documentation de chaque API ; Mistral Large 4 vérifié en réel le 1er décembre 2026, **reste l'essai réel contre Anthropic, OpenAI, Gemini et Ollama**.
+    5. **Phase 0 de `codex` et d'`antigravity`** (section 3, « Voies par un CLI ») : options, annonce des outils, sortie structurée, erreurs, conditions d'utilisation, sur une version précise. Une voie qui échoue reste refusée (`ai_provider_unsupported`), et la phase 0 écrit pourquoi dans cette section.
+    6. **`codex`** et **`antigravity`**, pour celles que la phase 0 a validées. **Phase 0 faite le 1er décembre 2026 : les deux refusées** (section 3) ; rien à construire tant qu'une nouvelle version ne permet pas de les lancer sans outils.
 
 Chaque étape livre sa documentation dans `docs/` (`docs/ai.md`).
+
+### Réalisé (décembre 2026) : étape 10
+
+`docs/ai.md`, « Choosing the provider » et « Settings ». Précisions et écarts :
+
+- **`ai_status` donne aussi `reason_code` et `reason_why`** (la raison et ses valeurs) : l'app dit la raison dans la langue de l'utilisateur, plutôt que la phrase anglaise du noyau.
+- **Une voie que cette version n'exécute pas** est refusée par `ai_status` et `ai_run` avec `ai_provider_unsupported`, avant toute ligne d'historique ; les accès indisponibles (`codex`, `antigravity`) ne sont pas affichés dans l'onglet (`route_available` dans `nm-daemon/src/ai.rs`).
+- **L'avertissement d'une adresse en clair** est permanent sous le champ, sans acceptation à garder : plus simple, et rien à stocker.
+- **Les modèles** sont, dans l'onglet, des champs de texte assortis d'un menu rempli par `ai_models` (vide : celui du fournisseur par défaut) ; si la liste est injoignable, la raison s'affiche sous les champs.
+- **Les modèles par défaut** de ChatGPT, Gemini et Mistral sont fixés dans `AiProvider::default_models`, vérifiés le 1er décembre 2026 sur la liste de chaque fournisseur : `gpt-6-luna` et `gpt-6.2-sol` (OpenAI arrête `gpt-5` le 11 décembre 2026), `gemini-3.5-flash-lite` et `gemini-4-hydrogen` (ceux que Google recommande pour un nouveau projet ; les 2.5 sont dépréciés), `mistral-small-latest` et `mistral-large-4-0` (`mistral-medium-latest` est déprécié depuis le 31 octobre 2026). Les pages des trois modèles `gpt-6` (`gpt-6-luna`, `gpt-6.2-sol`, `gpt-6.2-astra`, avec `high`) donnent Chat Completions comme pris en charge, avec le flux et les sorties structurées, et la liste des dépréciations d'OpenAI ne prévoit pas d'arrêt de Chat Completions (vérifié le 1er décembre 2026).
+- **Clés (étape 10.3)** : élément `ai:<fournisseur>` du Keychain, dont le commentaire garde les quatre derniers caractères (`{"hint": "a1b2"}`) : `ai_status` les lit sans lire la clé. Aucun pour une clé de moins de 12 caractères, où quatre en diraient trop. Refus typés : `ai_provider_unknown` (Ollama, nom inconnu), `ai_key_invalid` (vide, espace), `agent_cannot_set_ai_key`. Les espaces autour de la clé, souvent copiés avec elle, sont retirés. Dans l'onglet, enregistrer lance le test aussitôt ; tant que la voie n'existe pas, il dit qu'elle n'est pas disponible.
+- **`anthropic-api` (étape 10.4, décembre 2026)** : client `ureq` (déjà dans l'espace de travail) sur un fil bloquant, relié au noyau par un canal ; annuler ferme la connexion à la ligne suivante. `anthropic-version: 2026-10-21`, sortie structurée par `output_config.format` ; le schéma est envoyé fermé et sans contraintes de nombres, de longueurs ni de tailles de listes, que les modes stricts refusent (le noyau vérifie la réponse de toute façon). Pour les modèles qui l'acceptent (Fable 5.2 et 5.1, Opus 5.5 et 5, Sonnet 5.5), la requête demande le repli côté serveur (`fallbacks: "default"`) : un résumé de mail d'hameçonnage refusé pour un motif de sécurité est confié à un autre modèle d'Anthropic plutôt que d'échouer. Ce n'est pas un repli sur un autre fournisseur (section 3, « Un seul fournisseur actif ») : le mail reste chez Anthropic. Le test liste les modèles ; `ai_models` aussi. **Les réponses des tests sont écrites d'après la documentation de l'API** : l'essai contre le vrai service, avec une vraie clé, reste à faire. `NICEMAILER_AI_BASE_URL` dirige les voies par API vers un faux serveur pour les tests du noyau. Nouveaux codes : `ai_key_missing`, `ai_key_rejected`, `ai_overloaded`, `ai_unreachable`, `ai_model_unknown` (raison `ai_model_not_found` quand le fournisseur ne connaît pas le modèle), `ai_input_too_long`.
+- **Chat Completions, Gemini, Ollama (étape 10.4)** : `openai-api`, `mistral-api` et `openai-compatible` partagent le client Chat Completions ; la taille de la réponse s'appelle `max_completion_tokens` chez OpenAI, `max_tokens` ailleurs. Gemini dit une clé refusée par un 400 (`API_KEY_INVALID`), lu comme `ai_key_rejected` ; un identifiant de modèle qui changerait l'adresse (`/`, `?`) est refusé avant l'envoi. Ollama : contexte d'au moins 4 096 tokens, estimation à un token pour trois caractères, raisonnement `<think>…</think>` en tête de réponse ni montré ni gardé, réponse de 4 096 tokens au plus quand le prompt n'en donne pas. Les scénarios de l'app n'interrogent jamais un fournisseur : leur noyau utilise le trousseau du Mac, où une vraie clé peut se trouver ; le remplaçant du noyau retire le `check` et répond lui-même à `ai_models`.
+- **Modèles qui raisonnent (décembre 2026)** : premier essai réel, Mistral Large 4, sur la base de production : « La réponse de l'IA est illisible » à chaque correction. Le flux brut montre que Large 4 raisonne toujours et envoie son contenu sous forme de liste de parties, raisonnement (`thinking`) puis début de réponse (`text`), le reste en texte : le client ne lisait que le texte et perdait le début de la réponse (`="1">…</segment>`). Il lit maintenant les deux formes. Pour quatre mots à corriger, Large 4 a raisonné 2 400 tokens à son effort par défaut (`high`) : Mistral reçoit `reasoning_effort` au plus bas que le modèle accepte (`none` pour Small, `low` pour les autres). Toutes les voies par API demandent 8 000 tokens de plus que la longueur de la réponse (32 000 au plus), le raisonnement étant compté dans la limite : un résumé de 1 200 tokens était coupé avant son premier mot.
+- **Le lien vers la documentation des prompts** n'est pas dans l'onglet : la documentation n'est pas encore publiée hors du dépôt.
+
 
 ## 15. Tests exigés
 
@@ -511,14 +690,28 @@ Chaque étape livre sa documentation dans `docs/` (`docs/ai.md`).
 - **Validation des sorties** : chaque sortie JSON, valide et invalide ; cible hors liste, conversation non envoyée, segments en nombre différent refusés avec `ai_invalid_output` et réponse brute gardée ; clôture de code retirée.
 - **Plancher** : chaque signe fort relève `low` à `medium`.
 - **Garde-fou** : présent dans tout prompt, intégré ou non.
-- **Fournisseurs**, avec `FakeProvider` et un faux binaire `claude` qui rejoue des lignes enregistrées en phase 0 : un faux binaire qui annonce un outil, un serveur MCP, `StructuredOutput` sans schéma, ou aucune annonce, est tué sans avoir reçu le contenu (il enregistre ce qu'il lit : la sonde seule) et l'exécution échoue avec `ai_provider_unsafe` ; `StructuredOutput` seul avec un schéma est accepté ; la sonde est interrompue avant le vrai message ; flux, fin avec usage et coût, chaque erreur reconnue, délai dépassé, annulation (processus tué, aucun processus restant), sortie illisible.
+- **Fournisseurs CLI**, avec `FakeProvider` et un faux binaire `claude` qui rejoue des lignes enregistrées en phase 0 : un faux binaire qui annonce un outil, un serveur MCP, `StructuredOutput` sans schéma, ou aucune annonce, est tué sans avoir reçu le contenu (il enregistre ce qu'il lit : la sonde seule) et l'exécution échoue avec `ai_provider_unsafe` ; `StructuredOutput` seul avec un schéma est accepté ; la sonde est interrompue avant le vrai message ; flux, fin avec usage et coût, chaque erreur reconnue, délai dépassé, annulation (processus tué, aucun processus restant), sortie illisible.
+- **Autres CLI** (`codex`, `antigravity`, une fois validés) : les mêmes cas que `claude-code`, chacun avec son faux binaire et ses lignes enregistrées en phase 0, et un test `--ignored` avec le vrai binaire.
+- **Fournisseurs API**, sans réseau, sur des réponses enregistrées auprès du vrai service et rejouées par un faux serveur HTTP local : flux de texte, sortie structurée, usage en tokens, `cost_usd` NULL et `billed` selon la voie ; chaque erreur du tableau de la section 3 (401, 403, 429 avec et sans délai annoncé, 5xx, 529, connexion refusée, nom inconnu, modèle inconnu, réponse coupée, délai dépassé) avec son code ; annulation (connexion fermée) ; aucun outil déclaré dans la requête ; **le contenu et la clé jamais dans l'adresse** (le faux serveur vérifie la ligne de requête) ; la clé dans l'en-tête de la voie. Liste des modèles filtrée (modèles de texte seulement pour OpenAI et Gemini).
+- **Ollama** : contexte fixé à la taille de l'entrée plus la sortie ; entrée au-delà de `ai.ollama.context` refusée avec `ai_input_too_long` sans requête au serveur ; modèle non installé `ai_model_unknown` ; serveur arrêté `ai_unreachable`.
+- **Compatible OpenAI** : sans clé, aucun en-tête `Authorization` ; serveur qui refuse `response_format` : nouvel envoi sans lui, validation du noyau ; `billed` à 0 pour une adresse locale, 1 sinon.
+- **Configuration** : chaque nouvelle clé lue ; chaque ancienne clé traduite, avec son avertissement ; ancienne et nouvelle ensemble, la nouvelle l'emporte ; `config_set_ai` garde le reste du fichier, commentaires compris, remplace les anciennes clés, supprime une valeur remise par défaut, refuse une valeur hors liste ; une clé `key` dans `config.toml` refuse le fichier ; adresse refusée (autre schéma, identifiants dans l'adresse) ; `http` non local accepté avec avertissement, `localhost`, `127.0.0.1` et `[::1]` sans.
+- **Clés** : enregistrée, remplacée, supprimée ; jamais renvoyée (`ai_status` ne donne que les quatre derniers caractères) ; élément non synchronisable ; refusée à la source `mcp`.
+- **Niveaux** : `fast`, `default` et `high` résolus pour chaque fournisseur ; `fast` et `high` vides prennent `default` ; `default` vide : fournisseur non prêt ; `model` honoré avec Claude, ignoré avec avertissement ailleurs ; `level` change le hash.
+- **Changement de fournisseur** : une exécution en cours (un tri en lots compris) finit avec sa voie, la suivante prend la nouvelle ; aucun repli sur un autre fournisseur après un échec.
+- **État** : `ai_status` sans réseau pour chaque raison de non-prêt ; `check` par voie (CLI, API, Ollama) sans rien envoyer de l'utilisateur.
 - **Contrat** : `ai_run` répond avant la fin ; `ai.max_parallel` respecté ; `ai_apply` refusé sur une révision périmée ; IA désactivée : tout refusé ; exécution `running` au démarrage passée à `failed`.
 - **Historique** : purge du contenu après le délai, métadonnées gardées ; `billed` selon le fournisseur ; décisions `accepted`, `rejected`, `partial`.
 - **Portée `selection`** : sans marque, la conversation sous le curseur hors Quarantine, tout le dossier en Quarantine, au-delà des lignes chargées ; `ai.max_folder_items` respecté.
 - **Suggestions** : affichées tant que la conversation est dans le dossier, retirées quand elle le quitte ; `accepted`, `other`, `dismissed` selon le déplacement.
+- **Onglet IA des Préférences** : tests unitaires et scénario `.uiscript` : interrupteur, choix du fournisseur et de l'accès, saisie et remplacement d'une clé (le champ ne la montre plus après l'enregistrement), choix d'un modèle dans la liste et dans le champ libre, avertissement d'une adresse en clair, « Tester » réussi et en échec, accès « Abonnement » non affiché pour une voie non validée, réglage changé à la main dans `config.toml` repris par l'onglet.
 - **App** : tests unitaires (`InterfaceController` contre `FakeCore`) et scénarios `.uiscript` pour `a` et ⌃I (⌃I dans l'éditeur n'écrit rien), le menu et les variantes, l'acceptation et le refus des différences, ⌘Z après acceptation, l'annulation par Échap, la Quarantine et `↩`.
 
 ## 16. Questions ouvertes
+
+- **Bac à sable pour un CLI sans annonce de ses outils** : si `codex` ou `antigravity` ne peut être lancé sans outils, faut-il le lancer dans un bac à sable (sans écriture de fichiers, réseau limité à son fournisseur) plutôt que le refuser ? Le bac à sable devrait alors être vérifié aussi sérieusement que l'annonce qu'il remplace.
+- **Mistral Vibe** : CLI de Mistral, utilisable avec un abonnement Le Chat Pro ; à reprendre avec la même phase 0 si l'accès par abonnement à Mistral est demandé.
+- **Modèles par défaut de ChatGPT, Gemini et Mistral** : fixés dans le code et revus à chaque version ; faut-il plutôt prendre, dans la liste du fournisseur, le plus récent d'une famille ?
 
 - **Langue d'un nouveau mail vide** : « Rédiger à partir des notes » sans conversation suit la langue des notes ; faut-il permettre de la forcer (variante) ?
 - **Taille des entrées** : les limites de la section 5 sont des estimations, à mesurer sur de vrais mails (coût, latence, qualité).

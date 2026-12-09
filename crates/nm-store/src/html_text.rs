@@ -137,13 +137,20 @@ fn run(html: &str, hiding: Option<&std::collections::HashSet<String>>) -> Pass {
     let mut pending = 0u8;
     while i < bytes.len() {
         if bytes[i] == b'<' {
-            // Comment.
+            // Comment (including HTML5 empty comments `<!-->` and `<!--->`).
             if html[i..].starts_with("<!--") {
-                i = html[i..].find("-->").map(|e| i + e + 3).unwrap_or(bytes.len());
+                let after = &bytes[i + 4..];
+                i = if after.starts_with(b">") {
+                    i + 5
+                } else if after.starts_with(b"->") {
+                    i + 6
+                } else {
+                    html[i + 4..].find("-->").map(|e| i + 4 + e + 3).unwrap_or(bytes.len())
+                };
                 continue;
             }
-            let end = match html[i..].find('>') {
-                Some(e) => i + e,
+            let end = match crate::links::tag_end(html, i + 1) {
+                Some(e) => e,
                 None => break,
             };
             let inner = &html[i + 1..end];
@@ -162,14 +169,15 @@ fn run(html: &str, hiding: Option<&std::collections::HashSet<String>>) -> Pass {
                 continue;
             }
             if !closing {
-                skip_until = match name.as_str() {
-                    "script" => Some("script"),
-                    "style" => Some("style"),
-                    "head" => Some("head"),
-                    "title" => Some("title"),
-                    _ => None,
-                };
-                if skip_until.is_some() {
+                // Raw-text elements (`script`, `style`, `title`): jump straight
+                // to their closing tag so `<` inside JS/CSS cannot confuse the
+                // tag scanner. `head` is not raw text and closes on `</head>`.
+                if matches!(name.as_str(), "script" | "style" | "title") && !inner.ends_with('/') {
+                    i = find_closing_tag(bytes, name.as_bytes(), i);
+                    continue;
+                }
+                if name == "head" && !inner.ends_with('/') {
+                    skip_until = Some("head");
                     continue;
                 }
             }
@@ -268,6 +276,32 @@ fn run(html: &str, hiding: Option<&std::collections::HashSet<String>>) -> Pass {
     Pass { text: tidy(&out), preview, unclosed: hidden.is_some() }
 }
 
+/// Advances past the matching closing tag `</name...>` of a raw-text element
+/// (`script`, `style`, `title`), case-insensitively, or to `bytes.len()` if
+/// unclosed.
+fn find_closing_tag(bytes: &[u8], name: &[u8], from: usize) -> usize {
+    let mut pos = from;
+    let needle_len = 2 + name.len();
+    while pos + needle_len <= bytes.len() {
+        let Some(rel) = bytes[pos..].iter().position(|&b| b == b'<') else { break };
+        pos += rel;
+        if pos + needle_len <= bytes.len()
+            && bytes[pos + 1] == b'/'
+            && bytes[pos + 2..pos + needle_len].eq_ignore_ascii_case(name)
+            && bytes
+                .get(pos + needle_len)
+                .is_none_or(|b| *b == b'>' || b.is_ascii_whitespace() || *b == b'/')
+        {
+            return bytes[pos + needle_len..]
+                .iter()
+                .position(|&b| b == b'>')
+                .map_or(bytes.len(), |gt| pos + needle_len + gt + 1);
+        }
+        pos += 1;
+    }
+    bytes.len()
+}
+
 /// Writes the pending line break(s) before new text.
 fn flush_break(out: &mut String, pending: &mut u8) {
     if *pending > 0 && !out.is_empty() {
@@ -315,7 +349,7 @@ pub(crate) fn decode_entities(s: &str) -> String {
     while let Some(start) = rest.find('&') {
         out.push_str(&rest[..start]);
         let after = &rest[start + 1..];
-        let end = after.find(';').filter(|e| *e <= MAX_ENTITY_NAME);
+        let end = after.bytes().take(MAX_ENTITY_NAME + 1).position(|b| b == b';');
         let decoded = end.and_then(|e| entity(&after[..e]));
         match (end, decoded) {
             (Some(e), Some(c)) => {
@@ -360,7 +394,7 @@ fn undouble_once(html: &str) -> std::borrow::Cow<'_, str> {
     let mut changed = false;
     while let Some(start) = rest.find("&amp;") {
         let after = &rest[start + 5..];
-        let name = after.find(';').filter(|e| *e <= MAX_ENTITY_NAME).map(|e| &after[..e]);
+        let name = after.bytes().take(MAX_ENTITY_NAME + 1).position(|b| b == b';').map(|e| &after[..e]);
         out.push_str(&rest[..start]);
         match name.filter(|n| entity(n).is_some()) {
             Some(n) => {
@@ -404,7 +438,7 @@ pub(crate) fn has_entity(s: &str) -> bool {
     let mut rest = s;
     while let Some(start) = rest.find('&') {
         let after = &rest[start + 1..];
-        if let Some(e) = after.find(';').filter(|e| *e <= MAX_ENTITY_NAME)
+        if let Some(e) = after.bytes().take(MAX_ENTITY_NAME + 1).position(|b| b == b';')
             && entity(&after[..e]).is_some()
         {
             return true;
@@ -499,7 +533,8 @@ fn entity(name: &str) -> Option<char> {
         "middot" => '·',
         "bull" => '•',
         "times" => '×',
-        "zwnj" | "zwj" => '\u{200C}',
+        "zwnj" => '\u{200C}',
+        "zwj" => '\u{200D}',
         _ => {
             let (code, second) = *markup5ever::data::NAMED_ENTITIES.get(format!("{name};").as_str())?;
             if second != 0 {
@@ -518,7 +553,7 @@ mod tests {
     fn html_markup_left_in_a_text_is_recognized() {
         assert!(has_html_markup("disponibles dans votre <em>Espace Client</em>"));
         assert!(has_html_markup("ligne 1 <br />ligne 2"));
-        assert!(has_html_markup("(https://myswisslife.fr)\" target=\"_blank\" style=\"color: #231f20"));
+        assert!(has_html_markup("(https://portal.example.org)\" target=\"_blank\" style=\"color: #231f20"));
         assert!(has_html_markup("<P>Vous trouverez</P>"));
         // A text that talks about HTML, or uses angle brackets.
         assert!(!has_html_markup("Add classes to your <img> and let it handle the rest."));

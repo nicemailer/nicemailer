@@ -48,15 +48,16 @@ A dedicated command prints readable output, asks for confirmation when needed an
 
 | Method | What it does | CLI |
 | --- | --- | --- |
-| `list_folders` | Every folder of every account, with its role and counts. | `nicemailer folders` prints account, folder, total and unread. |
+| `list_folders` | Every folder of every account, with its role and counts, and whether it waits for its first synchronization (`first_sync_pending`). | `nicemailer folders` prints account, folder, total and unread. |
 | `list_threads` | A page of threads (`ThreadSummary`) of a folder, of several folders (unified view) or of "Everything", with filters, sort and an opaque cursor. | — |
-| `get_thread` | A whole thread, ready to display (`ThreadView`, `MessageView`), with its tags, the person it is with and that person's groups. | — |
+| `get_thread` | A whole thread, ready to display (`ThreadView`, `MessageView`; each attachment says whether it is a small image, `small`, which gets no preview; each message whether a person or a robot writes from its sender's address, `from_kind`), with its tags, the person it is with and that person's groups, and the same exchange in other accounts (`related`, `docs/thread-display.md`). | — |
 | `search` | Full-text search from plain text typed by the user. | — |
 | `locate_message` | The thread and folder of a message, from its id or its link key (`link_key`, the same on every Mac; the latest received copy out of the bins when several rows share it; by key, a message of Sent or Drafts gives the folder its conversation is filed in): what opens a `nicemailer://m/<key>` link, or an old `nicemailer://m/<id>` (`deep-links.md`). | — |
 | `message_text` | The text of one message, one line per paragraph, for the clipboard. | — |
 | `message_record` | Everything about one message, read from its raw file, for printing it as evidence. | — |
 | `export_message` | Writes one message to a file (`.eml`, `.txt`, `.md`). | — |
 | `get_attachment` | Extracts an attachment from the raw message on first use and returns its read-only path. | — |
+| `list_attachments` | A page of the attachments of the current list (the Files screen, `files-screen.md`): the same perimeter and `filter` as `list_threads`, applied to the message that carries each file, with a `name` filter, `kinds` / `not_kinds` categories, the hidden small images, a `direction` (received or sent by the user), a sort and an opaque cursor. Result: `AttachmentPage` (`AttachmentRow`, which says whether the user sent the file and names its first recipient, `next_cursor`, and `hidden_small_images` with the first page only). Not allowed to the MCP agent. | — (`nicemailer call list_attachments` suffices) |
 | `attachment_text` | The text of an attachment (text, HTML, PDF, DOCX, mail attached), one page of characters at a time (`offset`, `limit`, `next_offset`); a file whose text cannot be read gives `unreadable` and its path instead of an error. Used by `read_attachment` of `nicemailer-mcp` (`mcp.md`). | — |
 | `set_body_format` | Remembers whether the mails of an address are shown as text or HTML. | — |
 
@@ -68,6 +69,7 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | `move_threads` | The same for several threads in one request. | — |
 | `set_thread_seen` | Marks one or several threads as read or unread. | — |
 | `set_thread_flagged` | Flags or unflags one or several threads. | — |
+| `rename_thread` | Gives a thread a private title, shown instead of its subject in the lists, or takes it away (no `title`, or an empty one): 200 characters at most, on one line (`thread_title_invalid`). Local to this Mac, never written in a mail nor sent to the server; returns an undo token ([thread-titles.md](thread-titles.md)). Not allowed to the MCP agent. | `nicemailer thread rename <thread_id> <title>`, `--clear` to take it away |
 | `tag_thread` | Adds or removes a tag on every message of one or several threads. Creates the tag if needed. | — |
 | `list_tags` | The tags of an account, or of every account, with their message counts. | — |
 | `rename_tag` | Renames a tag in every account that has it. Only the displayed name changes, the IMAP keyword stays. Refuses a name another tag of the account has. | — |
@@ -75,7 +77,7 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | `unsubscribe` | Unsubscribes from a mailing list: in one click when the core can, otherwise returns the page or `mailto:` to open. | — |
 | `list_history` | The audit log, newest first, paginated (`specifications/tracabilite.md`); `since` (Unix time) and `sources` (`["mcp"]`: what AI agents did) filter it. | — |
 | `list_history_groups` | The audit log as the History screen shows it, newest first and paginated: the consecutive lines of one action make one group, with a stable code for what was done (`kind`) and what it was done with (`value`). Mails marked as read only with `include_read`; `sources` (`["cli", "tui"]`) keeps the actions of who did them; `first_id` and `last_id` give the lines of one group. | — |
-| `undo` | Undoes a move or a decision, from the token it returned. | `nicemailer undo <token>` |
+| `undo` | Undoes a move, a decision or a private title, from the token it returned. | `nicemailer undo <token>` |
 
 ## Screening, senders, groups, contacts
 
@@ -102,12 +104,13 @@ A dedicated command prints readable output, asks for confirmation when needed an
 
 | Method | What it does | CLI |
 | --- | --- | --- |
-| `list_accounts` | Every account (IMAP and archive) with its state, in display order, whether it is only looked at (`read_only`), and how the core signs in to it (`auth`: `password` or `oauth2`; absent for an archive or an account no longer in `accounts.toml`). | `nicemailer accounts` |
-| `config_status` | The state of `config.toml` and `accounts.toml`: paths, the error that makes the core refuse them, warnings, and the settings the clients apply themselves (`ui`, `mcp`, `unsubscribe`, and `folder_names`, the names the app shows for the folders). | — (`nicemailer config check` checks the files itself, without the core.) |
+| `list_accounts` | Every account (IMAP and archive) with its state, in display order, why it cannot connect (`error`, `why`: a missing or refused credential, or what its worker last announced with `AccountError`, until it connects again), whether it is only looked at (`read_only`), whether it is declared in `accounts.toml` (`in_config`, true even when inactive), whether its Sent correspondents have already been accepted (`correspondents_accepted`), and how the core signs in to it (`auth`: `password` or `oauth2`; absent for an archive or an account no longer in `accounts.toml`). | `nicemailer accounts` |
+| `config_status` | The state of `config.toml` and `accounts.toml`: paths, the error that makes the core refuse them, warnings, and the settings the clients apply themselves (`ui`, `mcp`, `unsubscribe`, `folder_names`, the names the app shows for the folders and the screens, and `folder_order`, their order). | — (`nicemailer config check` checks the files itself, without the core.) |
 | `keymap_get` | The keys of the app: the defaults with `keymap.toml` applied, by context and by menu, each key in its canonical spelling; the error that makes the core refuse the file (the previous keys then stay), and warnings. `KeymapChanged` says when to read it again (`keymap.md`). | — (`nicemailer keymap check` and `show` read the file themselves, without the core.) |
 | `theme_get` | The theme in effect, resolved: `ui.theme` of `config.toml`, its file of `themes/` and those it extends laid over a built-in theme; every key with its value (colors as light/dark pairs or colors of the system), the chain of inheritance, the error of a refused file (its last valid version then applies), and warnings, contrast included. `ThemeChanged` says when to read it again (`themes.md`). | — (`nicemailer theme show` and `check` read the files themselves, without the core.) |
 | `theme_list` | The themes that can be chosen: the built-in ones (marked when a file modifies them), then the files of `themes/`, each with its parent and the error that makes it unusable. | — (`nicemailer theme list` reads the folder itself.) |
 | `config_set_theme` | Writes `ui.theme` in `config.toml`, the rest of the file kept as it is, comments included, then applies it; answers the theme now in effect. Refuses a name no theme has (`theme_unknown`) and a `config.toml` refused as it is (`config_not_written`). The Preferences use it. | — |
+| `folders_set` | Settings > Folders: writes the names of the folders and of the screens (`[folder_names]`) and their order (`[folder_order]`) in `config.toml`, and their keys in `[menu.goto]` of `keymap.toml`, line by line: the rest of both files is kept, comments included, a value written takes the place of its commented-out line, and a value back to its default is removed. Only what differs from the files is written; answers which file changed, then the usual `ConfigChanged` and `KeymapChanged` follow. Refuses (`folders_not_written`) a file refused as it is, a change that would make it invalid (two folders with the same name, an id unknown), a key that is not one character without ctrl, alt or cmd: neither file is changed then. | — |
 | `config_set_compose_format` | Writes `compose.format` (`text` or `html`) in `config.toml`, the rest of the file kept as it is, comments included, then applies it; answers `compose_formats`. ⇧⌘T calls it after converting a draft, so that the next mails start in that mode (`editor.md`). Refuses another mode (`compose_format_unknown`) and a `config.toml` refused as it is (`config_not_written`). | — |
 | `discover_account` | Finds the servers of an address before the account exists: provider, IMAP server, SMTP servers to try. | Step 1 of `nicemailer account add`. |
 | `test_account` | Tries the IMAP server of an account not created yet: capabilities, folders with proposed roles, the folder each role will get and whether it exists (`roles`), counts for the import. A failure says in `data.reason` whether the password (`imap_auth_refused`) or the server (`imap_unreachable`) is at fault. | Step 2 of `account add`. |
@@ -117,7 +120,9 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | `set_folder_roles` | Changes the workflow role of folders of an account. | `nicemailer account roles <key> todo=Todo archive=Archives [--create-missing]` |
 | `prepare_activation` | What organizing an account only looked at (`read_only`) would do: the report of `test_account`, with the password of the Keychain; nothing written. | First step of `nicemailer account activate <key>` (`accounts.md`, "Looking first") |
 | `activate_account` | Organizes an account only looked at, as if created then: folders, roles, the screening boundary set again, correspondents, archiving, then `read_only` removed from `accounts.toml`. | Last step of `nicemailer account activate <key> [--role ROLE=FOLDER] [--no-archive] [--no-correspondents] [--yes]` |
+| `accept_correspondents` | Accepts into the Inbox every recipient of the account's Sent folder without a decision yet (existing decisions and removed decisions are never changed), and marks `account.correspondents_accepted = 1` so Settings hides the one-time button. Works for active IMAP accounts (password or OAuth2) and archive accounts. | `nicemailer account correspondents <key>` |
 | `rename_account` | Renames the key of an account, keeping its data. | `nicemailer account rename <from> <to>` |
+| `update_account` | Updates an account's display name, key in `accounts.toml`, and/or active state (commenting out or uncommenting its `[accounts.<key>.imap]` and `[accounts.<key>.smtp]` sections). | `nicemailer account set <key> [--name <name>] [--rename <key>] [--active] [--inactive]` |
 | `remove_account` | Deletes an account, its data in NiceMailer and its password. The mail on the server is not touched. | `nicemailer account remove <key> [--yes]` |
 | `set_account_order` | Changes the display order of the accounts. | `nicemailer account order <key>…`: the keys named come first. |
 | `set_password` | Saves the IMAP (or SMTP) password of an account in the Keychain. | `nicemailer account password <key> [--smtp]`: asked without echo, or read from stdin. |
@@ -141,7 +146,7 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | `prepare_draft` | What a reply or forward key opens, without writing anything: the draft already started, or the one the core proposes. | — |
 | `create_draft` | Writes a draft (reply to all by default) with recipients, subject and quotation prepared by the core, or returns the one already started. | — |
 | `open_draft` | The latest version of a draft, marked open. | Used by `nicemailer ai run`. |
-| `update_draft` | Saves what was typed: the body, and the recipients or subject when they changed. | — |
+| `update_draft` | Saves what was typed: the body, and the recipients, subject, sending address or filing after sending (`after_send`) when they changed. | — |
 | `add_draft_attachment` | Attaches a file the app put in `incoming.noindex`. | — |
 | `remove_draft_attachment` | Removes an attachment from a draft. | — |
 | `parse_addresses` | Reads the addresses typed or pasted in a recipient line: the valid ones and the pieces that are not addresses. | — |
@@ -158,7 +163,11 @@ A dedicated command prints readable output, asks for confirmation when needed an
 
 | Method | What it does | CLI |
 | --- | --- | --- |
-| `ai_status` | Whether the AI is on, the provider and model, whether a run can start, the problems of the prompt files. | `nicemailer ai status [--check]`: `--check` also asks the `claude` binary its version and subscription (`ai.md`). |
+| `ai_status` | Whether the AI is on; the provider in use, its access, its route and the model of each level; whether a run can start, or the reason and its code; warnings (an address in clear text, a prompt's `model` ignored); every provider with its settings, whether this version runs each of its accesses, whether it is configured (usable as it is set, were it chosen), and whether a key is saved (never the key); the prompts folder and the problems of the prompt files. | `nicemailer ai status [--check]`: `--check` also tests the active provider (Claude Code version/subscription, API key and models, or Ollama version and installed models; `ai.md`). |
+| `config_set_ai` | Writes AI settings in `config.toml`: `enabled`, `provider`, and for a provider `access`, `path`, `url`, `name`, `context`, `models.fast`, `models.default`, `models.high` (`null`: back to the default, the key removed). The rest of the file is kept as it is, comments included; the keys of before December 2026 are replaced by their new form. Refuses any other key, a value the file would refuse, and a `config.toml` refused as it is (`config_not_written`). Answers `ai_status`; `AiStatusChanged` follows. | `nicemailer ai provider set <provider> [--access cli\|api] [--path <binary>] [--url <address>] [--name <name>]`, `nicemailer ai model set <fast\|default\|high> <model> [--provider <provider>]` |
+| `set_ai_key` | Saves the API key of a provider (`claude`, `openai`, `gemini`, `mistral`, `openai-compatible`) in the Keychain, item `ai:<provider>`, local to this Mac; `key: null` removes it. The app and the CLI only. Only its form is checked (no space, not empty); the spaces around it are removed. The key is never given back: `ai_status` says only whether one is saved and its last four characters. Answers `ai_status`; `AiStatusChanged` follows. Refuses a provider without a key (`ai_provider_unknown`), a key that is not one (`ai_key_invalid`), an agent (`agent_cannot_set_ai_key`), and a Keychain that refuses (`keychain`). | `nicemailer ai key set <provider>` (read without echo, or from a pipe), `nicemailer ai key remove <provider>` |
+| `ai_models` | The models a provider offers (`id`, `name` when it gives one), asked to the provider when it can be (Anthropic, OpenAI, Gemini or Mistral when a key is saved, Ollama, or an OpenAI-compatible server with an address); otherwise, and for a CLI without an API key, its models by default, with `defaults: true`. Sends nothing of the user's. Errors of the provider as those of a run (`ai_key_rejected`, `ai_unreachable`…). | `nicemailer ai models [<provider>]` |
+| `ai_prompts_dir` | The user's prompts folder, next to `config.toml`, ready to open: created when missing, and given the example prompts (accept or decline what a mail asks for) the first time, whether it was missing, empty or held the user's files, never over a file; a marker of the core's data makes it once. Answers its path and whether the examples were written now (`examples`). The Settings' "Open the Prompts Folder" calls it. | — (`nicemailer ai prompts examples [--dir …]` writes the examples itself, without the core, never over an existing file.) |
 | `ai_list_prompts` | The prompts of one screen's AI menu, in a folder. For the compose screen, `reply: false` leaves out the prompts of a reply (translate it into the language of the mail received); the app passes it for a new mail or a forward. | `nicemailer ai prompts list [--screen compose] [--folder <role>] [--lang en] [--new-mail]` |
 | `ai_run` | Starts a run. Answers at once with its id. The text arrives through `AiDelta`, `AiDone` and `AiFailed` events. | `nicemailer ai run <prompt> --draft <id> [--variant <key>] [--lang en] [--apply] [--choice <n>]` streams the proposal as it comes. |
 | `ai_get_run` | The state and the proposal of a run. | Used by `ai run` once the run is done. |
@@ -186,11 +195,11 @@ These commands work on files directly and do not go through the core:
 - `nicemailer config check | defaults | path`: the settings files (`configuration.md`).
 - `nicemailer keymap check | defaults | show`: the keys of the app, `keymap.toml` (`keymap.md`).
 - `nicemailer theme list | check | show | defaults | new`: the themes of the app, the folder `themes/` (`themes.md`).
-- `nicemailer ai prompts export | check`: the prompt files (`ai.md`).
+- `nicemailer ai prompts export | examples | check`: the prompt files (`ai.md`).
 
 ## Coverage
 
-Of the 88 methods, 36 are used by a dedicated CLI command. The reading of mail, the actions on threads and the drafts have no dedicated command yet, only `nicemailer call`. The CLI is meant to be the test bench of the contract (`specifications/architecture.md`, step 4), so these are the gaps to fill first.
+Of the 95 methods, 40 are used by a dedicated CLI command. The reading of mail, the actions on threads and the drafts have no dedicated command yet, only `nicemailer call`. The CLI is meant to be the test bench of the contract (`specifications/architecture.md`, step 4), so these are the gaps to fill first.
 
 ## Errors
 
@@ -222,9 +231,10 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `reserved_to_people` | — | only the app, the TUI and the CLI can do this |
 | `reserved_to_app` | `method` | {method} is reserved to NiceMailer.app, which installs the updates |
 | `agent_cannot_send` | — | AI agents cannot send mail yet: the draft is in Drafts, where the user can review and send it from NiceMailer |
-| `agent_cannot_file` | — | AI agents cannot file mail yet (move, mark, flag, tag): ask the user to do it in NiceMailer |
+| `agent_cannot_file` | — | AI agents cannot file mail yet (move, mark, flag, tag, give a private title): ask the user to do it in NiceMailer |
 | `agent_cannot_unsubscribe` | — | unsubscribing sends a request to an address the sender chose, which confirms the mail was read: only the user can do it, in NiceMailer |
 | `agent_cannot_set_password` | — | passwords are given in NiceMailer only |
+| `agent_cannot_set_ai_key` | — | API keys are given in NiceMailer only |
 | `agent_not_allowed` | `method` | {method} is not available to AI agents |
 | `draft_by_user` | `draft` | draft {draft} was written by the user: AI agents may read it, not change it; start a new draft instead |
 | `reply_started_by_user` | `draft` | the user has already started a reply to this mail (draft {draft}): AI agents may read it, not change it |
@@ -239,6 +249,7 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `account_read_only_send` | — | this account is read-only (read_only = true in accounts.toml): it cannot send |
 | `theme_unknown` | `theme` | no theme {theme}: neither built in nor a file of the folder themes |
 | `config_not_written` | `detail` | config.toml was not changed: {detail} |
+| `folders_not_written` | `detail` | the folders were not changed: {detail} |
 | `compose_format_unknown` | `format` | no mode {format}: text or html |
 | `password_empty` | — | empty password |
 | `smtp_password_empty` | — | empty SMTP password |
@@ -268,6 +279,7 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `imap_auth_refused` | `server_text` | the server refused the login: {server_text} |
 | `imap_unreachable` | `server_text` | the server could not be reached: {server_text} |
 | `imap_failed` | `server_text` | the server failed: {server_text} |
+| `imap_logins_held_back` | `limit`, `time` | logins held back after the server refused them: at most {limit} an hour, next attempt at {time} |
 | `mail_not_in_account` | — | this mail is not in an account of accounts.toml (an archive account?): it cannot be answered from here |
 | `no_account_can_send` | — | no account of accounts.toml can send: add an [smtp] server to one |
 | `archive_cannot_send` | — | this mail is in an archive account, which cannot send |
@@ -289,6 +301,7 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `move_refused` | `target`, `from` | {target} is not a target from {from} |
 | `confirmation_required` | `addr`, `verdict` | confirmation required: probable spoofing of {addr} (verdict {verdict}) |
 | `tag_name_invalid` | — | a tag name has 1 to 64 characters |
+| `thread_title_invalid` | — | a private title has at most 200 characters, on one line |
 | `tag_exists` | `tag` | the tag {tag} exists already |
 | `group_name_invalid` | — | a group name has 1 to 64 characters |
 | `group_exists` | `group` | the group {group} exists already |
@@ -300,12 +313,21 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `folder_missing` | `path` | no folder {path} |
 | `file_unreadable` | `path`, `system_text` | {path}: {system_text} |
 | `database_not_empty` | — | the database already holds mail |
-| `ai_disabled` | — | the AI assistance is off: set ai.enabled = true in config.toml |
-| `ai_provider_missing` | — | the claude binary was not found; install Claude Code or set ai.claude_path |
+| `ai_disabled` | — | the AI assistance is off: turn it on in Settings > AI, or set ai.enabled = true in config.toml |
+| `ai_provider_missing` | — | the claude binary was not found; install Claude Code or give its path in Settings > AI (ai.claude.path) |
 | `ai_not_logged_in` | — | Claude Code is not signed in; run `claude` in a terminal to sign in |
 | `ai_provider_unsafe` | `tools`, `mcp_servers` | the claude binary announced tools ({tools}) and MCP servers ({mcp_servers}); nothing was sent to it |
-| `ai_provider_unsupported` | `provider` | the {provider} provider is not available yet: set ai.provider = "claude-code" in config.toml |
-| `ai_rate_limited` | — | the usage limit of the Claude subscription is reached |
+| `ai_provider_unsupported` | `provider` | {provider} is not available in this version of NiceMailer yet: choose another provider or access in Settings > AI (nicemailer ai provider set) |
+| `ai_provider_unknown` | `provider` | {provider} is not an AI provider that takes an API key |
+| `ai_key_invalid` | `detail` | this is not an API key: {detail} |
+| `ai_model_unknown` | `provider` | no model is chosen for {provider}: choose one in Settings > AI (nicemailer ai model set default <model>) |
+| `ai_rate_limited` | — | the usage limit of the AI provider is reached |
+| `ai_key_missing` | `provider` | no API key is saved for {provider}: give one in Settings > AI (nicemailer ai key set) |
+| `ai_key_rejected` | `provider` | {provider} refused the API key: check it, or give another one in Settings > AI |
+| `ai_overloaded` | `provider_text` | the AI provider is overloaded or failing, try again later: {provider_text} |
+| `ai_unreachable` | `system_text` | the AI provider cannot be reached: {system_text} |
+| `ai_model_not_found` | `model` | the AI provider has no model {model}: choose another one in Settings > AI |
+| `ai_input_too_long` | `tokens`, `limit` | the text is too long for the model (about {tokens} tokens, {limit} at most): nothing was sent |
 | `ai_timeout` | — | the AI did not answer in time |
 | `ai_invalid_output` | `detail` | the AI's answer could not be read: {detail} |
 | `ai_failed` | `provider_text` | the AI failed: {provider_text} |

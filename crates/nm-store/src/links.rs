@@ -96,7 +96,7 @@ pub fn find(html: Option<&str>, text: Option<&str>) -> Vec<Link> {
     let mut occurrences: Vec<Occurrence> = Vec::new();
     for a in html.map(anchors).unwrap_or_default() {
         let href = a.href.trim();
-        let url = if href.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("tel:")) {
+        let url = if href.as_bytes().get(..4).is_some_and(|p| p.eq_ignore_ascii_case(b"tel:")) {
             crate::phones::tel_url(&href[4..])
         } else {
             is_followable(href).then(|| href.to_string())
@@ -187,8 +187,11 @@ fn dedup_key(url: &str) -> String {
 /// goes. Opening it still goes through the link as written: the decoded
 /// address is a guess.
 pub fn target(url: &str) -> Option<String> {
-    let lower = url.get(..8)?.to_ascii_lowercase();
-    if !lower.starts_with("https://") && !lower.starts_with("http://") {
+    let is_http = |s: &str| {
+        s.as_bytes().get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
+            || s.as_bytes().get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
+    };
+    if !is_http(url) {
         return None;
     }
     let after_scheme = url.find("://")? + 3;
@@ -202,16 +205,13 @@ pub fn target(url: &str) -> Option<String> {
         if value.len() < 12 {
             continue;
         }
-        let candidate = if value.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("http")) || value.contains('%') {
+        let candidate = if value.as_bytes().get(..4).is_some_and(|p| p.eq_ignore_ascii_case(b"http")) || value.contains('%') {
             percent_decode(value)
         } else {
             base64_text(value)
         };
         if let Some(found) = candidate.map(|c| c.trim().to_string())
-            && found.get(..8).is_some_and(|p| {
-                let p = p.to_ascii_lowercase();
-                p.starts_with("https://") || p.starts_with("http://")
-            })
+            && is_http(&found)
             && is_followable(&found)
             && has_plausible_host(&found)
             && !found.chars().any(char::is_control)
@@ -309,7 +309,18 @@ pub fn anchors(html: &str) -> Vec<Anchor> {
         }
         let Some(tag_end) = tag_end(&lower, from) else { break };
         let href = attribute(&html[from..tag_end], "href");
-        let close = lower[tag_end..].find("</a").map(|j| j + tag_end);
+        // Find the matching `</a>` closing tag (`</a` followed by `>`,
+        // whitespace or EOF — never `</abbr>` or `</article>`).
+        let mut search = tag_end;
+        let close = loop {
+            let Some(rel) = lower[search..].find("</a") else { break None };
+            let c = search + rel;
+            let after = lower.as_bytes().get(c + 3);
+            if after.is_none_or(|b| *b == b'>' || b.is_ascii_whitespace()) {
+                break Some(c);
+            }
+            search = c + 3;
+        };
         let inner = close.map_or("", |c| &html[tag_end + 1..c]);
         let close_end = close.map(|c| lower[c..].find('>').map_or(lower.len(), |k| c + k + 1));
         if let Some(href) = href {
@@ -395,10 +406,10 @@ pub fn text_urls(text: &str) -> Vec<String> {
 /// scheme, not absurdly long. `javascript:`, `cid:`, anchors (`#top`) and
 /// relative paths are left out.
 fn is_followable(url: &str) -> bool {
-    let l = url.get(..8).unwrap_or(url).to_ascii_lowercase();
-    let rest = if l.starts_with("https://") {
+    let b = url.as_bytes();
+    let rest = if b.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://")) {
         &url[8..]
-    } else if l.starts_with("http://") || l.starts_with("mailto:") {
+    } else if b.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://") || p.eq_ignore_ascii_case(b"mailto:")) {
         &url[7..]
     } else {
         return false;
@@ -421,25 +432,64 @@ pub(crate) fn tag_end(s: &str, from: usize) -> Option<usize> {
     None
 }
 
-/// Value of the attribute `name` in the inside of a tag (`a href="…"`),
-/// as written (entities not decoded).
+/// Value of the attribute `name` in the inside of a tag (`a href="…"` or
+/// ` href="…"`), as written (entities not decoded). Scans attributes in order
+/// and respects single/double quotes so `title="x href='fake'"` can never
+/// shadow the real `href` attribute.
 pub(crate) fn attribute(tag: &str, name: &str) -> Option<String> {
-    let lower = tag.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(i) = lower[from..].find(name).map(|i| i + from) {
-        from = i + name.len();
-        // A whole attribute name: preceded by whitespace, followed by `=`.
-        let before_ok = i == 0 || lower.as_bytes()[i - 1].is_ascii_whitespace();
-        let after = lower[from..].trim_start();
-        if !before_ok || !after.starts_with('=') {
+    let bytes = tag.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && !matches!(bytes[i], b'=' | b'>' | b'/')
+        {
+            i += 1;
+        }
+        let attr_name = &tag[name_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            // Tag name or boolean attribute without a value.
             continue;
         }
-        let value_start = tag.len() - after.len() + 1;
-        let value = tag[value_start..].trim_start();
-        return Some(match value.chars().next() {
-            Some(q @ ('"' | '\'')) => value[1..].split(q).next().unwrap_or("").to_string(),
-            _ => value.split(|c: char| c.is_whitespace() || c == '>').next().unwrap_or("").to_string(),
-        });
+        i += 1; // skip '='
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let val = if matches!(bytes[i], b'"' | b'\'') {
+            let q = bytes[i];
+            i += 1;
+            let val_start = i;
+            while i < bytes.len() && bytes[i] != q {
+                i += 1;
+            }
+            let v = &tag[val_start..i];
+            if i < bytes.len() {
+                i += 1; // skip closing quote
+            }
+            v
+        } else {
+            let val_start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+                i += 1;
+            }
+            &tag[val_start..i]
+        };
+        if attr_name.eq_ignore_ascii_case(name) {
+            return Some(val.to_string());
+        }
     }
     None
 }
@@ -620,7 +670,7 @@ mod tests {
             "https://www.example.com/article/2026/10/15/titre-long-de-l-article",
             "https://r.t.fr/c/ABCDEFGHIJKLMNOP",
             "https://proxy.example.com/v4?u=http%3A%2F%2F..%2F..%2Fdocuments%2Fx",
-            "https://twitter.com/intent/tweet?text=Une+le%C3%A7on+https%3A%2F%2Fttso.paris",
+            "https://twitter.com/intent/tweet?text=Une+le%C3%A7on+https%3A%2F%2Fnews.example.org",
             "mailto:a@x.org",
         ] {
             assert_eq!(target(url), None, "{url}");

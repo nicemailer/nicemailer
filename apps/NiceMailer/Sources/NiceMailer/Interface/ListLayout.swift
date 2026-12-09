@@ -197,8 +197,7 @@ struct StackedThreadRow: View {
                 }
                 // 2. What about.
                 HStack(spacing: gap) {
-                    Text(thread.subject.isEmpty ? L("(no subject)") : thread.subject).layoutPriority(1)
-                        .foregroundStyle(Look.ink(Palette.text, selected: on))
+                    ThreadSubjectText(thread: thread, on: on).layoutPriority(1)
                     ForEach(thread.tags, id: \.self) { Text("#\($0)").foregroundStyle(Look.ink(Palette.accentText, selected: on)) }
                     Spacer(minLength: 0)
                     if let folder {

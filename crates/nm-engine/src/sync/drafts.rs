@@ -43,9 +43,7 @@ pub(crate) async fn run(s: &mut Session, host: &dyn SyncHost, account_id: i64, r
         let id = w.action_id();
         let result = match &w {
             DraftWork::Append { .. } => append(s, host, &w).await,
-            DraftWork::Remove { message_id_hdr, drafts_path, .. } => {
-                remove_copies(s, drafts_path, message_id_hdr, None).await.map(|()| Ended::Done)
-            }
+            DraftWork::Remove { message_id_hdr, drafts_path, .. } => remove(s, host, id, drafts_path, message_id_hdr).await,
         };
         match result {
             Ok(Ended::Done) => report.done += 1,
@@ -129,6 +127,22 @@ async fn append(s: &mut Session, host: &dyn SyncHost, w: &DraftWork) -> Result<E
     // 4. The other copies go.
     remove_copies(s, drafts_path, message_id_hdr, uid).await?;
     write(host, |st| Ok(((), st.draft_appended(action_id, uid)?))).map_err(|e| ImapError::Io(e.to_string()))?;
+    Ok(Ended::Done)
+}
+
+/// A draft sent or abandoned: its copies leave the server, then the action
+/// is recorded as done.
+///
+/// `Ended::Done` only counts the action in the pass's report: each kind of
+/// work records its own end in the store (`append` does it through
+/// `draft_appended`, `draft_work_done` or `draft_sent_elsewhere`). Without
+/// `draft_work_done` here, the action stayed `running` once its copies were
+/// gone: `spool_requeue_running` queued it again at every start of the core,
+/// it ran again (finding nothing to remove), and, never ended, it was never
+/// purged either.
+async fn remove(s: &mut Session, host: &dyn SyncHost, action_id: i64, drafts_path: &str, message_id: &str) -> Result<Ended, ImapError> {
+    remove_copies(s, drafts_path, message_id, None).await?;
+    write(host, |st| Ok((st.draft_work_done(action_id, None)?, ChangeSet::default()))).map_err(|e| ImapError::Io(e.to_string()))?;
     Ok(Ended::Done)
 }
 

@@ -46,7 +46,7 @@ impl Phone {
         let s = rt.block_on(async {
             let spec = ServerSpec { host: "127.0.0.1".into(), port, security: Security::Tls, ca_file: Some(ca()) };
             let mut s = Session::connect(&spec, Timeouts::default()).await.unwrap();
-            s.login(user, "nicemailer").await.unwrap();
+            s.login(user, &nm_core::secret::SecretString::new("nicemailer")).await.unwrap();
             s
         });
         Phone { rt, s }
@@ -463,6 +463,9 @@ fn a_refused_login_waits_for_a_new_password() {
     let e = c.event("AccountError", 30);
     assert!(e["error"].as_str().unwrap().contains("refused the login"), "{e}");
     assert_eq!(e["why"]["reason"], "imap_auth_refused", "{e}");
+    // `list_accounts` says it too: the Preferences show it on the account.
+    let listed = &c.call("list_accounts", json!({})).unwrap()["items"][0];
+    assert_eq!(listed["why"]["reason"], "imap_auth_refused", "{listed}");
     // No new attempt on its own: a server may lock an account that keeps
     // sending a wrong password.
     std::thread::sleep(Duration::from_secs(8));
@@ -473,6 +476,31 @@ fn a_refused_login_waits_for_a_new_password() {
     c.call("set_password", json!({"account": "dovecot", "password": "nicemailer"})).unwrap();
     settled(&mut c, 0);
     verify_ok(&mut c);
+    let listed = &c.call("list_accounts", json!({})).unwrap()["items"][0];
+    assert!(listed["error"].is_null(), "{listed}");
+}
+
+/// The same wrong password saved twice: the second check of the accounts
+/// drops the error (the new password has not been refused yet), so the
+/// worker must say it again though its text did not change; before, the
+/// account then showed as connected.
+#[test]
+#[ignore = "needs the test servers: make imap-up, then make imap-test"]
+fn a_wrong_password_saved_again_is_refused_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let user = new_user();
+    Phone::open(FULL, &user).deliver("INBOX", "one", &[]);
+    std::fs::write(dir.path().join("accounts.toml"), config(FULL, &user, "")).unwrap();
+    let _core = start(dir.path());
+    let mut c = Client::connect(dir.path());
+    c.call("subscribe", json!({})).unwrap();
+    c.call("set_password", json!({"account": "dovecot", "password": "wrong"})).unwrap();
+    assert_eq!(c.event("AccountError", 30)["why"]["reason"], "imap_auth_refused");
+    c.clear_events();
+    c.call("set_password", json!({"account": "dovecot", "password": "wrong"})).unwrap();
+    assert_eq!(c.event("AccountError", 30)["why"]["reason"], "imap_auth_refused");
+    let listed = &c.call("list_accounts", json!({})).unwrap()["items"][0];
+    assert_eq!(listed["why"]["reason"], "imap_auth_refused", "{listed}");
 }
 
 /// The core started with `env` set (the crash point of the spool).
@@ -620,14 +648,15 @@ fn new_mail_is_screened_on_arrival() {
         phone.create(f);
     }
     // Mails there before NiceMailer: never screened. They also teach the
-    // core the id of the receiving server.
-    for i in 0..5 {
+    // core the id of the receiving server, which it detects only from at
+    // least 10 mails (`auth.rs`, `MIN_AUTHSERV_SAMPLES`).
+    for i in 0..10 {
         phone.deliver_raw("INBOX", &received(&format!("old{i}"), "stranger@far.example", "dmarc=pass", ""));
     }
     let (_core, mut c) = core(dir.path(), FULL, &user, "");
     let mut passes = settled(&mut c, 0);
     assert_eq!(account(&mut c)["authserv_id"], "mx.test.nicemailer", "detected on the Inbox");
-    assert_eq!(phone.uids("INBOX").len(), 5, "the mails already there stay");
+    assert_eq!(phone.uids("INBOX").len(), 10, "the mails already there stay");
 
     // An unknown sender: Quarantine, on the server too.
     phone.deliver_raw("INBOX", &received("new1", "stranger@far.example", "dmarc=pass", ""));

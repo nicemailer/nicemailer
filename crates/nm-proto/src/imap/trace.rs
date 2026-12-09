@@ -19,6 +19,8 @@
 //! subjects, addresses and the beginning of mails: never on by default.
 
 use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -43,13 +45,21 @@ fn sink() -> &'static Option<Mutex<Box<dyn Write + Send>>> {
         let w: Box<dyn Write + Send> = match std::env::var("NICEMAILER_IMAP_LOG") {
             Err(_) => return None,
             Ok(v) if v.is_empty() || v == "1" || v == "stderr" => Box::new(std::io::stderr()),
-            Ok(path) => match std::fs::File::options().create(true).append(true).open(&path) {
-                Ok(f) => Box::new(f),
-                Err(e) => {
-                    eprintln!("NICEMAILER_IMAP_LOG: cannot open {path} ({e}), logging to stderr");
-                    Box::new(std::io::stderr())
+            Ok(path) => {
+                let mut opts = std::fs::File::options();
+                opts.create(true).append(true);
+                // The log carries subjects, addresses and message heads:
+                // only the owner may read a file it creates.
+                #[cfg(unix)]
+                opts.mode(0o600);
+                match opts.open(&path) {
+                    Ok(f) => Box::new(f),
+                    Err(e) => {
+                        eprintln!("NICEMAILER_IMAP_LOG: cannot open {path} ({e}), logging to stderr");
+                        Box::new(std::io::stderr())
+                    }
                 }
-            },
+            }
         };
         Some(Mutex::new(w))
     })
@@ -88,13 +98,22 @@ pub(crate) fn line(id: u64, label: &str, way: Way, bytes: &[u8]) {
     }
 }
 
-/// `bytes` as one line of text: CR and LF escaped (a response with a
-/// literal holds several lines), cut after [`MAX_SHOWN`] bytes with the
-/// whole length said.
+/// `bytes` as one line of text: CR, LF and other ASCII control characters
+/// escaped (so a hostile server or subject cannot inject ANSI terminal
+/// sequences into stderr, and a literal stays on one line), cut after
+/// [`MAX_SHOWN`] bytes with the whole length said.
 pub(crate) fn shown(bytes: &[u8]) -> String {
     let trimmed = bytes.strip_suffix(b"\r\n").unwrap_or(bytes);
     let cut = &trimmed[..trimmed.len().min(MAX_SHOWN)];
-    let mut text = String::from_utf8_lossy(cut).replace('\r', "\\r").replace('\n', "\\n");
+    let mut text = String::with_capacity(cut.len());
+    for c in String::from_utf8_lossy(cut).chars() {
+        match c {
+            '\r' => text.push_str("\\r"),
+            '\n' => text.push_str("\\n"),
+            c if c.is_ascii_control() => text.push_str(&format!("\\x{:02x}", c as u8)),
+            c => text.push(c),
+        }
+    }
     if trimmed.len() > MAX_SHOWN {
         text.push_str(&format!("… ({} bytes)", bytes.len()));
     }
@@ -127,6 +146,7 @@ mod tests {
     fn a_line_is_escaped_and_a_long_response_cut() {
         assert_eq!(shown(b"* 5 EXISTS\r\n"), "* 5 EXISTS");
         assert_eq!(shown(b"* 1 FETCH (BODY[] {5}\r\nHello)\r\n"), "* 1 FETCH (BODY[] {5}\\r\\nHello)");
+        assert_eq!(shown(b"* OK \x1b[31mred\x1b[0m\r\n"), "* OK \\x1b[31mred\\x1b[0m");
         let long = vec![b'x'; 1000];
         let s = shown(&long);
         assert!(s.starts_with(&"x".repeat(MAX_SHOWN)));

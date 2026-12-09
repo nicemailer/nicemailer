@@ -215,7 +215,7 @@ async fn smtp(sx: &Sender<'_>, job: &SendJob) -> Step {
                 Err(e) => return Err(e),
             }
         } else {
-            c.login(&smtp.username, password.expose()).await?;
+            c.login(&smtp.username, &password).await?;
         }
         let action = job.action_id;
         let sent = c
@@ -392,7 +392,7 @@ async fn imap_session(sx: &Sender<'_>) -> Result<Session, ImapError> {
         login_oauth2(&mut s, sx, &cfg.imap.username).await?;
     } else {
         let password = secrets::imap_password(sx.secrets, &sx.spec.key, cfg).map_err(|r| ImapError::AuthFailed(r.message(&sx.spec.key, cfg)))?;
-        s.login(&cfg.imap.username, password.expose()).await?;
+        s.login(&cfg.imap.username, &password).await?;
     }
     Ok(s)
 }

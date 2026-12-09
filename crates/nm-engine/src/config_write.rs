@@ -1,7 +1,8 @@
 //! Writing the settings files (`configuration.md`, sections 3 and 5):
 //! creating them when they are missing, adding, renaming and removing an
 //! account in `accounts.toml` for a command, and setting one key of
-//! `config.toml` (`ui.theme`, `compose.format`) for the app.
+//! `config.toml` (`ui.theme`, `compose.format`) or the AI settings
+//! (`[ai]`, [`set_ai`]) for a client.
 //!
 //! The files belong to the user, who may keep them in Git, with comments.
 //! So:
@@ -147,7 +148,8 @@ fn server_table(s: &NewServer, email: &str) -> Table {
 }
 
 /// The file with the account `from` renamed `to`, its tables where they
-/// were.
+/// were. Also renames any commented-out `# [accounts.<from>.imap]` /
+/// `# [accounts.<from>.smtp]` headers if the account is currently inactive.
 pub fn rename_account(text: &str, from: &str, to: &str) -> Result<String, String> {
     check_key(to)?;
     let mut doc = doc(text)?;
@@ -159,7 +161,224 @@ pub fn rename_account(text: &str, from: &str, to: &str) -> Result<String, String
     // The tables keep their `position`: they are written back where they
     // were, under the new name.
     accounts.insert(to, item);
+    let renamed = rename_commented_servers(&doc.to_string(), from, to);
+    config::parse_accounts(&renamed).map_err(|p| format!("the file would be invalid: {p}"))?;
+    Ok(renamed)
+}
+
+/// Sets or removes `display_name` on `[accounts.<key>]` in `accounts.toml`,
+/// preserving comments and order. An empty or whitespace-only string removes
+/// the key.
+pub fn set_display_name(text: &str, key: &str, display_name: Option<&str>) -> Result<String, String> {
+    let mut doc = doc(text)?;
+    let accounts = accounts(&mut doc)?;
+    let account = accounts
+        .get_mut(key)
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| format!("{FILE} has no account {key}"))?;
+    let trimmed = display_name.map(str::trim).filter(|s| !s.is_empty());
+    match trimmed {
+        Some(name) => {
+            let mut new = toml_edit::Value::from(name);
+            if let Some(old) = account.get("display_name").and_then(Item::as_value) {
+                *new.decor_mut() = old.decor().clone();
+            }
+            account.insert("display_name", Item::Value(new));
+        }
+        None => {
+            account.remove("display_name");
+        }
+    }
     finish(doc)
+}
+
+/// Toggles an account between active and inactive in `accounts.toml` by
+/// commenting out (`active == false`) or uncommenting (`active == true`) its
+/// `[accounts.<key>.imap]` and `[accounts.<key>.smtp]` sections.
+///
+/// Commenting prefixes every non-blank line from the section header through
+/// the section's last non-comment line with `# `, leaving blank separator
+/// lines and comments belonging to the next table untouched. Uncommenting
+/// strips one leading `# ` (or `#`) from the commented header and its block,
+/// making deactivate -> reactivate a lossless round-trip.
+pub fn set_account_active(text: &str, key: &str, active: bool) -> Result<String, String> {
+    let parsed = config::parse("", text).map_err(|p| format!("{FILE} cannot be read: {p}"))?;
+    if !parsed.config.accounts.contains_key(key) && !parsed.config.inactive_accounts.contains_key(key) {
+        return Err(format!("{FILE} has no account {key}"));
+    }
+    let already_active = parsed.config.accounts.contains_key(key);
+    if already_active == active {
+        return Ok(text.to_string());
+    }
+    let out = if active { uncomment_servers(text, key) } else { comment_servers(text, key) };
+    let after = config::parse("", &out).map_err(|p| format!("the file would be invalid: {p}"))?;
+    if active && !after.config.accounts.contains_key(key) {
+        return Err(format!("{FILE} has no commented [accounts.{key}.imap] section to activate"));
+    }
+    if !active && !after.config.inactive_accounts.contains_key(key) {
+        return Err(format!("could not deactivate {key} in {FILE}"));
+    }
+    Ok(out)
+}
+
+/// Applies any combination of display-name change, key rename and active-state
+/// toggle to `accounts.toml` in one atomic transformation.
+pub fn update_account(
+    text: &str,
+    key: &str,
+    display_name: Option<&str>,
+    new_key: Option<&str>,
+    active: Option<bool>,
+) -> Result<String, String> {
+    let mut current = text.to_string();
+    let mut cur_key = key.to_string();
+    if let Some(name) = display_name {
+        current = set_display_name(&current, &cur_key, Some(name))?;
+    }
+    if let Some(to) = new_key
+        && to != cur_key
+    {
+        current = rename_account(&current, &cur_key, to)?;
+        cur_key = to.to_string();
+    }
+    if let Some(want_active) = active {
+        current = set_account_active(&current, &cur_key, want_active)?;
+    }
+    Ok(current)
+}
+
+/// Matches a TOML section header `[name]` (or `[[name]]`), ignoring leading
+/// whitespace and trailing inline `# ...` comments.
+fn table_header(line: &str) -> Option<&str> {
+    let t = line.trim_start();
+    if !t.starts_with('[') {
+        return None;
+    }
+    let body = t.split('#').next().unwrap_or("").trim();
+    body.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")).or_else(|| body.strip_prefix('[').and_then(|s| s.strip_suffix(']')))
+}
+
+fn is_server_header(header: &str, key: &str) -> bool {
+    header == format!("accounts.{key}.imap") || header == format!("accounts.{key}.smtp")
+}
+
+/// Splits `text` into lines keeping each line's original line ending (`\n` or `\r\n`).
+fn split_lines_keep_ending(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    text.split_inclusive('\n').collect()
+}
+
+/// Comments out `[accounts.<key>.imap]` and `[accounts.<key>.smtp]` sections.
+fn comment_servers(text: &str, key: &str) -> String {
+    let lines = split_lines_keep_ending(text);
+    let mut comment = vec![false; lines.len()];
+    let mut i = 0;
+    while i < lines.len() {
+        if let Some(h) = table_header(lines[i])
+            && is_server_header(h, key)
+        {
+            // Find the end of this TOML table (next `[...]` header or EOF),
+            // and stop at its last non-blank, non-comment line so any
+            // comment block above the following table stays untouched.
+            let mut end = i + 1;
+            while end < lines.len() && table_header(lines[end]).is_none() {
+                end += 1;
+            }
+            let mut last = i;
+            for (idx, line) in lines.iter().enumerate().take(end).skip(i + 1) {
+                let t = line.trim();
+                if !t.is_empty() && !t.starts_with('#') {
+                    last = idx;
+                }
+            }
+            for idx in i..=last {
+                if !lines[idx].trim().is_empty() {
+                    comment[idx] = true;
+                }
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    let mut out = String::with_capacity(text.len() + 64);
+    for (idx, line) in lines.iter().enumerate() {
+        if comment[idx] {
+            out.push_str("# ");
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// Strips one `# ` (or `#`) prefix from a commented line, preserving its line ending.
+fn strip_comment_once(line: &str) -> Option<String> {
+    let leading_ws = line.len() - line.trim_start_matches([' ', '\t']).len();
+    let rest = &line[leading_ws..];
+    let after_hash = rest.strip_prefix('#')?;
+    let after_space = after_hash.strip_prefix(' ').unwrap_or(after_hash);
+    let mut out = String::with_capacity(line.len());
+    out.push_str(&line[..leading_ws]);
+    out.push_str(after_space);
+    Some(out)
+}
+
+/// Uncomments `# [accounts.<key>.imap]` and `# [accounts.<key>.smtp]` sections.
+fn uncomment_servers(text: &str, key: &str) -> String {
+    let lines = split_lines_keep_ending(text);
+    let mut out = String::with_capacity(text.len());
+    let mut in_block = false;
+    for line in lines {
+        if let Some(uncommented) = strip_comment_once(line) {
+            if let Some(h) = table_header(&uncommented) {
+                if is_server_header(h, key) {
+                    in_block = true;
+                    out.push_str(&uncommented);
+                    continue;
+                } else {
+                    in_block = false;
+                }
+            } else if in_block {
+                out.push_str(&uncommented);
+                continue;
+            }
+        } else if !line.trim().is_empty() {
+            in_block = false;
+        } else {
+            // Blank line ends a commented server section.
+            in_block = false;
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// Rewrites commented `# [accounts.<from>.imap]` / `# [accounts.<from>.smtp]`
+/// headers to `<to>` when renaming an inactive account.
+fn rename_commented_servers(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let from_imap = format!("[accounts.{from}.imap]");
+    let to_imap = format!("[accounts.{to}.imap]");
+    let from_smtp = format!("[accounts.{from}.smtp]");
+    let to_smtp = format!("[accounts.{to}.smtp]");
+    for line in split_lines_keep_ending(text) {
+        if let Some(uncommented) = strip_comment_once(line)
+            && let Some(h) = table_header(&uncommented)
+        {
+            if h == format!("accounts.{from}.imap") {
+                out.push_str(&line.replacen(&from_imap, &to_imap, 1));
+                continue;
+            }
+            if h == format!("accounts.{from}.smtp") {
+                out.push_str(&line.replacen(&from_smtp, &to_smtp, 1));
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+    out
 }
 
 /// The file without the account `key`.
@@ -207,6 +426,211 @@ pub fn set_compose_format(text: &str, format: &str) -> Result<String, String> {
     set_config_value(text, "compose", "format", format)
 }
 
+/// One AI setting to write: its key under `[ai]` (`enabled`, `provider`,
+/// `claude.access`, `ollama.models.fast`…) and its value; `None` goes back
+/// to the default, which removes the key.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AiChange {
+    pub key: String,
+    pub value: Option<AiValue>,
+}
+
+/// The value of an [`AiChange`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum AiValue {
+    Bool(bool),
+    Int(i64),
+    Str(String),
+}
+
+impl AiValue {
+    fn toml(&self) -> toml_edit::Value {
+        match self {
+            AiValue::Bool(b) => toml_edit::Value::from(*b),
+            AiValue::Int(i) => toml_edit::Value::from(*i),
+            AiValue::Str(s) => toml_edit::Value::from(s.trim()),
+        }
+    }
+}
+
+/// The keys under `[ai]` that [`set_ai`] writes, and only them: a client
+/// cannot write any other key of the file through it. Each: the dotted
+/// path under `[ai]`, and its default as TOML text, `None` when the key
+/// has none (it is then written or removed, never compared).
+pub fn ai_keys() -> Vec<(String, Option<String>)> {
+    use config::{AiAccess, AiProvider};
+    let d = config::AiSettings::default();
+    let mut keys = vec![
+        ("enabled".to_string(), Some(d.enabled.to_string())),
+        ("provider".to_string(), Some(format!("\"{}\"", d.provider.as_str()))),
+    ];
+    let quoted = |s: &str| toml_edit::Value::from(s).to_string();
+    for p in AiProvider::ALL {
+        let s = d.of(p);
+        let name = p.as_str();
+        if !p.accesses().is_empty() {
+            keys.push((format!("{name}.access"), s.access.map(|a| quoted(a.as_str()))));
+        }
+        if p.accesses().contains(&AiAccess::Cli) {
+            keys.push((format!("{name}.path"), None));
+        }
+        if p.has_url() {
+            keys.push((format!("{name}.url"), s.url.as_deref().map(quoted)));
+        }
+        if p == AiProvider::OpenaiCompatible {
+            keys.push((format!("{name}.name"), None));
+        }
+        if p == AiProvider::Ollama {
+            keys.push((format!("{name}.context"), s.context.map(|c| c.to_string())));
+        }
+        keys.push((format!("{name}.models.fast"), s.models.fast.as_deref().map(quoted)));
+        keys.push((format!("{name}.models.default"), s.models.default.as_deref().map(quoted)));
+        keys.push((format!("{name}.models.high"), s.models.high.as_deref().map(quoted)));
+    }
+    keys
+}
+
+/// `config.toml` with the AI settings `changes` written (`ia.md`,
+/// section 10, `config_set_ai`), the rest of the file kept as it is,
+/// comments and order included.
+///
+/// - A value equal to its default removes the key, as `None` does
+///   (`configuration.md`, section 5): the file then follows a later
+///   default.
+/// - The keys of before December 2026 (`ai.model`, `ai.claude_path`,
+///   `ai.provider = "claude-code"`) are replaced by their new form at the
+///   same time, so that the warnings about them go away with the first
+///   change made in the Preferences (`ia.md`, section 13).
+/// - The file must be valid before and after, as for [`set_theme`].
+pub fn set_ai(text: &str, changes: &[AiChange]) -> Result<String, String> {
+    const FILE: &str = config::CONFIG_FILE;
+    let before = config::parse(text, "").map_err(|p| format!("{FILE} is refused, fix it first: {p}"))?;
+    let keys = ai_keys();
+    for c in changes {
+        if !keys.iter().any(|(k, _)| *k == c.key) {
+            return Err(format!("ai.{} is not an AI setting that can be written", c.key));
+        }
+    }
+    let mut doc = text.parse::<DocumentMut>().map_err(|e| format!("{FILE} cannot be read: {e}"))?;
+    let had_ai = doc.contains_key("ai");
+    if !had_ai {
+        doc.insert("ai", Item::Table(Table::new()));
+    }
+    let ai = doc["ai"].as_table_like_mut().ok_or_else(|| format!("{FILE}: ai is not a table"))?;
+
+    // The old keys, read by the parser as their new form: written in that
+    // form, then removed.
+    let resolved = &before.config.ai;
+    let mut migrated: Vec<AiChange> = Vec::new();
+    let old_provider = ai
+        .get("provider")
+        .and_then(Item::as_str)
+        .map(str::trim)
+        .is_some_and(|v| matches!(v, "claude-code" | "anthropic-api"));
+    if old_provider {
+        // Go through the normal change pipeline so the default provider
+        // (`claude`) is removed rather than written redundantly.
+        migrated.push(AiChange { key: "provider".into(), value: Some(AiValue::Str("claude".into())) });
+        let access = resolved.providers.claude.access.unwrap_or(config::AiAccess::Cli);
+        migrated.push(AiChange { key: "claude.access".into(), value: Some(AiValue::Str(access.as_str().into())) });
+    }
+    if ai.contains_key("model") {
+        ai.remove("model");
+        if let Some(m) = &resolved.providers.claude.models.default {
+            migrated.push(AiChange { key: "claude.models.default".into(), value: Some(AiValue::Str(m.clone())) });
+        }
+    }
+    if let Some(raw_path) = ai.remove("claude_path") {
+        // Keep the raw string (e.g. `~/bin/claude`) rather than the parser's
+        // expanded absolute path, unless `[ai.claude].path` is already set.
+        let has_new_path = ai
+            .get("claude")
+            .and_then(Item::as_table_like)
+            .is_some_and(|t| t.contains_key("path"));
+        if !has_new_path {
+            if let Some(raw) = raw_path.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                migrated.push(AiChange { key: "claude.path".into(), value: Some(AiValue::Str(raw.to_string())) });
+            } else if let Some(path) = &resolved.providers.claude.path {
+                migrated.push(AiChange {
+                    key: "claude.path".into(),
+                    value: Some(AiValue::Str(path.to_string_lossy().into_owned())),
+                });
+            }
+        }
+    }
+
+    // The client's changes come last: they win over a migrated value.
+    for c in migrated.iter().chain(changes) {
+        let default = keys.iter().find(|(k, _)| *k == c.key).and_then(|(_, d)| d.clone());
+        let new = c.value.as_ref().map(AiValue::toml).filter(|v| Some(v.to_string().trim().to_string()) != default);
+        let mut parts: Vec<&str> = c.key.split('.').collect();
+        let leaf = parts.pop().unwrap_or_default();
+        let table = table_at(ai, &parts, new.is_some())?;
+        if let Some(table) = table {
+            set_in(table, leaf, new);
+        }
+        // A `models` table left empty goes with its last model.
+        if parts.len() == 2
+            && let Some(provider) = ai.get_mut(parts[0]).and_then(Item::as_table_like_mut)
+            && provider.get("models").and_then(Item::as_table_like).is_some_and(|m| m.is_empty())
+        {
+            provider.remove("models");
+        }
+    }
+    if !had_ai && ai.is_empty() {
+        doc.remove("ai");
+    }
+
+    let out = doc.to_string();
+    config::parse(&out, "").map_err(|p| format!("the change would make {FILE} invalid: {p}"))?;
+    Ok(out)
+}
+
+/// The table at `path` under `root`, created when `create` and missing: a
+/// provider's table as `[ai.<provider>]`, its models inline
+/// (`models = { fast = "…" }`), as the created file writes them. `None`
+/// when it is missing and not created: there is nothing to remove.
+fn table_at<'a>(
+    root: &'a mut dyn toml_edit::TableLike,
+    path: &[&str],
+    create: bool,
+) -> Result<Option<&'a mut dyn toml_edit::TableLike>, String> {
+    let Some((first, rest)) = path.split_first() else { return Ok(Some(root)) };
+    if !root.contains_key(first) {
+        if !create {
+            return Ok(None);
+        }
+        let item = if rest.is_empty() && *first == "models" {
+            Item::Value(toml_edit::Value::InlineTable(toml_edit::InlineTable::new()))
+        } else {
+            Item::Table(Table::new())
+        };
+        root.insert(first, item);
+    }
+    let next = root
+        .get_mut(first)
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| format!("ai.{first} is not a table"))?;
+    table_at(next, rest, create)
+}
+
+/// `key = value` in `table`, or the key removed for `None`. The comment
+/// after the old value (`access = "cli"   # for now`) is the user's: the
+/// new value takes its decoration.
+fn set_in(table: &mut dyn toml_edit::TableLike, key: &str, new: Option<toml_edit::Value>) {
+    match new {
+        None => {
+            table.remove(key);
+        }
+        Some(mut new) => {
+            if let Some(old) = table.get(key).and_then(Item::as_value) {
+                *new.decor_mut() = old.decor().clone();
+            }
+            table.insert(key, Item::Value(new));
+        }
+    }
+}
+
 /// `config.toml` with `[table] key = value`. These are the only changes
 /// the core makes to that file, each at a client's request and limited to
 /// its key. A table is added when the file has none.
@@ -245,14 +669,25 @@ fn finish(doc: DocumentMut) -> Result<String, String> {
 
 /// Applies `change` to the file at `path` as it is now (missing: empty),
 /// and writes the result atomically. Returns the new text.
+///
+/// Serialized process-wide so concurrent writes (e.g. App + CLI hitting the
+/// core at once) never lose each other's edits.
 pub fn update(path: &Path, change: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
-    let current = match std::fs::read_to_string(path) {
+    static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Follow a symlink (e.g. dotfiles) so atomic rename updates the target
+    // instead of replacing the symlink with a regular file.
+    let target = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+        _ => path.to_path_buf(),
+    };
+    let current = match std::fs::read_to_string(&target) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Err(e) => return Err(format!("{}: {e}", target.display())),
     };
     let text = change(&current)?;
-    write_atomic(path, &text)?;
+    write_atomic(&target, &text)?;
     Ok(text)
 }
 
@@ -755,5 +1190,228 @@ port = 993\nsecurity = \"tls\"\n";
         assert_eq!(created.len(), 6, "and the four themes: {created:?}");
         assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
         assert!(!dir.path().join("dotfiles").exists());
+    }
+
+    #[test]
+    fn setting_display_name_edits_only_that_key_and_clears_when_empty() {
+        let out = set_display_name(TEXT, "perso", Some("Pierre Dupont")).unwrap();
+        assert_eq!(config::parse_accounts(&out).unwrap()["perso"].display_name.as_deref(), Some("Pierre Dupont"));
+        assert!(out.contains("# My accounts, in Git.\nversion = 1\n"));
+        // Updating preserves inline comments on display_name.
+        let with_comment = out.replace("display_name = \"Pierre Dupont\"", "display_name = \"Pierre Dupont\" # shown in From");
+        let renamed = set_display_name(&with_comment, "perso", Some("Pierre D.")).unwrap();
+        assert!(renamed.contains("display_name = \"Pierre D.\" # shown in From"), "{renamed}");
+        // Blank name removes the key.
+        let cleared = set_display_name(&renamed, "perso", Some("   ")).unwrap();
+        assert!(!cleared.contains("display_name"), "{cleared}");
+        assert_eq!(config::parse_accounts(&cleared).unwrap()["perso"].display_name, None);
+        assert!(set_display_name(TEXT, "nobody", Some("X")).is_err());
+    }
+
+    #[test]
+    fn deactivating_comments_out_imap_and_smtp_and_reactivating_restores_them() {
+        let mut bob = new("bob");
+        bob.smtp = Some(NewServer {
+            host: "smtp.example.org".into(),
+            port: 465,
+            security: Security::Tls,
+            username: "bob@example.org".into(),
+            ca_file: None,
+        });
+        let with_bob = add_account(TEXT, &bob).unwrap();
+        let before = format!("{with_bob}\n# Trailing comment.\n");
+
+        // Deactivate `perso` (middle of file, followed by `# Work.`): `# Work.` stays uncommented.
+        let deactivated = set_account_active(&before, "perso", false).unwrap();
+        assert!(deactivated.contains("[accounts.perso]\nemail = \"me@example.fr\"\n"), "{deactivated}");
+        assert!(deactivated.contains("# [accounts.perso.imap]\n# host = \"imap.example.fr\"\n"), "{deactivated}");
+        assert!(deactivated.contains("\n# Work.\n[accounts.pro]\n"), "comment above next table stays untouched:\n{deactivated}");
+        let parsed = config::parse("", &deactivated).unwrap().config;
+        assert!(!parsed.accounts.contains_key("perso"));
+        assert_eq!(parsed.inactive_accounts["perso"].email, "me@example.fr");
+        assert!(parsed.accounts.contains_key("pro"));
+        assert!(parsed.accounts.contains_key("bob"));
+
+        // Reactivate `perso`: exact round-trip back to the original file.
+        let reactivated = set_account_active(&deactivated, "perso", true).unwrap();
+        assert_eq!(reactivated, before);
+
+        // Deactivate `bob` (has both IMAP and SMTP, followed by `# Trailing comment.`):
+        let bob_off = set_account_active(&before, "bob", false).unwrap();
+        assert!(bob_off.contains("# [accounts.bob.imap]\n"), "{bob_off}");
+        assert!(bob_off.contains("# [accounts.bob.smtp]\n"), "{bob_off}");
+        assert!(bob_off.ends_with("\n# Trailing comment.\n"), "trailing comment stays untouched:\n{bob_off}");
+        let parsed_bob = config::parse("", &bob_off).unwrap().config;
+        assert!(!parsed_bob.accounts.contains_key("bob"));
+        assert_eq!(parsed_bob.inactive_accounts["bob"].display_name.as_deref(), Some("Bob"));
+
+        // Reactivate `bob`: exact round-trip including both IMAP and SMTP.
+        let bob_on = set_account_active(&bob_off, "bob", true).unwrap();
+        assert_eq!(bob_on, before);
+
+        // Idempotent when already in the requested state.
+        assert_eq!(set_account_active(&before, "bob", true).unwrap(), before);
+        assert_eq!(set_account_active(&bob_off, "bob", false).unwrap(), bob_off);
+        assert!(set_account_active(&before, "nobody", false).is_err());
+    }
+
+    #[test]
+    fn renaming_an_inactive_account_rewrites_its_commented_server_headers() {
+        let mut bob = new("bob");
+        bob.smtp = Some(NewServer {
+            host: "smtp.example.org".into(),
+            port: 465,
+            security: Security::Tls,
+            username: "bob@example.org".into(),
+            ca_file: None,
+        });
+        let text = add_account(TEXT, &bob).unwrap();
+        let off = set_account_active(&text, "bob", false).unwrap();
+        let renamed = rename_account(&off, "bob", "robert").unwrap();
+        assert!(renamed.contains("[accounts.robert]\n"), "{renamed}");
+        assert!(renamed.contains("# [accounts.robert.imap]\n"), "{renamed}");
+        assert!(renamed.contains("# [accounts.robert.smtp]\n"), "{renamed}");
+        assert!(!renamed.contains("accounts.bob"), "{renamed}");
+        let on = set_account_active(&renamed, "robert", true).unwrap();
+        let parsed = config::parse_accounts(&on).unwrap();
+        assert_eq!(parsed["robert"].email, "bob@example.org");
+        assert_eq!(parsed["robert"].smtp.as_ref().unwrap().host, "smtp.example.org");
+    }
+
+    #[test]
+    fn update_account_combines_name_rename_and_active_toggle() {
+        let out = update_account(TEXT, "perso", Some("Me Personal"), Some("home"), Some(false)).unwrap();
+        let parsed = config::parse("", &out).unwrap().config;
+        assert!(!parsed.accounts.contains_key("perso") && !parsed.accounts.contains_key("home"));
+        assert_eq!(parsed.inactive_accounts["home"].display_name.as_deref(), Some("Me Personal"));
+        assert!(out.contains("# [accounts.home.imap]\n"), "{out}");
+
+        let back = update_account(&out, "home", Some("Me Home"), Some("perso"), Some(true)).unwrap();
+        let parsed_back = config::parse("", &back).unwrap().config;
+        assert_eq!(parsed_back.accounts["perso"].display_name.as_deref(), Some("Me Home"));
+        assert!(parsed_back.inactive_accounts.is_empty());
+    }
+
+    fn ai(key: &str, value: Option<AiValue>) -> AiChange {
+        AiChange { key: key.into(), value }
+    }
+
+    fn s(v: &str) -> Option<AiValue> {
+        Some(AiValue::Str(v.into()))
+    }
+
+    /// `config_set_ai` (`ia.md`, section 10): the keys asked for, and only
+    /// them; the rest of the file as it was.
+    #[test]
+    fn setting_the_ai_keeps_the_rest_of_the_file() {
+        use config::{AiLevel, AiProvider, AiRoute};
+        // The file the core creates: the values go under their tables, the
+        // comments are all kept.
+        let template = config::config_template();
+        let out = set_ai(
+            &template,
+            &[ai("enabled", Some(AiValue::Bool(true))), ai("provider", s("ollama")), ai("ollama.models.default", s("qwen3:14b"))],
+        )
+        .unwrap();
+        let a = config::parse(&out, "").unwrap().config.ai;
+        assert!(a.enabled);
+        assert_eq!(a.route(), AiRoute::Ollama);
+        assert_eq!(a.model(AiLevel::Default), Some("qwen3:14b"));
+        assert_eq!(out.lines().count(), template.lines().count() + 3, "{out}");
+        assert!(out.contains("[ai.ollama]\nmodels = { default = \"qwen3:14b\" }\n"), "{out}");
+
+        // A hand-written file: its comments, order and other keys stay; a
+        // value takes the comment of the one it replaces.
+        let mine = "# mine\n[ai]\nprovider = \"gemini\"   # for now\ntimeout_secs = 60\n\n[ai.gemini]\naccess = \"api\" # key\n";
+        let out = set_ai(mine, &[ai("provider", s("mistral")), ai("gemini.access", s("cli"))]).unwrap();
+        assert_eq!(out, "# mine\n[ai]\nprovider = \"mistral\"   # for now\ntimeout_secs = 60\n\n[ai.gemini]\naccess = \"cli\" # key\n");
+
+        // Nothing: the tables are added.
+        let out = set_ai("", &[ai("openai-compatible.url", s("http://localhost:1234/v1")), ai("openai-compatible.name", s("LM Studio"))]).unwrap();
+        let a = config::parse(&out, "").unwrap().config.ai;
+        let c = a.of(AiProvider::OpenaiCompatible);
+        assert_eq!((c.url.as_deref(), c.name.as_deref()), (Some("http://localhost:1234/v1"), Some("LM Studio")));
+    }
+
+    /// A value set to its default, or `None`, removes the key
+    /// (`configuration.md`, section 5): the file then follows a later
+    /// default. A `models` left empty goes too.
+    #[test]
+    fn an_ai_setting_back_to_its_default_is_removed() {
+        let mine = "[ai]\nenabled = true\nprovider = \"mistral\"\n\n[ai.claude]\naccess = \"api\"\nmodels = { fast = \"claude-opus-5-5\" }\n";
+        let out = set_ai(
+            mine,
+            &[
+                ai("enabled", Some(AiValue::Bool(false))),
+                ai("provider", s("claude")),
+                ai("claude.access", s("cli")),
+                ai("claude.models.fast", None),
+            ],
+        )
+        .unwrap();
+        assert_eq!(out, "[ai]\n\n[ai.claude]\n");
+        assert_eq!(config::parse(&out, "").unwrap().config.ai, config::AiSettings::default());
+        // The default of Ollama's address and context on an empty file is a no-op.
+        let out = set_ai("", &[ai("ollama.url", s(config::OLLAMA_URL)), ai("ollama.context", Some(AiValue::Int(32_768)))]).unwrap();
+        assert_eq!(out, "");
+    }
+
+    /// Only the AI settings can be written, and only valid values: the
+    /// file is then left as it was.
+    #[test]
+    fn an_ai_setting_that_cannot_be_written_is_refused() {
+        let mine = "[ai]\nenabled = true\n";
+        for (change, why) in [
+            (ai("claude.key", s("sk-example")), "not an AI setting"),
+            (ai("timeout_secs", Some(AiValue::Int(30))), "not an AI setting"),
+            (ai("claude.url", s("http://localhost")), "not an AI setting"),
+            (ai("provider", s("chatgpt")), "invalid"),
+            (ai("mistral.access", s("cli")), "invalid"),
+            (ai("ollama.url", s("ftp://nas.example")), "invalid"),
+            (ai("openai-compatible.url", s("https://me:secret@llm.example/v1")), "invalid"),
+            (ai("claude.models.default", s("claude sonnet")), "invalid"),
+            (ai("ollama.context", Some(AiValue::Int(100))), "invalid"),
+        ] {
+            let e = set_ai(mine, std::slice::from_ref(&change)).unwrap_err();
+            assert!(e.contains(why), "{change:?}: {e}");
+        }
+        // A file the core refuses is not touched.
+        assert!(set_ai("[ai]\nenabled = \"yes\"\n", &[ai("enabled", Some(AiValue::Bool(true)))]).unwrap_err().contains("fix it first"));
+    }
+
+    /// The keys of before December 2026 are replaced by their new form at
+    /// the first change (`ia.md`, section 13), and the warnings go.
+    #[test]
+    fn the_first_ai_change_replaces_the_keys_of_before() {
+        use config::{AiLevel, AiRoute};
+        let old = "[ai]\nenabled = true\nprovider = \" anthropic-api \"\nmodel = \"claude-opus-5-5\"\nclaude_path = \"~/bin/claude\"\n";
+        assert_eq!(config::parse(old, "").unwrap().warnings.len(), 3);
+        let out = set_ai(old, &[ai("enabled", Some(AiValue::Bool(true)))]).unwrap();
+        assert!(out.contains("path = \"~/bin/claude\""), "portable ~/ path preserved: {out}");
+        assert!(!out.contains("provider ="), "default provider omitted on migration: {out}");
+        let p = config::parse(&out, "").unwrap();
+        assert!(p.warnings.is_empty(), "{:?}\n{out}", p.warnings);
+        let a = p.config.ai;
+        assert_eq!(a.route(), AiRoute::AnthropicApi);
+        assert_eq!(a.model(AiLevel::Default), Some("claude-opus-5-5"));
+        assert!(a.active().path.as_deref().is_some_and(|p| p.ends_with("bin/claude")));
+        // The client's change wins over a migrated value.
+        let out = set_ai(old, &[ai("claude.access", s("cli"))]).unwrap();
+        assert_eq!(config::parse(&out, "").unwrap().config.ai.route(), AiRoute::ClaudeCode);
+        // `claude-code`, the default provider and access: both default keys are stripped.
+        let out = set_ai("[ai]\nprovider = \"claude-code\"\n", &[]).unwrap();
+        assert_eq!(out, "[ai]\n");
+    }
+
+    #[test]
+    fn update_preserves_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real-config.toml");
+        let link = dir.path().join("config.toml");
+        std::fs::write(&target, "[ai]\nenabled = false\n").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        update(&link, |s| set_ai(s, &[ai("enabled", Some(AiValue::Bool(true)))])).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "symlink kept");
+        assert!(std::fs::read_to_string(&target).unwrap().contains("enabled = true"));
     }
 }

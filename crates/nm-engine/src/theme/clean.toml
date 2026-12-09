@@ -4,7 +4,6 @@ version = 1
 
 [window]
 bar_type = "status_bar"
-status_bar_position = "top"
 title_bar = "merged"
 block_labels = true
 bar_height = 40

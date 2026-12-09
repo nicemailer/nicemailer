@@ -40,6 +40,7 @@
 pub mod accounts;
 pub mod ai_runs;
 pub mod auth;
+pub mod attachment_list;
 pub mod attachments;
 pub mod attachment_text;
 mod commands;
@@ -50,6 +51,7 @@ pub mod drafts;
 pub mod css;
 pub mod encoded_words;
 pub mod gc;
+pub mod html_tail;
 pub mod html_text;
 pub mod import;
 pub mod inspect;
@@ -71,6 +73,7 @@ pub mod raw;
 pub mod reception;
 pub mod record;
 pub mod reindex;
+pub mod related;
 pub mod remote_images;
 pub mod screening;
 pub mod unsubscribe;
@@ -82,6 +85,7 @@ pub mod setup;
 pub mod spool;
 mod sql_log;
 pub mod sync;
+pub mod thread_title;
 
 // `BTreeSet` is a sorted set without duplicates. It is used instead of
 // `HashSet` so that iteration order is deterministic (events are emitted in
@@ -124,7 +128,33 @@ pub use rusqlite;
 ///     every Mac (`link_key.rs`).
 /// 16: the pace of the logins learnt from each server (`account.login_*`,
 ///     `docs/sync.md`, "Pace of the connections").
-pub const SCHEMA_VERSION: i64 = 16;
+/// 17: the Files screen (`specifications/fichiers.md`): `attachment.kind`,
+///     `attachment.name_norm`, computed at ingestion, with the indexes the
+///     paginated query walks.
+/// 18: `attachment.name_norm` folded again for the names whose accents are
+///     decomposed (NFD, as macOS writes file names) or on uppercase letters.
+/// 19: the Last word attributes (`ui.md`, "Dernier mot"): `own_address`,
+///     the mailbox's addresses, and `thread.last_is_mine`.
+/// 20: the private title of a thread (`ui.md`, "Titre privé d'une
+///     conversation"): `thread.custom_subject` and its folded copy
+///     `thread.custom_subject_norm`, with a partial index on the threads
+///     that have one.
+/// 21: `attachment.kind` computed again: every category now has its
+///     extensions (a `.docx` sent as `application/octet-stream` was a plain
+///     file), and an HTML file is a text by its name as by its type.
+/// 22: `account.correspondents_accepted`: remembers whether the recipients of
+///     Sent have already been accepted into the Inbox (initial setup,
+///     activation, mbox import, or Settings button), so the one-time button
+///     in Settings is only shown when it has not been done yet.
+/// 23: `message_keyword.keyword` uses `COLLATE NOCASE` (matching `tag.keyword`
+///     and RFC 3501 case-insensitive keywords), plus performance indexes for
+///     sender signatures (`idx_message_from_date`), pending bodies
+///     (`idx_message_body_pending`), active spool lookups
+///     (`idx_pending_action_active`), and pending AI suggestions
+///     (`idx_ai_suggestion_pending`).
+/// 24: `draft.id` is `AUTOINCREMENT`: a new draft never takes the id of one
+///     that left, which the actions of the spool may still name.
+pub const SCHEMA_VERSION: i64 = 24;
 
 /// Full text of the schema, at the latest version. `include_str!` reads the
 /// file at compile time and embeds it in the binary as a `&'static str`; the
@@ -535,6 +565,7 @@ impl Store {
     /// instead of racing the writer.
     pub fn open_reader(path: &Path) -> Result<Store> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.set_prepared_statement_cache_capacity(64);
         sql_log::install(&conn);
         // Same settings as the writer (see `init`), with a smaller page
         // cache: there are several readers, and the operating system caches
@@ -571,6 +602,7 @@ impl Store {
         steps: &mut OpeningSteps,
         on_version: &dyn Fn(i64),
     ) -> Result<Store> {
+        conn.set_prepared_statement_cache_capacity(64);
         sql_log::install(&conn);
         // These pragmas are not stored in the database file: they must be
         // set on every new connection (see the header of schema.sql).
@@ -607,6 +639,13 @@ impl Store {
             // (its main file deleted, `seed --reset`): the ids start again at
             // 1, so its rows would answer for other mails. Emptied.
             0 => {
+                // Reject a non-empty SQLite database with user_version = 0
+                // (not a NiceMailer database), matching `inspect::classify`,
+                // before touching either file.
+                let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
+                if tables > 0 {
+                    return Err(StoreError::OutdatedSchema("schema version (not a NiceMailer database?)"));
+                }
                 conn.execute_batch(SCHEMA)?;
                 conn.execute_batch("DELETE FROM body.message_body; DELETE FROM body.message_fts;")?;
             }
@@ -708,6 +747,38 @@ impl Store {
         refresh_statistics(&self.conn, "PRAGMA optimize;")
     }
 
+    /// The mailbox's addresses (`ui.md`, "Dernier mot"): `declared`, those
+    /// of `accounts.toml` the core gives (each account's and its
+    /// identities), with the archive accounts' (`account.address`). Written
+    /// to `own_address` when they changed, and then `thread.last_is_mine`
+    /// of every thread computed again in one statement (`last_word_sql`):
+    /// an identity added makes its mails the user's. Returns whether they
+    /// changed. Called at the core's start and at each reading of
+    /// `accounts.toml`; nothing is written when the set is the same.
+    pub fn set_own_addresses(&mut self, declared: &[String]) -> Result<bool> {
+        let wanted: BTreeSet<String> = self.own_addresses(declared)?;
+        let current: BTreeSet<String> = self
+            .conn
+            .prepare("SELECT addr FROM own_address")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .map(|a| a.map(|a| a.to_lowercase()))
+            .collect::<std::result::Result<_, _>>()?;
+        if wanted == current {
+            return Ok(false);
+        }
+        let tx = self.transaction()?;
+        tx.execute("DELETE FROM own_address", [])?;
+        {
+            let mut insert = tx.prepare("INSERT OR IGNORE INTO own_address (addr) VALUES (?1)")?;
+            for a in &wanted {
+                insert.execute([a])?;
+            }
+        }
+        tx.execute_batch(&last_word_sql())?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Recomputes the aggregates of a thread (`refresh_thread`), in its
     /// own transaction: for tests that change `message` directly, and for
     /// a repair of a thread whose aggregates drifted.
@@ -750,37 +821,53 @@ impl Store {
 /// message), not from the 2 GB of its copy of the text. Returns the rows
 /// deleted and the rows added.
 fn reconcile_bodies(conn: &Connection) -> Result<(usize, usize)> {
-    let mut deleted = conn.execute(
-        "DELETE FROM message_body WHERE message_id IN (
-             SELECT message_id FROM message_body INDEXED BY idx_message_body_parser
-              WHERE parser_version > -1 AND message_id NOT IN (SELECT id FROM main.message))",
-        [],
-    )?;
-    let orphans: Vec<i64> = conn
-        .prepare("SELECT id FROM message_fts_docsize WHERE id NOT IN (SELECT id FROM main.message)")?
-        .query_map([], |r| r.get(0))?
-        .collect::<std::result::Result<_, _>>()?;
-    for id in &orphans {
-        conn.execute("DELETE FROM message_fts WHERE rowid = ?1", [id])?;
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let res = (|| -> Result<(usize, usize)> {
+        let mut deleted = conn.execute(
+            "DELETE FROM message_body WHERE message_id IN (
+                 SELECT message_id FROM message_body INDEXED BY idx_message_body_parser
+                  WHERE parser_version > -1 AND message_id NOT IN (SELECT id FROM main.message))",
+            [],
+        )?;
+        let orphans: Vec<i64> = conn
+            .prepare("SELECT id FROM message_fts_docsize WHERE id NOT IN (SELECT id FROM main.message)")?
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        {
+            let mut del = conn.prepare("DELETE FROM message_fts WHERE rowid = ?1")?;
+            for id in &orphans {
+                del.execute([id])?;
+            }
+        }
+        deleted += orphans.len();
+        // The recipients as the insertion writes them: "name address" for To,
+        // Cc and Bcc, in header order (`insert.rs`). The name is the
+        // contact's, the closest the main file keeps.
+        let added = conn.execute(
+            "INSERT INTO message_fts (rowid, subject, sender, recipients, body)
+             SELECT m.id, m.subject, trim(coalesce(m.from_name, '') || ' ' || coalesce(m.from_addr, '')),
+                    coalesce((SELECT group_concat(coalesce(a.name, '') || ' ' || a.addr, ' ')
+                                FROM (SELECT ma.address_id FROM message_address ma
+                                       WHERE ma.message_id = m.id AND ma.role IN ('to', 'cc', 'bcc')
+                                       ORDER BY CASE ma.role WHEN 'to' THEN 0 WHEN 'cc' THEN 1 ELSE 2 END, ma.position) x
+                                JOIN address a ON a.id = x.address_id), ''),
+                    coalesce((SELECT b.text_plain FROM message_body b WHERE b.message_id = m.id), '')
+               FROM main.message m
+              WHERE m.id NOT IN (SELECT id FROM message_fts_docsize)",
+            [],
+        )?;
+        Ok((deleted, added))
+    })();
+    match res {
+        Ok(counts) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(counts)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
     }
-    deleted += orphans.len();
-    // The recipients as the insertion writes them: "name address" for To,
-    // Cc and Bcc, in header order (`insert.rs`). The name is the
-    // contact's, the closest the main file keeps.
-    let added = conn.execute(
-        "INSERT INTO message_fts (rowid, subject, sender, recipients, body)
-         SELECT m.id, m.subject, trim(coalesce(m.from_name, '') || ' ' || coalesce(m.from_addr, '')),
-                coalesce((SELECT group_concat(coalesce(a.name, '') || ' ' || a.addr, ' ')
-                            FROM (SELECT ma.address_id FROM message_address ma
-                                   WHERE ma.message_id = m.id AND ma.role IN ('to', 'cc', 'bcc')
-                                   ORDER BY CASE ma.role WHEN 'to' THEN 0 WHEN 'cc' THEN 1 ELSE 2 END, ma.position) x
-                            JOIN address a ON a.id = x.address_id), ''),
-                coalesce((SELECT b.text_plain FROM message_body b WHERE b.message_id = m.id), '')
-           FROM main.message m
-          WHERE m.id NOT IN (SELECT id FROM message_fts_docsize)",
-        [],
-    )?;
-    Ok((deleted, added))
 }
 
 /// Checks that a database at `version` really has that version's schema.
@@ -829,6 +916,9 @@ fn check_schema(conn: &Connection, version: i64) -> Result<()> {
     if version >= 16 {
         checks.push(("SELECT login_limit, login_blocked_at, login_pause_until, login_ok_at FROM account", "account.login_limit"));
     }
+    if version >= 22 {
+        checks.push(("SELECT correspondents_accepted FROM account", "account.correspondents_accepted"));
+    }
     if version >= 13 {
         checks.push(("SELECT prompt_hash, billed FROM ai_run", "ai_run"));
         checks.push(("SELECT run_id, thread_id FROM ai_suggestion", "ai_suggestion"));
@@ -846,7 +936,7 @@ fn check_schema(conn: &Connection, version: i64) -> Result<()> {
         |r| r.get(0),
     )?;
     if old_trigger > 0 {
-        return Err(StoreError::OutdatedSchema("trigger message_fts_ai encore présent"));
+        return Err(StoreError::OutdatedSchema("legacy trigger message_fts_ai still present"));
     }
     Ok(())
 }
@@ -864,6 +954,9 @@ struct ThreadAggregates {
     /// A mail of the thread, in any folder, was written by a person
     /// (`message.sender_kind`, `expediteurs.md`, section 8).
     has_person: bool,
+    /// The user wrote the latest mail (`ui.md`, "Dernier mot"): the
+    /// list's arrow, as a column the Last word attributes test.
+    last_is_mine: bool,
     date_last_received: i64,
     message_count: i64,
     unread_count: i64,
@@ -877,6 +970,9 @@ struct ThreadMail {
     seen: bool,
     role: Option<FolderRole>,
     person: bool,
+    /// The user's: its sender is one of the mailbox's addresses
+    /// (`own_address`), or it is in Sent or Drafts.
+    mine: bool,
 }
 
 impl ThreadAggregates {
@@ -902,10 +998,26 @@ impl ThreadAggregates {
             has_quarantine: has(FolderRole::Quarantine),
             has_deleted: has(FolderRole::Deleted),
             has_person: mails.iter().any(|m| m.person),
+            last_is_mine: Self::last_is_mine(counted()),
             date_last_received: counted().map(|m| m.date_received).max().unwrap_or(0),
             message_count: counted().count() as i64,
             unread_count: counted().filter(|m| !m.seen).count() as i64,
             date_last_modified: mails.iter().map(|m| m.date_modified).max().unwrap_or(0),
+        }
+    }
+}
+
+impl ThreadAggregates {
+    /// Whether the user wrote the latest of `counted` (latest first): the
+    /// rule of the list's arrow (`queries.rs`, `correspondent`; `ui.md`,
+    /// "Dernier mot"). Drafts are left out, unless the thread has nothing
+    /// else: a reply being written has not been sent, and the conversation
+    /// still waits on the user.
+    fn last_is_mine<'a>(counted: impl Iterator<Item = &'a ThreadMail> + Clone) -> bool {
+        let draft = |m: &ThreadMail| m.role == Some(FolderRole::Drafts);
+        match counted.clone().find(|m| !draft(m)) {
+            Some(latest) => latest.mine,
+            None => counted.clone().next().is_some_and(|m| m.mine),
         }
     }
 }
@@ -939,7 +1051,8 @@ pub(crate) fn refresh_thread(conn: &Connection, thread_id: i64) -> Result<Vec<i6
     let old: Option<(i64, ThreadAggregates)> = conn
         .prepare_cached(
             "SELECT account_id, folder, has_sent, has_draft, has_quarantine, has_deleted,
-                    date_last_received, message_count, unread_count, date_last_modified, has_person
+                    date_last_received, message_count, unread_count, date_last_modified, has_person,
+                    last_is_mine
                FROM thread WHERE id = ?1",
         )?
         .query_row([thread_id], |r| {
@@ -957,6 +1070,7 @@ pub(crate) fn refresh_thread(conn: &Connection, thread_id: i64) -> Result<Vec<i6
                     unread_count: r.get(8)?,
                     date_last_modified: r.get(9)?,
                     has_person: r.get(10)?,
+                    last_is_mine: r.get(11)?,
                 },
             ))
         })
@@ -968,7 +1082,9 @@ pub(crate) fn refresh_thread(conn: &Connection, thread_id: i64) -> Result<Vec<i6
     let mut folders: BTreeSet<i64> = BTreeSet::new();
     let mails: Vec<ThreadMail> = {
         let mut stmt = conn.prepare_cached(
-            "SELECT m.date_received, m.date_modified, m.is_seen, f.role, m.folder_id, m.sender_kind IS 'person'
+            "SELECT m.date_received, m.date_modified, m.is_seen, f.role, m.folder_id, m.sender_kind IS 'person',
+                    f.role IN ('sent', 'drafts')
+                      OR EXISTS (SELECT 1 FROM own_address o WHERE o.addr = trim(m.from_addr))
                FROM message m JOIN folder f ON f.id = m.folder_id
               WHERE m.thread_id = ?1
               ORDER BY m.date_received DESC, m.id DESC",
@@ -982,6 +1098,7 @@ pub(crate) fn refresh_thread(conn: &Connection, thread_id: i64) -> Result<Vec<i6
                     seen: r.get(2)?,
                     role: role.as_deref().and_then(FolderRole::parse),
                     person: r.get(5)?,
+                    mine: r.get::<_, Option<bool>>(6)?.unwrap_or(false),
                 },
                 r.get::<_, i64>(4)?,
             ))
@@ -1043,6 +1160,7 @@ fn write_changed(conn: &Connection, thread_id: i64, old: &ThreadAggregates, new:
     column!(has_quarantine, "has_quarantine = ?", Value::Integer(new.has_quarantine.into()));
     column!(has_deleted, "has_deleted = ?", Value::Integer(new.has_deleted.into()));
     column!(has_person, "has_person = ?", Value::Integer(new.has_person.into()));
+    column!(last_is_mine, "last_is_mine = ?", Value::Integer(new.last_is_mine.into()));
     column!(date_last_received, "date_last_received = ?", Value::Integer(new.date_last_received));
     column!(message_count, "message_count = ?", Value::Integer(new.message_count));
     column!(unread_count, "unread_count = ?", Value::Integer(new.unread_count));
@@ -1070,7 +1188,50 @@ fn write_changed(conn: &Connection, thread_id: i64, old: &ThreadAggregates, new:
 /// - A thread without mail is left as it is (it is about to be deleted).
 /// - `with_person`: also `has_person` (schema version 12). The migration to
 ///   version 9 runs on a database that does not have the column yet.
-pub(crate) fn refresh_all_threads_sql(with_person: bool) -> String {
+/// - `with_last_word`: also `last_is_mine` (schema version 19,
+///   `last_word_sql`), for the same reason.
+pub(crate) fn refresh_all_threads_sql(with_person: bool, with_last_word: bool) -> String {
+    let all = refresh_aggregates_sql(with_person);
+    if with_last_word { format!("{all};\n{}", last_word_sql()) } else { all }
+}
+
+/// `thread.last_is_mine` of every thread in one set-based statement
+/// (`ui.md`, "Dernier mot"): the rule of `ThreadAggregates::last_is_mine`
+/// in SQL. The latest counted mail that is not a draft decides — counted:
+/// the "live" ones, out of Deleted, Junk and Banned, or all of them when
+/// none is live; the latest by `max(date_received * 1e9 + id)` with `mine`
+/// as a bare column, as in `refresh_aggregates_sql`. A thread with no such
+/// mail is made of drafts only, the user's: 1.
+///
+/// For the migration to version 19, and when the mailbox's addresses
+/// change (`Store::set_own_addresses`): a mail is the user's when it is in
+/// Sent or Drafts, or its sender is one of `own_address`.
+pub(crate) fn last_word_sql() -> String {
+    // Clamp `date_received` before multiplying by 1e9 so malformed dates
+    // past year 2262 cannot overflow i64 into SQLite REAL.
+    "WITH m AS (
+         SELECT m.thread_id AS t,
+                min(max(m.date_received, -9000000000), 9000000000) * 1000000000 + m.id AS k,
+                f.role IS 'drafts' AS draft,
+                coalesce(f.role NOT IN ('deleted', 'junk', 'banned'), 1) AS live,
+                coalesce(f.role IN ('sent', 'drafts'), 0)
+                  OR EXISTS (SELECT 1 FROM own_address o WHERE o.addr = trim(m.from_addr)) AS mine
+           FROM message m JOIN folder f ON f.id = m.folder_id
+          WHERE m.thread_id IS NOT NULL
+     ),
+     anylive AS (SELECT t, max(live) AS any_live FROM m GROUP BY t),
+     latest AS (
+         SELECT m.t, m.mine, max(m.k) FROM m JOIN anylive a ON a.t = m.t
+          WHERE (m.live OR NOT a.any_live) AND NOT m.draft GROUP BY m.t
+     )
+     UPDATE thread SET last_is_mine = coalesce(l.mine, 1)
+       FROM anylive a LEFT JOIN latest l ON l.t = a.t
+      WHERE thread.id = a.t AND last_is_mine IS NOT coalesce(l.mine, 1)"
+        .to_string()
+}
+
+/// The aggregates but `last_is_mine` (`refresh_all_threads_sql`).
+fn refresh_aggregates_sql(with_person: bool) -> String {
     let (person_of, person) =
         if with_person { ("m.sender_kind IS 'person'", " has_person = a.hp,") } else { ("0", "") };
     let code = FolderRole::ALL
@@ -1080,7 +1241,9 @@ pub(crate) fn refresh_all_threads_sql(with_person: bool) -> String {
         .join(" ");
     format!(
         "WITH m AS (
-             SELECT m.thread_id AS t, m.date_received * 1000000000 + m.id AS k, m.date_received AS dr,
+             SELECT m.thread_id AS t,
+                    min(max(m.date_received, -9000000000), 9000000000) * 1000000000 + m.id AS k,
+                    m.date_received AS dr,
                     m.date_modified AS dm, m.is_seen AS seen, f.role AS role,
                     {person_of} AS person,
                     coalesce(f.role NOT IN ('deleted', 'junk', 'banned'), 1) AS live
@@ -1170,20 +1333,22 @@ mod tests {
     use super::*;
 
     /// Every column `refresh_thread` maintains, for every thread.
-    /// (id, folder, five flags, received, count, unread, modified).
-    type Row = (i64, Option<String>, i64, i64, i64, i64, i64, i64, i64, i64, i64);
+    /// (id, folder, five flags, received, count, unread, modified, last
+    /// word).
+    type Row = (i64, Option<String>, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64);
 
     fn aggregates(store: &Store) -> Vec<Row> {
         store
             .conn()
             .prepare(
                 "SELECT id, folder, has_sent, has_draft, has_quarantine, has_deleted,
-                        date_last_received, message_count, unread_count, date_last_modified, has_person
+                        date_last_received, message_count, unread_count, date_last_modified, has_person,
+                        last_is_mine
                    FROM thread ORDER BY id",
             )
             .unwrap()
             .query_map([], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?))
             })
             .unwrap()
             .map(|r| r.unwrap())
@@ -1214,10 +1379,11 @@ mod tests {
                  UPDATE message SET folder_id = (SELECT id FROM folder WHERE path = 'Old') WHERE id % 11 = 0;
                  UPDATE message SET date_received = 1700000000 WHERE id % 13 = 0;
                  UPDATE message SET sender_kind = 'person' WHERE id % 4 = 0;
-                 UPDATE message SET sender_kind = 'robot' WHERE id % 4 = 1;",
+                 UPDATE message SET sender_kind = 'robot' WHERE id % 4 = 1;
+                 UPDATE message SET folder_id = (SELECT id FROM folder WHERE role = 'drafts') WHERE id % 17 = 0;",
             )
             .unwrap();
-        store.conn().execute_batch(&refresh_all_threads_sql(true)).unwrap();
+        store.conn().execute_batch(&refresh_all_threads_sql(true, true)).unwrap();
         let by_sql = aggregates(&store);
         let threads: Vec<i64> = by_sql.iter().map(|t| t.0).collect();
         for t in threads {
@@ -1230,5 +1396,7 @@ mod tests {
         for code in [Some("a"), Some("i"), Some("x"), Some("s"), Some("q"), Some("d")] {
             assert!(has(code), "no thread in {code:?}");
         }
+        // Both last words, the user's address and the Sent folder at work.
+        assert!(by_rust.iter().any(|t| t.11 == 1) && by_rust.iter().any(|t| t.11 == 0));
     }
 }

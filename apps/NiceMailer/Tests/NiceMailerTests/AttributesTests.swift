@@ -108,8 +108,9 @@ struct AttributesTests {
         #expect(f.chips.map(\.label) == [L("robot")])
         f.remove("human")
         #expect(f.isEmpty)
-        // Listed last, so that the letters reaching the others stay.
-        #expect(ThreadFilter.Flag.allCases.last == .human)
+        // Listed after the others, so that the letters reaching them stay;
+        // only the last word, added later, comes after it.
+        #expect(ThreadFilter.Flag.allCases.suffix(2) == [.human, .lastWordMine])
         #expect(ThreadFilter.keywords(.human, true) == L("person people").split(separator: " ").map(String.init))
         #expect(ThreadFilter.keywords(.seen, true).isEmpty)
     }
@@ -423,5 +424,23 @@ struct AttributesTests {
         f.renameTag("Autre", to: "X")
         f.renameGroup(9, to: nil)
         #expect(f == before)
+    }
+
+    /// With… (`ui.md`, "Avec…"): one value for both ways, sent as `with`,
+    /// excluded as `not_with`, a chip each, a value wanted or excluded.
+    @Test func withIsSentChippedAndRemoved() {
+        var f = ThreadFilter()
+        f.add(.with, "helen")
+        f.add(.with, "-@spam.org")
+        #expect(f.parameters["with"] as? [String] == ["helen"])
+        #expect(f.parameters["not_with"] as? [String] == ["@spam.org"])
+        #expect(f.chips.map(\.label) == [L("with: %@", "helen"), L("not with: %@", "@spam.org")])
+        #expect(f.isActive(.with))
+        // Excluding a wanted value moves it, as for From… and To….
+        f.add(.with, "helen", excluded: true)
+        #expect(f.with.isEmpty && f.notWith == ["@spam.org", "helen"])
+        f.remove("not_with:0")
+        f.remove("not_with:0")
+        #expect(f.isEmpty && !f.isActive(.with))
     }
 }

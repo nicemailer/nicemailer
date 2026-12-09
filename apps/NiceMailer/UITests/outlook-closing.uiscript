@@ -1,0 +1,25 @@
+# Outlook puts the signature, with its confidentiality notice, where the
+# cursor is, and the sender typed "Bien à vous," under it, above the
+# history (nicemailer://m/58ad3199f83a). The core takes the closing with
+# the notice (clean.rs, `closing`) and marks the HTML from the signature
+# on (html_tail.rs): the reader shows the mail without its signature, its
+# notice and its history (docs/thread-display.md, "Segments").
+# (fixtures/outlook-closing.mbox and .config.toml: clean, in HTML.)
+expect theme = clean
+key @
+type fixture
+key ret
+key ;
+key a
+expect selected_subject = RE: Le dossier
+expect body_format = html
+expect html_text ~ Nous restons disponibles pour tout échange.
+expect html_text !~ MONTCLAR
+expect html_text !~ confidentiel
+expect html_text !~ Bien à vous
+expect html_text !~ coordonnées demandées
+snap outlook-closing
+# T shows everything.
+key T
+expect html_text ~ Iris MONTCLAR
+expect html_text ~ Bien à vous

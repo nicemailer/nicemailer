@@ -61,7 +61,7 @@
 //! same writer fed in one piece.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::collections::HashMap;
@@ -102,6 +102,10 @@ pub fn hash(bytes: &[u8]) -> Hash {
     Sha256::digest(bytes).into()
 }
 
+/// Maximum uncompressed message size accepted by [`RawStore::read`]: a
+/// tampered or corrupt zstd frame cannot expand into gigabytes of RAM.
+const MAX_RAW_READ: u64 = 512 << 20;
+
 /// Lowercase hexadecimal form of a hash, used as the file name.
 pub fn hex(hash: &Hash) -> String {
     // `write!` into a `String` cannot fail, hence `let _ =`.
@@ -111,6 +115,19 @@ pub fn hex(hash: &Hash) -> String {
         let _ = write!(s, "{b:02x}");
     }
     s
+}
+
+/// Parses a 64-character lowercase hexadecimal hash without ever panicking
+/// on multi-byte UTF-8 strings or non-hex input.
+pub(crate) fn parse_hex(s: &str) -> Option<Hash> {
+    if s.len() != 64 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
 }
 
 /// Result of [`RawStore::write`].
@@ -157,7 +174,8 @@ pub struct Pin {
 
 impl Drop for Pin {
     fn drop(&mut self) {
-        let mut pins = self.pins.lock().unwrap();
+        // Recover from a poisoned mutex rather than double-panicking during unwind.
+        let mut pins = self.pins.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(n) = pins.get_mut(&self.hash) {
             *n -= 1;
             if *n == 0 {
@@ -248,7 +266,7 @@ impl RawStore {
     pub fn write_pinned(&self, bytes: &[u8]) -> io::Result<(Written, Pin)> {
         let hash = hash(bytes);
         {
-            let mut pins = self.pins.lock().unwrap();
+            let mut pins = self.pins.lock().unwrap_or_else(|e| e.into_inner());
             if let Ok(meta) = fs::metadata(self.path(&hash)) {
                 *pins.entry(hash).or_default() += 1;
                 drop(pins);
@@ -270,7 +288,7 @@ impl RawStore {
     /// pinned: no writer can find a file "already there" meanwhile. The
     /// garbage collector deletes files inside it.
     pub fn with_pins_locked<R>(&self, f: impl FnOnce(&dyn Fn(&Hash) -> bool) -> R) -> R {
-        let pins = self.pins.lock().unwrap();
+        let pins = self.pins.lock().unwrap_or_else(|e| e.into_inner());
         f(&|h: &Hash| pins.contains_key(h))
     }
 
@@ -283,12 +301,22 @@ impl RawStore {
     /// inspection (`stockage-brut.md`, section 6). `false`: no such file.
     pub fn set_aside(&self, hash: &Hash) -> io::Result<bool> {
         let from = self.path(hash);
-        if !from.exists() {
+        let to = self.root.join(".corrupt").join(format!("{}-{:08x}.eml.zst", hex(hash), rand::random::<u32>()));
+        match fs::rename(from, to) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Moves `hash` to `.corrupt/` only if no concurrent writer currently
+    /// holds a [`Pin`] on it.
+    pub(crate) fn set_aside_if_unpinned(&self, hash: &Hash) -> io::Result<bool> {
+        let pins = self.pins.lock().unwrap_or_else(|e| e.into_inner());
+        if pins.contains_key(hash) {
             return Ok(false);
         }
-        let to = self.root.join(".corrupt").join(format!("{}-{:08x}.eml.zst", hex(hash), rand::random::<u32>()));
-        fs::rename(from, to)?;
-        Ok(true)
+        self.set_aside(hash)
     }
 
     /// Makes every file written so far durable, drive cache included (see
@@ -301,14 +329,32 @@ impl RawStore {
     }
 
     /// Reads and decompresses the message `hash`, checking that its content
-    /// still matches the hash. A mismatch returns an `InvalidData` error
-    /// (`RawCorrupt` in the spec, section 6).
+    /// still matches the hash. Streams directly from disk with a hard size
+    /// cap so a corrupt zstd frame cannot exhaust memory. A mismatch returns
+    /// an `InvalidData` error (`RawCorrupt` in the spec, section 6).
     pub fn read(&self, hash: &Hash) -> io::Result<Vec<u8>> {
-        let mut compressed = Vec::new();
-        File::open(self.path(hash))?.read_to_end(&mut compressed)?;
-        let bytes = zstd::stream::decode_all(&compressed[..])?;
-        if &self::hash(&bytes) != hash {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("brut corrompu : {}", hex(hash))));
+        let file = BufReader::new(File::open(self.path(hash))?);
+        let mut decoder = zstd::stream::read::Decoder::new(file)?.take(MAX_RAW_READ + 1);
+        let mut bytes = Vec::new();
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 << 10];
+        loop {
+            let n = decoder.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            if (bytes.len() as u64).saturating_add(n as u64) > MAX_RAW_READ {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("raw file exceeds {} MiB limit: {}", MAX_RAW_READ >> 20, hex(hash)),
+                ));
+            }
+            hasher.update(&buf[..n]);
+            bytes.extend_from_slice(&buf[..n]);
+        }
+        let got: Hash = hasher.finalize().into();
+        if &got != hash {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("corrupt raw file: {}", hex(hash))));
         }
         Ok(bytes)
     }
@@ -480,13 +526,16 @@ impl RawWriter {
         // pin.
         let parent = path.parent().expect("path has a parent");
         let existed = {
-            let mut pins = self.store.pins.lock().unwrap();
+            let mut pins = self.store.pins.lock().unwrap_or_else(|e| e.into_inner());
             let existed = path.exists();
             if existed {
                 // Same bytes already stored: the copy just written is useless.
                 fs::remove_file(&self.tmp)?;
             } else {
-                fs::create_dir_all(parent)?;
+                if !parent.exists() {
+                    fs::create_dir_all(parent)?;
+                    fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+                }
                 fs::rename(&self.tmp, &path)?;
             }
             *pins.entry(hash).or_default() += 1;
@@ -523,10 +572,12 @@ impl Drop for RawWriter {
         // Rust note: `Drop::drop` runs when the value goes out of scope,
         // whatever the path: an early `return`, a `?`, a panic. That makes
         // it the one place to clean up after a write that did not finish.
+        // Drop open handles before removing their backing files.
+        self.encoder = None;
         if !self.tmp.as_os_str().is_empty() {
             let _ = fs::remove_file(&self.tmp);
         }
-        if let Plain::Spilled { path, .. } = &self.plain {
+        if let Plain::Spilled { path, .. } = std::mem::replace(&mut self.plain, Plain::None) {
             let _ = fs::remove_file(path);
         }
     }
@@ -543,13 +594,26 @@ struct Disk {
 impl Write for Disk {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if let Some(space) = &self.space {
-            // Take `buf.len()` from the free space, or fail without writing.
+            // Reserve `buf.len()` from free space; refund any unwritten bytes
+            // if the underlying write is short or fails.
             let len = buf.len() as u64;
             if space.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(len)).is_err() {
                 return Err(io::Error::new(io::ErrorKind::StorageFull, "No space left on device (simulated)"));
             }
+            let res = self.file.write(buf);
+            match &res {
+                Ok(n) if (*n as u64) < len => {
+                    space.fetch_add(len - *n as u64, Ordering::SeqCst);
+                }
+                Err(_) => {
+                    space.fetch_add(len, Ordering::SeqCst);
+                }
+                Ok(_) => {}
+            }
+            res
+        } else {
+            self.file.write(buf)
         }
-        self.file.write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -634,7 +698,7 @@ impl RawStore {
         }
         let got: Hash = hasher.finalize().into();
         if &got != hash {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("brut corrompu : {}", hex(hash))));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("corrupt raw file: {}", hex(hash))));
         }
         Ok(true)
     }

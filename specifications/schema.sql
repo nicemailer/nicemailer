@@ -33,7 +33,7 @@ PRAGMA temp_store = MEMORY;
 -- Une base existante est mise à jour par les migrations du noyau
 -- (crates/nm-store/src/migrations.rs) ; ce fichier crée directement la
 -- dernière version.
-PRAGMA user_version = 16;   -- migrations : comparer à la version attendue au démarrage
+PRAGMA user_version = 24;   -- migrations : comparer à la version attendue au démarrage
 
 -- ------------------------------------------------------------
 -- Comptes : état seulement. Les paramètres (adresse, serveurs, identifiants,
@@ -83,7 +83,12 @@ CREATE TABLE account (
     login_pause_until INTEGER,   -- aucune connexion avant cette date
     -- (version 16) Dernier login réussi : un mot de passe refusé après un
     -- login réussi est plus sûrement un blocage qu'un mot de passe faux.
-    login_ok_at       INTEGER
+    login_ok_at       INTEGER,
+    -- (version 22) Les destinataires des mails envoyés ont déjà été acceptés
+    -- dans la boîte de réception (import-initial.md, section 4) : 1 si fait
+    -- au setup initial, à l'activation, à l'import mbox ou depuis les
+    -- Réglages ; 0 sinon (le bouton des Réglages n'est proposé qu'une fois).
+    correspondents_accepted INTEGER NOT NULL DEFAULT 0 CHECK (correspondents_accepted IN (0,1))
 ) STRICT;
 
 -- ------------------------------------------------------------
@@ -312,8 +317,40 @@ CREATE TABLE thread (
     -- est d'une personne (message.sender_kind, expediteurs.md, section 8).
     -- Le filtre humain / robot teste cette colonne pendant le parcours de la
     -- liste, sans calculer d'ensemble.
-    has_person     INTEGER NOT NULL DEFAULT 0 CHECK (has_person IN (0,1))
+    has_person     INTEGER NOT NULL DEFAULT 0 CHECK (has_person IN (0,1)),
+    -- Version 19 : l'utilisateur a écrit le dernier mail (ui.md, « Dernier
+    -- mot ») : la flèche de la liste, testée pendant le parcours par les
+    -- attributs Mon dernier mot / Leur dernier mot, comme has_person.
+    last_is_mine   INTEGER NOT NULL DEFAULT 0 CHECK (last_is_mine IN (0,1)),
+    -- Version 20 : le titre privé que l'utilisateur donne à la conversation
+    -- (ui.md, « Titre privé d'une conversation »), affiché à la place du
+    -- sujet dans les listes. NULL : pas de titre, la liste montre subject.
+    -- Local au Mac : jamais écrit dans un mail, jamais envoyé au serveur,
+    -- jamais synchronisé. subject reste celui du premier mail.
+    -- custom_subject_norm : le même, en minuscules et sans accents
+    -- (nm_api::fold_name), pour que la recherche et les filtres de texte le
+    -- trouvent comme l'index plein texte trouve les mots (« reunion » trouve
+    -- « Réunion »). Les deux sont NULL ensemble.
+    custom_subject      TEXT,
+    custom_subject_norm TEXT CHECK ((custom_subject IS NULL) = (custom_subject_norm IS NULL))
 ) STRICT;
+
+-- Version 20 : les conversations qui ont un titre privé, et seulement elles
+-- (index partiel, quelques dizaines de lignes) : la recherche et les filtres
+-- de texte lisent l'ensemble de celles dont le titre contient un mot sans
+-- parcourir toute la table.
+CREATE INDEX idx_thread_custom_subject ON thread (custom_subject_norm)
+    WHERE custom_subject_norm IS NOT NULL;
+
+-- Version 19 : les adresses de la boîte (celles de accounts.toml, écrites
+-- par le noyau à son démarrage et à chaque relecture du fichier, et celles
+-- des comptes d'archive), pour la règle « ce mail est de l'utilisateur » de
+-- thread.last_is_mine. Une table plutôt qu'une marque sur address : une
+-- identité ajoutée n'a pas encore de ligne address, et la marque manquerait
+-- au premier mail qui la crée.
+CREATE TABLE own_address (
+    addr           TEXT PRIMARY KEY COLLATE NOCASE   -- en minuscules
+) STRICT, WITHOUT ROWID;
 
 -- Chaque liste est un parcours d'index, du plus récent au plus ancien, qui
 -- s'arrête à la page : une requête, quel que soit le nombre de comptes ou
@@ -528,6 +565,14 @@ CREATE INDEX idx_message_sender_pending
 -- ou de domaine, « adresse vue dans cette boîte » (synchronisation-configuration.md).
 CREATE INDEX idx_message_from
     ON message (from_address_id, folder_id) WHERE from_address_id IS NOT NULL;
+-- Version 23 : les derniers mails d'un expéditeur (signatures_elsewhere, get_thread)
+-- sans lire tous ses corps dans nicemailer_body.db avant LIMIT 3.
+CREATE INDEX idx_message_from_date
+    ON message (from_address_id, date_received) WHERE from_address_id IS NOT NULL;
+-- Version 23 : les mails dont le corps reste à télécharger (bodies_missing,
+-- sync status) : l'index se vide à mesure, comme idx_message_sender_pending.
+CREATE INDEX idx_message_body_pending
+    ON message (account_id, folder_id, date_received) WHERE body_state = 0;
 
 -- Retrouver un message par Message-ID (threading, déduplication).
 CREATE INDEX idx_message_msgid
@@ -575,7 +620,7 @@ CREATE INDEX idx_message_address_address ON message_address (address_id);
 -- ------------------------------------------------------------
 CREATE TABLE message_keyword (
     message_id  INTEGER NOT NULL REFERENCES message(id) ON DELETE CASCADE,
-    keyword     TEXT NOT NULL,
+    keyword     TEXT NOT NULL COLLATE NOCASE,
     PRIMARY KEY (message_id, keyword)
 ) STRICT, WITHOUT ROWID;
 
@@ -626,10 +671,27 @@ CREATE TABLE attachment (
     is_inline    INTEGER NOT NULL DEFAULT 0 CHECK (is_inline IN (0,1)),
     disk_path    TEXT,                    -- fichier extrait du brut, transmis aux clients
                                           -- par chemin ; NULL si non extrait ou purgé
+    -- (version 17) Écran Files (fichiers.md) : calculés à l'ingestion du
+    -- corps, pour que la requête paginée filtre et trie sur des colonnes.
+    kind         TEXT NOT NULL DEFAULT 'file'
+                 CHECK (kind IN ('image','pdf','text','spreadsheet','presentation','archive',
+                                 'audio','video','code','calendar','contact','mail','file')),
+    name_norm    TEXT NOT NULL DEFAULT '', -- filename sans casse ni accents (nm_api::fold_name) :
+                                          -- filtre `/` et tri par nom
     UNIQUE (message_id, part_id)
 ) STRICT;
 
 CREATE INDEX idx_attachment_cid ON attachment (message_id, content_id);
+-- (version 17) Écran Files : les tris par catégorie, taille et nom, qui
+-- parcourent `attachment` directement et rejoignent le message pour le
+-- périmètre ; et les autres occurrences d'un même fichier (même taille, type
+-- et nom), que la requête cherche pour ne garder que la plus ancienne des
+-- occurrences listées (fichiers.md, section 3, « doublons »). Le tri par date
+-- parcourt les messages et rejoint leurs pièces jointes par idx_attachment_cid.
+CREATE INDEX idx_attachment_kind ON attachment (kind, id);
+CREATE INDEX idx_attachment_size ON attachment (size, id);
+CREATE INDEX idx_attachment_name ON attachment (name_norm, id);
+CREATE INDEX idx_attachment_file ON attachment (size, mime_type, filename);
 
 -- ------------------------------------------------------------
 -- Désabonnement d'une liste (ui.md, « Désabonnement »), extrait à la
@@ -658,9 +720,12 @@ CREATE TABLE message_unsubscribe (
 -- message_id : la ligne message (une seule par brouillon) qui représente la
 -- copie sur le serveur ; NULL tant qu'aucune copie n'existe.
 -- Pas de journal des modifications dans audit_log, seulement l'envoi.
+-- id en AUTOINCREMENT (version 24) : jamais réutilisé. Les actions du spool
+-- retrouvent leur brouillon par le draft_id de leur payload ; un id repris
+-- par un nouveau brouillon les ferait agir sur lui.
 -- ------------------------------------------------------------
 CREATE TABLE draft (
-    id                  INTEGER PRIMARY KEY,
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id          INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
     from_addr           TEXT NOT NULL,
     from_name           TEXT,
@@ -755,6 +820,10 @@ CREATE INDEX idx_pending_action_queue
 -- et consultation par la synchro (UID à ignorer, lignes à rattacher).
 CREATE INDEX idx_pending_action_message
     ON pending_action (message_id, id) WHERE state IN ('queued','running');
+-- Version 23 : recherche des actions actives par type (send_action, collect_outgoing)
+-- sans parcourir 7 jours d'actions terminées.
+CREATE INDEX idx_pending_action_active
+    ON pending_action (kind, id) WHERE state IN ('queued','running');
 
 -- ------------------------------------------------------------
 -- Journal de traçabilité : historique des décisions et des actions, en ajout
@@ -833,6 +902,9 @@ CREATE TABLE ai_suggestion (
 ) STRICT;
 
 CREATE INDEX idx_ai_suggestion_thread ON ai_suggestion (thread_id);
+-- Version 23 : suggestion en attente la plus récente d'une conversation
+-- (ai_suggestions_for), sans tri temporaire ni lecture de l'historique résolu.
+CREATE INDEX idx_ai_suggestion_pending ON ai_suggestion (thread_id, run_id) WHERE decision IS NULL;
 
 -- ------------------------------------------------------------
 -- Réglages protégés : hors de config.toml et d'accounts.toml, modifiables seulement par l'app

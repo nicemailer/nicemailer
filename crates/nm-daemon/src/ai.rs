@@ -58,11 +58,11 @@ use nm_ai::{AiError, AiRequest, Provider};
 use nm_api::reason;
 use nm_api::{
     AiActionView, AiApplyParams, AiAddressView, AiApplyResult, AiContactView, AiEventView, AiFile, AiPhoneView, AiDiffPiece, AiDismissSuggestionParams, AiSuggestionView, AiSuggestionsParams, AiListPromptsParams, AiPromptView, AiProposal, AiRunIdParams, AiRunParams,
-    AiRunResult, AiRunView, AiSegmentChange, AiStatusParams, AiStatusResult, AiVariantView, CommandResult, DraftView,
+    AiAccessView, AiModelsView, AiProviderView, AiRunResult, AiRunView, AiSegmentChange, AiStatusParams, AiStatusResult, AiVariantView, CommandResult, DraftView,
     Event, MessageView, RpcError, error_code,
 };
 use nm_core::{FolderRole, Source};
-use nm_engine::config::{AiProviderKind, AiSettings};
+use nm_engine::config::{AiLevel, AiProvider, AiRoute, AiSettings};
 use nm_store::ai_runs::{Decision, NewRun, NewSuggestion, RunDone, RunEnd};
 use nm_store::attachment_text::{Kind as FileKind, Unreadable};
 use nm_store::drafts::DraftEdit;
@@ -240,9 +240,10 @@ fn available(p: &Prompt) -> bool {
             })
                 && match p.output {
                     Output::Replace | Output::Subjects => true,
-                    // Other wordings: the one chosen replaces the
-                    // passage selected.
-                    Output::Choices => p.then == Some(nm_ai::prompt::Then::Replace),
+                    // Other wordings replace the passage selected; draft
+                    // choices with `then = "insert"` insert the chosen reply
+                    // at the top of the draft.
+                    Output::Choices => matches!(p.then, Some(nm_ai::prompt::Then::Replace | nm_ai::prompt::Then::Insert)),
                     _ => false,
                 }
         }
@@ -273,59 +274,536 @@ fn available(p: &Prompt) -> bool {
     }
 }
 
-/// The provider chosen by the settings. `NICEMAILER_FAKE_AI` names a JSON
-/// file `{"<task>": "<answer>"}` served by the fake provider instead: for
-/// the tests of the core and the scripted tests of the app, which must not
-/// depend on a network, an account or a model.
-fn provider(core: &Core, s: &AiSettings) -> Result<Provider, AiError> {
-    if let Some(path) = std::env::var_os("NICEMAILER_FAKE_AI") {
+/// The fake provider, when `NICEMAILER_FAKE_AI` names a JSON file
+/// `{"<task>": "<answer>"}`: for the tests of the core and the scripted
+/// tests of the app, which must not depend on a network, an account or a
+/// model.
+fn fake_provider() -> Option<Result<Provider, AiError>> {
+    let path = std::env::var_os("NICEMAILER_FAKE_AI")?;
+    Some((|| {
         let text = std::fs::read_to_string(&path)
             .map_err(|e| AiError::Failed(format!("fake AI answers {}: {e}", Path::new(&path).display())))?;
         let table: HashMap<String, String> =
             serde_json::from_str(&text).map_err(|e| AiError::Failed(format!("fake AI answers: {e}")))?;
-        let fake = table.into_iter().fold(nm_ai::fake::Fake::new(), |f, (task, answer)| f.answer(&task, answer));
-        return Ok(Provider::Fake(fake));
+        Ok(Provider::Fake(table.into_iter().fold(nm_ai::fake::Fake::new(), |f, (task, answer)| f.answer(&task, answer))))
+    })())
+}
+
+/// What stops a run of the route in use, known without the network and
+/// without reading any key (`ia.md`, section 3, "État d'une voie"): a route
+/// this version does not run, a `claude` binary not found, no key saved, no
+/// model chosen. `hints` are the providers with a key saved.
+fn route_problem(s: &AiSettings, hints: &HashMap<AiProvider, String>) -> Option<AiError> {
+    provider_problem(s, s.provider, hints)
+}
+
+/// The same for any provider, as if it were chosen: what makes it
+/// "configured" in the list of the Settings.
+fn provider_problem(s: &AiSettings, provider: AiProvider, hints: &HashMap<AiProvider, String>) -> Option<AiError> {
+    let ps = s.of(provider);
+    let route = AiRoute::of(provider, ps.access);
+    if !route_available(route) {
+        return Some(AiError::Unsupported { route: route.as_str().into() });
     }
-    match s.provider {
-        AiProviderKind::ClaudeCode => {
-            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-            let binary = nm_ai::claude_code::find_binary(s.claude_path.as_deref(), &home).ok_or(AiError::ProviderMissing)?;
-            Ok(Provider::ClaudeCode(nm_ai::claude_code::ClaudeCode {
-                binary,
-                workdir: core.ai.workdir.clone(),
-                timeout: Duration::from_secs(s.timeout_secs),
-            }))
+    if route == AiRoute::ClaudeCode {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        if nm_ai::claude_code::find_binary(ps.path.as_deref(), &home).is_none() {
+            return Some(AiError::ProviderMissing);
         }
-        AiProviderKind::AnthropicApi => Err(AiError::BadInput(reason::AI_PROVIDER_UNSUPPORTED.with("provider", "anthropic-api"))),
+    }
+    if !route.is_cli() && provider.takes_key() && provider != AiProvider::OpenaiCompatible && !hints.contains_key(&provider) {
+        return Some(AiError::KeyMissing { provider: provider_name(s, provider) });
+    }
+    if provider == AiProvider::OpenaiCompatible && ps.url.is_none() {
+        return Some(AiError::Unreachable("no address is given for the server: set it in Settings > AI".into()));
+    }
+    if ps.models.default.is_none() {
+        return Some(AiError::NoModel { provider: provider_name(s, provider) });
+    }
+    None
+}
+
+/// The base address of an API, which a test of the core points to a fake
+/// server (`NICEMAILER_AI_BASE_URL`); the provider's own otherwise.
+fn base_url(default: &str) -> String {
+    std::env::var("NICEMAILER_AI_BASE_URL").unwrap_or_else(|_| default.to_string())
+}
+
+/// The API key of `provider`, read from the Keychain on a blocking thread,
+/// without any lock held, only to call the provider.
+async fn read_key(core: &Core, provider: AiProvider, name: String) -> Result<nm_ai::ApiKey, AiError> {
+    let secrets = core.engine.lock().unwrap().secrets();
+    let id = provider.as_str();
+    let key = tokio::task::spawn_blocking(move || secrets.ai_key(id))
+        .await
+        .map_err(|e| AiError::Failed(e.to_string()))?
+        .map_err(|e| AiError::Failed(format!("Keychain: {e}")))?;
+    key.map(|k| nm_ai::ApiKey::new(k.expose())).ok_or(AiError::KeyMissing { provider: name })
+}
+
+/// Short timeout for metadata probes (`ai_status(check)` and `ai_models`):
+/// an unreachable LAN server (e.g. a sleeping NAS running Ollama) must not
+/// stall a sequential client RPC connection for the full 120–600 s LLM timeout.
+fn probe_timeout(s: &AiSettings) -> Duration {
+    Duration::from_secs(15).min(Duration::from_secs(s.timeout_secs))
+}
+
+/// The provider of the route in use, ready to call: its binary found, its
+/// key read. The fake one in the tests.
+async fn provider(core: &Core, s: &AiSettings) -> Result<Provider, AiError> {
+    provider_with_timeout(core, s, Duration::from_secs(s.timeout_secs)).await
+}
+
+async fn provider_with_timeout(core: &Core, s: &AiSettings, timeout: Duration) -> Result<Provider, AiError> {
+    if let Some(fake) = fake_provider() {
+        return fake;
+    }
+    let route = s.route();
+    match route {
+        AiRoute::ClaudeCode => {
+            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+            let binary = nm_ai::claude_code::find_binary(s.active().path.as_deref(), &home).ok_or(AiError::ProviderMissing)?;
+            Ok(Provider::ClaudeCode(nm_ai::claude_code::ClaudeCode { binary, workdir: core.ai.workdir.clone(), timeout }))
+        }
+        AiRoute::Codex | AiRoute::Antigravity => Err(AiError::Unsupported { route: route.as_str().into() }),
+        _ => api_client(core, s, s.provider, timeout).await,
     }
 }
 
-/// `ai_status`.
+/// The client of `provider` reached over HTTP, whichever is in use: a run
+/// asks it for the provider in use, `ai_models` for any. Its key is read
+/// from the Keychain; an OpenAI-compatible server may have none, and when
+/// one is saved it is checked against the host it was saved for.
+async fn api_client(core: &Core, s: &AiSettings, provider: AiProvider, timeout: Duration) -> Result<Provider, AiError> {
+    use nm_ai::chat_completions::{self as cc, ChatCompletions, Flavor};
+    let name = provider_name(s, provider);
+    let settings = s.of(provider);
+    Ok(match provider {
+        AiProvider::Claude => {
+            let key = read_key(core, provider, name).await?;
+            Provider::AnthropicApi(nm_ai::anthropic::AnthropicApi { key, base_url: base_url(nm_ai::anthropic::BASE_URL), timeout })
+        }
+        AiProvider::Openai | AiProvider::Mistral => {
+            let key = read_key(core, provider, name.clone()).await?;
+            let (flavor, url) = if provider == AiProvider::Openai { (Flavor::OpenAi, cc::OPENAI_URL) } else { (Flavor::Mistral, cc::MISTRAL_URL) };
+            Provider::ChatCompletions(ChatCompletions { flavor, base_url: base_url(url), key: Some(key), name, billed: true, timeout })
+        }
+        AiProvider::Gemini => {
+            let key = read_key(core, provider, name).await?;
+            Provider::GeminiApi(nm_ai::gemini::GeminiApi { key, base_url: base_url(nm_ai::gemini::BASE_URL), timeout })
+        }
+        AiProvider::Ollama => Provider::Ollama(nm_ai::ollama::Ollama {
+            base_url: settings.url.clone().unwrap_or_else(|| nm_ai::ollama::BASE_URL.into()),
+            max_context: settings.context.unwrap_or(nm_engine::config::OLLAMA_CONTEXT),
+            timeout,
+        }),
+        AiProvider::OpenaiCompatible => {
+            let url = settings
+                .url
+                .clone()
+                .ok_or_else(|| AiError::Unreachable("no address is given for the server: set it in Settings > AI".into()))?;
+            // Verify host binding before reading the secret so an external edit
+            // to `config.toml` cannot redirect a saved Bearer key to another host.
+            let current_host = nm_engine::config::ai_url_host(&url);
+            let secrets = core.engine.lock().unwrap().secrets();
+            let saved_host = tokio::task::spawn_blocking(move || secrets.ai_key_host(AiProvider::OpenaiCompatible.as_str()))
+                .await
+                .map_err(|e| AiError::Failed(e.to_string()))?
+                .map_err(|e| AiError::Failed(format!("Keychain: {e}")))?;
+            if let (Some(saved), Some(cur)) = (&saved_host, &current_host)
+                && !saved.eq_ignore_ascii_case(cur)
+            {
+                return Err(AiError::KeyRejected { provider: name });
+            }
+            // A key only when one is saved: a local server asks for none.
+            let key = match read_key(core, provider, name.clone()).await {
+                Ok(k) => Some(k),
+                Err(AiError::KeyMissing { .. }) => None,
+                Err(e) => return Err(e),
+            };
+            let billed = !nm_engine::config::ai_url_is_local(&url);
+            Provider::ChatCompletions(ChatCompletions { flavor: Flavor::Compatible, base_url: url, key, name, billed, timeout })
+        }
+    })
+}
+
+/// Whether this version runs `route` (`ia.md`, section 14, step 10):
+/// unavailable accesses are not shown in Settings and refused by `ai_run`
+/// with `ai_provider_unsupported`.
+pub(crate) fn route_available(route: AiRoute) -> bool {
+    // The CLIs of ChatGPT (Codex) and Gemini (Antigravity) failed their
+    // phase 0: neither can be run without tools (`ia.md`, section 3, "Voies
+    // par un CLI").
+    !matches!(route, AiRoute::Codex | AiRoute::Antigravity)
+}
+
+/// The name of a provider as the app shows it, for the messages: "ChatGPT"
+/// for OpenAI, the name given to an OpenAI-compatible server.
+fn provider_name(s: &AiSettings, p: AiProvider) -> String {
+    match p {
+        AiProvider::Claude => "Claude".into(),
+        AiProvider::Openai => "ChatGPT".into(),
+        AiProvider::Gemini => "Gemini".into(),
+        AiProvider::Mistral => "Mistral".into(),
+        AiProvider::Ollama => "Ollama".into(),
+        AiProvider::OpenaiCompatible => s.of(p).name.clone().unwrap_or_else(|| "OpenAI-compatible".into()),
+    }
+}
+
+/// The model a run of `prompt` asks for (`ia.md`, section 3, "Modèle"):
+/// the model the provider in use gives to the prompt's level. The old key
+/// `model` of a prompt, an Anthropic id, wins with Claude only.
+fn model_for(prompt: &Prompt, s: &AiSettings) -> Result<String, AiError> {
+    if s.provider == AiProvider::Claude
+        && let Some(m) = &prompt.model
+    {
+        return Ok(m.clone());
+    }
+    let level = match prompt.level {
+        nm_ai::prompt::Level::Fast => AiLevel::Fast,
+        nm_ai::prompt::Level::Default => AiLevel::Default,
+        nm_ai::prompt::Level::High => AiLevel::High,
+    };
+    s.model(level).map(str::to_string).ok_or_else(|| AiError::NoModel { provider: provider_name(s, s.provider) })
+}
+
+/// What does not stop a run but deserves a word (`ia.md`, section 3, "État
+/// d'une voie"): an address in clear text to another machine, and the
+/// prompts whose `model` the provider in use ignores.
+fn status_warnings(s: &AiSettings, loaded: &Loaded) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(url) = s.active().url.as_deref().filter(|u| nm_engine::config::ai_url_in_clear(u)) {
+        out.push(format!(
+            "ai.{}.url ({url}) is http to another machine: mail goes over the network in clear text",
+            s.provider.as_str()
+        ));
+    }
+    if s.provider != AiProvider::Claude {
+        for p in loaded.catalog.prompts().iter().filter(|p| p.model.is_some()) {
+            out.push(format!(
+                "prompt {}: model is only read with Claude, ignored with {}; use level = \"fast\", \"default\" or \"high\"",
+                p.id,
+                provider_name(s, s.provider)
+            ));
+        }
+    }
+    out
+}
+
+/// Each provider as the Preferences show it.
+fn provider_views(s: &AiSettings, hints: &HashMap<AiProvider, String>) -> Vec<AiProviderView> {
+    AiProvider::ALL
+        .into_iter()
+        .map(|p| {
+            let ps = s.of(p);
+            let d = p.default_models();
+            AiProviderView {
+                id: p.as_str().into(),
+                accesses: p
+                    .accesses()
+                    .iter()
+                    .map(|&a| {
+                        let route = AiRoute::of(p, Some(a));
+                        AiAccessView { access: a.as_str().into(), route: route.as_str().into(), available: route_available(route) }
+                    })
+                    .collect(),
+                access: ps.access.map(|a| a.as_str().into()),
+                available: route_available(AiRoute::of(p, ps.access)),
+                configured: provider_problem(s, p, hints).is_none(),
+                path: ps.path.as_ref().map(|p| p.display().to_string()),
+                url: ps.url.clone(),
+                name: ps.name.clone(),
+                context: ps.context,
+                models: AiModelsView { fast: ps.models.fast.clone(), default: ps.models.default.clone(), high: ps.models.high.clone() },
+                default_models: AiModelsView { fast: d.fast, default: d.default, high: d.high },
+                key_saved: hints.contains_key(&p),
+                key_hint: hints.get(&p).filter(|h| !h.is_empty()).cloned(),
+            }
+        })
+        .collect()
+}
+
+/// `config_set_ai` (`ia.md`, section 10): writes the AI settings asked for
+/// in `config.toml`, the rest of the file kept as it is, then applies the
+/// file at once, as `config_set_theme` does (the watch would too, a moment
+/// later). Answers `ai_status` as it now is.
+pub(crate) async fn config_set_ai(core: &Arc<Core>, p: nm_api::ConfigSetAiParams, source: Source) -> Result<AiStatusResult, RpcError> {
+    crate::rights::human(source)?;
+    use nm_engine::config_write::{AiChange, AiValue};
+    let not_written = |detail: String| RpcError::new(error_code::INVALID_PARAMS, reason::CONFIG_NOT_WRITTEN.with("detail", detail));
+    let mut changes = Vec::with_capacity(p.changes.len());
+    for c in p.changes {
+        let value = match c.value {
+            serde_json::Value::Null => None,
+            serde_json::Value::Bool(b) => Some(AiValue::Bool(b)),
+            serde_json::Value::Number(n) => Some(AiValue::Int(
+                n.as_i64().ok_or_else(|| not_written(format!("ai.{}: a whole number is expected", c.key)))?,
+            )),
+            serde_json::Value::String(s) => Some(AiValue::Str(s)),
+            _ => return Err(not_written(format!("ai.{}: a boolean, a number or a string is expected", c.key))),
+        };
+        changes.push(AiChange { key: c.key, value });
+    }
+    let path = core.engine.lock().unwrap().path().to_path_buf();
+    let core2 = core.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        nm_engine::config_write::update(&path, |text| nm_engine::config_write::set_ai(text, &changes))?;
+        crate::reload_config(&core2);
+        Ok(())
+    })
+    .await
+    .map_err(RpcError::internal)?
+    .map_err(not_written)?;
+    status(core, AiStatusParams::default()).await
+}
+
+/// The last four characters of the key of each provider that has one
+/// saved, read from the Keychain on a blocking thread, without any lock
+/// held. A Keychain that fails says nothing here: `ai_status` must answer,
+/// and a run says the error when it reads the key.
+async fn key_hints(core: &Arc<Core>) -> HashMap<AiProvider, String> {
+    let secrets = core.engine.lock().unwrap().secrets();
+    tokio::task::spawn_blocking(move || {
+        AiProvider::ALL
+            .into_iter()
+            .filter(|p| p.takes_key())
+            .filter_map(|p| match secrets.ai_key_hint(p.as_str()) {
+                Ok(Some(h)) => Some((p, h)),
+                Ok(None) => None,
+                Err(e) => {
+                    eprintln!("ai: the key of {}: {e}", p.as_str());
+                    None
+                }
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// `set_ai_key` (`ia.md`, section 3, "Clés et adresses"): saves the key of
+/// a provider in the Keychain, or removes it, for the app and the CLI only.
+/// The key is checked for its form only: whether the provider accepts it
+/// is for `ai_status(check)` to say. Answers `ai_status`, and
+/// `AiStatusChanged` tells the other clients.
+pub(crate) async fn set_ai_key(core: &Arc<Core>, p: nm_api::SetAiKeyParams, source: Source) -> Result<AiStatusResult, RpcError> {
+    crate::rights::human(source)?;
+    let provider = AiProvider::parse(&p.provider)
+        .filter(|p| p.takes_key())
+        .ok_or_else(|| RpcError::new(error_code::INVALID_PARAMS, reason::AI_PROVIDER_UNKNOWN.with("provider", p.provider.as_str())))?;
+    let key = match p.key {
+        None => None,
+        Some(k) => Some(nm_engine::config::SecretString::new(check_key(&k).map_err(|detail| {
+            RpcError::new(error_code::INVALID_PARAMS, reason::AI_KEY_INVALID.with("detail", detail))
+        })?)),
+    };
+    let host = if provider == AiProvider::OpenaiCompatible {
+        settings(core).of(provider).url.as_deref().and_then(nm_engine::config::ai_url_host)
+    } else {
+        None
+    };
+    let secrets = core.engine.lock().unwrap().secrets();
+    let name = provider.as_str();
+    tokio::task::spawn_blocking(move || match &key {
+        Some(k) => secrets.set_ai_key_for_host(name, k, host.as_deref()),
+        None => secrets.remove_ai_key(name),
+    })
+    .await
+    .map_err(RpcError::internal)?
+    .map_err(|e| RpcError::new(error_code::SECRETS, reason::KEYCHAIN.with("system_text", e)))?;
+    core.events.lock().unwrap().push(Event::AiStatusChanged);
+    status(core, AiStatusParams::default()).await
+}
+
+/// The key as it is saved: without the spaces around it (a copy from a
+/// console often takes a line end), and refused when it is empty, holds
+/// non-printable/non-ASCII characters (spaces, zero-width characters,
+/// control characters that HTTP headers reject), or is too long to be one.
+pub(crate) fn check_key(key: &str) -> Result<String, &'static str> {
+    let k = key.trim();
+    if k.is_empty() {
+        return Err("it is empty");
+    }
+    if k.chars().any(|c| !c.is_ascii_graphic()) {
+        return Err("it holds a space, a control or a non-ASCII character");
+    }
+    if k.len() > 2_000 {
+        return Err("it is too long");
+    }
+    Ok(k.to_string())
+}
+
+/// The test of the route in use, without anything of the user's and
+/// without a paid call (`ia.md`, section 3, "État d'une voie"): the version
+/// and subscription of the `claude` binary; for an API, its list of models,
+/// which proves the key, and in which the models chosen must be.
+async fn check(core: &Core, s: &AiSettings) -> Result<(Option<String>, Option<String>), AiError> {
+    match provider_with_timeout(core, s, probe_timeout(s)).await? {
+        Provider::ClaudeCode(c) => c.status().await.map(|st| (Some(st.version), st.subscription)),
+        Provider::AnthropicApi(a) => {
+            check_models(s, &a.models().await?)?;
+            Ok((None, None))
+        }
+        Provider::ChatCompletions(c) => {
+            check_models(s, &c.models().await?)?;
+            Ok((None, None))
+        }
+        Provider::GeminiApi(g) => {
+            check_models(s, &g.models().await?)?;
+            Ok((None, None))
+        }
+        Provider::Ollama(o) => {
+            let version = o.version().await?;
+            check_models(s, &o.models().await?)?;
+            Ok((Some(format!("Ollama {version}")), None))
+        }
+        Provider::Fake(_) => Ok((None, None)),
+    }
+}
+
+/// The models chosen must be among those the provider offers. For Ollama,
+/// an untagged model (`qwen3`) also matches `qwen3:latest` returned by `/api/tags`.
+fn check_models(s: &AiSettings, models: &[nm_ai::ModelInfo]) -> Result<(), AiError> {
+    for level in AiLevel::ALL {
+        if let Some(m) = s.model(level) {
+            let found = models.iter().any(|x| {
+                x.id == m || (s.provider == AiProvider::Ollama && !m.contains(':') && x.id == format!("{m}:latest"))
+            });
+            if !found {
+                return Err(AiError::ModelUnknown { model: m.to_string() });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `ai_prompts_dir` (`ia.md`, section 4): the user's prompts folder, for
+/// the Settings to open it, created when missing and given the example
+/// prompts the first time (`catalog::prepare_dir`; the marker is in the
+/// core's data, `ai.noindex/examples-written`). The examples then load as
+/// the user's prompts at the next use (the folder is read again when its
+/// files change).
+pub(crate) async fn prompts_dir(core: &Arc<Core>, source: Source) -> Result<nm_api::AiPromptsDirResult, RpcError> {
+    crate::rights::human(source)?;
+    let dir = core.ai.prompts_dir.clone();
+    let marker = core.ai.workdir.parent().unwrap_or(&core.ai.workdir).join("examples-written");
+    let path = dir.display().to_string();
+    let examples = tokio::task::spawn_blocking(move || nm_ai::catalog::prepare_dir(&dir, &marker))
+        .await
+        .map_err(RpcError::internal)?
+        .map_err(|e| RpcError::new(error_code::INTERNAL_ERROR, reason::FILE_UNREADABLE.with("path", path.as_str()).with("system_text", e.to_string())))?;
+    Ok(nm_api::AiPromptsDirResult { path, examples })
+}
+
+/// `ai_models` (`ia.md`, section 10): the models a provider offers, read
+/// from it when it can be asked (an API whose key is saved, Ollama, or a
+/// compatible server with its address), else its models by default, marked
+/// as such. A CLI does not list its models: the list of its API stands in
+/// when a key is saved.
+pub(crate) async fn models(core: &Arc<Core>, p: nm_api::AiModelsParams) -> Result<nm_api::AiModelsResult, RpcError> {
+    let s = settings(core);
+    let provider = AiProvider::parse(&p.provider)
+        .ok_or_else(|| RpcError::invalid(format!("unknown AI provider: {}", p.provider)))?;
+    let defaults = || {
+        let d = provider.default_models();
+        let mut ids: Vec<String> = Vec::new();
+        for id in [d.fast, d.default, d.high].into_iter().flatten() {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        nm_api::AiModelsResult { models: ids.into_iter().map(|id| nm_api::AiModelView { id, name: None }).collect(), defaults: true }
+    };
+    // Never hit a live external provider when running under `NICEMAILER_FAKE_AI`
+    // unless a test server is explicitly pointed to via `NICEMAILER_AI_BASE_URL`.
+    if fake_provider().is_some() && std::env::var_os("NICEMAILER_AI_BASE_URL").is_none() {
+        return Ok(defaults());
+    }
+    // Check only the single requested provider (no need to read all 5 Keychain
+    // items, and none at all for Ollama or OpenAI-compatible).
+    let askable = match provider {
+        AiProvider::Ollama => true,
+        AiProvider::OpenaiCompatible => s.of(provider).url.is_some(),
+        p => {
+            let secrets = core.engine.lock().unwrap().secrets();
+            let id = p.as_str();
+            tokio::task::spawn_blocking(move || secrets.ai_key_hint(id).ok().flatten().is_some())
+                .await
+                .unwrap_or(false)
+        }
+    };
+    let listed = if askable {
+        let models = match api_client(core, &s, provider, probe_timeout(&s)).await.map_err(ai_error)? {
+            Provider::AnthropicApi(a) => a.models().await,
+            Provider::ChatCompletions(c) => c.models().await,
+            Provider::GeminiApi(g) => g.models().await,
+            Provider::Ollama(o) => o.models().await,
+            Provider::ClaudeCode(_) | Provider::Fake(_) => Ok(Vec::new()),
+        };
+        Some(models.map_err(ai_error)?)
+    } else {
+        None
+    };
+    Ok(match listed {
+        Some(models) => nm_api::AiModelsResult {
+            models: models.into_iter().map(|m| nm_api::AiModelView { id: m.id, name: m.name }).collect(),
+            defaults: false,
+        },
+        None => defaults(),
+    })
+}
+
+/// `ai_status` (`ia.md`, section 3, "État d'une voie"): without `check`,
+/// only what is known without the network; with it, the route is asked
+/// too, without anything of the user's.
 pub(crate) async fn status(core: &Arc<Core>, p: AiStatusParams) -> Result<AiStatusResult, RpcError> {
     let s = settings(core);
     let loaded = core.ai.catalog();
+    let hints = key_hints(core).await;
     let mut out = AiStatusResult {
         enabled: s.enabled,
         provider: s.provider.as_str().into(),
-        model: s.model.clone(),
+        access: s.active().access.map(|a| a.as_str().into()),
+        route: s.route().as_str().into(),
+        model: s.model(AiLevel::Default).unwrap_or_default().into(),
+        models: AiModelsView {
+            fast: s.model(AiLevel::Fast).map(str::to_string),
+            default: s.model(AiLevel::Default).map(str::to_string),
+            high: s.model(AiLevel::High).map(str::to_string),
+        },
+        warnings: status_warnings(&s, &loaded),
+        providers: provider_views(&s, &hints),
+        prompts_dir: core.ai.prompts_dir.display().to_string(),
         prompt_problems: loaded.problems.iter().map(|p| p.to_string()).collect(),
         prompt_warnings: loaded.warnings.iter().map(|p| p.to_string()).collect(),
         ..Default::default()
     };
-    match provider(core, &s) {
-        Err(e) => out.reason = Some(e.to_string()),
-        Ok(Provider::ClaudeCode(c)) if p.check => match c.status().await {
-            Ok(st) => {
-                out.version = Some(st.version);
-                out.subscription = st.subscription;
+    let fail = |out: &mut AiStatusResult, e: AiError| {
+        out.reason = Some(e.to_string());
+        out.reason_code = Some(e.code().into());
+        out.reason_why = Some(e.why().data());
+    };
+    let problem = if fake_provider().is_some() {
+        s.model(AiLevel::Default).is_none().then(|| AiError::NoModel { provider: provider_name(&s, s.provider) })
+    } else {
+        route_problem(&s, &hints)
+    };
+    match problem {
+        Some(e) => fail(&mut out, e),
+        None if p.check => match check(core, &s).await {
+            Ok((version, subscription)) => {
+                out.version = version;
+                out.subscription = subscription;
                 out.ready = s.enabled;
             }
-            Err(e) => out.reason = Some(e.to_string()),
+            Err(e) => fail(&mut out, e),
         },
-        Ok(_) => out.ready = s.enabled,
+        None => out.ready = s.enabled,
     }
     if !s.enabled && out.reason.is_none() {
-        out.reason = Some("the AI assistance is off: set ai.enabled = true in config.toml".into());
+        out.reason = Some(reason::AI_DISABLED.english.to_string());
+        out.reason_code = Some("ai_disabled".into());
+        out.reason_why = Some(nm_api::Why::from(reason::AI_DISABLED).data());
     }
     Ok(out)
 }
@@ -427,11 +905,11 @@ pub(crate) async fn run(core: &Arc<Core>, p: AiRunParams, source: Source) -> Res
     let request = AiRequest {
         system,
         message,
-        model: prompt.model.clone().unwrap_or_else(|| s.model.clone()),
+        model: model_for(&prompt, &s).map_err(ai_error)?,
         schema: prompt.output.schema(&[]),
         max_output_tokens: prompt.max_output_tokens,
     };
-    let provider = provider(core, &s).map_err(ai_error)?;
+    let provider = provider(core, &s).await.map_err(ai_error)?;
 
     let input = match &deferred {
         None => format!("{}\n\n{}", request.system, request.message),
@@ -674,9 +1152,9 @@ async fn mail_inputs(
     // accounts in the database (an archive account imported from an mbox
     // is in the database only).
     let declared = crate::drafts::declared_addresses(core);
-    let (messages, own) = with_reader(core, move |st| {
+    let (messages, own, title) = with_reader(core, move |st| {
         let (_, messages) = st.get_thread(thread_id, &declared)?;
-        Ok((messages, own_addresses(st, declared)?))
+        Ok((messages, own_addresses(st, declared)?, st.thread_title(thread_id)?))
     })
     .await?;
     let is_mine = |m: &MessageView| m.from_addr.as_deref().is_some_and(|a| own.contains(&a.to_lowercase()));
@@ -695,7 +1173,9 @@ async fn mail_inputs(
     if message.body_text.is_none() {
         return Err(ai_error(AiError::BadInput(reason::AI_MAIL_DOWNLOADING.into())));
     }
-    let mail = mail_of(message, is_mine(message));
+    // The private title goes with the headers of the mail read (`ui.md`,
+    // "Titre privé d'une conversation"): what the user thinks it is about.
+    let mail = Mail { thread_title: title, ..mail_of(message, is_mine(message)) };
     let findings = findings(message);
     let mut sections = Vec::new();
     for input in &prompt.inputs {
@@ -801,8 +1281,8 @@ async fn run_selection(
         return Err(ai_error(AiError::BadInput(if whole_folder { reason::AI_FOLDER_EMPTY } else { reason::AI_MARK_TO_SORT }.into())));
     }
     let targets = role.move_targets();
-    let provider = provider(core, s).map_err(ai_error)?;
-    let model = prompt.model.clone().unwrap_or_else(|| s.model.clone());
+    let model = model_for(&prompt, s).map_err(ai_error)?;
+    let provider = provider(core, s).await.map_err(ai_error)?;
     let ids = threads.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ");
     let input = format!("{system}\n\n[conversations, sent in batches of {}: {ids}]", s.batch_size);
     let target_json = serde_json::json!({ "threads": threads, "folder": role.as_str() }).to_string();
@@ -871,7 +1351,7 @@ async fn items(core: &Arc<Core>, threads: Vec<i64>) -> Result<Vec<nm_ai::message
             let addr = m.from_addr.clone().unwrap_or_default().to_lowercase();
             out.push(nm_ai::message::Item {
                 thread_id: t,
-                mail: mail_of(m, is_mine(m)),
+                mail: Mail { thread_title: st.thread_title(t)?, ..mail_of(m, is_mine(m)) },
                 auth: m.auth_result.clone(),
                 findings: findings(m),
                 sender: sender_history(st, &addr)?.into_iter().skip(1).collect(),
@@ -1059,6 +1539,8 @@ fn mail_of(m: &MessageView, mine: bool) -> Mail {
             nm_core::compose::rfc5322_date(at, local_offset(at))
         },
         subject: m.subject.clone(),
+        // Set by the callers that read a received mail, never for a draft.
+        thread_title: None,
         text,
         attachments: m.attachments.iter().map(|a| a.filename.clone().unwrap_or_else(|| a.mime_type.clone())).collect(),
         mine,
@@ -1347,6 +1829,34 @@ async fn mail_link(core: &Arc<Core>, t: &Target) -> Option<String> {
     with_reader(core, move |st| st.message_link(id)).await.ok()
 }
 
+/// Inserts `text` at the start of a draft (`output = "choices"`,
+/// `then = "insert"`): above the quotation of a fresh reply, or separated by a
+/// blank line/paragraph from words the user already typed.
+fn insert_into_draft(text: &str, body: &str, format: DraftText) -> String {
+    match format {
+        DraftText::Text | DraftText::HtmlPassage => {
+            let mut out = text.to_string();
+            if !body.is_empty() && !body.starts_with('\n') {
+                out.push_str("\n\n");
+            }
+            out.push_str(body);
+            out
+        }
+        DraftText::Html => {
+            let inserted = nm_store::mail_html::ai_block(text);
+            if body.is_empty() {
+                inserted
+            } else if let Some(rest) = body.strip_prefix("<p></p>") {
+                format!("{inserted}{rest}")
+            } else if let Some(rest) = body.strip_prefix("<p><br></p>") {
+                format!("{inserted}{rest}")
+            } else {
+                format!("{inserted}<p></p>{body}")
+            }
+        }
+    }
+}
+
 /// The segments the AI gave back, as they go into the body: for a
 /// formatted draft, cleaned and made blocks of the editor
 /// (`mail_html::ai_block`); a text as it came otherwise.
@@ -1536,10 +2046,10 @@ pub(crate) async fn apply(core: &Arc<Core>, p: AiApplyParams, source: Source) ->
                 link.as_deref(),
             ),
         };
-        if !finished.saved {
-            if let Err(e) = with_store(core, move |st| st.ai_run_decide(run_id, Decision::Accepted)).await {
-                return put_back(finished, e);
-            }
+        if !finished.saved
+            && let Err(e) = with_store(core, move |st| st.ai_run_decide(run_id, Decision::Accepted)).await
+        {
+            return put_back(finished, e);
         }
         core.ai.finished.lock().unwrap().insert(run_id, Finished { saved: true, ..finished });
         return Ok(AiApplyResult { draft: None, text: None, calendar: Some(calendar), contact: None });
@@ -1564,8 +2074,8 @@ pub(crate) async fn apply(core: &Arc<Core>, p: AiApplyParams, source: Source) ->
         }
         return Ok(AiApplyResult { draft: None, text: None, calendar: None, contact: Some(file) });
     }
-    let replaces = finished.context.prompt.then == Some(nm_ai::prompt::Then::Replace);
-    if let (Answer::Choices(items), false) = (&finished.answer, replaces) {
+    let in_draft = matches!(finished.context.prompt.then, Some(nm_ai::prompt::Then::Replace | nm_ai::prompt::Then::Insert));
+    if let (Answer::Choices(items), false) = (&finished.answer, in_draft) {
         let Some(text) = p.choice.and_then(|i| items.get(i)).cloned() else {
             return put_back(finished, RpcError::invalid("choose one of the texts (choice)"));
         };
@@ -1614,6 +2124,9 @@ pub(crate) async fn apply(core: &Arc<Core>, p: AiApplyParams, source: Source) ->
             Err(m) => return put_back(finished, RpcError::internal(m)),
         },
         Answer::Choices(items) => match p.choice.and_then(|i| items.get(i)) {
+            Some(text) if finished.context.prompt.then == Some(nm_ai::prompt::Then::Insert) => {
+                DraftEdit { body: Some(insert_into_draft(text, &body, format)), ..Default::default() }
+            }
             Some(text) => match nm_core::segments::splice(&body, &ranges, std::slice::from_ref(text)) {
                 Ok(body) => DraftEdit { body: Some(body), ..Default::default() },
                 Err(m) => return put_back(finished, RpcError::internal(m)),

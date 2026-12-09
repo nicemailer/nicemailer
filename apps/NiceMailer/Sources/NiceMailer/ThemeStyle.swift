@@ -35,8 +35,6 @@ struct ThemeView: Decodable, Equatable {
     struct Window: Decodable, Equatable {
         /// `status_bar` or `toolbar`.
         let barType: String
-        /// `top`, `bottom` or `hidden`.
-        let statusBarPosition: String
         /// `shown`, `hidden` or `merged`.
         let titleBar: String
         let keyHints: Bool

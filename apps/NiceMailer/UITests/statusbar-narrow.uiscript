@@ -1,0 +1,49 @@
+# The status bar in a window too narrow for all of it (docs/themes.md,
+# "Narrow windows"; BarFit): it keeps every block whole while it fits,
+# then narrows the gaps between groups, then shows the actions by their
+# icon alone; the name of the folder is cut last of all. In French, whose
+# names are long, in clean at the default sizes (16 pt, 18 pt for the bar).
+expect theme = clean
+expect folder = Inbox
+resize 1800x900
+wait 300
+expect status_fit = full
+expect status_folder_whole = true
+key ;
+key q
+expect folder = Quarantine
+expect status_targets = inbox,newsletter,paperwork,deleted,junk,banned
+wait 300
+expect status_fit = full
+expect status_folder_whole = true
+snap narrow-quarantine-1800
+# 1280 pt, the width of a 13-inch MacBook Air at its default resolution:
+# the move targets take half the bar, and "Quarantaine" stayed cut to
+# "Q…" although the bar had room for it.
+resize 1280x800
+wait 300
+expect status_folder_whole = true
+snap narrow-quarantine-1280
+# Narrower: the actions by their icon alone, and the names of the
+# targets cut before the folder's.
+resize 1000x800
+wait 300
+expect status_fit = icons
+expect status_folder_whole = true
+snap narrow-quarantine-1000
+# The narrowest window (700 pt): it really gets narrow, close to the sum
+# of what cannot shrink (the icons, the key of each target). The targets
+# never shrank and held it at more than 1100 pt.
+resize 700x800
+wait 300
+expect window_width < 760
+snap narrow-quarantine-700
+# Back in the Inbox, the bar is whole again at 1280 pt.
+resize 1280x800
+key ;
+key i
+expect folder = Inbox
+wait 300
+expect status_fit = full
+expect status_folder_whole = true
+snap narrow-inbox-1280

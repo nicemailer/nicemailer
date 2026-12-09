@@ -43,6 +43,10 @@ final class AppModel {
         case connecting
         /// No core answered: launchd is starting it (`openSocket`).
         case startingCore
+        /// The core still running was the one of the version before an
+        /// update: launchd restarts it from the new bundle
+        /// (`restartCore`).
+        case restartingCore
         /// Connected: the folders and the first list are loading.
         case loading
         /// The first list is shown.
@@ -54,6 +58,7 @@ final class AppModel {
             switch self {
             case .connecting: L("Connecting to the core…")
             case .startingCore: L("Starting the core…")
+            case .restartingCore: L("Restarting the core on the new version…")
             case .loading: L("Loading the mail…")
             case .ready: nil
             }
@@ -89,13 +94,22 @@ final class AppModel {
     private(set) var nextCursor: String?
     /// Thread shown in the reading pane.
     private(set) var openThread: ThreadView?
+    /// The conversation the reader could not show, and why: `get_thread`
+    /// failed for it (a bug of the core, as a text cut inside a character
+    /// once did, `docs/thread-display.md`, "When a conversation cannot be
+    /// read"). The reader says so in place of the mail, rather than "No
+    /// mail", which looked like an empty conversation. Cleared when a load
+    /// of the conversation succeeds.
+    private(set) var threadFailure: (id: Int, message: String)?
     private(set) var searchResults: [SearchHit] = []
     /// Error shown in an alert; the view sets it back to nil when dismissed.
     var lastError: String?
-    /// Directory where `export` writes, passed to the core; `nil` lets the
-    /// core choose ~/Downloads. Set by `NICEMAILER_EXPORT_DIR` in a debug
-    /// build (tests must never write into the user's Downloads).
-    var exportDirectory: String? = DevEnvironment.value("NICEMAILER_EXPORT_DIR")
+    /// Directory where the saved files are written, as `config.toml` says
+    /// it (`ui.export_directory`, `~/Downloads` by default, `~` is the home);
+    /// read again from the core with `config_status` (`loadUISettings`).
+    /// `nil` until then: `saveDirectory` falls back to ~/Downloads. Tests set
+    /// it directly, so they never write into the user's Downloads.
+    var exportDirectory: String?
     /// Opens a file with its default app, which comes to the front. Replaced
     /// in UI script mode and in unit tests, which must never launch Preview
     /// or Word on the user's screen.
@@ -123,6 +137,10 @@ final class AppModel {
     /// while it stays open, until another display is chosen. Forgotten when
     /// another conversation is opened; never stored.
     var remoteImagesOnce: Int?
+    /// The display of a conversation before the images mode was chosen for
+    /// it, so that `i` goes back to it (`toggleRemoteImages`): by thread
+    /// id, never stored.
+    @ObservationIgnored var formatBeforeImages: (thread: Int, format: String)?
     /// Where the app puts the files to attach, for the core to take them
     /// (`brouillons.md`, section 7): `incoming.noindex` of the data
     /// directory. Unit tests use a directory of their own.
@@ -163,21 +181,17 @@ final class AppModel {
     var configTitleBar: String?
     /// The title bar of the window (`WindowChrome`): as `ui.title_bar`
     /// says while it is written, else as the theme says
-    /// (`window.title_bar`). `merged`, the buttons in the status bar, only
-    /// while the status bar is at the top: elsewhere there is nothing to
-    /// hold them, and the title bar is shown.
+    /// (`window.title_bar`). The status bar is always at the top of the
+    /// window, so `merged` always places the window buttons in it.
     var titleBarMode: WindowChrome.Mode {
         switch configTitleBar ?? theme.current.window.titleBar {
         case "hidden": .hidden
-        case "merged": statusBarAtTop ? .merged : .shown
+        case "merged": .merged
         default: .shown
         }
     }
     /// The title bar is hidden: the content goes up to the top edge.
     var titleBarHidden: Bool { titleBarMode == .hidden }
-    /// The status bar is at the top of the window (`InterfaceController`,
-    /// `statusPosition`): where `merged` puts the window's buttons.
-    var statusBarAtTop = true
     /// The keys of the geek theme: the defaults until the core answers, then
     /// those of `keymap.toml` (`keymap_get`, `docs/keymap.md`).
     var keymap: Keymap = .defaults
@@ -186,6 +200,9 @@ final class AppModel {
     /// in `config.toml`, English by default. Observed: a new name in the
     /// file redraws the sidebar, the status bar and the menus at once.
     var folderNames: FolderNames = .english
+    /// The order of the folders and of the screens (`[folder_order]`,
+    /// `configuration.md`, "Folder order").
+    var folderOrder: FolderOrder = .standard
 
     /// The synchronizations in progress, by account and stage, from the
     /// core's `SyncProgress` (`AppModel+Sync.swift`): what the status bar
@@ -195,6 +212,12 @@ final class AppModel {
     /// Swift note: `@ObservationIgnored` keeps a property out of what
     /// SwiftUI observes; a task is no state the interface shows.
     @ObservationIgnored var syncPrune: Task<Void, Never>?
+    /// Why `config.toml` or `accounts.toml` is refused, while it is: the
+    /// previous settings stay (or defaults without accounts at startup), and
+    /// both the status bar and Preferences say so until the file is fixed
+    /// (`configuration.md`, section 4).
+    var configProblem: KeymapProblem?
+
     /// Why `keymap.toml` is refused, while it is: the previous keys stay,
     /// and the status bar says so until the file is fixed.
     var keymapProblem: KeymapProblem?
@@ -248,6 +271,25 @@ final class AppModel {
     /// (`AccountChanged`, `AccountError`, `ConfigChanged`): the account list
     /// of the Preferences reads it again.
     private(set) var accountsRevision = 0
+    /// Goes up each time the core announces that an AI setting or key
+    /// changed (`AiStatusChanged`): the AI tab of the Preferences reads
+    /// `ai_status` again.
+    private(set) var aiSettingsRevision = 0
+    /// The tab the Preferences show.
+    var preferencesTab: PreferencesTab = .accounts
+    /// The accounts that cannot connect, said in the top bar of the window
+    /// (`AppModel+Accounts.swift`).
+    var accountAlerts: [AccountAlert] = []
+    /// The accounts as `list_accounts` last gave them: the names of the
+    /// alerts an `AccountError` brings.
+    @ObservationIgnored var alertAccounts: [AccountInfo] = []
+    /// Goes up at each `AccountError`: a list of the accounts asked for
+    /// before it is dropped (`loadAccountAlerts`).
+    @ObservationIgnored var accountAlertsGeneration = 0
+    /// The account the Preferences select when they open, or at once when
+    /// they are open: the one of the alert clicked in the top bar. The pane
+    /// sets it back to `nil` once done.
+    var preferencesAccountRequest: String?
 
     /// The reply being written (`AppModel+Compose.swift`); nil when the
     /// reader shows the mail.
@@ -595,6 +637,18 @@ final class AppModel {
         }
     }
 
+    /// Called at the end of every refresh of the lists scheduled by the
+    /// core's events (`scheduleRefresh`): the Files screen reloads its page
+    /// there, in the same cases as the mail list (`fichiers.md`, section 9).
+    var onListRefreshed: (() -> Void)?
+
+    /// The thread the Files screen's reading column shows (`v2`, `v3`): the
+    /// message that carries the file of the current row, unfolded, not
+    /// marked read (`fichiers.md`, section 8). `nil` on the other screens.
+    var previewThread: ThreadView?
+    /// The message of `previewThread` the row's file belongs to.
+    var previewMessageId: Int?
+
     /// Threads marked for a grouped action (J/K in the geek theme). The
     /// thread under the cursor is `selectedThreadId`.
     var marked = Set<Int>()
@@ -692,12 +746,34 @@ final class AppModel {
     var selectedFolder: FolderView? { folders.first { $0.id == selectedFolderId } }
     var selectedThread: ThreadSummary? { threads.first { $0.id == selectedThreadId } }
 
+    /// The open conversation with another private title (`renameThread`):
+    /// here, because only this file may set `openThread`.
+    func retitleOpenThread(_ id: Int, _ title: String?) {
+        if openThread?.id == id { openThread?.customSubject = title }
+    }
+
+    /// Cancels any pending automatic mark-as-read on `ids` (in-flight delay
+    /// or `autoShown` grace rule): when the user explicitly changes read state
+    /// (`u` / `U`), moving to the next mail must not overwrite that choice.
+    func cancelAutoSeen(for ids: Set<Int>) {
+        if let id = selectedThreadId, ids.contains(id) { seenTask?.cancel() }
+        if let shown = autoShown, ids.contains(shown.id) { autoShown = nil }
+    }
+
     /// Where requests go: the socket connection, or a fake in tests.
     private var client: (any CoreCalling)?
     /// The socket connection itself, for its event stream and to close it.
     private var connection: CoreClient?
     /// Position of the last event received, to detect missed events.
     private var lastEvent: Position?
+
+    /// The position the core would give its next numbered event: the one
+    /// after the last event received, else the first of a new epoch (a
+    /// gap). For the events a UI script sends (`event`), handled in order
+    /// as the core's are.
+    func nextEventPosition() -> (epoch: String, seq: Int) {
+        lastEvent.map { ($0.epoch, $0.seq + 1) } ?? ("uiscript", 1)
+    }
     private var loadingMore = false
     /// The reload due or running (`scheduleRefresh`): the next one waits
     /// for it, so that two reloads never run at once.
@@ -741,10 +817,21 @@ final class AppModel {
     /// (`newer_schema`, `migration_failed`): "Try Again" restarts the core
     /// after a failed migration (`retry`), and the screen offers its log.
     private(set) var lastMaintenance: CoreMaintenance?
-    /// The core was restarted once because its version was not the app's
-    /// (`coreNeedsRestart`): never twice in a launch, so that an app run
-    /// against another core (development) does not restart it in a loop.
-    @ObservationIgnored private var restartedCoreForVersion = false
+    /// The core was restarted once because it was the one of the version
+    /// before an update: of another version than the app
+    /// (`coreNeedsRestart`), or running a program replaced on disk
+    /// (`refusedCoreNeedsRestart`). Never twice in a launch, so that an app
+    /// run against another core (development) does not restart it in a
+    /// loop.
+    @ObservationIgnored private var restartedCore = false
+    /// When the app last asked launchd to restart the core: until the old
+    /// core has left, a connection may still reach it, and is refused for
+    /// the same reason; `openSocket` waits for the new one meanwhile.
+    @ObservationIgnored private var coreRestartedAt: Date?
+    /// The connection was refused because the core running is the one of
+    /// the version that was replaced, and the restart did not help (or
+    /// could not be made): "Try Again" restarts it (`retry`).
+    private(set) var refusedReplacedCore = false
     /// An update left over by an earlier launch was cancelled once
     /// (`connect`).
     @ObservationIgnored private var cancelledStaleUpdate = false
@@ -781,14 +868,13 @@ final class AppModel {
             // core that did not (an update installed by hand, an app copied
             // over the old one).
             if Self.coreNeedsRestart(coreVersion: hello.coreVersion, appVersion: Self.appVersion,
-                                     agent: agentState, alreadyRestarted: restartedCoreForVersion) {
-                restartedCoreForVersion = true
+                                     agent: agentState, alreadyRestarted: restartedCore) {
                 CoreAgent.log.notice("core \(hello.coreVersion, privacy: .public) is not the app's \(Self.appVersion ?? "?", privacy: .public): restarted")
                 c.disconnect()
-                CoreAgent.kickstart(restart: true)
-                await connect()
+                await restartCore()
                 return
             }
+            refusedReplacedCore = false
             // Subscribe *before* loading data (`evenements.md`, section 7):
             // a change happening during the loading will then be announced by
             // an event, instead of being silently missed.
@@ -799,6 +885,11 @@ final class AppModel {
             // connection lives, while this function goes on.
             Task { await listen(c) }
             await startSession()
+        } catch CoreClient.ConnectionError.notOurCore(let socket, let refusal) {
+            // Swift note: a `catch` followed by a pattern catches only the
+            // errors that match it, and binds their values; the plain
+            // `catch` below takes the others.
+            await handleRefusedCore(socket: socket, refusal: refusal)
         } catch {
             // Inside `catch`, the error is implicitly named `error`. A core
             // in maintenance says why (`CoreMaintenance`): waited for, or
@@ -833,17 +924,74 @@ final class AppModel {
         guard UIScript.isActive else { return }
         status = s
         lastMaintenance = nil
+        refusedReplacedCore = false
     }
 
     /// "Try Again" of the screen without a core. After a failed migration,
     /// the core stays in maintenance until it is restarted: restarted, it
     /// tries the migration again. Only on this button: the app never tries
     /// a migration again by itself (`mise-a-jour.md`, section 4).
+    ///
+    /// The same for a core refused because it runs the program of a version
+    /// that was replaced (`handleRefusedCore`): restarted, it runs the new
+    /// one.
     func retry() async {
-        if lastMaintenance?.reason == .migrationFailed, agentState == .enabled {
+        if lastMaintenance?.reason == .migrationFailed || refusedReplacedCore, agentState == .enabled {
+            coreRestartedAt = Date()
             CoreAgent.kickstart(restart: true)
         }
         await connect()
+    }
+
+    /// The program on the socket failed the check of its signature
+    /// (`CoreSignature`). When it is our own core still running the
+    /// program of the version that was replaced by hand (the user quit the
+    /// app, dragged the new one into Applications and opened it: the core
+    /// kept running, and the file it was started from is now the new
+    /// core), the core is restarted once, from the new bundle, and the
+    /// mailbox upgraded if it must be, with no question: the user has
+    /// nothing to decide (`mise-a-jour.md`, section 3, step 4). Otherwise
+    /// the error is shown.
+    ///
+    /// `agent` and `restart` are parameters for the tests and the UI
+    /// scenarios, which never restart a core.
+    func handleRefusedCore(socket: String, refusal: CoreSignature.Refusal,
+                           agent: CoreAgent.State? = nil, restart: (() async -> Void)? = nil) async {
+        if Self.refusedCoreNeedsRestart(programReplaced: refusal.programReplaced, agent: agent ?? agentState,
+                                        alreadyRestarted: restartedCore) {
+            CoreAgent.log.notice("core refused, its program was replaced (\(refusal.why, privacy: .public)): restarted")
+            if let restart {
+                restartedCore = true
+                if startupPhase != .ready { startupPhase = .restartingCore }
+                await restart()
+            } else {
+                await restartCore()
+            }
+            return
+        }
+        refusedReplacedCore = refusal.programReplaced
+        status = .failed(CoreClient.ConnectionError.notOurCore(socket: socket, refusal: refusal).localizedDescription)
+    }
+
+    /// Restarts the core from the bundle of this app (`launchctl kickstart
+    /// -k`: launchd stops the running core, which closes cleanly on
+    /// SIGTERM, then starts the program of the bundle), and connects
+    /// again. Once a launch (`restartedCore`).
+    private func restartCore() async {
+        restartedCore = true
+        if startupPhase != .ready { startupPhase = .restartingCore }
+        coreRestartedAt = Date()
+        CoreAgent.kickstart(restart: true)
+        await connect()
+    }
+
+    /// Whether a core refused by the check of its signature must be
+    /// restarted: only when its program was replaced on disk
+    /// (`CoreSignature.programReplaced`), only the agent's core, which the
+    /// app can restart, and once a launch. A pure function, tested.
+    nonisolated static func refusedCoreNeedsRestart(programReplaced: Bool, agent: CoreAgent.State,
+                                                    alreadyRestarted: Bool) -> Bool {
+        programReplaced && agent == .enabled && !alreadyRestarted
     }
 
     /// While the core is in a maintenance that ends by itself (an update,
@@ -975,6 +1123,7 @@ final class AppModel {
     func loadUISettings() async {
         guard let client else { return }
         if let status: ConfigStatusView = try? await client.call("config_status", [:]) {
+            configProblem = status.error
             if let ui = status.ui {
                 // Written, `ui.title_bar` wins over the theme's.
                 configTitleBar = ui.titleBar
@@ -982,6 +1131,9 @@ final class AppModel {
                 // Applied at once: the window is rebuilt at the new sizes
                 // (`WindowContent`, `.id`).
                 textSize.configure(size: ui.textSize, statusBar: ui.statusBarTextSize)
+                // `ui.export_directory`: where the saved files go from now on
+                // (the Files screen, the Save menu, the mail exports).
+                if let dir = ui.exportDirectory { exportDirectory = dir }
             }
             // An older core without `[unsubscribe]` keeps it closed, as
             // that core refuses it.
@@ -990,6 +1142,8 @@ final class AppModel {
             // view that shows a folder, even with the same names.
             let names = FolderNames(byRole: status.folderNames ?? [:])
             if names != folderNames { folderNames = names }
+            let order = status.folderOrder ?? .standard
+            if order != folderOrder { folderOrder = order }
         }
         // The lists of the formatted mode and the mode a draft starts in
         // (`edition.md`, section 5): an older core without them leaves the
@@ -1024,6 +1178,17 @@ final class AppModel {
         while true {
             do {
                 return try CoreClient()
+            } catch CoreClient.ConnectionError.notOurCore(let socket, let refusal) {
+                // A core refused by its signature is not started again:
+                // it runs. Just after a restart, though, the old core may
+                // not have left yet, and answers refused for the same
+                // reason: the new one is waited for, without starting
+                // anything (the restart is under way).
+                let restarting = coreRestartedAt.map { Date().timeIntervalSince($0) < 8 } ?? false
+                guard refusal.programReplaced, restarting, Date() < deadline else {
+                    throw CoreClient.ConnectionError.notOurCore(socket: socket, refusal: refusal)
+                }
+                try? await Task.sleep(for: .milliseconds(100))
             } catch {
                 guard agentState == .enabled, Date() < deadline else {
                     CoreAgent.log.error("no core: \(error.localizedDescription, privacy: .public)")
@@ -1209,10 +1374,12 @@ final class AppModel {
             // a change of the settings, the keys or the theme, which have
             // no list to reload: they are read again.
             Task { await aiResync() }
+            aiSettingsRevision += 1
             Task {
                 await loadUISettings()
                 await loadKeymap()
                 await loadTheme()
+                await loadAccountAlerts()
             }
             return
         }
@@ -1230,9 +1397,13 @@ final class AppModel {
             // `accounts.toml` its accounts.
             accountsRevision += 1
             Task { await loadUISettings() }
+            Task { await loadAccountAlerts() }
             return
         case "KeymapChanged":
             Task { await loadKeymap() }
+            return
+        case "AiStatusChanged":
+            aiSettingsRevision += 1
             return
         case "ThemeChanged":
             Task { await loadTheme() }
@@ -1246,11 +1417,40 @@ final class AppModel {
             // The keys stay those in effect: only the message changes.
             Task { await loadKeymap() }
             return
+        case "ConfigError":
+            // `config.toml` or `accounts.toml` refused (`configuration.md`,
+            // section 4): keep the error right away so both the status bar
+            // and Preferences explain why settings/accounts did not load,
+            // until a valid save sends `ConfigChanged`.
+            if let message = e.params["message"]?.string {
+                configProblem = KeymapProblem(
+                    file: e.params["file"]?.string,
+                    line: e.params["line"]?.int,
+                    key: e.params["key"]?.string,
+                    message: message
+                )
+            }
+            accountsRevision += 1
+            return
         case "AccountChanged", "AccountError":
             // An account added, moved, enabled, refused by its server: the
             // Preferences list it again. Its folders come with their own
             // `FolderChanged`.
             accountsRevision += 1
+            // The top bar says it too: an error from the event at once, an
+            // error gone (`AccountChanged`) by reading the accounts again.
+            if e.method == "AccountError" {
+                accountErrorEvent(e.params)
+            } else {
+                Task { await loadAccountAlerts() }
+                // An account added has its folders already (`add_account`
+                // writes them), but no `FolderChanged` until its first
+                // mails come in, which may take minutes (an Inbox waiting
+                // for the archiving of its old mail): the folder column
+                // shows them now, and the Inbox of a first account is
+                // chosen at once.
+                scheduleRefresh(full: false)
+            }
             return
         case "DraftSent", "SendFailed", "SendPartial":
             draftEvent(e.method, e.params)
@@ -1376,12 +1576,20 @@ final class AppModel {
             dirtyFolders = []; dirtyThreads = []; refreshFull = false; unannouncedFolders = []
             // Counters are cheap to reload: always refresh the sidebar.
             await reloadFolders()
+            // The folders of a first account have just appeared (the app
+            // was launched without any): nothing was selected, so no list
+            // would ever load, and the Inbox stayed empty while the status
+            // bar said the mail was being imported. The Inbox is chosen
+            // now, as at launch; its `didSet` loads the list, so the reload
+            // below is skipped.
+            let chosen = nothingListed && !self.folders.isEmpty
+            if chosen { selectFirstList() }
             // The open thread first: the list refresh reads its new state to
             // keep it in place if it no longer matches (`keepingSelected`).
             if let open = openThread?.id, full || threads.contains(open) {
                 await loadOpenThread(markSeen: false)
             }
-            if !listedFolderIds.isEmpty, full || !folders.isDisjoint(with: listedFolderIds) {
+            if !chosen, !listedFolderIds.isEmpty, full || !folders.isDisjoint(with: listedFolderIds) {
                 // Only the conversations that changed when the core named
                 // them all (every listed folder announced), else the whole
                 // list, which is always right.
@@ -1397,6 +1605,7 @@ final class AppModel {
                     await reloadThreads(keepDepth: true)
                 }
             }
+            onListRefreshed?()
         }
     }
 
@@ -1406,18 +1615,33 @@ final class AppModel {
     /// first time).
     func reloadAll() async {
         await reloadFolders()
-        if selectedFolderId == nil && unifiedRole == nil && everything == nil {
-            if startUnified && hasSeveralAccounts {
-                selectUnified("inbox")
-            } else {
-                // Setting the selection triggers `didSet`, which loads the list.
-                selectedFolderId = folders.first { $0.role == "inbox" }?.id ?? folders.first?.id
-            }
+        if nothingListed {
+            selectFirstList()
             // No folder at all (no account yet): no list will load, and
             // the launch is over all the same; the list says "No mail".
             if listedFolderIds.isEmpty && listFilter == nil { firstListShown() }
         } else {
             await reloadThreads(keepDepth: true)
+        }
+    }
+
+    /// Nothing is chosen to be listed: no folder, no unified view, no
+    /// "Everything", no tag, group or contact list. The state of a first
+    /// launch without any account.
+    var nothingListed: Bool {
+        selectedFolderId == nil && unifiedRole == nil && everything == nil && listFilter == nil
+    }
+
+    /// Chooses the list shown when nothing is: the Inbox (the unified one
+    /// at launch when `startUnified` asks for it and there are several
+    /// accounts), else the first folder. Does nothing when there is no
+    /// folder yet. Setting the selection triggers `didSet`, which loads the
+    /// list.
+    func selectFirstList() {
+        if startUnified && hasSeveralAccounts {
+            selectUnified("inbox")
+        } else {
+            selectedFolderId = folders.first { $0.role == "inbox" }?.id ?? folders.first?.id
         }
     }
 
@@ -1569,6 +1793,12 @@ final class AppModel {
     /// is, so that the interface follows: the geek theme closes its panels
     /// and shows that very message of the conversation, unfolded.
     @ObservationIgnored var onDeepLinkOpened: ((MessageLocation) -> Void)?
+    /// A `mailto:` link received before the core answered: opened once
+    /// connected (`openMailto`).
+    var pendingMailto: MailtoLink?
+    /// Called once the new mail of a `mailto:` link is open, so that the
+    /// interface shows it: the mail screen, the reply over the list.
+    @ObservationIgnored var onMailStarted: (() -> Void)?
 
     /// Leaves a tag, group or contact list for the folder (or unified view)
     /// shown before.
@@ -1894,15 +2124,29 @@ final class AppModel {
     private func fetchOpenThread(markSeen: Bool) async {
         guard let client, let id = selectedThreadId else { openThread = nil; return }
         do {
+            // A scenario may play a core that cannot read the conversation
+            // (`UIScript` "fail").
+            if UIScript.isActive, let message = UIScript.failingThread {
+                throw CoreClient.RPCError(code: -32603, message: message)
+            }
             let view: ThreadView = try await client.call("get_thread", ["thread_id": id])
             guard id == selectedThreadId else { return }
             if remoteImagesOnce != id { remoteImagesOnce = nil }
+            threadFailure = nil
             openThread = view
             // The senders' cards, if the book may already be read: macOS's
             // question is only asked from `l` (`linksOpened`).
             Task { await loadSenderCards(asking: false) }
             if markSeen { scheduleSeen(id) }
-        } catch { report(error) }
+        } catch {
+            // Said in the reader, for this conversation (the status bar
+            // says it too, as any error, for a reader that is hidden).
+            // The core's own sentence for a core error: the title above it
+            // already says what failed.
+            let message = (error as? CoreClient.RPCError)?.message ?? error.localizedDescription
+            if id == selectedThreadId { threadFailure = (id, message) }
+            report(error)
+        }
     }
 
     /// A thread the user selected and kept on screen for `seenDelay` is
@@ -2032,6 +2276,16 @@ final class AppModel {
 
     // MARK: - Deep links
 
+    /// A URL macOS gives the app (`onOpenURL`): a `mailto:` link starts a
+    /// new mail, anything else is read as a deep link.
+    func openURL(_ url: URL) {
+        if url.scheme?.lowercased() == MailtoLink.scheme {
+            openMailto(url)
+        } else {
+            openDeepLink(url)
+        }
+    }
+
     /// Opens the mail of a deep link `nicemailer://m/<key>` (`DeepLink`,
     /// `docs/deep-links.md`): asks the core where the message is, by its
     /// key (or its id, for an old link), then shows its thread in its
@@ -2079,6 +2333,10 @@ final class AppModel {
     }
 
     private func openPendingDeepLink() {
+        if let link = pendingMailto {
+            pendingMailto = nil
+            Task { await startMail(from: link) }
+        }
         guard let url = pendingDeepLink else { return }
         pendingDeepLink = nil
         openDeepLink(url)
@@ -2114,11 +2372,16 @@ final class AppModel {
         async let settings: Void = loadUISettings()
         async let keys: Void = loadKeymap()
         async let themes: Void = loadTheme()
+        // The accounts that cannot connect, for the top bar: an error
+        // announced before this connection is in `list_accounts` only.
+        async let alerts: Void = loadAccountAlerts()
         await reloadAll()
         await settings
         await keys
         await themes
         openPendingDeepLink()
+        // Waited for last: a slow answer must not hold the deep link back.
+        await alerts
     }
 
     /// Reloads the open thread (after a change of display preference).

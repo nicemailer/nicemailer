@@ -17,8 +17,9 @@ struct SyncProgressTests {
         return CoreClient.Event(method: "SyncProgress", epoch: "e", seq: nil, params: params)
     }
 
-    static func folder(_ id: Int, role: String, account: Int = 1, accountName: String = "perso") throws -> FolderView {
-        let json = #"{"id": \#(id), "role": "\#(role)", "name": "\#(role)", "letter": null, "category": null, "total_count": 0, "unread_count": 0, "move_targets": [], "account_id": \#(account), "account_name": "\#(accountName)", "account_kind": "imap"}"#
+    static func folder(_ id: Int, role: String, account: Int = 1, accountName: String = "perso", pending: Bool? = nil) throws -> FolderView {
+        let p = pending.map { #", "first_sync_pending": \#($0)"# } ?? ""
+        let json = #"{"id": \#(id), "role": "\#(role)", "name": "\#(role)", "letter": null, "category": null, "total_count": 0, "unread_count": 0, "move_targets": [], "account_id": \#(account), "account_name": "\#(accountName)", "account_kind": "imap"\#(p)}"#
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return try decoder.decode(FolderView.self, from: Data(json.utf8))
@@ -95,6 +96,71 @@ struct SyncProgressTests {
         let a = activity(.headers, folder: 13, done: 1, total: 2, account: 2)
         #expect(AppModel.syncLine([a], folders: folders, names: .english, severalAccounts: true)?.hasPrefix("pro · ") == true)
         #expect(AppModel.syncLine([a], folders: folders, names: .english, severalAccounts: false)?.hasPrefix("pro") == false)
+    }
+
+    /// The archiving of the old mail comes after the headers and before
+    /// the bodies, with the user's name of Archive.
+    @Test func theLineSaysTheArchivingBeforeTheBodies() throws {
+        let folders = [try Self.folder(1, role: "inbox")]
+        let line = { (a: [Activity], names: FolderNames) in
+            AppModel.syncLine(a, folders: folders, names: names, severalAccounts: false)
+        }
+        let archiving = activity(.archiving, folder: nil, done: 3000, total: 18000)
+        let bodies = activity(.bodies, folder: nil, done: 1, total: 9, after: 1)
+        let headers = activity(.headers, done: 1, total: 9)
+        let said = L("Moving old mail to %@ on the server: %@ of %@", "Archive", AppModel.count(3000), AppModel.count(18000))
+        #expect(line([archiving], .english) == said)
+        #expect(line([bodies, archiving], .english) == said)
+        #expect(line([archiving, headers], .english) == line([headers], .english))
+        #expect(line([archiving], FolderNames(byRole: ["archive": "Classés"]))?.contains("Classés") == true)
+        // Read from its event, without a folder.
+        let e = AppModel.syncActivity(Self.event(folder: nil, stage: "archiving", done: 0, total: 5), now: t0)
+        #expect(e?.stage == .archiving && e?.folderId == nil)
+    }
+
+    /// A batch of 1,000 moves may take a minute on a slow server: the
+    /// archiving is not taken as ended after 30 s, but after 120.
+    @Test func theArchivingWaitsLongerBeforeItIsTakenAsEnded() {
+        let all = ["1-archiving": activity(.archiving, folder: nil, done: 1000, total: 18000),
+                   "1-headers": activity(.headers, done: 4, total: 10)]
+        #expect(AppModel.pruned(all, now: t0 + .seconds(31)).keys.sorted() == ["1-archiving"])
+        #expect(AppModel.pruned(all, now: t0 + .seconds(119)).keys.sorted() == ["1-archiving"])
+        #expect(AppModel.pruned(all, now: t0 + .seconds(121)).isEmpty)
+    }
+
+    // MARK: The empty list
+
+    /// What an empty list says while a first synchronization fills it,
+    /// rather than "No mail".
+    @Test func anEmptyListSaysWhatItWaitsFor() throws {
+        let inbox = try Self.folder(1, role: "inbox", pending: true)
+        let archive = try Self.folder(3, role: "archive", pending: true)
+        let text = { (listed: [FolderView], a: [Activity]) in
+            AppModel.emptyListText(listed: listed, activities: a, names: .english)
+        }
+        // Nothing said yet by the core: waiting.
+        #expect(text([inbox], [])?.title == L("Waiting for the first synchronization…"))
+        // The archiving of its account: how far, and that the Inbox is next.
+        let archiving = activity(.archiving, folder: nil, done: 2000, total: 18000)
+        let w = text([inbox], [archiving])
+        #expect(w?.title == L("Moving old mail to %@ on the server: %@ of %@", "Archive", AppModel.count(2000), AppModel.count(18000)))
+        #expect(w?.detail == L("%@ is imported right after.", "Inbox"))
+        // The archiving of another account says nothing of this Inbox, nor
+        // to a list that is not an Inbox.
+        #expect(text([inbox], [activity(.archiving, folder: nil, done: 1, total: 9, account: 2)])?.title == L("Waiting for the first synchronization…"))
+        #expect(text([archive], [archiving])?.title == L("Waiting for the first synchronization…"))
+        // The headers of the listed folder: how far, before anything else.
+        let headers = activity(.headers, done: 300, total: 1200)
+        #expect(text([inbox], [archiving, headers])?.title == L("Importing %@: %@ of %@", "Inbox", AppModel.count(300), AppModel.count(1200)))
+        // The headers of another folder: not this list's.
+        #expect(text([inbox], [activity(.headers, folder: 3, done: 1, total: 9)])?.title == L("Waiting for the first synchronization…"))
+        // Synchronized (or a core that does not say): truly empty.
+        let done = try Self.folder(1, role: "inbox", pending: false)
+        #expect(text([done], []) == nil)
+        #expect(text([try Self.folder(1, role: "inbox")], []) == nil)
+        #expect(text([], []) == nil)
+        // The bodies say nothing to a list: its rows come with the headers.
+        #expect(text([done], [activity(.bodies, folder: nil, done: 1, total: 9)]) == nil)
     }
 
     /// The numbers follow the region: grouped as the reader writes them.

@@ -118,3 +118,47 @@ fn a_removed_password_is_gone_and_removing_nothing_is_fine() {
     assert!(kc.imap_binding("perso").unwrap().is_none());
     kc.remove_imap("perso").unwrap();
 }
+
+/// The API key of an AI provider (`ia.md`, section 3, "Clés et adresses"):
+/// `ai:<provider>`, read back, replaced, removed; its last four characters
+/// are read without the key, from the item's comment.
+#[test]
+fn an_ai_key_is_saved_per_provider_with_its_hint() {
+    let (_dir, path) = throwaway();
+    let kc = keychain(&path);
+    assert_eq!(kc.ai_key_hint("openai").unwrap(), None);
+    kc.set_ai_key("openai", &SecretString::new("sk-example-0000-a1b2")).unwrap();
+    assert_eq!(kc.ai_key_hint("openai").unwrap().as_deref(), Some("a1b2"));
+    assert_eq!(kc.ai_key("openai").unwrap().unwrap().expose(), "sk-example-0000-a1b2");
+    assert_eq!(kc.ai_key("mistral").unwrap(), None, "one key per provider");
+    // Replaced, then removed; removing again is not an error.
+    kc.set_ai_key("openai", &SecretString::new("sk-example-1111-c3d4")).unwrap();
+    assert_eq!(kc.ai_key_hint("openai").unwrap().as_deref(), Some("c3d4"));
+    kc.remove_ai_key("openai").unwrap();
+    assert_eq!(kc.ai_key("openai").unwrap(), None);
+    kc.remove_ai_key("openai").unwrap();
+    // What Keychain Access shows: a label that says what it is, the hint,
+    // never the key.
+    kc.set_ai_key("gemini", &SecretString::new("example-key-9876-wxyz")).unwrap();
+    let out = Command::new("/usr/bin/security")
+        .args(["find-generic-password", "-s", "NiceMailer", "-a", "ai:gemini", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("NiceMailer: gemini (API key)") && text.contains("wxyz"), "{text}");
+    assert!(!text.contains("example-key-9876"), "the key is not printed without -w");
+    assert!(!text.contains("\"sync\"<uint32>=0x00000001"), "API keys stay local, never iCloud-synced: {text}");
+
+    // Compatible server keys record the host they were saved for so editing
+    // config.toml cannot silently redirect the key to another server.
+    kc.set_ai_key_for_host("openai-compatible", &SecretString::new("sk-compat-0000-9999"), Some("LLM.Example")).unwrap();
+    assert_eq!(kc.ai_key_hint("openai-compatible").unwrap().as_deref(), Some("9999"));
+    assert_eq!(kc.ai_key_host("openai-compatible").unwrap().as_deref(), Some("llm.example"));
+}
+
+/// A key shorter than 12 characters shows none of its characters.
+#[test]
+fn a_short_key_shows_no_hint() {
+    assert_eq!(nm_engine::secrets::ai_key_hint_of("short-key"), "");
+    assert_eq!(nm_engine::secrets::ai_key_hint_of("sk-éxample-0000-ü1b2"), "ü1b2", "characters, not bytes");
+}

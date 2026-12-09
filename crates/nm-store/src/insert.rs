@@ -80,6 +80,15 @@ const THREADS_BY_MESSAGE_ID: &str = "SELECT DISTINCT thread_id FROM message
 const THREADS_CITING: &str = "SELECT DISTINCT m.thread_id FROM message_reference r CROSS JOIN message m ON m.id = r.message_id
   WHERE r.ref_msgid = ?1 AND m.account_id = ?2 AND m.thread_id IS NOT NULL";
 
+/// Maximum entries kept in [`Inserter::addresses`] before clearing it so a
+/// long-lived inserter cannot grow unboundedly on huge mailboxes.
+const MAX_ADDRESS_CACHE: usize = 10_000;
+
+/// Converts an unsigned integer to `i64`, saturating at `i64::MAX` instead of
+/// wrapping to a negative number on out-of-range values.
+fn clamp_i64(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
 /// The IMAP flags a message arrives with. An mbox import marks everything
 /// as read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -211,7 +220,7 @@ impl Inserter {
             h.date_sent,
             m.date_received,
             // The bytes stored are the truth, whatever RFC822.SIZE said.
-            size.map(|s| s as i64),
+            size.map(clamp_i64),
             snippet,
             m.flags.seen,
             m.flags.flagged,
@@ -219,7 +228,7 @@ impl Inserter {
             m.flags.draft,
             m.flags.deleted,
             has_attachments,
-            m.modseq.map(|s| s as i64),
+            m.modseq.map(clamp_i64),
             // `body_state = 1` and `raw_hash` go together: a complete
             // message has its raw file (`schema.sql`).
             raw_hash.is_some(),
@@ -308,14 +317,13 @@ impl Inserter {
         .execute(params![
             message_id,
             &body.written.hash[..],
-            body.written.size as i64,
+            clamp_i64(body.written.size),
             m.snippet,
             m.has_attachments(),
             crate::link_key::key(None, Some(&body.written.hash[..])),
         ])?;
-        if let Some(text) = m.text.as_deref().filter(|t| !t.is_empty()) {
-            tx.prepare_cached("UPDATE message_fts SET body = ?2 WHERE rowid = ?1")?.execute(params![message_id, text])?;
-        }
+        tx.prepare_cached("UPDATE message_fts SET body = ?2 WHERE rowid = ?1")?
+            .execute(params![message_id, m.text.as_deref().unwrap_or("")])?;
         write_body(tx, message_id, m)?;
         // A client showing this message wants its body now.
         changes.messages.insert((message_id, thread_id));
@@ -339,6 +347,10 @@ impl Inserter {
         let result = self.finish(&tx, changes).and_then(|_| tx.commit().map_err(Into::into));
         match result {
             Ok(()) => {
+                // Keep the address cache bounded on long-lived inserters.
+                if self.addresses.len() >= MAX_ADDRESS_CACHE {
+                    self.addresses.clear();
+                }
                 // `drain` empties `pending` and moves its entries over.
                 self.addresses.extend(self.pending.drain());
                 Ok(())
@@ -482,6 +494,16 @@ impl Inserter {
                 changes.messages.insert((id, Some(keep)));
             }
             tx.prepare_cached("UPDATE message SET thread_id = ?1 WHERE thread_id = ?2")?.execute(params![keep, other])?;
+            // The private title (`thread_title.rs`): the kept thread's, or
+            // the absorbed one's when the kept thread has none, so that a
+            // merge never loses the name the user gave. Two titles: the
+            // oldest thread's wins, the simple rule (a rare case).
+            tx.prepare_cached(
+                "UPDATE thread SET (custom_subject, custom_subject_norm) =
+                        (SELECT custom_subject, custom_subject_norm FROM thread WHERE id = ?2)
+                  WHERE id = ?1 AND custom_subject IS NULL",
+            )?
+            .execute(params![keep, other])?;
             tx.prepare_cached("DELETE FROM thread WHERE id = ?1")?.execute([other])?;
             self.threads.remove(&other);
         }
@@ -493,7 +515,7 @@ impl Inserter {
 /// bytes (two folders, two accounts).
 fn insert_raw_blob(tx: &Transaction, w: &Written) -> Result<()> {
     tx.prepare_cached("INSERT OR IGNORE INTO raw_blob (hash, size, stored_size) VALUES (?1, ?2, ?3)")?
-        .execute(params![&w.hash[..], w.size as i64, w.stored_size as i64])?;
+        .execute(params![&w.hash[..], clamp_i64(w.size), clamp_i64(w.stored_size)])?;
     Ok(())
 }
 
@@ -511,11 +533,20 @@ fn write_body(tx: &Transaction, message_id: i64, m: &ParsedMessage) -> Result<()
         .execute(params![message_id, m.text, m.html, m.has_remote_content, m.tracking_pixels, PARSER_VERSION])?;
     }
     for a in &m.attachments {
+        // The Files screen's columns, computed here once (`fichiers.md`,
+        // section 9): the category and the name without case or accents,
+        // so the paginated query filters and sorts on columns.
+        let kind = nm_api::AttachmentKind::of(&a.mime_type, a.filename.as_deref());
+        let name_norm = nm_api::fold_name(a.filename.as_deref().unwrap_or(""));
         tx.prepare_cached(
-            "INSERT OR IGNORE INTO attachment (message_id, part_id, filename, mime_type, size, content_id, is_inline)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT OR IGNORE INTO attachment (message_id, part_id, filename, mime_type, size, content_id, is_inline,
+                                               kind, name_norm)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?
-        .execute(params![message_id, a.part_id, a.filename, a.mime_type, a.size, a.content_id, a.is_inline])?;
+        .execute(params![
+            message_id, a.part_id, a.filename, a.mime_type, a.size, a.content_id, a.is_inline,
+            kind.as_str(), name_norm
+        ])?;
     }
     if let Some(u) = &m.unsubscribe {
         tx.prepare_cached(

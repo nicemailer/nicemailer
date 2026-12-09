@@ -75,7 +75,7 @@ fn a_mailbox_of_a_hundred_thousand_mails() {
         rt.block_on(async {
         let spec = ServerSpec { host: "127.0.0.1".into(), port: 31993, security: Security::Tls, ca_file: Some(ca()) };
         let mut s = Session::connect(&spec, Timeouts::default()).await.unwrap();
-        s.login(&user, "nicemailer").await.unwrap();
+        s.login(&user, &nm_core::secret::SecretString::new("nicemailer")).await.unwrap();
         let _ = s.create(&MailboxName::new("Archive")).await;
         let words = ["devis", "facture", "chantier", "réunion", "projet", "livraison", "contrat", "planning"];
         for i in 0..n {

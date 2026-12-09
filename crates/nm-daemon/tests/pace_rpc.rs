@@ -214,7 +214,7 @@ fn deliver(user: &str, id: &str) {
     rt.block_on(async {
         let spec = ServerSpec { host: "127.0.0.1".into(), port: DOVECOT_TLS, security: Security::Tls, ca_file: Some(ca()) };
         let mut s = Session::connect(&spec, Timeouts::default()).await.unwrap();
-        s.login(user, "nicemailer").await.unwrap();
+        s.login(user, &nm_core::secret::SecretString::new("nicemailer")).await.unwrap();
         let mail = format!(
             "From: Alice <alice@example.com>\r\nTo: {user}@example.com\r\nSubject: Mail {id}\r\nMessage-ID: <{id}@test.nicemailer>\r\n\
              Date: Thu, 05 Nov 2026 10:00:00 +0000\r\n\r\nBody of {id}.\r\n"
@@ -635,6 +635,14 @@ fn a_server_that_says_it_limits_logins_pauses_the_account_and_teaches_its_limit(
     assert!(a["next_retry"].as_i64().unwrap() > unix_now() + 600, "{a:#}");
     std::thread::sleep(Duration::from_secs(5));
     assert_eq!(proxy.connections(), 2, "no login after the restart");
+    // And the account is in error, for the window's bar and the
+    // Preferences: the server's words are gone with the old core, the
+    // limit and the time of the next attempt are said.
+    let listed = &c.call("list_accounts", json!({})).unwrap()["items"][0];
+    assert_eq!(listed["why"]["reason"], "imap_logins_held_back", "{listed}");
+    assert_eq!(listed["why"]["limit"], "3", "{listed}");
+    let time = listed["why"]["time"].as_str().unwrap();
+    assert!(time.len() == 5 && time.as_bytes()[2] == b':', "HH:MM: {time}");
 
     // A new password ends the pause (it may have been the reason); the
     // limit stays, it is the server's.
@@ -642,6 +650,8 @@ fn a_server_that_says_it_limits_logins_pauses_the_account_and_teaches_its_limit(
     let a = until(&mut c, 30, "connected again", |a| a["state"] == "idle" && a["passes"].as_u64() >= Some(1));
     assert_eq!(a["login_limit"], 3, "{a:#}");
     assert!(proxy.connections() >= 3);
+    let listed = &c.call("list_accounts", json!({})).unwrap()["items"][0];
+    assert!(listed["error"].is_null(), "{listed}");
     drop(core);
 }
 

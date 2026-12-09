@@ -1,0 +1,296 @@
+//! Marks, in the HTML of a message, where its quoted history begins, so
+//! that the reader can hide it as the text view does
+//! (`docs/thread-display.md`, "Folding and headers").
+//!
+//! The HTML view hides quoted history by the markers mail apps put on it
+//! (`gmail_quote`, `blockquote type="cite"`…). Some put none: HEY quotes
+//! in a bare `<blockquote>` under a `<div>On … wrote:</div>`. The text view
+//! still finds that history (`clean.rs`), and its hidden tail starts with
+//! the same attribution line. [`mark_tail`] looks for that line in the HTML
+//! and puts `data-nm-tail` on the element that begins with it; the app
+//! hides that element and everything after it (`MailFrame.quoteHiding`).
+//!
+//! Done when a thread is opened (`get_thread`), not stored: the tail
+//! depends on the whole conversation (a quote counts as history when the
+//! lines under it copy an earlier message), and the rules can change
+//! without a reindex. The HTML is the core's own sanitized output
+//! (ammonia), well formed, without comments or scripts, and with only
+//! `&amp;` `&lt;` `&gt;` `&quot;` `&nbsp;` as entities: one pass over its
+//! bytes is enough, without building a tree (about a millisecond per
+//! megabyte).
+//!
+//! A mail cannot forge the marker: the sanitizer drops every `data-`
+//! attribute, and the core adds this one after it.
+
+/// Elements without a closing tag: never on the stack of open elements.
+const VOID: [&str; 14] =
+    ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
+
+/// Elements whose content is not text of the mail (CSS, or removed by
+/// the sanitizer).
+const RAW: [&str; 4] = ["style", "script", "title", "textarea"];
+
+/// Shortest attribution looked for, in letters and digits: a shorter one
+/// could be found in the sender's own words.
+const MIN_ATTRIBUTION: usize = 15;
+
+/// How much of the end of the visible text must come before the cut.
+const VISIBLE_CHECK: usize = 30;
+
+/// An element open at some point of the scan.
+struct Open {
+    /// Its name, lower case.
+    name: String,
+    /// Byte offset of its start tag (`<`).
+    tag_at: usize,
+    /// Length of the normalized text before it.
+    text_at: usize,
+}
+
+/// The HTML with `data-nm-tail` on the element that begins with
+/// `attribution`, or `None` when no element does (the line is inside a
+/// paragraph that holds other words before it, or the HTML differs from
+/// the text).
+///
+/// `visible`: what the text view shows of the message. Its end must come
+/// before the cut, so that nothing the sender wrote is ever hidden; when
+/// the attribution is found before it, nothing is marked.
+///
+/// Texts are compared normalized (`clean::normalize`: letters and digits,
+/// lower case), so line wrapping, `&nbsp;` and punctuation do not matter.
+pub fn mark_tail(html: &str, attribution: &str, visible: &str) -> Option<String> {
+    let target = crate::clean::normalize(attribution);
+    if target.chars().count() < MIN_ATTRIBUTION {
+        return None;
+    }
+    let text = scan(html, None).0;
+    // Rust note: `find` on a `String` returns a byte offset; the scan
+    // counts bytes of the normalized text the same way, so both agree.
+    let at = text.find(&target)?;
+    let shown = crate::clean::normalize(visible);
+    let check: String = {
+        let chars: Vec<char> = shown.chars().collect();
+        chars[chars.len().saturating_sub(VISIBLE_CHECK)..].iter().collect()
+    };
+    if !text[..at].contains(&check) {
+        return None;
+    }
+    let (_, open) = scan(html, Some(at));
+    // The outermost open element whose text begins at the attribution:
+    // the attribution's own `<div>`, or a `<blockquote>` that starts with
+    // it, not a wrapper that holds the sender's words too.
+    let element = open?.into_iter().find(|o| o.text_at == at)?;
+    let name_end = element.tag_at + 1 + element.name.len();
+    let mut out = String::with_capacity(html.len() + 14);
+    out.push_str(&html[..name_end]);
+    out.push_str(" data-nm-tail");
+    out.push_str(&html[name_end..]);
+    Some(out)
+}
+
+/// The normalized text of `html`, and, when `stop` is given, the elements
+/// open when that text reaches `stop` bytes, outermost first (`None` if it
+/// never does).
+fn scan(html: &str, stop: Option<usize>) -> (String, Option<Vec<Open>>) {
+    let bytes = html.as_bytes();
+    let mut text = String::new();
+    let mut stack: Vec<Open> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let end = tag_end(bytes, i);
+            // Only strip the closing `>` when the tag actually ended with one;
+            // an unclosed tag ending in a multi-byte UTF-8 character (`"<é"`)
+            // would otherwise slice inside the character and panic.
+            let inner_end = if end > i + 1 && bytes[end - 1] == b'>' { end - 1 } else { end };
+            let tag = &html[i + 1..inner_end];
+            if let Some(name) = tag.strip_prefix('/') {
+                let name = name.trim().to_ascii_lowercase();
+                if let Some(p) = stack.iter().rposition(|o| o.name == name) {
+                    stack.truncate(p);
+                }
+            } else if !tag.starts_with('!') && !tag.starts_with('?') {
+                let name: String = tag
+                    .chars()
+                    .take_while(|c| !c.is_whitespace() && *c != '/' && *c != '>')
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                if RAW.contains(&name.as_str()) {
+                    // Skip to its closing tag: its content is not text.
+                    // The serializer writes tag names in lower case.
+                    let close = format!("</{name}");
+                    i = html[end..].find(&close).map_or(bytes.len(), |p| end + p);
+                    continue;
+                }
+                if !name.is_empty() && !VOID.contains(&name.as_str()) && !tag.ends_with('/') {
+                    stack.push(Open { name, tag_at: i, text_at: text.len() });
+                }
+            }
+            i = end;
+            continue;
+        }
+        // Text up to the next tag.
+        let next = html[i..].find('<').map_or(bytes.len(), |p| i + p);
+        for c in decode(&html[i..next]).chars() {
+            if !c.is_alphanumeric() {
+                continue;
+            }
+            if stop == Some(text.len()) {
+                return (text, Some(stack));
+            }
+            text.extend(c.to_lowercase());
+        }
+        i = next;
+    }
+    (text, None)
+}
+
+/// The byte after the `>` that ends the tag starting at `start`, quoted
+/// attribute values skipped (a `>` may stand in one).
+fn tag_end(bytes: &[u8], start: usize) -> usize {
+    let mut quote: Option<u8> = None;
+    let mut i = start + 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return i + 1,
+            None => {}
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+/// Text with its entities decoded: the five the serializer writes, and
+/// numeric ones. An unknown entity is left as written; its letters may
+/// then not match, and the tail is simply not marked.
+fn decode(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('&') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(p) = rest.find('&') {
+        out.push_str(&rest[..p]);
+        rest = &rest[p..];
+        // The `;` that closes the entity, within its first 12 bytes. Looked
+        // for byte by byte: cutting the text at 12 bytes could fall inside
+        // a character of several bytes ("&nbsp;» n’est": the `’` takes
+        // bytes 10 to 12), and slicing a `str` there panics. `;` is ASCII,
+        // so its position is always a character boundary.
+        //
+        // Rust note: a `str` is UTF-8; `&s[a..b]` panics unless `a` and `b`
+        // fall between two characters, whereas `bytes()` reads the raw
+        // bytes, which can be counted freely.
+        let Some(semi) = rest.bytes().take(12).position(|b| b == b';') else {
+            out.push('&');
+            rest = &rest[1..];
+            continue;
+        };
+        let entity = &rest[1..semi];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "nbsp" => Some('\u{a0}'),
+            _ => entity
+                .strip_prefix("#x")
+                .or_else(|| entity.strip_prefix("#X"))
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+                .or_else(|| entity.strip_prefix('#').and_then(|d| d.parse().ok()))
+                .and_then(char::from_u32),
+        };
+        match decoded {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[semi + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ATTRIBUTION: &str = "On July 23, 2026, \"Tremble\" <tremble@example.org> wrote:";
+
+    /// HEY: the attribution in its own `<div>`, the quote in a bare
+    /// `<blockquote>`, the quoted mail's signature outside it.
+    #[test]
+    fn the_attribution_div_of_a_hey_reply_is_marked() {
+        let html = "<style>.a>b{color:red}</style><div class=\"trix-content\"><div>Super bravo Lucille !<br>Merci&nbsp;<br><br></div>\
+<div>On July 23, 2026, \"Tremble\" &lt;tremble@example.org&gt; wrote:</div><blockquote>Coucou</blockquote>\
+<div><table><tr><td><img src=\"x\" alt=\"a>b\">Tremble</td></tr></table></div></div>";
+        let marked = mark_tail(html, ATTRIBUTION, "Super bravo Lucille !\nMerci").unwrap();
+        assert_eq!(marked, html.replace("<br><br></div><div>On", "<br><br></div><div data-nm-tail>On"));
+    }
+
+    /// The attribution as the first words of a `<blockquote>` (HEY quoting
+    /// HEY, Apple Mail): that blockquote is marked.
+    #[test]
+    fn a_blockquote_that_begins_with_the_attribution_is_marked() {
+        let html = "<div>Merci pour tout cela, à bientôt.</div><blockquote>Le jeu. 23 juil. 2026 à 16:25, P &lt;p@example.org&gt; a écrit :<blockquote>Voici</blockquote></blockquote>";
+        let marked = mark_tail(html, "Le jeu. 23 juil. 2026 à 16:25, P <p@example.org> a\nécrit :", "Merci pour tout cela, à bientôt.").unwrap();
+        assert!(marked.contains("</div><blockquote data-nm-tail>Le jeu."), "{marked}");
+    }
+
+    /// Nothing is marked when the attribution shares its element with
+    /// words before it, when it is not in the HTML, when it is too short
+    /// to be told from the sender's words, or when what the text view
+    /// shows would come after the cut.
+    #[test]
+    fn nothing_is_marked_when_the_cut_is_not_sure() {
+        let inline = "<div>Merci<br>On July 23, 2026, \"Tremble\" &lt;tremble@example.org&gt; wrote:</div><blockquote>Coucou</blockquote>";
+        assert_eq!(mark_tail(inline, ATTRIBUTION, "Merci"), None);
+        assert_eq!(mark_tail("<div>Merci</div><blockquote>Coucou</blockquote>", ATTRIBUTION, "Merci"), None);
+        assert_eq!(mark_tail("<div>Merci</div><div>Le 2, P a écrit :</div>", "Le 2, P a écrit :", "Merci"), None);
+        let after = "<div>On July 23, 2026, \"Tremble\" &lt;tremble@example.org&gt; wrote:</div><blockquote>Coucou</blockquote><div>Ma vraie réponse est ici, sous la citation.</div>";
+        assert_eq!(mark_tail(after, ATTRIBUTION, "Ma vraie réponse est ici, sous la citation."), None);
+    }
+
+    #[test]
+    fn entities_are_decoded() {
+        assert_eq!(decode("a&amp;b&lt;&#233;&#xE9;&nbsp;&unknown;&"), "a&b<éé\u{a0}&unknown;&");
+    }
+
+    /// An entity followed, within 12 bytes, by a character of several bytes:
+    /// the search for its `;` never cuts that character (a reply of
+    /// November 2026 whose whole conversation could not be opened).
+    #[test]
+    fn an_entity_before_a_character_of_several_bytes_is_decoded() {
+        assert_eq!(decode("«&nbsp;plan du rez-de-chaussée&nbsp;» n’est pas"), "«\u{a0}plan du rez-de-chaussée\u{a0}» n’est pas");
+        // An `&` that opens no entity, a curly quote and an emoji right after.
+        assert_eq!(decode("A & l’été"), "A & l’été");
+        assert_eq!(decode("&😀😀😀;"), "&😀😀😀;");
+        for cut in 0..14 {
+            let text = format!("&{}’’’’ fin", "x".repeat(cut));
+            assert_eq!(decode(&text), text, "{cut}");
+        }
+    }
+
+    /// The tail of a mail holding such text is still marked.
+    #[test]
+    fn a_tail_is_marked_after_an_entity_before_a_curly_quote() {
+        let html = "<div>Le tableau «&nbsp;plan du rez-de-chaussée&nbsp;» n’est pas exact.</div>\
+<div>On July 23, 2026, \"Tremble\" &lt;tremble@example.org&gt; wrote:</div><blockquote>Coucou</blockquote>";
+        let marked = mark_tail(html, ATTRIBUTION, "Le tableau « plan du rez-de-chaussée » n’est pas exact.").unwrap();
+        assert!(marked.contains("<div data-nm-tail>On July 23"), "{marked}");
+    }
+
+    #[test]
+    fn unclosed_tag_ending_in_multibyte_utf8_does_not_panic() {
+        assert_eq!(mark_tail("<div>Bonjour</div><é", ATTRIBUTION, "Bonjour"), None);
+    }
+}

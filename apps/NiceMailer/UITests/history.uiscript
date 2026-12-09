@@ -2,7 +2,7 @@
 # a batch on one row, Return on a mail and Escape back to the row, the mails
 # marked as read shown with `u`.
 expect folder = Inbox
-expect selected_subject ~ La facture de mars
+expect selected_subject ~ Point sur la commande de matériel
 # Two conversations archived together: one action, so one row.
 key shift-down
 key d

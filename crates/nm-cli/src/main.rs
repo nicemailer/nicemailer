@@ -111,8 +111,13 @@ enum Command {
         /// inbox, newsletter, paperwork, banned, or none to remove the decision.
         target: String,
     },
-    /// Undo a move or a decision, from the token it printed.
+    /// Undo a move, a decision or a private title, from the token it printed.
     Undo { token: String },
+    /// Act on a conversation.
+    Thread {
+        #[command(subcommand)]
+        action: ThreadAction,
+    },
     /// Stop or start the core of the app.
     Core {
         #[command(subcommand)]
@@ -442,6 +447,12 @@ enum AccountAction {
         #[arg(long)]
         yes: bool,
     },
+    /// Accept into the Inbox the people you have written to in this account's
+    /// Sent folder who do not have a decision yet.
+    Correspondents {
+        /// Account key in accounts.toml (or archive account key).
+        key: String,
+    },
     /// Change the workflow role of folders, e.g. `todo=Todo archive=Archives`.
     Roles {
         key: String,
@@ -454,6 +465,23 @@ enum AccountAction {
     /// Rename the key of an account in accounts.toml, keeping its mail, its
     /// history and its password.
     Rename { from: String, to: String },
+    /// Update an account's display name, key and/or active state in accounts.toml.
+    Set {
+        /// Current account key in accounts.toml.
+        key: String,
+        /// Name shown in "From" (empty string to clear).
+        #[arg(long)]
+        name: Option<String>,
+        /// Rename the account key in accounts.toml.
+        #[arg(long)]
+        rename: Option<String>,
+        /// Activate the account (uncomment its IMAP and SMTP sections).
+        #[arg(long, conflicts_with = "inactive")]
+        active: bool,
+        /// Deactivate the account (comment out its IMAP and SMTP sections).
+        #[arg(long, conflicts_with = "active")]
+        inactive: bool,
+    },
     /// Delete an account: its mail in NiceMailer, its password, its table
     /// of accounts.toml. The mail on the server is not touched.
     Remove {
@@ -614,6 +642,24 @@ fn plan_lines(r: &nm_api::TestAccountReport, chosen: &serde_json::Map<String, Va
         lines.push(format!("  {:<width$}  {path}{state}", p.role.as_str()));
     }
     lines
+}
+
+/// `nicemailer thread …`: what the CLI does on one conversation.
+#[derive(Subcommand)]
+enum ThreadAction {
+    /// Give a conversation a private title, shown instead of its subject in
+    /// the lists of this Mac only. The subject of the mails does not change,
+    /// and the title is never written in a mail nor sent to the server.
+    #[command(group(clap::ArgGroup::new("what").required(true).args(["title", "clear"])))]
+    Rename {
+        /// The conversation (the id `nicemailer call list_threads` gives).
+        thread_id: i64,
+        /// The title: 200 characters at most, on one line.
+        title: Option<String>,
+        /// Take the title away: the lists show the subject again.
+        #[arg(long)]
+        clear: bool,
+    },
 }
 
 /// `nicemailer mailbox …` (`docs/migrations.md`, "Choosing a mailbox").
@@ -907,6 +953,21 @@ fn run() -> anyhow::Result<()> {
             print_workflow(&result);
             Ok(())
         }
+        Command::Thread { action: ThreadAction::Rename { thread_id, title, clear } } => {
+            let mut client = connect(&data_dir)?;
+            // `--clear` sends no title: the core takes it away. The group
+            // above makes clap refuse both, or neither.
+            let title = if clear { None } else { title };
+            let result = client.call(method::RENAME_THREAD, json!({ "thread_id": thread_id, "title": title }))?;
+            match result["undo"].as_str() {
+                Some(t) => {
+                    println!("{}", if clear { "private title removed" } else { "private title set" });
+                    println!("undo: nicemailer undo {t}");
+                }
+                None => println!("no change"),
+            }
+            Ok(())
+        }
         Command::Core { action } => core_agent::run(&data_dir, action),
         Command::Config { action } => run_config(action),
         Command::Keymap { action } => run_keymap(action),
@@ -1186,6 +1247,19 @@ fn run() -> anyhow::Result<()> {
             println!("Follow the archiving with: nicemailer sync status {key}");
             Ok(())
         }
+        Command::Account { action: AccountAction::Correspondents { key } } => {
+            let mut client = connect(&data_dir)?;
+            let res: nm_api::AcceptCorrespondentsResult =
+                serde_json::from_value(client.call(method::ACCEPT_CORRESPONDENTS, json!({ "account": key }))?)?;
+            if res.correspondents > 0 {
+                println!("{} correspondents from {key} now arrive straight in the Inbox ({} in Sent).", res.correspondents, res.total);
+            } else if res.total > 0 {
+                println!("All {} correspondents from {key} already have a decision.", res.total);
+            } else {
+                println!("No correspondents found in Sent for {key}.");
+            }
+            Ok(())
+        }
         Command::Account { action: AccountAction::Roles { key, roles, create_missing } } => {
             let mut client = connect(&data_dir)?;
             let roles = parse_roles(&roles)?;
@@ -1200,6 +1274,30 @@ fn run() -> anyhow::Result<()> {
             let mut client = connect(&data_dir)?;
             client.call(method::RENAME_ACCOUNT, json!({ "from": from, "to": to }))?;
             println!("Account {from} is now {to}.");
+            Ok(())
+        }
+        Command::Account { action: AccountAction::Set { key, name, rename, active, inactive } } => {
+            let state = if active {
+                Some(true)
+            } else if inactive {
+                Some(false)
+            } else {
+                None
+            };
+            if name.is_none() && rename.is_none() && state.is_none() {
+                bail!("nothing to change: pass --name, --rename, --active or --inactive");
+            }
+            let mut client = connect(&data_dir)?;
+            let res: nm_api::UpdateAccountResult = serde_json::from_value(client.call(
+                method::UPDATE_ACCOUNT,
+                json!({
+                    "account": key,
+                    "display_name": name,
+                    "new_key": rename,
+                    "active": state,
+                }),
+            )?)?;
+            println!("Account {} updated ({}).", res.key, if res.active { "active" } else { "inactive" });
             Ok(())
         }
         Command::Account { action: AccountAction::Remove { key, yes } } => {
@@ -1431,7 +1529,36 @@ fn confirm(question: &str) -> anyhow::Result<bool> {
     Ok(matches!(line.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
-fn read_password(prompt: &str) -> anyhow::Result<String> {
+/// Saved terminal attributes for restoring echo if Ctrl-C (SIGINT) interrupts
+/// a password or API-key prompt.
+static SAVED_TERMIOS_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static mut SAVED_TERMIOS: libc::termios = unsafe { std::mem::zeroed() };
+
+extern "C" fn restore_termios_on_sigint(_sig: libc::c_int) {
+    if SAVED_TERMIOS_ACTIVE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        // SAFETY: `tcsetattr` and `_exit` are async-signal-safe POSIX functions;
+        // `SAVED_TERMIOS` was written before `SAVED_TERMIOS_ACTIVE` became true.
+        unsafe {
+            let t = std::ptr::addr_of!(SAVED_TERMIOS);
+            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, t);
+            let nl = b"\n";
+            libc::write(libc::STDERR_FILENO, nl.as_ptr().cast(), nl.len());
+        }
+    }
+    unsafe {
+        libc::_exit(130);
+    }
+}
+
+/// A password read from the terminal without echo, or from a pipe.
+pub(crate) fn read_password(prompt: &str) -> anyhow::Result<String> {
+    read_secret(prompt, "empty password")
+}
+
+/// A secret read from the terminal without echo, or from a pipe: a
+/// password, or an API key (`ai key set`). Restores terminal echo on normal
+/// return and on Ctrl-C (`SIGINT`).
+pub(crate) fn read_secret(prompt: &str, empty_msg: &str) -> anyhow::Result<String> {
     use std::io::IsTerminal;
     let stdin = std::io::stdin();
     let mut line = String::new();
@@ -1450,19 +1577,28 @@ fn read_password(prompt: &str) -> anyhow::Result<String> {
         }
         let mut quiet = old;
         quiet.c_lflag &= !libc::ECHO;
+        let prev_handler = unsafe {
+            SAVED_TERMIOS = old;
+            SAVED_TERMIOS_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
+            libc::signal(libc::SIGINT, restore_termios_on_sigint as *const () as libc::sighandler_t)
+        };
         unsafe { libc::tcsetattr(fd, libc::TCSANOW, &quiet) };
         let read = stdin.lock().read_line(&mut line);
-        unsafe { libc::tcsetattr(fd, libc::TCSANOW, &old) };
+        unsafe {
+            SAVED_TERMIOS_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+            libc::tcsetattr(fd, libc::TCSANOW, &old);
+            libc::signal(libc::SIGINT, prev_handler);
+        }
         // The Enter key was not echoed either.
         eprintln!();
         read?;
     }
     // Only the line ending is removed: spaces may be part of a password.
-    let password = line.trim_end_matches(['\n', '\r']).to_string();
-    if password.is_empty() {
-        bail!("empty password");
+    let secret = line.trim_end_matches(['\n', '\r']).to_string();
+    if secret.is_empty() {
+        bail!("{empty_msg}");
     }
-    Ok(password)
+    Ok(secret)
 }
 
 /// `nicemailer config check | defaults | path`.

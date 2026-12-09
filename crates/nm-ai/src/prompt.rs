@@ -345,7 +345,7 @@ impl Output {
             Output::Verdict => json!({
                 "type": "object", "additionalProperties": false, "required": ["risk", "reasons"],
                 "properties": {
-                    "risk": {"enum": ["low", "medium", "high"]},
+                    "risk": {"type": "string", "enum": ["low", "medium", "high"]},
                     "reasons": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "string"}}
                 }
             }),
@@ -355,7 +355,7 @@ impl Output {
                     "type": "object", "additionalProperties": false, "required": ["items"],
                     "properties": {"items": {"type": "array", "items": {
                         "type": "object", "additionalProperties": false, "required": ["thread", "target", "reason"],
-                        "properties": {"thread": {"type": "integer"}, "target": {"enum": names},
+                        "properties": {"thread": {"type": "integer"}, "target": {"type": "string", "enum": names},
                                        "reason": {"type": "string"}}}}}
                 })
             }
@@ -482,6 +482,29 @@ pub enum Unmarked {
     Folder,
 }
 
+/// The level of model a prompt asks for (`ia.md`, section 3, "Modèle"):
+/// the settings of each provider map it to one of its models, so a prompt
+/// stays the same whatever the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Level {
+    /// Quick and cheap: sorting the Quarantine.
+    Fast,
+    #[default]
+    Default,
+    /// The most capable model, for the prompts that need it.
+    High,
+}
+
+impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Level::Fast => "fast",
+            Level::Default => "default",
+            Level::High => "high",
+        }
+    }
+}
+
 /// Labels by language code (`en`, `fr`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Labels(pub BTreeMap<String, String>);
@@ -529,7 +552,11 @@ pub struct Prompt {
     /// Only for [`Output::Choices`].
     pub then: Option<Then>,
     pub lang: Lang,
-    /// `None`: `ai.model`.
+    /// The level of model asked for (`ia.md`, section 3, "Modèle"): each
+    /// provider maps it to one of its models.
+    pub level: Level,
+    /// The old key `model`, an Anthropic model id: used with Claude only,
+    /// ignored with a warning for the other providers.
     pub model: Option<String>,
     pub max_output_tokens: Option<u32>,
     pub variants: Vec<Variant>,
@@ -670,6 +697,7 @@ mod tests {
             output: Output::Replace,
             then: None,
             lang: Lang::Content,
+            level: Level::Default,
             model: None,
             max_output_tokens: None,
             variants: vec![Variant {

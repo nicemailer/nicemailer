@@ -36,3 +36,12 @@ expect choice = Supprimer le tag Urgent (retiré de 1 mail) ?
 snap plural
 key esc
 expect choice =
+# Aide > Aide NiceMailer opens the French documentation in the default browser.
+menuitem Aide NiceMailer
+expect opened_file = https://nicemailer.org/fr/docs/
+# The About item is named as macOS names it in French, and its panel
+# links to the French site, with the licence sentence in French
+# (`AboutPanel`).
+expect about_item = À propos de NiceMailer
+expect about_text = nicemailer.org\nLogiciel libre sous licence GNU AGPL v3.
+expect about_links ~ https://nicemailer.org/fr/,

@@ -58,11 +58,13 @@ struct BodyArrivalTests {
     /// snippet that came with the body.
     @Test func aListedMailReloadsItsList() async {
         let lists = core.calls("list_threads").count
-        let threads = core.calls("get_thread").count
         model.handle(messageChanged(2, thread: 2))
         #expect(await eventually { core.calls("list_threads").count > lists })
-        // Thread 2 is not open: the reader is not reloaded.
-        #expect(core.calls("get_thread").count == threads)
+        // Thread 2 is not open: the reader is not reloaded for it. The
+        // test asks about thread 2 alone, not about every `get_thread`:
+        // under the load of the whole suite, the reload of thread 1 that
+        // `init` started can still land after this test began.
+        #expect(!core.calls("get_thread").contains { $0["thread_id"] as? Int == 2 })
     }
 
     /// A mail neither open nor listed (the bodies of a whole account come

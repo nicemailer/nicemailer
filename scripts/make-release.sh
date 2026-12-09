@@ -28,8 +28,18 @@
 #   written to notes.md next to the image for `gh release create --notes-file`
 #   (docs/app-bundle.md, "Release notes").
 #
-# Nothing is published: tagging, pushing and the GitHub release are left to
-# the person who runs it (the commands are printed at the end).
+# Nothing is published: tagging, pushing, the GitHub release and the
+# refresh of the Homebrew cask are left to the person who runs it (the
+# commands are printed at the end).
+#
+# Why the cask is refreshed by hand: the tap nicemailer/homebrew-tap updates
+# Casks/nicemailer.rb itself (its workflow update-cask.yml reads the latest
+# release, downloads the image and writes its version and SHA-256), but on a
+# schedule that GitHub delays by hours and stops after 60 days without
+# activity in the tap. Starting that workflow right after the release makes
+# `brew install --cask` serve the new version at once; the printed check
+# compares the cask's sha256 with the image built here (docs/app-bundle.md,
+# "Homebrew cask").
 #
 # Usage: scripts/make-release.sh [--no-notarize]
 # --no-notarize: steps 1 and 2 only, to check the signature offline.
@@ -155,4 +165,9 @@ section 5), then publish. Not as a pre-release: the apps find the appcast
 at releases/latest, which skips pre-releases (docs/updates.md).
   git tag v$VERSION && git push origin v$VERSION
   gh release create v$VERSION "$DMG" "$APPCAST" --title "NiceMailer $VERSION" --notes-file "$NOTES"
+
+Then refresh the Homebrew cask instead of waiting for the tap's schedule,
+and a minute later check that it serves this image:
+  gh workflow run update-cask.yml -R nicemailer/homebrew-tap
+  gh api repos/nicemailer/homebrew-tap/contents/Casks/nicemailer.rb -H 'Accept: application/vnd.github.raw' | grep -q 'sha256 "$SHA"' && echo "Cask up to date: $VERSION" || echo "Cask not updated yet: gh run list -R nicemailer/homebrew-tap -L 1"
 DONE

@@ -56,19 +56,93 @@ extension AppModel {
         }
     }
 
-    /// `c`: a new mail, from the account of the view (in the view of all
-    /// accounts, the one of the mail selected; else the core's default).
-    func startNewMail() async {
-        guard composer == nil, let client = core else { return }
+    /// The params of a new mail: from the account of the view (in the view
+    /// of all accounts, the one of the mail selected; else the core's
+    /// default).
+    private var newMailParams: [String: Any] {
         var params: [String: Any] = ["kind": DraftKind.new.rawValue]
         let folder = threads.first { $0.id == selectedThreadId }?.folderId
         let selected = folders.first { $0.id == folder }?.accountId
         if let account = scopeAccountId ?? selected { params["account"] = account }
+        return params
+    }
+
+    /// `c`: a new mail, from the account of the view (`newMailParams`).
+    func startNewMail() async {
+        guard composer == nil, let client = core else { return }
+        let params = newMailParams
         let mark = flashCount
         do {
             let r: CreateDraftResult = try await client.call("prepare_draft", params)
             let opened = await openComposer(r.draft, kind: .new)
             sayOpening(nil, for: opened, since: mark)
+        } catch {
+            flash = Self.composeErrorFlash(error)
+        }
+    }
+
+    /// A `mailto:` link (`MailtoLink`): clicked in another app, macOS gives
+    /// it to NiceMailer when it is the default mail app (`onOpenURL`); or
+    /// clicked in a mail, or an unsubscribe by mail (`openLink`, never sent
+    /// to the system: it would come back here, or open another app). A new
+    /// mail opens with what the link gives. Received before the core
+    /// answered (the app launched by the link itself): opened once
+    /// connected, as a deep link.
+    func openMailto(_ url: URL) {
+        guard let link = MailtoLink.parse(url) else { return }
+        guard case .connected = status, core != nil else {
+            pendingMailto = link
+            return
+        }
+        Task { await startMail(from: link) }
+    }
+
+    /// The new mail of a `mailto:` link: proposed by the core with the
+    /// link's text (`prepare_draft`, written only at the first pause, as a
+    /// mail started with `c`), then its recipients read by the core as if
+    /// typed (`commitRecipients`: what is not an address stays in its line,
+    /// to be corrected), and its subject. The keys go to the text when the
+    /// mail has a recipient, else to the To line. `saying`: the message of
+    /// the status bar once open (the unsubscribe's).
+    func startMail(from link: MailtoLink, saying: String? = nil) async {
+        guard let client = core else { return }
+        // One mail is written at a time: the one open is not replaced by a
+        // link clicked in another app.
+        guard composer == nil else {
+            flash = L("Finish or close the mail being written, then click the link again")
+            return
+        }
+        var params = newMailParams
+        if !link.body.isEmpty { params["body"] = link.body }
+        let mark = flashCount
+        do {
+            let r: CreateDraftResult = try await client.call("prepare_draft", params)
+            let opened = await openComposer(r.draft, kind: .new)
+            guard composer?.opened == opened else { return }
+            onMailStarted?()
+            var read = true
+            for (field, text) in [(ComposeField.to, link.to), (.cc, link.cc), (.bcc, link.bcc)] where !text.isEmpty {
+                if field == .bcc { composer?.showsBcc = true }
+                read = await commitRecipients(text, to: field) && read
+                guard composer?.opened == opened else { return }
+            }
+            if !link.subject.isEmpty {
+                composer?.headers.subject = link.subject
+                composer?.subjectLine = LineEdit(link.subject)
+            }
+            if read, composer?.headers.to.isEmpty == false {
+                composer?.focus = .body
+                editor?.focus()
+            }
+            composerChanged()
+            // The fields left out are said: an `attach=` refused must not
+            // pass unseen. A recipient that is not an address was said
+            // already (`commitRecipients`), and stays said.
+            if read, !link.ignored.isEmpty {
+                sayOpening(L("Left out of the link: %@", link.ignored.joined(separator: ", ")), for: opened, since: flashCount)
+            } else if read {
+                sayOpening(saying, for: opened, since: mark)
+            }
         } catch {
             flash = Self.composeErrorFlash(error)
         }
@@ -119,6 +193,17 @@ extension AppModel {
         composer?.headers.sendAccountId = s.accountId
         flash = L("Sending from %@", Compose.senderLabel(s))
         composerChanged()
+    }
+
+    /// A filing chosen on the line "Filing" (`reponse.md`, section 8):
+    /// saved with the headers at once, not after the pause of typing, so
+    /// that the draft has it even if the reply is left right away. ⌘↩
+    /// applies it; ⇧⌘↩ still chooses and sends in one go.
+    func chooseFiling(_ afterSend: String) {
+        guard composer != nil else { return }
+        composer?.headers.afterSend = afterSend
+        composeSaveTask?.cancel()
+        Task { await saveComposer() }
     }
 
     /// Opens the draft in the editor. A proposal of the core (written as
@@ -551,8 +636,13 @@ extension AppModel {
             composer = nil
             let kind: DraftKind = c.draft.kind == "forward" ? .forward : c.draft.kind == "new" ? .new : .replyAll
             if c.draft.replyTo != nil || c.draft.forwardOf != nil || kind == .new {
+                // A new mail is in the account that sends it: the core
+                // moved it there when its sender changed account
+                // (`docs/sending.md`, "Where everything goes"); the draft
+                // the screen opened with still names the first one.
+                let account = kind == .new ? c.headers.sendAccountId : c.draft.accountId
                 let gone = DiscardedDraft(replyTo: c.draft.replyTo ?? c.draft.forwardOf, body: c.body, kind: kind,
-                                          format: c.format, account: c.draft.accountId)
+                                          format: c.format, account: account)
                 pushUndo(UndoStep(tokens: [], label: L("reply abandoned"), restoreDraft: gone))
             }
             flash = L("Reply abandoned · z to restore it")

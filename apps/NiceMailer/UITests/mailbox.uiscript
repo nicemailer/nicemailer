@@ -19,14 +19,14 @@ mailbox mailboxes/empty
 expect mailbox_switched = empty
 # An earlier data format: a question first, nothing done before the answer.
 mailbox mailboxes/old
-expect mailbox_question = old 1->16
+expect mailbox_question = old 1->24
 expect error =
 expect mode = ASK
 expect choice ~ older data format
 snap question
 # Other keys wait for the answer.
 key j
-expect mailbox_question = old 1->16
+expect mailbox_question = old 1->24
 # Escape keeps the current mailbox.
 key esc
 expect mailbox_question =
@@ -35,7 +35,7 @@ expect mailbox_switched = empty
 # Asked again, and answered with a click on "upgrade it": upgraded by the
 # CLI, then used.
 mailbox mailboxes/old
-expect mailbox_question = old 1->16
+expect mailbox_question = old 1->24
 click menu:0
 expect mailbox_switched = empty,old
 expect flash ~ old upgraded
@@ -75,6 +75,33 @@ expect last_maintenance =
 maintenance newer_schema 14 13
 expect core_status ~ written by a newer version of NiceMailer (data format 14; this one reads 13)
 maintenance off
+expect core_status = connected
+# NiceMailer replaced by hand while its core runs (`docs/updates.md`,
+# "Installed by hand"): the core still running is refused by the check of
+# its signature, its program being the new one on disk. The app restarts it
+# once, with no question (counted, never made in a scenario), and goes on.
+refuse replaced
+expect core_restarts = 1
+expect core_status = connected
+expect refused_replaced_core = false
+# Refused again in the same launch: never restarted twice; the error says
+# what happened, and "Try Again" will restart it. (A scenario never draws
+# the screen without a core, `InterfaceViews.content`: its text is checked.)
+refuse replaced
+expect core_restarts = 1
+expect core_status ~ failed: The core still running is the one of the version of NiceMailer that was replaced
+expect core_status ~ Try Again restarts it
+expect refused_replaced_core = true
+refuse off
+expect core_status = connected
+expect refused_replaced_core = false
+# Another program on the socket: never restarted for it, never talked to;
+# the error names the program.
+refuse other
+expect core_restarts = 1
+expect core_status ~ is not NiceMailer's core (/Applications/Other.app/Contents/MacOS/other)
+expect refused_replaced_core = false
+refuse off
 expect core_status = connected
 # No updates in a UI scenario: Sparkle never starts there.
 expect updates_available = false

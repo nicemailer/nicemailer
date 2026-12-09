@@ -422,7 +422,11 @@ fn the_created_config_lists_every_setting_commented_out() {
     assert!(c.unsubscribe.in_banned && c.ui.auto_confirm_calls && c.ai.enabled);
     let defaults = Config::default();
     let ui = config::UiSettings { auto_confirm_calls: false, ..c.ui.clone() };
-    let ai = config::AiSettings { enabled: false, ..c.ai.clone() };
+    // The AI's examples (Ollama's models, a compatible server) are valid
+    // but not defaults: the default is to leave them out.
+    let mut ai = config::AiSettings { enabled: false, ..c.ai.clone() };
+    ai.providers.ollama.models = defaults.ai.providers.ollama.models.clone();
+    ai.providers.openai_compatible = defaults.ai.providers.openai_compatible.clone();
     // ... and the folders their proposed French names.
     for (id, name) in config::FOLDER_NAMES_PROPOSED {
         assert_eq!(c.folder_names.name(id), Some(name));
@@ -618,6 +622,38 @@ fn the_text_sizes_default_to_16_and_18_and_are_set_apart() {
     assert_eq!(config::changed_keys(&a, &b), vec!["ui.status_bar_text_size".to_string()]);
 }
 
+/// `ui.export_directory` (`ui.md`, "Enregistrer"): where the saved files go,
+/// ~/Downloads by default, an absolute path or one starting with ~/ accepted
+/// (the home is read at each use), a relative one refused on its line.
+#[test]
+fn the_export_directory_defaults_to_downloads_and_takes_a_path() {
+    assert_eq!(settings("").unwrap().config.ui.export_directory, "~/Downloads");
+    assert_eq!(
+        settings("[ui]\nexport_directory = \"~/Documents/exports\"\n").unwrap().config.ui.export_directory,
+        "~/Documents/exports"
+    );
+    assert_eq!(
+        settings("[ui]\nexport_directory = \"/Volumes/Backup/saves\"\n").unwrap().config.ui.export_directory,
+        "/Volumes/Backup/saves"
+    );
+    // `~` alone is the home; the home is expanded at each use.
+    assert_eq!(config::expand_tilde("~/Downloads"), config::expand_tilde("~").join("Downloads"));
+    assert_eq!(config::expand_tilde("/tmp/x"), std::path::PathBuf::from("/tmp/x"));
+    for text in [
+        "[ui]\nexport_directory = \"exports\"\n",   // relative
+        "[ui]\nexport_directory = \"\"\n",          // empty: refused like any string
+        "[ui]\nexport_directory = 42\n",            // not a string
+    ] {
+        let p = refused(text);
+        assert_eq!(p.key.as_deref(), Some("ui.export_directory"), "{text}");
+    }
+    // A change is announced by its own key, and the created file writes it.
+    let a = settings("").unwrap().config;
+    let b = settings("[ui]\nexport_directory = \"~/Sauvegardes\"\n").unwrap().config;
+    assert_eq!(config::changed_keys(&a, &b), vec!["ui.export_directory".to_string()]);
+    assert!(config_template().contains("export_directory = \"~/Downloads\""), "the created file proposes it");
+}
+
 /// The names of the folders (`configuration.md`, "Noms des dossiers"):
 /// English by default, each one replaced on its own, the others kept.
 #[test]
@@ -626,7 +662,7 @@ fn folder_names_are_english_unless_the_file_names_them() {
     for role in FolderRole::ALL {
         assert_eq!(d.get(role), role.display_name());
     }
-    assert_eq!(d.to_map().len(), 15, "every role and virtual folder, for the app");
+    assert_eq!(d.to_map().len(), 20, "every role, virtual folder and screen, for the app");
     assert_eq!((d.name("all_mail"), d.name("work"), d.name("everything")), (Some("All Mail"), Some("Work"), Some("Everything")));
     let text = "[folder_names]\nwaiting = \"En attente\"\ntodo = \"  À faire \"\n";
     let parsed = settings(text).unwrap();
@@ -723,12 +759,12 @@ fn the_virtual_folders_are_named_too() {
 fn the_proposed_french_names_are_valid() {
     let ids: Vec<_> = config::FOLDER_NAMES_PROPOSED.iter().map(|(r, _)| *r).collect();
     let expected: Vec<_> = config::named_folders().map(|(id, _)| id).collect();
-    assert_eq!(ids, expected, "one per role and virtual folder, in order");
+    assert_eq!(ids, expected, "one per role, virtual folder and screen, in order");
     let text = config_template();
     assert!(text.contains("\n[folder_names]\n"), "{text}");
     assert!(text.contains("\n# waiting = \"En attente\"\n"), "{text}");
     assert!(
-        text.contains("# Inbox, Todo, Waiting, Archive, Sent, Drafts,\n# Newsletter, Paperwork, Quarantine, Deleted, Junk, Banned,\n# and the views that gather folders: Work, All Mail, Everything.\n"),
+        text.contains("# Inbox, Todo, Waiting, Archive, Sent, Drafts,\n# Newsletter, Paperwork, Quarantine, Deleted, Junk, Banned,\n# the views that gather folders: Work, All Mail, Everything,\n# and the screens: Contacts, Tags, Groups, Files, History.\n"),
         "{text}"
     );
     assert!(text.contains("\n# all_mail = \"Tous les mails\"\n"), "{text}");
@@ -739,6 +775,64 @@ fn the_proposed_french_names_are_valid() {
     for (_, name) in config::FOLDER_NAMES_PROPOSED {
         assert!(name.chars().count() <= config::FOLDER_NAME_MAX_CHARS, "{name}");
     }
+}
+
+/// The screens of the menu `;` are named as the folders, and their names
+/// clash with the folders' (`configuration.md`, "Folder names").
+#[test]
+fn the_screens_are_named_too() {
+    let d = settings("").unwrap().config.folder_names;
+    assert_eq!((d.name("history"), d.name("files")), (Some("History"), Some("Files")));
+    let n = settings("[folder_names]\nhistory = \"Journal\"\n").unwrap().config.folder_names;
+    assert_eq!(n.name("history"), Some("Journal"));
+    // A screen against a folder, and a folder against a screen's English name.
+    let p = refused("[folder_names]\nhistory = \"Archive\"\n");
+    assert_eq!(p.key.as_deref(), Some("folder_names.history"));
+    let p = refused("[folder_names]\narchive = \"files\"\n");
+    assert_eq!(p.key.as_deref(), Some("folder_names.archive"));
+    // The French names the file proposes: Contacts and Tags are the
+    // English ones, shown as defaults.
+    let text = config_template();
+    assert!(text.contains("\n# history = \"Historique\"\n") && text.contains("\n# contacts = \"Contacts\"\n"), "{text}");
+}
+
+/// `[folder_order]` (`configuration.md`, "Folder order"): the blocks of
+/// before by default; a list checked, then completed.
+#[test]
+fn the_order_of_the_folders() {
+    let d = settings("").unwrap().config.folder_order;
+    assert_eq!(d.folders.join(" "), "inbox todo waiting work | archive newsletter paperwork quarantine | sent drafts all_mail | deleted junk banned everything");
+    assert_eq!(d.screens.join(" "), "contacts tags groups files | history");
+
+    // A folder left out goes at the end; the screens keep their default.
+    let text = "[folder_order]\nfolders = [\"todo\", \"inbox\", \"|\", \"everything\"]\n";
+    let o = settings(text).unwrap().config.folder_order;
+    assert_eq!(&o.folders[..4], ["todo", "inbox", "|", "everything"]);
+    // The 15 ids, and the one separator written.
+    assert_eq!(o.folders.len(), 15 + 1);
+    // In the order of the roles, then the virtual folders.
+    assert_eq!(o.folders.last().map(String::as_str), Some("all_mail"));
+    assert_eq!(o.screens, d.screens);
+
+    for (list, says) in [
+        ("[\"inbox\", \"inbox\"]", "twice"),
+        ("[\"inbox\", \"wating\"]", "unknown"),
+        ("[\"contacts\"]", "unknown"),
+        ("[\"|\", \"inbox\"]", "first or last"),
+        ("[\"inbox\", \"|\"]", "first or last"),
+        ("[\"inbox\", \"|\", \"|\", \"todo\"]", "follow each other"),
+        ("[\"inbox\", 3]", "strings"),
+        ("\"inbox\"", "list"),
+    ] {
+        let p = refused(&format!("[folder_order]\nfolders = {list}\n"));
+        assert_eq!(p.key.as_deref(), Some("folder_order.folders"), "{list}");
+        assert!(p.message.contains(says), "{list}: {}", p.message);
+    }
+    let p = refused("[folder_order]\nscreens = [\"inbox\"]\n");
+    assert_eq!(p.key.as_deref(), Some("folder_order.screens"));
+    // Uncommenting the lines of the created file gives the defaults.
+    let text = config_template().replace("\n# folders = ", "\nfolders = ").replace("\n# screens = ", "\nscreens = ");
+    assert_eq!(settings(&text).unwrap().config.folder_order, d);
 }
 
 /// The unsubscribe of the mails of Banned: closed unless asked
@@ -754,32 +848,34 @@ fn unsubscribing_in_banned_is_off_unless_asked() {
 /// `[ai]` (`ia.md`, section 13): off by default, every value checked.
 #[test]
 fn the_ai_is_off_unless_asked_and_its_settings_are_checked() {
+    use nm_engine::config::{AiAccess, AiLevel, AiProvider, AiRoute};
     let d = settings("").unwrap().config.ai;
     assert!(!d.enabled, "nothing goes to an AI provider unless the user says so");
-    assert_eq!(d.provider, config::AiProviderKind::ClaudeCode);
-    assert_eq!(d.model, "claude-sonnet-5-5");
-    assert_eq!(d.claude_path, None);
+    assert_eq!(d.provider, AiProvider::Claude);
+    assert_eq!(d.route(), AiRoute::ClaudeCode, "Claude by the subscription, as before the other providers");
+    assert_eq!(d.model(AiLevel::Default), Some("claude-sonnet-5-5"));
+    assert_eq!(d.model(AiLevel::Fast), Some("claude-haiku-5-5"));
+    assert_eq!(d.model(AiLevel::High), Some("claude-opus-5-5"));
+    assert_eq!(d.active().path, None);
     assert_eq!((d.timeout_secs, d.max_parallel, d.batch_size, d.max_folder_items, d.history_days), (120, 2, 20, 500, 30));
 
     let a = settings(
-        "[ai]\nenabled = true\nprovider = \"anthropic-api\"\nmodel = \"claude-haiku-5-5\"\n\
-         claude_path = \"~/bin/claude\"\ntimeout_secs = 30\nmax_parallel = 1\nbatch_size = 5\n\
-         max_folder_items = 100\nhistory_days = 7\n",
+        "[ai]\nenabled = true\nprovider = \"claude\"\ntimeout_secs = 30\nmax_parallel = 1\nbatch_size = 5\n\
+         max_folder_items = 100\nhistory_days = 7\n\
+         [ai.claude]\naccess = \"api\"\npath = \"~/bin/claude\"\nmodels = { fast = \"claude-haiku-5-5\", default = \"claude-opus-5-5\" }\n",
     )
-    .unwrap()
-    .config
-    .ai;
+    .unwrap();
+    assert!(a.warnings.is_empty(), "{:?}", a.warnings);
+    let a = a.config.ai;
     assert!(a.enabled);
-    assert_eq!(a.provider, config::AiProviderKind::AnthropicApi);
-    assert_eq!(a.model, "claude-haiku-5-5");
-    assert!(a.claude_path.as_ref().unwrap().is_absolute() && a.claude_path.unwrap().ends_with("bin/claude"));
+    assert_eq!(a.route(), AiRoute::AnthropicApi);
+    assert_eq!(a.model(AiLevel::Default), Some("claude-opus-5-5"));
+    let path = a.active().path.clone().unwrap();
+    assert!(path.is_absolute() && path.ends_with("bin/claude"));
     assert_eq!((a.timeout_secs, a.max_parallel, a.batch_size, a.max_folder_items, a.history_days), (30, 1, 5, 100, 7));
 
     for (text, key) in [
-        ("provider = \"openai\"", "ai.provider"),
-        ("model = \"claude sonnet\"", "ai.model"),
-        ("model = \"\"", "ai.model"),
-        ("claude_path = \"bin/claude\"", "ai.claude_path"),
+        ("provider = \"chatgpt\"", "ai.provider"),
         ("timeout_secs = 4", "ai.timeout_secs"),
         ("timeout_secs = 601", "ai.timeout_secs"),
         ("max_parallel = 0", "ai.max_parallel"),
@@ -788,14 +884,135 @@ fn the_ai_is_off_unless_asked_and_its_settings_are_checked() {
         ("max_folder_items = 5001", "ai.max_folder_items"),
         ("history_days = 0", "ai.history_days"),
         ("enabled = \"yes\"", "ai.enabled"),
+        ("model = \"claude sonnet\"", "ai.model"),
+        ("model = \"\"", "ai.model"),
+        ("claude_path = \"bin/claude\"", "ai.claude_path"),
     ] {
         let p = refused(&format!("[ai]\n{text}\n"));
         assert_eq!(p.key.as_deref(), Some(key), "{text}: {p:?}");
         assert_eq!(p.line, Some(2), "{text}: {p:?}");
     }
+    for (table, text, key) in [
+        ("claude", "access = \"web\"", "ai.claude.access"),
+        ("mistral", "access = \"cli\"", "ai.mistral.access"),
+        ("claude", "path = \"bin/claude\"", "ai.claude.path"),
+        ("claude", "models = { default = \"claude sonnet\" }", "ai.claude.models.default"),
+        ("ollama", "url = \"localhost:11434\"", "ai.ollama.url"),
+        ("ollama", "url = \"ftp://nas.example\"", "ai.ollama.url"),
+        ("openai-compatible", "url = \"https://me:secret@llm.example/v1\"", "ai.openai-compatible.url"),
+        ("ollama", "context = 1024", "ai.ollama.context"),
+    ] {
+        let p = refused(&format!("[ai.{table}]\n{text}\n"));
+        assert_eq!(p.key.as_deref(), Some(key), "{text}: {p:?}");
+    }
     // An unknown key is a warning, as everywhere: ai.languages was planned,
-    // then dropped (`ia.md`, section 8).
-    let w = settings("[ai]\nlanguages = [\"en\"]\n").unwrap().warnings;
-    assert_eq!(w.len(), 1);
-    assert_eq!(w[0].key.as_deref(), Some("ai.languages"));
+    // then dropped (`ia.md`, section 8). A key that has no sense for the
+    // provider is one too.
+    let w = settings("[ai]\nlanguages = [\"en\"]\n[ai.claude]\nurl = \"http://localhost\"\n").unwrap().warnings;
+    let keys: Vec<_> = w.iter().map(|w| w.key.as_deref().unwrap_or_default()).collect();
+    assert_eq!(keys, ["ai.claude.url", "ai.languages"]);
+    assert_eq!(settings("[ai.ollama]\n").unwrap().config.ai.of(AiProvider::Ollama).access, None);
+    assert_eq!(settings("[ai.openai]\n").unwrap().config.ai.of(AiProvider::Openai).access, Some(AiAccess::Api));
+}
+
+/// Each provider's table: its route, its address, its models by level
+/// (`ia.md`, section 3).
+#[test]
+fn each_provider_has_its_route_address_and_models() {
+    use nm_engine::config::{AiLevel, AiProvider, AiRoute, OLLAMA_CONTEXT, OLLAMA_URL};
+    let route = |text: &str| settings(text).unwrap().config.ai.route();
+    assert_eq!(route("[ai]\nprovider = \"openai\"\n"), AiRoute::OpenaiApi);
+    assert_eq!(route("[ai]\nprovider = \"openai\"\n[ai.openai]\naccess = \"cli\"\n"), AiRoute::Codex);
+    assert_eq!(route("[ai]\nprovider = \"gemini\"\n"), AiRoute::GeminiApi);
+    assert_eq!(route("[ai]\nprovider = \"gemini\"\n[ai.gemini]\naccess = \"cli\"\n"), AiRoute::Antigravity);
+    assert_eq!(route("[ai]\nprovider = \"mistral\"\n"), AiRoute::MistralApi);
+    assert_eq!(route("[ai]\nprovider = \"ollama\"\n"), AiRoute::Ollama);
+    assert_eq!(route("[ai]\nprovider = \"openai-compatible\"\n"), AiRoute::OpenaiCompatible);
+
+    // Ollama: its address and context by default, and no model, since the
+    // models are what the user installed.
+    let o = settings("[ai]\nprovider = \"ollama\"\n").unwrap().config.ai;
+    assert_eq!(o.active().url.as_deref(), Some(OLLAMA_URL));
+    assert_eq!(o.active().context, Some(OLLAMA_CONTEXT));
+    assert_eq!((o.model(AiLevel::Fast), o.model(AiLevel::Default)), (None, None));
+    // `fast` left out takes the model of `default`.
+    let o = settings("[ai]\nprovider = \"ollama\"\n[ai.ollama]\nurl = \"http://nas.local:11434\"\ncontext = 8192\nmodels = { default = \"qwen3:14b\" }\n")
+        .unwrap()
+        .config
+        .ai;
+    assert_eq!(o.active().url.as_deref(), Some("http://nas.local:11434"));
+    assert_eq!(o.active().context, Some(8192));
+    assert_eq!((o.model(AiLevel::Fast), o.model(AiLevel::Default)), (Some("qwen3:14b"), Some("qwen3:14b")));
+    // `high` left out takes `default` too; written, it is its own.
+    assert_eq!(o.model(AiLevel::High), Some("qwen3:14b"));
+    let h = settings("[ai]\nprovider = \"ollama\"\n[ai.ollama]\nmodels = { default = \"qwen3:14b\", high = \"qwen3:32b\" }\n").unwrap().config.ai;
+    assert_eq!(h.model(AiLevel::High), Some("qwen3:32b"));
+    // The most capable model of each provider by default.
+    let high = |p: &str| settings(&format!("[ai]\nprovider = \"{p}\"\n")).unwrap().config.ai.model(AiLevel::High).map(str::to_string);
+    assert_eq!(high("gemini").as_deref(), Some("gemini-4-neon"));
+    assert_eq!(high("openai").as_deref(), Some("gpt-6.2-astra"));
+    // The models of the other providers are theirs: Claude's are not used
+    // for Mistral.
+    let m = settings("[ai]\nprovider = \"mistral\"\n[ai.claude]\nmodels = { default = \"claude-opus-5-5\" }\n").unwrap().config.ai;
+    assert_eq!(m.model(AiLevel::Default), Some("mistral-large-4-0"));
+    assert_eq!(m.of(AiProvider::Claude).models.default.as_deref(), Some("claude-opus-5-5"));
+    // A compatible server's name and address.
+    let c = settings("[ai.openai-compatible]\nurl = \"http://localhost:1234/v1\"\nname = \"LM Studio\"\n").unwrap().config.ai;
+    let s = c.of(AiProvider::OpenaiCompatible);
+    assert_eq!((s.url.as_deref(), s.name.as_deref()), (Some("http://localhost:1234/v1"), Some("LM Studio")));
+
+    // URL validation: query strings, fragments, malformed IPv6 brackets and
+    // control characters are rejected; full IPv6 loopback is recognized as local.
+    for bad in [
+        "http://localhost:11434?x=1",
+        "http://localhost:11434#frag",
+        "http://[]:11434",
+        "http://[::1:11434",
+        "http://localhost:11434/\x1b",
+    ] {
+        assert!(config::ai_url_problem(bad).is_some(), "{bad} should be refused");
+    }
+    assert!(config::ai_url_is_local("http://[0:0:0:0:0:0:0:1]:11434"));
+    assert!(!config::ai_url_in_clear("http://[0:0:0:0:0:0:0:1]:11434"));
+    assert_eq!(config::ai_url_host("https://LLM.Example:8443/v1").as_deref(), Some("llm.example"));
+    assert_eq!(refused("[ai.ollama]\nmodels = { default = \"qwen3\\u001b\" }\n").key.as_deref(), Some("ai.ollama.models.default"));
+}
+
+/// An API key is never in `config.toml`: one written there refuses the
+/// file, rather than a warning that would leave it in a repository
+/// (`ia.md`, section 3, "Clés et adresses").
+#[test]
+fn an_api_key_in_the_file_refuses_it() {
+    let p = refused("[ai.openai]\nkey = \"sk-example\"\n");
+    assert_eq!(p.key.as_deref(), Some("ai.openai.key"));
+    assert!(p.message.contains("nicemailer ai key set openai"), "{p}");
+}
+
+/// The keys of before December 2026 still work, each with a warning that
+/// gives its new form; a new key written as well wins (`ia.md`, section 13).
+#[test]
+fn the_ai_keys_of_before_are_read_as_their_new_form() {
+    use nm_engine::config::{AiLevel, AiProvider, AiRoute};
+    let p = settings("[ai]\nprovider = \"anthropic-api\"\nmodel = \"claude-opus-5-5\"\nclaude_path = \"/opt/claude\"\n").unwrap();
+    let a = &p.config.ai;
+    assert_eq!(a.provider, AiProvider::Claude);
+    assert_eq!(a.route(), AiRoute::AnthropicApi);
+    assert_eq!(a.model(AiLevel::Default), Some("claude-opus-5-5"));
+    assert_eq!(a.active().path.as_deref(), Some(std::path::Path::new("/opt/claude")));
+    let keys: Vec<_> = p.warnings.iter().map(|w| w.key.as_deref().unwrap_or_default()).collect();
+    assert_eq!(keys, ["ai.provider", "ai.model", "ai.claude_path"]);
+    assert!(p.warnings[0].message.contains("access = \"api\""), "{}", p.warnings[0]);
+    assert_eq!(settings("[ai]\nprovider = \"claude-code\"\n").unwrap().config.ai.route(), AiRoute::ClaudeCode);
+
+    // Both forms: the new one wins, and the warning says the old is ignored.
+    let p = settings(
+        "[ai]\nprovider = \"anthropic-api\"\nmodel = \"claude-opus-5-5\"\nclaude_path = \"/opt/claude\"\n\
+         [ai.claude]\naccess = \"cli\"\npath = \"/usr/local/bin/claude\"\nmodels = { default = \"claude-sonnet-5-5\" }\n",
+    )
+    .unwrap();
+    let a = &p.config.ai;
+    assert_eq!(a.route(), AiRoute::ClaudeCode);
+    assert_eq!(a.model(AiLevel::Default), Some("claude-sonnet-5-5"));
+    assert_eq!(a.active().path.as_deref(), Some(std::path::Path::new("/usr/local/bin/claude")));
+    assert!(p.warnings.iter().filter(|w| w.message.contains("ignored")).count() == 2, "{:?}", p.warnings);
 }

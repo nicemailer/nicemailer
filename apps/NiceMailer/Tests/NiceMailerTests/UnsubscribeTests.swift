@@ -61,10 +61,13 @@ struct UnsubscribeTests {
         commandU()
         #expect(await eventually { opened.urls.last?.absoluteString == "https://x.org/u7" })
         #expect(model.flash == L("Unsubscribe page opened"))
+        // An address: a new mail here, ready to send (never Mail).
         await open(8)
         commandU()
-        #expect(await eventually { opened.urls.last?.absoluteString == "mailto:leave@x.org" })
-        #expect(model.flash == L("Unsubscribe mail opened"))
+        #expect(await eventually { model.composer?.headers.to.map(\.addr).contains("leave@x.org") == true })
+        #expect(await eventually { model.flash == L("Unsubscribe mail ready: send it to unsubscribe") })
+        #expect(!opened.urls.contains { $0.scheme == "mailto" })
+        model.composer = nil
         await open(2)
         commandU()
         #expect(await eventually { opened.urls.last?.absoluteString == "https://x.org/b2" })

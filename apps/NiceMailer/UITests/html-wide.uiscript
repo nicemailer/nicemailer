@@ -1,0 +1,66 @@
+# Wide HTML mail in a theme with `layout.reader_max_width` (clean: 560 px;
+# docs/thread-display.md, "Width of an HTML mail"):
+# - a 640 px newsletter expands centered into unused pane width (no clipping,
+#   no horizontal scrollbar), while `document.body` stays aligned with the title;
+# - narrowing the window below 640 px scales the frame down to fit;
+# - widening again restores the 640 px unscaled frame;
+# - a fluid HTML reply stays inside the 560 px reading column.
+expect theme = clean
+key @
+type fixture
+key ret
+key ;
+key a
+expect selected_subject = Catalogue de saison
+expect body_format = html
+# Wide window: the 640 px newsletter widens past clean's 560 px column,
+# unscaled, with no horizontal overflow and its right edge inside the frame.
+resize 1400x900
+expect html_frame_width = 640
+expect html_frame_scale = 1.00
+expect html_overflow_x = 0
+expect html_right_in_frame = 1
+expect html_end_in_frame = 1
+expect reader_alignment = 0,0
+snap html-wide-expanded
+# Narrow window: the reader pane is narrower than 640 px, so the frame shrinks
+# to fit with zero horizontal overflow and no right-edge clipping.
+resize 760x800
+expect html_frame_width < 600
+expect html_frame_scale < 0.95
+expect html_overflow_x = 0
+expect html_right_in_frame = 1
+expect html_end_in_frame = 1
+snap html-wide-scaled
+# Widening again restores the full 640 px unscaled frame.
+resize 1400x900
+expect html_frame_width = 640
+expect html_frame_scale = 1.00
+expect html_overflow_x = 0
+expect html_right_in_frame = 1
+# A fluid HTML reply (no wide fixed table) stays inside clean's 560 px column.
+key j
+expect selected_subject = Réponse simple en HTML
+expect body_format = html
+expect html_frame_width = 560
+expect html_frame_scale = 1.00
+expect html_overflow_x = 0
+# A 640 px newsletter with the Cerberus/Mailchimp `:host, .nm-body { width: 100% !important;
+# margin: 0 auto !important; }` reset must still expand centered when the pane has room,
+# and shrink cleanly without right-edge clipping when the pane is narrower.
+key j
+expect selected_subject = Lettre de printemps
+expect body_format = html
+expect html_frame_width = 640
+expect html_frame_scale = 1.00
+expect html_overflow_x = 0
+expect html_right_in_frame = 1
+expect html_end_in_frame = 1
+snap html-wide-host-reset-expanded
+resize 760x800
+expect html_frame_width < 600
+expect html_frame_scale < 0.95
+expect html_overflow_x = 0
+expect html_right_in_frame = 1
+expect html_end_in_frame = 1
+snap html-wide-host-reset-scaled

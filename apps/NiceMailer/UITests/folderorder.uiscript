@@ -1,0 +1,23 @@
+# The order of [folder_order] (fixtures/folderorder.config.toml): Todo
+# before Inbox, Everything in a block of its own, the screens with History
+# first and renamed Journal; Todo on f (fixtures/folderorder.keymap.toml).
+expect folder_keys ~ f Todo, i Inbox, e Everything, w Waiting, o Work
+# The menu ; in that order, with its gaps.
+key ;
+expect menu_rows ~ f Todo | i Inbox || e Everything* || w Waiting
+expect menu_rows ~ || h Journal || F Files | c Contacts | T Tags | g Groups
+snap goto-menu
+key esc
+# The folder column too.
+key v
+key 3
+snap folder-column
+# The move menu: the order of the folders, the key of ;.
+key m
+expect menu_rows ~ f Todo | w Waiting | a Archive
+expect menu_rows !~ t Todo
+key esc
+# The History screen under its name of [folder_names].
+key ;
+key h
+expect location = Journal

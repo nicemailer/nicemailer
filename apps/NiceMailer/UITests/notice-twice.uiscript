@@ -1,0 +1,25 @@
+# A bank sends the same notice for each of the user's companies: the two
+# mails differ only by the company's name on the first line. What they
+# share is the mail itself, not a signature: a signature never greets
+# ("Bonjour Jean,"), so nothing is hidden (clean.rs,
+# split_repeated_signature; docs/thread-display.md). Before, only the
+# company's name was left, in the HTML view and in the text view.
+# (fixtures/notice-twice.mbox and .config.toml: clean, in HTML.)
+expect theme = clean
+key @
+type fixture
+key ret
+key ;
+key a
+expect selected_subject ~ SCI LES TILLEULS
+expect body_format = html
+expect html_text ~ Bonjour Jean,
+expect html_text ~ prêt à être téléchargé
+expect html_text ~ Télécharger le relevé
+snap notice-twice-html
+click format:text
+expect body_format = text
+expect reader_text ~ Bonjour Jean,
+expect reader_text ~ prêt à être téléchargé
+expect reader_text !~ ··· signature
+snap notice-twice-text

@@ -126,7 +126,7 @@ impl Keychain {
         match s.search() {
             Ok(items) => Ok(items.first().and_then(SearchResult::simplify_dict)),
             Err(e) if e.code() == NOT_FOUND => Ok(None),
-            Err(e) => Err(describe(e)),
+            Err(e) => Err(describe(proto, e)),
         }
     }
 }
@@ -142,12 +142,18 @@ fn binding_of(attrs: &std::collections::HashMap<String, String>) -> Result<Bindi
 }
 
 /// A message for the user about a failure of the Keychain.
-fn describe(e: Error) -> String {
+fn describe(proto: Proto, e: Error) -> String {
     match e.code() {
-        AUTH_FAILED | INTERACTION_NOT_ALLOWED => "the Keychain refused the password of this account: it is locked, \
-             or the password was saved by another build of the core (sign it with an Apple Development certificate, \
-             see docs/configuration.md, \"Passwords\", then save the password again)"
-            .into(),
+        AUTH_FAILED | INTERACTION_NOT_ALLOWED => match proto {
+            Proto::Ai => "the Keychain refused the API key of this provider: it is locked, \
+                 or the key was saved by another build of the core (sign it with an Apple Development certificate, \
+                 see docs/configuration.md, \"Passwords\", then save the key again)"
+                .into(),
+            Proto::Imap | Proto::Smtp => "the Keychain refused the password of this account: it is locked, \
+                 or the password was saved by another build of the core (sign it with an Apple Development certificate, \
+                 see docs/configuration.md, \"Passwords\", then save the password again)"
+                .into(),
+        },
         _ => format!("Keychain: {e}"),
     }
 }
@@ -157,6 +163,8 @@ fn describe(e: Error) -> String {
 enum Proto {
     Imap,
     Smtp,
+    /// The API key of an AI provider, `ai:<provider>` (`ia.md`, section 3).
+    Ai,
 }
 
 impl Proto {
@@ -164,6 +172,7 @@ impl Proto {
         match self {
             Proto::Imap => "imap",
             Proto::Smtp => "smtp",
+            Proto::Ai => "ai",
         }
     }
 
@@ -171,6 +180,7 @@ impl Proto {
         match self {
             Proto::Imap => "IMAP",
             Proto::Smtp => "SMTP",
+            Proto::Ai => "API key",
         }
     }
 }
@@ -180,7 +190,7 @@ impl Keychain {
         match self.search(proto, key).delete() {
             Ok(()) => Ok(()),
             Err(e) if e.code() == NOT_FOUND => Ok(()),
-            Err(e) => Err(describe(e)),
+            Err(e) => Err(describe(proto, e)),
         }
     }
 
@@ -225,7 +235,7 @@ impl Keychain {
         match self.search(proto, key).delete() {
             Ok(()) => {}
             Err(e) if e.code() == NOT_FOUND => {}
-            Err(e) => return Err(describe(e)),
+            Err(e) => return Err(describe(proto, e)),
         }
         let mut add = ItemAddOptions::new(ItemAddValue::Data { class: ItemClass::generic_password(), data });
         add.set_service(SERVICE)
@@ -239,7 +249,7 @@ impl Keychain {
         match add.add() {
             Ok(()) => Ok(()),
             Err(e) if e.code() == DUPLICATE => Err("the Keychain already has this item and refused to replace it".into()),
-            Err(e) => Err(describe(e)),
+            Err(e) => Err(describe(proto, e)),
         }
     }
 }
@@ -279,5 +289,49 @@ impl Secrets for Keychain {
 
     fn set_oauth(&self, key: &str, credential: &OauthCredential) -> Result<(), String> {
         self.set_oauth(key, credential)
+    }
+
+    /// The hint is in the item's comment (`{"hint": "a1b2"}`), read with
+    /// the attributes only: `ai_status` asks for it each time the Settings
+    /// show, and the key itself is never read for that.
+    fn ai_key_hint(&self, provider: &str) -> Result<Option<String>, String> {
+        let Some(attrs) = self.find(Proto::Ai, provider, false)? else { return Ok(None) };
+        let hint = attrs
+            .get("icmt")
+            .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok())
+            .and_then(|v| v["hint"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        Ok(Some(hint))
+    }
+
+    fn ai_key_host(&self, provider: &str) -> Result<Option<String>, String> {
+        let Some(attrs) = self.find(Proto::Ai, provider, false)? else { return Ok(None) };
+        let Some(comment) = attrs.get("icmt") else { return Ok(None) };
+        let v: serde_json::Value = serde_json::from_str(comment).unwrap_or(serde_json::Value::Null);
+        Ok(v["host"].as_str().map(str::to_string))
+    }
+
+    fn ai_key(&self, provider: &str) -> Result<Option<SecretString>, String> {
+        let Some(attrs) = self.find(Proto::Ai, provider, true)? else { return Ok(None) };
+        let key = attrs.get("v_Data").ok_or("Keychain item without a key: save the key again")?;
+        Ok(Some(SecretString::new(key.clone())))
+    }
+
+    /// A generic password item, not synchronizable: the key stays on this
+    /// Mac, as the IMAP passwords (`ia.md`, section 3, "Clés et adresses").
+    fn set_ai_key(&self, provider: &str, key: &SecretString) -> Result<(), String> {
+        self.set_ai_key_for_host(provider, key, None)
+    }
+
+    fn set_ai_key_for_host(&self, provider: &str, key: &SecretString, host: Option<&str>) -> Result<(), String> {
+        let mut obj = serde_json::json!({ "hint": crate::secrets::ai_key_hint_of(key.expose()) });
+        if let Some(h) = host {
+            obj["host"] = serde_json::json!(h.to_ascii_lowercase());
+        }
+        self.add_item(Proto::Ai, provider, obj.to_string(), CFData::from_buffer(key.expose().as_bytes()))
+    }
+
+    fn remove_ai_key(&self, provider: &str) -> Result<(), String> {
+        self.remove(Proto::Ai, provider)
     }
 }

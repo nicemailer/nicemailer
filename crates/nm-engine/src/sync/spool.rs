@@ -27,6 +27,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use nm_api::Event;
 use nm_proto::imap::{ImapError, MailboxName, SearchKey, Session, StoreOp, UidSet, Uids};
 use nm_store::ChangeSet;
 use nm_store::spool::{Action, ActionKind};
@@ -363,10 +364,22 @@ async fn initial_archive(s: &mut Session, host: &dyn SyncHost, account_id: i64, 
             uids.sort_unstable();
             uids.dedup();
             s.select(&MailboxName::new(&c.from_path), None).await?;
+            // Said from 0, then after each batch: the Inbox stays empty
+            // until the archiving ends, and a large one takes minutes; the
+            // app says what it waits for (`docs/sync.md`, "Progress").
+            // Nothing is said when there is nothing to move.
+            let total = uids.len() as u64;
+            let progress = |done: u64| {
+                if total > 0 {
+                    host.transient(Event::SyncProgress { account_id, folder_id: None, stage: "archiving".into(), done, total });
+                }
+            };
+            progress(0);
             let mut moved = 0u64;
             for chunk in uids.chunks(c.batch_size as usize) {
                 s.uid_move(&Uids::Set(UidSet::from_uids(chunk.iter().copied())), &MailboxName::new(&c.to_path)).await?;
                 moved += chunk.len() as u64;
+                progress(moved);
                 archive_crash_point();
             }
             Ok(moved)

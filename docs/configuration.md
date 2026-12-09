@@ -243,7 +243,7 @@ At start, the files are created if missing, then read before the core accepts cl
  "accounts_path": "/Users/me/.config/nicemailer/accounts.toml", "accounts_exists": true,
  "error": {"file": "config.toml", "line": 12, "key": "sync.poll_interval_secs", "message": "must be between 30 and 86400"},
  "warnings": [{"file": "config.toml", "line": 4, "key": "core.turbo", "message": "unknown key, ignored"}],
- "ui": {"title_bar": "shown", "auto_confirm_calls": false, "text_size": 16, "status_bar_text_size": 18},
+ "ui": {"title_bar": "shown", "auto_confirm_calls": false, "text_size": 16, "status_bar_text_size": 18, "export_directory": "~/Downloads"},
  "mcp": {"message_chars": 8000, "response_chars": 40000},
  "unsubscribe": {"in_banned": false},
  "folder_names": {"inbox": "Inbox", "todo": "Todo", "waiting": "En attente", "…": "…"},
@@ -285,17 +285,22 @@ They are all in `config.toml`; `nicemailer config defaults` prints them all. Ran
 | `ui.auto_confirm_calls` | false | | yes: the app applies it at once; it presses the confirmation macOS shows before a call (`geek-ui.md`, "Calling a number") |
 | `ui.text_size` | 16 | 9 to 32 | yes: the app applies it at once; text size of the window except the status bar, in points (`geek-ui.md`, "Text size") |
 | `ui.status_bar_text_size` | 18 | 9 to 32 | yes: the app applies it at once; text size of the status bar, in points |
+| `ui.export_directory` | `~/Downloads` | an absolute path, or one starting with `~/` (`~` is the home, read at each use) | yes: the app applies it at once; where the saved files are written — the attachments of the Files screen and of the Save menu (`s`), a mail exported as .eml, text, Markdown or PDF (`files-screen.md`, `geek-ui.md`) |
 | `audit.retention_days` | 365 | 1 to 36500 | no |
 | `compose.undo_send_seconds` | 5 | 0 to 30 | yes: the delay before a mail leaves ([sending.md](sending.md)) |
-| `ai.enabled` | false | | not yet: allows mail to be sent to an AI provider, for every account ([ai.md](ai.md)) |
-| `ai.provider` | `claude-code` | `claude-code`, `anthropic-api` | not yet ([ai.md](ai.md), "Providers") |
-| `ai.model` | `claude-sonnet-5-5` | a model id, no space | not yet; a prompt may name its own |
-| `ai.claude_path` | searched | absolute or `~/` | not yet: the `claude` binary ([ai.md](ai.md), "The `claude` binary") |
-| `ai.timeout_secs` | 120 | 5 to 600 | not yet |
-| `ai.max_parallel` | 2 | 1 to 8 | not yet |
-| `ai.batch_size` | 20 | 1 to 100 | not yet: conversations per call when several are processed |
-| `ai.max_folder_items` | 500 | 1 to 5000 | not yet: most conversations sent when a prompt takes the whole folder |
-| `ai.history_days` | 30 | 1 to 3650 | not yet: days before the texts of the run history are purged |
+| `ai.enabled` | false | | allows mail to be sent to the AI provider, for every account ([ai.md](ai.md)); the switch of the AI tab of the Settings |
+| `ai.provider` | `claude` | `claude`, `openai`, `gemini`, `mistral`, `ollama`, `openai-compatible` | the provider in use ([ai.md](ai.md), "Choosing the provider"); the keys of before (`claude-code`, `anthropic-api`) are read with a warning |
+| `ai.<provider>.access` | `cli` for `claude`, `api` for the others | `cli`, `api` (`mistral`: `api` only) | Claude, ChatGPT, Gemini, Mistral: the subscription through the provider's CLI, or an API key |
+| `ai.<provider>.path` | searched | absolute or `~/` | access `cli`: the provider's binary (`ai.claude_path` before, read with a warning) |
+| `ai.<provider>.models.fast`, `.models.default`, `.models.high` | by provider; none for `ollama`, `openai-compatible` | a model id, no space | the model of each level; `fast` and `high` left out take `default` (`ai.model` before, read as `ai.claude.models.default`) |
+| `ai.ollama.url`, `ai.openai-compatible.url` | `http://localhost:11434` for Ollama | `http://` or `https://`, no user or password | the server; `http` to another machine is said |
+| `ai.ollama.context` | 32768 | 2048 to 1048576 | the largest context asked of Ollama, in tokens |
+| `ai.openai-compatible.name` | none | | the name the app shows for the server |
+| `ai.timeout_secs` | 120 | 5 to 600 | yes: timeout of each AI call (probes use at most 15 s) |
+| `ai.max_parallel` | 2 | 1 to 8 | yes: concurrent AI runs allowed by the core |
+| `ai.batch_size` | 20 | 1 to 100 | yes: conversations per call when several are processed |
+| `ai.max_folder_items` | 500 | 1 to 5000 | yes: most conversations sent when a prompt takes the whole folder |
+| `ai.history_days` | 30 | 1 to 3650 | yes: days before the texts of the run history are purged |
 | `mcp.message_chars` | 8000 | 1000 to 100000 | yes: characters of one message when an AI agent reads a conversation ([mcp.md](mcp.md)); read by `nicemailer-mcp` at each call |
 | `mcp.response_chars` | 40000 | 4000 to 200000 | yes: characters of the text of one answer to an AI agent ([mcp.md](mcp.md)) |
 | `unsubscribe.in_banned` | false | | yes, at once: the mails of Banned offer their unsubscribe button, and the core accepts it (`geek-ui.md`, "Unsubscribing"); Junk and Quarantine never do. Unsubscribing from a spammer confirms the address: for those who know the sender is a real list |
@@ -304,7 +309,7 @@ They are all in `config.toml`; `nicemailer config defaults` prints them all. Ran
 
 ### Folder names
 
-`[folder_names]` gives the name the app shows for each folder of the workflow, by role, and for the three virtual folders that gather others (`ui.md`, "Dossiers virtuels"): `work` (Work: Inbox, Todo and Waiting), `all_mail` (All Mail) and `everything` (Everything), whose keys are those of their `goto.` actions. Without it, the folders keep their English names (Inbox, Todo, Waiting…). Each key is a role or a virtual folder, each value a name:
+`[folder_names]` gives the name the app shows for each folder of the workflow, by role, for the three virtual folders that gather others (`ui.md`, "Dossiers virtuels"): `work` (Work: Inbox, Todo and Waiting), `all_mail` (All Mail) and `everything` (Everything), and for the five screens of the menu `;`: `contacts`, `tags`, `groups`, `files` and `history`. The keys are those of their `goto.` actions. Without it, the folders keep their English names (Inbox, Todo, Waiting…) and the screens the names of the app's language. Each key is a role, a virtual folder or a screen, each value a name. Settings > Folders writes this table too:
 
 ```toml
 [folder_names]
@@ -313,12 +318,40 @@ waiting = "En attente"
 all_mail = "Tous les mails"
 ```
 
-- **Display only.** The name replaces the English one wherever the app names a folder: the folder column and the menu `;`, the status bar, the move menu, the messages ("moved to En attente"), "After sending: …", the AI's suggestions, the contacts and History screens, and the sidebar of the classic theme. Everything else keeps the role and the English name: the folders on the server (named when the account was created, `nicemailer account roles`), `list_folders`, the CLI (English only), the keymap (`move.waiting`, whose letter is changed in `keymap.toml`, [keymap.md](keymap.md)), the MCP agent and the AI prompts. The "On the server" panel of the Preferences names the roles in English too, as the folders it creates.
+- **Display only.** The name replaces the English one wherever the app names a folder: the folder column and the menu `;`, the status bar, the move menu, the messages ("moved to En attente"), the line "Filing" of a reply, the AI's suggestions, the contacts and History screens, and the sidebar of the classic theme. Everything else keeps the role and the English name: the folders on the server (named when the account was created, `nicemailer account roles`), `list_folders`, the CLI (English only), the keymap (`move.waiting`, whose letter is changed in `keymap.toml`, [keymap.md](keymap.md)), the MCP agent and the AI prompts. The "On the server" panel of the Preferences names the roles in English too, as the folders it creates.
 - **Each name on its own.** A role the file does not name keeps its English name; a partial table is valid.
-- **Refused, with the whole file:** an empty name, more than 24 characters, a control character (`"\n"`), or a name another folder already has, compared without case (`waiting = "Todo"` clashes with Todo, `archive = "Everything"` with Everything). Two folders with the same name could not be told apart.
+- **A screen's name** replaces its title, its row of the menu `;` and its block of the status bar; the other texts that mention it (the help, "add a tag") keep the words of the app's language. A screen named with its English name (`history = "History"`) shows the name of the app's language, as when it is not named.
+- **Refused, with the whole file:** an empty name, more than 24 characters, a control character (`"\n"`), or a name another folder or screen already has, compared without case (`waiting = "Todo"` clashes with Todo, `archive = "Everything"` with Everything, `history = "Archive"` with Archive). Two rows of `;` with the same name could not be told apart.
 - **A key that is neither a role nor a virtual folder** (`wating`) is an unknown key: a warning, ignored.
 - **The created file** proposes the French names, commented out (`FOLDER_NAMES_PROPOSED` in `config.rs`): removing the `# ` of a line gives that folder its French name. Its comment lists the English defaults.
-- **Applied at once:** `ConfigChanged` announces `folder_names.<role>`, and the app reads the names again with `config_status`, which always gives the 12 roles and the 3 virtual folders (an older core gives none, and the app keeps the English names).
+- **Applied at once:** `ConfigChanged` announces `folder_names.<role>`, and the app reads the names again with `config_status`, which always gives the 12 roles, the 3 virtual folders and the 5 screens (an older core gives none, and the app keeps its own names).
+
+### Folder order
+
+`[folder_order]` gives the order of the folders and of the screens wherever the app lists them: the folder column, the menu `;`, the move menu `m`, the targets of Quarantine (its keys and the buttons of the regular toolbar) and the help. One order for every account and for "all". `"|"` is a gap between two blocks:
+
+```toml
+[folder_order]
+folders = ["inbox", "todo", "waiting", "work", "|", "archive", "newsletter", "paperwork", "quarantine", "|", "sent", "drafts", "all_mail", "|", "deleted", "junk", "banned", "everything"]
+screens = ["contacts", "tags", "groups", "files", "|", "history"]
+```
+
+- `folders` holds the 12 roles and the 3 virtual folders, `screens` the 5 screens: the screens keep a zone of their own, after the folders. The values above are the defaults, the blocks of before.
+- **A folder left out** of a list goes at the end of it, without a warning: a folder a later NiceMailer adds is never lost.
+- **Refused, with the whole file:** an id that is not one of the list (`"wating"`, a screen in `folders`), an id twice, a `"|"` first, last or next to another one, a value that is not a list of strings.
+- **The user's own folders of the server** (without a role) are not in the lists. The app does not show them for now (December 2026); their mail is still in All Mail, Everything and the search.
+- **Settings > Folders** writes this table, by drag and drop. The created file shows the defaults, commented out, each list on one line.
+- **Applied at once:** `ConfigChanged` announces `folder_order.folders` or `folder_order.screens`, and `config_status` gives both lists, completed (an older core gives none, and the app keeps its order).
+
+### Settings > Folders
+
+The Folders tab of the Settings edits the three of them at once: each folder and screen in a row, with its English name, a field for its name, its key by default in `;` and its key chosen; the rows in order, moved by drag and drop or with ↑ ↓, the gaps as rows of their own ("Add a gap below", ⊖ to remove one).
+
+- **By keyboard:** the tab opens with the keyboard in the name of the first row. Tab goes from a row's name to its key, then to the next row's name; Shift-Tab goes back; the gaps are skipped and the list loops. In the key field, the key pressed is taken at once and the field keeps the keyboard; Delete goes back to the default key, Escape leaves the field. The row with the keyboard is the row ↑ ↓ move; a click on a row puts the keyboard in its name.
+
+- **Checked as typed:** a key another row of `;` has (a folder, a screen, or a row the user added to `[menu.goto]`), or a name another row shows (case ignored, or over 24 characters), turns the row red. The check is on what the tab shows, not on the files: nothing is written while a row is red, then everything is sent at once, so two folders swap their keys in two key presses. A key chosen for a target of Quarantine that is also a key of the mail screen is warned of in orange, without blocking ([keymap.md](keymap.md), "Folder keys").
+- **Written by the core:** the tab sends its whole state to `folders_set` ([contract.md](contract.md)), which writes `[folder_names]` and `[folder_order]` here and `[menu.goto]` in `keymap.toml`, line by line: comments and other lines stay, a value back to its default becomes again the commented line of the created file, and a key given to a folder is taken from the line of `[menu.goto]` that had it. Both files are checked before either is written; a refusal is shown under the list.
+- **Applied at once**, without Save or Reset buttons. The tab follows the files changed by hand, and is greyed out, with the reason, while one of them is refused.
 
 The `[mcp]` keys only bound the length of the answers to an AI agent: what an agent may do is never a key of this file, which an agent able to write files could change ([mcp.md](mcp.md), "Rights").
 
@@ -355,11 +388,11 @@ For a closer look, `NICEMAILER_SQL_LOG` in the core's environment logs every SQL
 
 - `crates/nm-engine/tests/config.rs`: the folder names (English by default, a name alone, an unknown role warned about, empty, too long, control characters and clashes refused on their line, the proposed French names valid together); the example of the specification, a password in the file refused, accounts in `config.toml` refused, every problem naming its file, a valid `config.toml` refused with an invalid `accounts.toml`, each file's `version`, `accounts.toml` next to `config.toml`, the created `config.toml` giving the defaults with every key commented out (and valid with any line uncommented), the created `accounts.toml` with no account and a valid example, defaults per security, lines of syntax, type and range errors, duplicate keys, unknown keys (general, account, server), required keys, account keys, `security = "none"`, newer format, overrides, identities in both forms, `~/` paths, passwords hidden, `changed_keys`, and the defaults file parsing back to the defaults with every key present.
 - `crates/nm-engine/src/config_write.rs` (unit tests): missing files created from the templates in a missing directory, nothing created twice, an existing file (empty, invalid) never touched, only the missing one of the two created, a dangling symbolic link left alone, an account added after the comments of the created `accounts.toml`.
-- `crates/nm-engine/tests/engine.rs`: no file; invalid file at start then later (previous settings kept, one `ConfigError`, cleared when fixed, even back to the same text); unreadable file; same text twice; unknown key; reload recorded in `audit_log`; account removed then restored with its data and id; archive account clash; a missing password, then saved; a new IMAP host or user refused until the password is saved again; the login checks the binding again; OAuth2; a worker's error (a refused refresh token) given by `list_accounts` until the accounts are checked again; an edit of either file applied with the right keys; accounts left in `config.toml` refused.
+- `crates/nm-engine/tests/engine.rs`: no file; invalid file at start then later (previous settings kept, one `ConfigError`, cleared when fixed, even back to the same text); unreadable file; same text twice; unknown key; reload recorded in `audit_log`; account removed then restored with its data and id; archive account clash; a missing password, then saved; a new IMAP host or user refused until the password is saved again; the login checks the binding again; OAuth2; a worker's error (a refused refresh token) given by `list_accounts` until the accounts are checked again; a worker's connection error (a server out of reach, a lock) given by `list_accounts` through the checks of the accounts until the worker connects, and dropped with the account made inactive, even reported late; an edit of either file applied with the right keys; accounts left in `config.toml` refused.
 - `crates/nm-daemon/tests/config_rpc.rs`: end to end, the files created at start (equal to the templates, `config_status` reporting both), an existing file kept as it is, problems with their file, reloads of either file.
 - `crates/nm-engine/tests/keychain.rs`, on a throwaway keychain file (never the login keychain, never a dialog): a password saved and read back with its server (UTF-8, spaces); saving again replaces it; the item as Keychain Access shows it; an item saved by another program gives its server but not its password; a locked keychain refuses without a dialog and still gives the server.
 - `crates/nm-engine/tests/watch.rs`: an edit, a save by rename (twice), a file created in a missing directory, the target of a symbolic link, other files ignored, both files watched.
 - `crates/nm-store/tests/accounts.rs`: a new account goes last, a reorder moves the accounts and the folder list (the picker's order), audit lines and announced changes, the same order twice changes nothing, unknown and repeated ids refused, a disabled account keeps its place.
 - `crates/nm-daemon/tests/parallel_rpc.rs`, on the real binary with a slow write: a read sent after a write on the same connection answered first; the writes of a connection answered and applied in their order; `hello`, the refusal before it, and a notification without answer, in the order read.
 - `crates/nm-store/tests/pool.rs`: a read during a write held 2 s returns at once and sees the committed state; one snapshot per read; readers cannot write; a panic gives the connection back; six threads on three connections; wrong schema version.
-- `crates/nm-daemon/tests/config_rpc.rs`, end to end on the real binary: no file; accounts listed, then an invalid file, its fix, an account removed and restored, an archive account placed last then moved first with `set_account_order`, seen through events, `config_status`, `list_accounts`, `list_folders` and `list_history`; an invalid file at start; `set_password` refused to an agent and for an unknown account, then saved in the core's keychain, the account's error cleared, refused again when the file changes server, traced without the password.
+- `crates/nm-daemon/tests/config_rpc.rs`, end to end on the real binary: no file; accounts listed, then an invalid file, its fix, an account removed and restored, an archive account placed last then moved first with `set_account_order`, seen through events, `config_status`, `list_accounts`, `list_folders` and `list_history`; an invalid file at start; `set_password` refused to an agent and for an unknown account, then saved in the core's keychain, the account's error cleared, refused again when the file changes server, traced without the password; a server out of reach announced (`AccountError`) and given by `list_accounts` with the same text, to a client connected later too, and gone once the account is inactive.

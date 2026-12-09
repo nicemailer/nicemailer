@@ -169,3 +169,273 @@ Personne en To ni en Cc.
     );
     assert!(!t[0].show_recipients);
 }
+
+/// A HEY reply (nicemailer://m/22444dae0bd7): the mail it answers is quoted
+/// in a bare `<blockquote>` under `<div>On … wrote:</div>`, that mail's
+/// signature left outside the quote, the older history under it. The text
+/// view hides everything from the attribution down; the HTML gets the
+/// core's marker on the attribution's `<div>` (`html_tail.rs`), so that the
+/// HTML view hides the same.
+const HEY: &str = "From p Thu Jul 23 18:00:00 2026
+From: Tremble <tremble@x.org>
+To: me@x.org
+Subject: La Palme
+Message-ID: <1@x>
+Content-Type: text/plain; charset=utf-8
+
+Coucou Lucille
+Bravo pour cette etape et merci beaucoup.
+
+Tremble
+Architecte
+12 rue des Tilleuls, Lyon 69003
+
+From me Thu Jul 23 19:00:00 2026
+From: me@x.org
+To: tremble@x.org
+Subject: Re: La Palme
+Message-ID: <2@x>
+In-Reply-To: <1@x>
+Content-Type: multipart/alternative; boundary=\"B\"
+
+--B
+Content-Type: text/plain; charset=utf-8
+
+Super bravo Lucille !
+Merci
+
+On July 23, 2026, \"Tremble\" <tremble@x.org> wrote:
+> Coucou Lucille
+> Bravo pour cette etape et merci beaucoup.
+
+Tremble
+Architecte
+12 rue des Tilleuls, Lyon 69003
+
+> Le jeu. 23 juil. 2026 a 16:25, Lucille <p@x.org> a ecrit :
+> > Voici la promesse de vente.
+--B
+Content-Type: text/html; charset=utf-8
+
+<div class=\"trix-content\"><div>Super bravo Lucille !<br>Merci<br><br></div><div>On July 23, 2026, \"Tremble\" &lt;tremble@x.org&gt; wrote:</div><blockquote>Coucou Lucille<br>Bravo pour cette etape et merci beaucoup.</blockquote><div><table><tr><td>Tremble<br>Architecte<br>12 rue des Tilleuls, Lyon 69003</td></tr></table></div><blockquote>Le jeu. 23 juil. 2026 a 16:25, Lucille &lt;p@x.org&gt; a ecrit :<blockquote>Voici la promesse de vente.</blockquote></blockquote></div>
+--B--
+";
+
+#[test]
+fn a_hey_reply_hides_its_history_in_text_and_in_html() {
+    let t = thread_of(HEY);
+    assert_eq!(t.len(), 2);
+    assert_eq!(kinds(&t[1]), vec![("text", false), ("quote_tail", true)]);
+    assert_eq!(t[1].segments[0].text, "Super bravo Lucille !\nMerci");
+    let html = t[1].body_html.as_deref().unwrap();
+    assert!(html.contains("<div data-nm-tail>On July 23, 2026"), "{html}");
+    assert_eq!(html.matches("data-nm-tail").count(), 1);
+    // The first mail has no history: its HTML is left as it is.
+    assert!(t[0].body_html.as_deref().is_none_or(|h| !h.contains("data-nm-tail")));
+}
+
+/// nicemailer://m/58ad3199f83a: Outlook puts the signature (with its
+/// confidentiality notice, one paragraph) where the cursor is, and the
+/// sender typed "Bien à vous," under it, above the history. The signature
+/// and the closing are hidden in the text, and from the signature on in
+/// the HTML.
+const OUTLOOK_CLOSING_UNDER: &str = "From j Mon Oct 26 12:00:00 2026
+From: Jade <h@x.org>
+To: me@x.org
+Subject: RE: le dossier
+Message-ID: <30@x>
+Content-Type: multipart/alternative; boundary=\"O\"
+
+--O
+Content-Type: text/plain; charset=utf-8
+
+Bonjour Monsieur,
+
+Nous restons disponibles pour tout échange.
+
+Iris MONTCLAR
+Associée / Partner
+75008 PARIS
+AVIS : Ce message est strictement confidentiel et destiné exclusivement à l’usage du destinataire.
+
+
+
+Bien à vous,
+
+
+
+De : Paul Martin <me@x.org>
+Envoyé : lundi 26 octobre 2026 10:46
+À : Jade <h@x.org>
+Objet : Re: le dossier
+
+Bonjour,
+--O
+Content-Type: text/html; charset=utf-8
+
+<div><p>Bonjour Monsieur,</p><p>Nous restons disponibles pour tout échange.</p><p>Iris MONTCLAR<br>Associée / Partner<br>75008 PARIS</p><p>AVIS : Ce message est strictement confidentiel et destiné exclusivement à l’usage du destinataire.</p><p>Bien à vous,</p><div><p>De : Paul Martin &lt;me@x.org&gt;<br>Envoyé : lundi 26 octobre 2026 10:46<br>À : Jade &lt;h@x.org&gt;<br>Objet : Re: le dossier</p><p>Bonjour,</p></div></div>
+--O--
+";
+
+#[test]
+fn a_closing_under_an_outlook_signature_is_hidden_with_it() {
+    let t = thread_of(OUTLOOK_CLOSING_UNDER);
+    assert_eq!(kinds(&t[0]), vec![("text", false), ("boilerplate", true), ("quote_tail", true)]);
+    assert_eq!(t[0].segments[0].text, "Bonjour Monsieur,\n\nNous restons disponibles pour tout échange.");
+    let html = t[0].body_html.as_deref().unwrap();
+    assert!(html.contains("<p data-nm-tail>Iris MONTCLAR"), "{html}");
+}
+
+/// An entity followed by a curly quote in the reply's HTML ("&nbsp;» n’est",
+/// the `’` 10 bytes after the `&`): reading the entity once cut that
+/// character, and the whole conversation could not be opened (a thread of
+/// 22 mails, November 2026). It opens, its history hidden as above.
+#[test]
+fn a_reply_with_an_entity_before_a_curly_quote_opens() {
+    let mbox = HEY
+        .replace("Super bravo Lucille !\n", "Le tableau « plan du rez-de-chaussée » n’est pas exact.\n")
+        .replace("<div>Super bravo Lucille !<br>", "<div>Le tableau «&nbsp;plan du rez-de-chaussée&nbsp;» n’est pas exact.<br>");
+    let t = thread_of(&mbox);
+    assert_eq!(t.len(), 2);
+    assert_eq!(t[1].segments[0].text, "Le tableau « plan du rez-de-chaussée » n’est pas exact.\nMerci");
+    assert!(t[1].body_html.as_deref().unwrap().contains("<div data-nm-tail>On July 23, 2026"));
+}
+
+/// nicemailer://m/b00b99e7351c: Tremble writes once in the conversation,
+/// with the signature of all his mails (a logo, his offices). His mail in
+/// another conversation tells it is one: hidden in the text, and marked
+/// in the HTML, where it is a table without any marker.
+const SIGNED: &str = "From p Thu Jul 23 16:00:00 2026
+From: Lucille <p@x.org>
+To: me@x.org, tremble@x.org
+Subject: Promesse
+Message-ID: <10@x>
+Content-Type: text/plain; charset=utf-8
+
+Voici la promesse de vente signee ce matin.
+
+From tremble Thu Jul 23 17:00:00 2026
+From: Tremble <tremble@x.org>
+To: p@x.org
+Cc: me@x.org
+Subject: Re: Promesse
+Message-ID: <11@x>
+In-Reply-To: <10@x>
+Content-Type: multipart/alternative; boundary=\"S\"
+
+--S
+Content-Type: text/plain; charset=utf-8
+
+Coucou Lucille
+Bravo pour cette etape.
+
+
+
+[image: https://www.tremble.example] <https://www.tremble.example>
+
+Tremble
+Architecte
+
+12 rue des Tilleuls, Lyon 69003
+<https://maps.example/82>
+
+Merci de votre confiance.
+--S
+Content-Type: text/html; charset=utf-8
+
+<div>Coucou Lucille<br>Bravo pour cette etape.</div><br><table><tr><td><img alt=\"logo\" src=\"cid:logo\"></td><td><p>Tremble<br>Architecte</p><p><a href=\"https://maps.example/82\">12 rue des Tilleuls, Lyon 69003</a></p><p>Merci de votre confiance.</p></td></tr></table>
+--S--
+
+From tremble Mon Jun  1 10:00:00 2026
+From: Tremble <tremble@x.org>
+To: me@x.org
+Subject: Plans
+Message-ID: <20@x>
+Content-Type: text/plain; charset=utf-8
+
+Voici les plans.
+
+
+
+[image: photo] <https://www.tremble.example/>
+
+Tremble
+Architecte
+
+
+12 rue des Tilleuls, Lyon 69003
+<https://maps.example/82>
+
+Merci de votre confiance.
+";
+
+#[test]
+fn a_signature_known_from_other_conversations_is_hidden_in_text_and_html() {
+    let t = thread_of(SIGNED);
+    assert_eq!(t.len(), 2, "the conversation of the first message only");
+    assert_eq!(kinds(&t[1]), vec![("text", false), ("signature", true)]);
+    assert_eq!(t[1].segments[0].text, "Coucou Lucille\nBravo pour cette etape.");
+    let html = t[1].body_html.as_deref().unwrap();
+    assert!(html.contains("<br><table data-nm-tail>"), "{html}");
+}
+
+/// The same privacy notice sent to two of the user's accounts: the two mails
+/// differ by the address above the greeting and the name in it
+/// (nicemailer://m/74ce274196c4). What follows the greeting is the mail
+/// itself, not a signature: nothing is hidden, in the text and in the HTML.
+const NOTICE_PER_ACCOUNT: &str = "From n Mon Nov 30 08:00:00 2026
+From: Exemple <noreply@exemple.example>
+To: jean@example.org
+Subject: Nouveaux parametres de confidentialite
+Message-ID: <n1@exemple.example>
+Content-Type: multipart/alternative; boundary=\"N\"
+
+--N
+Content-Type: text/plain; charset=utf-8
+
+Logo Exemple
+
+jean@example.org
+
+Bonjour Jean,
+
+Nous mettons a jour nos parametres de confidentialite.
+
+Gerez-les depuis <(https://accounts.example/choose?Email=jean@example.org)>Mon activite.
+
+Cet e-mail vous informe de modifications importantes de votre compte.
+--N
+Content-Type: text/html; charset=utf-8
+
+<div>Logo Exemple</div><div>jean@example.org</div><p>Bonjour Jean,</p><p>Nous mettons a jour nos parametres de confidentialite.</p><p>Gerez-les depuis <a href=\"https://accounts.example/choose?Email=jean@example.org\">Mon activite</a>.</p><p>Cet e-mail vous informe de modifications importantes de votre compte.</p>
+--N--
+
+From n Mon Nov 30 07:59:00 2026
+From: Exemple <noreply@exemple.example>
+To: marie@example.com
+Subject: Nouveaux parametres de confidentialite
+Message-ID: <n2@exemple.example>
+Content-Type: text/plain; charset=utf-8
+
+Logo Exemple
+
+marie@example.com
+
+Bonjour Marie,
+
+Nous mettons a jour nos parametres de confidentialite.
+
+Gerez-les depuis <(https://accounts.example/choose?Email=marie@example.com)>Mon activite.
+
+Cet e-mail vous informe de modifications importantes de votre compte.
+";
+
+#[test]
+fn a_notice_sent_to_two_accounts_is_shown_whole_in_text_and_html() {
+    let t = thread_of(NOTICE_PER_ACCOUNT);
+    assert_eq!(t.len(), 1, "two mails, two conversations");
+    assert_eq!(kinds(&t[0]), vec![("text", false)]);
+    assert!(t[0].segments[0].text.contains("Nous mettons a jour"), "{}", t[0].segments[0].text);
+    let html = t[0].body_html.as_deref().unwrap();
+    assert!(!html.contains("data-nm-tail"), "{html}");
+}

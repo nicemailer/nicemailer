@@ -10,7 +10,7 @@ appearance light
 expect list_layout = stacked
 # Three lines of text: a row much taller than in columns.
 expect row_height > 50
-expect selected_snippet ~ Bonjour Alex
+expect selected_snippet ~ Parfait, merci
 # A quarter of the window (1,400 pt): a narrow list.
 expect row_width < 360
 expect row_width > 300
@@ -18,7 +18,7 @@ snap list-layout-stacked
 # The keys of the list work the same: the next mail, its snippet.
 key j
 expect selected = 1
-expect selected_snippet !~ Bonjour Alex
+expect selected_snippet ~ avancer sur la facture de mars
 # The flag of the selected row, on the first line, inside its fill.
 key I
 expect selected_flagged = true
@@ -29,9 +29,9 @@ key I
 # presentation, after the theme; four blocks, set apart by a gap.
 key v
 expect overlay ~ menu
-expect menu_rows ~ h Text / HTML | i Remote images || 1 One column
-expect menu_rows ~ Three columns || t Theme… | l List: one line or three per mail | s Status bar
-expect menu_rows ~ bottom, top, hidden | r Reset columns width || c Sort by reception date | m Sort by modification date
+expect menu_rows ~ h Text / HTML | i Images: remote, attached images and PDFs || 1 One column
+expect menu_rows ~ Three columns || t Theme… | l List: one line or three per mail | r Reset columns width | ? Show keys || c Sort by reception date | m Sort by modification date
+expect menu_rows !~ Status bar
 snap list-layout-menu
 key l
 expect overlay = none

@@ -7,7 +7,6 @@
     "path": "~/.config/nicemailer/themes",
     "window": {
       "bar_type": "status_bar",
-      "status_bar_position": "top",
       "title_bar": "merged",
       "key_hints": false,
       "block_labels": true,
@@ -161,7 +160,6 @@
     "path": "~/.config/nicemailer/themes",
     "window": {
       "bar_type": "status_bar",
-      "status_bar_position": "top",
       "title_bar": "shown",
       "key_hints": true,
       "block_labels": false,
@@ -315,7 +313,6 @@
     "path": "~/.config/nicemailer/themes",
     "window": {
       "bar_type": "status_bar",
-      "status_bar_position": "top",
       "title_bar": "merged",
       "key_hints": true,
       "block_labels": true,
@@ -469,7 +466,6 @@
     "path": "~/.config/nicemailer/themes",
     "window": {
       "bar_type": "toolbar",
-      "status_bar_position": "top",
       "title_bar": "merged",
       "key_hints": false,
       "block_labels": true,

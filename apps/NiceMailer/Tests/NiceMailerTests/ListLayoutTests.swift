@@ -155,4 +155,68 @@ struct ListLayoutChoiceTests {
         #expect(abs(c.listFraction - 1.0 / 3.0) < 0.001)
         #expect(!c.menuEntries(.view).contains { $0.key == "r" })
     }
+
+    // MARK: Folder column resize (`MailSplit`)
+
+    /// Pure geometry of the three-column split (`MailSplit`): default width,
+    /// bounds, clamping when a window shrinks, and drag clamping.
+    @Test func mailSplitSharesTheWidthWithinTheLimits() {
+        // Inside the limits on a wide window: kept as is.
+        #expect(MailSplit.folderWidth(total: 1400, stored: 190) == 190)
+        #expect(MailSplit.folderWidth(total: 1400, stored: 300) == 300)
+        // Below the minimum or above the maximum: clamped to the bounds.
+        #expect(MailSplit.folderWidth(total: 1400, stored: 40) == MailSplit.folderMinimum)
+        #expect(MailSplit.folderWidth(total: 1400, stored: 900) == MailSplit.folderMaximum)
+        // In a narrower window, the folder column shrinks so the list (220),
+        // reader (260) and both 1-pt separators keep their minimums.
+        #expect(MailSplit.folderWidth(total: 700, stored: 400) == 218)
+        // Even in a tiny window, the minimum wins over a negative bound.
+        #expect(MailSplit.folderWidth(total: 400, stored: 300) == MailSplit.folderMinimum)
+        // Dragging past a limit stores the limit, and zero total falls back.
+        #expect(MailSplit.draggedFolderWidth(to: 280, total: 1400) == 280)
+        #expect(MailSplit.draggedFolderWidth(to: 10, total: 1400) == MailSplit.folderMinimum)
+        #expect(MailSplit.draggedFolderWidth(to: 1200, total: 1400) == MailSplit.folderMaximum)
+        #expect(MailSplit.draggedFolderWidth(to: 600, total: 700) == 218)
+        #expect(MailSplit.draggedFolderWidth(to: 250, total: 0) == MailSplit.defaultFolderWidth)
+        // The list separator accounts for whatever width the folder column has.
+        #expect(abs(MailSplit.draggedListFraction(to: 690, folderWidth: 290, rest: 1000) - 0.4) < 0.001)
+        #expect(MailSplit.draggedListFraction(to: 0, folderWidth: 290, rest: 1000) == 0.15)
+        #expect(MailSplit.draggedListFraction(to: 2000, folderWidth: 290, rest: 1000) == 0.7)
+    }
+
+    /// The folder column width is remembered across launches, and in three
+    /// columns `v` `r` resets it to its default alongside the list column
+    /// without disturbing it when `v` `r` runs in two columns.
+    @Test func folderWidthIsRememberedAndResetByVRInThreeColumns() {
+        let defaults = TestDefaults.make()
+        let c = controller("geek", defaults: defaults)
+        #expect(c.folderWidth == MailSplit.defaultFolderWidth)
+        c.perform(.viewThreeColumns)
+        #expect(c.columns == 3)
+        // Reset the list column first so only the folder column differs.
+        c.perform(.viewResetColumnsWidth)
+        #expect(c.listFraction == 0.5)
+        #expect(!c.menuEntries(.view).contains { $0.key == "r" })
+        // Dragging the folder separator persists the width and brings back `v r`.
+        c.folderWidth = 280
+        #expect(defaults.double(forKey: MailSplit.folderWidthKey) == 280)
+        #expect(c.menuEntries(.view).contains { $0.key == "r" })
+        // A new window finds the remembered width.
+        let again = controller("geek", defaults: defaults)
+        #expect(again.folderWidth == 280)
+        // In two columns the folder column is hidden: a standard list offers no `r`,
+        // and resetting a non-standard list leaves the remembered folder width alone.
+        c.perform(.viewTwoColumns)
+        #expect(!c.menuEntries(.view).contains { $0.key == "r" })
+        c.listFraction = 0.4
+        c.perform(.viewResetColumnsWidth)
+        #expect(c.listFraction == 0.5 && c.folderWidth == 280)
+        // Back in three columns, `v r` puts the folder column back to 190 pt.
+        c.perform(.viewThreeColumns)
+        #expect(c.menuEntries(.view).contains { $0.key == "r" })
+        c.perform(.viewResetColumnsWidth)
+        #expect(c.folderWidth == MailSplit.defaultFolderWidth)
+        #expect(defaults.double(forKey: MailSplit.folderWidthKey) == Double(MailSplit.defaultFolderWidth))
+        #expect(!c.menuEntries(.view).contains { $0.key == "r" })
+    }
 }

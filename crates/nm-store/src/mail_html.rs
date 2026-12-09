@@ -148,8 +148,13 @@ impl Node {
     }
 }
 
+/// Maximum element nesting depth kept when building the DOM tree in [`parse`],
+/// preventing stack overflow on adversarially nested HTML during recursive walks.
+const MAX_DEPTH: usize = 64;
+
 /// Reads cleaned HTML into a tree. The HTML is well formed (ammonia wrote
-/// it), but a stray end tag is skipped rather than trusted.
+/// it), but a stray end tag is skipped rather than trusted, and nesting past
+/// [`MAX_DEPTH`] is flattened into the deepest open element.
 fn parse(html: &str) -> Vec<Node> {
     /// Receives the tokens and builds the tree on a stack of open elements.
     ///
@@ -174,6 +179,11 @@ fn parse(html: &str) -> Vec<Node> {
                 Token::TagToken(tag) => {
                     let name = tag.name.to_string();
                     if tag.kind == TagKind::StartTag {
+                        if stack.len() > MAX_DEPTH {
+                            // Flatten overly deep elements so recursive tree
+                            // walks stay bounded.
+                            return TokenSinkResult::Continue;
+                        }
                         let attrs = tag.attrs.iter().map(|a| (a.name.local.to_string(), a.value.to_string())).collect();
                         stack.push(Node::Element { name: name.clone(), attrs, children: Vec::new() });
                         if name == "br" || tag.self_closing {
@@ -298,7 +308,7 @@ fn formatted(node: &Node) -> bool {
         "span" if node.attr("style").is_some() => true,
         "a" => {
             let text = inline_text(children);
-            !link_is_its_text(node.attr("href").unwrap_or_default(), &text)
+            !link_is_its_text(node.attr("href").unwrap_or_default(), &text) || children.iter().any(formatted)
         }
         _ => children.iter().any(formatted),
     }
@@ -314,14 +324,18 @@ fn link_is_its_text(href: &str, text: &str) -> bool {
 /// The text of inline content, without line structure.
 fn inline_text(nodes: &[Node]) -> String {
     let mut out = String::new();
+    inline_text_into(nodes, &mut out);
+    out
+}
+
+fn inline_text_into(nodes: &[Node], out: &mut String) {
     for n in nodes {
         match n {
             Node::Text(t) => out.push_str(t),
             Node::Element { name, .. } if name == "br" => out.push('\n'),
-            Node::Element { children, .. } => out.push_str(&inline_text(children)),
+            Node::Element { children, .. } => inline_text_into(children, out),
         }
     }
-    out
 }
 
 /// The plain text of the mail (`edition.md`, section 10, "Texte brut tiré
@@ -390,7 +404,7 @@ fn blocks(nodes: &[Node], lines: &mut Vec<String>) {
                         } else {
                             "- ".to_string()
                         };
-                        number += 1;
+                        number = number.saturating_add(1);
                         let mut inner = Vec::new();
                         blocks(content, &mut inner);
                         if inner.is_empty() {

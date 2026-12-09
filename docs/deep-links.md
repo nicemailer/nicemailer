@@ -39,6 +39,10 @@ The calendar files of the AI's "Dates and appointments" (`docs/ai.md`) carry the
 
 The contact cards of the AI's "Contact card" carry it too, in their note: from Contacts, the card leads back to the mail it was made from.
 
+## In the evidence PDF
+
+The PDF saved with `si` (Save, "as PDF with technical information") prints the link in its technical record, between the Message-ID and the date: the document produced as evidence names the mail by its link as well, so that whoever receives the PDF can open that very mail in NiceMailer (`docs/geek-ui.md`, "Saving a mail as PDF").
+
 ## Installing the app for links
 
 macOS gives a URL only to an app bundle that declares its scheme. `make app` (`swift run`) starts a bare executable, which macOS cannot reach, so the links need:
@@ -47,7 +51,7 @@ macOS gives a URL only to an app bundle that declares its scheme. `make app` (`s
 make bundle
 ```
 
-It builds the app in release mode, wraps it in `NiceMailer.app` (its `Info.plist` declares the `nicemailer` scheme, and why the app reads Contacts: `docs/geek-ui.md`, "Senders in the address book"), signs it, installs it in `/Applications` with its core ([app-bundle.md](app-bundle.md)) and registers it with Launch Services. Run it again after pulling new code.
+It builds the app in release mode, wraps it in `NiceMailer.app` (its `Info.plist` declares the `nicemailer` scheme, and `mailto` for the default mail app: [sending.md](sending.md), "The default mail app"; and why the app reads Contacts: `docs/geek-ui.md`, "Senders in the address book"), signs it, installs it in `/Applications` with its core ([app-bundle.md](app-bundle.md)) and registers it with Launch Services. Run it again after pulling new code.
 
 `make open` does the same, then launches the app: once built, it quits the installed app if it runs (a SIGTERM, waiting 5 s at most; it keeps nothing unsaved, the core holds the data), installs the new one and opens it. An app started by `make app` is left alone. With the core in another terminal, the two commands to run the app with links are:
 

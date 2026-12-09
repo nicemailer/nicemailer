@@ -1,0 +1,44 @@
+# Files sent and received (`fichiers.md`, section 3): With… on a person,
+# then Files lists the files received from them and those sent to them,
+# "→" before the recipient of a sent one; Received / Sent keep one way.
+key ;
+key m
+# With…: its first two letters reach it before "with my reply".
+key f
+type wi
+expect picker_first = With…
+key ret
+type Lucas Dubois
+key ret
+expect filters ~ with: Lucas Dubois
+key ;
+key F
+expect screen = files
+expect files_from_to ~ → Lucas Dubois
+expect files_from_to !~ Mutuelle
+expect files_sent > 0
+expect files_received > 0
+snap files-sent-both
+# Sent only.
+key f
+type sent
+expect picker_first = Sent
+key ret
+expect files_direction = sent
+expect files_chips ~ sent
+expect files_received = 0
+expect files_sent > 0
+# Received replaces it.
+key f
+type received
+key ret
+expect files_direction = received
+expect files_sent = 0
+expect files_received > 0
+snap files-sent-received
+# Its chip removed: both ways again.
+click chip:files-direction
+expect files_direction =
+expect files_sent > 0
+key esc
+expect screen = mail

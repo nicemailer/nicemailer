@@ -38,10 +38,12 @@ struct NiceMailerApp: App {
             .frame(minWidth: 700, minHeight: 420)
             // A deep link `nicemailer://m/<id>` (`DeepLink`), clicked in a
             // note: macOS gives it to the app (its bundle declares the
-            // scheme, `make bundle`), which opens the mail.
+            // scheme, `make bundle`), which opens the mail. A `mailto:`
+            // link, when NiceMailer is the default mail app
+            // (`DefaultMailApp`): a new mail (`MailtoLink`).
             .onOpenURL { url in
                 NSApp.activate(ignoringOtherApps: true)
-                model.openDeepLink(url)
+                model.openURL(url)
             }
             // Swift note: by default a `WindowGroup` opens a new window for
             // each URL it receives; this sends every URL to the window
@@ -79,6 +81,11 @@ struct NiceMailerApp: App {
             // "Fenêtres"). Swift note: `replacing:` with an empty body
             // removes the standard items of that group.
             CommandGroup(replacing: .newItem) {}
+            // "About NiceMailer": AppKit's panel, with a link to the
+            // website (`AboutPanel`, `docs/app-bundle.md`, "About").
+            CommandGroup(replacing: .appInfo) {
+                Button(AboutPanel.menuTitle) { AboutPanel.show() }
+            }
             // The updates, the mailbox and the AI agents, in the app's menu,
             // after "About". The core is stopped and started from the CLI
             // (`nicemailer core`, `docs/app-bundle.md`).
@@ -91,6 +98,9 @@ struct NiceMailerApp: App {
                 Button(L("Change Mailbox…")) {
                     if let url = MailboxChooser.choose() { Task { await model.changeMailbox(to: url) } }
                 }
+                // The app `mailto:` links open (`DefaultMailApp`): macOS
+                // asks the user to confirm.
+                Button(L("Make NiceMailer the Default Mail App…")) { Task { await model.makeDefaultMailApp() } }
                 // AI agents reading the mailbox through `nicemailer-mcp`
                 // (`AgentSetup`, `docs/mcp.md`); disabled without the
                 // helper (`swift run`).
@@ -121,6 +131,12 @@ struct NiceMailerApp: App {
                 Button(L("Actual Size")) { model.changeTextSize(.reset) }
                     .keyboardShortcut(model.keymap.shortcut(.textReset))
             }
+            // Replaces macOS's default Help Viewer item (no Apple Help Book)
+            // with the online documentation in the user's default browser
+            // (`OnlineHelp`: French for French interfaces, English otherwise).
+            CommandGroup(replacing: .help) {
+                Button(L("NiceMailer Help")) { OnlineHelp.openDocumentation() }
+            }
         }
         // The Preferences (`PreferencesView`): SwiftUI adds "Settings…"
         // (⌘,) to the app menu, named as the system names it ("Réglages…"
@@ -131,6 +147,9 @@ struct NiceMailerApp: App {
                 PreferencesView().environment(model)
             }
         }
+        // The window takes the bounds of its content: a width fixed, a
+        // height from 540 points up (`PreferencesView`).
+        .windowResizability(.contentSize)
     }
 }
 

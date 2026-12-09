@@ -1,6 +1,6 @@
 //! AI assistance for NiceMailer (`specifications/ia.md`).
 //!
-//! What is here so far, phase 1 of the roadmap (`ia.md`, section 14):
+//! Modules (`ia.md`):
 //!
 //! - [`provider`]: the request, outcome and errors shared by every provider;
 //! - [`claude_code`]: the user's local `claude` binary, with the safety
@@ -14,23 +14,33 @@
 //! - [`diff`]: the word-level differences shown before a replacement;
 //! - [`ics`]: the calendar file of an appointment a mail mentions;
 //! - [`vcard`]: the contact card of the sender of a mail;
-//! - [`message`]: the user message sent to the model (the segments of the
-//!   draft so far).
+//! - [`message`]: the user message sent to the model (drafts, mails, threads,
+//!   batches and attachments).
 //!
-//! The API-key provider and the other inputs of a mail come next.
+//! - [`anthropic`]: Claude through the Messages API, with an API key;
+//!   [`chat_completions`]: OpenAI, Mistral and the servers that speak
+//!   OpenAI's format; [`gemini`]: Gemini through Google's API; [`ollama`]: a
+//!   model run by Ollama. All on [`api`], what the providers reached over
+//!   HTTP share.
 
 pub mod answer;
+pub mod anthropic;
+pub(crate) mod api;
+pub mod chat_completions;
 pub mod catalog;
 pub mod claude_code;
 pub mod diff;
 pub mod fake;
+pub mod gemini;
 pub mod ics;
 pub mod message;
+pub mod ollama;
 pub mod prompt;
 pub mod provider;
 pub mod stream;
 pub mod vcard;
 
+pub use api::{ApiKey, ModelInfo};
 pub use provider::{AiError, AiOutcome, AiRequest, Usage};
 
 /// The provider in use, chosen by `ai.provider`.
@@ -42,6 +52,11 @@ pub use provider::{AiError, AiOutcome, AiRequest, Usage};
 #[derive(Debug, Clone)]
 pub enum Provider {
     ClaudeCode(claude_code::ClaudeCode),
+    AnthropicApi(anthropic::AnthropicApi),
+    /// `openai-api`, `mistral-api`, `openai-compatible`.
+    ChatCompletions(chat_completions::ChatCompletions),
+    GeminiApi(gemini::GeminiApi),
+    Ollama(ollama::Ollama),
     Fake(fake::Fake),
 }
 
@@ -50,6 +65,14 @@ impl Provider {
     pub fn name(&self) -> &'static str {
         match self {
             Provider::ClaudeCode(_) => "claude-code",
+            Provider::AnthropicApi(_) => "anthropic-api",
+            Provider::ChatCompletions(c) => match c.flavor {
+                chat_completions::Flavor::OpenAi => "openai-api",
+                chat_completions::Flavor::Mistral => "mistral-api",
+                chat_completions::Flavor::Compatible => "openai-compatible",
+            },
+            Provider::GeminiApi(_) => "gemini-api",
+            Provider::Ollama(_) => "ollama",
             Provider::Fake(_) => "fake",
         }
     }
@@ -63,6 +86,10 @@ impl Provider {
     ) -> Result<AiOutcome, AiError> {
         match self {
             Provider::ClaudeCode(p) => p.run(req, on_delta).await,
+            Provider::AnthropicApi(p) => p.run(req, on_delta).await,
+            Provider::ChatCompletions(p) => p.run(req, on_delta).await,
+            Provider::GeminiApi(p) => p.run(req, on_delta).await,
+            Provider::Ollama(p) => p.run(req, on_delta).await,
             Provider::Fake(p) => p.run(req, on_delta).await,
         }
     }

@@ -27,6 +27,7 @@
     "goto.contacts",
     "goto.tags",
     "goto.groups",
+    "goto.files",
     "goto.history",
     "list.down",
     "list.up",
@@ -44,7 +45,8 @@
     "reader.toggle_all",
     "reader.skip_quoted",
     "picker.links",
-    "sender.card_or_copy",
+    "sender.card",
+    "sender.copy",
     "sender.mails",
     "mail.archive",
     "menu.move",
@@ -54,6 +56,7 @@
     "mail.toggle_flag",
     "picker.tag",
     "picker.group",
+    "mail.rename",
     "menu.save",
     "mail.unsubscribe",
     "compose.reply_all",
@@ -94,8 +97,8 @@
     "view.sort_modified",
     "view.toggle_html",
     "view.toggle_remote_images",
-    "view.cycle_status_bar",
     "view.reset_columns_width",
+    "view.toggle_key_hints",
     "view.toggle_list_layout",
     "view.choose_theme",
     "screen.down",
@@ -105,6 +108,20 @@
     "screen.half_page_up",
     "history.toggle_read",
     "history.filter_source",
+    "files.save",
+    "files.save_open",
+    "files.open_mail",
+    "files.preview",
+    "files.filter_name",
+    "files.mark_down",
+    "files.mark_up",
+    "files.sort_date",
+    "files.sort_name",
+    "files.sort_sender",
+    "files.sort_size",
+    "files.sort_kind",
+    "files.save_all",
+    "files.save_zip",
     "contacts.filter",
     "contacts.decide_address",
     "contacts.decide_domain",
@@ -147,6 +164,7 @@
     "compose.toggle_plain",
     "compose.attach",
     "compose.from",
+    "compose.filing",
     "compose.bcc",
     "compose.next_field",
     "compose.previous_field",
@@ -228,6 +246,10 @@
         "key": "cmd-alt-f"
       },
       {
+        "action": "compose.filing",
+        "key": "cmd-alt-r"
+      },
+      {
         "action": "compose.bcc",
         "key": "cmd-alt-b"
       },
@@ -296,6 +318,56 @@
       {
         "action": "app.reload",
         "key": "cmd-r"
+      }
+    ],
+    "files": [
+      {
+        "action": "files.save",
+        "key": "enter"
+      },
+      {
+        "action": "files.save_open",
+        "key": "cmd-enter"
+      },
+      {
+        "action": "files.open_mail",
+        "key": "o"
+      },
+      {
+        "action": "files.preview",
+        "key": "space"
+      },
+      {
+        "action": "files.filter_name",
+        "key": "/"
+      },
+      {
+        "action": "picker.attributes",
+        "key": "f"
+      },
+      {
+        "action": "files.mark_down",
+        "key": "J"
+      },
+      {
+        "action": "files.mark_down",
+        "key": "shift-down"
+      },
+      {
+        "action": "files.mark_up",
+        "key": "K"
+      },
+      {
+        "action": "files.mark_up",
+        "key": "shift-up"
+      },
+      {
+        "action": "menu.view",
+        "key": "v"
+      },
+      {
+        "action": "menu.save",
+        "key": "s"
       }
     ],
     "groups": [
@@ -462,12 +534,20 @@
         "key": "h"
       },
       {
+        "action": "view.toggle_remote_images",
+        "key": "i"
+      },
+      {
         "action": "picker.links",
         "key": "l"
       },
       {
-        "action": "sender.card_or_copy",
+        "action": "sender.card",
         "key": "ctrl-c"
+      },
+      {
+        "action": "sender.copy",
+        "key": "ctrl-y"
       },
       {
         "action": "sender.mails",
@@ -508,6 +588,10 @@
       {
         "action": "picker.group",
         "key": "g"
+      },
+      {
+        "action": "mail.rename",
+        "key": "ctrl-r"
       },
       {
         "action": "menu.save",
@@ -818,6 +902,10 @@
           "key": "g"
         },
         {
+          "action": "goto.files",
+          "key": "F"
+        },
+        {
           "action": "goto.history",
           "key": "h"
         }
@@ -874,6 +962,14 @@
         {
           "action": "save.pdf_evidence_open",
           "key": "I"
+        },
+        {
+          "action": "files.save_all",
+          "key": "f"
+        },
+        {
+          "action": "files.save_zip",
+          "key": "z"
         }
       ],
       "name": "save"
@@ -910,12 +1006,12 @@
           "key": "l"
         },
         {
-          "action": "view.cycle_status_bar",
-          "key": "s"
-        },
-        {
           "action": "view.reset_columns_width",
           "key": "r"
+        },
+        {
+          "action": "view.toggle_key_hints",
+          "key": "?"
         },
         {
           "action": "view.sort_received",
@@ -924,6 +1020,26 @@
         {
           "action": "view.sort_modified",
           "key": "m"
+        },
+        {
+          "action": "files.sort_date",
+          "key": "d"
+        },
+        {
+          "action": "files.sort_name",
+          "key": "n"
+        },
+        {
+          "action": "files.sort_sender",
+          "key": "e"
+        },
+        {
+          "action": "files.sort_size",
+          "key": "z"
+        },
+        {
+          "action": "files.sort_kind",
+          "key": "k"
         }
       ],
       "name": "view"

@@ -65,17 +65,18 @@ use anyhow::Context;
 use clap::Parser;
 use nm_api::reason;
 use nm_api::{
-    AttachmentFileView, CommandResult, DEFAULT_LIMIT, Event, ExportMessageParams, ExportResult, FolderList, MessageRecordParams, MessageTextParams, MessageTextResult,
+    AttachmentFileView, AttachmentPage, CommandResult, DEFAULT_LIMIT, Event, ExportMessageParams, ExportResult, FolderList, ListAttachmentsParams, MessageRecordParams, MessageTextParams, MessageTextResult,
     GetAttachmentParams, GetThreadParams, LocateMessageParams, UnsubscribeParams, UnsubscribeResult,
     DeleteGroupResult, DeleteNameParams, GroupMemberResult, HelloParams, HelloResult, ImportMboxParams, ImportStatus, Items, ListContactsParams, RenameParams, RenameResult,
     ListHistoryGroupsParams, ListHistoryParams, ListTagsParams, ListThreadsParams, MAX_LIMIT, MoveThreadParams,
     PROTOCOL_VERSION, Page, ProbeAccountParams, ProbeReport, Request, Response, RpcError, SearchParams, SearchResult, SetBodyFormatParams,
     SetGroupMemberParams, SetThreadFlaggedParams, ThreadLabelsParams, SetThreadSeenParams, SubscribeParams, SubscribeResult,
     SetAddressScreeningParams, SetDomainScreeningParams, SetSenderKindParams, TagThreadParams, ThreadView, UndoParams, error_code,
-    method, ConfigStatus, SetAccountOrderParams, SetPasswordParams,
+    method, ConfigStatus, SetAccountOrderParams, SetPasswordParams, ATTACHMENT_PAGE_DEFAULT, ATTACHMENT_PAGE_MAX,
 };
 use nm_core::Source;
 use nm_engine::Engine;
+use nm_store::attachment_list::AttachmentScope;
 use nm_store::pool::ReadPool;
 use nm_store::import::{BATCH_SIZE, ImportOptions, ImportProgress, LOCK_BUDGET, import_mbox};
 use nm_store::attachments::AttachmentFiles;
@@ -481,6 +482,12 @@ async fn run(args: Args, data_dir: &Path) -> anyhow::Result<()> {
         }
     }
     clock.mark("recovery");
+    // The mailbox's addresses, which only `accounts.toml` declares, for the
+    // Last word attributes (`ui.md`, "Dernier mot"): written to the store,
+    // which computes `thread.last_is_mine` again when they changed (an
+    // identity added, the first start after the migration to version 19).
+    // Lock order: store, then engine, as `reload_config`.
+    sync_own_addresses(&core);
     // Kept alive until the end of `main`: dropping it stops the watch. A
     // watch that cannot start is not fatal: the file is then read at the
     // next start only.
@@ -951,6 +958,7 @@ fn runs_in_parallel(method: &str) -> bool {
         method,
         method::LIST_FOLDERS
             | method::LIST_THREADS
+            | method::LIST_ATTACHMENTS
             | method::GET_THREAD
             | method::LOCATE_MESSAGE
             | method::SEARCH
@@ -1618,7 +1626,21 @@ async fn probe_account(core: &Arc<Core>, p: ProbeAccountParams) -> Result<ProbeR
 /// watch (or written by an account command), and emits
 /// what it changed. Runs on the thread of the watch: it may block on the
 /// store while a command or an import batch finishes.
-fn reload_config(core: &Arc<Core>) {
+/// Writes the addresses `accounts.toml` declares to the store
+/// (`Store::set_own_addresses`), at the start and after each reading of the
+/// file (`reload_config`).
+fn sync_own_addresses(core: &Arc<Core>) {
+    let mut store = core.lock_store("own addresses");
+    let declared = drafts::declared_of(&core.engine.lock().unwrap());
+    let start = std::time::Instant::now();
+    match store.set_own_addresses(&declared) {
+        Ok(true) => eprintln!("own addresses: {} declared, last word computed again in {} ms", declared.len(), start.elapsed().as_millis()),
+        Ok(false) => {}
+        Err(e) => eprintln!("own addresses: {e}"),
+    }
+}
+
+pub(crate) fn reload_config(core: &Arc<Core>) {
     // Lock order: store, engine, events. The events are emitted with the
     // store's lock held, like those of the commands, so their order is the
     // order of the writes.
@@ -1637,9 +1659,17 @@ fn reload_config(core: &Arc<Core>) {
             // `ui.theme` may have changed: the theme in effect follows.
             // Lock order: store, engine, themes, events.
             let theme_events = core.themes.lock().unwrap().set_selected(&engine.config().ui.theme);
+            // An AI setting changed: the Preferences read `ai_status` again
+            // (`ia.md`, section 10).
+            let ai_changed = events
+                .iter()
+                .any(|e| matches!(e, Event::ConfigChanged { keys } if keys.iter().any(|k| k.starts_with("ai."))));
             let mut log = core.events.lock().unwrap();
             for e in events.into_iter().chain(theme_events) {
                 log.push(e);
+            }
+            if ai_changed {
+                log.push(Event::AiStatusChanged);
             }
             changed
         }
@@ -1649,6 +1679,14 @@ fn reload_config(core: &Arc<Core>) {
         }
     };
     drop(engine);
+    // An identity added or removed changes which mails are the user's
+    // (`sync_own_addresses`), the store's lock still held.
+    if changed {
+        let declared = drafts::declared_of(&core.engine.lock().unwrap());
+        if let Err(e) = store.set_own_addresses(&declared) {
+            eprintln!("own addresses: {e}");
+        }
+    }
     // The workers follow the accounts of the file (`sync.rs`); a file
     // changed may also fix what stopped one (a user name). Not while an
     // update is prepared, which stopped them: they start again when it is
@@ -1730,6 +1768,42 @@ async fn config_set_compose_format(
     .map_err(RpcError::internal)?
     .map_err(|e| RpcError::new(error_code::INVALID_PARAMS, nm_api::reason::CONFIG_NOT_WRITTEN.with("detail", e)))?;
     Ok(drafts::compose_formats(core))
+}
+
+/// `folders_set`: Settings > Folders (`configuration.md`, "Folder names").
+/// Both files are computed first, from what they say now, so that a
+/// refusal of either changes neither; then each is written, only when it
+/// changes, and applied at once, as `config_set_theme` does.
+async fn folders_set(core: &Arc<Core>, p: nm_api::FoldersSetParams) -> Result<nm_api::FoldersSetResult, RpcError> {
+    use nm_engine::{config_write, folder_settings};
+    let config_path = core.engine.lock().unwrap().path().to_path_buf();
+    let keymap_path = core.keymap.lock().unwrap().path().to_path_buf();
+    let settings = folder_settings::FolderSettings { names: p.names, keys: p.keys, folders: p.folders, screens: p.screens };
+    let core2 = core.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<nm_api::FoldersSetResult, String> {
+        let read = |path: &std::path::Path| match std::fs::read_to_string(path) {
+            Ok(t) => Ok(t),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        };
+        // A dry run of both: the errors before anything is written.
+        let config_before = read(&config_path)?;
+        let keymap_before = read(&keymap_path)?;
+        let config_changes = folder_settings::apply_config(&config_before, &settings)? != config_before;
+        let keymap_changes = folder_settings::apply_keymap(&keymap_before, &settings)? != keymap_before;
+        if config_changes {
+            config_write::update(&config_path, |t| folder_settings::apply_config(t, &settings))?;
+            reload_config(&core2);
+        }
+        if keymap_changes {
+            config_write::update(&keymap_path, |t| folder_settings::apply_keymap(t, &settings))?;
+            reload_keymap(&core2);
+        }
+        Ok(nm_api::FoldersSetResult { config_written: config_changes, keymap_written: keymap_changes })
+    })
+    .await
+    .map_err(RpcError::internal)?;
+    result.map_err(|e| RpcError::new(error_code::INVALID_PARAMS, nm_api::reason::FOLDERS_NOT_WRITTEN.with("detail", e)))
 }
 
 /// Reads the directory of the themes again after a change seen by its
@@ -1833,6 +1907,12 @@ fn threads_param(one: Option<i64>, several: Option<Vec<i64>>) -> Result<Vec<i64>
 /// allowed range.
 fn limit(l: Option<u32>) -> u32 {
     l.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)
+}
+
+/// Page size of `list_attachments`: 200 by default, 500 at most
+/// (`fichiers.md`, section 9).
+fn attachment_limit(l: Option<u32>) -> u32 {
+    l.unwrap_or(ATTACHMENT_PAGE_DEFAULT).clamp(1, ATTACHMENT_PAGE_MAX)
 }
 
 /// The requests of the connection itself, answered at once, in the order
@@ -1978,6 +2058,47 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             .await?;
             to_value(Page { items, next_cursor, as_of })
         }
+        method::LIST_ATTACHMENTS => {
+            let p: ListAttachmentsParams = params(req.params)?;
+            let as_of = as_of();
+            // The same scope as `list_threads`: exactly one of the three
+            // exclusive parameters (`fichiers.md`, section 9).
+            let scope = match (p.folder_id, p.folder_ids, p.everything) {
+                (Some(f), None, None) => AttachmentScope::Folders(vec![f]),
+                (None, Some(fs), None) if !fs.is_empty() => AttachmentScope::Folders(fs),
+                (None, None, Some(e)) if e.all_mail && e.work => {
+                    return Err(RpcError::invalid("all_mail or work, not both"));
+                }
+                (None, None, Some(e)) if e.all_mail => AttachmentScope::AllMail(e.account_id),
+                (None, None, Some(e)) if e.work => AttachmentScope::Work(e.account_id),
+                (None, None, Some(e)) => AttachmentScope::Everything(e.account_id),
+                _ => {
+                    return Err(RpcError::invalid("one of folder_id, folder_ids, everything expected"));
+                }
+            };
+            // The addresses of the mailbox, which only `accounts.toml`
+            // holds: they decide which files the user sent (`fichiers.md`,
+            // section 3), as they decide the recipients `get_thread` shows.
+            let own = drafts::declared_addresses(core);
+            let (items, next_cursor, hidden_small_images) = with_reader(core, move |s| {
+                s.list_attachments(
+                    &scope,
+                    &p.filter,
+                    p.name.as_deref(),
+                    &p.kinds,
+                    &p.not_kinds,
+                    p.small_images,
+                    p.direction,
+                    p.sort,
+                    p.ascending,
+                    p.cursor.as_deref(),
+                    attachment_limit(p.limit),
+                    &own,
+                )
+            })
+            .await?;
+            to_value(AttachmentPage { items, next_cursor, hidden_small_images, as_of })
+        }
         method::GET_THREAD => {
             let p: GetThreadParams = params(req.params)?;
             let as_of = as_of();
@@ -1986,8 +2107,15 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             // holds: the store shows the recipients of the mails they
             // sent (`present_thread`, `docs/thread-display.md`).
             let own = drafts::declared_addresses(core);
-            let ((subject, messages), labels, missing) = with_reader(core, move |s| {
-                Ok((s.get_thread(thread_id, &own)?, s.thread_labels(thread_id, &own)?, s.thread_bodies_missing(thread_id)?))
+            let ((subject, messages), labels, missing, custom_subject, related) = with_reader(core, move |s| {
+                Ok((
+                    s.get_thread(thread_id, &own)?,
+                    s.thread_labels(thread_id, &own)?,
+                    s.thread_bodies_missing(thread_id)?,
+                    s.thread_title(thread_id)?,
+                    // The same exchange in another account (`related.rs`).
+                    s.related_threads(thread_id)?,
+                ))
             })
             .await?;
             // Bodies not downloaded yet: the user is waiting for them.
@@ -1995,10 +2123,12 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             to_value(ThreadView {
                 id: p.thread_id,
                 subject,
+                custom_subject,
                 messages,
                 tags: labels.tags,
                 correspondent: labels.correspondent,
                 correspondent_groups: labels.groups,
+                related,
                 as_of,
             })
         }
@@ -2079,6 +2209,13 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             let p: SetSenderKindParams = params(req.params)?;
             workflow(core, move |s| s.set_sender_kind(p.address_id, p.kind, source)).await
         }
+        method::RENAME_THREAD => {
+            // The private title of a thread (`ui.md`, "Titre privé d'une
+            // conversation"): a local write, no spool action, nothing for
+            // the server; `workflow` sends its events and its undo token.
+            let p: nm_api::RenameThreadParams = params(req.params)?;
+            workflow(core, move |s| s.rename_thread(p.thread_id, p.title.as_deref(), source)).await
+        }
         method::UNDO => {
             let p: UndoParams = params(req.params)?;
             workflow(core, move |s| s.undo(&p.token, source)).await
@@ -2116,9 +2253,11 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
         }
         method::EXPORT_MESSAGE => {
             let p: ExportMessageParams = params(req.params)?;
+            // Without `dir`, the configured `ui.export_directory` (~/Downloads
+            // by default), not a hardcoded HOME/Downloads.
             let dir = match p.dir {
                 Some(d) => PathBuf::from(d),
-                None => std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("Downloads"),
+                None => nm_engine::config::expand_tilde(&core.engine.lock().unwrap().config().ui.export_directory),
             };
             if !dir.is_absolute() {
                 return Err(RpcError::new(error_code::INVALID_PARAMS, reason::PATH_NOT_ABSOLUTE.with("path", dir.display().to_string())));
@@ -2168,7 +2307,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                 // machine, the server is taken to have accepted.
                 let fake = std::env::var_os("NICEMAILER_FAKE_NETWORK").is_some();
                 let sent = tokio::task::spawn_blocking(move || {
-                    if fake { Ok(()) } else { nm_proto::unsubscribe::one_click(&url, true) }
+                    if fake { Ok(()) } else { nm_proto::unsubscribe::one_click(&url) }
                 })
                 .await
                 .map_err(|e| RpcError::internal(e))?;
@@ -2355,10 +2494,18 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             let p: nm_api::ActivateAccountParams = params(req.params)?;
             to_value(setup::activate_account(core, p, source).await?)
         }
+        method::ACCEPT_CORRESPONDENTS => {
+            let p: nm_api::AcceptCorrespondentsParams = params(req.params)?;
+            to_value(setup::accept_correspondents(core, p, source).await?)
+        }
         method::RENAME_ACCOUNT => {
             let p: nm_api::RenameAccountParams = params(req.params)?;
             setup::rename_account(core, p, source).await?;
             to_value(CommandResult { changed: 0 })
+        }
+        method::UPDATE_ACCOUNT => {
+            let p: nm_api::UpdateAccountParams = params(req.params)?;
+            to_value(setup::update_account(core, p, source).await?)
         }
         method::REMOVE_ACCOUNT => {
             let p: nm_api::RemoveAccountParams = params(req.params)?;
@@ -2384,6 +2531,10 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
         method::SEND_DRAFT => to_value(drafts::send(core, params(req.params)?, source).await?),
         method::CANCEL_SEND => to_value(drafts::cancel(core, params(req.params)?, source).await?),
         method::AI_STATUS => to_value(ai::status(core, params(req.params)?).await?),
+        method::CONFIG_SET_AI => to_value(ai::config_set_ai(core, params(req.params)?, source).await?),
+        method::SET_AI_KEY => to_value(ai::set_ai_key(core, params(req.params)?, source).await?),
+        method::AI_MODELS => to_value(ai::models(core, params(req.params)?).await?),
+        method::AI_PROMPTS_DIR => to_value(ai::prompts_dir(core, source).await?),
         method::AI_LIST_PROMPTS => to_value(ai::list_prompts(core, params(req.params)?)?),
         method::AI_RUN => to_value(ai::run(core, params(req.params)?, source).await?),
         method::AI_CANCEL => to_value(ai::cancel(core, params(req.params)?).await?),
@@ -2443,6 +2594,10 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             let p: nm_api::ConfigSetComposeFormatParams = params(req.params)?;
             to_value(config_set_compose_format(core, p).await?)
         }
+        method::FOLDERS_SET => {
+            let p: nm_api::FoldersSetParams = params(req.params)?;
+            to_value(folders_set(core, p).await?)
+        }
         method::CONFIG_STATUS => {
             let as_of = as_of();
             let engine = core.engine.lock().unwrap();
@@ -2459,6 +2614,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                     auto_confirm_calls: engine.config().ui.auto_confirm_calls,
                     text_size: Some(engine.config().ui.text_size),
                     status_bar_text_size: Some(engine.config().ui.status_bar_text_size),
+                    export_directory: Some(engine.config().ui.export_directory.clone()),
                 },
                 mcp: nm_api::McpConfig {
                     message_chars: engine.config().mcp.message_chars,
@@ -2466,6 +2622,10 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                 },
                 unsubscribe: nm_api::UnsubscribeConfig { in_banned: engine.config().unsubscribe.in_banned },
                 folder_names: engine.config().folder_names.to_map(),
+                folder_order: Some(nm_api::FolderOrderConfig {
+                    folders: engine.config().folder_order.folders.clone(),
+                    screens: engine.config().folder_order.screens.clone(),
+                }),
                 as_of,
             })
         }

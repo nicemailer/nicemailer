@@ -21,7 +21,7 @@ nicemailer call list_threads '{"everything": {}, "filter": {"contains": "devis"}
 
 ## Text, HTML or images, per sender
 
-`set_body_format {addr, format}` remembers how the mails of an address are displayed: `"text"`, `"html"`, `"images"` (the HTML with its remote images loaded), or `null` for the theme's default. `get_thread` returns, for each message, `body_html` (sanitized), `has_remote_content`, `tracking_pixels` and `from_body_format`, the choice remembered for its sender.
+`set_body_format {addr, format}` remembers how the mails of an address are displayed: `"text"`, `"html"`, `"images"` (the HTML with its remote images loaded), or `null` for the theme's default. `get_thread` returns, for each message, `body_html` (sanitized; the element where the signature or quoted history the text view hides begins carries `data-nm-tail`, `docs/thread-display.md`), `has_remote_content`, `tracking_pixels` and `from_body_format`, the choice remembered for its sender.
 
 The preference is stored in `address.body_format`; `"images"` is `body_format = 'html'` with `address.remote_images = 1` (a new column rather than a new value: SQLite can only change a `CHECK` constraint by rebuilding the table). It is local to the Mac: not synced, not journaled.
 

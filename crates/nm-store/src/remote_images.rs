@@ -32,12 +32,30 @@ use html5ever::tokenizer::{BufferQueue, TagKind, Token, TokenSink, TokenSinkResu
 /// The original URL follows, percent-encoded (`decode_source` reverses it).
 pub const SOURCE_PREFIX: &str = "nm-remote://image?u=";
 
+/// Normalizes a URL string according to WHATWG URL preprocessing: strips
+/// leading/trailing C0 controls and spaces (`\x00..=\x20`) and removes ASCII
+/// tabs and newlines (`\t`, `\n`, `\r`) anywhere in the string so embedded
+/// whitespace cannot disguise a remote scheme (`ht\ttps://…`, `/\n/…`).
+fn normalize_url(src: &str) -> String {
+    let trimmed = src.trim_matches(|c: char| c <= '\u{20}');
+    if trimmed.bytes().any(|b| matches!(b, b'\t' | b'\n' | b'\r')) {
+        trimmed.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Whether an image source is remote: loaded from the network.
-/// Protocol-relative sources (`//host/x`) count: a web view resolves them
-/// against `http:` or `https:`.
+/// Protocol-relative sources (`//host/x`, or backslash variants `\\host/x`)
+/// count: a web view resolves them against `http:` or `https:`.
 pub fn is_remote(src: &str) -> bool {
-    let v = src.trim_start().to_ascii_lowercase();
-    v.starts_with("http:") || v.starts_with("https:") || v.starts_with("//")
+    let v = normalize_url(src).to_ascii_lowercase();
+    v.starts_with("http:")
+        || v.starts_with("https:")
+        || v.starts_with("//")
+        || v.starts_with("\\\\")
+        || v.starts_with("/\\")
+        || v.starts_with("\\/")
 }
 
 /// The source a client may load for the remote image `src`: the URL made
@@ -45,8 +63,17 @@ pub fn is_remote(src: &str) -> bool {
 /// `SOURCE_PREFIX`. `http:` is kept as written: the client decides whether
 /// to upgrade it (the app only ever sends HTTPS requests).
 pub fn rewrite_source(src: &str) -> String {
-    let url = src.trim();
-    let url = if url.starts_with("//") { format!("https:{url}") } else { url.to_string() };
+    let url = normalize_url(src);
+    let url = if let Some(rest) = url
+        .strip_prefix("//")
+        .or_else(|| url.strip_prefix("\\\\"))
+        .or_else(|| url.strip_prefix("/\\"))
+        .or_else(|| url.strip_prefix("\\/"))
+    {
+        format!("https://{rest}")
+    } else {
+        url
+    };
     let mut out = String::with_capacity(SOURCE_PREFIX.len() + url.len() * 3 / 2);
     out.push_str(SOURCE_PREFIX);
     for b in url.bytes() {
@@ -138,35 +165,49 @@ pub fn find_pixels(html: &str) -> HashSet<String> {
 /// height of 2 pixels or less (attribute or style), or a style that hides
 /// it (`display: none`, `visibility: hidden`, `opacity: 0`).
 ///
-/// 2 rather than 1: senders also use 2×2 and 0×0 images, and an image that
-/// small has nothing to show. A size in another unit (`width="1%"`,
-/// `1em`) is not read as a pixel: it may be a real image.
+/// The `style` attribute is parsed with `cssparser` (`css::effective_declarations`)
+/// using real CSS cascade precedence (`!important` and last-wins) so comments,
+/// CSS escapes, `! important` spacing, and overrides (`display:none;display:block`)
+/// behave like the browser.
 pub fn is_pixel(width: Option<&str>, height: Option<&str>, style: Option<&str>) -> bool {
     if width.is_some_and(tiny) || height.is_some_and(tiny) {
         return true;
     }
     let Some(style) = style else { return false };
-    style.split(';').any(|declaration| {
-        let Some((name, value)) = declaration.split_once(':') else { return false };
-        let name = name.trim().to_ascii_lowercase();
-        let value = value.to_ascii_lowercase().replace("!important", "");
-        let value = value.trim();
-        match name.as_str() {
-            "display" => value == "none",
-            "visibility" => value == "hidden",
-            "opacity" => value.trim_end_matches('%').parse::<f64>().is_ok_and(|o| o == 0.0),
-            "width" | "height" | "max-width" | "max-height" => tiny(value),
-            _ => false,
-        }
+    crate::css::effective_declarations(style).into_iter().any(|(name, value)| match name.as_str() {
+        "display" => value == "none",
+        "visibility" => value == "hidden",
+        "opacity" => value.trim_end_matches('%').trim().parse::<f64>().is_ok_and(|o| o == 0.0),
+        "width" | "height" | "max-width" | "max-height" => tiny(&value),
+        _ => false,
     })
 }
 
-/// A size of 2 pixels or less: `0`, `1`, `2`, optionally followed by `px`
-/// (`"1"`, `"1px"`, `" 0 "`).
+/// A size of 2 pixels or less: integer `0`/`1`/`2` unitless (`"1"`, `" 0 "`),
+/// a `px` length `<= 2.0` (`"1px"`, `"0.5px"`, `"2PX"`), or an explicit zero
+/// in any CSS length/percentage unit (`"0%"`, `"0em"`, `"0pt"`).
 fn tiny(value: &str) -> bool {
     let v = value.trim().to_ascii_lowercase();
-    let digits = v.trim_end_matches("px").trim_end();
-    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) && digits.parse::<u32>().is_ok_and(|n| n <= 2)
+    if v.is_empty() {
+        return false;
+    }
+    if let Some(num) = v.strip_suffix("px") {
+        let num = num.trim_end();
+        return num.parse::<f64>().is_ok_and(|n| n.is_finite() && (0.0..=2.0).contains(&n));
+    }
+    // Pure integer (e.g. HTML width/height attribute "0", "1", "2").
+    if v.bytes().all(|b| b.is_ascii_digit()) {
+        return v.parse::<u32>().is_ok_and(|n| n <= 2);
+    }
+    // Zero in any CSS length/percentage unit ("0%", "0em", "0.0pt", …).
+    const ZERO_UNITS: [&str; 12] = ["%", "em", "rem", "pt", "pc", "in", "cm", "mm", "ex", "ch", "vw", "vh"];
+    for unit in ZERO_UNITS {
+        if let Some(num) = v.strip_suffix(unit) {
+            let num = num.trim_end();
+            return num.parse::<f64>().is_ok_and(|n| n == 0.0);
+        }
+    }
+    false
 }
 
 #[cfg(test)]

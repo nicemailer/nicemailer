@@ -13,7 +13,8 @@ import SwiftUI
 ///   the user's typing keeps going to their own app;
 /// - its window is transparent and moved off screen;
 /// - it uses its own, emptied preferences domain (`AppDefaults`);
-/// - exports go to `NICEMAILER_EXPORT_DIR`, never to ~/Downloads.
+/// - exports go to the `ui.export_directory` of the scenario's own
+///   `config.toml` (scripts/ui-test.sh), never to ~/Downloads.
 ///
 /// Events are delivered with `NSApp.sendEvent` / `NSWindow.sendEvent`: they
 /// go through the same path as real ones (the key monitor, SwiftUI's
@@ -33,6 +34,17 @@ enum UIScript {
     /// Frames of the clickable rows, in window coordinates (bottom-left
     /// origin), recorded by `.uiTarget(_:)` while the script runs.
     static var frames: [String: CGRect] = [:]
+    /// The fit the status bar or toolbar is drawn in (`BarFit` / `ToolbarFit`):
+    /// `full`, `tight` or `icons`.
+    static var statusFit = ""
+    /// The Regular toolbar element currently hovered by the pointer (`folder`,
+    /// `account`, `attributes`, `v`, `m`, `s`, `ai`, `help`, `target-<role>`,
+    /// `chip-<id>`), or empty when none is hovered.
+    static var hoveredToolbar = ""
+    /// Baseline `toolbar_nav_x` recorded on first check in Regular, so a UI
+    /// script can verify Account, Filter and Show never shift across folders,
+    /// filter chips or status messages without hardcoding font pixel widths.
+    static var baselineToolbarNavX: (revision: Int, value: String)? = nil
     /// What the HTML reader shows (text, font loaded, font family), set
     /// when a page finishes loading.
     static var html: [String: String] = [:]
@@ -48,6 +60,8 @@ enum UIScript {
     static var remoteImagesShown = 0
     /// Embedded images (`cid:`) served to the HTML reader.
     static var inlineImagesShown = 0
+    /// Previews of attachments the reader's page was given (`nm-preview:`).
+    static var previewsShown = 0
     /// Dark Reader in the HTML page (`DarkMode`): `on`, `off` (light
     /// theme), `absent` (not needed); and the requests it asked for.
     static var darkReader = ""
@@ -60,6 +74,12 @@ enum UIScript {
     /// mode nothing is opened, so as not to launch Preview or Word on the
     /// user's screen.
     static var openedFile = ""
+    /// The app `mailto:` links open, as the scenario's stand-in for macOS
+    /// says (`DefaultMailApp`): the Mac's own setting is never read nor
+    /// changed. `defaultmail refuse` makes the next request refused, as by
+    /// the user in macOS's dialog.
+    static var defaultMailApp = "com.apple.mail"
+    static var refusesDefaultMailApp = false
     /// The `tel:` URLs whose call the app would have confirmed
     /// (`CallConfirmation`): in UI script mode no notification is touched
     /// and no call is placed.
@@ -70,7 +90,14 @@ enum UIScript {
     /// the app's probe answers; and the status before it, given back by
     /// `maintenance off` without reconnecting.
     static var scriptedMaintenance: CoreMaintenance?
+    /// The error `get_thread` answers in the scenario (`fail get_thread
+    /// <message>`), nil once `fail off`: a conversation the core cannot
+    /// read, as a bug of the core once made one (`AppModel.threadFailure`).
+    static var failingThread: String?
     static var statusBeforeMaintenance: AppModel.Status?
+    /// The restarts of the core the app asked for in the scenario
+    /// (`refuse`): counted, never made.
+    static var coreRestarts = 0
     /// Lines of the reader's title line, 1 or 2 (`ReaderTitleBar`).
     static var titleLines = 0
     /// The controls of the reader's title line, in the order shown
@@ -98,6 +125,10 @@ enum UIScript {
     /// Measures again where the text reader's links and tiles are, in the
     /// window (`TextReader`): before a click on one of them.
     static var remeasureReader: (() -> Void)?
+    /// Re-queries the HTML reader's layout (`HTMLReader.Coordinator`): used
+    /// after a live window resize or zoom to check frame fitting without
+    /// reloading the page.
+    static var remeasureHTML: (() -> Void)?
 
     private static var started = false
     /// The test window and its model, kept alive while the script runs.
@@ -131,8 +162,9 @@ enum UIScript {
         guard let path, !started else { return }
         started = true
         // Opening a file would launch an app on the user's screen: only
-        // record its name.
+        // record its name. Same for Help > NiceMailer Help (`OnlineHelp`).
         model.openFile = { openedFile = $0.isFileURL ? $0.lastPathComponent : $0.absoluteString }
+        OnlineHelp.open = { openedFile = $0.absoluteString }
         // Confirming a call would drive the user's notifications and call
         // through their iPhone: the URL is opened (recorded, above) and the
         // confirmation only recorded.
@@ -140,6 +172,15 @@ enum UIScript {
             open()
             confirmedCalls.append(url.absoluteString)
             return .confirmed
+        }
+        // Making NiceMailer the default mail app would change the Mac's
+        // setting: a stand-in answers instead (`defaultmail`).
+        DefaultMailApp.available = { true }
+        DefaultMailApp.ownIdentifier = { "eu.nicemailer.NiceMailer" }
+        DefaultMailApp.current = { UIScript.defaultMailApp }
+        DefaultMailApp.set = {
+            if UIScript.refusesDefaultMailApp { throw CocoaError(.userCancelled) }
+            UIScript.defaultMailApp = "eu.nicemailer.NiceMailer"
         }
         // ⇧⌘A would show the open panel: the scenario names the files
         // (`files`), taken from `UITests/fixtures/files`.
@@ -182,6 +223,24 @@ enum UIScript {
         preferencesSetup = setup
     }
 
+    /// The model of the AI tab, once it appeared.
+    static private(set) weak var preferencesAI: AISettings?
+
+    /// Called by `AIPane` when it appears.
+    static func preferencesAIOpened(_ s: AISettings) {
+        guard isActive else { return }
+        preferencesAI = s
+    }
+
+    /// The model of the Folders tab, once it appeared.
+    static private(set) weak var preferencesFolders: FoldersSettings?
+
+    /// Called by `FoldersPane` when it appears.
+    static func preferencesFoldersOpened(_ s: FoldersSettings) {
+        guard isActive else { return }
+        preferencesFolders = s
+    }
+
     /// The organizing of an account only looked at, once asked for.
     static private(set) weak var preferencesActivation: AccountActivation?
 
@@ -189,6 +248,15 @@ enum UIScript {
     static func preferencesActivationOpened(_ a: AccountActivation) {
         guard isActive else { return }
         preferencesActivation = a
+    }
+
+    /// The account settings editor of the selected account, while shown.
+    static private(set) weak var preferencesSettings: AccountSettingsEdit?
+
+    /// Called by the page of an editable account (`accounts.toml`).
+    static func preferencesSettingsShown(_ s: AccountSettingsEdit) {
+        guard isActive else { return }
+        preferencesSettings = s
     }
 
     /// The new password of the account selected, while its page is shown.
@@ -200,6 +268,16 @@ enum UIScript {
         preferencesPassword = p
     }
 
+    /// The correspondents helper of the active account selected, while shown.
+    static private(set) weak var preferencesCorrespondents: AccountCorrespondents?
+
+    /// Called by the page of an active account that offers accepting Sent
+    /// correspondents.
+    static func preferencesCorrespondentsShown(_ c: AccountCorrespondents) {
+        guard isActive else { return }
+        preferencesCorrespondents = c
+    }
+
     /// Opens the Preferences as the app menu's "Settings…" would, on the
     /// script's model, with the creation methods answered by
     /// `UIScriptSetupCore`: no mail server, no DNS, nothing written.
@@ -209,7 +287,9 @@ enum UIScript {
         setupCore = fake
         model.accountsCoreOverride = fake
         let host = NSHostingView(rootView: PreferencesView().environment(model))
-        let w = ScriptWindow(contentRect: NSRect(x: -30_000, y: -32_000, width: 720, height: 540),
+        // Taller than a tab's least height (`PreferencesWindow.minHeight`):
+        // the tabs' bar above it, as in the window of the `Settings` scene.
+        let w = ScriptWindow(contentRect: NSRect(x: -30_000, y: -32_000, width: 720, height: 600),
                              styleMask: [.borderless], backing: .buffered, defer: false)
         w.contentView = host
         w.isReleasedWhenClosed = false
@@ -286,7 +366,28 @@ extension UIScript {
     }
 }
 
+extension UIScript {
+    /// The pop-up menus a scenario can choose in (`select`), by target:
+    /// the titles of their items, and what choosing one does.
+    @MainActor static var pickers: [String: (titles: [String], choose: (Int) -> Void)] = [:]
+}
+
 extension View {
+    /// Declares a pop-up menu to the UI script under `id`, with the titles
+    /// of its items and what choosing one does: the script's `select`
+    /// chooses without opening the menu. Does nothing outside UI script
+    /// mode.
+    @ViewBuilder func uiPicker(_ id: String, titles: [String], choose: @escaping (Int) -> Void) -> some View {
+        if UIScript.isActive {
+            uiTarget(id)
+                .onAppear { UIScript.pickers[id] = (titles, choose) }
+                .onChange(of: titles) { _, new in UIScript.pickers[id] = (new, choose) }
+                .onDisappear { UIScript.pickers[id] = nil }
+        } else {
+            self
+        }
+    }
+
     /// Makes the view clickable by the UI script under `id`. Does nothing
     /// outside UI script mode, so normal use pays no cost.
     @ViewBuilder func uiTarget(_ id: String, barType: String? = nil) -> some View {
@@ -316,6 +417,8 @@ extension View {
 /// | `key K` | one key: a character, or `esc` `ret` `del` `up` `down` `space` `shift-space` `shift-up` `shift-down` `cmd-ret` `shift-cmd-ret`, or `ctrl-X` / `cmd-X` |
 /// | `type TEXT` | each character of TEXT as a key |
 /// | `agents ACTION` | an item of the menu "AI Agents": `claude-desktop`, `claude-code`, `config`, or `repair` (the launch) |
+/// | `url URL` | a URL given by macOS, as a link clicked in another app (`mailto:…`, a deep link) |
+/// | `defaultmail [refuse]` | the menu item "Make NiceMailer the Default Mail App…", accepted or refused |
 /// | `clipboard TEXT` | puts TEXT (`\n` for a line break) on the pasteboard ⌘V reads |
 /// | `click TARGET [cmd] [shift]` | a mouse click on a row |
 /// | `dblclick TARGET` | two clicks |
@@ -327,7 +430,8 @@ extension View {
 /// Targets: `thread:N` (N-th row of the list), `picker:N`,
 /// `screen:N`, `folder:NAME` (folder of the current view), `attachment:N` (N-th attachment tile of the text reader), `reader-link:N` (N-th header or
 /// "···" line of the reader), `reader-book:N` (N-th address book icon of the
-/// text reader).
+/// text reader), `preview:N` (N-th preview of the images mode, in the HTML
+/// reader).
 @MainActor
 private final class Runner {
     let model: AppModel
@@ -424,6 +528,39 @@ private final class Runner {
                 }
                 try? await Task.sleep(for: .milliseconds(300))
             }
+        case "refuse":
+            // `refuse replaced`, `refuse other`: the next connection finds
+            // a core whose signature is refused (`CoreSignature`): ours,
+            // still running the program of a version replaced by hand, or
+            // another program. The app restarts the first once (counted in
+            // `core_restarts`, never made), and shows the error otherwise.
+            // `refuse off`: the status before it comes back.
+            if arg == "off" {
+                if let before = UIScript.statusBeforeMaintenance { model.showStatusForScript(before) }
+                UIScript.statusBeforeMaintenance = nil
+            } else if arg == "replaced" || arg == "other" {
+                if UIScript.statusBeforeMaintenance == nil { UIScript.statusBeforeMaintenance = model.status }
+                let refusal = CoreSignature.Refusal(why: "scripted", programReplaced: arg == "replaced",
+                                                    program: arg == "other" ? "/Applications/Other.app/Contents/MacOS/other" : nil)
+                await model.handleRefusedCore(socket: CoreClient.defaultSocketPath, refusal: refusal, agent: .enabled) {
+                    UIScript.coreRestarts += 1
+                }
+            } else {
+                fail(lineNumber, line, "refuse: replaced, other, or off")
+                return
+            }
+        case "fail":
+            // `fail get_thread <message>`: the next loads of a conversation
+            // fail with this error, until `fail off`. Only `get_thread`:
+            // the core of a scenario reads every conversation it has.
+            let words = arg.split(separator: " ", maxSplits: 1).map(String.init)
+            switch words.first {
+            case "off": UIScript.failingThread = nil
+            case "get_thread": UIScript.failingThread = words.dropFirst().first ?? "internal error"
+            default:
+                fail(lineNumber, line, "fail: get_thread <message>, or off")
+                return
+            }
         case "event":
             // `event SyncProgress {"account_id": 1, …}`: a transient event
             // as the core sends it, handled as the stream would. The core
@@ -436,11 +573,56 @@ private final class Runner {
                 fail(lineNumber, line, "event: a method, then its params as a JSON object")
                 return
             }
-            let ev = CoreClient.Event(method: method, epoch: "", seq: nil, params: object.compactMapValues(JSONValue.init))
+            // Numbered as the core numbers them: the progress of a
+            // synchronization and of an AI run has no number (transient,
+            // `crates/nm-daemon/src/events.rs`); any other event comes next
+            // in order, else the model would take it for a progress and
+            // ignore it (an `AccountError`).
+            let transient: Set<String> = ["SyncProgress", "AiDelta", "AiProgress"]
+            let position = model.nextEventPosition()
+            let ev = CoreClient.Event(method: method, epoch: position.epoch,
+                                      seq: transient.contains(method) ? nil : position.seq,
+                                      params: object.compactMapValues(JSONValue.init))
             // To the waiters of `waitEvent` too (an `OAuthFinished` ends a
             // sign-in in the Preferences), then handled as the stream would.
             (model.core as? CoreClient)?.notifyWaiters(ev)
+            // Kept for the Preferences' `list_accounts`, as the real core
+            // keeps its workers' errors.
+            UIScriptAccountErrors.shared.event(method, object)
             model.handle(ev)
+        case "cli":
+            // The real CLI of the scenario (`NICEMAILER_CLI`) on the
+            // scenario's core, while the app runs: what another client
+            // does meanwhile, such as an account added. A word starting
+            // with `fixtures/` names a file of `UITests/fixtures`. Waits
+            // for the CLI to end; its failure fails the line.
+            guard let cli = DevEnvironment.value("NICEMAILER_CLI") else {
+                fail(lineNumber, line, "no NICEMAILER_CLI")
+                return
+            }
+            let fixtures = URL(fileURLWithPath: UIScript.path ?? "").deletingLastPathComponent().appendingPathComponent("fixtures")
+            let args = arg.split(separator: " ").map { w in
+                w.hasPrefix("fixtures/") ? fixtures.appendingPathComponent(String(w.dropFirst("fixtures/".count))).path : String(w)
+            }
+            // Swift note: `Process` runs another program; waited for on a
+            // queue of its own, through a continuation, so that the main
+            // actor keeps drawing the app meanwhile.
+            let status: Int32 = await withCheckedContinuation { cont in
+                DispatchQueue.global().async {
+                    let p = Process()
+                    p.executableURL = URL(fileURLWithPath: cli)
+                    p.arguments = args
+                    p.standardOutput = FileHandle.nullDevice
+                    do {
+                        try p.run()
+                        p.waitUntilExit()
+                        cont.resume(returning: p.terminationStatus)
+                    } catch {
+                        cont.resume(returning: -1)
+                    }
+                }
+            }
+            if status != 0 { fail(lineNumber, line, "the CLI ended with \(status)") }
         case "mailbox":
             // "Change Mailbox…" with this folder, as the panel would give
             // it: a path relative to the scenario's data directory
@@ -472,11 +654,40 @@ private final class Runner {
             case "repair": await model.repairClaudeDesktop()
             default: fail(lineNumber, line, "unknown agents action")
             }
+        case "url":
+            // `url mailto:…`: a URL given by macOS (`onOpenURL`), as a link
+            // clicked in another app when NiceMailer is the default mail
+            // app; a deep link too.
+            guard let url = URL(string: arg) else {
+                fail(lineNumber, line, "not a URL")
+                return
+            }
+            model.openURL(url)
+        case "defaultmail":
+            // The item "Make NiceMailer the Default Mail App…" of the app's
+            // menu; `defaultmail refuse`: the user says no in macOS's
+            // dialog (`DefaultMailApp`, stood in for).
+            UIScript.refusesDefaultMailApp = arg == "refuse"
+            await model.makeDefaultMailApp()
         case "preferences":
-            // `preferences` opens them, `preferences close` closes them.
+            // `preferences` opens them, `preferences close` closes them,
+            // `preferences ai` opens them on the AI tab (or goes to it).
             if arg == "close" {
                 UIScript.closePreferences()
+            } else if arg == "folders" {
+                model.preferencesTab = .folders
+                UIScript.openPreferences()
+                if !(await waitUntil(seconds: 5, { UIScript.preferencesFolders?.loaded == true })) {
+                    fail(lineNumber, line, "the Preferences did not load the folders")
+                }
+            } else if arg == "ai" {
+                model.preferencesTab = .ai
+                UIScript.openPreferences()
+                if !(await waitUntil(seconds: 5, { UIScript.preferencesAI?.loaded == true })) {
+                    fail(lineNumber, line, "the Preferences did not load the AI settings")
+                }
             } else {
+                model.preferencesTab = .accounts
                 UIScript.openPreferences()
                 if !(await waitUntil(seconds: 5, { UIScript.preferencesList?.loaded == true })) {
                     fail(lineNumber, line, "the Preferences did not load their accounts")
@@ -485,6 +696,32 @@ private final class Runner {
         case "clipboard":
             controller.pasteboard.clearContents()
             controller.pasteboard.setString(arg.replacingOccurrences(of: "\\n", with: "\n"), forType: .string)
+        case "contextmenu":
+            // `contextmenu files:N <entry>`: chooses an entry of the context
+            // menu of a Files row (`filesMenuItems`: save, save-open,
+            // preview, open-mail), as a right click then a click on the
+            // entry would. The real menu is not opened: an `NSMenu` runs a
+            // modal loop of its own, which would stop the script, and would
+            // come to the front.
+            let words = arg.split(separator: " ").map(String.init)
+            let target = words.first?.split(separator: ":").map(String.init) ?? []
+            guard words.count == 2, target.count == 2, target[0] == "files", let i = Int(target[1]),
+                  controller.files.indices.contains(i),
+                  let item = controller.filesMenuItems(controller.files[i]).first(where: { $0.id == words[1] }) else {
+                fail(lineNumber, line, "no such row or entry")
+                return
+            }
+            item.action()
+        case "menuitem":
+            // `menuitem <title>`: invokes an item of `NSApp.mainMenu` by its
+            // exact title (e.g. `menuitem NiceMailer Help`), without opening
+            // the menu visually. Waits for SwiftUI to build the menu bar.
+            var fired = false
+            _ = await waitUntil(seconds: 5) {
+                fired = Self.performMenuItem(titled: arg, in: NSApp.mainMenu)
+                return fired
+            }
+            if !fired { fail(lineNumber, line, "menu item not found: \(arg)") }
         case "hover":
             guard let point = await locate(arg) else {
                 fail(lineNumber, line, "target not found")
@@ -502,12 +739,49 @@ private final class Runner {
             }
             // `right`: near the right edge rather than in the middle, where
             // a row of a settings form has its control (a checkbox).
-            if words.contains("right"), let f = frame(target) { point.x = f.maxX - 10 }
+            // Vertically, at the height of the label's first line: macOS
+            // aligns the switch of a toggle with it, so a label wrapped on
+            // two lines (a narrower window) puts the switch above the
+            // row's middle, where a click in the middle would miss it. The
+            // frames are in AppKit's window coordinates (`record`), whose
+            // origin is the bottom-left corner: the top of the row is
+            // `maxY`. A one-line row is clicked in its middle, as before.
+            if words.contains("right"), let f = frame(target) {
+                point.x = f.maxX - 10
+                point.y = f.maxY - min(f.height / 2, 11)
+            }
             click(at: point, modifiers: mods, count: 1)
             if command == "dblclick" {
                 try? await Task.sleep(for: .milliseconds(50))
                 click(at: point, modifiers: mods, count: 2)
             }
+        case "select":
+            // `select TARGET TEXT`: in the pop-up menu of the target (a
+            // `Picker` marked `uiPicker`), the first item whose title holds
+            // TEXT, chosen through the same code as a click in the menu. The
+            // menu itself is not opened: an `NSMenu` runs a modal loop of its
+            // own, which would stop the script, and SwiftUI fills its items
+            // only then.
+            let words = arg.split(separator: " ", maxSplits: 1).map(String.init)
+            let parts = words.first?.split(separator: ":", maxSplits: 1).map(String.init) ?? []
+            guard words.count == 2, parts.count == 2, let picker = UIScript.pickers["\(parts[0])-\(parts[1])"] else {
+                fail(lineNumber, line, "no pop-up menu of that name")
+                return
+            }
+            guard let i = picker.titles.firstIndex(where: { $0.localizedCaseInsensitiveContains(words[1]) }) else {
+                fail(lineNumber, line, "no item holds \(words[1]): \(picker.titles.joined(separator: " | "))")
+                return
+            }
+            picker.choose(i)
+        case "drag":
+            // `drag TARGET DX`: press on the target, move DX points
+            // sideways (negative: to the left), release.
+            let words = arg.split(separator: " ").map(String.init)
+            guard words.count == 2, let dx = Double(words[1]), let point = await locate(words[0]) else {
+                fail(lineNumber, line, "target not found")
+                return
+            }
+            await drag(from: point, dx: dx)
         case "resize":
             let wh = arg.split(separator: "x").compactMap { Double($0) }
             if wh.count == 2, let w = window {
@@ -553,6 +827,7 @@ private final class Runner {
         case "shift-tab": chars = "\u{19}"; code = KeyCode.tab; mods = .shift
         case "alt-cmd-b": chars = "b"; code = 11; mods = [.command, .option]
         case "alt-cmd-f": chars = "f"; code = 3; mods = [.command, .option]
+        case "alt-cmd-r": chars = "r"; code = 15; mods = [.command, .option]
         case "shift-cmd-a": chars = "A"; code = 0; mods = [.command, .shift]
         // Editing keys of a typed line (`LineEdit`).
         case "left": chars = "\u{F702}"; code = KeyCode.left; mods = .function
@@ -679,6 +954,27 @@ private final class Runner {
         }
     }
 
+    /// A press at `point`, moves of `dx` points in ten steps, and the
+    /// release, sent to the view under the press as AppKit would: SwiftUI's
+    /// `DragGesture` follows the `mouseDragged` events of the view that got
+    /// the `mouseDown`. The real pointer never moves.
+    func drag(from point: CGPoint, dx: Double) async {
+        guard let w = window, let content = w.contentView else { return }
+        let target = content.hitTest(point) ?? content
+        func event(_ type: NSEvent.EventType, _ p: CGPoint) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        }
+        if let e = event(.leftMouseDown, point) { target.mouseDown(with: e) }
+        var p = point
+        for _ in 0..<10 {
+            p.x += dx / 10
+            if let e = event(.leftMouseDragged, p) { target.mouseDragged(with: e) }
+            try? await Task.sleep(for: .milliseconds(16))
+        }
+        if let e = event(.leftMouseUp, p) { target.mouseUp(with: e) }
+    }
+
     /// Moves the pointer over `point`, never the real pointer, which stays
     /// the user's. SwiftUI's `onHover` follows tracking areas, which the
     /// window server feeds from the real pointer only: each tracking area
@@ -720,6 +1016,55 @@ private final class Runner {
     /// The tracking areas the scripted pointer is inside (`hover`).
     private var hoverInside: Set<ObjectIdentifier> = []
 
+    /// Center of the N-th preview of the images mode (`preview:N`), in
+    /// window coordinates. The previews are drawn by the HTML reader, a web
+    /// view, where SwiftUI's frames do not reach: the page gives the
+    /// element's box, in CSS pixels from the view's top left corner, which
+    /// the page's zoom turns into points. The preview is scrolled into view
+    /// first. Waits for it to be laid out, as `locate` waits for a row.
+    func previewPoint(_ index: Int) async -> CGPoint? {
+        let js = """
+        (() => {
+          const a = document.querySelectorAll('.pv a')[\(index)];
+          if (!a) return '';
+          // Below the window (a page is 85% of its height): brought into
+          // view first, as a user would scroll to it.
+          a.scrollIntoView({block: 'start'});
+          const r = a.getBoundingClientRect();
+          return (r.left + r.width / 2) + ',' + (r.top + Math.min(r.height / 2, 40));
+        })()
+        """
+        for _ in 0..<30 {
+            if let web = controller.readerWeb, web.window != nil,
+               let text = try? await web.evaluateJavaScript(js) as? String {
+                let xy = text.split(separator: ",").compactMap { Double($0) }
+                if xy.count == 2 {
+                    // Swift note: `convert(_:to: nil)` gives window
+                    // coordinates; a web view is flipped (y grows down),
+                    // as the page's own coordinates.
+                    return web.convert(NSPoint(x: xy[0] * web.pageZoom, y: xy[1] * web.pageZoom), to: nil)
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return nil
+    }
+
+    /// Finds the first menu item titled `title` in `menu` (updating lazy
+    /// SwiftUI submenus on the way) and invokes its action.
+    private static func performMenuItem(titled title: String, in menu: NSMenu?) -> Bool {
+        guard let menu else { return false }
+        menu.update()
+        for (i, item) in menu.items.enumerated() {
+            if item.title == title, item.submenu == nil {
+                menu.performActionForItem(at: i)
+                return true
+            }
+            if performMenuItem(titled: title, in: item.submenu) { return true }
+        }
+        return false
+    }
+
     /// Frame of a target already located (`locate`), by the same id.
     func frame(_ target: String) -> CGRect? {
         let parts = target.split(separator: ":", maxSplits: 1).map(String.init)
@@ -731,22 +1076,89 @@ private final class Runner {
     func locate(_ target: String) async -> CGPoint? {
         let parts = target.split(separator: ":", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return nil }
-        if ["attachment", "reader-link", "reader-sender", "reader-book"].contains(parts[0]) {
+        if ["attachment", "reader-link", "reader-sender", "reader-book", "reader-mails", "reader-copy"].contains(parts[0]) {
             UIScript.remeasureReader?()
         }
+        if parts[0] == "preview", let i = Int(parts[1]) { return await previewPoint(i) }
         let id: String
         switch parts[0] {
         case "thread":
             guard let i = Int(parts[1]), model.threads.indices.contains(i) else { return nil }
             id = "thread-\(model.threads[i].id)"
+        case "files":
+            // A row of the Files screen, by its index: `files:0` is the
+            // first row, whose frame is `files-<attachment id>`.
+            guard let i = Int(parts[1]), controller.files.indices.contains(i) else { return nil }
+            id = "files-\(controller.files[i].attachmentId)"
+        case "files-save", "files-mail":
+            // The icons at the end of a hovered or current Files row, by
+            // the row's index: frames of their own (`FilesRowIcon`).
+            guard let i = Int(parts[1]), controller.files.indices.contains(i) else { return nil }
+            id = "\(parts[0])-\(controller.files[i].attachmentId)"
         case "folder":
             // A folder of the current view, by name.
             id = "folder-\(parts[1])"
         default:
             id = "\(parts[0])-\(parts[1])"
         }
-        guard await waitUntil(seconds: 3, { UIScript.frames[id] != nil }), let f = UIScript.frames[id] else { return nil }
+        // A row of a long form of the Preferences far below is not made
+        // until it comes into view (SwiftUI lays a form out lazily): the
+        // form is scrolled down, a page at a time, until it is.
+        if id.hasPrefix("prefs-"), UIScript.frames[id] == nil, !(await waitUntil(seconds: 0.5, { UIScript.frames[id] != nil })) {
+            await scrollPreferencesUntil(id)
+        }
+        guard await waitUntil(seconds: 3, { UIScript.frames[id] != nil }), var f = UIScript.frames[id] else { return nil }
+        if id.hasPrefix("prefs-"), await revealPreferencesTarget(id) { f = UIScript.frames[id] ?? f }
         return CGPoint(x: f.midX, y: f.midY)
+    }
+
+    /// Scrolls the form of the Preferences down a page at a time, from its
+    /// top, until the row `id` is made, or the end is reached.
+    func scrollPreferencesUntil(_ id: String) async {
+        guard let content = UIScript.preferencesWindow?.contentView else { return }
+        func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+        // The tallest scroll view: the form's (a text field holds one too).
+        guard let scroll = all(content).compactMap({ $0 as? NSScrollView }).filter({ $0.documentView != nil })
+            .max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }),
+            let doc = scroll.documentView else { return }
+        let clip = scroll.contentView
+        let page = clip.bounds.height * 0.8
+        // Swift note: `stride(from:to:by:)` counts by steps, here pages.
+        for y in stride(from: 0, to: doc.frame.height + page, by: page) {
+            let top = doc.isFlipped ? y : max(0, doc.frame.height - clip.bounds.height - y)
+            clip.scroll(to: NSPoint(x: 0, y: top))
+            scroll.reflectScrolledClipView(clip)
+            if await waitUntil(seconds: 0.4, { UIScript.frames[id] != nil }) { return }
+        }
+    }
+
+    /// A target of the Preferences laid out out of view (a long form, the
+    /// AI tab): scrolled into view as a user would, before it is clicked.
+    /// SwiftUI lays a form out in an `NSScrollView`; the target's frame is
+    /// in window coordinates, which `scrollToVisible` takes once converted
+    /// to the document's. Returns whether it scrolled.
+    func revealPreferencesTarget(_ id: String) async -> Bool {
+        guard let w = UIScript.preferencesWindow, let content = w.contentView, let f = UIScript.frames[id] else { return false }
+        let center = CGPoint(x: f.midX, y: f.midY)
+        // Every view of the window, depth first: a nested function may call
+        // itself, as here on each subview.
+        func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+        let scrolls = all(content).compactMap { $0 as? NSScrollView }.filter { $0.documentView != nil }
+        // The scroll view the target is in: its column, whatever its height.
+        guard let scroll = scrolls.first(where: { s in
+            let r = s.convert(s.bounds, to: nil)
+            return center.x >= r.minX && center.x <= r.maxX
+        }) else { return false }
+        let visible = scroll.convert(scroll.bounds, to: nil).insetBy(dx: 0, dy: 24)
+        if visible.contains(center) { return false }
+        guard let doc = scroll.documentView else { return false }
+        doc.scrollToVisible(doc.convert(f, from: nil).insetBy(dx: 0, dy: -60))
+        // The new frame comes with the next layout (`uiTarget`'s onChange).
+        _ = await waitUntil(seconds: 1) {
+            guard let now = UIScript.frames[id] else { return false }
+            return visible.contains(CGPoint(x: now.midX, y: now.midY))
+        }
+        return true
     }
 
     func snapEditor(_ name: String) async {
@@ -773,7 +1185,11 @@ private final class Runner {
         guard parts.count >= 2 else { fail(lineNumber, line, "bad expect"); return }
         let (field, op) = (parts[0], parts[1])
         let wanted = parts.count == 3 ? parts[2] : ""
-        let ok = await waitUntil(seconds: 5) { Self.compare(self.state()[field] ?? "<unknown field>", op, wanted) }
+        let liveHTML = ["html_frame_width", "html_frame_scale", "html_overflow_x", "html_right_in_frame"].contains(field)
+        let ok = await waitUntil(seconds: 5) {
+            if liveHTML { UIScript.remeasureHTML?() }
+            return Self.compare(self.state()[field] ?? "<unknown field>", op, wanted)
+        }
         if ok {
             log.append("ok   \(lineNumber): \(line)")
         } else {
@@ -846,8 +1262,9 @@ private final class Runner {
             // The lines of the help, `key label`, ` | ` between (while it
             // is open).
             "help_rows": c.overlay == .help
-                ? Help.groups(c.keymap, severalAccounts: c.hasSeveralAccounts).flatMap(\.entries).map { "\($0.key) \($0.label)" }.joined(separator: " | ") : "",
-            // Why keymap.toml is refused, empty when it is applied.
+                ? Help.groups(c.keymap, chain: c.helpChain, severalAccounts: c.hasSeveralAccounts, imagesOffered: m.imagesOffered, order: m.folderOrder).flatMap(\.entries).map { "\($0.key) \($0.label)" }.joined(separator: " | ") : "",
+            // Why config.toml / accounts.toml or keymap.toml is refused, empty when applied.
+            "config_problem": m.configProblem?.text ?? "",
             "keymap_problem": m.keymapProblem?.text ?? "",
             "theme": m.theme.current.name,
             "theme_chain": m.theme.current.chain.joined(separator: ","),
@@ -866,6 +1283,16 @@ private final class Runner {
             // What the status bar says of the synchronization in progress,
             // empty when there is none (`AppModel+Sync.swift`).
             "sync_line": m.syncLine ?? "",
+            // What the empty list says: "No mail", the launch, or how far a
+            // first synchronization is (`AppModel.emptyListText`), title
+            // and detail separated by " | "; empty while the list has rows.
+            "list_empty": {
+                guard m.threads.isEmpty else { return "" }
+                if let starting = m.startupPhase.message { return starting }
+                guard let w = m.emptyListText else { return L("No mail") }
+                return w.detail.map { w.title + " | " + $0 } ?? w.title
+            }(),
+            "account_alert": m.accountAlertLine ?? "",
             // The keys of the folders in the folder column (`;` menu), as
             // `i Inbox, t Todo…`.
             "folder_keys": c.scopeFolders.map { "\(c.gotoKeyLabel($0)) \($0.name)" }.joined(separator: ", "),
@@ -875,6 +1302,9 @@ private final class Runner {
             "thread_count": "\(m.threads.count)",
             "selected": index.map(String.init) ?? "-1",
             "selected_subject": sel?.subject ?? "",
+            // The private title of the selected row (`ctrl-r`, `ui.md`,
+            // "Titre privé d'une conversation"), empty without one.
+            "selected_title": sel?.customSubject ?? "",
             // The sender column of the selected row, as drawn: "→ Alice"
             // when the user wrote the latest mail (`ui.md`, "Liste").
             "selected_sender": sel.map(SenderColumn.plain) ?? "",
@@ -944,6 +1374,54 @@ private final class Runner {
                 return ""
             }(),
             "screen_index": "\(c.screenIndex)",
+            // The Files screen (`fichiers.md`): its rows, cursor, perimeter,
+            // filters, sort and marks, for the scenarios.
+            "files_count": "\(c.files.count)",
+            "files_index": "\(c.filesIndex)",
+            "files_row": c.filesCurrent.map { "\($0.filename ?? "")|\($0.kind.rawValue)|\($0.size)" } ?? "",
+            "files_scope": c.filesScopeLabel,
+            "files_name": c.filesName ?? "",
+            "files_kinds": c.filesKinds.map(\.rawValue).joined(separator: ","),
+            "files_not_kinds": c.filesNotKinds.map(\.rawValue).joined(separator: ","),
+            "files_small": "\(c.filesSmallImages)",
+            // Received / Sent on Files (section 2): `received`, `sent`, or
+            // empty for both.
+            "files_direction": c.filesDirection?.rawValue ?? "",
+            // The rows loaded the user sent, and those received.
+            "files_sent": "\(c.files.filter(\.isSent).count)",
+            "files_received": "\(c.files.filter { !$0.isSent }.count)",
+            // The From / To column of each row, as drawn: "→ Helen" for a
+            // file the user sent (section 4), ` | ` between rows.
+            "files_from_to": c.files.map { r in
+                let (arrow, name) = r.displaySender
+                return arrow ? "\(SenderColumn.mark) \(name)" : name
+            }.joined(separator: " | "),
+            "files_hidden_small": "\(c.filesHiddenSmall)",
+            "files_sort": c.filesSort.rawValue + (c.filesAscending ? " asc" : " desc"),
+            "files_marked": c.files.indices.contains(c.filesIndex) && c.filesMarked.contains(c.files[c.filesIndex].attachmentId) ? "1" : "0",
+            "files_marked_count": "\(c.filesMarked.count)",
+            "files_chips": c.filesChips.map(\.label).joined(separator: ","),
+            // The message the reading column shows on Files (section 8).
+            "files_preview": m.previewThread.map { "\($0.id):\($0.subject)" } ?? "",
+            "files_preview_message": m.previewMessageId.map(String.init) ?? "",
+            // Quick Look on Files (section 7): the attachment shown and its
+            // file, once extracted; empty while closed. The panel is not put
+            // on screen in the scripts (`QuickLook`, `showsPanel`).
+            // The columns drawn on Files, and whether they fit in the list
+            // (`FilesLayout`, section 4, « Largeur »).
+            "files_columns": {
+                let l = FilesLayout(width: c.filesLayoutWidth)
+                return FilesColumn.allCases.filter(l.shows).map(\.rawValue).joined(separator: ",")
+            }(),
+            // Width of the Files list beside the reader, as a fraction of
+            // the window (`FilesSplit`, section 8).
+            "files_list_fraction": String(format: "%.2f", c.filesListFraction),
+            "files_fits": "\(FilesLayout(width: c.filesLayoutWidth).used <= c.filesLayoutWidth + 0.5)",
+            "files_quicklook": c.filesQuickLook.map { $0.isOpen ? "open" : "" } ?? "",
+            "files_quicklook_file": c.filesQuickLook.flatMap { $0.isOpen ? $0.shownURL?.lastPathComponent : nil } ?? "",
+            // Whether the file shown is the current row's (the preview
+            // follows the cursor).
+            "files_quicklook_on_cursor": "\(c.filesQuickLook?.selection.shown != nil && c.filesQuickLook?.selection.shown == c.filesCurrent?.attachmentId)",
             "contacts_count": "\(c.contacts.count)",
             "contacts_filter": c.contactsFilterChip ?? "",
             // The origin column of the contact under the cursor ("human",
@@ -974,7 +1452,6 @@ private final class Runner {
             "column_groups_highlighted": c.columnGroups.rows.filter(c.isHighlighted).map(\.name).joined(separator: ", "),
             "columns": "\(c.columns)",
             "reading": "\(c.reading)",
-            "status_position": c.statusPosition.rawValue,
             // The key the AI block of the status bar reminds of: `a`, or
             // `⌘I` while a reply is written.
             "status_ai_key": c.aiKeyLabel(composing: m.composer != nil),
@@ -988,6 +1465,7 @@ private final class Runner {
             "remote_allowed": "\(UIScript.remoteImagesAllowed)",
             "remote_shown": "\(UIScript.remoteImagesShown)",
             "inline_shown": "\(UIScript.inlineImagesShown)",
+            "previews_shown": "\(UIScript.previewsShown)",
             "remote_requests": "\(UIScript.remoteRequests)",
             // The content rule list of the HTML reader (`RemoteBlocker`):
             // `on` once compiled, `off` if WebKit refused it.
@@ -1054,6 +1532,12 @@ private final class Runner {
             }(),
             "pasteboard_lines": "\((controller.pasteboard.string(forType: .string) ?? "").split(separator: "\n", omittingEmptySubsequences: false).count)",
             "reader_subject": m.openThread?.subject ?? "",
+            "reader_failure": m.threadFailure.map { $0.id == m.selectedThreadId ? $0.message : "" } ?? "",
+            // The private title above the reader's subject, empty without one.
+            "reader_private_title": m.openThread?.customSubject ?? "",
+            // The lines of the same exchange in other accounts
+            // (`RelatedThreads`), joined by " | "; empty without any.
+            "reader_related": (m.openThread?.related ?? []).map { RelatedThreads.line($0) }.joined(separator: " | "),
             // The reader shows the mail under the cursor (not one passed
             // over while moving fast, `AppModel.loadOpenThread`).
             "reader_is_selected": "\(m.openThread != nil && m.openThread?.id == m.selectedThreadId)",
@@ -1064,6 +1548,7 @@ private final class Runner {
             "unsubscribe_text": m.unsubscribeOffer?.senderUnsubscribedAt.map { UnsubscribeDisplay.done($0) } ?? "",
             "reader_attachments": "\(UIScript.readerAttachments)",
             "opened_file": UIScript.openedFile,
+            "default_mail_app": UIScript.defaultMailApp,
             "confirmed_calls": UIScript.confirmedCalls.joined(separator: ","),
             "auto_confirm_calls": "\(m.autoConfirmCalls)",
             "unsubscribe_in_banned": "\(m.unsubscribeInBanned)",
@@ -1082,11 +1567,23 @@ private final class Runner {
             }(),
             // The maintenance that left the app without a core: its reason.
             "last_maintenance": m.lastMaintenance?.reason.rawValue ?? "",
+            // The restarts of the core asked in the scenario (`refuse`), and
+            // whether "Try Again" would restart a core refused because its
+            // program was replaced.
+            "core_restarts": "\(UIScript.coreRestarts)",
+            "refused_replaced_core": "\(m.refusedReplacedCore)",
             // "Check for Updates…" can be used (`Updater`).
             "updates_available": "\(Updater.shared.canCheck)",
             // Menu items that would open another window (`SingleWindow`),
             // comma-separated: empty while the app keeps a single window.
             "window_openers": SingleWindow.windowOpeners(in: NSApp.mainMenu).joined(separator: ","),
+            // The first item of the app menu (`AboutPanel`), and the credits
+            // its panel shows (line breaks as `\n`) with their links: the
+            // panel itself is never opened here, it would come to the front
+            // of the user's screen.
+            "about_item": NSApp.mainMenu?.items.first?.submenu?.items.first?.title ?? "",
+            "about_text": AboutPanel.credits().string.replacingOccurrences(of: "\n", with: "\\n"),
+            "about_links": AboutPanel.links(in: AboutPanel.credits()).map(\.absoluteString).joined(separator: ","),
             // Menus of the menu bar, so that an empty `window_openers` is
             // not read before SwiftUI has built them.
             "menu_count": "\(NSApp.mainMenu?.items.count ?? 0)",
@@ -1113,6 +1610,65 @@ private final class Runner {
             // that size, not with the window's.
             "status_bar_font_size": "\(Int(TextSize.shared.statusBarSize))",
             "status_help_height": "\(Int((UIScript.frames["status-help"]?.height ?? 0).rounded()))",
+            // Its width: the reminder of its key (`key_hints`) widens it.
+            "status_help_width": "\(Int((UIScript.frames["status-help"]?.width ?? 0).rounded()))",
+            // The fit of the status bar or toolbar in the width of the window
+            // (`BarFit`: full, tight, icons; `ToolbarFit`: full, icons), and
+            // whether the name of the folder is drawn whole, not cut ("Qu…"):
+            // its text is at least as wide as the name in the bar's font.
+            "status_fit": UIScript.statusFit,
+            // How many lines the top bar's message area explicitly stacks
+            // (0, 1 or 2): 2 when a long compound message splits on ` · `, or
+            // when a primary message stacks above a secondary status (marked
+            // count, modified sort) in tall bars (`regular`, `clean`). Sync
+            // progress yields to an active feedback message (`sync_shown`).
+            "status_message_lines": {
+                let msg = StatusMessage.current(model: m, controller: c)?.text
+                let syncShown = StatusMessageLayout.showsSync(syncLine: m.syncLine, message: msg)
+                let secondary = syncShown || !m.marked.isEmpty || m.sort == "modified"
+                return "\(StatusMessageLayout.explicitLines(message: msg, hasSecondary: secondary, twoLines: Look.twoLineMessages))"
+            }(),
+            // Whether the background sync progress is currently visible in the
+            // top bar: `false` while an action feedback message takes its place.
+            "sync_shown": {
+                let msg = StatusMessage.current(model: m, controller: c)?.text
+                return StatusMessageLayout.showsSync(syncLine: m.syncLine, message: msg) ? "true" : "false"
+            }(),
+            // The element of the Regular toolbar currently under the pointer
+            // (`folder`, `account`, `attributes`, `v`, `m`, `s`, `ai`, `help`,
+            // `target-<role>`, `chip-<id>`), empty when none is hovered.
+            "toolbar_hovered": UIScript.hoveredToolbar,
+            // Left edges of Account, Filter and Show in the bar, comma-separated
+            // integer points: checks that the navigation controls stay at the
+            // same position on the left when chips, folders or messages change.
+            "toolbar_nav_x": ["status-account", "status-attributes", "status-v"]
+                .compactMap { UIScript.frames[$0].map { "\(Int($0.minX.rounded()))" } }
+                .joined(separator: ","),
+            // Whether Account, Filter and Show are at the exact same horizontal
+            // positions as when first measured in this theme (`true` or diff).
+            "toolbar_nav_stable": {
+                let current = ["status-account", "status-attributes", "status-v"]
+                    .compactMap { UIScript.frames[$0].map { "\(Int($0.minX.rounded()))" } }
+                    .joined(separator: ",")
+                guard !current.isEmpty else { return "" }
+                let rev = ThemeStore.shared.revision
+                if let base = UIScript.baselineToolbarNavX, base.revision == rev {
+                    return base.value == current ? "true" : "false (\(base.value) vs \(current))"
+                }
+                UIScript.baselineToolbarNavX = (rev, current)
+                return "true"
+            }(),
+            // The width of the window's content, in points: a bar that
+            // cannot shrink holds the window wider than `resize` asks.
+            "window_width": "\(Int((window?.contentView?.bounds.width ?? 0).rounded()))",
+            "status_folder_whole": {
+                guard let drawn = UIScript.frames["bar-folder-text"] else { return "" }
+                let font = Look.toolbar
+                    ? Fonts.interface(barScaled(15), weight: .bold)
+                    : Fonts.interface(barScaled(Look.pillBlocks ? 12 : 11), weight: Look.pillBlocks ? .semibold : .regular)
+                let whole = (m.currentFolderName as NSString).size(withAttributes: [.font: font]).width
+                return drawn.width >= whole - 1 ? "true" : "false"
+            }(),
             "reader_text": UIScript.readerText,
             "reader_links": "\(UIScript.readerLinks)",
             "reader_folded": "\(m.openThread.map { ThreadDisplay.foldedCount(ThreadDisplay.blocks($0, c.readerState)) } ?? 0)",
@@ -1128,9 +1684,27 @@ private final class Runner {
             // book ("bob@example.org known | news@example.net unknown").
             "reader_books": m.openThread.map { thread in
                 ThreadDisplay.blocks(thread, c.readerState, book: m.senderBook).compactMap { block -> String? in
-                    guard case .header(let id, _, _, _, _, _, _, _, let book?) = block else { return nil }
-                    return "\(thread.messages.first { $0.id == id }?.fromAddr ?? "") \(book.name)"
+                    guard case .header(let id, _, _, _, _, _, _, _, let icons) = block,
+                          let book = icons.first(where: { $0.role == .book }) else { return nil }
+                    return "\(thread.messages.first { $0.id == id }?.fromAddr ?? "") \(book.struck ? "unknown" : "known")"
                 }.joined(separator: " | ")
+            } ?? "",
+            // Every icon of the sender's line of each unfolded message
+            // (`SenderIcon.name`), "bob@example.org book,mails,copy,person | …".
+            "reader_sender_icons": m.openThread.map { thread in
+                ThreadDisplay.blocks(thread, c.readerState, book: m.senderBook).compactMap { block -> String? in
+                    guard case .header(let id, _, _, _, _, _, _, _, let icons) = block, !icons.isEmpty else { return nil }
+                    let addr = thread.messages.first { $0.id == id }?.fromAddr ?? ""
+                    return "\(addr) " + icons.map(\.name).joined(separator: ",")
+                }.joined(separator: " | ")
+            } ?? "",
+            // The tooltips of those icons of the first unfolded message,
+            // " | " between.
+            "reader_sender_tips": m.openThread.flatMap { thread in
+                ThreadDisplay.blocks(thread, c.readerState, book: m.senderBook, keys: m.keymap.senderIconKeys).lazy.compactMap { block -> String? in
+                    guard case .header(_, _, _, _, _, _, _, _, let icons) = block, !icons.isEmpty else { return nil }
+                    return icons.map(\.label).joined(separator: " | ")
+                }.first
             } ?? "",
             "filters": m.attributes.chips.map(\.label).joined(separator: ", "),
             // Position of the first row of the open menu, in window
@@ -1239,11 +1813,15 @@ private final class Runner {
             // How the list shows each mail (`ListLayout`, `v` `l`):
             // `columns` or `stacked`.
             "list_layout": controller.listLayout.rawValue,
+            // Whether the blocks of the bar remind their key
+            // (`InterfaceController.keyHints`, `v` `?`).
+            "key_hints": "\(controller.keyHints)",
             // The third line of the selected row in stacked, as drawn
             // (`ListLayout.snippetLine`); empty in columns.
             "selected_snippet": controller.listLayout == .stacked
                 ? ListLayout.snippetLine(m.threads.first { $0.id == m.selectedThreadId }?.snippet) : "",
             "row_width": "\(Int((UIScript.frames["thread-\(m.selectedThreadId ?? -1)"]?.width ?? 0).rounded()))",
+            "folder_width": c.columns == 3 ? "\(Int((UIScript.frames["folder-column"]?.width ?? 0).rounded()))" : "0",
             "list_fraction": String(format: "%.2f", c.listFraction),
             // The folder column of the selected row in "Everything", as
             // drawn: the folder, and its account when the row has room.
@@ -1252,6 +1830,11 @@ private final class Runner {
             "html_font_loaded": UIScript.html["font"] ?? "",
             "html_font_family": UIScript.html["family"] ?? "",
             "html_inline_drawn": UIScript.html["inline"] ?? "",
+            // Previews of attachments in the page (images mode): how many
+            // are drawn, their sizes in pixels, the line for the others.
+            "html_previews_drawn": UIScript.html["previews"] ?? "",
+            "html_preview_sizes": UIScript.html["previewSizes"] ?? "",
+            "html_preview_more": UIScript.html["previewMore"] ?? "",
             "html_author_font": UIScript.html["authorFont"] ?? "",
             "html_table_width": UIScript.html["tableWidth"] ?? "",
             "html_csp": UIScript.html["csp"] ?? "",
@@ -1272,6 +1855,12 @@ private final class Runner {
             // The zoom of the HTML page: the text size (1 at 12 pt).
             "html_zoom": controller.readerWeb.map { String(format: "%.2f", Double($0.pageZoom)) } ?? "",
             "html_styled_background": UIScript.html["styledBackground"] ?? "",
+            "html_end_in_frame": UIScript.html["endInFrame"] ?? "",
+            "html_page_taller": UIScript.html["pageTaller"] ?? "",
+            "html_frame_width": UIScript.html["frameWidth"] ?? "",
+            "html_frame_scale": UIScript.html["frameScale"] ?? "",
+            "html_overflow_x": UIScript.html["overflowX"] ?? "",
+            "html_right_in_frame": UIScript.html["rightInFrame"] ?? "",
             "html_offset": "\(c.htmlOffset)",
             // The folder workflow: steps `z` can undo, a suspect move
             // waiting for its confirmation (its sender), the question shown,
@@ -1298,6 +1887,14 @@ private final class Runner {
                 }
             }(),
             "ai_title": m.aiRun?.title ?? "",
+            // Room between the AI panel's frame and its title, in points,
+            // as laid out: `left,top` (`AIPanel.inset`); empty without a
+            // panel. AppKit's y goes up: the top of a frame is its maxY.
+            "ai_panel_inset": {
+                guard m.aiRun != nil, let panel = UIScript.frames["ai-panel"],
+                      let title = UIScript.frames["ai-panel-title"] else { return "" }
+                return "\(Int((title.minX - panel.minX).rounded())),\(Int((panel.maxY - title.maxY).rounded()))"
+            }(),
             "ai_text": (m.aiRun?.text ?? "").replacingOccurrences(of: "\n", with: "\\n"),
             "ai_diff": {
                 guard case .proposal(.replace(let segments, _))? = m.aiRun?.phase else { return "" }
@@ -1365,8 +1962,11 @@ private final class Runner {
             "compose_attachments": m.composer.map { $0.attachments.map(\.filename).joined(separator: ",") } ?? "",
             "compose_attachment_index": m.composer.map { String($0.attachmentIndex) } ?? "",
             "compose_suggestion_index": m.composer?.suggestionIndex.map(String.init) ?? "",
-            "compose_after": m.composer.flatMap { Compose.afterSend($0.draft) } ?? "",
-            "compose_after_line": m.composer.flatMap { Compose.afterSendLine($0.draft, names: m.folderNames) } ?? "",
+            "compose_after": m.composer.flatMap { Compose.afterSend($0.draft, chosen: $0.headers.afterSend) } ?? "",
+            "compose_from_help": m.composer == nil ? "" : Compose.fromHelp(key: m.keymap.mention(.composeFrom, in: Keymap.composeChain)),
+            "compose_filing_help": m.composer.flatMap { Compose.offersFiling($0.draft) ? $0 : nil } == nil ? "" : Compose.filingHelp(key: m.keymap.mention(.composeFiling, in: Keymap.composeChain)),
+            "compose_filing_hint": m.composer?.focus == .filing ? Compose.filingFocusHint : "",
+            "compose_filing": m.composer.flatMap { Compose.filingValue($0.draft, chosen: $0.headers.afterSend, names: m.folderNames) } ?? "",
             // The text as the editor last reported it, `|` at the cursor in
             // text only (its offsets are UTF-16 units, as `NSString`'s).
             "compose_text": m.composer.map { c in
@@ -1400,7 +2000,7 @@ private final class Runner {
             "editor_messages": (m.editor as? EditorBridge).map { $0.received.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",") } ?? "",
             "editor_in_window": "\(controller.editorView.window != nil)",
         ]
-        return main.merging(preferencesState()) { $1 }
+        return main.merging(preferencesState()) { $1 }.merging(aiPreferencesState()) { $1 }.merging(preferencesFoldersState()) { $1 }
     }
 
     /// `title_controls_order`: the controls of the title line shown, from
@@ -1429,12 +2029,85 @@ private final class Runner {
         "unsubscribed": "unsubscribed", "reply_all": "reply_all", "reply_sender": "reply_sender",
         "forward": "forward", "unsubscribe": "unsubscribe", "flag": "flag", "text_or_html": "format"]
 
+    /// The AI tab's state (`UITests/README.md`): empty until it appeared.
+    func aiPreferencesState() -> [String: String] {
+        guard let ai = UIScript.preferencesAI, let s = ai.status else { return [:] }
+        let p = s.active
+        let test: String = switch ai.testResult {
+        case .ready(let t): "ready: \(t)"
+        case .failed(let t): "failed: \(t)"
+        case nil: ""
+        }
+        return [
+            "ai_enabled": "\(s.enabled)",
+            "ai_provider": s.provider,
+            // Each provider of the menu and its mark: `claude:configured`…
+            "ai_provider_choices": s.providers.map { "\($0.id):\($0.configured == true ? "configured" : "not")" }.joined(separator: ","),
+            "ai_access": s.access ?? "",
+            "ai_route": s.route,
+            "ai_models": "\(s.models.fast ?? ""),\(s.models.default ?? ""),\(s.models.high ?? "")",
+            "ai_path": p?.path ?? "",
+            "ai_url": p?.url ?? "",
+            "ai_key": p.map { $0.keySaved ? "saved \($0.keyHint ?? "")" : "none" } ?? "",
+            "ai_test_shown": "\(p.map { AISettings.showsTest($0, draftKey: ai.draftKey) } ?? false)",
+            "ai_access_rows": p.map { AISettings.accessRows($0).map(\.access).joined(separator: ",") } ?? "",
+            "ai_key_calls": (UIScript.setupCore?.aiKeyCalls ?? []).joined(separator: " | "),
+            "ai_model_choices": ai.models.map { ($0.defaults ? "defaults: " : "") + $0.models.map(\.id).joined(separator: ",") } ?? "",
+            "ai_in_clear": "\(AISettings.inClear(p?.url ?? ""))",
+            "ai_ready": "\(s.ready)",
+            "ai_reason": AISettings.reasonText(s) ?? "",
+            "ai_test": test,
+            "ai_privacy": p.map(AISettings.privacy) ?? "",
+            "ai_error": ai.error ?? "",
+            "ai_prompts_opened": ai.openedPromptsFolder ?? "",
+            // The files of that folder, sorted: the examples the core wrote.
+            "ai_prompts_files": ai.openedPromptsFolder.map { dir in
+                ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix(".toml") }.sorted().joined(separator: ",")
+            } ?? "",
+            "prefs_tab": model.preferencesTab == .ai ? "ai" : model.preferencesTab == .folders ? "folders" : "accounts",
+        ]
+    }
+
+    /// The Folders tab (`UITests/README.md`): empty while closed. The rows
+    /// as `id`, a gap as `|`; the names and keys chosen as `id=value`; the
+    /// problems as `id: message`.
+    func preferencesFoldersState() -> [String: String] {
+        guard let f = UIScript.preferencesFolders else { return [:] }
+        let rows = { (rows: [FolderRow]) in rows.map { $0.isSeparator ? "|" : $0.id }.joined(separator: ",") }
+        let all = f.folders + f.screens
+        let problems = f.problems
+        return [
+            // Also given by the AI tab, which may not have appeared.
+            "prefs_tab": model.preferencesTab == .ai ? "ai" : model.preferencesTab == .folders ? "folders" : "accounts",
+            "prefs_folders": rows(f.folders),
+            "prefs_screens": rows(f.screens),
+            "prefs_folder_names": all.filter { !$0.name.isEmpty }.map { "\($0.id)=\($0.name)" }.joined(separator: ","),
+            "prefs_folder_keys": all.compactMap { r in r.key.map { "\(r.id)=\($0)" } }.joined(separator: ","),
+            "prefs_folder_problems": all.compactMap { r in
+                problems[r.id].map { p in "\(r.id): " + [p.conflict, p.name, p.warning].compactMap { $0 }.joined(separator: "; ") }
+            }.joined(separator: " | "),
+            "prefs_folders_selection": f.selection ?? "",
+            "prefs_folders_focus": f.focus.map { f in
+                switch f {
+                case .name(let id): "name:\(id)"
+                case .key(let id): "key:\(id)"
+                }
+            } ?? "",
+            "prefs_folders_saves": "\(f.saves)",
+            // The window can be resized (its style, `PreferencesWindow`).
+            "prefs_resizable": "\(UIScript.preferencesWindow?.styleMask.contains(.resizable) ?? false)",
+            "prefs_folders_error": f.error ?? "",
+        ]
+    }
+
     /// The Preferences' fields (`UITests/README.md`): empty while closed.
     func preferencesState() -> [String: String] {
         guard let list = UIScript.preferencesList, let s = UIScript.preferencesSetup else { return [:] }
         let names: [AccountSetup.Section: String] = [.imap: "imap", .smtpPassword: "smtp-password", .smtp: "smtp", .server: "server", .importScreen: "import"]
         let act = UIScript.preferencesActivation
+        let settings = UIScript.preferencesSettings
         let pw = UIScript.preferencesPassword
+        let corr = UIScript.preferencesCorrespondents
         // A plan as one line: `role=folder` for each role, `+` before a
         // folder to create.
         func roles(_ p: ServerPlan?) -> String {
@@ -1453,10 +2126,22 @@ private final class Runner {
                   let field = r.delegate as? NSView else { return "" }
             return UIScript.frames.first { $0.key.hasPrefix("prefs-") && $0.value.contains(field.convert(field.bounds, to: nil).center) }?.key ?? "?"
         }()
+        let accountStates = list.items.map { a in
+            let st = !a.enabled ? "inactive" : (a.shownError != nil ? "error" : "active")
+            return "\(a.key):\(st)"
+        }.joined(separator: ",")
+        let selectedAccount: AccountInfo? = {
+            if case .account(let id) = list.selection { return list.items.first { $0.id == id } }
+            return nil
+        }()
+        let correspondentsOffered = selectedAccount.map { !$0.isReadOnly && $0.enabled && !$0.isCorrespondentsAccepted } ?? false
         let accounts: [String: String] = [
             "prefs_accounts": list.items.map(\.key).joined(separator: ","),
+            "prefs_account_states": accountStates,
             "prefs_selection": selection,
             "prefs_error": list.error ?? "",
+            // The error the selected account's page shows under its address.
+            "prefs_account_error": selectedAccount?.shownError ?? "",
             "prefs_focus": focused,
             "setup_email": s.email,
             "setup_name": s.displayName,
@@ -1474,6 +2159,7 @@ private final class Runner {
             "setup_oauth_url": s.oauthUrl ?? "",
             "setup_oauth_signed_in": "\(s.oauthSignedIn)",
             "setup_calls": (UIScript.setupCore?.calls ?? []).joined(separator: " | "),
+            "setup_opened": (UIScript.setupCore?.opened ?? []).joined(separator: " | "),
             "setup_look_only": "\(s.plan?.lookOnly == true)",
             "setup_created": s.plan?.created.joined(separator: ",") ?? "",
             "setup_roles": roles(s.plan),
@@ -1486,10 +2172,23 @@ private final class Runner {
             "setup_app_password": s.appPassword?.rawValue ?? "",
             "setup_app_password_guide": s.appPassword?.guide().absoluteString ?? "",
             "password_account": pw?.key ?? "",
+            "password_editing": "\(pw?.editing == true)",
             "password_set": "\(pw?.password.isEmpty == false)",
             "password_app": pw?.appPassword?.rawValue ?? "",
             "password_error": pw?.error ?? "",
             "password_saved": pw?.saved ?? "",
+            // The width of the field as laid out: 0 when a grouped form
+            // gave it no room, which no click can reach.
+            "password_field_width": "\(Int((UIScript.frames["prefs-new-password"]?.width ?? 0).rounded()))",
+            "account_edit_name": settings?.displayName ?? "",
+            "account_edit_key": settings?.key ?? "",
+            "account_edit_active": "\(settings?.isActive == true)",
+            "account_edit_saved": settings?.saved ?? "",
+            "account_edit_error": settings?.error ?? "",
+            "correspondents_account": corr?.key ?? "",
+            "correspondents_offered": "\(correspondentsOffered)",
+            "correspondents_done": corr?.done ?? "",
+            "correspondents_error": corr?.error ?? "",
         ]
         return accounts
     }

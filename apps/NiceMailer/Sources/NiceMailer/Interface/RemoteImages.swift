@@ -50,7 +50,16 @@ enum RemoteImages {
     /// to them (`authentification-expediteur.md`). The user can still load
     /// such a mail's images for the conversation (`once`).
     static func automatic(_ m: MessageView) -> Bool {
-        offered(m) && m.fromBodyFormat == "images" && m.authResult == "pass"
+        offered(m) && remembered(m)
+    }
+
+    /// Whether the images mode remembered for the sender of `m` applies to
+    /// it: the sender's choice is "images", and the mail is authenticated.
+    /// One rule for the remote images and for the previews of attachments
+    /// (`AttachmentPreviews.automatic`): the images mode is a single
+    /// choice.
+    static func remembered(_ m: MessageView) -> Bool {
+        m.fromBodyFormat == "images" && m.authResult == "pass"
     }
 
     /// Whether the images of `m` are loaded now: the thread is shown in the
@@ -487,7 +496,7 @@ enum RemoteBlocker {
 enum ContentPolicy {
     static let header = [
         "default-src 'none'",
-        "img-src \(RemoteImages.scheme): \(InlineImages.scheme): data:",
+        "img-src \(RemoteImages.scheme): \(InlineImages.scheme): \(AttachmentPreviews.scheme): data:",
         "style-src 'unsafe-inline'",
         "font-src data:",
         "base-uri 'none'",

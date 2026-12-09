@@ -4,6 +4,9 @@
 # bold, ⌘Z gives it back; proofreading the whole text rewrites the user's
 # blocks as HTML, the bold kept and the quotation untouched, ⌘Z undoes it.
 expect folder = Inbox
+# The fake mail's first conversation is a newer exchange; `j` goes down
+# to "La facture de mars", a single mail from Victor.
+key j
 expect reader_subject ~ La facture de mars
 key r
 expect composing = true

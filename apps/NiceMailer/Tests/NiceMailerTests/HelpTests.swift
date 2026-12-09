@@ -31,6 +31,20 @@ struct HelpTests {
         #expect(single.count == several.count - 1)
     }
 
+    /// The keys the others hang on come first, in the order of the bar
+    /// (account, folder, Filter, Show, Move, Save, AI, help): each opens a
+    /// menu or a picker of the bar, and is said there only.
+    @Test func theMenusOfTheBarComeFirstInTheBarsOrder() {
+        let groups = Help.groups()
+        #expect(groups.first?.title == L("Menus of the bar"))
+        #expect(groups.first?.entries.map(\.key) == ["@", ";…", "f", "v…", "m…", "s…", "a", "?"])
+        // Said once: no other group repeats them.
+        let others = groups.dropFirst().flatMap(\.entries).map(\.key)
+        #expect(!others.contains { ["@", ";…", "f", "v…", "m…", "s…", "a", "?"].contains($0) })
+        // A single account: the account picker does nothing, and is left out.
+        #expect(Help.groups(severalAccounts: false).first?.entries.map(\.key) == [";…", "f", "v…", "m…", "s…", "a", "?"])
+    }
+
     @Test func whatIsNotThereYetIsMarkedSo() {
         let entries = Help.groups().flatMap(\.entries)
         #expect(entries.first { $0.key == "r" }?.notYet == false)

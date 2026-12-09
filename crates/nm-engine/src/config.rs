@@ -86,11 +86,17 @@ pub struct Config {
     pub unsubscribe: UnsubscribeSettings,
     pub oauth: OauthSettings,
     pub folder_names: FolderNames,
-    /// IMAP accounts, by key (`[accounts.<key>]` of `accounts.toml`).
+    pub folder_order: FolderOrder,
+    /// Active IMAP accounts, by key (`[accounts.<key>]` of `accounts.toml`).
     ///
     /// Rust note: a `BTreeMap` is a map sorted by key, so accounts are
     /// always listed in the same order, whatever their order in the file.
     pub accounts: BTreeMap<String, AccountConfig>,
+    /// Inactive accounts in `accounts.toml`: `[accounts.<key>]` is present,
+    /// while its `[accounts.<key>.imap]` (and `.smtp`) sections are commented
+    /// out. Kept here so the app still knows their address and display name
+    /// and can reactivate them without losing their server settings.
+    pub inactive_accounts: BTreeMap<String, InactiveAccountConfig>,
 }
 
 impl Default for Config {
@@ -111,7 +117,9 @@ impl Default for Config {
             unsubscribe: UnsubscribeSettings::default(),
             oauth: OauthSettings::default(),
             folder_names: FolderNames::default(),
+            folder_order: FolderOrder::default(),
             accounts: BTreeMap::new(),
+            inactive_accounts: BTreeMap::new(),
         }
     }
 }
@@ -233,6 +241,33 @@ pub struct UiSettings {
     /// top (or bottom) of the window, set apart from the rest so that a
     /// big reading text keeps a compact bar, or the reverse.
     pub status_bar_text_size: u64,
+    /// Where the files the user asks to save are written: the attachments of
+    /// the Files screen and of the menu `s` (mail list), a mail exported as
+    /// .eml, text, Markdown or PDF. An absolute path, or one starting with
+    /// `~/` (the home). `~/Downloads` by default (`ui.md`, "Enregistrer").
+    pub export_directory: String,
+}
+
+/// The default of `ui.export_directory`: Téléchargements.
+pub const DEFAULT_EXPORT_DIRECTORY: &str = "~/Downloads";
+
+/// Expands a leading `~` (or `~/…`) of `path` to the home directory; any
+/// other path is kept as it is. Used for `ui.export_directory`, written as
+/// `~/Downloads` by default: the home is read at each use, so the setting
+/// follows a moved home.
+pub fn expand_tilde(path: &str) -> PathBuf {
+    if path == "~" {
+        home_dir()
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        home_dir().join(rest)
+    } else {
+        PathBuf::from(path)
+    }
+}
+
+/// The home directory of the user (`HOME`).
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
 
 /// The range of `ui.text_size` and `ui.status_bar_text_size`, in points:
@@ -249,6 +284,7 @@ impl Default for UiSettings {
             auto_confirm_calls: false,
             text_size: 16,
             status_bar_text_size: 18,
+            export_directory: DEFAULT_EXPORT_DIRECTORY.to_string(),
         }
     }
 }
@@ -371,8 +407,14 @@ pub fn is_client_id(s: &str) -> bool {
 /// the names chosen for their roles (`account roles`). A display name never
 /// renames an IMAP folder: the phone sees the server's name.
 ///
-/// Always holds the 12 roles and the 3 virtual folders (15 names), so that
-/// a client reads one complete map.
+/// Also names the five screens of the menu `;` (Contacts, Tags, Groups,
+/// Files, History, [`SCREENS`]): the Preferences rename them as the folders
+/// (`configuration.md`, "Folder names"). Their English name is their
+/// default too; the app, whose screens are named in the user's language
+/// otherwise, shows a screen's name only when it is not the English one.
+///
+/// Always holds the 12 roles, the 3 virtual folders and the 5 screens (20
+/// names), so that a client reads one complete map.
 ///
 /// Rust note: `#[serde(transparent)]` serializes the struct as its only
 /// field, a plain map: [`flatten`] then gives `folder_names.waiting`, the
@@ -414,14 +456,110 @@ impl FolderNames {
 /// a user who renames the folders can rename these too.
 pub const VIRTUAL_FOLDERS: [(&str, &str); 3] = [("work", "Work"), ("all_mail", "All Mail"), ("everything", "Everything")];
 
-/// Every folder `[folder_names]` names, as (id, English name): the 12
-/// roles in their order, then the 3 virtual folders.
+/// The screens of the menu `;` (`ui.md`), as (id, English name): the id is
+/// that of their key (`goto.contacts`). `[folder_names]` renames them, and
+/// `screens` of `[folder_order]` orders them.
+pub const SCREENS: [(&str, &str); 5] =
+    [("contacts", "Contacts"), ("tags", "Tags"), ("groups", "Groups"), ("files", "Files"), ("history", "History")];
+
+/// Every name `[folder_names]` holds, as (id, English name): the 12 roles
+/// in their order, the 3 virtual folders, then the 5 screens.
 ///
 /// Rust note: `impl Iterator<Item = …>` returns "some iterator" without
 /// naming its type (here a `Chain` of a `Map`), which the caller only
 /// walks; `'static` says the strings are constants of the program.
 pub fn named_folders() -> impl Iterator<Item = (&'static str, &'static str)> {
-    FolderRole::ALL.into_iter().map(|r| (r.as_str(), r.display_name())).chain(VIRTUAL_FOLDERS)
+    FolderRole::ALL.into_iter().map(|r| (r.as_str(), r.display_name())).chain(VIRTUAL_FOLDERS).chain(SCREENS)
+}
+
+/// `[folder_order]` (`configuration.md`, "Folder order"): the order of the
+/// folders and of the screens wherever the app lists them (the folder
+/// column, the menus `;` and `m`, the targets of Quarantine, the help), and
+/// the gaps between their blocks. One order for every account and for
+/// "all".
+///
+/// Each list holds ids and [`SEPARATOR`]s: `folders` the 12 roles and the
+/// 3 virtual folders, `screens` the 5 screens, which keep a zone of their
+/// own after the folders. Every id is always there once: an id the file
+/// leaves out (one a later NiceMailer adds) is put at the end, so that no
+/// folder is lost. The user's own folders of the server (without a role)
+/// are not listed, and the app does not show them for now.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FolderOrder {
+    pub folders: Vec<String>,
+    pub screens: Vec<String>,
+}
+
+/// The gap between two blocks in [`FolderOrder`]: the same spelling as the
+/// wide gap of the status bar's `blocks` (`themes.md`).
+pub const SEPARATOR: &str = "|";
+
+/// The order of the folders until November 2026 (`geek-ui.md`, "the `;`
+/// menu"): four blocks, each ended by the virtual folder that gathers it or
+/// more.
+pub const DEFAULT_FOLDER_ORDER: [&str; 18] = [
+    "inbox", "todo", "waiting", "work", SEPARATOR, //
+    "archive", "newsletter", "paperwork", "quarantine", SEPARATOR, //
+    "sent", "drafts", "all_mail", SEPARATOR, //
+    "deleted", "junk", "banned", "everything",
+];
+
+/// The order of the screens: History on its own, as before.
+pub const DEFAULT_SCREEN_ORDER: [&str; 6] = ["contacts", "tags", "groups", "files", SEPARATOR, "history"];
+
+impl Default for FolderOrder {
+    fn default() -> Self {
+        FolderOrder {
+            folders: DEFAULT_FOLDER_ORDER.iter().map(|s| s.to_string()).collect(),
+            screens: DEFAULT_SCREEN_ORDER.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+}
+
+impl FolderOrder {
+    /// The ids `folders` must hold: the roles and the virtual folders.
+    pub fn folder_ids() -> impl Iterator<Item = &'static str> {
+        FolderRole::ALL.into_iter().map(|r| r.as_str()).chain(VIRTUAL_FOLDERS.iter().map(|(id, _)| *id))
+    }
+
+    /// The ids `screens` must hold.
+    pub fn screen_ids() -> impl Iterator<Item = &'static str> {
+        SCREENS.iter().map(|(id, _)| *id)
+    }
+
+    /// Checks one list as written (`folders` or `screens`, whose ids are
+    /// `ids`) and completes it: the ids left out are added at the end.
+    /// `Err` gives the reason a list is refused: an unknown id, an id twice,
+    /// a separator first, last or next to another one (a gap with nothing
+    /// on one of its sides).
+    ///
+    /// Used by the reader of the file and by the Preferences before they
+    /// write ([`crate::config_write::set_folders`]).
+    pub fn complete(written: &[String], ids: impl Iterator<Item = &'static str>) -> Result<Vec<String>, String> {
+        let ids: Vec<&str> = ids.collect();
+        let mut out: Vec<String> = Vec::new();
+        for (i, id) in written.iter().enumerate() {
+            if id == SEPARATOR {
+                if i == 0 || i + 1 == written.len() {
+                    return Err("a separator cannot be first or last".into());
+                }
+                if written[i - 1] == SEPARATOR {
+                    return Err("two separators cannot follow each other".into());
+                }
+            } else if !ids.contains(&id.as_str()) {
+                return Err(format!("{id:?} is unknown; the ids are {}, and \"{SEPARATOR}\" for a gap", ids.join(", ")));
+            } else if out.contains(id) {
+                return Err(format!("{id:?} is listed twice"));
+            }
+            out.push(id.clone());
+        }
+        for id in ids {
+            if !out.iter().any(|x| x == id) {
+                out.push(id.to_string());
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// The longest folder name, in characters: the longest English one has 10,
@@ -437,7 +575,7 @@ pub const FOLDER_NAME_MAX_CHARS: usize = 24;
 /// are machine-translated and awaiting review (`localisation.md`).
 ///
 /// By id, in the order of [`named_folders`].
-pub const FOLDER_NAMES_PROPOSED: [(&str, &str); 15] = [
+pub const FOLDER_NAMES_PROPOSED: [(&str, &str); 20] = [
     ("inbox", "Réception"),
     ("todo", "À faire"),
     ("waiting", "En attente"),
@@ -454,19 +592,31 @@ pub const FOLDER_NAMES_PROPOSED: [(&str, &str); 15] = [
     ("work", "En cours"),
     ("all_mail", "Tous les mails"),
     ("everything", "Tout"),
+    // The screens, under the names the app gives them in French.
+    ("contacts", "Contacts"),
+    ("tags", "Tags"),
+    ("groups", "Groupes"),
+    ("files", "Fichiers"),
+    ("history", "Historique"),
 ];
 
-/// `[ai]` (`ia.md`, section 13): the AI assistance, off by default.
+/// `[ai]` (`ia.md`, sections 3 and 13): the AI assistance, off by default.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AiSettings {
     /// Allow mail to be sent to the AI provider, for every account. Off,
     /// the AI menu is not shown and the core refuses every run.
     pub enabled: bool,
-    pub provider: AiProviderKind,
-    /// The default model; a prompt may name its own.
-    pub model: String,
-    /// The `claude` binary; `None`: searched (`ia.md`, section 3).
-    pub claude_path: Option<PathBuf>,
+    /// The provider in use. The settings of the others are kept, so that
+    /// coming back to one asks nothing again (`ia.md`, section 3).
+    pub provider: AiProvider,
+    /// The table of each provider, `[ai.<provider>]`.
+    ///
+    /// Rust note: `#[serde(flatten)]` writes the fields of `providers` as if
+    /// they were fields of `AiSettings`, so the keys `ConfigChanged` names
+    /// are `ai.claude.models.fast`, as in the file, not
+    /// `ai.providers.claude…`.
+    #[serde(flatten)]
+    pub providers: AiProviders,
     /// Longest duration of one run, in seconds.
     pub timeout_secs: u64,
     /// Runs at the same time.
@@ -483,9 +633,8 @@ impl Default for AiSettings {
     fn default() -> Self {
         AiSettings {
             enabled: false,
-            provider: AiProviderKind::ClaudeCode,
-            model: "claude-sonnet-5-5".into(),
-            claude_path: None,
+            provider: AiProvider::Claude,
+            providers: AiProviders::default(),
             timeout_secs: 120,
             max_parallel: 2,
             batch_size: 20,
@@ -495,23 +644,417 @@ impl Default for AiSettings {
     }
 }
 
-/// `ai.provider`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AiProviderKind {
-    /// The user's `claude` binary, signed in with their subscription.
-    ClaudeCode,
-    /// An Anthropic API key, kept in the Keychain.
-    AnthropicApi,
-}
+impl AiSettings {
+    /// The settings of `provider`.
+    pub fn of(&self, provider: AiProvider) -> &AiProviderSettings {
+        self.providers.get(provider)
+    }
 
-impl AiProviderKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            AiProviderKind::ClaudeCode => "claude-code",
-            AiProviderKind::AnthropicApi => "anthropic-api",
+    /// The settings of the provider in use.
+    pub fn active(&self) -> &AiProviderSettings {
+        self.of(self.provider)
+    }
+
+    /// The route of the provider in use: what the layers below know, and
+    /// what the history records (`ia.md`, section 3, "Fournisseurs et
+    /// voies").
+    pub fn route(&self) -> AiRoute {
+        AiRoute::of(self.provider, self.active().access)
+    }
+
+    /// The model the provider in use gives to `level`; `None` when none is
+    /// chosen (Ollama and OpenAI-compatible servers have no default).
+    /// `fast` left empty takes the model of `default`.
+    pub fn model(&self, level: AiLevel) -> Option<&str> {
+        let m = &self.active().models;
+        match level {
+            AiLevel::Fast => m.fast.as_deref().or(m.default.as_deref()),
+            AiLevel::Default => m.default.as_deref(),
+            AiLevel::High => m.high.as_deref().or(m.default.as_deref()),
         }
     }
+}
+
+/// `ai.provider`: the six providers the user chooses from (`ia.md`,
+/// section 3). The list is closed: the core knows each one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AiProvider {
+    Claude,
+    /// OpenAI, shown as "ChatGPT", the name users know.
+    Openai,
+    Gemini,
+    Mistral,
+    Ollama,
+    /// A server that speaks OpenAI's Chat Completions: LM Studio, vLLM,
+    /// OpenRouter…
+    OpenaiCompatible,
+}
+
+impl AiProvider {
+    /// Every provider, in the order the Preferences list them.
+    pub const ALL: [AiProvider; 6] =
+        [AiProvider::Claude, AiProvider::Openai, AiProvider::Gemini, AiProvider::Mistral, AiProvider::Ollama, AiProvider::OpenaiCompatible];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AiProvider::Claude => "claude",
+            AiProvider::Openai => "openai",
+            AiProvider::Gemini => "gemini",
+            AiProvider::Mistral => "mistral",
+            AiProvider::Ollama => "ollama",
+            AiProvider::OpenaiCompatible => "openai-compatible",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<AiProvider> {
+        AiProvider::ALL.into_iter().find(|p| p.as_str() == s)
+    }
+
+    /// The accesses the user chooses from: subscription (`cli`) or API key
+    /// (`api`) for Claude, ChatGPT and Gemini; the key alone for Mistral
+    /// (its CLI is not taken in v1); none for Ollama and OpenAI-compatible
+    /// servers, reached at an address.
+    pub fn accesses(self) -> &'static [AiAccess] {
+        match self {
+            AiProvider::Claude | AiProvider::Openai | AiProvider::Gemini => &[AiAccess::Cli, AiAccess::Api],
+            AiProvider::Mistral => &[AiAccess::Api],
+            AiProvider::Ollama | AiProvider::OpenaiCompatible => &[],
+        }
+    }
+
+    /// The access when the file says none: the subscription for Claude,
+    /// as before the other providers (the user who has Claude Code); the
+    /// key for the others, whose CLI needs its phase 0 first.
+    pub fn default_access(self) -> Option<AiAccess> {
+        match self {
+            AiProvider::Claude => Some(AiAccess::Cli),
+            AiProvider::Openai | AiProvider::Gemini | AiProvider::Mistral => Some(AiAccess::Api),
+            AiProvider::Ollama | AiProvider::OpenaiCompatible => None,
+        }
+    }
+
+    /// Whether the provider takes an API key, kept in the Keychain: all
+    /// but Ollama (`ia.md`, section 3). An OpenAI-compatible server takes
+    /// one when it asks for it.
+    pub fn takes_key(self) -> bool {
+        self != AiProvider::Ollama
+    }
+
+    /// Whether the provider is reached at an address the user gives.
+    pub fn has_url(self) -> bool {
+        matches!(self, AiProvider::Ollama | AiProvider::OpenaiCompatible)
+    }
+
+    /// The models of the levels `fast`, `default` and `high` when the file
+    /// names none. Fixed here and reviewed at each version of NiceMailer
+    /// (`ia.md`, section 3, "Modèle"); none for Ollama and OpenAI-compatible
+    /// servers, whose models are what the user installed.
+    pub fn default_models(self) -> AiModels {
+        let (fast, default, high) = match self {
+            AiProvider::Claude => ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"),
+            // Checked against each provider's list of models on 1 December
+            // 2026: OpenAI shuts gpt-5 down on 11 December 2026, Google
+            // routes the 2.5 models elsewhere.
+            AiProvider::Openai => ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra"),
+            AiProvider::Gemini => ("gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-4-neon"),
+            // `mistral-small-latest` follows Mistral's newest small model;
+            // the medium one is deprecated, and the large one has no
+            // `-latest` name Mistral documents. Nothing above Large 4: the
+            // standard level is already the most capable.
+            AiProvider::Mistral => ("mistral-small-latest", "mistral-large-4-0", "mistral-large-4-0"),
+            AiProvider::Ollama | AiProvider::OpenaiCompatible => return AiModels::default(),
+        };
+        AiModels { fast: Some(fast.into()), default: Some(default.into()), high: Some(high.into()) }
+    }
+}
+
+/// `ai.<provider>.access`: how a provider is reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AiAccess {
+    /// The user's subscription, through the provider's CLI that the user
+    /// installed and signed in to.
+    Cli,
+    /// An API key, kept in the Keychain, billed per use.
+    Api,
+}
+
+impl AiAccess {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AiAccess::Cli => "cli",
+            AiAccess::Api => "api",
+        }
+    }
+}
+
+/// A route (`voie`, `ia.md`, section 3): a provider and its access, the
+/// one name the layers below and the history know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AiRoute {
+    ClaudeCode,
+    AnthropicApi,
+    Codex,
+    OpenaiApi,
+    /// Antigravity (`agy`), Google's CLI that replaced Gemini CLI.
+    Antigravity,
+    GeminiApi,
+    MistralApi,
+    Ollama,
+    OpenaiCompatible,
+}
+
+impl AiRoute {
+    /// The route of `provider` reached by `access`. An access the provider
+    /// does not offer cannot be read from the file, so it falls back on the
+    /// provider's only route.
+    pub fn of(provider: AiProvider, access: Option<AiAccess>) -> AiRoute {
+        let cli = access == Some(AiAccess::Cli);
+        match provider {
+            AiProvider::Claude if cli => AiRoute::ClaudeCode,
+            AiProvider::Claude => AiRoute::AnthropicApi,
+            AiProvider::Openai if cli => AiRoute::Codex,
+            AiProvider::Openai => AiRoute::OpenaiApi,
+            AiProvider::Gemini if cli => AiRoute::Antigravity,
+            AiProvider::Gemini => AiRoute::GeminiApi,
+            AiProvider::Mistral => AiRoute::MistralApi,
+            AiProvider::Ollama => AiRoute::Ollama,
+            AiProvider::OpenaiCompatible => AiRoute::OpenaiCompatible,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AiRoute::ClaudeCode => "claude-code",
+            AiRoute::AnthropicApi => "anthropic-api",
+            AiRoute::Codex => "codex",
+            AiRoute::OpenaiApi => "openai-api",
+            AiRoute::Antigravity => "antigravity",
+            AiRoute::GeminiApi => "gemini-api",
+            AiRoute::MistralApi => "mistral-api",
+            AiRoute::Ollama => "ollama",
+            AiRoute::OpenaiCompatible => "openai-compatible",
+        }
+    }
+
+    /// Whether the route runs a CLI with the user's subscription.
+    pub fn is_cli(self) -> bool {
+        matches!(self, AiRoute::ClaudeCode | AiRoute::Codex | AiRoute::Antigravity)
+    }
+}
+
+/// The level of model a prompt asks for (`ia.md`, section 3, "Modèle"):
+/// each provider maps each level to one of its models, so that prompts stay
+/// the same whatever the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AiLevel {
+    /// Quick and cheap: sorting the Quarantine.
+    Fast,
+    Default,
+    /// The most capable model, for the prompts that need it.
+    High,
+}
+
+impl AiLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AiLevel::Fast => "fast",
+            AiLevel::Default => "default",
+            AiLevel::High => "high",
+        }
+    }
+
+    pub const ALL: [AiLevel; 3] = [AiLevel::Fast, AiLevel::Default, AiLevel::High];
+
+    pub fn parse(s: &str) -> Option<AiLevel> {
+        match s {
+            "fast" => Some(AiLevel::Fast),
+            "default" => Some(AiLevel::Default),
+            "high" => Some(AiLevel::High),
+            _ => None,
+        }
+    }
+}
+
+/// The table of each provider.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AiProviders {
+    pub claude: AiProviderSettings,
+    pub openai: AiProviderSettings,
+    pub gemini: AiProviderSettings,
+    pub mistral: AiProviderSettings,
+    pub ollama: AiProviderSettings,
+    #[serde(rename = "openai-compatible")]
+    pub openai_compatible: AiProviderSettings,
+}
+
+impl Default for AiProviders {
+    fn default() -> Self {
+        AiProviders {
+            claude: AiProviderSettings::default_of(AiProvider::Claude),
+            openai: AiProviderSettings::default_of(AiProvider::Openai),
+            gemini: AiProviderSettings::default_of(AiProvider::Gemini),
+            mistral: AiProviderSettings::default_of(AiProvider::Mistral),
+            ollama: AiProviderSettings::default_of(AiProvider::Ollama),
+            openai_compatible: AiProviderSettings::default_of(AiProvider::OpenaiCompatible),
+        }
+    }
+}
+
+impl AiProviders {
+    pub fn get(&self, p: AiProvider) -> &AiProviderSettings {
+        match p {
+            AiProvider::Claude => &self.claude,
+            AiProvider::Openai => &self.openai,
+            AiProvider::Gemini => &self.gemini,
+            AiProvider::Mistral => &self.mistral,
+            AiProvider::Ollama => &self.ollama,
+            AiProvider::OpenaiCompatible => &self.openai_compatible,
+        }
+    }
+
+    fn get_mut(&mut self, p: AiProvider) -> &mut AiProviderSettings {
+        match p {
+            AiProvider::Claude => &mut self.claude,
+            AiProvider::Openai => &mut self.openai,
+            AiProvider::Gemini => &mut self.gemini,
+            AiProvider::Mistral => &mut self.mistral,
+            AiProvider::Ollama => &mut self.ollama,
+            AiProvider::OpenaiCompatible => &mut self.openai_compatible,
+        }
+    }
+}
+
+/// `[ai.<provider>]`. A key that has no sense for the provider (`url` for
+/// Claude) is not read: it is an unknown key, a warning.
+///
+/// Rust note: `skip_serializing_if` leaves a `None` out of the serialized
+/// form, so that [`flatten`] lists only the keys a provider has
+/// (`ai.ollama.url`, not `ai.claude.url = null`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AiProviderSettings {
+    /// `cli` or `api`; `None` for a provider without the choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<AiAccess>,
+    /// The CLI binary (access `cli`); `None`: searched (`ia.md`, section 3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    /// The server's address (Ollama, OpenAI-compatible).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The name shown for an OpenAI-compatible server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub models: AiModels,
+    /// Ollama: the largest context asked for, in tokens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
+}
+
+impl AiProviderSettings {
+    /// The settings of `p` when its table is absent.
+    pub fn default_of(p: AiProvider) -> Self {
+        AiProviderSettings {
+            access: p.default_access(),
+            path: None,
+            url: (p == AiProvider::Ollama).then(|| OLLAMA_URL.to_string()),
+            name: None,
+            models: p.default_models(),
+            context: (p == AiProvider::Ollama).then_some(OLLAMA_CONTEXT),
+        }
+    }
+}
+
+/// `ai.<provider>.models`: the model of each level.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct AiModels {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high: Option<String>,
+}
+
+/// Where Ollama listens when it is installed on the Mac.
+pub const OLLAMA_URL: &str = "http://localhost:11434";
+/// `ai.ollama.context` by default, in tokens: room for a long conversation
+/// without asking a small Mac for more memory than it has.
+pub const OLLAMA_CONTEXT: u64 = 32_768;
+
+/// Why an address of `ai.<provider>.url` is refused, or `None` when it is
+/// valid (`ia.md`, section 3, "Clés et adresses"): `http` or `https`, a host,
+/// and no user name nor password, since the key goes to the Keychain.
+pub fn ai_url_problem(url: &str) -> Option<&'static str> {
+    if url.contains(char::is_whitespace) || url.contains(char::is_control) {
+        return Some("must name a server");
+    }
+    let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else {
+        return Some("must start with http:// or https://");
+    };
+    if rest.contains('?') || rest.contains('#') {
+        return Some("must not hold a query string or a fragment");
+    }
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.contains('@') {
+        return Some("must not hold a user name or a password: the key goes to the Keychain (nicemailer ai key set)");
+    }
+    if authority.is_empty() || authority.starts_with(':') {
+        return Some("must name a server");
+    }
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((v6, tail)) = after_open.split_once(']') else {
+            return Some("must name a server");
+        };
+        if v6.parse::<std::net::Ipv6Addr>().is_err() || (!tail.is_empty() && !tail.starts_with(':')) {
+            return Some("must name a server");
+        }
+    }
+    None
+}
+
+/// Extracts the normalized host (without brackets or port) from an `http://`
+/// or `https://` URL, used for local-host checks and Keychain host binding.
+pub fn ai_url_host(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        v6.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() { None } else { Some(host.to_ascii_lowercase()) }
+}
+
+/// Whether `url` sends in clear text to another machine: `http` to a host
+/// that is not this Mac (`localhost`, `127.0.0.0/8`, `::1`). Allowed, but
+/// said (`ia.md`, section 3, "Clés et adresses").
+pub fn ai_url_in_clear(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else { return false };
+    !url_is_local_rest(rest)
+}
+
+/// Whether `url` names this Mac.
+pub fn ai_url_is_local(url: &str) -> bool {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(url);
+    url_is_local_rest(rest)
+}
+
+fn url_is_local_rest(rest: &str) -> bool {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // `[::1]:11434`: the brackets hold an IPv6 address, the port follows.
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        v6.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    let host = host.to_ascii_lowercase();
+    host == "localhost"
+        || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+        || host.parse::<std::net::Ipv6Addr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// `save_sent` of an account (`reponse.md`, section 9).
@@ -565,6 +1108,38 @@ pub struct AccountConfig {
     pub sync: SyncSettings,
     /// General `[import]` settings, overridden by `[accounts.<key>.import]`.
     pub import: ImportSettings,
+}
+
+/// An inactive `[accounts.<key>]` table in `accounts.toml`, whose
+/// `[accounts.<key>.imap]` (and `.smtp`) sections are commented out.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct InactiveAccountConfig {
+    pub email: String,
+    pub display_name: Option<String>,
+    pub auth: AuthMethod,
+    pub read_only: bool,
+}
+
+enum ParsedAccount {
+    Active(AccountConfig),
+    Inactive(InactiveAccountConfig),
+}
+
+/// Whether `text` (`accounts.toml`) contains a commented-out
+/// `[accounts.<key>.imap]` section header. Distinguishes an intentionally
+/// deactivated account (IMAP/SMTP commented out) from a hand-edited account
+/// that forgot its `[accounts.<key>.imap]` table.
+pub fn has_commented_imap(text: &str, key: &str) -> bool {
+    let header = format!("[accounts.{key}.imap]");
+    text.lines().any(|line| {
+        let t = line.trim_start();
+        let Some(rest) = t.strip_prefix('#') else { return false };
+        let after = rest.trim_start();
+        match after.strip_prefix(&header) {
+            Some(tail) => tail.trim_start().is_empty() || tail.trim_start().starts_with('#'),
+            None => false,
+        }
+    })
 }
 
 /// `auth`: how the core proves who it is to the servers.
@@ -713,7 +1288,9 @@ pub fn parse(config_text: &str, accounts_text: &str) -> Result<Parsed, Problem> 
 
     let doc = document(accounts_text, ACCOUNTS_FILE)?;
     let mut r = Reader { text: accounts_text, file: ACCOUNTS_FILE, warnings: Vec::new() };
-    config.accounts = r.accounts_file(doc.as_table(), &config.sync, &config.import)?;
+    let (accounts, inactive_accounts) = r.accounts_file(doc.as_table(), &config.sync, &config.import)?;
+    config.accounts = accounts;
+    config.inactive_accounts = inactive_accounts;
     warnings.append(&mut r.warnings);
     Ok(Parsed { config, warnings })
 }
@@ -925,6 +1502,168 @@ impl<'t> Reader<'t> {
         }
     }
 
+    /// `[ai]` and its tables of providers (`ia.md`, sections 3 and 13),
+    /// with the keys written before December 2026 read as their new form,
+    /// each with a warning that gives that form.
+    fn ai(&mut self, mut t: Section) -> R<AiSettings> {
+        let d = AiSettings::default();
+        let mut providers = AiProviders::default();
+        for p in AiProvider::ALL {
+            if let Some(pt) = self.table(&mut t, p.as_str())? {
+                *providers.get_mut(p) = self.ai_provider(p, pt)?;
+            }
+        }
+
+        // `provider`: a provider, or one of the two routes of before
+        // (`claude-code`, `anthropic-api`), which also says Claude's access.
+        let provider_item = t.table.get("provider");
+        let mut old_access = None;
+        let provider = match self.string(&mut t, "provider")? {
+            None => d.provider,
+            Some(v) => match (AiProvider::parse(&v), v.as_str()) {
+                (Some(p), _) => p,
+                (None, "claude-code" | "anthropic-api") => {
+                    let access = if v == "claude-code" { AiAccess::Cli } else { AiAccess::Api };
+                    old_access = Some(access);
+                    let w = self.problem(
+                        provider_item,
+                        t.key("provider"),
+                        format!(
+                            "{v:?} is now provider = \"claude\" with access = \"{}\" in [ai.claude]",
+                            access.as_str()
+                        ),
+                    );
+                    self.warnings.push(w);
+                    AiProvider::Claude
+                }
+                _ => {
+                    let names: Vec<&str> = AiProvider::ALL.iter().map(|p| p.as_str()).collect();
+                    return Err(self.problem(provider_item, t.key("provider"), format!("must be one of: {}", names.join(", "))));
+                }
+            },
+        };
+        // The new key wins over the old one: the table of Claude may say
+        // its access while an old `provider` still names a route.
+        if let Some(access) = old_access {
+            let claude_table = t.table.get("claude").and_then(|i| i.as_table_like());
+            if claude_table.is_none_or(|c| c.get("access").is_none()) {
+                providers.claude.access = Some(access);
+            }
+        }
+
+        // `model`, the default model of Claude before the levels.
+        let model_item = t.table.get("model");
+        if let Some(m) = self.string(&mut t, "model")? {
+            if m.contains(char::is_whitespace) {
+                return Err(self.problem(model_item, t.key("model"), "a model id has no space"));
+            }
+            let written = t.table.get("claude").and_then(|i| i.as_table_like()).and_then(|c| c.get("models"))
+                .and_then(|i| i.as_table_like())
+                .is_some_and(|m| m.get("default").is_some());
+            let message = if written {
+                "replaced by ai.claude.models.default, which is also written: ignored"
+            } else {
+                providers.claude.models.default = Some(m);
+                "now ai.claude.models.default (models = { default = \"…\" } in [ai.claude])"
+            };
+            let w = self.problem(model_item, t.key("model"), message);
+            self.warnings.push(w);
+        }
+
+        // `claude_path`, the path of the `claude` binary before the tables.
+        let path_item = t.table.get("claude_path");
+        if let Some(path) = self.path(&mut t, "claude_path")? {
+            let written = t.table.get("claude").and_then(|i| i.as_table_like()).is_some_and(|c| c.get("path").is_some());
+            let message = if written {
+                "replaced by ai.claude.path, which is also written: ignored"
+            } else {
+                providers.claude.path = Some(path);
+                "now ai.claude.path (path = \"…\" in [ai.claude])"
+            };
+            let w = self.problem(path_item, t.key("claude_path"), message);
+            self.warnings.push(w);
+        }
+
+        let a = AiSettings {
+            enabled: self.bool(&mut t, "enabled", d.enabled)?,
+            provider,
+            providers,
+            timeout_secs: self.int(&mut t, "timeout_secs", d.timeout_secs, 5..=600)?,
+            max_parallel: self.int(&mut t, "max_parallel", d.max_parallel, 1..=8)?,
+            batch_size: self.int(&mut t, "batch_size", d.batch_size, 1..=100)?,
+            max_folder_items: self.int(&mut t, "max_folder_items", d.max_folder_items, 1..=5_000)?,
+            history_days: self.int(&mut t, "history_days", d.history_days, 1..=3_650)?,
+        };
+        self.finish(t);
+        Ok(a)
+    }
+
+    /// `[ai.<provider>]`: only the keys that make sense for `p` are read;
+    /// the others are unknown keys, a warning.
+    fn ai_provider(&mut self, p: AiProvider, mut t: Section) -> R<AiProviderSettings> {
+        let mut out = AiProviderSettings::default_of(p);
+        // An API key in this file would end up in a repository or a
+        // backup: refused, the whole file, rather than warned about
+        // (`ia.md`, section 3, "Clés et adresses").
+        if let Some(item) = t.get("key") {
+            return Err(self.problem(
+                Some(item),
+                t.key("key"),
+                format!("an API key is never written here: remove it and run nicemailer ai key set {}", p.as_str()),
+            ));
+        }
+        if !p.accesses().is_empty() {
+            let item = t.table.get("access");
+            if let Some(v) = self.string(&mut t, "access")? {
+                out.access = Some(p.accesses().iter().copied().find(|a| a.as_str() == v).ok_or_else(|| {
+                    let names: Vec<&str> = p.accesses().iter().map(|a| a.as_str()).collect();
+                    self.problem(item, t.key("access"), format!("must be one of: {}", names.join(", ")))
+                })?);
+            }
+        }
+        if p.accesses().contains(&AiAccess::Cli) {
+            out.path = self.path(&mut t, "path")?;
+        }
+        if p.has_url() {
+            let item = t.table.get("url");
+            if let Some(url) = self.string(&mut t, "url")? {
+                if let Some(why) = ai_url_problem(&url) {
+                    return Err(self.problem(item, t.key("url"), why));
+                }
+                out.url = Some(url);
+            }
+        }
+        if p == AiProvider::OpenaiCompatible {
+            out.name = self.string(&mut t, "name")?;
+        }
+        if p == AiProvider::Ollama {
+            out.context = Some(self.int(&mut t, "context", OLLAMA_CONTEXT, 2_048..=1_048_576)?);
+        }
+        if let Some(mut m) = self.table(&mut t, "models")? {
+            for level in AiLevel::ALL {
+                let key = level.as_str();
+                let item = m.table.get(key);
+                if let Some(v) = self.string(&mut m, key)? {
+                    // A model id is one word (`claude-sonnet-5-5`,
+                    // `qwen3:14b`): a space is a typing mistake, better
+                    // caught here than refused by the provider at the
+                    // first run.
+                    if v.contains(|c: char| c.is_whitespace() || c.is_control()) {
+                        return Err(self.problem(item, m.key(key), "a model id has no space or control character"));
+                    }
+                    match level {
+                        AiLevel::Fast => out.models.fast = Some(v),
+                        AiLevel::Default => out.models.default = Some(v),
+                        AiLevel::High => out.models.high = Some(v),
+                    }
+                }
+            }
+            self.finish(m);
+        }
+        self.finish(t);
+        Ok(out)
+    }
+
     // --- The tables of the file ------------------------------------------------
 
     /// The `version` key of a file's root, refused if newer than this code.
@@ -1022,6 +1761,17 @@ impl<'t> Reader<'t> {
                     auto_confirm_calls: self.bool(&mut t, "auto_confirm_calls", d.ui.auto_confirm_calls)?,
                     text_size: self.int(&mut t, "text_size", d.ui.text_size, TEXT_SIZE_RANGE)?,
                     status_bar_text_size: self.int(&mut t, "status_bar_text_size", d.ui.status_bar_text_size, TEXT_SIZE_RANGE)?,
+                    export_directory: match self.string(&mut t, "export_directory")? {
+                        None => d.ui.export_directory.clone(),
+                        Some(p) if expand_tilde(&p).is_absolute() => p,
+                        Some(_) => {
+                            return Err(self.problem(
+                                t.table.get("export_directory"),
+                                t.key("export_directory"),
+                                "an absolute path, or one starting with ~/ (\"~/\" is your home)",
+                            ));
+                        }
+                    },
                 };
                 self.finish(t);
                 u
@@ -1057,35 +1807,7 @@ impl<'t> Reader<'t> {
 
         let ai = match self.table(&mut s, "ai")? {
             None => d.ai,
-            Some(mut t) => {
-                let item = t.table.get("model");
-                let model = match self.string(&mut t, "model")? {
-                    None => d.ai.model.clone(),
-                    // A model id is one word (`claude-sonnet-5-5`): a space
-                    // is a typing mistake, better caught here than as a
-                    // refusal of the provider at the first run.
-                    Some(m) if m.contains(char::is_whitespace) => {
-                        return Err(self.problem(item, t.key("model"), "a model id has no space"));
-                    }
-                    Some(m) => m,
-                };
-                let a = AiSettings {
-                    enabled: self.bool(&mut t, "enabled", d.ai.enabled)?,
-                    provider: match self.choice(&mut t, "provider", &["claude-code", "anthropic-api"])? {
-                        Some("anthropic-api") => AiProviderKind::AnthropicApi,
-                        _ => AiProviderKind::ClaudeCode,
-                    },
-                    model,
-                    claude_path: self.path(&mut t, "claude_path")?,
-                    timeout_secs: self.int(&mut t, "timeout_secs", d.ai.timeout_secs, 5..=600)?,
-                    max_parallel: self.int(&mut t, "max_parallel", d.ai.max_parallel, 1..=8)?,
-                    batch_size: self.int(&mut t, "batch_size", d.ai.batch_size, 1..=100)?,
-                    max_folder_items: self.int(&mut t, "max_folder_items", d.ai.max_folder_items, 1..=5_000)?,
-                    history_days: self.int(&mut t, "history_days", d.ai.history_days, 1..=3_650)?,
-                };
-                self.finish(t);
-                a
-            }
+            Some(t) => self.ai(t)?,
         };
 
         let mcp = match self.table(&mut s, "mcp")? {
@@ -1139,6 +1861,18 @@ impl<'t> Reader<'t> {
             }
         };
 
+        let folder_order = match self.table(&mut s, "folder_order")? {
+            None => d.folder_order,
+            Some(mut t) => {
+                let order = FolderOrder {
+                    folders: self.order_list(&mut t, "folders", FolderOrder::folder_ids(), d.folder_order.folders)?,
+                    screens: self.order_list(&mut t, "screens", FolderOrder::screen_ids(), d.folder_order.screens)?,
+                };
+                self.finish(t);
+                order
+            }
+        };
+
         // The accounts are in `accounts.toml`. Found here, they are an error
         // rather than a warning: ignoring them would start the core without
         // the user's accounts, and silently.
@@ -1152,7 +1886,47 @@ impl<'t> Reader<'t> {
             });
         }
         self.finish(s);
-        Ok(Config { version, core, sync, config_sync, events, import, raw, ui, audit, compose, ai, mcp, unsubscribe, oauth, folder_names, accounts: BTreeMap::new() })
+        Ok(Config {
+            version,
+            core,
+            sync,
+            config_sync,
+            events,
+            import,
+            raw,
+            ui,
+            audit,
+            compose,
+            ai,
+            mcp,
+            unsubscribe,
+            oauth,
+            folder_names,
+            folder_order,
+            accounts: BTreeMap::new(),
+            inactive_accounts: BTreeMap::new(),
+        })
+    }
+
+    /// A list of `[folder_order]`: an array of strings, checked and
+    /// completed by [`FolderOrder::complete`]; `default` when the key is
+    /// absent.
+    fn order_list(
+        &self,
+        t: &mut Section,
+        key: &'static str,
+        ids: impl Iterator<Item = &'static str>,
+        default: Vec<String>,
+    ) -> R<Vec<String>> {
+        let Some(item) = t.get(key) else { return Ok(default) };
+        let err = |message: String| self.problem(Some(item), t.key(key), message);
+        let array = item.as_array().ok_or_else(|| err("expected a list of ids, [\"inbox\", \"todo\", …]".into()))?;
+        let written: Vec<String> = array
+            .iter()
+            .map(|v| v.as_str().map(|s| s.trim().to_string()))
+            .collect::<Option<_>>()
+            .ok_or_else(|| err("expected a list of strings".into()))?;
+        FolderOrder::complete(&written, ids).map_err(err)
     }
 
     /// `[folder_names]`: one optional name per role, starting from the
@@ -1192,8 +1966,8 @@ impl<'t> Reader<'t> {
         // Rust note: `std::cmp::Reverse` wraps a value to invert its order,
         // so `sort_by_key` sorts from the largest offset to the smallest.
         written.sort_by_key(|(_, item)| std::cmp::Reverse(item.span().map(|s| s.start).unwrap_or(0)));
-        // The virtual folders count: "Tout" for Everything and for Archive
-        // could not be told apart in the menu `;` either.
+        // The virtual folders and the screens count: "Tout" for Everything
+        // and for Archive could not be told apart in the menu `;` either.
         let name = |id: &str| names.name(id).unwrap_or_default().to_lowercase();
         for (id, item) in written {
             let mine = name(id);
@@ -1212,11 +1986,18 @@ impl<'t> Reader<'t> {
     }
 
     /// `accounts.toml`: its `version` and its `[accounts.<key>]` tables,
-    /// each starting from the general `sync` and `import`.
-    fn accounts_file(&mut self, root: &dyn TableLike, sync: &SyncSettings, import: &ImportSettings) -> R<BTreeMap<String, AccountConfig>> {
+    /// each starting from the general `sync` and `import`. Accounts whose
+    /// `[accounts.<key>.imap]` section is commented out go into the second map.
+    fn accounts_file(
+        &mut self,
+        root: &dyn TableLike,
+        sync: &SyncSettings,
+        import: &ImportSettings,
+    ) -> R<(BTreeMap<String, AccountConfig>, BTreeMap<String, InactiveAccountConfig>)> {
         let mut s = Section { table: root, path: String::new(), line: None, read: Vec::new() };
         self.version(&mut s)?;
         let mut accounts = BTreeMap::new();
+        let mut inactive = BTreeMap::new();
         if let Some(all) = self.table(&mut s, "accounts")? {
             // Every key of `[accounts]` is an account: none is "unknown".
             let keys: Vec<&str> = all.table.iter().filter(|(_, i)| !i.is_none()).map(|(k, _)| k).collect();
@@ -1234,8 +2015,14 @@ impl<'t> Reader<'t> {
                 };
                 let line = all.table.get_key_value(key).and_then(|(k, _)| k.span()).or_else(|| item?.span());
                 let section = Section { table, path: all.key(key), line: self.line(line), read: Vec::new() };
-                let account = self.account(section, sync, import)?;
-                accounts.insert(key.to_string(), account);
+                match self.account(key, section, sync, import)? {
+                    ParsedAccount::Active(a) => {
+                        accounts.insert(key.to_string(), a);
+                    }
+                    ParsedAccount::Inactive(a) => {
+                        inactive.insert(key.to_string(), a);
+                    }
+                }
             }
             // `all` is not passed to `finish`: every key of `[accounts]`
             // was read above as an account, none can be unknown.
@@ -1243,7 +2030,7 @@ impl<'t> Reader<'t> {
         // Anything else at the root (a `[sync]` put here by mistake) is
         // reported as unknown, which says it has no effect.
         self.finish(s);
-        Ok(accounts)
+        Ok((accounts, inactive))
     }
 
     /// `[sync]`, or an account's override starting from `base`.
@@ -1268,7 +2055,7 @@ impl<'t> Reader<'t> {
         Ok(i)
     }
 
-    fn account(&mut self, mut s: Section, sync: &SyncSettings, import: &ImportSettings) -> R<AccountConfig> {
+    fn account(&mut self, key: &str, mut s: Section, sync: &SyncSettings, import: &ImportSettings) -> R<ParsedAccount> {
         let email = self.email(&mut s, "email")?.ok_or_else(|| self.missing(&s, "email"))?;
         let display_name = self.string(&mut s, "display_name")?;
         let auth = match self.choice(&mut s, "auth", &["password", "oauth2"])? {
@@ -1279,7 +2066,8 @@ impl<'t> Reader<'t> {
         let read_only = self.bool(&mut s, "read_only", false)?;
         let authserv_id = self.string(&mut s, "authserv_id")?;
         let imap = match self.table(&mut s, "imap")? {
-            Some(t) => self.server(t, &email, Protocol::Imap)?,
+            Some(t) => Some(self.server(t, &email, Protocol::Imap)?),
+            None if has_commented_imap(self.text, key) => None,
             None => return Err(self.missing(&s, "imap")),
         };
         let smtp = match self.table(&mut s, "smtp")? {
@@ -1301,7 +2089,23 @@ impl<'t> Reader<'t> {
             None => import.clone(),
         };
         self.finish(s);
-        Ok(AccountConfig { email, display_name, auth, config_sync, read_only, authserv_id, imap, smtp, save_sent, identities, sync, import })
+        match imap {
+            Some(imap) => Ok(ParsedAccount::Active(AccountConfig {
+                email,
+                display_name,
+                auth,
+                config_sync,
+                read_only,
+                authserv_id,
+                imap,
+                smtp,
+                save_sent,
+                identities,
+                sync,
+                import,
+            })),
+            None => Ok(ParsedAccount::Inactive(InactiveAccountConfig { email, display_name, auth, read_only })),
+        }
     }
 
     fn server(&mut self, mut s: Section, email: &str, protocol: Protocol) -> R<ServerConfig> {
@@ -1496,9 +2300,11 @@ pub fn template_value(dotted: &str) -> Option<String> {
         return Some(value.to_string());
     }
     let id = dotted.strip_prefix("folder_names.")?;
+    // A screen whose French name is the English one (Contacts, Tags) is
+    // shown with its default, as any other key.
     FOLDER_NAMES_PROPOSED
         .iter()
-        .find(|(r, _)| *r == id)
+        .find(|(r, name)| *r == id && named_folders().all(|(i, english)| i != id || english != *name))
         .map(|(_, name)| toml_edit::Value::from(*name).to_string())
 }
 
@@ -1715,17 +2521,32 @@ text_size = {text_size}
 # Text size of the status bar, in points (9 to 32). Cmd-+ and Cmd-- change
 # it with the rest. Applied at once.
 status_bar_text_size = {status_bar_text_size}
+# Where the files you ask to save are written: the attachments of the Files
+# screen and of the Save menu (s), a mail exported as .eml, text, Markdown
+# or PDF. An absolute path, or one starting with ~/ ("~/" is your home).
+# Applied at once.
+export_directory = "{export_directory}"
 
 [folder_names]
 # The names the app shows for the folders, by role. English by default:
 # {english_names_1},
 # {english_names_2},
-# and the views that gather folders: {english_names_3}.
+# the views that gather folders: {english_names_3},
+# and the screens: {english_names_4}.
 # A name here replaces the English one in the app only: the folders on
 # the server keep their names, and the command line, the keys, the MCP
 # agent and the AI keep the English ones. 1 to 24 characters, and two
-# folders cannot have the same name. Applied at once.
+# folders cannot have the same name. Applied at once. Settings > Folders
+# changes them too.
 {folder_name_lines}
+[folder_order]
+# The order of the folders, and of the screens after them, in the folder
+# column, the menus ; and m, Quarantine and the help. "|" is a gap
+# between two blocks. A folder left out goes at the end. Applied at once.
+# Settings > Folders changes it too, by drag and drop.
+folders = {folder_order_folders}
+screens = {folder_order_screens}
+
 [audit]
 # Days the history of changes is kept.
 retention_days = {retention_days}
@@ -1743,15 +2564,12 @@ format = "{compose_format}"
 # a conversation or sort the Quarantine. Nothing is ever sent without a
 # key pressed. One switch for every account. Off by default (false).
 enabled = {ai_enabled}
-# "claude-code": the claude binary of Claude Code, signed in with your
-# Claude subscription (NiceMailer keeps no credential). "anthropic-api":
-# an Anthropic API key, kept in the Keychain (not available yet).
+# The provider in use: "claude", "openai" (ChatGPT), "gemini", "mistral",
+# "ollama" (a model on this Mac or your network) or "openai-compatible"
+# (a server that speaks OpenAI's format: LM Studio, OpenRouter...). Each
+# has its table below; the others keep theirs. API keys are never written
+# here: they go to the Keychain (nicemailer ai key set <provider>).
 provider = "{ai_provider}"
-# The default model; a prompt may name its own.
-model = "{ai_model}"
-# claude_path: the claude binary, an absolute path or one starting with
-# ~/. Left out, it is searched in ~/.local/bin, ~/.claude/local,
-# /opt/homebrew/bin and /usr/local/bin, in that order.
 # Longest duration of one run, in seconds. 5 to 600.
 timeout_secs = {ai_timeout_secs}
 # Runs at the same time. 1 to 8.
@@ -1764,6 +2582,58 @@ max_folder_items = {ai_max_folder_items}
 # Days before the texts sent and received are purged from the history
 # of runs; the rest (prompt, date, cost) is kept. 1 to 3650.
 history_days = {ai_history_days}
+
+# Each provider maps the three levels of model the prompts ask for to one
+# of its models: fast (quick and cheap, to sort the Quarantine), default,
+# and high (the most capable, for the prompts that ask for it). fast and
+# high left out take the model of default.
+[ai.claude]
+# "cli": your Claude subscription, through the claude binary of Claude
+# Code (NiceMailer keeps no credential). "api": an Anthropic API key.
+access = "{ai_claude_access}"
+# path: the claude binary, an absolute path or one starting with ~/. Left
+# out, it is searched in ~/.local/bin, ~/.claude/local, /opt/homebrew/bin
+# and /usr/local/bin, in that order.
+models = {{ fast = "{ai_claude_fast}", default = "{ai_claude_default}", high = "{ai_claude_high}" }}
+
+[ai.openai]
+# "api": an OpenAI API key. "cli": your ChatGPT subscription through the
+# codex binary (not available: it cannot be run without tools, see
+# specifications/ia.md, section 3).
+access = "{ai_openai_access}"
+# path: the codex binary; left out, it is searched.
+models = {{ fast = "{ai_openai_fast}", default = "{ai_openai_default}", high = "{ai_openai_high}" }}
+
+[ai.gemini]
+# "api": a Google AI Studio key. "cli": your Google account through the
+# agy binary of Antigravity (not available: it cannot be run without
+# tools, see specifications/ia.md, section 3).
+access = "{ai_gemini_access}"
+# path: the agy binary; left out, it is searched.
+models = {{ fast = "{ai_gemini_fast}", default = "{ai_gemini_default}", high = "{ai_gemini_high}" }}
+
+[ai.mistral]
+# "api", a Mistral API key: the only access for now.
+access = "{ai_mistral_access}"
+models = {{ fast = "{ai_mistral_fast}", default = "{ai_mistral_default}", high = "{ai_mistral_high}" }}
+
+[ai.ollama]
+# The address of Ollama. An http address to another machine sends mail in
+# clear text over the network.
+url = "{ai_ollama_url}"
+# The largest context asked for, in tokens: a mail longer than that is
+# not sent, rather than cut without a word. 2048 to 1048576.
+context = {ai_ollama_context}
+# models: the models you installed (ollama list), for example
+# models = {{ fast = "llama3.2:3b", default = "qwen3:14b" }}
+
+[ai.openai-compatible]
+# url: the base address of the server, with its /v1, for example
+# url = "http://localhost:1234/v1"
+# name: the name the app shows for it, for example
+# name = "LM Studio"
+# models: the models it offers, for example
+# models = {{ default = "mistral-small" }}
 
 [mcp]
 # AI agents (Claude Desktop, Claude Code) reading the mailbox through
@@ -1813,12 +2683,30 @@ in_banned = {unsubscribe_in_banned}
         auto_confirm_calls = d.ui.auto_confirm_calls,
         text_size = d.ui.text_size,
         status_bar_text_size = d.ui.status_bar_text_size,
+        export_directory = d.ui.export_directory,
         retention_days = d.audit.retention_days,
         undo_send_seconds = d.compose.undo_send_seconds,
         compose_format = d.compose.format,
         ai_enabled = d.ai.enabled,
         ai_provider = d.ai.provider.as_str(),
-        ai_model = d.ai.model,
+        ai_claude_access = d.ai.providers.claude.access.map(AiAccess::as_str).unwrap_or_default(),
+        ai_openai_access = d.ai.providers.openai.access.map(AiAccess::as_str).unwrap_or_default(),
+        ai_gemini_access = d.ai.providers.gemini.access.map(AiAccess::as_str).unwrap_or_default(),
+        ai_mistral_access = d.ai.providers.mistral.access.map(AiAccess::as_str).unwrap_or_default(),
+        ai_claude_fast = d.ai.providers.claude.models.fast.as_deref().unwrap_or_default(),
+        ai_claude_default = d.ai.providers.claude.models.default.as_deref().unwrap_or_default(),
+        ai_claude_high = d.ai.providers.claude.models.high.as_deref().unwrap_or_default(),
+        ai_openai_fast = d.ai.providers.openai.models.fast.as_deref().unwrap_or_default(),
+        ai_openai_default = d.ai.providers.openai.models.default.as_deref().unwrap_or_default(),
+        ai_openai_high = d.ai.providers.openai.models.high.as_deref().unwrap_or_default(),
+        ai_gemini_fast = d.ai.providers.gemini.models.fast.as_deref().unwrap_or_default(),
+        ai_gemini_default = d.ai.providers.gemini.models.default.as_deref().unwrap_or_default(),
+        ai_gemini_high = d.ai.providers.gemini.models.high.as_deref().unwrap_or_default(),
+        ai_mistral_fast = d.ai.providers.mistral.models.fast.as_deref().unwrap_or_default(),
+        ai_mistral_default = d.ai.providers.mistral.models.default.as_deref().unwrap_or_default(),
+        ai_mistral_high = d.ai.providers.mistral.models.high.as_deref().unwrap_or_default(),
+        ai_ollama_url = d.ai.providers.ollama.url.as_deref().unwrap_or_default(),
+        ai_ollama_context = d.ai.providers.ollama.context.unwrap_or_default(),
         ai_timeout_secs = d.ai.timeout_secs,
         ai_max_parallel = d.ai.max_parallel,
         ai_batch_size = d.ai.batch_size,
@@ -1831,6 +2719,11 @@ in_banned = {unsubscribe_in_banned}
         english_names_1 = FolderRole::ALL[..6].iter().map(|r| r.display_name()).collect::<Vec<_>>().join(", "),
         english_names_2 = FolderRole::ALL[6..].iter().map(|r| r.display_name()).collect::<Vec<_>>().join(", "),
         english_names_3 = VIRTUAL_FOLDERS.iter().map(|(_, n)| *n).collect::<Vec<_>>().join(", "),
+        english_names_4 = SCREENS.iter().map(|(_, n)| *n).collect::<Vec<_>>().join(", "),
+        // On one line each, so that removing the `# ` of the line in the
+        // created file gives a valid list.
+        folder_order_folders = toml_edit::Value::from(toml_edit::Array::from_iter(d.folder_order.folders.iter().map(String::as_str))),
+        folder_order_screens = toml_edit::Value::from(toml_edit::Array::from_iter(d.folder_order.screens.iter().map(String::as_str))),
         // One `role = "Name"` line per role; TOML escapes from `toml_edit`,
         // so that a name with a quote would still give a valid line.
         folder_name_lines = named_folders()

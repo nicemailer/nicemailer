@@ -1,0 +1,26 @@
+# The Last word attributes (`ui.md`, "Dernier mot"): My last word keeps
+# the conversations whose latest mail the user wrote, the rows the list
+# marks with its arrow; Their last word the others.
+key ;
+key m
+key f
+type my
+expect picker_first = My last word
+key ret
+expect filters = my last word
+expect thread_count > 0
+expect selected_sender ~ →
+key j
+expect selected_sender ~ →
+snap last-word-mine
+# Their last word replaces it.
+key f
+type their
+key ret
+expect filters = their last word
+expect thread_count > 0
+expect selected_sender !~ →
+key j
+expect selected_sender !~ →
+key esc
+expect filters =

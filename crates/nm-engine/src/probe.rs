@@ -27,7 +27,7 @@ pub enum Cred<'a> {
 impl Cred<'_> {
     pub(crate) async fn login(self, s: &mut Session, username: &str) -> Result<(), ImapError> {
         match self {
-            Cred::Password(p) => s.login(username, p).await,
+            Cred::Password(p) => s.login(username, &SecretString::new(p)).await,
             Cred::Token(t) => s.login_oauth2(username, t).await,
         }
     }

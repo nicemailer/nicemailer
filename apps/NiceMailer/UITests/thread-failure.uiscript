@@ -1,0 +1,17 @@
+# A conversation the core cannot read (docs/thread-display.md, "When a
+# conversation cannot be read"): the reader says so with the core's error,
+# rather than "No mail", which looked like an empty conversation. A bug of
+# the core once made a thread of 22 mails unreadable this way. The core of
+# a scenario reads every conversation: `fail get_thread` plays the error.
+expect folder = Inbox
+expect reader_failure = 
+fail get_thread internal error: task 330 panicked
+key j
+expect reader_failure = internal error: task 330 panicked
+expect error ~ task 330 panicked
+snap thread-failure
+# Readable again: the next load shows the mail, and the failure is gone.
+fail off
+key k
+key j
+expect reader_failure = 

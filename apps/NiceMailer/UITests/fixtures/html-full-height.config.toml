@@ -1,0 +1,6 @@
+# Settings of html-full-height.uiscript: the theme clean (mail in HTML) at
+# 12 pt, the size the layout is written for.
+[ui]
+text_size = 12
+status_bar_text_size = 12
+theme = "clean"

@@ -10,5 +10,6 @@
   "quick-replies": "{\"choices\": [\"Yes, it is ready.\", \"I will send it tomorrow.\", \"Not yet, sorry.\"]}",
   "triage-quarantine": "@each-thread newsletter",
   "suggest-folder": "@each-thread archive",
-  "alternatives": "{\"choices\": [\"vendredi\", \"demain\", \"jeudi matin\"]}"
+  "alternatives": "{\"choices\": [\"vendredi\", \"demain\", \"jeudi matin\"]}",
+  "accept-request": "{\"choices\": [\"Yes, with pleasure.\", \"Gladly — I suggest [day and time].\", \"Count me in for Thursday.\"]}"
 }

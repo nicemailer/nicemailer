@@ -141,10 +141,12 @@ struct OpenLinkTests {
         // Opened once, by the confirmation (which notes the buttons first).
         #expect(opened == ["tel:0612345678"])
         #expect(confirmed == ["tel:0612345678"])
-        // A web link or a mail address is never "confirmed".
+        // A web link or a mail address is never "confirmed"; a mail
+        // address is not even opened by the system: it is written here
+        // (`openMailto`).
         model.openLink(URL(string: "https://example.org")!)
         model.openLink(URL(string: "mailto:a@example.org")!)
-        #expect(opened == ["tel:0612345678", "https://example.org", "mailto:a@example.org"])
+        #expect(opened == ["tel:0612345678", "https://example.org"])
         #expect(confirmed == ["tel:0612345678"])
     }
 

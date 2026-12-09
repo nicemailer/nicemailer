@@ -7,13 +7,15 @@ expect columns = 1
 expect reading = false
 expect selected_unread > 0
 # The list alone shows no content: staying on a row marks nothing, even
-# on an unread mail chosen with j (the third row), nor leaving it.
+# on an unread mail chosen with j (the fourth row), nor leaving it.
 key j
 key j
-expect selected = 2
+key j
+expect selected = 3
 expect selected_unread > 0
 wait 1500
 expect selected_unread > 0
+key k
 key k
 key k
 expect selected = 0
@@ -66,18 +68,14 @@ expect folder = Inbox
 key v
 key 2
 expect columns = 2
-# Status bar position: at the top by default, then hidden, at the bottom,
-# and back at the top.
-expect status_position = top
+# The status bar is always at the top: the Show menu has no status bar row
+# and `v s` does nothing.
 key v
+expect bar_fits = true
+expect menu_rows !~ Status bar
 key s
-expect status_position = hidden
-key v
-key s
-expect status_position = bottom
-key v
-key s
-expect status_position = top
+expect overlay = none
+expect flash ~ No command vs
 # Sort.
 key v
 key m
@@ -288,3 +286,45 @@ expect opened_file ~ (4).pdf
 expect flash ~ opened
 key esc
 expect marked_count = 0
+# Three columns: dragging the separator beside the folder list resizes the
+# folder column within its limits, clamps cleanly when the window shrinks,
+# and `v r` resets it along with the mail list.
+key v
+key 3
+expect columns = 3
+expect folder_width = 190
+drag split:folders 100
+expect folder_width > 260
+snap three-columns-wide-folders
+# Dragging the list separator still works with a wider folder column.
+drag split:list 80
+expect list_fraction > 0.35
+# Dragged far to the right, the folder column stops at its maximum (450 pt).
+drag split:folders 2000
+expect folder_width = 450
+# Shrinking the window clamps the drawn width so the list and reader keep
+# their minimums, and widening it again restores the remembered width.
+resize 700x800
+expect folder_width = 218
+resize 1400x900
+expect folder_width = 450
+# Dragged far to the left, the folder column stops at its minimum (120 pt).
+drag split:folders -2000
+expect folder_width = 120
+snap three-columns-narrow-folders
+# v r puts both the folder column (190 pt) and the list column back.
+key v
+expect menu_rows ~ r Reset columns width
+key r
+expect folder_width = 190
+expect list_fraction = 0.50
+key v
+expect menu_rows !~ r Reset columns width
+key esc
+# Dragging only the folder column offers v r again and resets it back to 190.
+drag split:folders 90
+expect folder_width > 250
+key v
+expect menu_rows ~ r Reset columns width
+key r
+expect folder_width = 190

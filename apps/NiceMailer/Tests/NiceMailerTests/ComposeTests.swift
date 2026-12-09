@@ -81,10 +81,17 @@ struct ComposeRulesTests {
         #expect(Compose.afterSend(try draft(target: "archive", chosen: "waiting")) == "waiting")
         #expect(Compose.afterSend(try draft(target: "archive", chosen: "stay")) == nil)
         #expect(Compose.afterSend(try draft(target: nil, chosen: "todo")) == nil)
-        #expect(Compose.afterSendLine(try draft(target: nil, chosen: nil)) == nil)
-        #expect(Compose.afterSendLine(try draft(target: "archive", chosen: nil)) == L("After sending: %@", Role.name("archive")))
-        #expect(Compose.afterSendLine(try draft(target: "archive", chosen: "todo")) == L("After sending: %@", Role.name("todo")))
-        #expect(Compose.afterSendLine(try draft(target: "archive", chosen: "stay")) == L("After sending: stays where it is"))
+        // The line "Filing": absent where nothing can be filed, else the
+        // folder, or that the conversation stays.
+        #expect(Compose.filingValue(try draft(target: nil, chosen: nil)) == nil)
+        #expect(Compose.filingValue(try draft(target: "archive", chosen: nil)) == Role.name("archive"))
+        #expect(Compose.filingValue(try draft(target: "archive", chosen: "todo")) == Role.name("todo"))
+        #expect(Compose.filingValue(try draft(target: "archive", chosen: "stay")) == L("stays where it is"))
+        // A choice made on the line, not saved yet, wins over the draft's.
+        let saved = try draft(target: "archive", chosen: "todo")
+        #expect(Compose.filingValue(saved, chosen: "waiting") == Role.name("waiting"))
+        #expect(Compose.afterSend(saved, chosen: "stay") == nil)
+        #expect(Compose.sendChoices(saved, chosen: "waiting").filter(\.current).map(\.key) == ["w"])
     }
 
     /// The answers of ⇧⌘↩: the three filings, then the trial option, the
@@ -94,7 +101,14 @@ struct ComposeRulesTests {
         #expect(choices.map(\.key) == ["a", "w", "t", "s"])
         #expect(choices.map(\.afterSend) == ["archive", "waiting", "todo", "stay"])
         #expect(choices.filter(\.current).map(\.key) == ["w"])
-        #expect(choices.last?.label == L("leave it where it is (trial)"))
+        #expect(choices.last?.label == L("leave it where it is"))
+        // The keys and names of Settings > Folders: Todo on `x`, Archive
+        // renamed; a folder without a key keeps its letter.
+        let mine = Compose.sendChoices(try draft(target: "waiting", chosen: nil),
+                                       names: FolderNames(byRole: ["archive": "Classé"]),
+                                       keys: { ["todo": "x", "archive": "s"][$0] })
+        #expect(mine.map(\.key) == ["s", "w", "x", "l"], "Archive took `s`: stays goes on `l`")
+        #expect(mine.first?.label == "Classé")
         let chosen = Compose.sendChoices(try draft(target: "waiting", chosen: "stay"))
         #expect(chosen.filter(\.current).map(\.key) == ["s"])
     }
@@ -118,9 +132,9 @@ struct ComposeRulesTests {
     @Test func aNewMailFilesTheMailWritten() throws {
         let fresh = try ownDraft(kind: "new", chosen: nil)
         #expect(Compose.offersFiling(fresh) && Compose.filesItself(fresh))
-        // Nothing chosen: it stays in Sent, and the headers say nothing.
+        // Nothing chosen: it stays in Sent, and the line says so.
         #expect(Compose.afterSend(fresh) == nil)
-        #expect(Compose.afterSendLine(fresh) == nil)
+        #expect(Compose.filingValue(fresh) == L("stays in %@", Role.name("sent")))
         let choices = Compose.sendChoices(fresh)
         #expect(choices.map(\.afterSend) == ["archive", "waiting", "todo", "stay"])
         #expect(choices.filter(\.current).map(\.key) == ["s"])
@@ -128,22 +142,47 @@ struct ComposeRulesTests {
         // Chosen: it applies, and the headers show it.
         let waiting = try ownDraft(kind: "new", chosen: "waiting")
         #expect(Compose.afterSend(waiting) == "waiting")
-        #expect(Compose.afterSendLine(waiting) == L("After sending: %@", Role.name("waiting")))
+        #expect(Compose.filingValue(waiting) == Role.name("waiting"))
         #expect(Compose.sendChoices(waiting).filter(\.current).map(\.key) == ["w"])
-        // `stay` chosen on a new mail: nothing to say, it is the default.
-        #expect(Compose.afterSendLine(try ownDraft(kind: "new", chosen: "stay")) == nil)
+        #expect(Compose.filingValue(try ownDraft(kind: "new", chosen: "stay")) == L("stays in %@", Role.name("sent")))
         // A forward: nothing is offered, whatever a client stored.
         let forward = try ownDraft(kind: "forward", chosen: nil)
         #expect(!Compose.offersFiling(forward) && !Compose.filesItself(forward))
         #expect(Compose.afterSend(try ownDraft(kind: "forward", chosen: "todo")) == nil)
+        #expect(Compose.filingValue(forward) == nil)
     }
 
-    /// Tab goes through To, Cc, (Bcc when shown), Subject and the text,
+    /// The lines "From" and "Filing" say in their tooltip that a click
+    /// changes them, with the key that does the same.
+    @Test func theClickableLinesSayTheirKey() {
+        #expect(Compose.fromHelp(key: "⌥⌘F") == L("Click to send from another address (%@)", "⌥⌘F"))
+        #expect(Compose.fromHelp(key: "⌥⌘F").hasSuffix("(⌥⌘F)"))
+        #expect(Compose.filingHelp(key: "⌥⌘R").hasSuffix("(⌥⌘R)"))
+    }
+
+    /// The line "Filing" is a field of Tab after the subject (and the
+    /// files), only where something can be filed; its choice is saved with
+    /// the headers (`after_send` of `update_draft`).
+    @Test func theFilingLineIsAFieldAndItsChoiceIsSaved() throws {
+        var c = Composer(draft: try draft(target: "archive", chosen: nil), kind: .replyAll, quoteHeader: "")
+        #expect(c.fields == [.to, .cc, .subject, .filing, .body])
+        #expect(c.field(after: .subject, backward: false) == .filing)
+        #expect(c.field(after: .filing, backward: false) == .body)
+        #expect(Compose.saveParams(c)["after_send"] == nil)
+        c.headers.afterSend = "todo"
+        #expect(c.isDirty)
+        #expect(Compose.saveParams(c)["after_send"] as? String == "todo")
+        // A forward has no line.
+        let f = Composer(draft: try ownDraft(kind: "forward", chosen: nil), kind: .forward, quoteHeader: "")
+        #expect(!f.fields.contains(.filing))
+    }
+
+    /// Tab goes through To, Cc, (Bcc when shown), Subject, Filing and the text,
     /// turning around; ⇧Tab the other way.
     @Test func tabGoesFromFieldToField() throws {
         var c = Composer(draft: try draft(target: "archive", chosen: nil))
         #expect(c.focus == .body)
-        #expect(c.fields == [.to, .cc, .subject, .body])
+        #expect(c.fields == [.to, .cc, .subject, .filing, .body])
         #expect(c.field(after: .body, backward: false) == .to)
         #expect(c.field(after: .to, backward: true) == .body)
         #expect(c.field(after: .cc, backward: false) == .subject)
@@ -422,6 +461,8 @@ struct ComposeControllerTests {
         case "shift-tab": chars = "\u{19}"; code = KeyCode.tab; mods = .shift
         case "alt-cmd-b": chars = "b"; code = 11; mods = [.command, .option]
         case "alt-cmd-f": chars = "f"; code = 3; mods = [.command, .option]
+        case "alt-cmd-r": chars = "r"; code = 15; mods = [.command, .option]
+        case "space": chars = " "; code = 49
         case "cmd-v": chars = "v"; mods = .command
         default:
             if name.hasPrefix("cmd-") { mods = .command; chars = String(name.dropFirst(4)) }
@@ -560,6 +601,8 @@ struct ComposeControllerTests {
     /// the text: the editor says it has the focus.
     @Test func aClickInTheTextGivesItTheKeys() async {
         await reply()
+        // Over the line "Filing" first, between the subject and the text.
+        press("shift-tab")
         press("shift-tab")
         #expect(model.composer?.focus == .subject)
         #expect(editor.blurCount == 1)
@@ -654,6 +697,47 @@ struct ComposeControllerTests {
         #expect((send.first?["body"] as? String)?.hasPrefix("Merci!") == true)
     }
 
+    /// The line "Filing" (`reponse.md`, section 8): ⌥⌘R, or Return on the
+    /// line reached by Tab, opens its choice in place; a choice changes
+    /// the line and the draft without sending, and ⌘↩ applies it.
+    @Test func theFilingLineChoosesWithoutSending() async {
+        await reply()
+        type("Merci")
+        press("alt-cmd-r")
+        #expect(controller.activeChoice == .filing)
+        // The keys stay in the text: Escape gives them back there.
+        #expect(model.composer?.focus == .body)
+        #expect(controller.choiceEntries(.filing).map(\.key) == ["a", "w", "t", "s", "esc"])
+        press("esc")
+        #expect(controller.activeChoice == nil)
+        #expect(model.composer?.focus == .body)
+        // ⇧Tab from the text reaches the line; a key of the panel chooses
+        // at once there.
+        press("shift-tab")
+        #expect(model.composer?.focus == .filing)
+        press("w")
+        #expect(model.composer?.headers.afterSend == "waiting")
+        #expect(Compose.filingValue(model.composer!.draft, chosen: model.composer?.headers.afterSend) == Role.name("waiting"))
+        #expect(await eventually { core.calls("update_draft").contains { $0["after_send"] as? String == "waiting" } })
+        // Return opens the panel; `s`: it stays where it is.
+        press("ret")
+        #expect(controller.activeChoice == .filing)
+        press("s")
+        #expect(controller.activeChoice == nil)
+        #expect(model.composer?.headers.afterSend == "stay")
+        #expect(core.calls("send_draft").isEmpty)
+        // Tab goes on to the text; ⌘↩ sends with the choice made.
+        press("tab")
+        #expect(model.composer?.focus == .body)
+        press("w")
+        #expect(model.composer?.headers.afterSend == "stay", "a letter in the text is text")
+        press("alt-cmd-r")
+        press("t")
+        press("cmd-ret")
+        #expect(await eventually { model.composer == nil })
+        #expect(core.calls("update_draft").contains { $0["after_send"] as? String == "todo" })
+    }
+
     /// ⌘↩ sends without a choice: the core keeps the one made earlier, or
     /// applies its preselection.
     @Test func commandReturnSendsWithoutAChoice() async {
@@ -736,6 +820,8 @@ struct ComposeControllerTests {
     /// arrows, ⌫ takes the last one back, what is not an address stays.
     @Test func recipientsAreTypedAndSuggested() async {
         await reply()
+        // Over the line "Filing" first, between the subject and the text.
+        press("shift-tab")
         press("shift-tab")
         press("shift-tab")
         press("shift-tab")
@@ -854,6 +940,8 @@ struct ComposeControllerTests {
     /// A text that is not an address stops the sending.
     @Test func aWrongAddressStopsTheSending() async {
         await reply()
+        // Over the line "Filing" first, between the subject and the text.
+        press("shift-tab")
         press("shift-tab")
         press("shift-tab")
         press("shift-tab")
@@ -868,6 +956,8 @@ struct ComposeControllerTests {
     /// to the text, saved like the rest.
     @Test func theSubjectIsEdited() async {
         await reply()
+        // Over the line "Filing" first, between the subject and the text.
+        press("shift-tab")
         press("shift-tab")
         #expect(model.composer?.focus == .subject)
         #expect(model.composer?.subjectLine.text == "Re: Subject 1")
@@ -884,6 +974,8 @@ struct ComposeControllerTests {
     /// word, ⌘A all, ⌘C ⌘X ⌘V, typing over a selection.
     @Test func theSubjectSelectsLikeAMacField() async {
         await reply()
+        // Over the line "Filing" first, between the subject and the text.
+        press("shift-tab")
         press("shift-tab")
         #expect(model.composer?.focus == .subject)
         press("shift-alt-left")
@@ -913,6 +1005,8 @@ struct ComposeControllerTests {
     /// Escape closes the suggestions first, then leaves the reply.
     @Test func escapeClosesTheSuggestionsFirst() async {
         await reply()
+        // Over the line "Filing" first, between the subject and the text.
+        press("shift-tab")
         press("shift-tab")
         press("shift-tab")
         press("shift-tab")
@@ -958,6 +1052,8 @@ struct ComposeControllerTests {
         #expect(model.composer?.revision == 2)
         #expect(model.flash == L("Attached %@", "devis été.pdf"))
         // The line of files is a field: ⇧Tab from the text reaches it.
+        // Over the line "Filing" first, between the subject and the text.
+        press("shift-tab")
         press("shift-tab")
         #expect(model.composer?.focus == .attachments)
         press("del")
@@ -1360,6 +1456,33 @@ struct ComposeControllerTests {
         // Never written: nothing to write, nothing to close.
         #expect(core.calls("create_draft").isEmpty)
         #expect(core.calls("close_draft").isEmpty)
+    }
+
+    /// A new mail is in the account that sends it (the core moves it there
+    /// when its sender changes account, `docs/sending.md`): abandoned with
+    /// ⌘⎋, `z` writes it again from that account, not from the one it was
+    /// started in.
+    @Test func aNewMailAbandonedComesBackInTheAccountChosen() async {
+        core.handler = { method, params in
+            guard method == "create_draft" || method == "prepare_draft" else { return Fixture.answer(method, params) }
+            var d = Fixture.draft(replyTo: 10)
+            d["kind"] = "new"
+            d["reply_to"] = NSNull()
+            d["thread_id"] = NSNull()
+            d["after_send_target"] = NSNull()
+            return ["draft": Fixture.opened(method, d), "reused": false]
+        }
+        press("c")
+        #expect(await eventually { model.composer != nil && model.senders.count == 3 })
+        type("Bonjour")
+        press("alt-cmd-f")
+        press("2")
+        #expect(model.composer?.headers.sendAccountId == 2)
+        press("cmd-esc")
+        #expect(await eventually { model.composer == nil })
+        press("z")
+        #expect(await eventually { core.calls("prepare_draft").count == 2 })
+        #expect(core.calls("prepare_draft").last?["account"] as? Int == 2)
     }
 
     /// Quarantine refuses the reply to the sender and the forward like the

@@ -2,10 +2,16 @@
 # edits it. Deleting a draft: a draft is not moved,
 # only deleted. In Drafts, `d` (archive) is refused and says so; Delete
 # puts the draft in Deleted, alone: the conversation it answers stays in
-# the Inbox. `z` brings it back. (The fake mail has 7 conversations in
+# the Inbox. `z` brings it back. (The fake mail has 6 conversations in
 # Drafts; the reply's conversation keeps the subject of the mail answered.)
 expect folder = Inbox
+# The fake mail's first conversation is a newer exchange; `j` goes down
+# to "La facture de mars", a single mail from Victor.
+key j
 expect selected_subject ~ La facture de mars
+# The mail under the cursor open in the reader before `r`: sent sooner,
+# under load, `r` finds no mail to answer.
+expect reader_is_selected = true
 key r
 expect composing = true
 type Brouillon à jeter
@@ -16,7 +22,7 @@ expect flash ~ Reply kept in Drafts
 key ;
 key r
 expect folder = Drafts
-expect thread_count = 8
+expect thread_count = 7
 expect selected_subject ~ La facture de mars
 # A click on the draft shown reopens it to be edited, as Return does;
 # Escape keeps it in Drafts.
@@ -26,28 +32,30 @@ expect compose_text ~ Brouillon à jeter
 key esc
 expect composing = false
 expect folder = Drafts
-expect thread_count = 8
+expect thread_count = 7
 key d
 expect flash ~ A draft is not moved: Delete puts it in Deleted
-expect thread_count = 8
-key del
 expect thread_count = 7
+key del
+expect thread_count = 6
 key z
-expect thread_count = 8
+expect thread_count = 7
 # The cursor is back on the draft: Delete again deletes it, not the
 # conversation the cursor had moved to.
 expect selected_subject ~ La facture de mars
 key del
-expect thread_count = 7
-# The conversation answered is still in the Inbox.
+expect thread_count = 6
+# The conversation answered is still in the Inbox, under the newer
+# exchange the list opens on.
 key ;
 key i
 expect folder = Inbox
+key j
 expect selected_subject ~ La facture de mars
-# The draft is in Deleted: one conversation more than the 12 of the fake
+# The draft is in Deleted: one conversation more than the 7 of the fake
 # mail, the draft's.
 key ;
 key d
 expect folder = Deleted
-expect thread_count = 13
+expect thread_count = 8
 snap deleted

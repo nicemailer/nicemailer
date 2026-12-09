@@ -1,0 +1,29 @@
+# The empty list of an account whose first synchronization is under way
+# says what it waits for, rather than "No mail" (AppModel.emptyListText,
+# docs/sync.md "Progress"). The account "office" (fixtures/firstsync.sql)
+# was never synchronized; the core of a scenario has no IMAP server, so
+# its progress is played as the core sends it. Numbers below 1,000: their
+# separator follows the region of the Mac (unit tests check it).
+key @
+type office
+key ret
+expect account = office
+expect folder = Inbox
+expect thread_count = 0
+expect list_empty = Waiting for the first synchronization…
+snap waiting
+# The old mail of the Inbox moved to Archive on the server first.
+event SyncProgress {"account_id": 50, "folder_id": null, "stage": "archiving", "done": 200, "total": 900}
+expect list_empty = Moving old mail to Archive on the server: 200 of 900 | Inbox is imported right after.
+expect sync_line ~ office · Moving old mail to Archive on the server: 200 of 900
+snap archiving
+event SyncProgress {"account_id": 50, "folder_id": null, "stage": "archiving", "done": 900, "total": 900}
+expect list_empty = Waiting for the first synchronization…
+# Then the headers of the Inbox.
+event SyncProgress {"account_id": 50, "folder_id": 5001, "stage": "headers", "done": 30, "total": 120}
+expect list_empty = Importing Inbox: 30 of 120
+snap importing
+# The headers of another folder say nothing of this list.
+event SyncProgress {"account_id": 50, "folder_id": 5001, "stage": "headers", "done": 120, "total": 120}
+event SyncProgress {"account_id": 50, "folder_id": 5003, "stage": "headers", "done": 3, "total": 40}
+expect list_empty = Waiting for the first synchronization…
