@@ -84,7 +84,7 @@ Les lignes se déplacent par glisser-déposer, ou avec ↑ ↓ sous la liste ; u
 
 Chaque changement est appliqué tout de suite (`folders_set`), sans bouton « Enregistrer » ni « Rétablir » : le noyau écrit `config.toml` (`[folder_names]`, `[folder_order]`) et `keymap.toml` (`[menu.goto]`) ligne à ligne, en gardant les commentaires, et une valeur revenue au défaut redevient la ligne commentée du fichier créé. L'onglet suit les fichiers modifiés à la main ; il est grisé, avec la raison, tant que l'un d'eux est refusé.
 
-**Onglet Raccourcis** (proposé en décembre 2026, à valider ; règles dans `raccourcis.md`, section 12). Icône `keyboard`, après Dossiers. Il change les touches de tous les contextes, la touche qui ouvre chaque menu et les secondes touches des menus `s` et `v`, en capturant la touche pressée. Il écrit `keymap.toml` ligne à ligne par le noyau (`keymap_set`), à chaque changement. Les touches de `;` et `m` restent dans l'onglet Dossiers, et les menus de l'utilisateur dans le fichier.
+**Onglet Raccourcis** (implémenté le 9 décembre 2026 ; règles dans `raccourcis.md`, section 12). Icône `keyboard`, après Dossiers. Il change les touches de tous les contextes, la touche qui ouvre chaque menu et les secondes touches des menus `s` et `v`, en capturant la touche pressée. Il écrit `keymap.toml` ligne à ligne par le noyau (`keymap_set`), à chaque changement. Les touches de `;` et `m` restent dans l'onglet Dossiers, et les menus de l'utilisateur dans le fichier.
 
 ### Thème geek : choix retenus
 

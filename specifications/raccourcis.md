@@ -311,7 +311,7 @@ Les touches citées dans `ui.md` et `docs/` sont celles par défaut ; `docs/keym
 
 ## 12. Réglages > Raccourcis
 
-Proposé en décembre 2026, à valider. L'onglet **Raccourcis** des Préférences (⌘,) change les touches sans ouvrir `keymap.toml`. Il vient après Dossiers et a pour icône `keyboard`. Comme l'onglet Dossiers (`ui.md`, « Préférences »), il n'écrit rien lui-même : chaque changement passe par le noyau (`keymap_set`), qui écrit le fichier ligne à ligne. Les règles des sections 3 à 7 s'appliquent sans exception : l'onglet ne permet rien que le fichier refuserait.
+Implémenté le 9 décembre 2026. L'onglet **Raccourcis** des Préférences (⌘,) change les touches sans ouvrir `keymap.toml`. Il vient après Dossiers et a pour icône `keyboard`. Comme l'onglet Dossiers (`ui.md`, « Préférences »), il n'écrit rien lui-même : chaque changement passe par le noyau (`keymap_set`), qui écrit le fichier ligne à ligne. Les règles des sections 3 à 7 s'appliquent sans exception : l'onglet ne permet rien que le fichier refuserait.
 
 ### 12.1 Ce que l'onglet modifie, et ce qu'il laisse au fichier
 

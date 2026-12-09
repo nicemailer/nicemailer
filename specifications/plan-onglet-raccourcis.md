@@ -1,6 +1,6 @@
 # NiceMailer : plan de réalisation de l'onglet Réglages > Raccourcis
 
-Statut : proposé (2026-12-09). Met en œuvre `raccourcis.md`, section 12 (révision du 2026-12-09, commit `5166a04`).
+Statut : réalisé (2026-12-09), étapes 1 à 8 sur la branche `keymap-settings`. Met en œuvre `raccourcis.md`, section 12 (révision du 2026-12-09, commit `5166a04`).
 
 ## 1. Périmètre
 
