@@ -16,6 +16,7 @@ How to write it:
 
 ### Added
 
+- **AI agents:** Once you allow it in Settings > AI Agents, an agent connected by MCP can file your mail: move conversations (to the bin, Junk or Banned too), mark them read or unread, flag and tag them, and undo its own moves. It never lets a sender into your Inbox, never confirms a sender that may be forged, cannot undo what you did, and is limited to 200 conversations an hour to the bin, Junk or Banned.
 - **AI agents:** An agent connected by MCP (Claude Desktop, Claude Code) can keep your contact groups: create one, rename it, change its colour or place, add and remove people (by address or by conversation), list its members and the conversations of its members. It cannot delete a group, and its changes are in the History.
 - **AI agents:** Settings has an AI Agents tab: connect Claude Desktop or disconnect it, see whether it is connected (or still points to an old copy of NiceMailer), copy the command for Claude Code or the configuration for another client, and open the History of what agents did. From the terminal, `nicemailer config protected` shows the rights of the agents, which only the app changes.
 - **AI agents:** What an agent does to its drafts is in the History: each draft it creates, changes or discards, with the recipients and the files it attached (never the text), so you can check whom it prepared to write to.

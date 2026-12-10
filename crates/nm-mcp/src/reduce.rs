@@ -380,12 +380,29 @@ fn related(r: &nm_api::RelatedThread) -> Value {
 // ---------------------------------------------------------------------------
 
 pub fn history_entry(e: &HistoryEntry) -> Value {
+    // A move or a decision of the agent can be undone by itself: its token
+    // is the range of this one row of `audit_log` (`screening.rs`,
+    // `undo`). The core undoes only the agent's own rows, and this history
+    // lists only those.
+    let undo = matches!(e.action.as_str(), "move" | "screening").then(|| format!("{}:{}", e.id, e.id));
     Obj::new()
         .str("date", iso(e.date))
         .str("action", &e.action)
         .str("entity", &e.entity)
         .num("entity_id", e.entity_id)
         .str("summary", &e.summary)
+        .opt("undo", undo)
+        .done()
+}
+
+/// A screening decision a move took (`DecisionView`): on an address or a
+/// domain, from `before` to `after` (a role; absent: no decision).
+pub fn decision(d: &nm_api::DecisionView) -> Value {
+    Obj::new()
+        .str("kind", &d.kind)
+        .str("name", &d.name)
+        .opt("before", d.before.as_ref().map(role_name))
+        .opt("after", d.after.as_ref().map(role_name))
         .done()
 }
 

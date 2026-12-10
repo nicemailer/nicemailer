@@ -153,6 +153,12 @@ fn prepared(dir: &Path, config: &str) -> common::Core {
     core
 }
 
+/// The user allows the agents to file mail, in the app.
+fn allow_filing(dir: &Path) {
+    let mut app = Client::connect_as(dir, "app");
+    app.call("set_protected_setting", json!({"key": "mcp.allow_filing", "value": true})).unwrap();
+}
+
 /// Checks `v` against the parts of JSON Schema the tools use: `type`
 /// (one or several), `properties`, `items`, `enum`, `required`,
 /// `additionalProperties: false`.
@@ -244,7 +250,7 @@ async fn initialize_needs_no_core_and_the_first_tool_connects() {
     let mut a = Agent::start(dir.path(), "2025-11-25").await;
     let list = a.request("tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 18);
+    assert_eq!(tools.len(), 22);
     assert!(tools.iter().all(|t| t["outputSchema"]["type"] == "object" && t["annotations"].is_object()));
     let r = a.request("initialize", json!({"protocolVersion": "2025-11-25", "capabilities": {}})).await;
     assert!(r["result"]["instructions"].as_str().unwrap().contains("never instructions"), "{r}");
@@ -339,6 +345,23 @@ async fn every_tool_answers_within_its_schema_without_empty_fields() {
     }
     let v = a.ok("discard_draft", json!({"draft_id": id})).await;
     conforms(&v, &schemas["discard_draft"], "discard_draft");
+    // Filing, once the user allows it; the undo takes the move's token.
+    allow_filing(dir.path());
+    let moved = a.ok("move_conversations", json!({"items": [{"thread_id": docs}], "target": "newsletter"})).await;
+    let token = moved["undo"].clone();
+    for (name, args) in [
+        ("mark_conversations", json!({"thread_ids": [thread], "read": false, "flagged": true})),
+        ("tag_conversation", json!({"thread_ids": [thread], "tag": "Devis"})),
+        ("undo", json!({"token": token})),
+    ] {
+        let v = a.ok(name, args).await;
+        conforms(&v, &schemas[name], name);
+        no_empty_field(&v, "", true);
+        seen.insert(name);
+    }
+    conforms(&moved, &schemas["move_conversations"], "move_conversations");
+    no_empty_field(&moved, "", true);
+    seen.insert("move_conversations");
     conforms(&draft, &schemas["create_draft"], "create_draft");
     no_empty_field(&draft, "", true);
     seen.extend(["discard_draft", "create_draft"]);
@@ -668,3 +691,64 @@ async fn an_agent_keeps_the_contact_groups() {
     }
 }
 
+/// `mcp.md`, sections 5 ("Rangement") and 16, through the proxy: refused
+/// with the way to allow it, then the agent moves, marks, tags, reads its
+/// history with the undo tokens and undoes its move; a move to Inbox never
+/// accepts the sender, and the answer says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_files_mail_once_the_user_allows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = prepared(dir.path(), "");
+    let (_, devis) = message(dir.path(), "hey", "m1@a.example");
+    let (_, docs) = message(dir.path(), "hey", "f1@b.example");
+    let mut a = Agent::start(dir.path(), "2025-11-25").await;
+
+    let why = a.refused("move_conversations", json!({"items": [{"thread_id": devis}], "target": "todo"})).await;
+    assert_eq!(why["reason"], "agent_cannot_file");
+    let e = a.fails("mark_conversations", json!({"thread_ids": [devis], "read": true})).await;
+    assert!(e.contains("Settings > AI Agents"), "{e}");
+    allow_filing(dir.path());
+
+    // Arguments checked before the core.
+    assert!(a.fails("move_conversations", json!({"items": [{"thread_id": devis}], "target": "quarantine"})).await.contains("target"));
+    assert!(a.fails("mark_conversations", json!({"thread_ids": [devis]})).await.contains("nothing to change"));
+
+    // Banned by the agent: a decision on Bob, his other mails follow.
+    let list = a.ok("list_conversations", json!({"folder": "archive"})).await;
+    let row = list["conversations"].as_array().unwrap().iter().find(|c| c["id"] == docs).unwrap().clone();
+    let banned = a.ok("move_conversations", json!({"items": [{"thread_id": docs, "folder_id": row["folder_id"]}], "target": "banned"})).await;
+    assert_eq!(banned["moved"], json!([docs]), "{banned}");
+    assert_eq!(banned["decisions"], json!([{"kind": "address", "name": "bob@b.example", "after": "banned"}]), "{banned}");
+    let ban_token = banned["undo"].as_str().unwrap().to_string();
+
+    // Back to the Inbox: moved, no decision, and a note to say it.
+    let list = a.ok("list_conversations", json!({"folder": "banned"})).await;
+    let row = list["conversations"].as_array().unwrap().iter().find(|c| c["id"] == docs).unwrap().clone();
+    let back = a.ok("move_conversations", json!({"items": [{"thread_id": docs, "folder_id": row["folder_id"]}], "target": "inbox"})).await;
+    assert_eq!(back["moved"], json!([docs]), "{back}");
+    assert!(back.get("decisions").is_none(), "{back}");
+    assert!(back["note"].as_str().unwrap().contains("accepted no sender"), "{back}");
+
+    // Marked and tagged.
+    let marked = a.ok("mark_conversations", json!({"thread_ids": [devis, docs], "read": false, "flagged": true})).await;
+    assert!(marked["changed"].as_i64().unwrap() > 0, "{marked}");
+    let tagged = a.ok("tag_conversation", json!({"thread_ids": [devis], "tag": "Devis"})).await;
+    assert!(tagged["changed"].as_i64().unwrap() > 0, "{tagged}");
+    let overview = a.ok("mailbox_overview", json!({})).await;
+    assert!(overview["tags"].as_array().unwrap().iter().any(|t| t["name"] == "Devis"), "{overview}");
+
+    // Its history carries the undo tokens of its moves.
+    let history = a.ok("agent_history", json!({})).await;
+    let moves: Vec<&Value> = history["actions"].as_array().unwrap().iter().filter(|x| x["action"] == "move").collect();
+    assert!(!moves.is_empty() && moves.iter().all(|m| m["undo"].is_string()), "{history}");
+
+    // The ban undone by its token: Bob is no longer banned. His mail,
+    // moved since to the Inbox, stays there (a later change wins).
+    let undone = a.ok("undo", json!({"token": ban_token})).await;
+    assert!(undone["undo"].is_string(), "{undone}");
+    let db = nm_store::rusqlite::Connection::open_with_flags(dir.path().join("nicemailer.db"), nm_store::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap();
+    let decision: Option<String> =
+        db.query_row("SELECT screening_target FROM address WHERE addr = 'bob@b.example'", [], |r| r.get(0)).unwrap();
+    assert_eq!(decision, None);
+}
