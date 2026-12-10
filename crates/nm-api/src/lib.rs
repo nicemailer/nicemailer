@@ -561,8 +561,8 @@ pub mod reason {
         PROTECTED_SETTING_VALUE = "protected_setting_value": "{key} takes true or false";
         /// An AI agent may not send mail yet.
         AGENT_CANNOT_SEND = "agent_cannot_send": "AI agents cannot send mail yet: the draft is in Drafts, where the user can review and send it from NiceMailer";
-        /// An AI agent may not file mail yet.
-        AGENT_CANNOT_FILE = "agent_cannot_file": "AI agents cannot file mail yet (move, mark, flag, tag, give a private title): ask the user to do it in NiceMailer";
+        /// An AI agent files mail only while `mcp.allow_filing` is on.
+        AGENT_CANNOT_FILE = "agent_cannot_file": "filing by AI agents (move, mark, flag, tag, undo) is off: the user can allow it in NiceMailer, Settings > AI Agents";
         /// An AI agent may not unsubscribe: it confirms the mail was read.
         AGENT_CANNOT_UNSUBSCRIBE = "agent_cannot_unsubscribe": "unsubscribing sends a request to an address the sender chose, which confirms the mail was read: only the user can do it, in NiceMailer";
         /// An AI agent may not give a password.
@@ -941,6 +941,9 @@ pub mod reason {
         /// The connection sends requests faster than the core accepts: it
         /// is refused until it slows down.
         RATE_LIMITED = "rate_limited": "too many requests: slow down";
+        /// An AI agent files faster than its budget (`mcp.md`, section 4,
+        /// "Limites de débit"): `retry_after` in seconds.
+        AGENT_RATE_LIMITED = "agent_rate_limited": "AI agents may make at most {limit}: try again in {retry_after} seconds";
     }
 }
 

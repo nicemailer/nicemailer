@@ -93,6 +93,40 @@ pub(crate) const MCP_ALLOWED: &[&str] = &[
 ///
 /// The handlers check it too ([`human`]): the table is the rule, the call
 /// in the handler a second lock, should a method be routed another way.
+/// The filing methods (`mcp.md`, section 5, "Rangement"): open to an
+/// agent only while the protected setting `mcp.allow_filing` is on, which
+/// the user turns on in the app (`configuration.md`, section 7).
+/// [`check`] lets them through for `mcp`; the core then reads the setting
+/// (`main.rs`, `call`) and refuses with [`filing`] while it is off. Read
+/// at each command rather than kept: a change in the app applies to the
+/// next command, without restarting anything.
+///
+/// The screening decisions without a mail (`set_address_screening`,
+/// `set_domain_screening`, `set_sender_kind`) are not here, nor
+/// `rename_thread`: they stay closed whatever the setting (`mcp.md`,
+/// section 16).
+pub(crate) const MCP_FILING: &[&str] = &[
+    method::MOVE_THREAD,
+    method::MOVE_THREADS,
+    method::SET_THREAD_SEEN,
+    method::SET_THREAD_FLAGGED,
+    method::TAG_THREAD,
+    method::UNDO,
+];
+
+/// Whether `method` is one of the filing methods an agent may call when
+/// the user allows it.
+pub(crate) fn is_filing(source: Source, method: &str) -> bool {
+    source == Source::Mcp && MCP_FILING.contains(&method)
+}
+
+/// The answer to an agent's filing command: `allowed` is the protected
+/// setting `mcp.allow_filing`. Refused, the message says where to turn it
+/// on.
+pub(crate) fn filing(allowed: bool) -> Result<(), RpcError> {
+    if allowed { Ok(()) } else { Err(RpcError::new(error_code::FORBIDDEN, reason::AGENT_CANNOT_FILE)) }
+}
+
 pub(crate) const PEOPLE_ONLY: &[&str] = &[
     method::SET_PASSWORD,
     method::SET_AI_KEY,
@@ -135,7 +169,7 @@ pub(crate) fn human(source: Source) -> Result<(), RpcError> {
 /// Whether `source` may call `method`; the refusal otherwise.
 pub(crate) fn check(source: Source, method: &str) -> Result<(), RpcError> {
     match source {
-        Source::Mcp if !MCP_ALLOWED.contains(&method) => Err(RpcError::new(error_code::FORBIDDEN, refusal(method))),
+        Source::Mcp if !MCP_ALLOWED.contains(&method) && !MCP_FILING.contains(&method) => Err(RpcError::new(error_code::FORBIDDEN, refusal(method))),
         _ if !is_human(source) && PEOPLE_ONLY.contains(&method) => Err(RpcError::new(error_code::FORBIDDEN, reason::RESERVED_TO_PEOPLE)),
         // The protected settings are the app's: a script given the CLI
         // (or an agent with a terminal) must not grant an agent the right
@@ -169,13 +203,6 @@ pub(crate) fn app(source: Source) -> Result<(), RpcError> {
 fn refusal(m: &str) -> nm_api::Why {
     match m {
         method::SEND_DRAFT | method::CANCEL_SEND => reason::AGENT_CANNOT_SEND.into(),
-        method::MOVE_THREAD
-        | method::MOVE_THREADS
-        | method::SET_THREAD_SEEN
-        | method::SET_THREAD_FLAGGED
-        | method::TAG_THREAD
-        | method::RENAME_THREAD
-        | method::UNDO => reason::AGENT_CANNOT_FILE.into(),
         method::UNSUBSCRIBE => reason::AGENT_CANNOT_UNSUBSCRIBE.into(),
         method::SET_PASSWORD => reason::AGENT_CANNOT_SET_PASSWORD.into(),
         method::SET_AI_KEY => reason::AGENT_CANNOT_SET_AI_KEY.into(),
@@ -215,7 +242,7 @@ mod tests {
             if SESSION.contains(&m.as_str()) {
                 continue;
             }
-            let allowed = MCP_ALLOWED.contains(&m.as_str());
+            let allowed = MCP_ALLOWED.contains(&m.as_str()) || MCP_FILING.contains(&m.as_str());
             match check(Source::Mcp, m) {
                 Ok(()) => assert!(allowed, "{m} is open to mcp without being in the list"),
                 Err(e) => {
@@ -232,7 +259,7 @@ mod tests {
         }
         // Every method of the list exists: a typo would open nothing and
         // close a tool.
-        for m in MCP_ALLOWED {
+        for m in MCP_ALLOWED.iter().chain(MCP_FILING) {
             assert!(methods.iter().any(|c| c == m), "{m} is not a method of the contract");
         }
     }
@@ -253,13 +280,14 @@ mod tests {
                 (Source::Cli, !update),
                 (Source::Tui, !update),
                 (Source::Web, !update && !people),
-                (Source::Mcp, MCP_ALLOWED.contains(&m)),
+                (Source::Mcp, MCP_ALLOWED.contains(&m) || MCP_FILING.contains(&m)),
             ];
             for (source, allowed) in expected {
                 assert_eq!(check(source, m).is_ok(), allowed, "{m} for {source:?}");
             }
             // An agent is never let into what only people do.
             assert!(!(people && MCP_ALLOWED.contains(&m)), "{m} is both for people only and open to agents");
+            assert!(!(people && MCP_FILING.contains(&m)), "{m} is both for people only and open to agents' filing");
         }
         for m in PEOPLE_ONLY {
             assert!(contract_methods().iter().any(|c| c == m), "{m} is not a method of the contract");
@@ -275,14 +303,16 @@ mod tests {
 
     #[test]
     fn what_an_agent_must_never_do_is_refused() {
-        // `mcp.md`, section 12: passwords, sending, filing, unsubscribing,
-        // accounts, settings, the AI assistance.
+        // `mcp.md`, section 12: passwords, sending, unsubscribing,
+        // accounts, settings, the AI assistance; and, whatever the setting
+        // of filing, the screening decisions without a mail and the private
+        // title (section 16).
         for m in [
             method::SET_PASSWORD,
             method::SEND_DRAFT,
             method::CANCEL_SEND,
-            method::MOVE_THREAD,
-            method::MOVE_THREADS,
+            method::RENAME_THREAD,
+            method::DELETE_GROUP,
             method::SET_ADDRESS_SCREENING,
             method::SET_DOMAIN_SCREENING,
             method::SET_SENDER_KIND,
@@ -319,7 +349,9 @@ mod tests {
     #[test]
     fn a_refusal_says_what_to_do_instead() {
         assert!(refusal(method::SEND_DRAFT).message().contains("Drafts"));
-        assert!(refusal(method::MOVE_THREADS).message().contains("ask the user"));
+        assert!(filing(false).unwrap_err().message.contains("Settings > AI Agents"));
+        assert!(filing(true).is_ok());
+        assert_eq!(refusal(method::RENAME_THREAD).message(), "rename_thread is not available to AI agents");
         assert_eq!(refusal(method::ADD_ACCOUNT).message(), "add_account is not available to AI agents");
     }
 }

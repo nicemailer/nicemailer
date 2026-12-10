@@ -569,6 +569,11 @@ impl Store {
     /// longer where the command put it, or a decision changed again, is
     /// left alone. Undoing twice is therefore harmless: the second time
     /// finds nothing in the state the command left.
+    ///
+    /// A token is only a range of `audit_log` ids, which a client could
+    /// forge. For an AI agent, only the rows it wrote itself are undone
+    /// (`mcp.md`, section 16): a mail written to fool the agent cannot get
+    /// it to undo a ban or a move of the user's.
     pub fn undo(&mut self, token: &str, source: Source) -> Result<Outcome> {
         let bad = || StoreError::InvalidParams(format!("invalid undo token: {token}"));
         let (first, last) = token.split_once(':').ok_or_else(bad)?;
@@ -584,9 +589,10 @@ impl Store {
                   WHERE id BETWEEN ?1 AND ?2
                     AND action IN ('move', 'screening', 'auth_policy', 'sender_kind', 'rename_thread')
                     AND created_by NOT IN ('core', 'config_sync')
+                    AND (?3 = 0 OR created_by = 'mcp')
                   ORDER BY id DESC",
             )?
-            .query_map(params![first, last], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .query_map(params![first, last, source == Source::Mcp], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
             .collect::<std::result::Result<_, _>>()?;
         if rows.is_empty() {
             return Err(StoreError::NotFound(format!("operation {token}")));

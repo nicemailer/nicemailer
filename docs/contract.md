@@ -20,7 +20,7 @@ When adding a method, declare it in `nm_api::method` with its comment and add it
 
 ## What each client may call
 
-The core checks the source of a client before running a method (`crates/nm-daemon/src/rights.rs`). The app, the CLI and the TUI may call every method (sending is reserved to them), except those reserved to the app: the update's (`prepare_update`, `cancel_update`) and `set_protected_setting`. An AI agent, the source `mcp` (`nicemailer-mcp`, `mcp.md`), gets only an allowlist: the reading methods its tools use, `config_status`, and the draft methods, on its own drafts only (`created_by = 'mcp'`); every other method is refused with `FORBIDDEN` (1007), and a method added to the contract stays refused to agents until it is added to that list. The source comes from the client's code signature, checked by the core at the connection (`crates/nm-daemon/src/signing.rs`); only a development build takes the source the client declares in `hello` (`specifications/architecture.md`, section 9).
+The core checks the source of a client before running a method (`crates/nm-daemon/src/rights.rs`). The app, the CLI and the TUI may call every method (sending is reserved to them), except those reserved to the app: the update's (`prepare_update`, `cancel_update`) and `set_protected_setting`. An AI agent, the source `mcp` (`nicemailer-mcp`, `mcp.md`), gets only an allowlist: the reading methods its tools use, `config_status`, the draft methods, on its own drafts only (`created_by = 'mcp'`), the group methods `list_groups`, `list_group_members`, `create_group`, `update_group` and `set_group_member`, and, while the user allows it in the app (protected setting `mcp.allow_filing`), the filing methods `move_thread`, `move_threads`, `set_thread_seen`, `set_thread_flagged`, `tag_thread` and `undo`. An agent's move never accepts a sender into the Inbox, never confirms a suspected sender, and its `undo` only undoes its own commands; its filing has budgets of its own (`agent_rate_limited`, `docs/mcp.md`); every other method is refused with `FORBIDDEN` (1007), and a method added to the contract stays refused to agents until it is added to that list. The source comes from the client's code signature, checked by the core at the connection (`crates/nm-daemon/src/signing.rs`); only a development build takes the source the client declares in `hello` (`specifications/architecture.md`, section 9).
 
 ## Calling any method from the CLI
 
@@ -252,7 +252,7 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `protected_setting_unknown` | `key`, `keys` | {key} is not a protected setting (they are: {keys}) |
 | `protected_setting_value` | `key` | {key} takes true or false |
 | `agent_cannot_send` | — | AI agents cannot send mail yet: the draft is in Drafts, where the user can review and send it from NiceMailer |
-| `agent_cannot_file` | — | AI agents cannot file mail yet (move, mark, flag, tag, give a private title): ask the user to do it in NiceMailer |
+| `agent_cannot_file` | — | filing by AI agents (move, mark, flag, tag, undo) is off: the user can allow it in NiceMailer, Settings > AI Agents |
 | `agent_cannot_unsubscribe` | — | unsubscribing sends a request to an address the sender chose, which confirms the mail was read: only the user can do it, in NiceMailer |
 | `agent_cannot_set_password` | — | passwords are given in NiceMailer only |
 | `agent_cannot_set_ai_key` | — | API keys are given in NiceMailer only |
@@ -407,3 +407,4 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `newer_schema` | `from`, `to` | the database was written by a newer NiceMailer (version {from}, this core reads {to}) |
 | `migration_failed` | `message` | the upgrade of the database failed: {message} |
 | `rate_limited` | — | too many requests: slow down |
+| `agent_rate_limited` | `limit`, `retry_after` | AI agents may make at most {limit}: try again in {retry_after} seconds |

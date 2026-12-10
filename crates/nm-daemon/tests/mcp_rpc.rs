@@ -268,3 +268,131 @@ fn an_agent_keeps_the_groups_and_never_deletes_one() {
     let actions: Vec<&str> = h["items"].as_array().unwrap().iter().map(|x| x["action"].as_str().unwrap()).collect();
     assert_eq!(actions, ["update", "add_member", "add_member", "create"], "{h}");
 }
+
+/// The screening decision recorded on `addr`, read in the database.
+fn decision(dir: &std::path::Path, addr: &str) -> Option<String> {
+    let db = nm_store::rusqlite::Connection::open_with_flags(dir.join("nicemailer.db"), nm_store::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap();
+    db.query_row("SELECT screening_target FROM address WHERE addr = ?1", [addr], |r| r.get(0)).unwrap()
+}
+
+fn allow_filing(dir: &std::path::Path, on: bool) {
+    let mut app = Client::connect_as(dir, "app");
+    app.call("set_protected_setting", json!({"key": "mcp.allow_filing", "value": on})).unwrap();
+}
+
+/// `mcp.md`, sections 4, 5 ("Rangement") and 16: filing is refused until
+/// the user allows it in the app, and refused again when the user turns it
+/// off; allowed, the agent moves, marks, flags, tags and undoes its own
+/// commands, but never accepts a sender into the Inbox nor undoes the
+/// user's.
+#[test]
+fn an_agent_files_mail_once_the_user_allows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = prepared(dir.path());
+    let (_, devis) = message(dir.path(), "hey", "m1@a.example");
+    let (_, docs) = message(dir.path(), "hey", "f1@b.example");
+    let mut agent = Client::connect_as(dir.path(), "mcp");
+    let archive_move = json!({"threads": [{"thread_id": devis}], "target": "todo"});
+
+    // Off by default: the refusal says where to turn it on.
+    let e = agent.call("move_threads", archive_move.clone()).unwrap_err();
+    assert_eq!((code(&e), e["data"]["reason"].as_str()), (FORBIDDEN, Some("agent_cannot_file")), "{e}");
+    assert!(e["message"].as_str().unwrap().contains("Settings > AI Agents"), "{e}");
+
+    // Allowed in the app: the next command goes, on the same connection.
+    allow_filing(dir.path(), true);
+    let r = agent.call("move_threads", archive_move).unwrap();
+    assert_eq!(r["moved_threads"], json!([devis]), "{r}");
+    let mine = r["undo"].as_str().unwrap().to_string();
+    assert!(agent.call("set_thread_seen", json!({"thread_ids": [devis, docs], "seen": false})).is_ok());
+    assert!(agent.call("set_thread_flagged", json!({"thread_id": devis, "flagged": true})).is_ok());
+    assert!(agent.call("tag_thread", json!({"thread_id": devis, "name": "Devis"})).is_ok());
+    let t = agent.call("get_thread", json!({"thread_id": devis})).unwrap();
+    assert_eq!(t["messages"][0]["folder_role"], "todo", "{t}");
+    assert!(t["messages"].as_array().unwrap().iter().any(|m| m["is_flagged"] == true), "{t}");
+    // Its changes are its own in the history.
+    let h = agent.call("list_history", json!({"sources": ["mcp"]})).unwrap();
+    assert!(h["items"].as_array().unwrap().iter().any(|x| x["action"] == "move"), "{h}");
+
+    // Still refused whatever the setting: the private title, the
+    // decisions without a mail.
+    let e = agent.call("rename_thread", json!({"thread_id": devis, "title": "x"})).unwrap_err();
+    assert_eq!((code(&e), e["data"]["reason"].as_str()), (FORBIDDEN, Some("agent_not_allowed")), "{e}");
+    for (m, p) in [
+        ("set_address_screening", json!({"addr": "bob@b.example", "target": "inbox"})),
+        ("set_domain_screening", json!({"domain": "b.example", "target": "inbox"})),
+    ] {
+        assert_eq!(code(&agent.call(m, p).unwrap_err()), FORBIDDEN, "{m}");
+    }
+
+    // The user bans Bob; the agent brings his mail back to the Inbox, but
+    // he stays banned: no decision, even with `confirm_suspect`.
+    let mut app = Client::connect_as(dir.path(), "app");
+    let ban = app.call("move_threads", json!({"threads": [{"thread_id": docs}], "target": "banned"})).unwrap();
+    let users = ban["undo"].as_str().unwrap().to_string();
+    assert_eq!(decision(dir.path(), "bob@b.example").as_deref(), Some("banned"));
+    let banned = agent.call("list_folders", json!({})).unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["role"] == "banned")
+        .unwrap()["id"]
+        .clone();
+    let r = agent
+        .call("move_threads", json!({"threads": [{"thread_id": docs, "from_folder_id": banned}], "target": "inbox", "confirm_suspect": true}))
+        .unwrap();
+    assert_eq!((r["moved_threads"].clone(), r["decisions"].clone()), (json!([docs]), json!([])), "{r}");
+    assert_eq!(decision(dir.path(), "bob@b.example").as_deref(), Some("banned"));
+
+    // The user's token, undone by the agent: nothing of the user's.
+    let e = agent.call("undo", json!({"token": users})).unwrap_err();
+    assert_eq!(code(&e), 1001, "{e}");
+    assert_eq!(decision(dir.path(), "bob@b.example").as_deref(), Some("banned"));
+    // Its own: undone.
+    let r = agent.call("undo", json!({"token": mine})).unwrap();
+    assert_eq!(r["moved"], 2, "both mails of the thread go back: {r}");
+
+    // Turned off: refused at once.
+    allow_filing(dir.path(), false);
+    let e = agent.call("set_thread_seen", json!({"thread_id": devis, "seen": true})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "agent_cannot_file", "{e}");
+}
+
+/// `mcp.md`, section 4: the agent's filing has budgets of its own, and
+/// at most 100 conversations a command; a refusal says when to try again.
+#[test]
+fn an_agent_files_within_its_budgets() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = start_with(
+        dir.path(),
+        &[("NICEMAILER_FAKE_NETWORK", "1"), ("NICEMAILER_TEST_AGENT_BIN_PER_HOUR", "1"), ("NICEMAILER_TEST_AGENT_FILING_PER_MINUTE", "2")],
+    );
+    let mut app = Client::connect_as(dir.path(), "app");
+    fixtures::import(dir.path(), &mut app, "hey");
+    allow_filing(dir.path(), true);
+    let (_, devis) = message(dir.path(), "hey", "m1@a.example");
+    let (_, docs) = message(dir.path(), "hey", "f1@b.example");
+    let mut agent = Client::connect_as(dir.path(), "mcp");
+
+    let too_many: Vec<Value> = (1..=101).map(|id| json!({"thread_id": id})).collect();
+    let e = agent.call("move_threads", json!({"threads": too_many, "target": "todo"})).unwrap_err();
+    assert_eq!(code(&e), -32602, "{e}");
+
+    // Two conversations to Junk where the budget holds one.
+    let e = agent
+        .call("move_threads", json!({"threads": [{"thread_id": devis}, {"thread_id": docs}], "target": "junk"}))
+        .unwrap_err();
+    assert_eq!((code(&e), e["data"]["reason"].as_str()), (1019, Some("agent_rate_limited")), "{e}");
+    assert!(e["data"]["retry_after"].as_u64().unwrap() >= 1, "{e}");
+    assert!(agent.call("move_thread", json!({"thread_id": devis, "target": "junk"})).is_ok());
+
+    // Other commands: two a minute here.
+    assert!(agent.call("set_thread_seen", json!({"thread_id": docs, "seen": true})).is_ok());
+    assert!(agent.call("set_thread_flagged", json!({"thread_id": docs, "flagged": true})).is_ok());
+    let e = agent.call("tag_thread", json!({"thread_id": docs, "name": "x"})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "agent_rate_limited", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("2 filing commands per minute"), "{e}");
+    // The app is never limited.
+    assert!(app.call("tag_thread", json!({"thread_id": docs, "name": "x"})).is_ok());
+}
