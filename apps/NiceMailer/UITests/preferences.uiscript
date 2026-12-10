@@ -230,6 +230,45 @@ expect account_edit_active = true
 click prefs:save-account
 expect setup_calls ~ update_account account=look active=true
 expect prefs_account_states ~ look:active
+# Addresses and signatures (configuration.md, section 6): the main
+# address's signature, an identity added with its name and signature, a
+# row left without an address refused before calling the core, then the
+# whole list saved in one `update_account`.
+expect addresses_account = look
+expect addresses_identities =
+click prefs:signature-main
+type Pierre Dupont
+expect addresses_signature = Pierre Dupont
+click prefs:identity-add
+expect addresses_identities = ()
+click prefs:save-addresses
+expect addresses_error = Type the address of each identity, or remove its row.
+expect setup_calls !~ identities=
+click prefs:identity-email-1
+type billing@look.test
+click prefs:identity-name-1
+type Look Billing
+click prefs:signature-1
+type The billing desk
+key ret
+type Look Ltd
+expect addresses_identities = billing@look.test(Look Billing)
+expect addresses_signatures = The billing desk/Look Ltd
+snap preferences-addresses
+click prefs:save-addresses
+expect setup_calls ~ update_account account=look identities=billing@look.test+sig signature=Pierre Dupont
+expect addresses_saved = Addresses saved.
+expect addresses_changed = false
+# Reloaded from the core: the same list, and nothing to save.
+click prefs:account-known
+click prefs:account-look
+expect addresses_identities = billing@look.test(Look Billing)
+expect addresses_signature = Pierre Dupont
+# Removed: the empty list is saved.
+click prefs:identity-remove-1
+expect addresses_identities =
+click prefs:save-addresses
+expect setup_calls ~ update_account account=look identities= signature=Pierre Dupont
 # `known` unchecked the correspondents option during setup: its page offers
 # the one-time button, which disappears once executed.
 click prefs:account-known

@@ -907,8 +907,21 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
             None if given.is_some() && sharing_now => Some(true),
             None => None,
         };
+        check_addresses(cfg, &p)?;
         (engine.accounts_path(), engine.secrets(), active_now, author, sharing_now, write_sync)
     };
+    // The addresses as the file will hold them: trimmed, the address in
+    // lowercase as the file is read, blank names and signatures dropped.
+    let identities: Option<Vec<config_write::IdentityEdit>> = p.identities.as_ref().map(|ids| {
+        ids.iter()
+            .map(|i| config_write::IdentityEdit {
+                email: i.email.trim().to_lowercase(),
+                name: i.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(String::from),
+                signature: i.signature.clone(),
+            })
+            .collect()
+    });
+    let signature = p.signature.clone();
 
     // Validate the file edit before touching the database or Keychain so a
     // failure (for example activating an account with no commented IMAP
@@ -916,7 +929,14 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
     let current_text = std::fs::read_to_string(&path).unwrap_or_default();
     let final_key = rename_to.clone().unwrap_or_else(|| p.account.clone());
     let edit = move |t: &str, key: &str, display_name: Option<&str>, new_key: Option<&str>, active: Option<bool>| -> Result<String, String> {
-        let t = config_write::update_account(t, key, display_name, new_key, active)?;
+        let e = config_write::AccountEdit {
+            display_name,
+            new_key,
+            active,
+            signature: signature.as_deref(),
+            identities: identities.as_deref(),
+        };
+        let t = config_write::update_account_with(t, key, &e)?;
         match write_sync {
             Some(on) => config_write::set_config_sync(&t, &final_key, if on { sync_author.as_deref() } else { None }),
             None => Ok(t),
@@ -974,6 +994,55 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
         active: final_active,
         config_sync: write_sync.unwrap_or(sharing_now),
     })
+}
+
+/// The addresses `update_account` is given, checked before anything is
+/// written (`configuration.md`, section 6, "Identités"): each identity an
+/// address, none the main address of the account, none twice, none an
+/// address of another account (a mail sent to it would belong to two
+/// accounts, and a reply could not tell which one sends); each signature
+/// within [`nm_engine::config::SIGNATURE_MAX_CHARS`].
+fn check_addresses(cfg: &nm_engine::config::Config, p: &UpdateAccountParams) -> Result<(), RpcError> {
+    use nm_engine::config::SIGNATURE_MAX_CHARS;
+    let too_long = |s: &Option<String>| s.as_ref().is_some_and(|s| s.chars().count() > SIGNATURE_MAX_CHARS);
+    let long = || refused(reason::SIGNATURE_TOO_LONG.with("max", SIGNATURE_MAX_CHARS.to_string()));
+    if too_long(&p.signature) {
+        return Err(long());
+    }
+    let Some(ids) = &p.identities else { return Ok(()) };
+    // Every address of the file, with the account it belongs to; the
+    // identities of this account are being replaced, so they do not count.
+    let mut taken: Vec<(String, String)> = Vec::new();
+    let mut add = |key: &str, email: &str, identities: &[nm_engine::config::Identity]| {
+        taken.push((email.to_lowercase(), key.to_string()));
+        if key != p.account {
+            taken.extend(identities.iter().map(|i| (i.email.to_lowercase(), key.to_string())));
+        }
+    };
+    for (key, a) in &cfg.accounts {
+        add(key, &a.email, &a.identities);
+    }
+    for (key, a) in &cfg.inactive_accounts {
+        add(key, &a.email, &a.identities);
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for i in ids {
+        let email = i.email.trim().to_lowercase();
+        if !nm_engine::config::valid_email(&email) {
+            return Err(refused(reason::IDENTITY_INVALID.with("address", i.email.trim())));
+        }
+        if let Some((_, key)) = taken.iter().find(|(addr, _)| *addr == email) {
+            return Err(refused(reason::IDENTITY_DUPLICATE.with("address", email.as_str()).with("account", key.as_str())));
+        }
+        if seen.contains(&email) {
+            return Err(refused(reason::IDENTITY_DUPLICATE.with("address", email.as_str()).with("account", p.account.as_str())));
+        }
+        if too_long(&i.signature) {
+            return Err(long());
+        }
+        seen.push(email);
+    }
+    Ok(())
 }
 
 /// `remove_account`: the worker stopped and waited for, the file, the

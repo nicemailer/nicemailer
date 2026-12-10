@@ -291,6 +291,15 @@ enum UIScript {
         preferencesSettings = s
     }
 
+    /// The addresses of the account selected, while its page shows them.
+    static private(set) weak var preferencesAddresses: AccountAddressesEdit?
+
+    /// Called by the page of an account whose addresses can be edited.
+    static func preferencesAddressesShown(_ a: AccountAddressesEdit) {
+        guard isActive else { return }
+        preferencesAddresses = a
+    }
+
     /// The shared settings of the account selected, while its page shows
     /// them.
     static private(set) weak var preferencesSharing: AccountSharing?
@@ -1050,7 +1059,24 @@ private final class Runner {
     /// gestures (and their modifier filters) see a normal click.
     func click(at point: CGPoint, modifiers: NSEvent.ModifierFlags, count: Int) {
         guard let w = window, let content = w.contentView else { return }
-        let target = content.hitTest(point) ?? content
+        var target = content.hitTest(point) ?? content
+        // A multi-line field (SwiftUI's `TextEditor`, a signature in the
+        // Preferences) is a text view in a scroll view: below its text, the
+        // point is in the scroll view, around the text view, not in it. The
+        // click goes to the text view, which puts the cursor at the end, as
+        // a click there does.
+        if let scroll = sequence(first: target, next: { $0.superview }).lazy.compactMap({ $0 as? NSScrollView }).first,
+           !(target is NSTextView), let text = scroll.documentView as? NSTextView,
+           target === scroll || target === scroll.contentView {
+            target = text
+        }
+        // The window makes a text view first responder before giving it
+        // the click (`NSWindow.sendEvent`); sent to the view directly, the
+        // click alone would leave the keys going elsewhere. A text field
+        // needs nothing: its click starts editing itself.
+        if let text = target as? NSTextView, text.isEditable, w.firstResponder !== text {
+            w.makeFirstResponder(text)
+        }
         // The controls of the Preferences follow the click the same way: a
         // text field starts editing, a button waits to be released, a
         // table selects its row, each in a loop; from the view hit or any
@@ -2337,6 +2363,7 @@ private final class Runner {
         let names: [AccountSetup.Section: String] = [.imap: "imap", .smtpPassword: "smtp-password", .smtp: "smtp", .server: "server", .importScreen: "import"]
         let act = UIScript.preferencesActivation
         let settings = UIScript.preferencesSettings
+        let addresses = UIScript.preferencesAddresses
         let pw = UIScript.preferencesPassword
         let corr = UIScript.preferencesCorrespondents
         let share = UIScript.preferencesSharing
@@ -2417,6 +2444,15 @@ private final class Runner {
             "account_edit_active": "\(settings?.isActive == true)",
             "account_edit_saved": settings?.saved ?? "",
             "account_edit_error": settings?.error ?? "",
+            // The addresses of the page: each identity `address(name)`,
+            // its signature's lines joined by `/`.
+            "addresses_account": addresses?.key ?? "",
+            "addresses_signature": (addresses?.signature ?? "").replacingOccurrences(of: "\n", with: "/"),
+            "addresses_identities": (addresses?.rows ?? []).map { "\($0.email)(\($0.name))" }.joined(separator: ","),
+            "addresses_signatures": (addresses?.rows ?? []).map { $0.signature.replacingOccurrences(of: "\n", with: "/") }.joined(separator: "|"),
+            "addresses_changed": "\(addresses?.hasChanges == true)",
+            "addresses_saved": addresses?.saved ?? "",
+            "addresses_error": addresses?.error ?? "",
             "correspondents_account": corr?.key ?? "",
             "correspondents_offered": "\(correspondentsOffered)",
             "correspondents_done": corr?.done ?? "",

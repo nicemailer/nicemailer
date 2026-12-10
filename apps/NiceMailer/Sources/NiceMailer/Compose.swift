@@ -79,6 +79,18 @@ enum DraftKind: String {
 
 struct UpdateDraftResult: Decodable {
     let revision: Int
+    /// The sender changed: its signature in place of the old one's, for
+    /// the editor to apply (`reponse.md`, section 4, "Signature"); absent
+    /// when there is nothing to change.
+    var signature: TextChange? = nil
+}
+
+/// A change of the draft's text the core computed and the editor applies
+/// (`replaceRange`): UTF-16 units of the editor's text.
+struct TextChange: Decodable, Equatable {
+    let start: Int
+    let end: Int
+    let text: String
 }
 
 /// The result of `html_to_text`: the text of a formatted draft, and whether

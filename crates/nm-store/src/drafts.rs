@@ -81,13 +81,22 @@ pub struct SentDraft {
 }
 
 /// What the store needs to know of the account to write a reply: its
-/// addresses, main one first, with their names (`accounts.toml`).
-#[derive(Debug, Clone)]
+/// addresses, main one first, with their names and signatures
+/// (`accounts.toml`).
+#[derive(Debug, Clone, Default)]
 pub struct Identities {
     pub list: Vec<Mailbox>,
+    /// The signature of each address that has one, by its address in
+    /// lowercase (`configuration.md`, section 6, "Signatures").
+    pub signatures: std::collections::BTreeMap<String, String>,
 }
 
 impl Identities {
+    /// The signature of the address `addr`, if it has one.
+    pub fn signature(&self, addr: &str) -> Option<&str> {
+        self.signatures.get(&addr.trim().to_lowercase()).map(String::as_str)
+    }
+
     /// The addresses, lowercase: never recipients of a reply, never decided on.
     pub fn own(&self) -> Vec<String> {
         self.list.iter().map(|m| m.addr.to_lowercase()).collect()
@@ -706,7 +715,8 @@ impl Store {
             tx.query_row("SELECT body, body_format FROM draft WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         let Some((body, format)) = row else { return Ok(false) };
         let text = if format == "html" { crate::mail_html::to_text(&body).0 } else { body };
-        if !text.trim().is_empty() {
+        // Its signature alone does not make it written (`nm_core::signature::is_blank`).
+        if !nm_core::signature::is_blank(&text) {
             return Ok(false);
         }
         let n = tx.execute(
@@ -1829,13 +1839,15 @@ fn reply_plan(
     let (account_id, subject, from, _) = source_message(conn, reply_to, body, nm_api::reason::DRAFT_CANNOT_BE_ANSWERED)?;
     let (to, cc, rt) = message_addresses(conn, reply_to)?;
     let original = Original { from: from.as_ref(), reply_to: &rt, to: &to, cc: &cc };
-    let (send_account, sender, own) = pick_sender(conn, sending, &original, fake)?;
+    let (send_account, sender, own, signature) = pick_sender(conn, sending, &original, fake)?;
     let (r_to, r_cc) = if sender_only { (compose::reply_sender(&original, &own), Vec::new()) } else { compose::reply_all(&original, &own) };
     let body = match body {
         Some(b) => b.to_string(),
         None => {
             let quoted = compose::quote(&message_text(conn, reply_to)?, compose::QUOTE_MAX_LINES);
-            compose::initial_body(quote_header, &quoted)
+            // The signature of the sender above the quotation (`reponse.md`,
+            // section 4, "Signature").
+            nm_core::signature::initial(&compose::initial_body(quote_header, &quoted), signature.as_deref())
         }
     };
     Ok(Plan {
@@ -1865,10 +1877,10 @@ fn forward_plan(
     let (account_id, subject, from, raw_hash) = source_message(conn, message, body, nm_api::reason::DRAFT_CANNOT_BE_FORWARDED)?;
     let (to, cc, rt) = message_addresses(conn, message)?;
     let original = Original { from: from.as_ref(), reply_to: &rt, to: &to, cc: &cc };
-    let (send_account, sender, _) = pick_sender(conn, sending, &original, fake)?;
+    let (send_account, sender, _, signature) = pick_sender(conn, sending, &original, fake)?;
     let body = match body {
         Some(b) => b.to_string(),
-        None => compose::forward_body(header, &message_text(conn, message)?),
+        None => nm_core::signature::initial(&compose::forward_body(header, &message_text(conn, message)?), signature.as_deref()),
     };
     let plan = Plan {
         account_id,
@@ -1896,7 +1908,13 @@ fn new_plan(account_id: i64, identities: &Identities, body: Option<&str>) -> Res
         to: Vec::new(),
         cc: Vec::new(),
         subject: String::new(),
-        body: body.unwrap_or("").to_string(),
+        // A new mail: the signature of the main address at its end, unless
+        // a body is given back (restored, or typed in the proposal: it has
+        // the signature already, if the user kept it).
+        body: match body {
+            Some(b) => b.to_string(),
+            None => nm_core::signature::initial("", identities.signature(&sender.addr)),
+        },
         reply_to: None,
         forward_of: None,
     })
@@ -1934,7 +1952,11 @@ fn forward_files(conn: &Connection, message: i64) -> Result<Vec<ForwardFile>> {
 /// of the mail's account and of the sender). An archive account has no
 /// server and never sends, except with the fake network
 /// (`Store::set_fake_sending`).
-fn pick_sender(tx: &Connection, sending: &Sending, original: &Original, fake: bool) -> Result<(i64, Mailbox, Vec<String>)> {
+/// The account that sends, its address, the addresses never answered, and
+/// the signature of that address.
+type Picked = (i64, Mailbox, Vec<String>, Option<String>);
+
+fn pick_sender(tx: &Connection, sending: &Sending, original: &Original, fake: bool) -> Result<Picked> {
     let lists: Vec<&[Mailbox]> = sending.senders.iter().map(|s| s.identities.list.as_slice()).collect();
     let Some((i, from)) = compose::choose_sender(&lists, original) else {
         return Err(StoreError::CannotSend(nm_api::reason::NO_ACCOUNT_CAN_SEND.into()));
@@ -1946,7 +1968,8 @@ fn pick_sender(tx: &Connection, sending: &Sending, original: &Original, fake: bo
     }
     let mut own = sending.own.clone();
     own.extend(sender.identities.own());
-    Ok((sender.account_id, from, own))
+    let signature = sender.identities.signature(&from.addr).map(String::from);
+    Ok((sender.account_id, from, own, signature))
 }
 
 /// The revision of an editable draft, checked against the client's.

@@ -225,6 +225,12 @@ struct AccountInfo: Decodable, Identifiable, Equatable {
 
     var isConfigSync: Bool { configSync == true }
 
+    /// The signature of the main address (`signature` in `accounts.toml`).
+    var signature: String? = nil
+    /// The other addresses the account sends from, with their names and
+    /// signatures (`AccountAddressesEdit`).
+    var identities: [IdentityInfo]? = nil
+
     /// The account's error in the user's language (`CoreReason`).
     var shownError: String? { CoreReason.text(why: why?.values, message: error) }
 

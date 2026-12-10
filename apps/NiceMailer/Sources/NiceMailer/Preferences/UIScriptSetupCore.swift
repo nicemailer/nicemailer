@@ -169,6 +169,12 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
             if let active = p["active"] as? Bool {
                 added[i]["enabled"] = active
             }
+            if let sig = p["signature"] as? String {
+                added[i]["signature"] = sig.isEmpty ? NSNull() : sig
+            }
+            if let ids = p["identities"] as? [[String: Any]] {
+                added[i]["identities"] = ids
+            }
             if let on = p["config_sync"] as? Bool {
                 added[i]["config_sync"] = on
                 if let author = p["config_sync_author"] as? String { added[i]["config_sync_author"] = author }
@@ -221,6 +227,12 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
                 parts.append("oauth=\(o["flow"] ?? "?")")
             } else if let server = v as? [String: Any] {
                 parts.append("\(key)=\(server["host"] ?? "?"):\(server["port"] ?? "?")")
+            } else if key == "identities", let ids = v as? [[String: Any]] {
+                // Each address, with `=signature` when it has one.
+                let shown = ids.map { i in "\(i["email"] ?? "?")" + (i["signature"] != nil ? "+sig" : "") }
+                parts.append("identities=\(shown.joined(separator: ","))")
+            } else if key == "signature", let sig = v as? String {
+                parts.append("signature=\(sig.replacingOccurrences(of: "\n", with: "/"))")
             } else if key == "candidates" {
                 let hosts = (v as? [[String: Any]] ?? []).map { (($0["server"] as? [String: Any])?["host"] as? String) ?? "?" }
                 parts.append("\(key)=\(hosts.joined(separator: "+"))")
@@ -521,7 +533,11 @@ private struct AccountInfoListJSON: Decodable {
                     "position": a.position, "read_only": a.isReadOnly,
                     "auth": a.auth ?? NSNull(), "in_config": a.isInConfig,
                     "correspondents_accepted": a.isCorrespondentsAccepted,
-                    "config_sync": a.isConfigSync, "config_sync_author": a.configSyncAuthor ?? NSNull()]
+                    "config_sync": a.isConfigSync, "config_sync_author": a.configSyncAuthor ?? NSNull(),
+                    "signature": a.signature ?? NSNull(),
+                    "identities": (a.identities ?? []).map { i in
+                        ["email": i.email, "name": i.name ?? NSNull(), "signature": i.signature ?? NSNull()] as [String: Any]
+                    }]
         }
     }
 }

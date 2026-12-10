@@ -187,12 +187,36 @@ extension AppModel {
     /// An address of "Send from" chosen: the account that sends, and the
     /// From, saved with the next pause like the other headers. The core
     /// checks it again (`update_draft`).
+    ///
+    /// Saved at once, not after the pause of typing: the core answers with
+    /// the change of signature (the new address's in place of the old
+    /// one's), which the editor applies while the text is still the one
+    /// saved (`applySignature`).
     func chooseSender(_ s: SenderView) {
         guard composer != nil else { return }
         composer?.headers.from = AddressView(addr: s.addr, name: s.name)
         composer?.headers.sendAccountId = s.accountId
         flash = L("Sending from %@", Compose.senderLabel(s))
-        composerChanged()
+        composeSaveTask?.cancel()
+        Task {
+            // The last keys typed first: the change is measured on them.
+            _ = await takeEditorContent()
+            await saveComposer()
+        }
+    }
+
+    /// The signature of the new sender put in the editor (`update_draft`'s
+    /// `signature`), as one step of its undo, like a change of the AI:
+    /// only if the editor still holds the text that was saved (`sent`), or
+    /// has not changed since the draft was loaded (a proposal shown
+    /// formatted holds HTML while the model holds its text). Otherwise the
+    /// user typed meanwhile, the offsets may no longer fall where the
+    /// signature is, and it is left as it was rather than broken. The
+    /// editor reports the new text, saved at the next pause.
+    func applySignature(_ change: TextChange, sent: String, opened: UUID) async {
+        guard composer?.opened == opened, let editor, let now = await editor.flush() else { return }
+        guard composer?.opened == opened, now.revision == 0 || now.content == sent else { return }
+        editor.replaceRange(start: change.start, end: change.end, text: change.text, keepCursor: true)
     }
 
     /// A filing chosen on the line "Filing" (`reponse.md`, section 8):
@@ -351,6 +375,7 @@ extension AppModel {
                 composer?.saved = text
                 composer?.savedFormat = format
                 composer?.savedHeaders = headers
+                if let change = r.signature { await applySignature(change, sent: text, opened: c.opened) }
             }
         } catch {
             flash = Self.composeErrorFlash(error)

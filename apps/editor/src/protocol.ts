@@ -92,6 +92,10 @@ export interface ReplaceRangeMessage {
   start: number
   end: number
   text: string
+  /** Leave the cursor where the user writes, moved only by the change
+   * (the signature of a new sender, away from the cursor), rather than
+   * after the new words. Absent: after them. */
+  keepCursor?: boolean
 }
 
 /** Formatted mode: the whole HTML replaced, in one step of undo (the AI

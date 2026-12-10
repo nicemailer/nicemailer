@@ -54,7 +54,7 @@ fn env() -> Env {
     s.sync_folder_list(acc, &listed).unwrap();
     s.set_server_accounts(BTreeSet::from([acc])).unwrap();
     s.set_outgoing(nm_store::outgoing::OutgoingStore::open(dir.path()).unwrap());
-    let ids = Identities { list: vec![Mailbox::new(ME, Some("Me"))] };
+    let ids = Identities { list: vec![Mailbox::new(ME, Some("Me"))], ..Default::default() };
     Env { s, raw, _dir: dir, acc, ins: Inserter::new(Source::Imap, None), ids, next_uid: 1 }
 }
 

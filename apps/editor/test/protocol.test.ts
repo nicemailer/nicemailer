@@ -290,6 +290,19 @@ describe('text offsets in the protocol', () => {
     expect(editor.content()).toBe('Merci beaucop.\n> Hi')
   })
 
+  it('a change away from the cursor can leave the cursor where it is', () => {
+    // The signature of a new sender (`reponse.md`, section 4): the user
+    // goes on writing at the top.
+    const { host, editor } = open('text', 'Hi\n\n-- \nRobin\n\n> quoted')
+    editor.current!.commands.setTextSelection(3)
+    expect(editor.state().textRange).toEqual({ start: 2, end: 2 })
+    host.post({ type: 'replaceRange', start: 4, end: 13, text: '-- \nThe billing desk', keepCursor: true })
+    expect(editor.content()).toBe('Hi\n\n-- \nThe billing desk\n\n> quoted')
+    expect(editor.state().textRange).toEqual({ start: 2, end: 2 })
+    editor.current!.commands.undo()
+    expect(editor.content()).toBe('Hi\n\n-- \nRobin\n\n> quoted')
+  })
+
   it('formatted, measures the selection in the text of its blocks', async () => {
     // The text the core measures a passage in (`AiView::view`): a line per
     // paragraph, heading or list item, a ⇧↩ a line break too.

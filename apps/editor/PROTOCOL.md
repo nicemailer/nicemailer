@@ -25,7 +25,7 @@ The page is `index.html` with `editor.js` and `editor.css` (`node build.mjs --ou
 | `theme` | `theme` | New colours or text size. |
 | `setMode` | `mode`, `content` | Switches mode. `content` is a text in both directions: to formatted, the editor converts it; to text only, it is the host's text of the HTML (the core's `html_to_text`). A `changed` follows at once. |
 | `replaceSelection` | `text?` or `html?` | Puts it in place of the selection, in one step of undo. A text is a paragraph per line; an HTML (formatted mode) is read through the schema, as a paste. |
-| `replaceRange` | `start`, `end`, `text` | Replaces the range (UTF-16 units of the document's text: the text in text only, a line per paragraph, heading or list item formatted), in one step of undo, the cursor after the new words. Formatted, a text of one line takes the formatting of the passage it replaces. |
+| `replaceRange` | `start`, `end`, `text`, `keepCursor` (optional) | Replaces the range (UTF-16 units of the document's text: the text in text only, a line per paragraph, heading or list item formatted), in one step of undo, the cursor after the new words; with `keepCursor: true`, the cursor stays where it was, moved only by the change (the signature of a new sender). Formatted, a text of one line takes the formatting of the passage it replaces. |
 | `replaceContent` | `html` | Formatted mode: the whole HTML replaced, in one step of undo (the AI rewrote the user's blocks). A `changed` follows at the pause. |
 | `flush` | `id` | Asks for the content now; answered by `flushed` with the same `id`, at once. |
 | `focus` | | Gives the text the focus. |

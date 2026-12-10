@@ -127,7 +127,17 @@ Tests: `MailtoParsingTests` (addresses, fields, `to=`, case, "+", "=", `attach=`
 - **To / Cc** (reply to all): To is `Reply-To` or the sender, Cc the mail's To and Cc; a reply to one's own mail takes its recipients back. The account's addresses, duplicates and invalid addresses are removed; an empty To takes the first Cc; nobody left: the sender.
 - **Subject**: `Re: ` added unless a reply prefix is there (`Re:`, `AW:`, `Sv:`, `Réf. :`, `Re[2]:`…).
 - **In-Reply-To / References**: the mail's `Message-ID`, after its references (20 at most, the first kept).
-- **Text**: two empty lines, the line of the client, the mail's text quoted with `> ` (`>>` for a line already quoted), 1,000 lines at most.
+- **Text**: two empty lines, the signature of the address it goes from (below), the line of the client, the mail's text quoted with `> ` (`>>` for a line already quoted), 1,000 lines at most.
+
+## Signatures
+
+Each address of an account may have a signature (`signature` in `accounts.toml`, on the account for its main address and on each identity; Settings > Accounts edits them, [accounts.md](accounts.md), "In the app"). A draft starts with the signature of its sender, written by the core (`nm_core::signature`): under a line `-- ` (two dashes and a space, which mail readers and the AI recognise as a signature), after two empty lines for the cursor, above the quoted mail of a reply or the mail of a forward, at the end of a new mail. A text restored or typed in a proposal is kept as it is.
+
+**Another sender, another signature.** Choosing another address (`⌥⌘F`) saves the draft at once; `update_draft` answers with the change (`signature`: a range of the editor's text and the new block), and the editor applies it as one step of undo, the cursor left where the user writes. The old signature is replaced only where the draft has it as it was written: one the user edited or removed is theirs, and is left alone. An address without a signature removes the old one with its empty line; from an address without one, the new signature is inserted above the quoted mail, unless the text already has a `-- ` of the user's. The change is applied only if the editor still holds the text saved (or has not changed since it opened); typed meanwhile, it is skipped rather than put in the wrong place. In a formatted draft, a signature is replaced or removed, never inserted: the text of its blocks has no `>` to find the quoted mail by.
+
+A new mail holding nothing but its signature is still "left blank": Escape drops it rather than keeping it in Drafts.
+
+Tests: `nm-core` (`signature.rs`: placement in each kind of draft, replacement, removal and back, an edited or typed signature left alone, a quoted one ignored, UTF-16 ranges, blank texts), `nm-store` (`a_draft_starts_with_the_signature_of_its_sender`), `nm-daemon` (`fake_send_rpc.rs`, `drafts_start_with_the_signature_of_their_sender_and_the_change_follows_the_sender`), the editor (`keepCursor`), `ComposeControllerTests.changingTheSenderPutsItsSignatureInTheEditor` and `UITests/signature.uiscript`.
 
 ## Drafts
 

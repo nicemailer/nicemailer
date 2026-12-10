@@ -94,6 +94,10 @@ protocol MailTextEditor: AnyObject {
     /// text only, a line per text block formatted), in one step of undo;
     /// formatted, the new text keeps the formatting of the passage.
     func replaceRange(start: Int, end: Int, text: String)
+    /// The same, the cursor left where the user writes (moved only by the
+    /// change) rather than after the new words: the signature of a new
+    /// sender, away from what is being typed.
+    func replaceRange(start: Int, end: Int, text: String, keepCursor: Bool)
     /// Formatted mode: the whole HTML replaced, in one step of undo (the
     /// user's blocks the AI rewrote).
     func replaceContent(html: String)
@@ -227,7 +231,11 @@ final class EditorBridge: NSObject, MailTextEditor, WKScriptMessageHandler, WKNa
     }
 
     func replaceRange(start: Int, end: Int, text: String) {
-        send(["type": "replaceRange", "start": start, "end": end, "text": text])
+        replaceRange(start: start, end: end, text: text, keepCursor: false)
+    }
+
+    func replaceRange(start: Int, end: Int, text: String, keepCursor: Bool) {
+        send(["type": "replaceRange", "start": start, "end": end, "text": text, "keepCursor": keepCursor])
     }
 
     func replaceContent(html: String) {
