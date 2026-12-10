@@ -161,7 +161,15 @@ Certains réglages ne sont **pas** dans les fichiers :
 | Droit de modification de l'agent MCP | Un agent qui peut écrire des fichiers pourrait s'accorder lui-même le droit de déplacer ou de supprimer des mails |
 | Activation du serveur web | Ouvrir un accès réseau à la boîte ne doit pas dépendre d'un fichier modifiable par n'importe quel programme |
 
+| Clé | Défaut | Effet |
+| --- | --- | --- |
+| `mcp.allow_filing` | `false` | L'agent MCP peut ranger les mails : déplacer, marquer lu ou non lu, signaler, étiqueter, annuler (`mcp.md`, section 5, « Rangement ») |
+
+L'activation du serveur web n'a pas encore de clé : le serveur web n'existe pas.
+
 Ils sont stockés en base (table `protected_setting`) et **ne sont modifiables que depuis l'app**, client dont l'identité est vérifiée par sa signature (`architecture.md`, section 9). Le CLI, la TUI, le serveur web et l'agent MCP peuvent les lire, pas les modifier. C'est la même règle que la confirmation des envois demandés par un agent, réservée à l'app.
+
+Lecture : `config_status` les donne à tous les clients (`protected`) ; `nicemailer config protected` les affiche. Écriture : `set_protected_setting {key, value}`, réservé à l'app ; un autre client reçoit `FORBIDDEN` (`protected_by_app`), l'agent `agent_cannot_change_rights`. Une clé absente de la table vaut son défaut : la table ne garde que ce que l'utilisateur a changé, et un nouveau réglage ne demande pas de migration. La modification et sa ligne d'`audit_log` (entité `config`, action `update`, `{"key", "before", "after", "protected": true}`) sont une seule transaction ; `ConfigChanged` nomme la clé. Réalisé en décembre 2026 (`nm-store/src/protected.rs`), avec la section « Agents IA » des réglages de l'app (`mcp.md`, section 9).
 
 Limite assumée, comme pour la confirmation des envois : un programme qui a les droits de l'utilisateur peut toujours modifier la base directement. La protection vise les agents qui écrivent des fichiers ou passent par le contrat, pas un logiciel malveillant local.
 
@@ -187,6 +195,7 @@ Limite assumée, comme pour la confirmation des envois : un programme qui a les 
 | `nicemailer config defaults` | Affiche le `config.toml` complet, avec toutes les clés, leurs valeurs par défaut et leur rôle en commentaire |
 | `nicemailer config defaults --accounts` | Affiche le modèle d'`accounts.toml`, avec un exemple de compte commenté |
 | `nicemailer config path` | Affiche les chemins des deux fichiers utilisés |
+| `nicemailer config protected` | Affiche les réglages protégés (section 7), lus par le noyau ; ils ne se modifient que dans l'app |
 | `nicemailer account password <clé>` | Enregistre le mot de passe IMAP du compte dans le trousseau, pour le serveur que nomme `accounts.toml` ; le refaire confirme un nouveau serveur |
 | `nicemailer account rename <ancienne> <nouvelle>` | Renomme la clé d'un compte en gardant ses données |
 | `nicemailer account remove <clé>` | Supprime un compte, ses données et ses secrets, après confirmation |

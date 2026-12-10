@@ -42,11 +42,18 @@ struct RootView: View {
                 return bridge
             }
             if model.startupPhase == .ready { model.ensureEditor() }
+            // From Settings > AI Agents: the History of the agents, in this
+            // window brought to the front (never in UI script mode, which
+            // keeps the app in the background).
+            let window = mainWindow
+            model.showAgentHistory = { [weak c] in
+                c?.showAgentHistory()
+                if !UIScript.isActive { window.window?.makeKeyAndOrderFront(nil) }
+            }
             // Swift note: the closure receives every key-down event of the
             // app, in all its windows, before the views do. Returning nil
             // swallows the event; returning it lets AppKit go on (menus,
             // ⌘ shortcuts, the fields of the other windows: `KeyRouting`).
-            let window = mainWindow
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 c.route(event, mainWindow: window.window)
             }

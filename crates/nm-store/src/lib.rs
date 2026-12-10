@@ -69,6 +69,7 @@ pub mod outgoing;
 pub mod paragraphs;
 mod migrations;
 pub mod pool;
+pub mod protected;
 mod queries;
 pub mod raw;
 pub mod reception;
@@ -161,7 +162,9 @@ pub use rusqlite;
 /// 26: `thread.custom_subject_by`, `audit_log.author`, `config_sync_state`,
 ///     `config_sync_outbox`, `config_sync_pending`, `sync_author`, and the
 ///     `config_sync_*` triggers for sharing mailbox settings between Macs.
-pub const SCHEMA_VERSION: i64 = 26;
+/// 27: `audit_log.entity` accepts `draft`: the drafts of an AI agent are
+///     journaled (`tracabilite.md`, section 5; `mcp.md`, section 12).
+pub const SCHEMA_VERSION: i64 = 27;
 
 /// Full text of the schema, at the latest version. `include_str!` reads the
 /// file at compile time and embeds it in the binary as a `&'static str`; the

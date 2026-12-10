@@ -649,10 +649,15 @@ impl Store {
             "contact_group" => one("SELECT name FROM contact_group WHERE id = ?1")?,
             "folder" => one("SELECT coalesce(role, path) FROM folder WHERE id = ?1")?,
             "tag" => one("SELECT name FROM tag WHERE id = ?1")?,
+            // A draft of an AI agent (`drafts.rs`, `draft_audit`); one sent
+            // or discarded since is named by the subject its lines recorded.
+            "draft" => one("SELECT subject FROM draft WHERE id = ?1")?,
             _ => None,
         };
         let recorded = || {
-            [&detail["before"]["name"], &detail["after"]["name"]].into_iter().find_map(|v| v.as_str().map(str::to_string))
+            [&detail["before"]["name"], &detail["after"]["name"], &detail["after"]["subject"], &detail["before"]["subject"]]
+                .into_iter()
+                .find_map(|v| v.as_str().map(str::to_string))
         };
         Ok(found.or_else(recorded))
     }
@@ -674,6 +679,25 @@ impl Store {
                 detail["tag"].as_str().or(detail["addr"].as_str()).map(|t| format!(" {t}")).unwrap_or_default()
             }
             "import_mbox" => format!(" {} imported", detail["imported"]),
+            // A draft: what changed, the recipients when they did, the file
+            // attached or removed.
+            "create" | "update" if entity == "draft" => {
+                let mut out = String::new();
+                if let Some(changed) = detail["changed"].as_array() {
+                    let names: Vec<&str> = changed.iter().filter_map(Value::as_str).collect();
+                    out.push_str(&format!(" ({})", names.join(", ")));
+                }
+                let to: Vec<&str> = detail["after"]["to"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                if !to.is_empty() {
+                    out.push_str(&format!(" → {}", to.join(", ")));
+                }
+                for (key, sign) in [("attached", "+"), ("detached", "−")] {
+                    if let Some(f) = detail["after"][key].as_str() {
+                        out.push_str(&format!(" {sign}{f}"));
+                    }
+                }
+                out
+            }
             // The private title of the thread (`thread_title.rs`): the new
             // one, quoted, or the subject given back.
             "rename_thread" => match detail["after"].as_str() {
@@ -992,28 +1016,246 @@ impl Store {
     /// (`idx_contact_group_name`): merging two groups is not a rename. A
     /// deleted group of that name stays a tombstone: the unique index only
     /// covers active groups, and `set_group_member` prefers an active one.
+    ///
+    /// The same rules as `update_group`, which it calls: the app names a
+    /// group, an agent gives its id (`mcp.md`, section 15).
     pub fn rename_group(&mut self, name: &str, new_name: &str, source: Source) -> Result<bool> {
-        let new_name = new_name.trim();
-        if new_name.is_empty() || new_name.chars().count() > 64 {
-            return Err(StoreError::Invalid(nm_api::reason::GROUP_NAME_INVALID.into()));
-        }
+        let new_name = group_name(new_name)?;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (id, old) = Self::active_group(&tx, name)?;
-        if old == new_name {
+        let (id, _) = Self::active_group(&tx, name)?;
+        let changed = Self::update_group_in(&tx, id, Some(new_name), None, None, source)?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Creates the group `name`, with `color` (`#rrggbb`) or the default
+    /// one, at the end of the list (`groupes.md`, section 6; `mcp.md`,
+    /// section 5, "Création explicite"). Returns its id and its name as
+    /// stored.
+    ///
+    /// Refused when an active group has that name, without case: the
+    /// reason `group_exists` then carries that group's id (`group_id`), so
+    /// that an agent can add to it on purpose rather than merge its list
+    /// into a group of the user by mistake. A deleted group of that name is
+    /// revived empty, as `set_group_member` does.
+    pub fn create_group(&mut self, name: &str, color: Option<&str>, source: Source) -> Result<(i64, String)> {
+        let name = group_name(name)?.to_string();
+        // Rust note: `transpose` turns an `Option<Result<T>>` into a
+        // `Result<Option<T>>`, so that `?` can return the error.
+        let color = color.map(group_color).transpose()?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let found = Self::find_group(&tx, &name)?;
+        if let Some((id, false)) = found {
+            let stored: String = tx.query_row("SELECT name FROM contact_group WHERE id = ?1", [id], |r| r.get(0))?;
+            return Err(StoreError::Invalid(nm_api::reason::GROUP_EXISTS.with("group", stored).with("group_id", id)));
+        }
+        let id = Self::make_group(&tx, found.map(|(id, _)| id), &name, color.as_deref(), source)?;
+        tx.commit()?;
+        Ok((id, name))
+    }
+
+    /// Changes the name, the colour and the place of the active group `id`,
+    /// in one transaction (`mcp.md`, section 15): what is `None` stays. A
+    /// name taken by another group, or a colour that is not `#rrggbb`,
+    /// changes nothing at all. Returns whether anything changed.
+    ///
+    /// `color`: `Some(None)` gives back the default colour.
+    /// `position`: the place in the list, from 0, the last place beyond
+    /// the end; the groups between the old place and the new one move by
+    /// one, and every active group is then numbered 0, 1, 2… without gap
+    /// or duplicate.
+    pub fn update_group(
+        &mut self,
+        id: i64,
+        name: Option<&str>,
+        color: Option<Option<&str>>,
+        position: Option<u32>,
+        source: Source,
+    ) -> Result<bool> {
+        // The values are checked before the transaction: nothing is
+        // written for a call that is wrong in part.
+        let name = name.map(group_name).transpose()?;
+        let color = match color {
+            Some(Some(c)) => Some(Some(group_color(c)?)),
+            Some(None) => Some(None),
+            None => None,
+        };
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = Self::update_group_in(&tx, id, name, color, position, source)?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// [`Store::update_group`] inside the caller's transaction, the values
+    /// already checked: the one place of the rules of a group's own row,
+    /// shared with `rename_group`.
+    fn update_group_in(
+        tx: &Transaction,
+        id: i64,
+        name: Option<&str>,
+        color: Option<Option<String>>,
+        position: Option<u32>,
+        source: Source,
+    ) -> Result<bool> {
+        let (old_name, old_color): (String, Option<String>) = tx
+            .query_row("SELECT name, color FROM contact_group WHERE id = ?1 AND date_deleted IS NULL", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("group {id}")))?;
+        // What changes, before and after: the line of the history.
+        let mut before = serde_json::Map::new();
+        let mut after = serde_json::Map::new();
+        let mut new_name = old_name.clone();
+        if let Some(n) = name
+            && n != old_name
+        {
+            if let Ok((other, _)) = Self::active_group(tx, n)
+                && other != id
+            {
+                return Err(StoreError::Invalid(nm_api::reason::GROUP_EXISTS.with("group", n).with("group_id", other)));
+            }
+            before.insert("name".into(), Value::from(old_name.clone()));
+            after.insert("name".into(), Value::from(n));
+            new_name = n.to_string();
+        }
+        let mut new_color = old_color.clone();
+        if let Some(c) = color
+            && c != old_color
+        {
+            before.insert("color".into(), Value::from(old_color.clone()));
+            after.insert("color".into(), Value::from(c.clone()));
+            new_color = c;
+        }
+        if !before.is_empty() {
+            tx.execute(
+                "UPDATE contact_group SET name = ?2, color = ?3, date_modified = max(unixepoch(), date_modified + 1), modified_by = ?4 WHERE id = ?1",
+                params![id, new_name, new_color, source.as_str()],
+            )?;
+        }
+        if let Some(p) = position {
+            // The order of `list_groups`, the id last for groups that would
+            // tie (none should: names are unique).
+            let mut ids: Vec<i64> = tx
+                .prepare_cached(
+                    "SELECT id FROM contact_group WHERE date_deleted IS NULL ORDER BY position, name COLLATE NOCASE, id",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect::<std::result::Result<_, _>>()?;
+            let old = ids.iter().position(|&g| g == id).unwrap_or(0);
+            ids.remove(old);
+            let new = (p as usize).min(ids.len());
+            ids.insert(new, id);
+            if new != old {
+                before.insert("position".into(), Value::from(old));
+                after.insert("position".into(), Value::from(new));
+                // Each group whose number changes is changed: its place is
+                // part of what the synchronization carries
+                // (`groupes.md`, section 4).
+                let mut stmt = tx.prepare_cached(
+                    "UPDATE contact_group SET position = ?2, date_modified = max(unixepoch(), date_modified + 1), modified_by = ?3
+                      WHERE id = ?1 AND position IS NOT ?2",
+                )?;
+                for (i, g) in ids.iter().enumerate() {
+                    stmt.execute(params![g, i as i64, source.as_str()])?;
+                }
+            }
+        }
+        if before.is_empty() {
             return Ok(false);
         }
-        if let Ok((other, _)) = Self::active_group(&tx, new_name)
-            && other != id
-        {
-            return Err(StoreError::Invalid(nm_api::reason::GROUP_EXISTS.with("group", new_name)));
-        }
-        tx.execute(
-            "UPDATE contact_group SET name = ?2, date_modified = max(unixepoch(), date_modified + 1), modified_by = ?3 WHERE id = ?1",
-            params![id, new_name, source.as_str()],
-        )?;
-        audit(&tx, source, "contact_group", id, "update", serde_json::json!({"before": {"name": old}, "after": {"name": new_name}}))?;
-        tx.commit()?;
+        audit(tx, source, "contact_group", id, "update", serde_json::json!({"before": before, "after": after}))?;
         Ok(true)
+    }
+
+    /// The members of the active group `id`, by address, from the one after
+    /// `cursor` (an address), `limit` of them, and the cursor of the next
+    /// page. The primary key gives the group's memberships; the sort by
+    /// address costs the number of members, never the number of mails.
+    pub fn list_group_members(
+        &self,
+        id: i64,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<(Vec<nm_api::GroupMemberView>, Option<String>)> {
+        let active: Option<i64> = self
+            .conn
+            .query_row("SELECT 1 FROM contact_group WHERE id = ?1 AND date_deleted IS NULL", [id], |r| r.get(0))
+            .optional()?;
+        if active.is_none() {
+            return Err(StoreError::NotFound(format!("group {id}")));
+        }
+        let limit = limit.clamp(1, 500);
+        let mut items: Vec<nm_api::GroupMemberView> = self
+            .conn
+            .prepare_cached(
+                "SELECT a.addr, a.name FROM contact_group_member gm JOIN address a ON a.id = gm.address_id
+                  WHERE gm.group_id = ?1 AND gm.date_removed IS NULL AND a.addr > ?2
+                  ORDER BY a.addr LIMIT ?3",
+            )?
+            .query_map(params![id, cursor.unwrap_or(""), limit as i64 + 1], |r| {
+                Ok(nm_api::GroupMemberView { addr: r.get(0)?, name: r.get(1)? })
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        // One more than asked tells whether there is a next page.
+        let next = if items.len() > limit as usize {
+            items.truncate(limit as usize);
+            items.last().map(|m| m.addr.clone())
+        } else {
+            None
+        };
+        Ok((items, next))
+    }
+
+    /// The group named `name`, compared without case (Unicode aware): the
+    /// active one if there is one, else a deleted one (`true`), the oldest.
+    fn find_group(tx: &Transaction, name: &str) -> Result<Option<(i64, bool)>> {
+        // Same Unicode-aware comparison as for tags (see `tag_thread`).
+        let rows: Vec<(i64, Option<i64>, String)> = tx
+            .prepare_cached("SELECT id, date_deleted, name FROM contact_group ORDER BY id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        let wanted = name.trim().to_lowercase();
+        let mut matching: Vec<_> = rows.into_iter().filter(|r| r.2.to_lowercase() == wanted).collect();
+        // A stable sort: the active one first, then by id.
+        matching.sort_by_key(|r| r.1.is_some());
+        Ok(matching.into_iter().next().map(|(id, deleted, _)| (id, deleted.is_some())))
+    }
+
+    /// Creates the group `name`: revives the deleted row `deleted` when
+    /// there is one, empty (`groupes.md`, section 3, "Règles"), else
+    /// inserts a row at the end of the list. Recorded as `create`.
+    fn make_group(tx: &Transaction, deleted: Option<i64>, name: &str, color: Option<&str>, source: Source) -> Result<i64> {
+        let id = match deleted {
+            Some(id) => {
+                tx.execute(
+                    "UPDATE contact_group SET date_deleted = NULL, name = ?2, color = ?3, date_modified = max(unixepoch(), date_modified + 1), modified_by = ?4
+                      WHERE id = ?1",
+                    params![id, name, color, source.as_str()],
+                )?;
+                tx.execute(
+                    "UPDATE contact_group_member SET date_removed = unixepoch(), date_modified = max(unixepoch(), date_modified + 1), modified_by = ?2
+                      WHERE group_id = ?1 AND date_removed IS NULL",
+                    params![id, source.as_str()],
+                )?;
+                id
+            }
+            None => {
+                let key = format!("g_{:016x}", rand::random::<u64>());
+                tx.execute(
+                    "INSERT INTO contact_group (sync_key, name, color, position, created_by, modified_by)
+                     VALUES (?1, ?2, ?3, (SELECT coalesce(max(position), -1) + 1 FROM contact_group), ?4, ?4)",
+                    params![key, name, color, source.as_str()],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        let mut after = serde_json::json!({"name": name});
+        if let Some(c) = color {
+            after["color"] = Value::from(c);
+        }
+        audit(tx, source, "contact_group", id, "create", serde_json::json!({"after": after}))?;
+        Ok(id)
     }
 
     /// Deletes the group `name`: a tombstone (`date_deleted`), its member
@@ -1143,7 +1385,37 @@ impl Store {
 
     /// Adds `addr`, or the person `thread_id` is with, to the group `group`
     /// (created if needed), or removes it. Returns (group id, address,
-    /// whether anything changed).
+    /// whether anything changed). One member of
+    /// [`Store::set_group_members`], whose rules apply.
+    pub fn set_group_member(
+        &mut self,
+        group: &str,
+        addr: Option<&str>,
+        thread_id: Option<i64>,
+        remove: bool,
+        own: &[String],
+        source: Source,
+    ) -> Result<(i64, String, bool)> {
+        let member = match (addr, thread_id) {
+            (Some(a), _) => MemberRef::Addr(a),
+            (None, Some(t)) => MemberRef::Thread(t),
+            (None, None) => return Err(StoreError::InvalidParams("addr or thread_id required".into())),
+        };
+        let (group_id, mut members) = self.set_group_members(group, &[member], remove, true, own, source)?;
+        let (addr, changed) = members.remove(0);
+        Ok((group_id, addr, changed))
+    }
+
+    /// Adds `members` to the group `group`, or removes them, in one
+    /// transaction: one member refused (not an address, a thread without
+    /// correspondent, an address of the user), none changes. Returns the
+    /// group's id (0 for a removal from a group that does not exist) and,
+    /// for each member once, in the order given, its address and whether it
+    /// changed.
+    ///
+    /// `create`: an unknown group is created (the app), or refused with
+    /// `not_found` and nothing written (an agent, `mcp.md`, section 5,
+    /// "Création explicite": a misspelt name must not make a second group).
     ///
     /// Rules of `groupes.md`, section 3: a deleted group recreated under the
     /// same name reuses its row and starts empty; removing a member is a
@@ -1154,96 +1426,80 @@ impl Store {
     /// them can be added (`groupes.md`, "Adresses de l'utilisateur"): a
     /// group is people the user writes with, and the user in a group makes
     /// its filter match every mail. Removing one stays possible.
-    pub fn set_group_member(
+    pub fn set_group_members(
         &mut self,
         group: &str,
-        addr: Option<&str>,
-        thread_id: Option<i64>,
+        members: &[MemberRef],
         remove: bool,
+        create: bool,
         own: &[String],
         source: Source,
-    ) -> Result<(i64, String, bool)> {
-        let group = group.trim();
-        if group.is_empty() || group.chars().count() > 64 {
-            return Err(StoreError::Invalid(nm_api::reason::GROUP_NAME_INVALID.into()));
+    ) -> Result<(i64, Vec<(String, bool)>)> {
+        let group = group_name(group)?;
+        if members.is_empty() {
+            return Err(StoreError::InvalidParams("addr, thread_id, addrs or thread_ids required".into()));
+        }
+        if members.len() > nm_api::MAX_GROUP_MEMBERS {
+            return Err(StoreError::Invalid(nm_api::reason::TOO_MANY_MEMBERS.with("max", nm_api::MAX_GROUP_MEMBERS)));
         }
         // Read before the transaction: it borrows the connection mutably.
         let own = self.own_addresses(own)?;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // The address: given, or the person the thread is with.
-        let addr = match (addr, thread_id) {
-            (Some(a), _) => {
-                let a = a.trim().to_lowercase();
-                if !a.contains('@') || a.contains(char::is_whitespace) {
-                    return Err(StoreError::Invalid(nm_api::reason::ADDRESS_INVALID.with("address", a)));
+        // Every address first, before anything is written.
+        let mut addrs: Vec<String> = Vec::with_capacity(members.len());
+        for m in members {
+            let addr = match m {
+                MemberRef::Addr(a) => {
+                    let a = a.trim().to_lowercase();
+                    if !a.contains('@') || a.contains(char::is_whitespace) {
+                        return Err(StoreError::Invalid(nm_api::reason::ADDRESS_INVALID.with("address", a)));
+                    }
+                    a
                 }
-                a
+                MemberRef::Thread(t) => crate::queries::thread_correspondent_addr(&tx, *t, &own)?
+                    .ok_or_else(|| StoreError::NotFound(format!("correspondent of conversation {t}")))?,
+            };
+            if !remove && own.contains(&addr) {
+                return Err(StoreError::InvalidParams(format!(
+                    "{addr} is one of the user's own addresses: it cannot be a member of a group"
+                )));
             }
-            (None, Some(t)) => crate::queries::thread_correspondent_addr(&tx, t, &own)?
-                .ok_or_else(|| StoreError::NotFound(format!("correspondent of conversation {t}")))?,
-            (None, None) => return Err(StoreError::InvalidParams("addr or thread_id required".into())),
-        };
-        if !remove && own.contains(&addr) {
-            return Err(StoreError::InvalidParams(format!(
-                "{addr} is one of the user's own addresses: it cannot be a member of a group"
-            )));
+            if !addrs.contains(&addr) {
+                addrs.push(addr);
+            }
         }
-        let address_id: i64 = match tx
-            .query_row("SELECT id FROM address WHERE addr = ?1", [&addr], |r| r.get(0))
-            .optional()?
-        {
+
+        // The group: active, deleted (revived empty), or new.
+        let group_id = match Self::find_group(&tx, group)? {
+            Some((id, false)) => id,
+            // Nothing to remove from a group that is not there; the
+            // transaction, dropped, writes nothing.
+            _ if remove => return Ok((0, addrs.into_iter().map(|a| (a, false)).collect())),
+            _ if !create => return Err(StoreError::NotFound(format!("group {group}"))),
+            found => Self::make_group(&tx, found.map(|(id, _)| id), group, None, source)?,
+        };
+        let mut out = Vec::with_capacity(addrs.len());
+        for addr in addrs {
+            let changed = Self::set_membership(&tx, group_id, &addr, remove, source)?;
+            out.push((addr, changed));
+        }
+        tx.commit()?;
+        Ok((group_id, out))
+    }
+
+    /// Adds `addr` to the group `group_id`, or removes it; whether it
+    /// changed. An address never seen is created for an addition
+    /// (`created_by` the source, `groupes.md`, section 2), never for a
+    /// removal.
+    fn set_membership(tx: &Transaction, group_id: i64, addr: &str, remove: bool, source: Source) -> Result<bool> {
+        let address_id: i64 = match tx.query_row("SELECT id FROM address WHERE addr = ?1", [addr], |r| r.get(0)).optional()? {
             Some(id) => id,
-            None if remove => return Ok((0, addr, false)),
+            None if remove => return Ok(false),
             None => {
-                tx.execute(
-                    "INSERT INTO address (addr, created_by, modified_by) VALUES (?1, ?2, ?2)",
-                    params![addr, source.as_str()],
-                )?;
+                tx.execute("INSERT INTO address (addr, created_by, modified_by) VALUES (?1, ?2, ?2)", params![addr, source.as_str()])?;
                 tx.last_insert_rowid()
             }
         };
-
-        // The group: active, deleted (revived empty), or new.
-        // Same Unicode-aware comparison as for tags (see `tag_thread`).
-        let found: Option<(i64, Option<i64>)> = {
-            let mut stmt = tx.prepare_cached("SELECT id, date_deleted, name FROM contact_group ORDER BY id")?;
-            let rows: Vec<(i64, Option<i64>, String)> =
-                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<std::result::Result<_, _>>()?;
-            let wanted = group.to_lowercase();
-            let mut matching: Vec<_> = rows.into_iter().filter(|r| r.2.to_lowercase() == wanted).collect();
-            matching.sort_by_key(|r| r.1.is_some());
-            matching.into_iter().next().map(|(id, del, _)| (id, del))
-        };
-        let group_id = match found {
-            Some((id, None)) => id,
-            Some(_) | None if remove => return Ok((0, addr, false)),
-            Some((id, Some(_))) => {
-                tx.execute(
-                    "UPDATE contact_group SET date_deleted = NULL, name = ?2, date_modified = max(unixepoch(), date_modified + 1), modified_by = ?3
-                      WHERE id = ?1",
-                    params![id, group, source.as_str()],
-                )?;
-                tx.execute(
-                    "UPDATE contact_group_member SET date_removed = unixepoch(), date_modified = max(unixepoch(), date_modified + 1), modified_by = ?2
-                      WHERE group_id = ?1 AND date_removed IS NULL",
-                    params![id, source.as_str()],
-                )?;
-                audit(&tx, source, "contact_group", id, "create", serde_json::json!({"after": {"name": group}}))?;
-                id
-            }
-            None => {
-                let key = format!("g_{:016x}", rand::random::<u64>());
-                tx.execute(
-                    "INSERT INTO contact_group (sync_key, name, position, created_by, modified_by)
-                     VALUES (?1, ?2, (SELECT coalesce(max(position), -1) + 1 FROM contact_group), ?3, ?3)",
-                    params![key, group, source.as_str()],
-                )?;
-                let id = tx.last_insert_rowid();
-                audit(&tx, source, "contact_group", id, "create", serde_json::json!({"after": {"name": group}}))?;
-                id
-            }
-        };
-
         let current: Option<Option<i64>> = tx
             .query_row(
                 "SELECT date_removed FROM contact_group_member WHERE group_id = ?1 AND address_id = ?2",
@@ -1280,10 +1536,9 @@ impl Store {
         };
         if changed {
             let action = if remove { "remove_member" } else { "add_member" };
-            audit(&tx, source, "contact_group", group_id, action, serde_json::json!({"addr": addr}))?;
+            audit(tx, source, "contact_group", group_id, action, serde_json::json!({"addr": addr}))?;
         }
-        tx.commit()?;
-        Ok((group_id, addr, changed))
+        Ok(changed)
     }
 
     // ----------------------------------------------------------------
@@ -1531,6 +1786,34 @@ fn write_new_file(dir: &Path, base: &str, ext: &str, bytes: &[u8]) -> Result<Pat
         }
     }
     Err(StoreError::Io(format!("too many files {base}.{ext} in {}", dir.display())))
+}
+
+/// A member given to [`Store::set_group_members`]: an address, or a thread
+/// for the person it is with (`groupes.md`, section 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberRef<'a> {
+    Addr(&'a str),
+    Thread(i64),
+}
+
+/// A group name, trimmed: 1 to 64 characters.
+fn group_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 64 {
+        return Err(StoreError::Invalid(nm_api::reason::GROUP_NAME_INVALID.into()));
+    }
+    Ok(name)
+}
+
+/// A group colour, `#rrggbb`, in lower case: the one form stored, so that
+/// two Macs compare colours as text (`groupes.md`, section 4).
+fn group_color(color: &str) -> Result<String> {
+    let c = color.trim();
+    let hex = c.strip_prefix('#').unwrap_or("");
+    if hex.len() != 6 || !hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err(StoreError::Invalid(nm_api::reason::GROUP_COLOR_INVALID.with("color", color)));
+    }
+    Ok(format!("#{}", hex.to_ascii_lowercase()))
 }
 
 #[cfg(test)]

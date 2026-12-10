@@ -56,6 +56,7 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             23 => to_24(&tx)?,
             24 => to_25(&tx)?,
             25 => to_26(&tx)?,
+            26 => to_27(&tx)?,
             _ => unreachable!("no migration from schema version {version}"),
         }
         version += 1;
@@ -794,6 +795,39 @@ fn to_26(conn: &Connection) -> Result<()> {
     for trigger in sync_triggers() {
         conn.execute_batch(trigger)?;
     }
+    Ok(())
+}
+
+/// Version 27: `audit_log.entity` accepts `draft`, for the lines of the
+/// drafts of an AI agent (`tracabilite.md`, section 5; `mcp.md`, section
+/// 12: every change made by the agent is in the history).
+///
+/// The `CHECK` cannot change in place: the table is made again (see
+/// `to_5`), its rows copied with their ids, which the undo tokens name
+/// (`screening::undo_token`), and with the `author` column added in version
+/// 26 for synced configuration changes. No table points to `audit_log`. The
+/// log holds a few MB a year (`tracabilite.md`, "Volume et purge"): a copy
+/// of one table, measured in the table of `docs/migrations.md`.
+fn to_27(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE audit_log_new (
+             id           INTEGER PRIMARY KEY,
+             date_created INTEGER NOT NULL DEFAULT (unixepoch()),
+             created_by   TEXT NOT NULL CHECK (created_by IN ('core','app','cli','tui','web','mcp','config_sync','imap')),
+             entity       TEXT NOT NULL CHECK (entity IN
+                          ('account','folder','address','domain','contact_group','tag','message','config','draft')),
+             entity_id    INTEGER NOT NULL,
+             action       TEXT NOT NULL,
+             detail       TEXT,
+             author       TEXT
+         ) STRICT;
+         INSERT INTO audit_log_new (id, date_created, created_by, entity, entity_id, action, detail, author)
+             SELECT id, date_created, created_by, entity, entity_id, action, detail, author FROM audit_log;
+         DROP TABLE audit_log;
+         ALTER TABLE audit_log_new RENAME TO audit_log;
+         CREATE INDEX idx_audit_log_entity ON audit_log (entity, entity_id, date_created);
+         CREATE INDEX idx_audit_log_date   ON audit_log (date_created);",
+    )?;
     Ok(())
 }
 

@@ -109,7 +109,7 @@ pub fn page(text: &str, offset: u64, limit: u64) -> (String, Option<u64>, u64) {
 // ---------------------------------------------------------------------------
 
 /// Accounts, folders by account, tags (`mailbox_overview`).
-pub fn overview(accounts: &[AccountView], folders: &[FolderView], tags: &[nm_api::TagView]) -> Value {
+pub fn overview(accounts: &[AccountView], folders: &[FolderView], tags: &[nm_api::TagView], groups: &[nm_api::GroupView]) -> Value {
     let key_of = |id: i64| accounts.iter().find(|a| a.id == id).map(|a| a.key.clone()).unwrap_or_default();
     let accounts: Vec<Value> = accounts
         .iter()
@@ -141,9 +141,26 @@ pub fn overview(accounts: &[AccountView], folders: &[FolderView], tags: &[nm_api
         .iter()
         .map(|t| Obj::new().str("name", &t.name).str("account", key_of(t.account_id)).num("messages", t.message_count).done())
         .collect();
+    let groups: Vec<Value> = groups.iter().map(group).collect();
     // The lists themselves are always there, even empty: "no tag" is an
     // answer; only the fields inside them are left out when empty.
-    json!({"accounts": accounts, "folders": folders, "tags": tags})
+    json!({"accounts": accounts, "folders": folders, "tags": tags, "groups": groups})
+}
+
+// ---------------------------------------------------------------------------
+// Contact groups
+// ---------------------------------------------------------------------------
+
+/// A contact group (`groupes.md`): its id, name, colour when it has one,
+/// and how many members it has.
+pub fn group(g: &nm_api::GroupView) -> Value {
+    Obj::new().num("id", g.id).str("name", &g.name).opt("color", g.color.clone()).count("members", g.member_count).done()
+}
+
+/// The members of a `set_group_member`: each address, `changed` when the
+/// call changed it (absent: it was already a member, or already absent).
+pub fn member_changes(members: &[nm_api::MemberChange]) -> Vec<Value> {
+    members.iter().map(|m| Obj::new().str("address", &m.addr).flag("changed", m.changed).done()).collect()
 }
 
 // ---------------------------------------------------------------------------

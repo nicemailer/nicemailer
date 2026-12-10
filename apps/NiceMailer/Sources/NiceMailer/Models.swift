@@ -379,6 +379,19 @@ struct ConfigStatusView: Decodable {
     /// `[folder_order]`: the order of the folders and of the screens.
     /// Absent from an older core (nil: `FolderOrder.standard`).
     var folderOrder: FolderOrder? = nil
+    /// The protected settings (`configuration.md`, section 7), from the
+    /// database. Absent from an older core (nil: every right off).
+    var protected: ProtectedSettings? = nil
+}
+
+/// The protected settings: the rights of AI agents, changed by the app
+/// only (`set_protected_setting`), in Settings > AI Agents.
+struct ProtectedSettings: Decodable, Equatable {
+    struct MCP: Decodable, Equatable {
+        /// `mcp.allow_filing`: an agent may move, mark, flag, tag and undo.
+        var allowFiling: Bool
+    }
+    var mcp: MCP
 }
 
 /// `[unsubscribe]` of `config.toml` (`ui.md`, "Désabonnement").

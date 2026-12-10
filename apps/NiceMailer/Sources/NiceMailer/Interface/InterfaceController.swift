@@ -4147,6 +4147,14 @@ final class InterfaceController {
         } catch { model.report(error) }
     }
 
+    /// The History, filtered on AI agents: Settings > AI Agents, "Show What
+    /// Agents Did" (`mcp.md`, section 9). The filter shows as a chip, and
+    /// `history.filter_source` widens it again.
+    func showAgentHistory() {
+        historySource = .agent
+        open(.history)
+    }
+
     /// Shows the actions of `filter` only, from the top of the log: the
     /// rows read so far were of another filter.
     func filterHistory(_ filter: HistoryDisplay.SourceFilter, author: String? = nil) {

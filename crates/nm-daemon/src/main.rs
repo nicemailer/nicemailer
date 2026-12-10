@@ -69,7 +69,7 @@ use nm_api::reason;
 use nm_api::{
     AttachmentFileView, AttachmentPage, CommandResult, DEFAULT_LIMIT, Event, ExportMessageParams, ExportResult, FolderList, ListAttachmentsParams, MessageRecordParams, MessageTextParams, MessageTextResult,
     GetAttachmentParams, GetThreadParams, LocateMessageParams, UnsubscribeParams, UnsubscribeResult,
-    DeleteGroupResult, DeleteNameParams, GroupMemberResult, HelloParams, HelloResult, ImportMboxParams, ImportStatus, Items, ListContactsParams, RenameParams, RenameResult,
+    CreateGroupParams, CreateGroupResult, DeleteGroupResult, DeleteNameParams, GroupMemberResult, ListGroupMembersParams, MemberChange, UpdateGroupParams, HelloParams, HelloResult, ImportMboxParams, ImportStatus, Items, ListContactsParams, RenameParams, RenameResult,
     ListHistoryGroupsParams, ListHistoryParams, ListTagsParams, ListThreadsParams, MAX_LIMIT, MoveThreadParams,
     PROTOCOL_VERSION, Page, ProbeAccountParams, ProbeReport, Request, Response, RpcError, SearchParams, SearchResult, SetBodyFormatParams,
     SetGroupMemberParams, SetThreadFlaggedParams, ThreadLabelsParams, SetThreadSeenParams, SubscribeParams, SubscribeResult,
@@ -975,6 +975,7 @@ fn runs_in_parallel(method: &str) -> bool {
             | method::LIST_HISTORY_GROUPS
             | method::LIST_TAGS
             | method::LIST_GROUPS
+            | method::LIST_GROUP_MEMBERS
             | method::THREAD_LABELS
             | method::LIST_CONTACTS
             | method::LIST_ACCOUNTS
@@ -2517,11 +2518,44 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             // The addresses of `accounts.toml`: none can join a group
             // (`groupes.md`, "Adresses de l'utilisateur").
             let own = drafts::declared_addresses(core);
-            let (group_id, addr, changed) = with_store(core, move |s| {
-                s.set_group_member(&p.group, p.addr.as_deref(), p.thread_id, p.remove, &own, source)
+            let (group_id, members) = with_store(core, move |s| {
+                use nm_store::library::MemberRef;
+                // Every member of the call, in the order of the fields.
+                let members: Vec<MemberRef> = p
+                    .addr
+                    .iter()
+                    .map(|a| MemberRef::Addr(a))
+                    .chain(p.thread_id.map(MemberRef::Thread))
+                    .chain(p.addrs.iter().map(|a| MemberRef::Addr(a)))
+                    .chain(p.thread_ids.iter().map(|&t| MemberRef::Thread(t)))
+                    .collect();
+                s.set_group_members(&p.group, &members, p.remove, p.create, &own, source)
             })
             .await?;
-            to_value(GroupMemberResult { group_id, addr, changed })
+            let members: Vec<MemberChange> = members.into_iter().map(|(addr, changed)| MemberChange { addr, changed }).collect();
+            let (addr, changed) = (members[0].addr.clone(), members.iter().any(|m| m.changed));
+            to_value(GroupMemberResult { group_id, addr, changed, members })
+        }
+        method::CREATE_GROUP => {
+            let p: CreateGroupParams = params(req.params)?;
+            let (group_id, name) = with_store(core, move |s| s.create_group(&p.name, p.color.as_deref(), source)).await?;
+            to_value(CreateGroupResult { group_id, name })
+        }
+        method::UPDATE_GROUP => {
+            let p: UpdateGroupParams = params(req.params)?;
+            let changed = with_store(core, move |s| {
+                let color = p.color.as_ref().map(|c| c.as_deref());
+                s.update_group(p.group_id, p.name.as_deref(), color, p.position, source)
+            })
+            .await?;
+            to_value(RenameResult { changed })
+        }
+        method::LIST_GROUP_MEMBERS => {
+            let p: ListGroupMembersParams = params(req.params)?;
+            let as_of = as_of();
+            let (items, next_cursor) =
+                with_reader(core, move |s| s.list_group_members(p.group_id, p.cursor.as_deref(), p.limit.unwrap_or(100))).await?;
+            to_value(Page { items, next_cursor, as_of })
         }
         method::RENAME_TAG => {
             let p: RenameParams = params(req.params)?;
@@ -2727,12 +2761,32 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             let p: nm_api::ConfigSetComposeFormatParams = params(req.params)?;
             to_value(config_set_compose_format(core, p).await?)
         }
+        method::SET_PROTECTED_SETTING => {
+            // `configuration.md`, section 7: the app only (`rights.rs`
+            // refused the others; this is the second lock). The clients
+            // read the settings again on `ConfigChanged`, as for the files.
+            let p: nm_api::SetProtectedSettingParams = params(req.params)?;
+            rights::app(source)?;
+            let key = p.key.clone();
+            let (changed, now) = with_store(core, move |s| {
+                let changed = s.set_protected_setting(&p.key, &p.value, source)?;
+                Ok((changed, s.protected_settings()?))
+            })
+            .await?;
+            if changed {
+                core.events.lock().unwrap().push(Event::ConfigChanged { keys: vec![key] });
+            }
+            to_value(now)
+        }
         method::FOLDERS_SET => {
             let p: nm_api::FoldersSetParams = params(req.params)?;
             to_value(folders_set(core, p).await?)
         }
         method::CONFIG_STATUS => {
             let as_of = as_of();
+            // The protected settings are in the database (`protected.rs`),
+            // read first, without the engine's lock held.
+            let protected = with_reader(core, |s| s.protected_settings()).await?;
             let engine = core.engine.lock().unwrap();
             to_value(ConfigStatus {
                 path: engine.path().display().to_string(),
@@ -2754,6 +2808,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                     response_chars: engine.config().mcp.response_chars,
                 },
                 unsubscribe: nm_api::UnsubscribeConfig { in_banned: engine.config().unsubscribe.in_banned },
+                protected,
                 folder_names: engine.config().folder_names.to_map(),
                 folder_order: Some(nm_api::FolderOrderConfig {
                     folders: engine.config().folder_order.folders.clone(),

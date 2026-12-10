@@ -21,6 +21,7 @@ nicemailer config defaults            # a complete config.toml, every key at its
 nicemailer config defaults --accounts # the model of accounts.toml, with an example account
 nicemailer config check               # validate both files without applying them (status 1 if refused)
 nicemailer config check other/config.toml   # ... and other/accounts.toml
+nicemailer config protected           # the protected settings, from the core (changed in the app only)
 ```
 
 ### Created at the first start
@@ -247,6 +248,7 @@ At start, the files are created if missing, then read before the core accepts cl
  "ui": {"title_bar": "shown", "auto_confirm_calls": false, "text_size": 16, "status_bar_text_size": 18, "export_directory": "~/Downloads"},
  "mcp": {"message_chars": 8000, "response_chars": 40000},
  "unsubscribe": {"in_banned": false},
+ "protected": {"mcp": {"allow_filing": false}},
  "folder_names": {"inbox": "Inbox", "todo": "Todo", "waiting": "En attente", "…": "…"},
  "as_of": {"epoch": "e_…", "seq": 7}}
 ```
@@ -361,6 +363,19 @@ The Folders tab of the Settings edits the three of them at once: each folder and
 The `[mcp]` keys only bound the length of the answers to an AI agent: what an agent may do is never a key of this file, which an agent able to write files could change ([mcp.md](mcp.md), "Rights").
 
 "At start": the value is read when the core starts; a change is accepted and announced, and applies at the next start. Every key is validated today, so a file valid now stays valid when the key starts being used.
+
+## Protected settings
+
+Some settings are **not** in the files ([configuration.md](../specifications/configuration.md), section 7): the rights of AI agents. An agent able to write files (Claude Code, any agent with a file tool) could edit `config.toml` and give itself the right to move or delete mail. They are kept in the database, table `protected_setting`, which only the core writes, and the core lets only NiceMailer.app change them (`crates/nm-store/src/protected.rs`, `crates/nm-daemon/src/rights.rs`, `APP_ONLY`).
+
+| Key | Default | What it allows |
+| --- | --- | --- |
+| `mcp.allow_filing` | `false` | An AI agent files mail: moves, marks as read, flags, tags conversations, undoes ([mcp.md](mcp.md)). Phase 4: the filing tools are not built yet. |
+
+- **Read by every client** in `config_status`, `protected` (`{"mcp": {"allow_filing": false}}`); `nicemailer config protected` prints them. A key absent from the table is at its default: the table holds only what the user changed, and a new setting needs no migration. A value that is not a boolean (a database written by hand) reads as the default, which for a right is the safe side.
+- **Changed by the app only**, in Settings > AI Agents, through `set_protected_setting {key, value}`. Any other client gets `FORBIDDEN` (`protected_by_app`), an agent `agent_cannot_change_rights`; the handler checks again, and the table's `CHECK (modified_by = 'app')` a third time.
+- **Traced and announced:** the change and its line of the history (entity `config`, action `update`, `{"key", "before", "after", "protected": true}`) are one transaction; `ConfigChanged` names the key. The same value again writes nothing.
+- **Limit**, assumed: a program with your rights can write the database itself. The protection is for agents that write files or speak the contract, not for local malware. In a development build the core takes the source a client declares in `hello`, so the CLI declaring itself `app` passes there: the rule holds in release builds, where the source comes from the signature.
 
 ## Reads and writes of the database
 

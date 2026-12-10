@@ -1,0 +1,231 @@
+import AppKit
+import SwiftUI
+
+// The AI Agents tab of the Preferences (`specifications/mcp.md`, section 9;
+// `docs/mcp.md`, "In the app"): connecting an AI client to NiceMailer, the
+// state of Claude Desktop's entry, the right to file mail, and what agents
+// did.
+//
+// The right is a protected setting (`configuration.md`, section 7): kept in
+// the database by the core, changed by this app only (`set_protected_setting`),
+// never in `config.toml`, which an agent able to write files could edit to
+// give itself the right.
+
+// MARK: - The model of the tab
+
+/// What the tab shows, and the changes it asks for. Each change applies at
+/// once, as in the Mac's own settings.
+@Observable
+@MainActor
+final class AgentsSettings {
+    /// Claude Desktop's entry; `nil` until read, and without the helper
+    /// (`swift run`).
+    private(set) var desktop: AgentSetup.DesktopState?
+    /// `mcp.allow_filing`; `nil` until read.
+    private(set) var allowFiling: Bool?
+    /// What the last gesture did (connected, copied), or why it failed, in
+    /// the user's language. The status bar of the main window is out of
+    /// sight here, so the tab says it itself.
+    private(set) var message: String?
+    /// Why the right could not be changed or read.
+    private(set) var error: String?
+    /// A gesture of the helper is running: its buttons wait.
+    private(set) var working = false
+    /// Where the copy buttons write: the Mac's, or a scenario's own
+    /// (`UIScript.privatePasteboard`), never the user's during a test.
+    @ObservationIgnored var pasteboard: NSPasteboard = UIScript.isActive ? UIScript.privatePasteboard : .general
+
+    private let client: any CoreCalling
+    /// The helper and the configuration of Claude Desktop; `nil` when the
+    /// app runs without its bundle (`swift run`).
+    let setup: AgentSetup?
+
+    init(client: any CoreCalling, setup: AgentSetup? = AgentSetup.find()) {
+        self.client = client
+        self.setup = setup
+    }
+
+    /// Read once both were asked: the scenarios wait for it.
+    private(set) var loaded = false
+
+    /// Reads the right (`config_status`, `protected`) and the state of
+    /// Claude Desktop's entry (the helper).
+    func load() async {
+        do {
+            let status: ConfigStatusView = try await client.call("config_status", [:])
+            // An older core does not give them: every right off, as it
+            // enforces.
+            allowFiling = status.protected?.mcp.allowFiling ?? false
+            error = nil
+        } catch {
+            self.error = AccountSetup.message(error)
+        }
+        if let setup { desktop = await setup.claudeDesktopState() }
+        loaded = true
+    }
+
+    /// Gives or takes back the right to file mail. The core answers the
+    /// settings as they now are: the switch shows that, not what was asked.
+    func setAllowFiling(_ on: Bool) async {
+        do {
+            let now: ProtectedSettings = try await client.call("set_protected_setting", ["key": "mcp.allow_filing", "value": on])
+            allowFiling = now.mcp.allowFiling
+            error = nil
+        } catch {
+            self.error = AccountSetup.message(error)
+        }
+    }
+
+    /// "Connect" (or, over another copy's entry, "Connect again").
+    func connectDesktop() async {
+        guard let setup else { return }
+        working = true
+        message = AgentSetup.message(await setup.connectClaudeDesktop(repair: false))
+        desktop = await setup.claudeDesktopState()
+        working = false
+    }
+
+    /// "Disconnect": NiceMailer's entry taken out of Claude Desktop's
+    /// configuration, the rest of the file kept.
+    func disconnectDesktop() async {
+        guard let setup else { return }
+        working = true
+        message = AgentSetup.message(await setup.disconnectClaudeDesktop())
+        desktop = await setup.claudeDesktopState()
+        working = false
+    }
+
+    /// "Copy Command for Claude Code".
+    func copyClaudeCode() {
+        guard let setup else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(AgentSetup.claudeCodeCommand(helper: setup.helper.path), forType: .string)
+        message = L("Command copied: paste it in a terminal")
+    }
+
+    /// "Copy MCP Configuration".
+    func copyConfiguration() {
+        guard let setup else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(AgentSetup.configBlock(helper: setup.helper.path), forType: .string)
+        message = L("Configuration copied: paste it in the settings of your AI client")
+    }
+
+    /// The buttons of Claude Desktop for a state: connect when it is not
+    /// connected to this app, disconnect when an entry exists.
+    nonisolated static func desktopActions(_ state: AgentSetup.DesktopState) -> (connect: String?, disconnect: Bool) {
+        switch state {
+        case .absent: (L("Connect"), false)
+        case .configured: (nil, true)
+        case .elsewhere: (L("Connect Again"), true)
+        // A file the helper cannot read is never written: nothing to offer
+        // but the block to copy, below.
+        case .failed: (nil, false)
+        }
+    }
+}
+
+// MARK: - The view
+
+/// The tab. Its controls are the Mac's own, as in the other tabs.
+struct AgentsPane: View {
+    @Environment(AppModel.self) private var model
+    @State private var settings: AgentsSettings
+
+    init(client: any CoreCalling) {
+        _settings = State(initialValue: AgentsSettings(client: client))
+    }
+
+    var body: some View {
+        Form {
+            if settings.setup == nil {
+                Section {
+                    Text(L("This build of NiceMailer has no MCP server: it comes with NiceMailer.app."))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                desktopSection
+                otherClientsSection
+            }
+            rightsSection
+            historySection
+        }
+        .formStyle(.grouped)
+        .task {
+            await settings.load()
+            UIScript.preferencesAgentsOpened(settings)
+        }
+    }
+
+    private var desktopSection: some View {
+        Section {
+            if let state = settings.desktop {
+                LabeledContent(L("Claude Desktop"), value: AgentSetup.describe(state))
+                    .uiTarget("prefs-agents-desktop-state")
+                let actions = AgentsSettings.desktopActions(state)
+                HStack {
+                    if let connect = actions.connect {
+                        Button(connect) { Task { await settings.connectDesktop() } }
+                            .uiTarget("prefs-agents-desktop-connect")
+                    }
+                    if actions.disconnect {
+                        Button(L("Disconnect")) { Task { await settings.disconnectDesktop() } }
+                            .uiTarget("prefs-agents-desktop-disconnect")
+                    }
+                }
+                .disabled(settings.working)
+            }
+            if let m = settings.message {
+                Text(m).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } header: {
+            Text(L("Connect an AI client"))
+        } footer: {
+            Text(L("An agent connected to NiceMailer reads your mail and writes drafts in Drafts; it never sends."))
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private var otherClientsSection: some View {
+        Section {
+            HStack {
+                Button(L("Copy Command for Claude Code")) { settings.copyClaudeCode() }
+                    .uiTarget("prefs-agents-claude-code")
+                Button(L("Copy MCP Configuration")) { settings.copyConfiguration() }
+                    .uiTarget("prefs-agents-config")
+            }
+        }
+    }
+
+    private var rightsSection: some View {
+        Section {
+            if let on = settings.allowFiling {
+                // Swift note: `Binding(get:set:)` reads the core's value and
+                // asks the core to change it; the switch keeps no copy.
+                Toggle(L("Allow agents to file mail"), isOn: Binding(get: { on }, set: { v in Task { await settings.setAllowFiling(v) } }))
+                    .toggleStyle(.checkbox)
+                    .uiTarget("prefs-agents-filing")
+                Text(L("Move conversations, mark them as read, flag and tag them, and undo. Changed here only: an agent cannot give itself this right."))
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let e = settings.error {
+                Text(e).foregroundStyle(.red).textSelection(.enabled)
+            }
+        } header: {
+            Text(L("Rights"))
+        }
+    }
+
+    private var historySection: some View {
+        Section {
+            Button(L("Show What Agents Did")) { model.showAgentHistory?() }
+                .uiTarget("prefs-agents-history")
+            Text(L("The History, filtered on AI agents: the drafts and the groups they changed."))
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

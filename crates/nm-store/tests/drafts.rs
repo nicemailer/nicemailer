@@ -1873,3 +1873,65 @@ fn a_reply_in_sent_answers_its_thread_without_the_flag() {
     let started = c.sent[0].thread_id.unwrap();
     assert!(!answered(&e, true).contains(&started));
 }
+
+/// The drafts of an AI agent are in the history (`tracabilite.md`,
+/// section 5; `mcp.md`, section 12), those of a person are not: each
+/// command of the agent is one line, with what changed and the recipients,
+/// never the body; a draft discarded keeps its subject in the log.
+#[test]
+fn the_drafts_of_an_agent_are_journaled_those_of_a_person_are_not() {
+    use nm_store::drafts::DraftEdit;
+    let mut e = env();
+    let m = e.deliver("inbox", &alice("m@a.example"));
+    let lines = |e: &Env| -> Vec<(String, String, serde_json::Value)> {
+        let mut stmt = e.s.conn().prepare("SELECT created_by, action, detail FROM audit_log WHERE entity = 'draft' ORDER BY id").unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, serde_json::from_str(&r.get::<_, String>(2)?).unwrap())))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    // A person: a reply, saved, nothing in the log.
+    let d = e.reply(m);
+    e.s.update_draft(d.id, d.revision, "Merci, à jeudi.", Source::App).unwrap();
+    e.s.discard_draft(d.id, Source::App).unwrap();
+    assert!(lines(&e).is_empty());
+    // The agent: created (the recipients the core prepared), its text
+    // and a recipient, a file attached then removed, discarded.
+    let (d, _) = e.s.create_reply_draft(m, false, &e.sending(), "On Nov 7, Alice wrote:", None, Source::Mcp).unwrap();
+    let edit = DraftEdit {
+        body: Some("Bonjour Alice, c'est d'accord.".into()),
+        to: Some(vec![Mailbox::new("alice@a.example", None), Mailbox::new("eve@e.example", None)]),
+        ..DraftEdit::default()
+    };
+    let rev = e.s.edit_draft(d.id, d.revision, &edit, Source::Mcp).unwrap();
+    // Saved again unchanged: no line.
+    let rev = e.s.edit_draft(d.id, rev, &edit, Source::Mcp).unwrap();
+    let staged = e.stage("f1", b"%PDF-1.4 devis");
+    let (rev, a, _) = e.s.add_draft_attachment(d.id, rev, &staged, "devis.pdf", Some("application/pdf"), Source::Mcp).unwrap();
+    e.s.remove_draft_attachment(d.id, rev, a.id, Source::Mcp).unwrap();
+    e.s.discard_draft(d.id, Source::Mcp).unwrap();
+    let l = lines(&e);
+    let actions: Vec<&str> = l.iter().map(|(_, a, _)| a.as_str()).collect();
+    assert_eq!(actions, ["create", "update", "update", "update", "delete"]);
+    assert!(l.iter().all(|(by, _, _)| by == "mcp"));
+    let (create, update) = (&l[0].2, &l[1].2);
+    assert_eq!(create["kind"], "reply");
+    assert_eq!(create["after"]["subject"], "Re: Devis");
+    assert_eq!(create["after"]["message_id"], m);
+    assert_eq!(update["changed"], serde_json::json!(["body", "recipients"]));
+    assert_eq!(update["after"]["to"], serde_json::json!(["alice@a.example", "eve@e.example"]));
+    assert!(!update.to_string().contains("d'accord"), "the body is never in the log: {update}");
+    assert_eq!(l[2].2["after"]["attached"], "devis.pdf");
+    assert_eq!(l[3].2["after"]["detached"], "devis.pdf");
+    assert_eq!(l[4].2["before"]["subject"], "Re: Devis");
+    // Read back: the summary names the draft by its recorded subject, gone
+    // as it is, and what changed.
+    let filter = nm_store::library::HistoryFilter { sources: vec!["mcp".into()], ..Default::default() };
+    let (entries, _) = e.s.list_history_filtered(None, 10, &filter).unwrap();
+    let summaries: Vec<&str> = entries.iter().map(|h| h.summary.as_str()).collect();
+    assert_eq!(
+        summaries,
+        ["Re: Devis", "Re: Devis (attachments) −devis.pdf", "Re: Devis (attachments) +devis.pdf",
+         "Re: Devis (body, recipients) → alice@a.example, eve@e.example", "Re: Devis → alice@a.example"]
+    );
+}

@@ -56,6 +56,9 @@ fn an_agent_reads_and_is_refused_everything_else() {
         ("ai_run", json!({"prompt": "summarize-thread", "thread_id": thread, "lang": "en"})),
         ("export_message", json!({"message_id": 1, "format": "eml", "dir": "/tmp"})),
         ("prepare_draft", json!({"reply_to": 1})),
+        // A group is deleted, or renamed by its name, in the app only.
+        ("delete_group", json!({"name": "VIP"})),
+        ("rename_group", json!({"name": "VIP", "new_name": "X"})),
     ];
     for (m, params) in refused {
         let e = agent.call(m, params).unwrap_err();
@@ -232,4 +235,36 @@ fn the_history_screen_reads_the_log_in_groups() {
     assert_eq!(code(&app.call("list_history_groups", json!({"sources": ["robot"]})).unwrap_err()), -32602);
     let mut agent = Client::connect_as(dir.path(), "mcp");
     assert_eq!(code(&agent.call("list_history_groups", json!({})).unwrap_err()), 1007);
+}
+
+
+/// The contact groups, opened to the agent without a protected setting
+/// (`mcp.md`, sections 4 and 12): it creates, changes, fills and empties a
+/// group, never deletes one; each change carries `mcp` and a line of the
+/// history; `create: false` toward an unknown group creates nothing.
+#[test]
+fn an_agent_keeps_the_groups_and_never_deletes_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = prepared(dir.path());
+    let mut agent = Client::connect_as(dir.path(), "mcp");
+    let g = agent.call("create_group", json!({"name": "VIP", "color": "#ff0000"})).unwrap();
+    let id = g["group_id"].as_i64().unwrap();
+    let r = agent
+        .call("set_group_member", json!({"group": "vip", "addrs": ["alice@a.example", "bob@b.example"], "create": false}))
+        .unwrap();
+    assert_eq!(r["members"].as_array().unwrap().len(), 2);
+    assert!(agent.call("update_group", json!({"group_id": id, "name": "Proches"})).is_ok());
+    let members = agent.call("list_group_members", json!({"group_id": id})).unwrap();
+    assert_eq!(members["items"].as_array().unwrap().len(), 2);
+    assert_eq!(agent.call("list_groups", json!({})).unwrap()["items"][0]["name"], "Proches");
+    // Toward an unknown group without `create`: not found, nothing made.
+    let e = agent.call("set_group_member", json!({"group": "Famile", "addr": "carol@c.example", "create": false})).unwrap_err();
+    assert_eq!(code(&e), 1001, "{e}");
+    assert_eq!(agent.call("list_groups", json!({})).unwrap()["items"].as_array().unwrap().len(), 1);
+    // Never deleted by the agent.
+    assert_eq!(code(&agent.call("delete_group", json!({"name": "Proches"})).unwrap_err()), FORBIDDEN);
+    // Its changes, in the history of the source `mcp`.
+    let h = agent.call("list_history", json!({"sources": ["mcp"]})).unwrap();
+    let actions: Vec<&str> = h["items"].as_array().unwrap().iter().map(|x| x["action"].as_str().unwrap()).collect();
+    assert_eq!(actions, ["update", "add_member", "add_member", "create"], "{h}");
 }

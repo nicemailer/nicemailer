@@ -867,6 +867,13 @@ enum ConfigAction {
     /// ~/.config/nicemailer/config.toml), then accounts.toml, keymap.toml
     /// and the folder of the themes, next to it.
     Path,
+    /// Print the protected settings, the rights of AI agents: they are not
+    /// in the files, and only the Settings of NiceMailer.app change them.
+    Protected {
+        /// As JSON, as the core gives them.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// `nicemailer keymap …`: `check`, `defaults` and `show` work on the file
@@ -1220,6 +1227,19 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Core { action } => core_agent::run(&data_dir, action),
+        // The protected settings are the core's (in the database), unlike
+        // the rest of `config`, which reads the files itself.
+        Command::Config { action: ConfigAction::Protected { json } } => {
+            let mut client = Client::connect(&data_dir)?;
+            let status = client.call(method::CONFIG_STATUS, json!({}))?;
+            let protected = &status["protected"];
+            if json {
+                println!("{}", serde_json::to_string_pretty(protected)?);
+            } else {
+                print!("{}", protected_lines(protected));
+            }
+            Ok(())
+        }
         Command::Config { action } => run_config(action),
         Command::Keymap { action } => run_keymap(&data_dir, action),
         Command::Theme { action } => run_theme(&data_dir, action),
@@ -1956,7 +1976,20 @@ pub(crate) fn read_secret(prompt: &str, empty_msg: &str) -> anyhow::Result<Strin
     Ok(secret)
 }
 
-/// `nicemailer config check | defaults | path`.
+/// The protected settings, one `key = value` line each, in the order of
+/// the catalog (`nm_store::protected::KEYS`), then where they are changed.
+fn protected_lines(protected: &Value) -> String {
+    let mut out = String::new();
+    for (key, default) in nm_store::protected::KEYS {
+        let (section, name) = key.split_once('.').unwrap_or(("", key));
+        let value = protected[section][name].as_bool().unwrap_or(*default);
+        out.push_str(&format!("{key} = {value}\n"));
+    }
+    out.push_str("Changed in NiceMailer.app only: Settings > AI Agents.\n");
+    out
+}
+
+/// `nicemailer config check | defaults | path` (`protected` asks the core).
 fn run_config(action: ConfigAction) -> anyhow::Result<()> {
     use nm_engine::config;
     match action {
@@ -1967,6 +2000,7 @@ fn run_config(action: ConfigAction) -> anyhow::Result<()> {
             println!("{}", nm_engine::keymap::path(&path).display());
             println!("{}", nm_engine::theme::dir(&path).display());
         }
+        ConfigAction::Protected { .. } => unreachable!("answered by the core, in main"),
         ConfigAction::Defaults { accounts: false } => print!("{}", config::defaults_file()),
         ConfigAction::Defaults { accounts: true } => print!("{}", config::accounts_template()),
         ConfigAction::Check { file } => {
@@ -2769,5 +2803,16 @@ mod tests {
         assert!(refused.contains("refused the IMAP password (the server refused the login: 535 bad)"), "{refused}");
         assert!(refused.contains("nicemailer account password k --smtp"), "{refused}");
         assert_eq!(smtp_attempt_line(&a("failed", Some("cannot connect to smtp.x.fr")), "k"), "smtp.x.fr:465 (tls): failed: cannot connect to smtp.x.fr.");
+    }
+
+    /// `nicemailer config protected`: each setting of the catalog, the
+    /// default for one an older core does not give, and where to change it.
+    #[test]
+    fn the_protected_settings_are_printed_with_where_to_change_them() {
+        assert_eq!(
+            protected_lines(&json!({"mcp": {"allow_filing": true}})),
+            "mcp.allow_filing = true\nChanged in NiceMailer.app only: Settings > AI Agents.\n"
+        );
+        assert!(protected_lines(&json!(null)).starts_with("mcp.allow_filing = false\n"));
     }
 }

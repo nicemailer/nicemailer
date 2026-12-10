@@ -109,7 +109,7 @@ CREATE TABLE audit_log (
     date_created INTEGER NOT NULL DEFAULT (unixepoch()),
     created_by   TEXT NOT NULL,           -- source (section 3)
     author       TEXT,                    -- config_sync : auteur déclaré par l'autre Mac ; NULL sinon
-    entity       TEXT NOT NULL,           -- account, folder, address, domain, tag, message
+    entity       TEXT NOT NULL,           -- account, folder, address, domain, contact_group, tag, message, config, draft
     entity_id    INTEGER NOT NULL,
     action       TEXT NOT NULL,
     detail       TEXT                     -- JSON : {"before": …, "after": …, …}
@@ -136,11 +136,13 @@ CREATE TABLE audit_log (
 | `message` | `screen` | Dossier cible, règle appliquée (adresse, domaine, conversation connue, aucune), verdict d'authentification |
 | `message` | `move`, `set_flags`, `set_tags`, `delete`, `send` | Avant, après ; pour un rangement déclenché par une décision, l'adresse ou le domaine concerné ; pour un retour de Todo ou de Waiting dans l'Inbox, le mail reçu qui l'a déclenché ; pour un rangement dans Archive après une réponse, le mail envoyé |
 | `message` | `revert` | Action annulée après un échec définitif du serveur, et sa raison |
+| `draft` | `create`, `update`, `delete` | **Source `mcp` seulement** (version 27 du schéma) : un brouillon écrit par un agent IA. Pour `create`, le genre (`reply`, `forward`, `new`), le mail d'origine, l'objet et les destinataires ; pour `update`, ce qui a changé (`body`, `subject`, `recipients`, `from`, `format`, `attachments`), l'objet, les destinataires s'ils ont changé, le nom du fichier joint ou retiré ; pour `delete`, l'objet. **Jamais le texte du corps** |
 
 ### Ce qui n'est pas journalisé
 
 - Les changements de source `imap` : les flags et déplacements faits ailleurs sont nombreux, sans auteur identifiable, et la boîte du serveur en garde déjà l'état.
 - `mark_viewed` : `date_last_viewed` suffit.
+- Les brouillons d'une personne (source `app`, `cli`…) : l'app les enregistre toutes les quelques secondes pendant la frappe, ce qui noierait le reste du journal, et le brouillon est sous les yeux de qui l'écrit. Ceux d'un agent sont journalisés (tableau ci-dessus) : chaque commande y est une modification entière, et le journal est ce qui montre à l'utilisateur ce que l'agent a préparé (`mcp.md`, section 12). Une fois envoyé, un brouillon donne la ligne `send` du mail, quelle que soit sa source.
 - Les mises à jour techniques (`uid`, `modseq`, compteurs, `reindex`).
 
 ### Volume et purge

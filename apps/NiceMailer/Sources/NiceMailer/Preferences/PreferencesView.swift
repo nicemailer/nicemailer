@@ -4,6 +4,7 @@ import SwiftUI
 enum PreferencesTab: Hashable {
     case accounts
     case ai
+    case agents
     case folders
     case appearance
     case shortcuts
@@ -11,9 +12,9 @@ enum PreferencesTab: Hashable {
 
 /// The Preferences window (the app menu's "Settings…", ⌘,): the accounts
 /// (`docs/accounts.md`, "In the app"), the AI (`docs/ai.md`, "Settings")
-/// the folders (`docs/configuration.md`, "Folder names"), the themes
-/// (`themes.md`, section 12) and the keys (`docs/keymap.md`,
-/// "Settings > Shortcuts").
+/// the AI agents (`docs/mcp.md`, "In the app"), the folders
+/// (`docs/configuration.md`, "Folder names"), the themes (`themes.md`,
+/// section 12) and the keys (`docs/keymap.md`, "Settings > Shortcuts").
 ///
 /// Its controls are the Mac's standard ones in either theme: a window of
 /// settings is not a place for the geek theme's keys.
@@ -44,6 +45,11 @@ struct PreferencesView: View {
                         .navigationTitle(L("AI"))
                         .tabItem { Label(L("AI"), systemImage: "sparkles") }
                         .tag(PreferencesTab.ai)
+                    AgentsPane(client: core)
+                        .preferencesPane()
+                        .navigationTitle(L("AI Agents"))
+                        .tabItem { Label(L("AI Agents"), systemImage: "point.3.connected.trianglepath.dotted") }
+                        .tag(PreferencesTab.agents)
                     // The icon of the folder block of the status bar.
                     FoldersPane(client: core)
                         .preferencesPane()

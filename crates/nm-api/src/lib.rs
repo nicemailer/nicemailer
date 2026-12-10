@@ -106,9 +106,18 @@ pub mod method {
     pub const TAG_THREAD: &str = "tag_thread";
     /// Contact groups (`groupes.md`).
     pub const LIST_GROUPS: &str = "list_groups";
-    /// Adds (or removes) an address, or the person a thread is with, to a
-    /// group. The user's own addresses are refused (`groupes.md`).
+    /// Adds (or removes) addresses, or the people threads are with, to a
+    /// group, in one transaction. The user's own addresses are refused
+    /// (`groupes.md`).
     pub const SET_GROUP_MEMBER: &str = "set_group_member";
+    /// Creates a contact group; refuses a name taken (`groupes.md`,
+    /// section 6; `mcp.md`, section 5, "Groupes").
+    pub const CREATE_GROUP: &str = "create_group";
+    /// Changes the name, colour and place of a group, in one transaction
+    /// (`mcp.md`, section 15).
+    pub const UPDATE_GROUP: &str = "update_group";
+    /// The members of a group, by address, in pages.
+    pub const LIST_GROUP_MEMBERS: &str = "list_group_members";
     /// Tags of some threads, the person each is with and that person's
     /// groups: what `t` and `g` can remove from a selection (`ui.md`).
     pub const THREAD_LABELS: &str = "thread_labels";
@@ -139,6 +148,11 @@ pub mod method {
     /// State of `config.toml` and `accounts.toml`: paths, error refusing
     /// them, warnings (`ConfigStatus`).
     pub const CONFIG_STATUS: &str = "config_status";
+    /// Changes a protected setting (`configuration.md`, section 7): the
+    /// rights of AI agents, kept in the database rather than in a file an
+    /// agent could write. NiceMailer.app only; every client reads them in
+    /// `config_status` (`ProtectedSettings`).
+    pub const SET_PROTECTED_SETTING: &str = "set_protected_setting";
     /// The keys of the app: the defaults with `keymap.toml` applied, by
     /// context and by menu, and why the file is refused (`KeymapView`,
     /// `raccourcis.md`).
@@ -538,6 +552,13 @@ pub mod reason {
         RESERVED_TO_PEOPLE = "reserved_to_people": "only the app, the TUI and the CLI can do this";
         /// Reserved to NiceMailer.app, which installs the updates.
         RESERVED_TO_APP = "reserved_to_app": "{method} is reserved to NiceMailer.app, which installs the updates";
+        /// A protected setting changed by another client than the app
+        /// (`configuration.md`, section 7).
+        PROTECTED_BY_APP = "protected_by_app": "the protected settings are changed in the Settings of NiceMailer.app only";
+        /// A key that is not a protected setting.
+        PROTECTED_SETTING_UNKNOWN = "protected_setting_unknown": "{key} is not a protected setting (they are: {keys})";
+        /// A protected setting given a value of the wrong kind.
+        PROTECTED_SETTING_VALUE = "protected_setting_value": "{key} takes true or false";
         /// An AI agent may not send mail yet.
         AGENT_CANNOT_SEND = "agent_cannot_send": "AI agents cannot send mail yet: the draft is in Drafts, where the user can review and send it from NiceMailer";
         /// An AI agent may not file mail yet.
@@ -548,6 +569,8 @@ pub mod reason {
         AGENT_CANNOT_SET_PASSWORD = "agent_cannot_set_password": "passwords are given in NiceMailer only";
         /// An agent tried to give an API key.
         AGENT_CANNOT_SET_AI_KEY = "agent_cannot_set_ai_key": "API keys are given in NiceMailer only";
+        /// An agent tried to change its own rights.
+        AGENT_CANNOT_CHANGE_RIGHTS = "agent_cannot_change_rights": "the rights of AI agents are given by the user, in the Settings of NiceMailer";
         /// Any other method an AI agent may not call.
         AGENT_NOT_ALLOWED = "agent_not_allowed": "{method} is not available to AI agents";
         /// An AI agent may not change a draft the user wrote.
@@ -785,8 +808,12 @@ pub mod reason {
         TAG_EXISTS = "tag_exists": "the tag {tag} exists already";
         /// A group name empty or over 64 characters.
         GROUP_NAME_INVALID = "group_name_invalid": "a group name has 1 to 64 characters";
-        /// Another group has that name.
+        /// Another group has that name; `group_id` is its id.
         GROUP_EXISTS = "group_exists": "the group {group} exists already";
+        /// A group colour that is not `#rrggbb`.
+        GROUP_COLOR_INVALID = "group_color_invalid": "a group colour is written #rrggbb: {color}";
+        /// More members than one call may change.
+        TOO_MANY_MEMBERS = "too_many_members": "{max} members at most in one call";
         /// Not a mail address.
         ADDRESS_INVALID = "address_invalid": "not an address: {address}";
         /// Not a domain.
@@ -3536,12 +3563,13 @@ pub struct GroupView {
     pub mail_count: i64,
 }
 
-/// Parameters of `set_group_member`. Give either `addr` or `thread_id`
-/// (then the member is the thread's sender: the author of its latest
-/// message that is not in Sent or Drafts).
+/// Parameters of `set_group_member`. The members are `addr`, `thread_id`,
+/// `addrs` and `thread_ids` together, at least one and at most
+/// [`MAX_GROUP_MEMBERS`]; a thread stands for the person it is with. All
+/// of them change in one transaction: one refused, none changes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SetGroupMemberParams {
-    /// Group name; the group is created if needed.
+    /// Group name, compared without case.
     pub group: String,
     #[serde(default)]
     pub addr: Option<String>,
@@ -3549,9 +3577,95 @@ pub struct SetGroupMemberParams {
     /// not the user, else the first recipient of the user's latest mail.
     #[serde(default)]
     pub thread_id: Option<i64>,
-    /// Remove the address from the group instead of adding it.
+    /// More addresses (`mcp.md`, section 5, "Groupes").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addrs: Vec<String>,
+    /// More threads, each for the person it is with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread_ids: Vec<i64>,
+    /// Remove the members from the group instead of adding them.
     #[serde(default)]
     pub remove: bool,
+    /// Create the group when no active group has that name (the default,
+    /// what the app does). `false`: refused with `not_found`, nothing
+    /// created, so that a misspelt name does not make a second group
+    /// (`mcp.md`, section 5, "Création explicite").
+    #[serde(default = "yes")]
+    pub create: bool,
+}
+
+/// The most members one `set_group_member` changes (`mcp.md`, section 4,
+/// "Limites de débit"): a list pasted by an agent stays one bounded
+/// transaction.
+pub const MAX_GROUP_MEMBERS: usize = 100;
+
+/// Parameters of `create_group`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateGroupParams {
+    /// 1 to 64 characters; refused when an active group has it, without
+    /// case (`group_exists`, with the `group_id` of that group).
+    pub name: String,
+    /// `#rrggbb`; absent for the default colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Result of `create_group`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateGroupResult {
+    pub group_id: i64,
+    /// The name as stored (trimmed).
+    pub name: String,
+}
+
+/// Parameters of `update_group`: what is given changes, in one
+/// transaction; what is absent stays.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateGroupParams {
+    pub group_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `"#rrggbb"`, or `null` for the default colour; absent: unchanged.
+    ///
+    /// Rust note: `Option<Option<String>>` tells the three cases apart:
+    /// `None` (the key is absent), `Some(None)` (`null`) and
+    /// `Some(Some(c))`. serde reads `null` as `None` by default, hence
+    /// [`present`].
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub color: Option<Option<String>>,
+    /// The place in the list of groups, from 0; the groups after it move
+    /// down. Beyond the end: the last place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
+}
+
+/// A key present in the JSON, `null` included: `Some(value)`. Absent keys
+/// never reach it (`#[serde(default)]` gives `None`).
+fn present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+/// Parameters of `list_group_members`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListGroupMembersParams {
+    pub group_id: i64,
+    #[serde(default)]
+    pub cursor: Option<String>,
+    /// 100 by default, 500 at most.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// One member of a group, in `list_group_members`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupMemberView {
+    pub addr: String,
+    /// The display name known for the address.
+    pub name: Option<String>,
 }
 
 /// Parameters of `rename_tag` and `rename_group`.
@@ -3564,7 +3678,7 @@ pub struct RenameParams {
     pub new_name: String,
 }
 
-/// Result of `rename_tag` and `rename_group`.
+/// Result of `rename_tag`, `rename_group` and `update_group`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RenameResult {
     /// Whether a name changed (`false` when the new name is the old one).
@@ -3589,9 +3703,23 @@ pub struct DeleteGroupResult {
 /// Result of `set_group_member`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupMemberResult {
+    /// 0 when nothing was removed from a group that does not exist.
     pub group_id: i64,
+    /// The first member: the one of a call with a single member.
     pub addr: String,
     /// Whether something changed (adding an existing member does not).
+    pub changed: bool,
+    /// Every member of the call, in its order, each with whether it
+    /// changed: what an agent reports it did (`mcp.md`, section 5).
+    #[serde(default)]
+    pub members: Vec<MemberChange>,
+}
+
+/// One member of a `set_group_member`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberChange {
+    pub addr: String,
+    /// `false`: already a member (or already absent, for a removal).
     pub changed: bool,
 }
 
@@ -4312,6 +4440,11 @@ pub struct ConfigStatus {
     /// absent, for a client reading an older core.
     #[serde(default)]
     pub unsubscribe: UnsubscribeConfig,
+    /// The protected settings (`configuration.md`, section 7), from the
+    /// database, not the files: what every client reads; only the app
+    /// changes them (`set_protected_setting`). All off from an older core.
+    #[serde(default)]
+    pub protected: ProtectedSettings,
     /// `[folder_names]`: the name the app shows for each folder of the
     /// workflow, by role id (`inbox`, `waiting`…), and for the virtual
     /// folders of the app (`work`, `all_mail`, `everything`), and for the
@@ -4351,6 +4484,36 @@ pub struct McpConfig {
     pub message_chars: u64,
     /// Characters of the text of a whole answer.
     pub response_chars: u64,
+}
+
+/// The protected settings (`configuration.md`, section 7): the rights of AI
+/// agents, which a file would let an agent give itself. In `config_status`
+/// for every client; changed by `set_protected_setting`, from the app only.
+///
+/// JSON: `{"mcp": {"allow_filing": false}}`, one object per section as in
+/// `config.toml`, so that the key `mcp.allow_filing` reads the same here,
+/// in `set_protected_setting` and in the history.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtectedSettings {
+    #[serde(default)]
+    pub mcp: ProtectedMcp,
+}
+
+/// The protected settings of the AI agents (`mcp.md`, section 4, "Droits").
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtectedMcp {
+    /// `mcp.allow_filing`: an agent may file mail (move, mark, flag, tag,
+    /// undo; `mcp.md`, section 5, "Rangement"). Off by default.
+    #[serde(default)]
+    pub allow_filing: bool,
+}
+
+/// `set_protected_setting`: a key (`mcp.allow_filing`) and its new value.
+/// Answers the protected settings as they now are (`ProtectedSettings`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetProtectedSettingParams {
+    pub key: String,
+    pub value: serde_json::Value,
 }
 
 impl Default for McpConfig {
