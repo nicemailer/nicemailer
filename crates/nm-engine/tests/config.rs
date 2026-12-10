@@ -21,25 +21,25 @@ poll_interval_secs = 300
 const EXAMPLE: &str = r#"version = 1
 
 [accounts.perso]
-email = "Prenom@Exemple.fr"
+email = "Prenom@Example.org"
 display_name = "Prénom Nom"
 auth = "password"
 config_sync = false
 
 [accounts.perso.imap]
-host = "imap.exemple.fr"
+host = "imap.example.org"
 port = 993
 security = "tls"
 username = "prenom"
 
 [accounts.perso.smtp]
-host = "smtp.exemple.fr"
+host = "smtp.example.org"
 port = 465
 security = "tls"
 username = "prenom"
 
 [[accounts.perso.identities]]
-email = "contact@exemple.fr"
+email = "contact@example.org"
 name = "Prénom Nom"
 "#;
 
@@ -103,16 +103,16 @@ fn the_example_of_the_specification_is_read() {
     assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
     let a = &parsed.config.accounts["perso"];
     // Addresses are lowercased; names are kept as written.
-    assert_eq!(a.email, "prenom@exemple.fr");
+    assert_eq!(a.email, "prenom@example.org");
     assert_eq!(a.display_name.as_deref(), Some("Prénom Nom"));
     assert_eq!(a.auth, AuthMethod::Password);
-    assert_eq!(a.imap.host, "imap.exemple.fr");
+    assert_eq!(a.imap.host, "imap.example.org");
     assert_eq!(a.imap.port, 993);
     assert_eq!(a.imap.security, Security::Tls);
     assert_eq!(a.imap.username, "prenom");
     assert_eq!(a.smtp.as_ref().unwrap().port, 465);
     assert_eq!(a.identities.len(), 1);
-    assert_eq!(a.identities[0].email, "contact@exemple.fr");
+    assert_eq!(a.identities[0].email, "contact@example.org");
     assert_eq!(a.sync.poll_interval_secs, 300);
 }
 
@@ -553,6 +553,44 @@ fn compose_and_save_sent() {
     assert_eq!(p.key.as_deref(), Some("accounts.perso.save_sent"));
 }
 
+/// `[config_sync]` and `config_sync_author` (`synchronisation-configuration.md`,
+/// section 12).
+#[test]
+fn the_configuration_sync_settings_and_author() {
+    let c = settings("").unwrap().config.config_sync;
+    assert_eq!(
+        (c.poll_interval_secs, c.push_delay_secs, c.push_max_delay_secs, c.compact_max_updates, c.compact_max_age_days),
+        (120, 60, 300, 200, 14)
+    );
+    let c = settings("[config_sync]\npoll_interval_secs = 60\npush_delay_secs = 0\ncompact_max_updates = 50\n").unwrap().config.config_sync;
+    assert_eq!((c.poll_interval_secs, c.push_delay_secs, c.compact_max_updates), (60, 0, 50));
+    for (key, bad) in [("poll_interval_secs", 10), ("push_delay_secs", 3_601), ("compact_max_updates", 5), ("compact_max_age_days", 0)] {
+        let p = refused(&format!("[config_sync]\n{key} = {bad}\n"));
+        assert_eq!(p.key.as_deref(), Some(format!("config_sync.{key}").as_str()), "{key}");
+    }
+    let p = refused("[config_sync]\npush_delay_secs = 120\npush_max_delay_secs = 60\n");
+    assert_eq!(p.key.as_deref(), Some("config_sync.push_max_delay_secs"));
+
+    // No author: fine while the sync is off.
+    let c = accounts(EXAMPLE).unwrap().config;
+    assert_eq!(c.accounts["perso"].config_sync_author, None);
+    // On, the author is required.
+    let p = refused_accounts(&EXAMPLE.replace("config_sync = false", "config_sync = true"));
+    assert_eq!((p.key.as_deref(), p.message.as_str()), (Some("accounts.perso.config_sync_author"), "required key missing"));
+    // Trimmed; `_`, spaces and accents are fine (the author is all that
+    // follows the second `_` of the subject).
+    let c = accounts(&EXAMPLE.replace("config_sync = false", "config_sync = true\nconfig_sync_author = \" jean_Hélène M \""))
+        .unwrap()
+        .config;
+    assert_eq!(c.accounts["perso"].config_sync_author.as_deref(), Some("jean_Hélène M"));
+    // Two lines, or too long: refused on the key.
+    let long = "x".repeat(config::SYNC_AUTHOR_MAX_CHARS + 1);
+    for bad in ["jean\\nmarc", "jean\\tmarc", long.as_str()] {
+        let p = refused_accounts(&EXAMPLE.replace("config_sync = false", &format!("config_sync = true\nconfig_sync_author = \"{bad}\"")));
+        assert_eq!(p.key.as_deref(), Some("accounts.perso.config_sync_author"), "{bad}");
+    }
+}
+
 #[test]
 fn the_title_bar_is_the_themes_unless_written() {
     // `themes.md`, section 9: replaced by `window.title_bar` of the theme,
@@ -662,7 +700,7 @@ fn folder_names_are_english_unless_the_file_names_them() {
     for role in FolderRole::ALL {
         assert_eq!(d.get(role), role.display_name());
     }
-    assert_eq!(d.to_map().len(), 15, "every role and virtual folder, for the app");
+    assert_eq!(d.to_map().len(), 20, "every role, virtual folder and screen, for the app");
     assert_eq!((d.name("all_mail"), d.name("work"), d.name("everything")), (Some("All Mail"), Some("Work"), Some("Everything")));
     let text = "[folder_names]\nwaiting = \"En attente\"\ntodo = \"  À faire \"\n";
     let parsed = settings(text).unwrap();
@@ -759,12 +797,12 @@ fn the_virtual_folders_are_named_too() {
 fn the_proposed_french_names_are_valid() {
     let ids: Vec<_> = config::FOLDER_NAMES_PROPOSED.iter().map(|(r, _)| *r).collect();
     let expected: Vec<_> = config::named_folders().map(|(id, _)| id).collect();
-    assert_eq!(ids, expected, "one per role and virtual folder, in order");
+    assert_eq!(ids, expected, "one per role, virtual folder and screen, in order");
     let text = config_template();
     assert!(text.contains("\n[folder_names]\n"), "{text}");
     assert!(text.contains("\n# waiting = \"En attente\"\n"), "{text}");
     assert!(
-        text.contains("# Inbox, Todo, Waiting, Archive, Sent, Drafts,\n# Newsletter, Paperwork, Quarantine, Deleted, Junk, Banned,\n# and the views that gather folders: Work, All Mail, Everything.\n"),
+        text.contains("# Inbox, Todo, Waiting, Archive, Sent, Drafts,\n# Newsletter, Paperwork, Quarantine, Deleted, Junk, Banned,\n# the views that gather folders: Work, All Mail, Everything,\n# and the screens: Contacts, Tags, Groups, Files, History.\n"),
         "{text}"
     );
     assert!(text.contains("\n# all_mail = \"Tous les mails\"\n"), "{text}");
@@ -775,6 +813,64 @@ fn the_proposed_french_names_are_valid() {
     for (_, name) in config::FOLDER_NAMES_PROPOSED {
         assert!(name.chars().count() <= config::FOLDER_NAME_MAX_CHARS, "{name}");
     }
+}
+
+/// The screens of the menu `;` are named as the folders, and their names
+/// clash with the folders' (`configuration.md`, "Folder names").
+#[test]
+fn the_screens_are_named_too() {
+    let d = settings("").unwrap().config.folder_names;
+    assert_eq!((d.name("history"), d.name("files")), (Some("History"), Some("Files")));
+    let n = settings("[folder_names]\nhistory = \"Journal\"\n").unwrap().config.folder_names;
+    assert_eq!(n.name("history"), Some("Journal"));
+    // A screen against a folder, and a folder against a screen's English name.
+    let p = refused("[folder_names]\nhistory = \"Archive\"\n");
+    assert_eq!(p.key.as_deref(), Some("folder_names.history"));
+    let p = refused("[folder_names]\narchive = \"files\"\n");
+    assert_eq!(p.key.as_deref(), Some("folder_names.archive"));
+    // The French names the file proposes: Contacts and Tags are the
+    // English ones, shown as defaults.
+    let text = config_template();
+    assert!(text.contains("\n# history = \"Historique\"\n") && text.contains("\n# contacts = \"Contacts\"\n"), "{text}");
+}
+
+/// `[folder_order]` (`configuration.md`, "Folder order"): the blocks of
+/// before by default; a list checked, then completed.
+#[test]
+fn the_order_of_the_folders() {
+    let d = settings("").unwrap().config.folder_order;
+    assert_eq!(d.folders.join(" "), "inbox todo waiting work | archive newsletter paperwork quarantine | sent drafts all_mail | deleted junk banned everything");
+    assert_eq!(d.screens.join(" "), "contacts tags groups files | history");
+
+    // A folder left out goes at the end; the screens keep their default.
+    let text = "[folder_order]\nfolders = [\"todo\", \"inbox\", \"|\", \"everything\"]\n";
+    let o = settings(text).unwrap().config.folder_order;
+    assert_eq!(&o.folders[..4], ["todo", "inbox", "|", "everything"]);
+    // The 15 ids, and the one separator written.
+    assert_eq!(o.folders.len(), 15 + 1);
+    // In the order of the roles, then the virtual folders.
+    assert_eq!(o.folders.last().map(String::as_str), Some("all_mail"));
+    assert_eq!(o.screens, d.screens);
+
+    for (list, says) in [
+        ("[\"inbox\", \"inbox\"]", "twice"),
+        ("[\"inbox\", \"wating\"]", "unknown"),
+        ("[\"contacts\"]", "unknown"),
+        ("[\"|\", \"inbox\"]", "first or last"),
+        ("[\"inbox\", \"|\"]", "first or last"),
+        ("[\"inbox\", \"|\", \"|\", \"todo\"]", "follow each other"),
+        ("[\"inbox\", 3]", "strings"),
+        ("\"inbox\"", "list"),
+    ] {
+        let p = refused(&format!("[folder_order]\nfolders = {list}\n"));
+        assert_eq!(p.key.as_deref(), Some("folder_order.folders"), "{list}");
+        assert!(p.message.contains(says), "{list}: {}", p.message);
+    }
+    let p = refused("[folder_order]\nscreens = [\"inbox\"]\n");
+    assert_eq!(p.key.as_deref(), Some("folder_order.screens"));
+    // Uncommenting the lines of the created file gives the defaults.
+    let text = config_template().replace("\n# folders = ", "\nfolders = ").replace("\n# screens = ", "\nscreens = ");
+    assert_eq!(settings(&text).unwrap().config.folder_order, d);
 }
 
 /// The unsubscribe of the mails of Banned: closed unless asked

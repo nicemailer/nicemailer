@@ -30,7 +30,7 @@ key I
 key v
 expect overlay ~ menu
 expect menu_rows ~ h Text / HTML | i Images: remote, attached images and PDFs || 1 One column
-expect menu_rows ~ Three columns || t Theme… | l List: one line or three per mail | r Reset columns width || c Sort by reception date | m Sort by modification date
+expect menu_rows ~ Three columns || t Theme… | l List: one line or three per mail | r Reset columns width | ? Show keys || c Sort by reception date | m Sort by modification date
 expect menu_rows !~ Status bar
 snap list-layout-menu
 key l

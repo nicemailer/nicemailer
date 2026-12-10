@@ -48,9 +48,9 @@ A dedicated command prints readable output, asks for confirmation when needed an
 
 | Method | What it does | CLI |
 | --- | --- | --- |
-| `list_folders` | Every folder of every account, with its role and counts. | `nicemailer folders` prints account, folder, total and unread. |
+| `list_folders` | Every folder of every account, with its role and counts, and whether it waits for its first synchronization (`first_sync_pending`). | `nicemailer folders` prints account, folder, total and unread. |
 | `list_threads` | A page of threads (`ThreadSummary`) of a folder, of several folders (unified view) or of "Everything", with filters, sort and an opaque cursor. | — |
-| `get_thread` | A whole thread, ready to display (`ThreadView`, `MessageView`; each attachment says whether it is a small image, `small`, which gets no preview), with its tags, the person it is with and that person's groups, and the same exchange in other accounts (`related`, `docs/thread-display.md`). | — |
+| `get_thread` | A whole thread, ready to display (`ThreadView`, `MessageView`; each attachment says whether it is a small image, `small`, which gets no preview; each message whether a person or a robot writes from its sender's address, `from_kind`), with its tags, the person it is with and that person's groups, and the same exchange in other accounts (`related`, `docs/thread-display.md`). | — |
 | `search` | Full-text search from plain text typed by the user. | — |
 | `locate_message` | The thread and folder of a message, from its id or its link key (`link_key`, the same on every Mac; the latest received copy out of the bins when several rows share it; by key, a message of Sent or Drafts gives the folder its conversation is filed in): what opens a `nicemailer://m/<key>` link, or an old `nicemailer://m/<id>` (`deep-links.md`). | — |
 | `message_text` | The text of one message, one line per paragraph, for the clipboard. | — |
@@ -69,14 +69,14 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | `move_threads` | The same for several threads in one request. | — |
 | `set_thread_seen` | Marks one or several threads as read or unread. | — |
 | `set_thread_flagged` | Flags or unflags one or several threads. | — |
-| `rename_thread` | Gives a thread a private title, shown instead of its subject in the lists, or takes it away (no `title`, or an empty one): 200 characters at most, on one line (`thread_title_invalid`). Local to this Mac, never written in a mail nor sent to the server; returns an undo token ([thread-titles.md](thread-titles.md)). Not allowed to the MCP agent. | `nicemailer thread rename <thread_id> <title>`, `--clear` to take it away |
+| `rename_thread` | Gives a thread a private title, shown instead of its subject in the lists, or takes it away (no `title`, or an empty one): 200 characters at most, on one line (`thread_title_invalid`). Never written in a mail nor sent to a correspondent; shared with the other Macs using the mailbox when settings sharing is on ([thread-titles.md](thread-titles.md)). Returns an undo token. Not allowed to the MCP agent. | `nicemailer thread rename <thread_id> <title>`, `--clear` to take it away |
 | `tag_thread` | Adds or removes a tag on every message of one or several threads. Creates the tag if needed. | — |
 | `list_tags` | The tags of an account, or of every account, with their message counts. | — |
 | `rename_tag` | Renames a tag in every account that has it. Only the displayed name changes, the IMAP keyword stays. Refuses a name another tag of the account has. | — |
 | `delete_tag` | Deletes a tag in every account that has it, except read-only ones: removes it from every message (server included, through the spool), then keeps the tag as a tombstone. | — |
 | `unsubscribe` | Unsubscribes from a mailing list: in one click when the core can, otherwise returns the page or `mailto:` to open. | — |
-| `list_history` | The audit log, newest first, paginated (`specifications/tracabilite.md`); `since` (Unix time) and `sources` (`["mcp"]`: what AI agents did) filter it. | — |
-| `list_history_groups` | The audit log as the History screen shows it, newest first and paginated: the consecutive lines of one action make one group, with a stable code for what was done (`kind`) and what it was done with (`value`). Mails marked as read only with `include_read`; `sources` (`["cli", "tui"]`) keeps the actions of who did them; `first_id` and `last_id` give the lines of one group. | — |
+| `list_history` | The audit log, newest first, paginated (`specifications/tracabilite.md`); `since` (Unix time), `sources` (`["mcp"]`: what AI agents did) and `authors` (the changes received from these authors of the shared settings) filter it; a received change has its `author`. | — |
+| `list_history_groups` | The audit log as the History screen shows it, newest first and paginated: the consecutive lines of one action make one group, with a stable code for what was done (`kind`) and what it was done with (`value`). Mails marked as read only with `include_read`; `sources` (`["cli", "tui"]`) keeps the actions of who did them, `authors` (`["bob"]`) the changes received from those authors of the shared settings, each group with its `author`; `first_id` and `last_id` give the lines of one group. | — |
 | `undo` | Undoes a move, a decision or a private title, from the token it returned. | `nicemailer undo <token>` |
 
 ## Screening, senders, groups, contacts
@@ -107,25 +107,36 @@ A dedicated command prints readable output, asks for confirmation when needed an
 
 | Method | What it does | CLI |
 | --- | --- | --- |
-| `list_accounts` | Every account (IMAP and archive) with its state, in display order, whether it is only looked at (`read_only`), whether it is declared in `accounts.toml` (`in_config`, true even when inactive), whether its Sent correspondents have already been accepted (`correspondents_accepted`), and how the core signs in to it (`auth`: `password` or `oauth2`; absent for an archive or an account no longer in `accounts.toml`). | `nicemailer accounts` |
-| `config_status` | The state of `config.toml` and `accounts.toml`: paths, the error that makes the core refuse them, warnings, and the settings the clients apply themselves (`ui`, `mcp`, `unsubscribe`, and `folder_names`, the names the app shows for the folders), and `protected`, the protected settings, from the database (`{"mcp": {"allow_filing": false}}`; `specifications/configuration.md`, section 7). | `nicemailer config protected` (`nicemailer config check` checks the files itself, without the core.) |
+| `list_accounts` | Every account (IMAP and archive) with its state, in display order, why it cannot connect (`error`, `why`: a missing or refused credential, or what its worker last announced with `AccountError`, until it connects again), whether it is only looked at (`read_only`), whether it is declared in `accounts.toml` (`in_config`, true even when inactive), whether its Sent correspondents have already been accepted (`correspondents_accepted`), whether it shares its settings with the other Macs (`config_sync`, `config_sync_author`), and how the core signs in to it (`auth`: `password` or `oauth2`; absent for an archive or an account no longer in `accounts.toml`). | `nicemailer accounts` |
+| `config_status` | The state of `config.toml` and `accounts.toml`: paths, the error that makes the core refuse them, warnings, the settings the clients apply themselves (`ui`, `mcp`, `unsubscribe`, `folder_names`, the names the app shows for the folders and the screens, and `folder_order`, their order), and `protected`, the protected settings, from the database (`{"mcp": {"allow_filing": false}}`; `specifications/configuration.md`, section 7). | `nicemailer config protected` (`nicemailer config check` checks the files itself, without the core.) |
 | `set_protected_setting` | Changes a protected setting: `key` (`mcp.allow_filing`, whether an AI agent may file mail) and `value` (`true` or `false`). **NiceMailer.app only**: another client gets `FORBIDDEN` with `protected_by_app`, an agent `agent_cannot_change_rights`. Kept in the table `protected_setting`, not in a file, so that an agent able to write files cannot give itself the right. The change and its history line (entity `config`, `{"key", "before", "after", "protected": true}`) are one transaction; the same value writes nothing. Answers the protected settings as they are; `ConfigChanged` names the key. Refuses a key unknown (`protected_setting_unknown`, with the keys there are) and a value that is not a boolean (`protected_setting_value`). | — (Settings > AI Agents of the app) |
 | `keymap_get` | The keys of the app: the defaults with `keymap.toml` applied, by context and by menu, each key in its canonical spelling; the error that makes the core refuse the file (the previous keys then stay), and warnings. `KeymapChanged` says when to read it again (`keymap.md`). | — (`nicemailer keymap check` and `show` read the file themselves, without the core.) |
-| `theme_get` | The theme in effect, resolved: `ui.theme` of `config.toml`, its file of `themes/` and those it extends laid over a built-in theme; every key with its value (colors as light/dark pairs or colors of the system), the chain of inheritance, the error of a refused file (its last valid version then applies), and warnings, contrast included. `ThemeChanged` says when to read it again (`themes.md`). | — (`nicemailer theme show` and `check` read the files themselves, without the core.) |
-| `theme_list` | The themes that can be chosen: the built-in ones (marked when a file modifies them), then the files of `themes/`, each with its parent and the error that makes it unusable. | — (`nicemailer theme list` reads the folder itself.) |
+| `theme_get` | A theme resolved: the one in effect (`ui.theme` of `config.toml`), or the one `name` gives; its file of `themes/` and those it extends laid over a built-in theme. Every key with its value (colors as light/dark pairs or colors of the system) and the theme of the chain that sets it (`origins`), the displayed name, the file and the parent, the chain of inheritance, the error of a refused file (its last valid version then applies), warnings, the pairs of colors under the contrast of WCAG AA (`contrast`), and what to say once (`notices`: a file of a built-in theme migrated at start). `ThemeChanged` says when to read the theme in effect again, `ThemesChanged` the others (`themes.md`). | — (`nicemailer theme show` and `check` read the files themselves, without the core.) |
+| `theme_list` | The themes that can be chosen: the four built-in ones, then the files of `themes/`, each with its displayed name, its file, its parent and the error that makes it unusable. | — (`nicemailer theme list` reads the folder itself.) |
+| `theme_catalog` | What a theme can set: every key with its type (`choice`, `bool`, `int`, `int_or_zero`, `float`, `color`, `font`, `blocks`, `names`), its bounds or its choices and its role, the colors and fonts of the system a theme may name, and the blocks of the bar. The editor of Settings > Appearance builds a control for each key from it. | — |
+| `theme_create` | Creates a theme of the user shown as `display_name` that extends `extends`: its file, named after the displayed name (`sepia-du-soir.toml`, `-2` when taken), lists every key commented out at the parent's value. Answers its name. Refuses a displayed name another theme has, case and accents aside (`theme_name_taken`), one empty or longer than 40 characters (`theme_name_invalid`), and a parent that does not exist (`theme_unknown`). | `nicemailer theme new <display name> [--extends <theme>]` |
+| `theme_duplicate` | Copies a theme: from a built-in theme, a theme that extends it; from a theme of the user, its file as it is (comments and unknown keys included) with the same parent, under another displayed name. Answers the name of the copy. | `nicemailer theme duplicate <theme> <display name>` |
+| `theme_set` | Gives keys of a theme of the user a value, all or none, in its file, line by line: a value written takes the place of its commented-out line, the rest of the file is kept, comments included. Answers the theme as it now is (`theme_get`); `ThemesChanged` follows, and `ThemeChanged` if it is the theme in effect. Refuses a built-in theme (`theme_builtin_readonly`), a file refused as it is (`theme_file_invalid`), and a value of the wrong type, out of its bounds or its choices (`theme_value_invalid`, with the key). | `nicemailer theme set <theme> <key> <value>` |
+| `theme_unset` | Brings keys of a theme of the user back to the value of its parent: their lines are commented out again, at the parent's value. Answers the theme as it now is. | `nicemailer theme unset <theme> <key>…` |
+| `theme_rename` | Renames a theme of the user: its displayed name, and its file named after it; the themes that extend it and `ui.theme` follow. Answers the new name. | `nicemailer theme rename <theme> <display name>` |
+| `theme_delete` | Puts the file of a theme of the user in the Trash. The theme in effect gives way to its parent first; a theme that others extend is refused (`theme_has_children`, with their names). | `nicemailer theme delete <theme>` |
+| `theme_export` | The text of the file of a theme and the name to save it under; with `flatten`, a theme that extends one of the user becomes a file that extends the built-in theme, with every value of the themes between. A built-in theme gives its file of defaults. | `nicemailer theme export <theme> [--flatten] [-o <file>]` |
+| `theme_import` | Adds a theme from the text of a file received and its name: checked as a file of `themes/` (`theme_import_invalid`, with its line), its parent must exist (`theme_unknown`); its displayed name is its `name` or the name of the file, made free with « (2) »…; a file of a built-in theme without `extends` extends it. Answers the name given. | `nicemailer theme import <file>` |
 | `config_set_theme` | Writes `ui.theme` in `config.toml`, the rest of the file kept as it is, comments included, then applies it; answers the theme now in effect. Refuses a name no theme has (`theme_unknown`) and a `config.toml` refused as it is (`config_not_written`). The Preferences use it. | — |
+| `folders_set` | Settings > Folders: writes the names of the folders and of the screens (`[folder_names]`) and their order (`[folder_order]`) in `config.toml`, and their keys in `[menu.goto]` of `keymap.toml`, line by line: the rest of both files is kept, comments included, a value written takes the place of its commented-out line, and a value back to its default is removed. Only what differs from the files is written; answers which file changed, then the usual `ConfigChanged` and `KeymapChanged` follow. Refuses (`folders_not_written`) a file refused as it is, a change that would make it invalid (two folders with the same name, an id unknown), a key that is not one character without ctrl, alt or cmd: neither file is changed then. | — |
+| `keymap_set` | Settings > Shortcuts: changes `keymap.toml` key by key, in order, all or none (`raccourcis.md`, section 12.9). `add` gives an action one more key in a context of its default keys, `remove` takes a key from an action (in a context, or a row out of `menu.save` and `menu.view`), `set_menu_key` sets the second key of a row of those two menus, `reset` gives an action exactly its default keys back. Written line by line, comments kept: a new line goes under the commented-out line of its key, a line back to its default goes. The file is applied at once: answers the keys in effect (as `keymap_get`), the keys another action lost, and `undo`, which `restore` sends back to write the previous file, refused (`keymap_changed_since`) once the file changed. Refuses, writing nothing, a file refused as it is (`keymap_refused`), a reserved key, a key that types a character or edits the text where text is typed, a key the action has already or does not have, a table where the tab does not change the action (the keys of `;` are `folders_set`'s, the menus of the user the file's), or a change that would make the file invalid (`keymap_not_written`). | `nicemailer keymap add`, `nicemailer keymap remove`, `nicemailer keymap reset` |
 | `config_set_compose_format` | Writes `compose.format` (`text` or `html`) in `config.toml`, the rest of the file kept as it is, comments included, then applies it; answers `compose_formats`. ⇧⌘T calls it after converting a draft, so that the next mails start in that mode (`editor.md`). Refuses another mode (`compose_format_unknown`) and a `config.toml` refused as it is (`config_not_written`). | — |
 | `discover_account` | Finds the servers of an address before the account exists: provider, IMAP server, SMTP servers to try. | Step 1 of `nicemailer account add`. |
-| `test_account` | Tries the IMAP server of an account not created yet: capabilities, folders with proposed roles, the folder each role will get and whether it exists (`roles`), counts for the import. A failure says in `data.reason` whether the password (`imap_auth_refused`) or the server (`imap_unreachable`) is at fault. | Step 2 of `account add`. |
+| `test_account` | Tries the IMAP server of an account not created yet: capabilities, folders with proposed roles, the folder each role will get and whether it exists (`roles`), counts for the import. In a mailbox whose settings other Macs share already, what they shared (`shared`: `authors`, `entries`, `newer_format`), read without writing; their roles come first in `roles`. A failure says in `data.reason` whether the password (`imap_auth_refused`) or the server (`imap_unreachable`) is at fault. | Step 2 of `account add`. |
 | `count_archive` | Exact count of the mails the initial archiving would move. | Step 3 of `account add` (`--archive-read-before`, `--archive-unread-before`, `--no-archive`). |
 | `test_smtp` | Tries SMTP servers in order, until one accepts the login; names the one that refused the password (`refused`) when none did. With `smtp_password`, tries that password instead of the IMAP one, on any server. | Step 4 of `account add` (skipped with `--no-smtp`). |
-| `add_account` | Creates an IMAP account: folders, roles, initial import, password (and the SMTP server's own, `smtp_password`), `accounts.toml`. | Last step of `nicemailer account add [key] --email <addr> [--host …] [--role ROLE=FOLDER] [--read-only] [--yes]` (`accounts.md`) |
+| `add_account` | Creates an IMAP account: in a mailbox shared already, the shared settings first; folders, roles, initial import, password (and the SMTP server's own, `smtp_password`), `accounts.toml`. Shares the settings with the other Macs with `config_sync`, or when the mailbox shares them already; then `config_sync_author` is required. | Last step of `nicemailer account add [key] --email <addr> [--host …] [--role ROLE=FOLDER] [--read-only] [--share] [--author NAME] [--yes]` (`accounts.md`) |
 | `set_folder_roles` | Changes the workflow role of folders of an account. | `nicemailer account roles <key> todo=Todo archive=Archives [--create-missing]` |
 | `prepare_activation` | What organizing an account only looked at (`read_only`) would do: the report of `test_account`, with the password of the Keychain; nothing written. | First step of `nicemailer account activate <key>` (`accounts.md`, "Looking first") |
 | `activate_account` | Organizes an account only looked at, as if created then: folders, roles, the screening boundary set again, correspondents, archiving, then `read_only` removed from `accounts.toml`. | Last step of `nicemailer account activate <key> [--role ROLE=FOLDER] [--no-archive] [--no-correspondents] [--yes]` |
 | `accept_correspondents` | Accepts into the Inbox every recipient of the account's Sent folder without a decision yet (existing decisions and removed decisions are never changed), and marks `account.correspondents_accepted = 1` so Settings hides the one-time button. Works for active IMAP accounts (password or OAuth2) and archive accounts. | `nicemailer account correspondents <key>` |
 | `rename_account` | Renames the key of an account, keeping its data. | `nicemailer account rename <from> <to>` |
-| `update_account` | Updates an account's display name, key in `accounts.toml`, and/or active state (commenting out or uncommenting its `[accounts.<key>.imap]` and `[accounts.<key>.smtp]` sections). | `nicemailer account set <key> [--name <name>] [--rename <key>] [--active] [--inactive]` |
+| `update_account` | Updates an account's display name, key in `accounts.toml`, active state (commenting out or uncommenting its `[accounts.<key>.imap]` and `[accounts.<key>.smtp]` sections), and/or whether it shares its settings with the other Macs (`config_sync`, `config_sync_author`). | `nicemailer account set <key> [--name <name>] [--rename <key>] [--active] [--inactive] [--share [--author NAME]] [--no-share]` |
 | `remove_account` | Deletes an account, its data in NiceMailer and its password. The mail on the server is not touched. | `nicemailer account remove <key> [--yes]` |
 | `set_account_order` | Changes the display order of the accounts. | `nicemailer account order <key>…`: the keys named come first. |
 | `set_password` | Saves the IMAP (or SMTP) password of an account in the Keychain. | `nicemailer account password <key> [--smtp]`: asked without echo, or read from stdin. |
@@ -138,8 +149,12 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | Method | What it does | CLI |
 | --- | --- | --- |
 | `sync_status` | The synchronization state of each IMAP account: connection, last pass, folders, bodies left to download, the limit of logins learnt from a block of the server (`login_limit`). | `nicemailer sync status [key] [--json]` (`sync.md`) |
-| `sync_now` | Synchronizes an account, or every account, now. | `nicemailer sync now [key]` |
+| `sync_now` | Synchronizes an account, or every account, now: a pass of the mail, and the read and send of the shared settings, whatever their delays. | `nicemailer sync now [key]`, `nicemailer config-sync push [key]` |
 | `sync_verify` | Compares server and database folder by folder (UIDs, flags, raw files), and can repair the raw files. | `nicemailer sync verify <key> [--skip-hash] [--repair] [--json]`: exit status 1 if they differ. |
+| `config_sync_status` | The settings shared between Macs ([config-sync.md](config-sync.md)), for each account that shares them or for one (`account`): its author name, the folder on the server, whether it was read, its problem (`folder_gone`, `clock_ahead`, `format_newer`, `stock_too_big`), the changes waiting to leave (`outbox`, since `outbox_since`) or for their target (`pending`), and the authors seen (`authors`: `name`, `first_seen`, `refused`). | `nicemailer config-sync status [key] [--json]` |
+| `set_sync_author_refused` | Refuses an author's changes on this Mac from the next read (`refused: true`), or accepts them again, which reads the whole folder again (`false`). What they changed stays. `changed` says whether the state moved. Reserved to people. | `nicemailer config-sync refuse <key> <author>`, `nicemailer config-sync accept <key> <author>` |
+| `revert_sync_author` | Puts back what an author's changes replaced, entry by entry, unless it changed since; the values put back are this Mac's changes, sent to the others. Gives `reverted`. Reserved to people. | `nicemailer config-sync revert <key> <author> [--yes]` |
+| `config_sync_verify` | Reads the folder `nicemailer-sync` on a connection of its own, checks and merges it as a reception does, and compares it with the database both ways. Each difference has a `why`: `outbox`, `refused`, `pending` (explained), `not_sent`, `not_applied` (not: `ok` false). Changes nothing. | `nicemailer config-sync verify <key> [--json]`: exit status 1 on an unexplained difference. |
 | `raw_gc` | Runs the garbage collector of the raw store now (the core runs it every hour anyway). | `nicemailer raw gc` |
 
 ## Drafts and sending
@@ -149,7 +164,7 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | `prepare_draft` | What a reply or forward key opens, without writing anything: the draft already started, or the one the core proposes. | — |
 | `create_draft` | Writes a draft (reply to all by default) with recipients, subject and quotation prepared by the core, or returns the one already started. | — |
 | `open_draft` | The latest version of a draft, marked open. | Used by `nicemailer ai run`. |
-| `update_draft` | Saves what was typed: the body, and the recipients or subject when they changed. | — |
+| `update_draft` | Saves what was typed: the body, and the recipients, subject, sending address or filing after sending (`after_send`) when they changed. | — |
 | `add_draft_attachment` | Attaches a file the app put in `incoming.noindex`. | — |
 | `remove_draft_attachment` | Removes an attachment from a draft. | — |
 | `parse_addresses` | Reads the addresses typed or pasted in a recipient line: the valid ones and the pieces that are not addresses. | — |
@@ -196,13 +211,13 @@ These commands work on files directly and do not go through the core:
 - `nicemailer seed`: fills the database with fake mail. The core must be stopped.
 - `nicemailer mailbox check | upgrade | backup`: the database of the mailbox in use, or of the folder `--data-dir` names (`migrations.md`, `backup.md`).
 - `nicemailer config check | defaults | path`: the settings files (`configuration.md`).
-- `nicemailer keymap check | defaults | show`: the keys of the app, `keymap.toml` (`keymap.md`).
-- `nicemailer theme list | check | show | defaults | new`: the themes of the app, the folder `themes/` (`themes.md`).
+- `nicemailer keymap check | defaults | show`: the keys of the app, `keymap.toml` (`keymap.md`). `keymap add | remove | reset` go through the core (`keymap_set`).
+- `nicemailer theme list | check | show | defaults`: the themes of the app, the folder `themes/` (`themes.md`). The commands that change a theme go through the core (above).
 - `nicemailer ai prompts export | examples | check`: the prompt files (`ai.md`).
 
 ## Coverage
 
-Of the 95 methods, 40 are used by a dedicated CLI command. The reading of mail, the actions on threads and the drafts have no dedicated command yet, only `nicemailer call`. The CLI is meant to be the test bench of the contract (`specifications/architecture.md`, step 4), so these are the gaps to fill first.
+Of the 103 methods, 47 are used by a dedicated CLI command. The reading of mail, the actions on threads and the drafts have no dedicated command yet, only `nicemailer call`. The CLI is meant to be the test bench of the contract (`specifications/architecture.md`, step 4), so these are the gaps to fill first.
 
 ## Errors
 
@@ -255,9 +270,33 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `account_read_only` | — | this account is read-only (read_only = true in accounts.toml): nothing is changed |
 | `account_read_only_send` | — | this account is read-only (read_only = true in accounts.toml): it cannot send |
 | `theme_unknown` | `theme` | no theme {theme}: neither built in nor a file of the folder themes |
+| `theme_builtin_readonly` | `theme` | the theme {theme} is built in: create a theme from it to change it |
+| `theme_name_taken` | `name` | a theme is already named {name} |
+| `theme_name_invalid` | `name` | {name} cannot name a theme: 1 to 40 characters |
+| `theme_file_invalid` | `theme`, `detail` | the file of the theme {theme} is refused: {detail} |
+| `theme_value_invalid` | `key`, `detail` | {key}: {detail} |
+| `theme_has_children` | `themes` | {themes} extend this theme: it cannot be deleted |
+| `theme_import_invalid` | `detail` | the theme cannot be imported: {detail} |
+| `theme_not_written` | `detail` | the theme was not changed: {detail} |
 | `config_not_written` | `detail` | config.toml was not changed: {detail} |
+| `folders_not_written` | `detail` | the folders were not changed: {detail} |
+| `keymap_refused` | `detail` | keymap.toml is refused, fix it first: {detail} |
+| `key_reserved` | `key` | {key} cannot be changed: Escape always goes back, and ⌘Q always quits |
+| `key_types_character` | `key`, `table` | {key} types a character, and text is typed in [{table}]: add ctrl- or cmd-, or use a named key |
+| `key_edits_text` | `key`, `table` | {key} edits the text in [{table}]: it cannot be changed there |
+| `key_already_bound` | `key`, `action`, `table` | {key} already runs {action} in [{table}] |
+| `key_not_bound` | `key`, `action`, `table` | {key} does not run {action} in [{table}] |
+| `keymap_not_editable` | `action`, `table` | {action} cannot be changed in [{table}] here: edit keymap.toml |
+| `keymap_changed_since` | — | keymap.toml changed since: the change cannot be undone |
+| `keymap_not_written` | `detail` | keymap.toml was not changed: {detail} |
 | `compose_format_unknown` | `format` | no mode {format}: text or html |
 | `password_empty` | — | empty password |
+| `config_sync_author_missing` | — | the settings of this mailbox are shared between Macs: give the name the other Macs will see (config_sync_author) |
+| `config_sync_author_invalid` | `author` | author name {author}: one line, 64 characters at most |
+| `config_sync_read_only` | — | a read-only account does not share its settings |
+| `config_sync_off` | `account` | account {account} does not share its settings |
+| `config_sync_not_read` | `account` | the shared settings of account {account} were not read yet |
+| `sync_author_unknown` | `author` | no author {author} in the shared settings of this account |
 | `smtp_password_empty` | — | empty SMTP password |
 | `smtp_password_without_server` | — | an SMTP password without an SMTP server |
 | `no_smtp_server` | `account` | account {account} has no [smtp] server in accounts.toml: it cannot send |
@@ -285,6 +324,7 @@ The app, the core, the CLI and the MCP server are shipped and updated together, 
 | `imap_auth_refused` | `server_text` | the server refused the login: {server_text} |
 | `imap_unreachable` | `server_text` | the server could not be reached: {server_text} |
 | `imap_failed` | `server_text` | the server failed: {server_text} |
+| `imap_logins_held_back` | `limit`, `time` | logins held back after the server refused them: at most {limit} an hour, next attempt at {time} |
 | `mail_not_in_account` | — | this mail is not in an account of accounts.toml (an archive account?): it cannot be answered from here |
 | `no_account_can_send` | — | no account of accounts.toml can send: add an [smtp] server to one |
 | `archive_cannot_send` | — | this mail is in an archive account, which cannot send |

@@ -12,7 +12,9 @@ import SwiftUI
 
 @MainActor
 enum Look {
-    static var theme: ThemeView { ThemeStore.shared.current }
+    /// The theme the views draw: the app's, or the one a preview draws
+    /// with for a moment (`ThemeStore.drawing`).
+    static var theme: ThemeView { ThemeStore.drawingTheme ?? ThemeStore.shared.current }
 
     /// Height of a row of the lists (`layout.row_height`), at the current
     /// text size: 20 pt in geek for a 12 pt text.
@@ -26,9 +28,6 @@ enum Look {
     /// The command of the window is a toolbar (`window.bar_type`), not the
     /// status bar.
     static var toolbar: Bool { theme.window.barType == "toolbar" }
-
-    /// The blocks of the status bar remind their key (`window.key_hints`).
-    static var keyHints: Bool { theme.window.keyHints }
 
     /// Each block of the status bar in a pill, the account and the folder
     /// in bold, the block whose menu is open highlighted

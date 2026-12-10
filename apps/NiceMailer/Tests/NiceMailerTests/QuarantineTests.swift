@@ -95,9 +95,11 @@ struct QuarantineTests {
         #expect(controller.directTargets.isEmpty)
         await goToQuarantine()
         #expect(model.currentFolderName == "Quarantine")
-        #expect(controller.directTargets == Self.targets)
+        // In the order of the folders (`[folder_order]`), not the core's:
+        // Deleted comes before Junk and Banned, as in the menu `;`.
+        #expect(controller.directTargets == ["inbox", "newsletter", "paperwork", "deleted", "junk", "banned"])
         // Their keys: the folder letters, `x` for Junk.
-        #expect(controller.directTargets.map { Role.letter($0).lowercased() } == ["i", "n", "p", "x", "b", "d"])
+        #expect(controller.directTargets.map { Role.letter($0).lowercased() } == ["i", "n", "p", "d", "x", "b"])
         // Another screen has no mail to move.
         controller.open(.contacts)
         #expect(controller.directTargets.isEmpty)
@@ -182,7 +184,7 @@ struct QuarantineTests {
         await goToQuarantine()
         press("m")
         #expect(controller.overlay == .none)
-        #expect(model.flash == L("In Quarantine, press the folder's key: %@", "i n p x b d"))
+        #expect(model.flash == L("In Quarantine, press the folder's key: %@", "i n p d x b"))
         #expect(moves().isEmpty)
     }
 

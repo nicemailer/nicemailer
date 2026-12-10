@@ -74,6 +74,10 @@ pub enum ActionKind {
     Move {
         from_folder: i64,
         from_path: String,
+        /// The source folder's `UIDVALIDITY` when this UID was valid; the
+        /// engine verifies it after `SELECT` before issuing `UID MOVE` so a
+        /// server-side UIDVALIDITY change can never move the wrong mail.
+        from_uidvalidity: Option<u32>,
         /// `None`: unknown (the message had no UID when moved).
         from_uid: Option<u32>,
         to_folder: i64,
@@ -82,6 +86,9 @@ pub enum ActionKind {
     SetFlag {
         folder: i64,
         path: String,
+        /// The folder's `UIDVALIDITY` when this UID was valid (same guard as
+        /// `Move::from_uidvalidity`).
+        uidvalidity: Option<u32>,
         uid: u32,
         /// `\Seen`, `\Flagged`, or a keyword.
         flag: String,
@@ -151,6 +158,11 @@ pub(crate) fn enqueue_move(
             .execute(params![id, payload.to_string()])?;
         return Ok(None);
     }
+    let from_uidvalidity: Option<u32> = conn
+        .prepare_cached("SELECT uidvalidity FROM folder WHERE id = ?1")?
+        .query_row([from_folder], |r| r.get(0))
+        .optional()?
+        .flatten();
     conn.prepare_cached(
         "INSERT INTO pending_action (account_id, kind, message_id, payload, undo, created_by)
          VALUES (?1, 'move', ?2, ?3, ?4, ?5)",
@@ -158,7 +170,7 @@ pub(crate) fn enqueue_move(
     .execute(params![
         account_id,
         message_id,
-        json!({"from_folder_id": from_folder, "from_uid": from_uid, "to_folder_id": to_folder}).to_string(),
+        json!({"from_folder_id": from_folder, "from_uid": from_uid, "from_uidvalidity": from_uidvalidity, "to_folder_id": to_folder}).to_string(),
         json!({"folder_id": from_folder, "uid": from_uid}).to_string(),
         created_by,
     ])?;
@@ -200,10 +212,11 @@ pub(crate) fn enqueue_flag(conn: &Connection, message_id: i64, flag: &str, set: 
     // Where the message is when the flag changes: the action runs there,
     // in its turn. A move asked later must not make it wait for a UID the
     // message only gets once that move, queued after it, is done.
-    let (folder, uid): (i64, Option<u32>) =
-        conn.prepare_cached("SELECT folder_id, uid FROM message WHERE id = ?1")?.query_row([message_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let (folder, uid, uidvalidity): (i64, Option<u32>, Option<u32>) = conn
+        .prepare_cached("SELECT m.folder_id, m.uid, f.uidvalidity FROM message m JOIN folder f ON f.id = m.folder_id WHERE m.id = ?1")?
+        .query_row([message_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     let payload = match uid {
-        Some(uid) => json!({"flag": flag, "set": set, "folder_id": folder, "uid": uid}),
+        Some(uid) => json!({"flag": flag, "set": set, "folder_id": folder, "uid": uid, "uidvalidity": uidvalidity}),
         // No UID yet (moved, not sent): it runs where the message is once
         // the move is done and its UID known.
         None => json!({"flag": flag, "set": set}),
@@ -287,16 +300,20 @@ impl Store {
         let mut out = Vec::new();
         for (id, message_id, kind, payload, hdr, attempts) in rows {
             let p: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
-            let path = |folder: i64| -> Result<Option<String>> {
-                Ok(tx.query_row("SELECT path FROM folder WHERE id = ?1", [folder], |r| r.get(0)).optional()?)
+            let folder_info = |folder: i64| -> Result<Option<(String, Option<u32>)>> {
+                Ok(tx
+                    .query_row("SELECT path, uidvalidity FROM folder WHERE id = ?1", [folder], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?)
             };
             let kind = match kind.as_str() {
                 "move" => {
                     let (Some(from), Some(to)) = (p["from_folder_id"].as_i64(), p["to_folder_id"].as_i64()) else { continue };
-                    let (Some(from_path), Some(to_path)) = (path(from)?, path(to)?) else { continue };
+                    let (Some((from_path, from_db_uv)), Some((to_path, _))) = (folder_info(from)?, folder_info(to)?) else { continue };
+                    let from_uidvalidity = p["from_uidvalidity"].as_u64().map(|u| u as u32).or(from_db_uv);
                     ActionKind::Move {
                         from_folder: from,
                         from_path,
+                        from_uidvalidity,
                         from_uid: p["from_uid"].as_u64().map(|u| u as u32),
                         to_folder: to,
                         to_path,
@@ -307,19 +324,25 @@ impl Store {
                     // where it is now, with its UID: none yet (moved
                     // without UIDPLUS, not attached): it waits.
                     let recorded = match (p["folder_id"].as_i64(), p["uid"].as_u64()) {
-                        (Some(f), Some(u)) => path(f)?.map(|path| (f, Some(u as u32), path)),
+                        (Some(f), Some(u)) => folder_info(f)?.map(|(path, db_uv)| {
+                            let uv = p["uidvalidity"].as_u64().map(|v| v as u32).or(db_uv);
+                            (f, Some(u as u32), path, uv)
+                        }),
                         _ => None,
                     };
-                    let at: Option<(i64, Option<u32>, String)> = if recorded.is_some() { recorded } else { tx
-                        .query_row(
-                            "SELECT m.folder_id, m.uid, f.path FROM message m JOIN folder f ON f.id = m.folder_id WHERE m.id = ?1",
+                    let at: Option<(i64, Option<u32>, String, Option<u32>)> = if recorded.is_some() {
+                        recorded
+                    } else {
+                        tx.query_row(
+                            "SELECT m.folder_id, m.uid, f.path, f.uidvalidity FROM message m JOIN folder f ON f.id = m.folder_id WHERE m.id = ?1",
                             [message_id],
-                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                         )
-                        .optional()? };
-                    let Some((folder, Some(uid), path)) = at else { continue };
+                        .optional()?
+                    };
+                    let Some((folder, Some(uid), path, uidvalidity)) = at else { continue };
                     let (Some(flag), Some(set)) = (p["flag"].as_str(), p["set"].as_bool()) else { continue };
-                    ActionKind::SetFlag { folder, path, uid, flag: flag.to_string(), set }
+                    ActionKind::SetFlag { folder, path, uidvalidity, uid, flag: flag.to_string(), set }
                 }
             };
             tx.execute("UPDATE pending_action SET state = 'running', date_modified = unixepoch() WHERE id = ?1", [id])?;

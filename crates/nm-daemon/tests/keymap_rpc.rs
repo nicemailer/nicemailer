@@ -79,3 +79,55 @@ fn a_change_is_applied_and_an_invalid_file_refused_alone() {
     assert_eq!(action(&k, "mail", "x").as_deref(), Some("mail.archive"));
     assert_eq!(action(&k, "mail", "d").as_deref(), Some("mail.archive"));
 }
+
+/// `keymap_set` (`raccourcis.md`, section 12.9): a key added is written and
+/// in effect at once, in the answer; a key taken from another action is
+/// said; undo gives the file back; a refusal says why and writes nothing.
+#[test]
+fn keymap_set_writes_answers_and_undoes() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = start(dir.path());
+    let mut c = Client::connect(dir.path());
+    let path = dir.path().join("keymap.toml");
+    let created = std::fs::read_to_string(&path).unwrap();
+
+    let r = c
+        .call("keymap_set", json!({"changes": [{"op": "add", "table": "mail", "action": "mail.delete", "key": "d"}]}))
+        .unwrap();
+    assert_eq!(action(&r["keymap"], "mail", "d").as_deref(), Some("mail.delete"));
+    assert_eq!(r["displaced"], json!([{"table": "mail", "key": "d", "action": "mail.archive"}]));
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(written.contains("\nd = \"mail.delete\"\n"), "{written}");
+    // `keymap_get` gives the same keys: the file was applied at once.
+    assert_eq!(c.call("keymap_get", json!({})).unwrap(), r["keymap"]);
+
+    let undo = json!({"op": "restore", "text": r["undo"]["text"], "expected": r["undo"]["expected"]});
+    let u = c.call("keymap_set", json!({"changes": [undo.clone()]})).unwrap();
+    assert_eq!(action(&u["keymap"], "mail", "d").as_deref(), Some("mail.archive"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), created);
+    // A second undo of the same change: the file changed since.
+    let e = c.call("keymap_set", json!({"changes": [undo]})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "keymap_changed_since");
+
+    let e = c
+        .call("keymap_set", json!({"changes": [{"op": "add", "table": "compose", "action": "compose.send", "key": "j"}]}))
+        .unwrap_err();
+    assert_eq!(e["data"]["reason"], "key_types_character");
+    assert_eq!(e["data"]["key"], "j");
+    assert_eq!(e["data"]["table"], "compose");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), created);
+}
+
+#[test]
+fn keymap_set_on_a_refused_file_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let broken = "[mail]\nesc = \"mail.archive\"\n";
+    std::fs::write(dir.path().join("keymap.toml"), broken).unwrap();
+    let _core = start(dir.path());
+    let mut c = Client::connect(dir.path());
+    let e = c
+        .call("keymap_set", json!({"changes": [{"op": "reset", "table": "mail", "action": "mail.archive"}]}))
+        .unwrap_err();
+    assert_eq!(e["data"]["reason"], "keymap_refused");
+    assert_eq!(std::fs::read_to_string(dir.path().join("keymap.toml")).unwrap(), broken);
+}

@@ -1,0 +1,154 @@
+# The controls of the editor of the themes (specifications/themes.md,
+# sections 12.6 and 12.7), one of each type, on sepia, a theme of the user
+# in effect (fixtures/theme-editor-controls.themes/sepia.toml). Each checks
+# the value the core wrote (`prefs_theme_own`) and the preview; a change of
+# the theme in effect shows in the main window too.
+
+expect theme_row_height = 32
+preferences appearance
+expect prefs_theme_selected = sepia
+expect prefs_theme_preview > 0
+expect prefs_theme_preview_row_height = 32
+
+# A segmented control: the toolbar, then the status bar again.
+select prefs:theme-control-window.bar_type Toolbar
+expect prefs_theme_own ~ window.bar_type=toolbar
+snap theme-editor-controls-toolbar
+select prefs:theme-control-window.bar_type Status bar
+expect prefs_theme_own ~ window.bar_type=status_bar
+
+# A slider: dragged, one write (one step of ⌘Z), the preview and the main
+# window at the new height.
+drag prefs:theme-slider-layout.row_height 40
+expect prefs_theme_undo = 2
+expect prefs_theme_value_layout.row_height > 32
+expect prefs_theme_preview_row_height > 32
+# Its field: a value typed, then one past the bounds, brought to 48.
+click prefs:theme-field-layout.row_height
+key cmd-right
+key shift-cmd-left
+type 40
+key ret
+expect prefs_theme_own ~ layout.row_height=40
+expect prefs_theme_preview_row_height = 40
+expect theme_row_height = 40
+click prefs:theme-field-layout.row_height
+key cmd-right
+key shift-cmd-left
+type 200
+key ret
+expect prefs_theme_own ~ layout.row_height=48
+key cmd-z
+expect prefs_theme_own ~ layout.row_height=40
+
+# An integer or 0: "Text height" writes 0, off takes back the value before.
+click prefs:theme-search
+type menu row
+expect prefs_theme_rows ~ layout.menu_row_height
+click prefs:theme-zero-layout.menu_row_height right
+expect prefs_theme_own ~ layout.menu_row_height=0
+click prefs:theme-zero-layout.menu_row_height right
+expect prefs_theme_own !~ layout.menu_row_height=0
+expect prefs_theme_own ~ layout.menu_row_height=
+
+# A percentage: 112 typed is 1.12, shown as 112 %.
+click prefs:theme-search
+key cmd-right
+key shift-cmd-left
+type size of the mails
+click prefs:theme-field-fonts.reading_scale
+key cmd-right
+key shift-cmd-left
+type 112
+key ret
+expect prefs_theme_own ~ fonts.reading_scale=112 %
+
+# A font, from its list, found by a search.
+click prefs:theme-search
+key cmd-right
+key shift-cmd-left
+type interface font
+click prefs:theme-font-fonts.interface
+click prefs:theme-font-search
+type mono
+click prefs:theme-font-row-system-mono
+expect prefs_theme_own ~ fonts.interface=system-mono
+snap theme-editor-controls-font
+
+# A color in its three forms: light and dark, a color of macOS from the
+# swatches, one color typed in the hexadecimal field (without its #,
+# which starts a comment here).
+click prefs:theme-search
+key cmd-right
+key shift-cmd-left
+type accent color
+expect prefs_theme_rows ~ colors.accent
+select prefs:theme-form-colors.accent Light and dark
+expect prefs_theme_value_colors.accent ~ /
+click prefs:theme-swatch-colors.accent-light
+click prefs:theme-system-red
+expect prefs_theme_own ~ colors.accent=system.red
+select prefs:theme-form-colors.accent Same color
+expect prefs_theme_value_colors.accent !~ system
+click prefs:theme-swatch-colors.accent
+click prefs:theme-hex
+key cmd-right
+key shift-cmd-left
+type 336699
+key ret
+expect prefs_theme_own ~ colors.accent=
+expect prefs_theme_value_colors.accent ~ 336699
+snap theme-editor-controls-color
+
+# Contrast: a text almost the color of the background, warned on both rows.
+click prefs:theme-search
+key cmd-right
+key shift-cmd-left
+type text
+select prefs:theme-form-colors.text Same color
+click prefs:theme-swatch-colors.text
+click prefs:theme-hex
+key cmd-right
+key shift-cmd-left
+type EEE6DA
+key ret
+expect prefs_theme_value_colors.text ~ EEE6DA
+expect prefs_theme_warnings ~ colors.text
+appearance light
+snap theme-editor-controls-contrast
+appearance dark
+snap theme-editor-controls-contrast-dark
+appearance light
+
+# The blocks of the bar, drawn as the bar on one line under the label:
+# the first chosen shows its ×, which removes it; added back at the end,
+# then moved one place to the left with ⌘←. (A drag cannot be played: the
+# slot a drop lands in is tested in ThemeEditorTests, aDropLandsInASlot.)
+click prefs:theme-search
+key cmd-right
+key shift-cmd-left
+type blocks of the bar
+expect prefs_theme_value_window.blocks ~ account
+snap theme-editor-controls-blocks
+appearance dark
+snap theme-editor-controls-blocks-dark
+appearance light
+click prefs:theme-block-0
+click prefs:theme-block-remove-0
+expect prefs_theme_own ~ window.blocks=
+expect prefs_theme_value_window.blocks !~ account
+click prefs:theme-block-add-account
+expect prefs_theme_value_window.blocks ~ help account
+click prefs:theme-block-0
+key cmd-right
+expect prefs_theme_undo > 10
+
+# The controls of the title line: the flag unchecked, hidden.
+click prefs:theme-search
+key cmd-right
+key shift-cmd-left
+type title line
+expect prefs_theme_value_reader.title_actions ~ flag
+click prefs:theme-title-action-flag
+expect prefs_theme_value_reader.title_actions !~ flag
+snap theme-editor-controls-title

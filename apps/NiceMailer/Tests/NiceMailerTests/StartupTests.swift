@@ -53,6 +53,47 @@ struct StartupTests {
         #expect(model.startupTimings?.rows == 0)
     }
 
+    /// A first account added to an app launched without any: its Inbox is
+    /// chosen and listed as soon as the core says the account changed,
+    /// without waiting for its mail (the folder column and the list stayed
+    /// empty while the status bar said the mail was coming in). Then by
+    /// `FolderChanged` alone, as the synchronization sends it.
+    @Test(arguments: ["AccountChanged", "FolderChanged"])
+    func theFirstAccountsInboxIsListedWhenItAppears(event: String) async {
+        let core = FakeCore { method, params in
+            method == "list_folders" ? ["items": [], "as_of": Fixture.position] : Fixture.answer(method, params)
+        }
+        let model = AppModel()
+        await model.attach(core)
+        #expect(await eventually { model.startupPhase == .ready })
+        #expect(model.selectedFolderId == nil)
+        #expect(model.threads.isEmpty)
+
+        // The account is added: the core now has its folders.
+        core.handler = Fixture.answer
+        let params: [String: JSONValue] = event == "AccountChanged" ? ["account_id": .int(1)] : ["folder_id": .int(1)]
+        model.handle(CoreClient.Event(method: event, epoch: "e_test", seq: 1, params: params))
+        #expect(await eventually { model.selectedFolderId == 1 })
+        #expect(await eventually { model.threads.count == 8 })
+        // One list request for the Inbox chosen, not a second one from the
+        // same refresh.
+        #expect(core.calls("list_threads").count == 1)
+    }
+
+    /// A folder chosen by the user is never replaced by the Inbox when the
+    /// folders are read again.
+    @Test func aChosenFolderStaysWhenAnAccountChanges() async {
+        let core = FakeCore(handler: Fixture.answer)
+        let model = AppModel()
+        await model.attach(core)
+        #expect(await eventually { model.threads.count == 8 })
+        model.selectedFolderId = 3
+        model.handle(CoreClient.Event(method: "AccountChanged", epoch: "e_test", seq: 1, params: ["account_id": .int(1)]))
+        #expect(await eventually { core.calls("list_folders").count >= 2 })
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(model.selectedFolderId == 3)
+    }
+
     /// The settings and the state of the AI, slow to come, do not hold the
     /// first list back: they are asked at the same time. Checked by order,
     /// not by a duration, which a busy machine would make fail: the list is

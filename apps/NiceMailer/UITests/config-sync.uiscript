@@ -1,0 +1,117 @@
+# The settings shared between Macs (docs/config-sync.md): a mailbox that
+# shares them already, added with the sharing on and locked and the name this
+# Mac goes by; its page with the other Macs, one refused, another's changes
+# undone after a confirmation, the sharing turned off; a Mac never seen
+# before said in the status bar, a click opening its account; the History
+# filtered on the other Macs. The creation methods and the shared settings
+# of the account added are answered by `UIScriptSetupCore` (`…@shared.test`:
+# alice and bob share the mailbox).
+
+preferences
+click prefs:plus
+click prefs:email
+type pierre@shared.test
+click prefs:password
+type secret
+click prefs:add
+expect setup_sections = server
+# The mailbox shares its settings already: on, and not changeable.
+expect setup_share = true
+expect setup_share_locked = true
+expect setup_shared_authors = alice,bob
+click prefs:setup-share right
+expect setup_share = true
+# A name is needed: said at its field, nothing added.
+# The name proposed is the macOS user's; a scenario's is fixed.
+expect setup_share_author = mac-de-test
+click prefs:setup-share-author
+key cmd-right
+key del
+key del
+key del
+key del
+key del
+key del
+key del
+key del
+key del
+key del
+key del
+expect setup_share_author =
+click prefs:add
+expect setup_error ~ the other Macs will see
+expect setup_calls !~ add_account
+expect prefs_focus = prefs-setup-share-author
+type Pierre au bureau
+expect setup_share_author = Pierre au bureau
+snap config-sync-add
+click prefs:add
+expect setup_added ~ with the settings other Macs share
+expect setup_calls ~ config_sync=true config_sync_author=Pierre au bureau
+expect prefs_accounts ~ shared
+
+# Its page: the name, where the sharing stands, and the other Macs.
+click prefs:account-shared
+expect prefs_selection = shared
+expect share_account = shared
+expect share_on = true
+expect share_author = Pierre au bureau
+expect share_state = Up to date.
+expect share_authors = alice,bob
+snap config-sync-account
+# bob refused: what it changed stays, its next changes are ignored.
+click prefs:author-refuse-bob
+expect setup_calls ~ set_sync_author_refused account=shared author=bob refused=true
+expect share_authors = alice,bob:refused
+expect share_saved ~ bob are refused from now on
+# alice's changes undone: asked first, nothing sent when cancelled.
+click prefs:author-revert-alice
+expect share_confirming = alice
+snap config-sync-revert
+click prefs:revert-cancel
+expect share_confirming =
+expect setup_calls !~ revert_sync_author
+click prefs:author-revert-alice
+click prefs:revert-confirm
+expect setup_calls ~ revert_sync_author account=shared author=alice
+expect share_saved ~ Changes of alice undone: 3
+# bob accepted again.
+click prefs:author-refuse-bob
+expect setup_calls ~ set_sync_author_refused account=shared author=bob refused=false
+expect share_authors = alice,bob
+# Turned off: no name sent, the other Macs no longer listed.
+click prefs:share right
+expect share_on = false
+click prefs:share-save
+expect setup_calls ~ update_account account=shared config_sync=false
+expect share_saved ~ no longer shares
+expect share_authors =
+preferences close
+
+# A Mac never seen before writes to the settings of "perso" (the core of a
+# scenario has no mail server: the event as the core sends it). A first
+# event sets the position of the events, as at the start of a session.
+event AccountChanged {"account_id": 1}
+expect sync_author_alert =
+event ConfigSyncNewAuthor {"account_id": 1, "author": "carla"}
+expect sync_author_alert ~ carla now shares the settings of alex@moreau-conseil.fr
+snap config-sync-alert
+# A click opens the account; its page clears the alert.
+click status:account-alert
+expect prefs_selection = perso
+expect sync_author_alert =
+preferences close
+
+# The History filtered on the other Macs: `f` then `o`.
+key ;
+key h
+expect screen = history
+key f
+key o
+expect history_source = other_macs
+expect history_author =
+expect history_source_chip = Another Mac
+snap config-sync-history
+key f
+key -
+expect history_source = everyone

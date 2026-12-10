@@ -1,0 +1,14 @@
+# A clean.toml changed by hand, from before the built-in themes became
+# read only (specifications/themes.md, section 12.11): at start, the core
+# turns it into a theme of the user, "Clean (perso)", in effect in its
+# place, and the app says so once.
+
+expect flash ~ Clean (perso)
+expect theme_row_height = 36
+preferences appearance
+expect prefs_theme_names ~ Clean (perso)
+expect prefs_theme_selected ~ perso
+expect prefs_theme_current ~ perso
+expect prefs_theme_parent = clean
+expect prefs_theme_own ~ layout.row_height=36
+snap theme-editor-migration

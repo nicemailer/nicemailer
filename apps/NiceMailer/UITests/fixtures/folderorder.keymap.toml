@@ -1,0 +1,6 @@
+# Keys of folderorder.uiscript: Todo on f, in `;`, `m` and Quarantine alike
+# (docs/keymap.md, "Folder keys").
+version = 1
+
+[menu.goto]
+f = "goto.todo"

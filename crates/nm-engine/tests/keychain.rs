@@ -27,7 +27,7 @@ fn security(args: &[&str]) {
 }
 
 fn credential(host: &str, password: &str) -> Credential {
-    Credential { binding: Binding { host: host.into(), username: "me@example.com".into() }, secret: SecretString::new(password) }
+    Credential { binding: Binding::new(host, "me@example.com"), secret: SecretString::new(password) }
 }
 
 fn keychain(path: &Path) -> Keychain {
@@ -161,4 +161,47 @@ fn an_ai_key_is_saved_per_provider_with_its_hint() {
 fn a_short_key_shows_no_hint() {
     assert_eq!(nm_engine::secrets::ai_key_hint_of("short-key"), "");
     assert_eq!(nm_engine::secrets::ai_key_hint_of("sk-éxample-0000-ü1b2"), "ü1b2", "characters, not bytes");
+}
+
+#[test]
+fn oauth_and_password_items_are_strictly_separated_and_ca_file_is_bound() {
+    use nm_engine::secrets::{OauthCredential, SecretKind};
+
+    let (_dir, path) = throwaway();
+    let kc = keychain(&path);
+
+    // Custom `ca_file` round-trips in the binding attributes and secret read.
+    let mut c = credential("imap.example.com", "pw-1");
+    c.binding.ca_file = Some("/tmp/corp-ca.pem".into());
+    kc.set_imap("perso", &c).unwrap();
+    let b = kc.imap_binding("perso").unwrap().unwrap();
+    assert_eq!(b.ca_file.as_deref(), Some("/tmp/corp-ca.pem"));
+    assert_eq!(b.kind, Some(SecretKind::Password));
+    // A password item is never read back as an OAuth2 credential.
+    assert!(kc.oauth("perso").unwrap().is_none());
+
+    // Saving an OAuth2 credential atomically updates the item in place and
+    // marks it as OAuth2 so `kc.imap` refuses to hand back the refresh JSON.
+    let oc = OauthCredential {
+        binding: Binding::new("outlook.office365.com", "me@outlook.com"),
+        refresh_token: SecretString::new("RT-top-secret"),
+        provider: "microsoft".into(),
+        client_id: "cid".into(),
+        tenant: Some("tid".into()),
+        user_id: Some("uid".into()),
+        email: "me@outlook.com".into(),
+    };
+    kc.set_oauth("perso", &oc).unwrap();
+    let b2 = kc.imap_binding("perso").unwrap().unwrap();
+    assert_eq!(b2.kind, Some(SecretKind::Oauth2));
+    assert_eq!(b2.ca_file, None);
+    assert!(kc.imap("perso").unwrap().is_none(), "OAuth2 JSON must never leak via imap()");
+    let got = kc.oauth("perso").unwrap().unwrap();
+    assert_eq!(got.refresh_token.expose(), "RT-top-secret");
+
+    // Rotating the OAuth2 refresh token updates in place cleanly.
+    let mut oc2 = oc;
+    oc2.refresh_token = SecretString::new("RT-rotated");
+    kc.set_oauth("perso", &oc2).unwrap();
+    assert_eq!(kc.oauth("perso").unwrap().unwrap().refresh_token.expose(), "RT-rotated");
 }

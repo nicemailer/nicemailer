@@ -17,7 +17,6 @@ pub enum Context {
     Everywhere,
     Normal,
     Mail,
-    Quarantine,
     Screen,
     Contacts,
     Tags,
@@ -35,11 +34,10 @@ pub enum Context {
 
 impl Context {
     /// Every context, in the order of the file of defaults.
-    pub const ALL: [Context; 17] = [
+    pub const ALL: [Context; 16] = [
         Context::Everywhere,
         Context::Normal,
         Context::Mail,
-        Context::Quarantine,
         Context::Screen,
         Context::Contacts,
         Context::Tags,
@@ -61,7 +59,6 @@ impl Context {
             Context::Everywhere => "everywhere",
             Context::Normal => "normal",
             Context::Mail => "mail",
-            Context::Quarantine => "quarantine",
             Context::Screen => "screen",
             Context::Contacts => "contacts",
             Context::Tags => "tags",
@@ -89,7 +86,6 @@ impl Context {
             Everywhere => None,
             Normal | MenuNavigation | LineEdit | Choice | AiPanel | Compose => Some(Everywhere),
             Mail | Screen => Some(Normal),
-            Quarantine => Some(Mail),
             Contacts | Tags | Groups | History | Files => Some(Screen),
             Picker | ContactFilter => Some(LineEdit),
         }
@@ -117,7 +113,7 @@ pub struct Action {
     /// Its name in the file, e.g. `mail.archive`.
     pub id: &'static str,
     /// The highest context it can be bound in: it can be bound there and
-    /// in every descendant (`move.inbox`, of `mail`, also in `quarantine`),
+    /// in every descendant (`goto.inbox`, of `normal`, also in `mail`),
     /// nowhere else (`compose.send` makes no sense in `contacts`).
     pub scope: Context,
 }
@@ -148,14 +144,25 @@ pub fn menu_name(id: &str) -> Option<&str> {
 /// the openers of the menus.
 const NAVIGATION: [&str; 4] = ["next", "previous", "choose", "choose_alt"];
 
+/// Whether `name` is one of the reserved `menu.<name>` navigation actions
+/// (`next`, `previous`, `choose`, `choose_alt`), which must never be used as
+/// a user menu name.
+pub fn is_navigation_action(name: &str) -> bool {
+    NAVIGATION.contains(&name)
+}
+
 /// The menus the app provides (`raccourcis.md`, section 7). A table
 /// `[menu.<name>]` with another name creates a menu of the user.
 pub const BUILTIN_MENUS: [&str; 4] = ["move", "goto", "save", "view"];
 
 /// Whether `name` can name a menu of the user: `[a-z0-9_]`, 1 to 32
-/// characters, so it reads as a word in the status bar and in the help.
+/// characters, and not one of the reserved menu-navigation actions
+/// (`next`, `previous`, `choose`, `choose_alt`), so it reads as a word in
+/// the status bar and cannot collide with `menu_navigation`.
 pub fn valid_menu_name(name: &str) -> bool {
-    (1..=32).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    (1..=32).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && !NAVIGATION.contains(&name)
 }
 
 /// Shorthand for the table below.
@@ -216,7 +223,8 @@ pub const ACTIONS: &[Action] = &[
     a("reader.toggle_all", Mail),
     a("reader.skip_quoted", Mail),
     a("picker.links", Mail),
-    a("sender.card_or_copy", Mail),
+    a("sender.card", Mail),
+    a("sender.copy", Mail),
     a("sender.mails", Mail),
     a("mail.archive", Mail),
     a("menu.move", Mail),
@@ -279,6 +287,7 @@ pub const ACTIONS: &[Action] = &[
     a("view.toggle_html", Mail),
     a("view.toggle_remote_images", Mail),
     a("view.reset_columns_width", Mail),
+    a("view.toggle_key_hints", Mail),
     a("view.toggle_list_layout", Mail),
     a("view.choose_theme", Mail),
     // screens
@@ -357,6 +366,7 @@ pub const ACTIONS: &[Action] = &[
     a("compose.toggle_plain", Compose),
     a("compose.attach", Compose),
     a("compose.from", Compose),
+    a("compose.filing", Compose),
     a("compose.bcc", Compose),
     a("compose.next_field", Compose),
     a("compose.previous_field", Compose),
@@ -392,7 +402,10 @@ mod tests {
         for c in Context::ALL {
             assert!(c.within(Context::Everywhere), "{c:?}");
         }
-        assert!(Context::Quarantine.within(Context::Normal));
+        assert!(Context::Mail.within(Context::Normal));
+        // `[quarantine]` is no longer a context: its keys are those of the
+        // menu `;` (`docs/keymap.md`, "Folder keys").
+        assert_eq!(Context::from_name("quarantine"), None);
         assert!(Context::Tags.within(Context::Screen));
         assert!(!Context::Screen.within(Context::Mail));
         assert!(!Context::Compose.within(Context::Normal));

@@ -14,7 +14,10 @@ key shift-cmd-a
 expect compose_attachments = devis.pdf,notes été.txt
 expect flash ~ Attached notes été.txt
 snap attachments
-# The line of files is a field: ⇧Tab from the text reaches it.
+# The line of files is a field: ⇧Tab from the text reaches it, after
+# the line "Filing".
+key shift-tab
+expect compose_focus = filing
 key shift-tab
 expect compose_focus = attachments
 key right

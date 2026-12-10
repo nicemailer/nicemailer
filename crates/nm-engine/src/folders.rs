@@ -82,7 +82,9 @@ pub fn propose_roles(entries: &[ListEntry], personal: Option<&Namespace>) -> Vec
         if out[i].is_some() || !e.selectable() {
             continue;
         }
-        if let Some(role) = e.special_use().and_then(role_of_use)
+        // Inspect every special-use attribute, not only the first: a folder
+        // carrying both `\All` and `\Archive` still maps to `"archive"`.
+        if let Some(role) = e.attributes.iter().filter_map(|a| SpecialUse::from_attribute(a)).find_map(role_of_use)
             && !taken(&out, role)
         {
             out[i] = Some((role, RoleFrom::SpecialUse));
@@ -96,7 +98,7 @@ pub fn propose_roles(entries: &[ListEntry], personal: Option<&Namespace>) -> Vec
         // leaves both loops at once.
         'found: for name in *names {
             for (i, e) in entries.iter().enumerate() {
-                if out[i].is_none() && e.selectable() && top_level_name(e, personal).is_some_and(|n| n.to_lowercase() == *name) {
+                if out[i].is_none() && e.selectable() && top_level_name(e, personal).is_some_and(|n| normalize_name(n) == *name) {
                     out[i] = Some((role, RoleFrom::Name));
                     break 'found;
                 }
@@ -106,17 +108,57 @@ pub fn propose_roles(entries: &[ListEntry], personal: Option<&Namespace>) -> Vec
     out
 }
 
+/// Lowercases a folder name and folds common NFD decomposed French accents
+/// (such as `e\u{0301}` → `é`) so servers/macOS returning NFD folder names
+/// still match `NAMES`.
+fn normalize_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        if matches!(chars.peek(), Some('\u{0301}' | '\u{0300}' | '\u{0302}')) {
+            let accent = chars.next().unwrap();
+            let composed = match (c.to_ascii_lowercase(), accent) {
+                ('e', '\u{0301}') => Some('é'),
+                ('e', '\u{0300}') => Some('è'),
+                ('e', '\u{0302}') => Some('ê'),
+                ('a', '\u{0300}') => Some('à'),
+                ('a', '\u{0302}') => Some('â'),
+                ('u', '\u{0300}') => Some('ù'),
+                _ => None,
+            };
+            if let Some(ch) = composed {
+                out.push(ch);
+            } else {
+                for lc in c.to_lowercase() {
+                    out.push(lc);
+                }
+                out.push(accent);
+            }
+        } else {
+            for lc in c.to_lowercase() {
+                out.push(lc);
+            }
+        }
+    }
+    out
+}
+
 /// The name of a folder at the top of the personal namespace, without the
 /// prefix; `None` for a folder deeper in the hierarchy. `INBOX/Sent` also
-/// counts as top level: some servers put every folder under INBOX without
-/// saying so in NAMESPACE.
+/// counts as top level when no personal namespace prefix already stripped it:
+/// some servers put every folder under INBOX without saying so in NAMESPACE.
 fn top_level_name<'a>(e: &'a ListEntry, personal: Option<&Namespace>) -> Option<&'a str> {
     let mut name = e.name.name.as_str();
-    if let Some(prefix) = personal.map(|n| n.prefix.as_str()).filter(|p| !p.is_empty()) {
-        name = name.strip_prefix(prefix).unwrap_or(name);
+    let mut stripped_prefix = false;
+    if let Some(prefix) = personal.map(|n| n.prefix.as_str()).filter(|p| !p.is_empty())
+        && let Some(rest) = name.strip_prefix(prefix)
+    {
+        name = rest;
+        stripped_prefix = true;
     }
     let Some(d) = e.delimiter else { return Some(name) };
-    if let Some((first, rest)) = name.split_once(d)
+    if !stripped_prefix
+        && let Some((first, rest)) = name.split_once(d)
         && first.eq_ignore_ascii_case("INBOX")
     {
         name = rest;
@@ -199,5 +241,18 @@ mod tests {
     fn folders_that_cannot_hold_mail_get_no_role() {
         let e = [entry("Sent", &["\\Noselect"]), entry("Trash", &["\\NonExistent", "\\Trash"])];
         assert_eq!(roles(&e, None), vec![None, None]);
+    }
+
+    #[test]
+    fn all_plus_archive_and_nfd_french_names_and_single_inbox_strip() {
+        let ns = Namespace { prefix: "INBOX/".into(), delimiter: Some('/') };
+        let e = [
+            entry("All & Archive", &["\\All", "\\Archive"]),
+            entry("Envoye\u{0301}s", &[]),
+            // With prefix `INBOX/`, `INBOX/INBOX/Drafts` is nested and must not
+            // be double-stripped to top-level `Drafts`.
+            entry("INBOX/INBOX/Drafts", &[]),
+        ];
+        assert_eq!(roles(&e, Some(&ns)), vec![Some("archive"), Some("sent"), None]);
     }
 }

@@ -51,7 +51,10 @@ struct RefreshPacingTests {
             seq += 1
             try? await Task.sleep(for: .milliseconds(20))
         }
-        _ = await eventually { model.refreshCount > before }
+        // Waited for rather than counted at once: a test beside this one
+        // that holds the main actor (a drawing of the theme preview) delays
+        // the second reload, which still comes once the events stopped.
+        _ = await eventually { model.refreshCount - before >= 2 }
         let reloads = model.refreshCount - before
         #expect(reloads >= 2, "\(reloads) reloads")
         #expect(reloads <= 4, "\(reloads) reloads for \(seq) events")

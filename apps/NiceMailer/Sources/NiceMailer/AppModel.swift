@@ -43,6 +43,10 @@ final class AppModel {
         case connecting
         /// No core answered: launchd is starting it (`openSocket`).
         case startingCore
+        /// The core still running was the one of the version before an
+        /// update: launchd restarts it from the new bundle
+        /// (`restartCore`).
+        case restartingCore
         /// Connected: the folders and the first list are loading.
         case loading
         /// The first list is shown.
@@ -54,6 +58,7 @@ final class AppModel {
             switch self {
             case .connecting: L("Connecting to the core…")
             case .startingCore: L("Starting the core…")
+            case .restartingCore: L("Restarting the core on the new version…")
             case .loading: L("Loading the mail…")
             case .ready: nil
             }
@@ -195,6 +200,9 @@ final class AppModel {
     /// in `config.toml`, English by default. Observed: a new name in the
     /// file redraws the sidebar, the status bar and the menus at once.
     var folderNames: FolderNames = .english
+    /// The order of the folders and of the screens (`[folder_order]`,
+    /// `configuration.md`, "Folder order").
+    var folderOrder: FolderOrder = .standard
 
     /// The synchronizations in progress, by account and stage, from the
     /// core's `SyncProgress` (`AppModel+Sync.swift`): what the status bar
@@ -269,6 +277,22 @@ final class AppModel {
     private(set) var aiSettingsRevision = 0
     /// The tab the Preferences show.
     var preferencesTab: PreferencesTab = .accounts
+    /// The theme the Appearance tab selects when it opens, or at once when
+    /// it is open: "Edit Themes…" of the picker `v` `t` asks for the theme
+    /// in effect (`themes.md`, section 12.1).
+    var appearanceRequest: String?
+    /// Goes up at each `ThemesChanged` (`themes.md`, section 12.10): the
+    /// Appearance tab reads the list again, and the theme it shows when
+    /// it is among `themesChangedNames`.
+    private(set) var themesRevision = 0
+    @ObservationIgnored private(set) var themesChangedNames: [String] = []
+    /// Opens the window of the `Settings` scene: SwiftUI gives the action
+    /// to views only (`openSettings`), so the main window hands it here
+    /// for the keys and pickers (`StatusBarView`).
+    @ObservationIgnored var openSettingsAction: (() -> Void)?
+    /// The notices of `theme_get` already said: each is said once
+    /// (`themes.md`, section 12.11).
+    @ObservationIgnored var themeNoticesSaid: Set<String> = []
     /// The accounts that cannot connect, said in the top bar of the window
     /// (`AppModel+Accounts.swift`).
     var accountAlerts: [AccountAlert] = []
@@ -282,6 +306,15 @@ final class AppModel {
     /// they are open: the one of the alert clicked in the top bar. The pane
     /// sets it back to `nil` once done.
     var preferencesAccountRequest: String?
+    /// The accounts that share their settings with other Macs, as
+    /// `config_sync_status` last gave them (`AppModel+ConfigSync.swift`).
+    var configSyncAccounts: [AccountConfigSync] = []
+    /// Monotonic counter guarding `loadConfigSync()` against out-of-order
+    /// responses when several events overlap.
+    @ObservationIgnored var configSyncGeneration = 0
+    /// Other Macs never seen before on an account, said in the status bar
+    /// until the user opens the account's settings.
+    var syncAuthorAlerts: [SyncAuthorAlert] = []
 
     /// The reply being written (`AppModel+Compose.swift`); nil when the
     /// reader shows the mail.
@@ -813,10 +846,21 @@ final class AppModel {
     /// (`newer_schema`, `migration_failed`): "Try Again" restarts the core
     /// after a failed migration (`retry`), and the screen offers its log.
     private(set) var lastMaintenance: CoreMaintenance?
-    /// The core was restarted once because its version was not the app's
-    /// (`coreNeedsRestart`): never twice in a launch, so that an app run
-    /// against another core (development) does not restart it in a loop.
-    @ObservationIgnored private var restartedCoreForVersion = false
+    /// The core was restarted once because it was the one of the version
+    /// before an update: of another version than the app
+    /// (`coreNeedsRestart`), or running a program replaced on disk
+    /// (`refusedCoreNeedsRestart`). Never twice in a launch, so that an app
+    /// run against another core (development) does not restart it in a
+    /// loop.
+    @ObservationIgnored private var restartedCore = false
+    /// When the app last asked launchd to restart the core: until the old
+    /// core has left, a connection may still reach it, and is refused for
+    /// the same reason; `openSocket` waits for the new one meanwhile.
+    @ObservationIgnored private var coreRestartedAt: Date?
+    /// The connection was refused because the core running is the one of
+    /// the version that was replaced, and the restart did not help (or
+    /// could not be made): "Try Again" restarts it (`retry`).
+    private(set) var refusedReplacedCore = false
     /// An update left over by an earlier launch was cancelled once
     /// (`connect`).
     @ObservationIgnored private var cancelledStaleUpdate = false
@@ -853,14 +897,13 @@ final class AppModel {
             // core that did not (an update installed by hand, an app copied
             // over the old one).
             if Self.coreNeedsRestart(coreVersion: hello.coreVersion, appVersion: Self.appVersion,
-                                     agent: agentState, alreadyRestarted: restartedCoreForVersion) {
-                restartedCoreForVersion = true
+                                     agent: agentState, alreadyRestarted: restartedCore) {
                 CoreAgent.log.notice("core \(hello.coreVersion, privacy: .public) is not the app's \(Self.appVersion ?? "?", privacy: .public): restarted")
                 c.disconnect()
-                CoreAgent.kickstart(restart: true)
-                await connect()
+                await restartCore()
                 return
             }
+            refusedReplacedCore = false
             // Subscribe *before* loading data (`evenements.md`, section 7):
             // a change happening during the loading will then be announced by
             // an event, instead of being silently missed.
@@ -871,6 +914,11 @@ final class AppModel {
             // connection lives, while this function goes on.
             Task { await listen(c) }
             await startSession()
+        } catch CoreClient.ConnectionError.notOurCore(let socket, let refusal) {
+            // Swift note: a `catch` followed by a pattern catches only the
+            // errors that match it, and binds their values; the plain
+            // `catch` below takes the others.
+            await handleRefusedCore(socket: socket, refusal: refusal)
         } catch {
             // Inside `catch`, the error is implicitly named `error`. A core
             // in maintenance says why (`CoreMaintenance`): waited for, or
@@ -905,17 +953,74 @@ final class AppModel {
         guard UIScript.isActive else { return }
         status = s
         lastMaintenance = nil
+        refusedReplacedCore = false
     }
 
     /// "Try Again" of the screen without a core. After a failed migration,
     /// the core stays in maintenance until it is restarted: restarted, it
     /// tries the migration again. Only on this button: the app never tries
     /// a migration again by itself (`mise-a-jour.md`, section 4).
+    ///
+    /// The same for a core refused because it runs the program of a version
+    /// that was replaced (`handleRefusedCore`): restarted, it runs the new
+    /// one.
     func retry() async {
-        if lastMaintenance?.reason == .migrationFailed, agentState == .enabled {
+        if lastMaintenance?.reason == .migrationFailed || refusedReplacedCore, agentState == .enabled {
+            coreRestartedAt = Date()
             CoreAgent.kickstart(restart: true)
         }
         await connect()
+    }
+
+    /// The program on the socket failed the check of its signature
+    /// (`CoreSignature`). When it is our own core still running the
+    /// program of the version that was replaced by hand (the user quit the
+    /// app, dragged the new one into Applications and opened it: the core
+    /// kept running, and the file it was started from is now the new
+    /// core), the core is restarted once, from the new bundle, and the
+    /// mailbox upgraded if it must be, with no question: the user has
+    /// nothing to decide (`mise-a-jour.md`, section 3, step 4). Otherwise
+    /// the error is shown.
+    ///
+    /// `agent` and `restart` are parameters for the tests and the UI
+    /// scenarios, which never restart a core.
+    func handleRefusedCore(socket: String, refusal: CoreSignature.Refusal,
+                           agent: CoreAgent.State? = nil, restart: (() async -> Void)? = nil) async {
+        if Self.refusedCoreNeedsRestart(programReplaced: refusal.programReplaced, agent: agent ?? agentState,
+                                        alreadyRestarted: restartedCore) {
+            CoreAgent.log.notice("core refused, its program was replaced (\(refusal.why, privacy: .public)): restarted")
+            if let restart {
+                restartedCore = true
+                if startupPhase != .ready { startupPhase = .restartingCore }
+                await restart()
+            } else {
+                await restartCore()
+            }
+            return
+        }
+        refusedReplacedCore = refusal.programReplaced
+        status = .failed(CoreClient.ConnectionError.notOurCore(socket: socket, refusal: refusal).localizedDescription)
+    }
+
+    /// Restarts the core from the bundle of this app (`launchctl kickstart
+    /// -k`: launchd stops the running core, which closes cleanly on
+    /// SIGTERM, then starts the program of the bundle), and connects
+    /// again. Once a launch (`restartedCore`).
+    private func restartCore() async {
+        restartedCore = true
+        if startupPhase != .ready { startupPhase = .restartingCore }
+        coreRestartedAt = Date()
+        CoreAgent.kickstart(restart: true)
+        await connect()
+    }
+
+    /// Whether a core refused by the check of its signature must be
+    /// restarted: only when its program was replaced on disk
+    /// (`CoreSignature.programReplaced`), only the agent's core, which the
+    /// app can restart, and once a launch. A pure function, tested.
+    nonisolated static func refusedCoreNeedsRestart(programReplaced: Bool, agent: CoreAgent.State,
+                                                    alreadyRestarted: Bool) -> Bool {
+        programReplaced && agent == .enabled && !alreadyRestarted
     }
 
     /// While the core is in a maintenance that ends by itself (an update,
@@ -1032,10 +1137,37 @@ final class AppModel {
         if changed, let missing = [view.fonts.interface, view.fonts.reading].first(where: { !Fonts.isAvailable($0) }) {
             flash = L("Font “%@” not installed: using the system font", missing)
         }
+        // A file of a built-in theme turned into a theme of the user at
+        // start (`themes.md`, section 12.11): said once.
+        let notices = view.notices ?? []
+        if let notice = notices.first(where: { !themeNoticesSaid.contains($0) }) {
+            themeNoticesSaid.formUnion(notices)
+            flash = notice
+        }
+    }
+
+    /// "Edit Themes…" (the last row of `v` `t`): the Preferences on the
+    /// Appearance tab, the theme in effect selected (`themes.md`, section
+    /// 12.1). UI script mode opens its own window, off screen.
+    func openAppearance() {
+        appearanceRequest = theme.current.name
+        preferencesTab = .appearance
+        if UIScript.isActive {
+            UIScript.openPreferences()
+        } else {
+            openSettingsAction?()
+        }
     }
 
     func loadKeymap() async {
         guard let client, let view: KeymapView = try? await client.call("keymap_get", [:]) else { return }
+        applyKeymap(view)
+    }
+
+    /// Takes the keys of a `KeymapView`: from `keymap_get`, or the answer
+    /// of a change of Settings > Shortcuts (`keymap_set`), so the main
+    /// window has the new keys without waiting for `KeymapChanged`.
+    func applyKeymap(_ view: KeymapView) {
         let new = Keymap(contexts: view.contexts, menus: view.menus)
         if new != keymap { keymap = new }
         keymapProblem = view.error
@@ -1066,6 +1198,8 @@ final class AppModel {
             // view that shows a folder, even with the same names.
             let names = FolderNames(byRole: status.folderNames ?? [:])
             if names != folderNames { folderNames = names }
+            let order = status.folderOrder ?? .standard
+            if order != folderOrder { folderOrder = order }
         }
         // The lists of the formatted mode and the mode a draft starts in
         // (`edition.md`, section 5): an older core without them leaves the
@@ -1100,6 +1234,17 @@ final class AppModel {
         while true {
             do {
                 return try CoreClient()
+            } catch CoreClient.ConnectionError.notOurCore(let socket, let refusal) {
+                // A core refused by its signature is not started again:
+                // it runs. Just after a restart, though, the old core may
+                // not have left yet, and answers refused for the same
+                // reason: the new one is waited for, without starting
+                // anything (the restart is under way).
+                let restarting = coreRestartedAt.map { Date().timeIntervalSince($0) < 8 } ?? false
+                guard refusal.programReplaced, restarting, Date() < deadline else {
+                    throw CoreClient.ConnectionError.notOurCore(socket: socket, refusal: refusal)
+                }
+                try? await Task.sleep(for: .milliseconds(100))
             } catch {
                 guard agentState == .enabled, Date() < deadline else {
                     CoreAgent.log.error("no core: \(error.localizedDescription, privacy: .public)")
@@ -1241,6 +1386,9 @@ final class AppModel {
         virtual = .everything
         selectedFolderId = nil
         lastEvent = nil
+        syncAuthorAlerts = []
+        configSyncAccounts = []
+        configSyncGeneration += 1
         if CoreAgent.register() == .enabled {
             CoreAgent.kickstart(restart: true)
             await connect()
@@ -1291,6 +1439,7 @@ final class AppModel {
                 await loadKeymap()
                 await loadTheme()
                 await loadAccountAlerts()
+                await loadConfigSync()
             }
             return
         }
@@ -1309,6 +1458,7 @@ final class AppModel {
             accountsRevision += 1
             Task { await loadUISettings() }
             Task { await loadAccountAlerts() }
+            Task { await loadConfigSync() }
             return
         case "KeymapChanged":
             Task { await loadKeymap() }
@@ -1318,6 +1468,10 @@ final class AppModel {
             return
         case "ThemeChanged":
             Task { await loadTheme() }
+            return
+        case "ThemesChanged":
+            themesChangedNames = e.params["names"]?.strings ?? []
+            themesRevision += 1
             return
         case "ConfigError" where e.params["file"]?.string?.hasPrefix("themes/") == true:
             // The theme stays the one in effect; `theme_get` says whether
@@ -1354,7 +1508,24 @@ final class AppModel {
                 accountErrorEvent(e.params)
             } else {
                 Task { await loadAccountAlerts() }
+                // Turned on or off with the account (`update_account`).
+                Task { await loadConfigSync() }
+                // An account added has its folders already (`add_account`
+                // writes them), but no `FolderChanged` until its first
+                // mails come in, which may take minutes (an Inbox waiting
+                // for the archiving of its old mail): the folder column
+                // shows them now, and the Inbox of a first account is
+                // chosen at once.
+                scheduleRefresh(full: false)
             }
+            return
+        case "ConfigSyncChanged", "ConfigSyncNewAuthor":
+            // The shared settings of an account: their state, a Mac never
+            // seen before (`AppModel+ConfigSync.swift`). The page of the
+            // account reads them again with the accounts.
+            accountsRevision += 1
+            if e.method == "ConfigSyncNewAuthor" { syncAuthorEvent(e.params) }
+            Task { await loadConfigSync() }
             return
         case "DraftSent", "SendFailed", "SendPartial":
             draftEvent(e.method, e.params)
@@ -1480,12 +1651,20 @@ final class AppModel {
             dirtyFolders = []; dirtyThreads = []; refreshFull = false; unannouncedFolders = []
             // Counters are cheap to reload: always refresh the sidebar.
             await reloadFolders()
+            // The folders of a first account have just appeared (the app
+            // was launched without any): nothing was selected, so no list
+            // would ever load, and the Inbox stayed empty while the status
+            // bar said the mail was being imported. The Inbox is chosen
+            // now, as at launch; its `didSet` loads the list, so the reload
+            // below is skipped.
+            let chosen = nothingListed && !self.folders.isEmpty
+            if chosen { selectFirstList() }
             // The open thread first: the list refresh reads its new state to
             // keep it in place if it no longer matches (`keepingSelected`).
             if let open = openThread?.id, full || threads.contains(open) {
                 await loadOpenThread(markSeen: false)
             }
-            if !listedFolderIds.isEmpty, full || !folders.isDisjoint(with: listedFolderIds) {
+            if !chosen, !listedFolderIds.isEmpty, full || !folders.isDisjoint(with: listedFolderIds) {
                 // Only the conversations that changed when the core named
                 // them all (every listed folder announced), else the whole
                 // list, which is always right.
@@ -1511,18 +1690,33 @@ final class AppModel {
     /// first time).
     func reloadAll() async {
         await reloadFolders()
-        if selectedFolderId == nil && unifiedRole == nil && everything == nil {
-            if startUnified && hasSeveralAccounts {
-                selectUnified("inbox")
-            } else {
-                // Setting the selection triggers `didSet`, which loads the list.
-                selectedFolderId = folders.first { $0.role == "inbox" }?.id ?? folders.first?.id
-            }
+        if nothingListed {
+            selectFirstList()
             // No folder at all (no account yet): no list will load, and
             // the launch is over all the same; the list says "No mail".
             if listedFolderIds.isEmpty && listFilter == nil { firstListShown() }
         } else {
             await reloadThreads(keepDepth: true)
+        }
+    }
+
+    /// Nothing is chosen to be listed: no folder, no unified view, no
+    /// "Everything", no tag, group or contact list. The state of a first
+    /// launch without any account.
+    var nothingListed: Bool {
+        selectedFolderId == nil && unifiedRole == nil && everything == nil && listFilter == nil
+    }
+
+    /// Chooses the list shown when nothing is: the Inbox (the unified one
+    /// at launch when `startUnified` asks for it and there are several
+    /// accounts), else the first folder. Does nothing when there is no
+    /// folder yet. Setting the selection triggers `didSet`, which loads the
+    /// list.
+    func selectFirstList() {
+        if startUnified && hasSeveralAccounts {
+            selectUnified("inbox")
+        } else {
+            selectedFolderId = folders.first { $0.role == "inbox" }?.id ?? folders.first?.id
         }
     }
 
@@ -2256,6 +2450,7 @@ final class AppModel {
         // The accounts that cannot connect, for the top bar: an error
         // announced before this connection is in `list_accounts` only.
         async let alerts: Void = loadAccountAlerts()
+        async let sharing: Void = loadConfigSync()
         await reloadAll()
         await settings
         await keys
@@ -2263,6 +2458,7 @@ final class AppModel {
         openPendingDeepLink()
         // Waited for last: a slow answer must not hold the deep link back.
         await alerts
+        await sharing
     }
 
     /// Reloads the open thread (after a change of display preference).

@@ -105,7 +105,8 @@ pub const SYSTEM_COLORS: &[&str] = &[
     "gray",
 ];
 
-/// The fonts of the system a theme may name instead of a family.
+/// The fonts of the system a theme may name instead of a family, offered
+/// by the font menu of the editor (`theme_catalog`).
 pub const SYSTEM_FONTS: &[&str] = &["system", "system-mono", "system-serif", "system-rounded"];
 
 const fn k(table: &'static str, name: &'static str, kind: Kind, role: &'static str) -> Key {
@@ -222,10 +223,11 @@ pub const MIN_CONTRAST: f64 = 4.5;
 /// are listed.
 pub const BUILTINS: &[&str] = &["geek", "clean", "regular", "minimal"];
 
-/// The default theme (`themes.md`, "The default theme"): the one of a new
-/// install, the parent of a theme that does not say its own, and the one
-/// applied in place of a theme that cannot be. An install from before the
-/// themes keeps geek instead (`config_write::keep_geek_for_earlier_install`).
+/// The default theme (`docs/themes.md`, "The default theme"; `themes.md`,
+/// "Choix du thème"): the one of a new install, the parent of a theme that
+/// does not say its own, and the one applied in place of a theme that cannot
+/// be. An install from before the themes keeps geek instead
+/// (`config_write::keep_geek_for_earlier_install`).
 pub const DEFAULT_THEME: &str = "clean";
 
 /// Whether `name` can name a theme file: lowercase letters, digits and
@@ -235,4 +237,55 @@ pub fn valid_name(name: &str) -> bool {
         && name.len() <= 40
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !name.starts_with('-')
+}
+
+/// The displayed names of the built-in themes, in the order of
+/// [`BUILTINS`]: a theme of the user cannot take one (`themes.md`,
+/// section 12.3).
+pub const BUILTIN_DISPLAY_NAMES: &[&str] = &["Geek", "Clean", "Regular", "Minimal"];
+
+/// The displayed name of the built-in theme `name`.
+pub fn builtin_display_name(name: &str) -> Option<&'static str> {
+    BUILTINS.iter().position(|b| *b == name).map(|i| BUILTIN_DISPLAY_NAMES[i])
+}
+
+/// The catalog as `theme_catalog` sends it: the editor of the Preferences
+/// builds a control for each key from its kind (`themes.md`, section 12.6),
+/// so a key added here gets one without code in the app.
+pub fn view() -> nm_api::ThemeCatalogView {
+    let keys = KEYS
+        .iter()
+        .map(|k| {
+            let (kind, min, max, choices): (&str, Option<f64>, Option<f64>, Vec<String>) = match k.kind {
+                Kind::Choice(c) => ("choice", None, None, c.iter().map(|s| s.to_string()).collect()),
+                Kind::Bool => ("bool", None, None, Vec::new()),
+                Kind::Int(a, b) => ("int", Some(a as f64), Some(b as f64), Vec::new()),
+                Kind::IntOrZero(a, b) => ("int_or_zero", Some(a as f64), Some(b as f64), Vec::new()),
+                Kind::Float(a, b) => ("float", Some(a), Some(b), Vec::new()),
+                Kind::Color => ("color", None, None, Vec::new()),
+                Kind::Font => ("font", None, None, Vec::new()),
+                Kind::Blocks => ("blocks", None, None, Vec::new()),
+                Kind::Names(n) => ("names", None, None, n.iter().map(|s| s.to_string()).collect()),
+            };
+            nm_api::ThemeCatalogKey {
+                key: k.dotted(),
+                table: k.table.into(),
+                name: k.name.into(),
+                kind: kind.into(),
+                min,
+                max,
+                choices,
+                role: k.role.into(),
+            }
+        })
+        .collect();
+    let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+    nm_api::ThemeCatalogView {
+        keys,
+        system_colors: strings(SYSTEM_COLORS),
+        system_fonts: strings(SYSTEM_FONTS),
+        blocks: strings(BLOCKS),
+        block_gap: BLOCK_GAP.into(),
+        block_spring: BLOCK_SPRING.into(),
+    }
 }

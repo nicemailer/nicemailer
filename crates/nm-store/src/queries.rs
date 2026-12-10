@@ -167,7 +167,8 @@ impl Store {
         // (`synchronisation-configuration.md`); it is technical and hidden.
         let mut stmt = self.conn.prepare_cached(
             "SELECT f.id, f.role, f.path, f.total_count, f.unread_count,
-                    a.id, a.config_key, a.kind, a.position
+                    a.id, a.config_key, a.kind, a.position,
+                    a.kind = 'imap' AND f.role IS NOT NULL AND f.date_last_sync IS NULL
                FROM folder f JOIN account a ON a.id = f.account_id
               WHERE f.subscribed = 1 AND (f.role IS NULL OR f.role <> 'config')",
         )?;
@@ -192,6 +193,10 @@ impl Store {
                     account_id: r.get(5)?,
                     account_name: r.get(6)?,
                     account_kind: r.get(7)?,
+                    // Only the role folders of an IMAP account are
+                    // synchronized: an archive (mbox import) and a folder
+                    // without role never have a `date_last_sync`.
+                    first_sync_pending: r.get(9)?,
                 }))
             })?
             .collect::<std::result::Result<Vec<(i64, FolderView)>, _>>()?;
@@ -963,7 +968,10 @@ impl Store {
                     -- (schema.sql, table address).
                     CASE WHEN a.body_format = 'html' AND a.remote_images = 1 THEN 'images' ELSE a.body_format END,
                     u.url, u.mailto, u.one_click, u.source, a.unsubscribed_at,
-                    coalesce(b.tracking_pixels, 0), m.link_key, m.from_address_id
+                    coalesce(b.tracking_pixels, 0), m.link_key, m.from_address_id,
+                    -- The user's choice wins over the verdict, as on the
+                    -- contacts screen (`list_contacts`).
+                    coalesce(a.sender_kind_user, a.sender_kind)
                FROM message m
                JOIN folder f ON f.id = m.folder_id
                LEFT JOIN message_body b ON b.message_id = m.id
@@ -1012,6 +1020,7 @@ impl Store {
                     links: vec![],
                     verification_code: None,
                     link: nm_api::deep_link::url(r.get(0)?, r.get(23)?),
+                    from_kind: r.get::<_, Option<String>>(25)?.as_deref().and_then(SenderKind::parse),
                 }))
             })?
             .map(|row| row.map(|(sender, m)| {

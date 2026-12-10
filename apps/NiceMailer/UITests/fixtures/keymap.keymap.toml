@@ -17,7 +17,9 @@ v = "view.one_column"
 [menu.goto]
 k = "goto.inbox"          # Inbox on k in the menu `;`
 i = "none"
-f = "goto.todo"           # replaces t, without "none" on t
+f = "goto.todo"           # replaces t, without "none" on t; f moves to Todo in `m` too
 
+# An older table, ignored without a word: the move menu takes its keys from
+# [menu.goto] (docs/keymap.md, "Folder keys").
 [menu.move]
-f = "move.todo"           # replaces t, without "none" on t
+z = "move.todo"

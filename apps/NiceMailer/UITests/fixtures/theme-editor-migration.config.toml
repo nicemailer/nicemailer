@@ -1,0 +1,7 @@
+# Settings of theme-editor-migration.uiscript: clean in effect, whose file
+# the user had changed before the built-in themes became read only
+# (fixtures/theme-editor-migration.themes/clean.toml).
+[ui]
+text_size = 12
+status_bar_text_size = 12
+theme = "clean"

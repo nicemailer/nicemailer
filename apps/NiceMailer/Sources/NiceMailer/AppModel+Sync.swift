@@ -7,8 +7,9 @@ import Foundation
 /// thousands of headers, then as many bodies. Without a word, the app
 /// looked frozen. The core says how far it is with `SyncProgress`, a
 /// transient event (no `seq`, never replayed) sent at most four times a
-/// second: the headers of a folder, from 0 to their total, then the bodies
-/// of the account, until none is left.
+/// second: the archiving of the Inbox's old mail on the server (an
+/// initial import), the headers of a folder, from 0 to their total, then
+/// the bodies of the account, until none is left.
 ///
 /// The model keeps the last event of each account and stage. An event that
 /// reaches its total ends it; one not followed by another for
@@ -19,13 +20,17 @@ extension AppModel {
     /// `SyncProgress`.
     struct SyncActivity: Equatable, Sendable {
         enum Stage: String, Sendable {
-            case headers, bodies
+            /// `archiving`: the old mail of the Inbox moved to Archive on
+            /// the server, by batches, before the Inbox is synchronized
+            /// (`import-initial.md`, section 6).
+            case headers, bodies, archiving
         }
 
         var accountId: Int
         var stage: Stage
         /// The folder whose headers are fetched; `nil` for the bodies,
-        /// which the core takes from every folder of the account.
+        /// which the core takes from every folder of the account, and for
+        /// the archiving, which empties the account's Inbox.
         var folderId: Int?
         var done: Int
         var total: Int
@@ -44,6 +49,11 @@ extension AppModel {
     /// works, and a batch of 100 headers rarely takes more than a few
     /// seconds, even on a slow server.
     nonisolated static let syncStale: Duration = .seconds(30)
+    /// The same for the archiving, said once per batch of
+    /// `import.batch_size` (1,000) mails moved with one `UID MOVE`, which
+    /// a slow server may take a minute over: the line must not go away
+    /// between two batches.
+    nonisolated static let archivingStale: Duration = .seconds(120)
     /// How often the stale activities are looked for, while there is one.
     nonisolated static let syncPruneEvery: Duration = .seconds(5)
 
@@ -69,10 +79,11 @@ extension AppModel {
         return out
     }
 
-    /// The activities still going at `now`.
+    /// The activities still going at `now`: each stage has its own delay
+    /// (`archivingStale` for the archiving, `stale` for the others).
     nonisolated static func pruned(_ activities: [String: SyncActivity], now: ContinuousClock.Instant,
                                    stale: Duration = syncStale) -> [String: SyncActivity] {
-        activities.filter { now - $0.value.at < stale }
+        activities.filter { now - $0.value.at < ($0.value.stage == .archiving ? archivingStale : stale) }
     }
 
     /// A `SyncProgress` received: the status bar follows it.
@@ -106,7 +117,8 @@ extension AppModel {
 
     /// What the status bar says of `activities`: the headers first (the
     /// mails are not listed before their headers), the most recent one,
-    /// else the bodies. "Importing Inbox: 12,300 of 44,829" says where the
+    /// then the archiving (the Inbox waits for it), else the bodies.
+    /// "Importing Inbox: 12,300 of 44,829" says where the
     /// import is and how far it has to go; the bodies say only what is
     /// left ("Downloading mails: 41,429 left"), as the core counts them
     /// again from 0 each time it reads its queue. With several accounts,
@@ -116,7 +128,7 @@ extension AppModel {
         let latest = { (stage: SyncActivity.Stage) in
             activities.filter { $0.stage == stage }.max { $0.at < $1.at }
         }
-        guard let a = latest(.headers) ?? latest(.bodies) else { return nil }
+        guard let a = latest(.headers) ?? latest(.archiving) ?? latest(.bodies) else { return nil }
         let text: String
         switch a.stage {
         case .headers:
@@ -128,11 +140,62 @@ extension AppModel {
             }
         case .bodies:
             text = L("Downloading mails: %@ left", count(a.total - a.done))
+        case .archiving:
+            text = archivingText(a, names: names)
         }
         guard severalAccounts, let account = folders.first(where: { $0.accountId == a.accountId })?.accountName else {
             return text
         }
         return account + " · " + text
+    }
+
+    /// "Moving old mail to Archive on the server: 3,000 of 18,000", with
+    /// the user's name of Archive (`[folder_names]`).
+    nonisolated static func archivingText(_ a: SyncActivity, names: FolderNames) -> String {
+        L("Moving old mail to %@ on the server: %@ of %@", names.name("archive"), count(a.done), count(a.total))
+    }
+
+    /// What an empty list says instead of "No mail" while its folders are
+    /// still to be filled by a first synchronization (`nil`: nothing to
+    /// say, the list is truly empty). Without it, a first account showed
+    /// an empty Inbox and "No mail" while the status bar said that mail
+    /// was coming in. In order:
+    ///
+    /// - the headers of a listed folder being imported: how far;
+    /// - the archiving of the old mail of an account whose Inbox is
+    ///   listed: how far, and that the Inbox comes after (it is not
+    ///   synchronized before the archiving ends);
+    /// - a listed folder never synchronized (`firstSyncPending`): that it
+    ///   waits, before the core has said anything (the connection, the
+    ///   listing of the folders, the search of the old mail).
+    ///
+    /// A pure function of what is listed and of the activities, tested
+    /// alone.
+    nonisolated static func emptyListText(listed: [FolderView], activities: [SyncActivity],
+                                          names: FolderNames) -> (title: String, detail: String?)? {
+        let ids = Set(listed.map(\.id))
+        if let a = activities.filter({ $0.stage == .headers && ids.contains($0.folderId ?? -1) }).max(by: { $0.at < $1.at }),
+           let folder = listed.first(where: { $0.id == a.folderId }) {
+            return (L("Importing %@: %@ of %@", names.name(of: folder), count(a.done), count(a.total)), nil)
+        }
+        let inboxAccounts = Set(listed.filter { $0.role == "inbox" }.map(\.accountId))
+        if let a = activities.filter({ $0.stage == .archiving && inboxAccounts.contains($0.accountId) }).max(by: { $0.at < $1.at }) {
+            return (archivingText(a, names: names), L("%@ is imported right after.", names.name("inbox")))
+        }
+        if listed.contains(where: { $0.firstSyncPending == true }) {
+            return (L("Waiting for the first synchronization…"), nil)
+        }
+        return nil
+    }
+
+    /// `emptyListText` for what the list shows now; `nil` while a tag, a
+    /// group or a contact is listed, whose list is empty for its own
+    /// reason.
+    var emptyListText: (title: String, detail: String?)? {
+        guard listFilter == nil else { return nil }
+        let ids = Set(listedFolderIds)
+        return Self.emptyListText(listed: folders.filter { ids.contains($0.id) },
+                                  activities: Array(syncActivity.values), names: folderNames)
     }
 
     /// A number as the app's locale writes it (the language of the app,

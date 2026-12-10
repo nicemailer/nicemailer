@@ -176,9 +176,15 @@ impl LoginPace {
     /// continuous clock reading `now`. A limit whose last block is older
     /// than [`FORGET_AFTER`] is forgotten.
     pub(crate) fn restore(limit: Option<i64>, blocked_at: Option<i64>, pause_until: Option<i64>, unix_now: i64, now: Duration) -> LoginPace {
-        let fresh = blocked_at.is_some_and(|t| unix_now - t < FORGET_AFTER);
+        // Guard against backward wall-clock jumps (e.g. NTP step): saturating
+        // subtraction prevents overflow, and a stored `pause_until` is capped
+        // at `PAUSE_MAX` so a clock reset cannot freeze syncing for years.
+        let fresh = blocked_at.is_some_and(|t| unix_now.saturating_sub(t) < FORGET_AFTER);
         let limit = limit.filter(|_| fresh).map(|l| (l.max(0) as usize).max(LIMIT_FLOOR));
-        let pause_until = pause_until.filter(|t| *t > unix_now).map(|t| now + Duration::from_secs((t - unix_now) as u64));
+        let max_pause = PAUSE_MAX.as_secs() as i64;
+        let pause_until = pause_until
+            .filter(|t| *t > unix_now)
+            .map(|t| now + Duration::from_secs(t.saturating_sub(unix_now).min(max_pause) as u64));
         LoginPace { limit, pause_until, ..LoginPace::default() }
     }
 
@@ -188,17 +194,23 @@ impl LoginPace {
     }
 
     /// How long to wait before the next login: the pause after a block,
-    /// and with a limit, until the oldest login of the hour leaves it.
+    /// and with a limit, until enough logins leave the sliding hour for
+    /// `recent < limit` to hold again.
     pub(crate) fn wait(&self, now: Duration) -> Duration {
         let pause = self.pause_until.map_or(Duration::ZERO, |t| t.saturating_sub(now));
         let Some(limit) = self.limit else { return pause };
-        let recent = self.recent(now);
-        if recent < limit {
+        // Collect timestamps still within the last hour (sorted chronologically,
+        // though we sort defensively in case a caller passes out-of-order times).
+        let mut recent: Vec<Duration> = self.logins.iter().copied().filter(|t| now.saturating_sub(*t) < HOUR).collect();
+        if recent.len() < limit {
             return pause;
         }
-        // The oldest of the hour: once it is an hour old, one is allowed.
-        let oldest = self.logins.iter().copied().filter(|t| now.saturating_sub(*t) < HOUR).min().unwrap_or(now);
-        pause.max((oldest + HOUR).saturating_sub(now))
+        recent.sort_unstable();
+        // We need `recent.len() - limit + 1` logins to age out of the hour so
+        // fewer than `limit` remain; the last of those to expire is at index
+        // `recent.len() - limit`.
+        let pivot = recent[recent.len() - limit];
+        pause.max((pivot + HOUR).saturating_sub(now))
     }
 
     fn recent(&self, now: Duration) -> usize {
@@ -336,8 +348,12 @@ mod tests {
         let learnt = p.blocked(now, Signal::Said).unwrap();
         assert_eq!(learnt, Learnt { limit: 5, pause: PAUSE_MIN });
         // The pause is 15 min, but the new limit holds longer: ten logins
-        // in the hour, five allowed, until the oldest leaves it (51 min).
-        assert_eq!(p.wait(now), T0 + HOUR - now);
+        // in the hour, five allowed, so six must leave the hour (the sixth is
+        // at `T0 + MIN * 5`) before another login is allowed.
+        let d = p.wait(now);
+        assert_eq!(d, T0 + MIN * 5 + HOUR - now);
+        assert_eq!(p.wait(now + d), Duration::ZERO, "a wait ends when a login is actually allowed");
+        assert!(p.wait(now + d - Duration::from_secs(1)) > Duration::ZERO);
         // Fewer logins before the block: the pause alone.
         let mut q = LoginPace::default();
         q.record(T0);
@@ -452,6 +468,9 @@ mod tests {
         // Never below the floor, whatever the file says.
         assert_eq!(LoginPace::restore(Some(0), Some(unix), None, unix, T0).limit(), Some(LIMIT_FLOOR));
         assert_eq!(LoginPace::restore(None, None, None, unix, T0).limit(), None);
+        // A backward wall-clock jump (stored pause_until years ahead) is capped at PAUSE_MAX.
+        let p = LoginPace::restore(Some(4), Some(unix + 100), Some(unix + 365 * 86_400), unix, T0);
+        assert_eq!(p.wait(T0), PAUSE_MAX);
     }
 
     #[test]

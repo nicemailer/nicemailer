@@ -494,24 +494,81 @@ struct InterfaceControllerTests {
             InterfaceController.ScopeFolder(folderId: i, role: r, name: r ?? "Projets", letter: "", unread: 0)
         }
         let sorted = InterfaceController.ordered(folders)
+        // The folder of the user is not shown (December 2026,
+        // `configuration.md`, "Folder order").
         #expect(sorted.map(\.name) == [
             "inbox", "todo", "waiting",
             "archive", "newsletter", "paperwork", "quarantine",
-            "Projets",
             "sent", "drafts",
             "deleted", "junk", "banned",
         ])
-        // Blocks: 0 to deal with, 2 filed, 3 the user's, 4 sent, 6 thrown away.
-        #expect(sorted.map(\.group) == [0, 0, 0, 2, 2, 2, 2, 3, 4, 4, 6, 6, 6])
+        // Blocks: the gaps of the standard order.
+        #expect(sorted.map(\.group) == [0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3])
         // With the virtual folders, each ends its block, whatever the order.
         let all = InterfaceController.ordered(AppModel.Virtual.allCases.reversed().map { InterfaceController.virtualFolder($0) } + folders)
         #expect(all.map(\.name) == [
             "inbox", "todo", "waiting", "Work",
             "archive", "newsletter", "paperwork", "quarantine",
-            "Projets",
             "sent", "drafts", "All Mail",
             "deleted", "junk", "banned", "Everything",
         ])
+    }
+
+    /// `[folder_order]` of the user: its order and its gaps, the virtual
+    /// folders where it puts them.
+    @Test func foldersFollowTheOrderOfTheFile() {
+        let order = FolderOrder(
+            folders: ["everything", "|", "todo", "inbox", "|", "waiting", "work", "archive", "newsletter", "paperwork",
+                      "quarantine", "sent", "drafts", "all_mail", "deleted", "junk", "banned"],
+            screens: FolderOrder.standard.screens
+        )
+        let folders = ["inbox", "todo", "waiting", "archive"].enumerated().map { i, r in
+            InterfaceController.ScopeFolder(folderId: i, role: r, name: r, letter: "", unread: 0)
+        }
+        let all = InterfaceController.ordered(AppModel.Virtual.allCases.map { InterfaceController.virtualFolder($0) } + folders, by: order)
+        #expect(all.map(\.name) == ["Everything", "todo", "inbox", "waiting", "Work", "archive", "All Mail"])
+        #expect(all.map(\.group) == [0, 1, 1, 2, 2, 2, 2])
+        // A role the order lacks (a newer core) goes at the end.
+        let odd = InterfaceController.ordered([InterfaceController.ScopeFolder(folderId: 9, role: "later", name: "later", letter: "", unread: 0)] + folders, by: order)
+        #expect(odd.last?.name == "later")
+    }
+
+    @Test func theRolesAreSortedAsTheFolders() {
+        let order = FolderOrder(folders: ["deleted", "|", "junk", "inbox"], screens: [])
+        #expect(order.sorted(roles: ["inbox", "newsletter", "junk", "deleted"]) == ["deleted", "junk", "inbox", "newsletter"])
+        #expect(FolderOrder.position(of: "inbox", in: order.folders)! == (1, 2))
+        #expect(FolderOrder.position(of: "nothing", in: order.folders) == nil)
+    }
+
+    /// The menu `;`: the screens in the order of `[folder_order]`, with its
+    /// gaps, named by `[folder_names]` when the file names them.
+    @Test func theScreensOfTheGotoMenuFollowTheOrderAndTheNames() async {
+        model.folderOrder = FolderOrder(folders: FolderOrder.standard.folders, screens: ["history", "|", "files", "contacts", "tags", "groups"])
+        model.folderNames = FolderNames(byRole: ["history": "Journal", "files": "Files"])
+        press(";")
+        let rows = controller.menuEntries(.goto)
+        let screens = rows.suffix(5)
+        #expect(screens.map(\.label) == ["Journal", L("Files"), L("Contacts"), L("Tags"), L("Groups")])
+        #expect(screens.map(\.gapBefore) == [true, true, false, false, false])
+        press("esc")
+        // The name of the screen in the status bar.
+        press(";")
+        press("h")
+        #expect(controller.locationLabel == "Journal")
+    }
+
+    /// The menu `m` and the targets of Quarantine in the order of the folders.
+    @Test func theMoveMenuFollowsTheOrderOfTheFolders() {
+        model.folderOrder = FolderOrder(
+            folders: ["banned", "junk", "deleted", "|", "inbox", "todo", "waiting", "work", "archive", "newsletter",
+                      "paperwork", "quarantine", "sent", "drafts", "all_mail", "everything"],
+            screens: FolderOrder.standard.screens
+        )
+        press("m")
+        let labels = controller.menuEntries(.move).map(\.label)
+        // The targets of the fixture's folder: Todo, Waiting, Archive,
+        // Deleted, Junk; Junk and Deleted first now.
+        #expect(labels == ["Junk", "Deleted", "Todo", "Waiting", "Archive"], "\(labels)")
     }
 
     @Test func theMoveSaveAndDisplayBlocksOpenTheirMenus() {
@@ -689,6 +746,18 @@ struct InterfaceControllerTests {
     }
 
     // MARK: Private title (`ui.md`, "Titre privé d'une conversation")
+
+    @Test func thePanelSaysTheTitleIsSeenByTheOthersWhoShareTheMailbox() throws {
+        let t = model.threads[0]
+        #expect(!controller.retitleSeenElsewhere(t.id))
+        let account = try #require(model.accountId(ofFolder: t.folderId))
+        // Another Mac shares the settings of its account: it sees the title.
+        model.configSyncAccounts = [ConfigSyncTests.status(accountId: account, authors: [("alice", false)])]
+        #expect(controller.retitleSeenElsewhere(t.id))
+        // Shared by this Mac alone: nobody else sees it.
+        model.configSyncAccounts = [ConfigSyncTests.status(accountId: account, authors: [])]
+        #expect(!controller.retitleSeenElsewhere(t.id))
+    }
 
     @Test func ctrlRGivesTheConversationAPrivateTitle() async {
         let id = model.threads[0].id
@@ -1548,7 +1617,7 @@ struct InterfaceControllerTests {
     /// block but the first.
     @Test func theDisplayMenuIsInFourBlocks() {
         let rows = controller.menuEntries(.view)
-        #expect(rows.map(\.key) == ["h", "i", "1", "2", "3", "t", "l", "r", "c", "m"])
+        #expect(rows.map(\.key) == ["h", "i", "1", "2", "3", "t", "l", "r", "?", "c", "m"])
         #expect(rows.filter(\.gapBefore).map(\.key) == ["1", "t", "c"])
     }
 

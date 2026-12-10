@@ -13,6 +13,18 @@ use nm_store::{SCHEMA_VERSION, Store, StoreError};
 
 const SCHEMA_V1: &str = include_str!("fixtures/schema_v1.sql");
 
+/// What version 26 adds, removed from a database at the latest version:
+/// the tests below build an older version by taking things away, newest
+/// first. The triggers go before the columns they read.
+const UNDO_26: &str = "DROP TRIGGER config_sync_address_screening; DROP TRIGGER config_sync_address_auth_policy;
+     DROP TRIGGER config_sync_address_sender_kind; DROP TRIGGER config_sync_domain_screening;
+     DROP TRIGGER config_sync_folder_role; DROP TRIGGER config_sync_tag_insert; DROP TRIGGER config_sync_tag_update;
+     DROP TRIGGER config_sync_group_update; DROP TRIGGER config_sync_member_insert;
+     DROP TRIGGER config_sync_member_update; DROP TRIGGER config_sync_thread_title;
+     DROP INDEX idx_thread_custom_subject_key; DROP TABLE config_sync_state; DROP TABLE config_sync_outbox; DROP TABLE config_sync_pending; DROP TABLE sync_author;
+     ALTER TABLE thread DROP COLUMN custom_subject_by; ALTER TABLE audit_log DROP COLUMN author;
+     PRAGMA user_version = 25;";
+
 /// A version 1 database at `path`, with one account, two folders (Inbox
 /// and Sent), and one thread of two mails across them:
 /// - mail 1, received, Message-ID `abc@x.org`, from "Albin Merc=?ISO-8859-1?B?6A==?=r" (an
@@ -255,6 +267,83 @@ fn version_5_keeps_the_drafts_and_accepts_stay() {
     assert_eq!(integrity, "ok");
 }
 
+/// Version 24 makes `draft.id` `AUTOINCREMENT`: the drafts keep their ids
+/// and attachments, and a new draft takes an id above every one a draft
+/// had, here or in an action of the spool that still names it. Before, the
+/// next id was the largest one present plus one: the id of the latest
+/// draft that left came back.
+#[test]
+fn version_24_never_gives_a_draft_id_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    version_1(&path);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO draft (id, account_id, from_addr, message_id_hdr, created_by, modified_by)
+                  VALUES (3, 1, 'me@example.org', 'd3@example.org', 'app', 'app'),
+                         (5, 1, 'me@example.org', 'd5@example.org', 'app', 'app');
+             INSERT INTO outgoing_blob (hash, size) VALUES (x'00', 4);
+             INSERT INTO draft_attachment (id, draft_id, hash, filename, mime_type, position)
+                  VALUES (1, 5, x'00', 'a.pdf', 'application/pdf', 0);
+             -- Draft 9 was sent and its row is gone; the removal of its copy
+             -- from the server still names it.
+             INSERT INTO pending_action (account_id, kind, payload, state, created_by)
+                  VALUES (1, 'delete', '{\"draft_id\":9,\"folder_id\":2,\"message_id_hdr\":\"d9@example.org\"}', 'running', 'app');",
+        )
+        .unwrap();
+    let store = Store::open(&path).unwrap();
+    let conn = store.conn();
+    let int = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let sql: String = conn.query_row("SELECT sql FROM sqlite_master WHERE name = 'draft'", [], |r| r.get(0)).unwrap();
+    assert!(sql.contains("AUTOINCREMENT"), "{sql}");
+    let ids: String = conn.query_row("SELECT group_concat(id, ',') FROM (SELECT id FROM draft ORDER BY id)", [], |r| r.get(0)).unwrap();
+    assert_eq!(ids, "3,5");
+    assert_eq!(int("SELECT count(*) FROM draft_attachment WHERE draft_id = 5"), 1);
+    // Above the 9 of the action, not the 5 of the table.
+    let insert = |hdr: &str| -> i64 {
+        conn.execute(
+            "INSERT INTO draft (account_id, from_addr, message_id_hdr, created_by, modified_by) VALUES (1, 'me@example.org', ?1, 'app', 'app')",
+            [hdr],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    };
+    assert_eq!(insert("d10@example.org"), 10);
+    // The latest draft leaves: its id does not come back.
+    conn.execute("DELETE FROM draft WHERE id = 10", []).unwrap();
+    assert_eq!(insert("d11@example.org"), 11);
+    // The attachments still follow their draft.
+    conn.execute("DELETE FROM draft WHERE id = 5", []).unwrap();
+    assert_eq!(int("SELECT count(*) FROM draft_attachment"), 0);
+}
+
+/// A database created at the latest version never gives a draft id twice
+/// either: `schema.sql` creates `draft` with `AUTOINCREMENT`.
+#[test]
+fn a_new_database_never_gives_a_draft_id_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new.db");
+    let store = Store::open(&path).unwrap();
+    let conn = store.conn();
+    conn.execute_batch(
+        "INSERT INTO account (id, config_key, kind, address, created_by, modified_by)
+              VALUES (1, 'perso', 'archive', 'me@example.org', 'cli', 'cli');",
+    )
+    .unwrap();
+    let insert = |hdr: &str| -> i64 {
+        conn.execute(
+            "INSERT INTO draft (account_id, from_addr, message_id_hdr, created_by, modified_by) VALUES (1, 'me@example.org', ?1, 'app', 'app')",
+            [hdr],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    };
+    let first = insert("a@example.org");
+    conn.execute("DELETE FROM draft WHERE id = ?1", [first]).unwrap();
+    assert_ne!(insert("b@example.org"), first);
+}
+
 /// A migration that fails halfway (`mise-a-jour.md`, section 7): a version
 /// 1 database that already holds a table `ai_run`, which version 13
 /// creates. Versions 2 to 12 are committed, then 13 fails: without the
@@ -326,6 +415,7 @@ fn version_21_computes_the_categories_again() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_26).unwrap();
         // As version 20 left them.
         conn.execute_batch(
             "INSERT INTO attachment (id, message_id, part_id, filename, mime_type, size, kind, name_norm) VALUES
@@ -334,6 +424,7 @@ fn version_21_computes_the_categories_again() {
                  (3, 1, '4', 'recu.html', 'text/html', 30, 'code', 'recu.html'),
                  (4, 1, '5', 'devis.pdf', 'application/pdf', 40, 'pdf', 'devis.pdf'),
                  (5, 1, '6', 'data.bin', 'application/octet-stream', 50, 'file', 'data.bin');
+             ALTER TABLE thread DROP COLUMN custom_subject_key; ALTER TABLE thread DROP COLUMN date_custom_subject_modified;
              ALTER TABLE account DROP COLUMN correspondents_accepted;
              PRAGMA user_version = 20;",
         )
@@ -366,6 +457,7 @@ fn version_18_folds_again_the_decomposed_names() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_26).unwrap();
         // As version 17 left them: the decomposed name kept its combining
         // accent once folded; a precomposed one was right already.
         conn.execute(
@@ -378,7 +470,8 @@ fn version_18_folds_again_the_decomposed_names() {
         // What versions 19, 20 and 22 added goes too: the database is version
         // 17's.
         conn.execute_batch(
-            "DROP TABLE own_address; ALTER TABLE thread DROP COLUMN last_is_mine;
+            "ALTER TABLE thread DROP COLUMN custom_subject_key; ALTER TABLE thread DROP COLUMN date_custom_subject_modified;
+             DROP TABLE own_address; ALTER TABLE thread DROP COLUMN last_is_mine;
              DROP INDEX idx_thread_custom_subject;
              ALTER TABLE thread DROP COLUMN custom_subject_norm; ALTER TABLE thread DROP COLUMN custom_subject;
              ALTER TABLE account DROP COLUMN correspondents_accepted;
@@ -410,8 +503,10 @@ fn version_22_adds_correspondents_accepted_flag() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_26).unwrap();
         conn.execute_batch(
-            "ALTER TABLE account DROP COLUMN correspondents_accepted;
+            "ALTER TABLE thread DROP COLUMN custom_subject_key; ALTER TABLE thread DROP COLUMN date_custom_subject_modified;
+             ALTER TABLE account DROP COLUMN correspondents_accepted;
              PRAGMA user_version = 21;",
         )
         .unwrap();
@@ -424,6 +519,62 @@ fn version_22_adds_correspondents_accepted_flag() {
     assert_eq!(version, SCHEMA_VERSION);
 }
 
+/// Version 25 prepares the local data for the configuration sync between
+/// Macs (`synchronisation-configuration.md`): a titled thread gets its key
+/// and the date of its last rename; automatic decisions and proposed roles
+/// are dated 0; what the user chose keeps its date.
+#[test]
+fn version_25_keys_the_titles_and_dates_the_automatic_choices_0() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v24.db");
+    version_1(&path);
+    drop(Store::open(&path).unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_26).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE thread DROP COLUMN custom_subject_key; ALTER TABLE thread DROP COLUMN date_custom_subject_modified;
+             UPDATE thread SET custom_subject = 'Titre', custom_subject_norm = 'titre' WHERE id = 1;
+             INSERT INTO audit_log (date_created, created_by, entity, entity_id, action, detail) VALUES
+                 (600, 'app', 'message', 1, 'rename_thread', '{\"after\": \"Avant\"}'),
+                 (700, 'app', 'message', 1, 'rename_thread', '{\"after\": \"Titre\"}');
+             -- Bob: chosen by the user, then removed, then given inbox as a
+             -- correspondent: the latest is automatic.
+             UPDATE address SET screening_target = 'inbox', date_screening_modified = 800 WHERE id = 2;
+             INSERT INTO audit_log (date_created, created_by, entity, entity_id, action, detail) VALUES
+                 (400, 'cli', 'address', 2, 'screening', '{\"after\": \"banned\"}'),
+                 (800, 'core', 'address', 2, 'screening', '{\"after\": \"inbox\", \"reason\": \"sent_correspondent\"}');
+             -- Carol: automatic first, then chosen by the user.
+             UPDATE address SET screening_target = 'paperwork', date_screening_modified = 900 WHERE id = 3;
+             INSERT INTO audit_log (date_created, created_by, entity, entity_id, action, detail) VALUES
+                 (500, 'imap', 'address', 3, 'screening', '{\"after\": \"inbox\", \"reason\": \"sent_to\"}'),
+                 (900, 'app', 'address', 3, 'screening', '{\"after\": \"paperwork\"}');
+             -- The Inbox was proposed, Sent chosen.
+             UPDATE folder SET date_role_modified = 50 WHERE id = 1;
+             UPDATE folder SET date_role_modified = 60 WHERE id = 2;
+             INSERT INTO audit_log (date_created, created_by, entity, entity_id, action, detail) VALUES
+                 (50, 'imap', 'folder', 1, 'role', '{\"after\": \"inbox\", \"reason\": \"proposed\"}'),
+                 (60, 'cli', 'folder', 2, 'role', '{\"after\": \"sent\"}');
+             PRAGMA user_version = 24;",
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let c = store.conn();
+    let (key, date): (Option<String>, Option<i64>) =
+        c.query_row("SELECT custom_subject_key, date_custom_subject_modified FROM thread WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(key.as_deref(), Some("abc@x.org"), "the first mail that has a Message-ID");
+    assert_eq!(date, Some(700), "the last rename");
+    let decision = |id: i64| -> Option<i64> {
+        c.query_row("SELECT date_screening_modified FROM address WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(decision(2), Some(0), "the latest decision is automatic");
+    assert_eq!(decision(3), Some(900), "the latest decision is the user's");
+    assert_eq!(decision(1), None, "no decision, nothing to date");
+    let role = |id: i64| -> Option<i64> { c.query_row("SELECT date_role_modified FROM folder WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
+    assert_eq!((role(1), role(2)), (Some(0), Some(60)));
+}
+
 /// Version 23 turns `message_keyword.keyword` into `COLLATE NOCASE` (merging
 /// case-differing duplicates) and adds the four performance indexes.
 #[test]
@@ -434,6 +585,7 @@ fn version_23_deduplicates_case_differing_keywords() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_26).unwrap();
         // Recreate v22's BINARY `message_keyword` with case-differing duplicates.
         conn.execute_batch(
             "DROP TABLE message_keyword;
@@ -444,6 +596,7 @@ fn version_23_deduplicates_case_differing_keywords() {
              ) STRICT, WITHOUT ROWID;
              CREATE INDEX idx_message_keyword_kw ON message_keyword (keyword, message_id);
              INSERT INTO message_keyword (message_id, keyword) VALUES (1, 'Equipe'), (1, 'equipe');
+             ALTER TABLE thread DROP COLUMN custom_subject_key; ALTER TABLE thread DROP COLUMN date_custom_subject_modified;
              PRAGMA user_version = 22;",
         )
         .unwrap();
@@ -460,18 +613,19 @@ fn version_23_deduplicates_case_differing_keywords() {
     assert_eq!(version, SCHEMA_VERSION);
 }
 
-/// Version 24 lets `audit_log` hold the lines of the drafts of an AI agent
+/// Version 27 lets `audit_log` hold the lines of the drafts of an AI agent
 /// (entity `draft`): the table is made again, its lines kept with their
-/// ids, which undo tokens name.
+/// ids, which undo tokens name, and with the `author` column added in
+/// version 26.
 #[test]
-fn version_24_lets_the_log_hold_drafts_and_keeps_its_lines() {
+fn version_27_lets_the_log_hold_drafts_and_keeps_its_lines() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("v23.db");
+    let path = dir.path().join("v26.db");
     version_1(&path);
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
-        // The table of version 23, with two lines.
+        // The table of version 26, with two lines (one synced, carrying an author).
         conn.execute_batch(
             "DROP TABLE audit_log;
              CREATE TABLE audit_log (
@@ -482,27 +636,32 @@ fn version_24_lets_the_log_hold_drafts_and_keeps_its_lines() {
                               ('account','folder','address','domain','contact_group','tag','message','config')),
                  entity_id    INTEGER NOT NULL,
                  action       TEXT NOT NULL,
-                 detail       TEXT
+                 detail       TEXT,
+                 author       TEXT
              ) STRICT;
              CREATE INDEX idx_audit_log_entity ON audit_log (entity, entity_id, date_created);
              CREATE INDEX idx_audit_log_date   ON audit_log (date_created);
-             INSERT INTO audit_log (id, date_created, created_by, entity, entity_id, action, detail) VALUES
-                 (7, 100, 'app', 'message', 1, 'move', '{}'), (9, 200, 'mcp', 'contact_group', 3, 'create', '{}');
-             PRAGMA user_version = 23;",
+             INSERT INTO audit_log (id, date_created, created_by, entity, entity_id, action, detail, author) VALUES
+                 (7, 100, 'app', 'message', 1, 'move', '{}', NULL),
+                 (9, 200, 'config_sync', 'contact_group', 3, 'create', '{}', 'mac-office');
+             PRAGMA user_version = 26;",
         )
         .unwrap();
         assert!(conn.execute("INSERT INTO audit_log (created_by, entity, entity_id, action) VALUES ('mcp', 'draft', 1, 'create')", []).is_err());
     }
     let store = Store::open(&path).unwrap();
-    let kept: Vec<(i64, i64, String)> = store
+    let kept: Vec<(i64, i64, String, Option<String>)> = store
         .conn()
-        .prepare("SELECT id, date_created, entity FROM audit_log ORDER BY id")
+        .prepare("SELECT id, date_created, entity, author FROM audit_log ORDER BY id")
         .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(kept, [(7, 100, "message".to_string()), (9, 200, "contact_group".to_string())]);
+    assert_eq!(
+        kept,
+        [(7, 100, "message".to_string(), None), (9, 200, "contact_group".to_string(), Some("mac-office".to_string()))]
+    );
     store.conn().execute("INSERT INTO audit_log (created_by, entity, entity_id, action) VALUES ('mcp', 'draft', 1, 'create')", []).unwrap();
     let version: i64 = store.conn().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(version, SCHEMA_VERSION);

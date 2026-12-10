@@ -9,10 +9,19 @@
 # declares `nicemailer://`, so that a link nicemailer://m/<id> clicked in a
 # note opens the mail (docs/deep-links.md).
 #
-# Usage: scripts/make-bundle.sh [--open] [install dir]   (default: /Applications)
-#        scripts/make-bundle.sh --release <output dir>
+# Usage: scripts/make-bundle.sh [--open] [--arch <arm64|x86_64>] [install dir]   (default: /Applications)
+#        scripts/make-bundle.sh --release [--arch <arm64|x86_64>] <output dir>
 # --open (`make open`): once built, quits the installed app if it runs,
 # installs the new one and launches it.
+# --arch (`make bundle ARCH=x86_64`; docs/app-bundle.md, "Architectures"):
+# the architecture of the app, arm64 (Apple Silicon) or x86_64 (Intel); by
+# default the one of this Mac. Every program of the bundle (the app, the
+# core, the CLI, the MCP server and Sparkle's) carries that architecture
+# only: two apps, not a universal one. Building the other architecture than
+# this Mac's cross-compiles: Swift by its target triple, Rust by its target,
+# whose standard library rustup installs (rust-toolchain.toml). An Intel app
+# installed on Apple Silicon runs under Rosetta 2. The architecture also
+# chooses the feed of the updates (scripts/architectures.sh).
 # --release (`make release`, through scripts/make-release.sh): builds the
 # app to distribute (docs/app-bundle.md, "Signature"): signed with the
 # Developer ID Application identity and a secure timestamp, from a clean
@@ -37,13 +46,26 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/architectures.sh
+. "$ROOT/scripts/architectures.sh"
 OPEN=0
 RELEASE=0
-if [ "${1:-}" = "--open" ]; then OPEN=1; shift; fi
-if [ "${1:-}" = "--release" ]; then RELEASE=1; shift; fi
+ARCH="$(arch_host)"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --open) OPEN=1; shift ;;
+    --release) RELEASE=1; shift ;;
+    --arch)
+      if [ $# -lt 2 ]; then echo "--arch needs a value: arm64 or x86_64." >&2; exit 1; fi
+      ARCH="$2"; shift 2 ;;
+    -*) echo "Unknown option $1." >&2; exit 1 ;;
+    *) break ;;
+  esac
+done
+arch_check "$ARCH"
 DEST="${1:-/Applications}"
 if [ "$RELEASE" = 1 ]; then
-  if [ -z "${1:-}" ]; then echo "usage: make-bundle.sh --release <output dir>" >&2; exit 1; fi
+  if [ -z "${1:-}" ]; then echo "usage: make-bundle.sh --release [--arch <arm64|x86_64>] <output dir>" >&2; exit 1; fi
   if [ -e "$DEST/NiceMailer.app" ]; then
     echo "$DEST/NiceMailer.app already exists: give a new output directory." >&2; exit 1
   fi
@@ -65,9 +87,15 @@ if [ "$RELEASE" = 1 ]; then
   fi
 fi
 
+# The Rust standard library of the target, checked before the long build
+# (an Intel build on Apple Silicon needs rustup, scripts/architectures.sh).
+arch_check_rust "$ARCH"
+
 # The feed of the updates and the public half of the EdDSA key that signs
-# them (docs/updates.md, "Keys"). The key is public: it is committed.
-FEED_URL="${SPARKLE_FEED_URL:-https://github.com/nicemailer/nicemailer/releases/latest/download/appcast.xml}"
+# them (docs/updates.md, "Keys"). The key is public: it is committed. Each
+# architecture has its own feed, so that an Intel app is never offered the
+# Apple Silicon update, nor the reverse.
+FEED_URL="${SPARKLE_FEED_URL:-https://github.com/nicemailer/nicemailer/releases/latest/download/$(arch_appcast "$ARCH")}"
 KEY_FILE="$ROOT/apps/NiceMailer/sparkle-public-key"
 SPARKLE_KEY="$(tr -d '[:space:]' < "$KEY_FILE" 2>/dev/null || true)"
 if [ -z "$SPARKLE_KEY" ]; then
@@ -99,9 +127,28 @@ fi
 XCODE="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 PKG="$ROOT/apps/NiceMailer"
 
-echo "Building the app (release)…"
-(cd "$PKG" && DEVELOPER_DIR="$XCODE" swift build -c release --product NiceMailer)
-BIN_DIR="$(cd "$PKG" && DEVELOPER_DIR="$XCODE" swift build -c release --show-bin-path)"
+# The architecture of this Mac builds as it always did, in the directories
+# that `make app` and `make core` share (.build, target/release). The other
+# one is cross-compiled, in directories of its own, so that neither build
+# overwrites the other.
+# Swift: the target triple, with the minimum macOS of Package.swift, in a
+# build directory of its own (`--scratch-path`): SwiftPM writes the
+# products of every triple to the same .build/out/Products/Release, so that
+# building one architecture after the other would rebuild everything each
+# time. (Its Sparkle package is resolved again there, once.)
+# Rust: `--target`, whose programs land in target/<triple>/release.
+SWIFT_CROSS=()
+CARGO_TARGET=()
+RUST_OUT="$ROOT/target/release"
+if [ "$ARCH" != "$(arch_host)" ]; then
+  SWIFT_CROSS=(--triple "$ARCH-apple-macosx14.0" --scratch-path "$PKG/.build/cross-$ARCH")
+  CARGO_TARGET=(--target "$(arch_rust_target "$ARCH")")
+  RUST_OUT="$ROOT/target/$(arch_rust_target "$ARCH")/release"
+fi
+
+echo "Building the app (release, $ARCH)…"
+(cd "$PKG" && DEVELOPER_DIR="$XCODE" swift build -c release --product NiceMailer ${SWIFT_CROSS[@]+"${SWIFT_CROSS[@]}"})
+BIN_DIR="$(cd "$PKG" && DEVELOPER_DIR="$XCODE" swift build -c release --show-bin-path ${SWIFT_CROSS[@]+"${SWIFT_CROSS[@]}"})"
 
 # The core verifies the code signature of every client that connects to its
 # socket, and the CLI and the MCP server verify the core (architecture.md,
@@ -122,9 +169,10 @@ if [ -z "$IDENTITY" ]; then
   FEATURES="--features nm-signing/dev-unverified"
 fi
 
-echo "Building the core, the CLI and the MCP server (release)…"
+echo "Building the core, the CLI and the MCP server (release, $ARCH)…"
 # shellcheck disable=SC2086 # $FEATURES is empty or two words.
-cargo build --release $FEATURES --quiet --manifest-path "$ROOT/Cargo.toml" --bin nicemailer-core --bin nicemailer --bin nicemailer-mcp
+cargo build --release $FEATURES ${CARGO_TARGET[@]+"${CARGO_TARGET[@]}"} --quiet --manifest-path "$ROOT/Cargo.toml" \
+  --bin nicemailer-core --bin nicemailer --bin nicemailer-mcp
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
@@ -133,9 +181,11 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
 cp "$BIN_DIR/NiceMailer" "$APP/Contents/MacOS/NiceMailer"
 # Sparkle (docs/updates.md), where the app looks for it (Package.swift,
 # rpath @executable_path/../Frameworks). ditto keeps the symbolic links of
-# the framework, which its signature covers.
-ditto "$BIN_DIR/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
-cp "$ROOT/target/release/nicemailer-core" "$ROOT/target/release/nicemailer" "$ROOT/target/release/nicemailer-mcp" "$APP/Contents/Helpers/"
+# the framework, which its signature covers. Sparkle ships universal
+# programs (arm64 and x86_64): `--arch` keeps the slice of this app only.
+# Each slice carries its own signature, which the signing below replaces.
+ditto --arch "$ARCH" "$BIN_DIR/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
+cp "$RUST_OUT/nicemailer-core" "$RUST_OUT/nicemailer" "$RUST_OUT/nicemailer-mcp" "$APP/Contents/Helpers/"
 
 # The agent of the core (architecture.md, section 6): started at once when
 # the app registers it, at each session, and again after a crash; a stop
@@ -276,17 +326,17 @@ codesign --force --sign "${IDENTITY:--}" --identifier eu.nicemailer.NiceMailer \
   --options runtime "$TIMESTAMP" --entitlements "$PKG/NiceMailer.entitlements" "$APP" >/dev/null
 
 if [ "$RELEASE" = 1 ]; then
-  "$ROOT/scripts/check-signature.sh" --release "$APP"
+  "$ROOT/scripts/check-signature.sh" --release --arch "$ARCH" "$APP"
   mkdir -p "$DEST"
   # ditto rather than cp: it keeps every attribute and the signatures as
   # they are, as Apple advises for signed bundles.
   ditto "$APP" "$DEST/NiceMailer.app"
-  echo "Built $DEST/NiceMailer.app, version $SHORT_VERSION (build $BUILD_NUMBER, $GIT_DESCRIBE)."
+  echo "Built $DEST/NiceMailer.app, version $SHORT_VERSION (build $BUILD_NUMBER, $GIT_DESCRIBE), $ARCH."
   exit 0
 fi
 # A development build without a team (ad hoc) still installs, with a
 # warning: it runs on this Mac, which is all it is for.
-"$ROOT/scripts/check-signature.sh" "$APP" || echo "Warning: this build would not pass a release (see above)." >&2
+"$ROOT/scripts/check-signature.sh" --arch "$ARCH" "$APP" || echo "Warning: this build would not pass a release (see above)." >&2
 
 # Built: only now is the running app quit, so that it stays usable during
 # the build. SIGTERM rather than an Apple Event "quit", which would make
@@ -330,7 +380,10 @@ launchctl kickstart -k "gui/$(id -u)/eu.nicemailer.core" 2>/dev/null || true
 # Tell Launch Services about the app now, so that nicemailer:// links
 # open it without launching it by hand first.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST/NiceMailer.app"
-echo "Installed $DEST/NiceMailer.app (nicemailer:// links open it)."
+echo "Installed $DEST/NiceMailer.app, $ARCH (nicemailer:// links open it)."
+if [ "$ARCH" != "$(arch_host)" ]; then
+  echo "Note: this $ARCH app runs under Rosetta 2 on this Mac, and its updates come from $(arch_appcast "$ARCH")."
+fi
 echo "Mailbox: $(cat "$HOME/Library/Application Support/NiceMailer/data-dir" 2>/dev/null || echo "$HOME/Library/Application Support/NiceMailer")"
 echo "Core log: <mailbox>/core.log; stop the core: make core-stop (or nicemailer core stop)." 
 if [ "$OPEN" = 1 ]; then

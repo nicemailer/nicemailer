@@ -128,6 +128,17 @@ pub(crate) struct Ctx<'a> {
     pub read_only: bool,
 }
 
+/// Server counters observed for the Inbox during a pass, used by
+/// `account::wait` to notice mail that arrived between discovery and the
+/// `EXAMINE INBOX` that starts IDLE.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InboxSnapshot {
+    pub uidvalidity: Option<u32>,
+    pub uidnext: Option<u32>,
+    pub highest_modseq: Option<u64>,
+    pub exists: Option<u32>,
+}
+
 /// What a pass did.
 #[derive(Debug, Default)]
 pub(crate) struct PassReport {
@@ -142,6 +153,9 @@ pub(crate) struct PassReport {
     pub missing: Vec<String>,
     /// Problems with one folder, which did not stop the pass.
     pub problems: Vec<String>,
+    /// Server counters seen for the Inbox during this pass (`None` when the
+    /// Inbox was skipped or failed, so IDLE does not spin).
+    pub inbox_snapshot: Option<InboxSnapshot>,
 }
 
 /// What discovery found in one folder.
@@ -150,6 +164,7 @@ struct Work {
     uidvalidity: u32,
     uidnext: Option<u32>,
     modseq: Option<u64>,
+    exists: u32,
     new_uids: Vec<u32>,
     flags: Vec<FlagUpdate>,
     /// Whether its new mail is announced (`MessageArrived`): not during the
@@ -225,14 +240,32 @@ pub(crate) async fn run(s: &mut Session, ctx: &mut Ctx<'_>, full: bool) -> Resul
     // Inbox waits, so that each mail is fetched once, in its final folder
     // (`import-initial.md`, section 6).
     let archiving = read(ctx.host, |st| st.pending_initial_archive(account_id))?;
+    // Seed the Inbox snapshot from STATUS if the Inbox was not skipped for
+    // initial archiving; discovery below overwrites it with the fresher
+    // EXAMINE counters when the Inbox is opened.
+    if !archiving
+        && let Some(inbox) = folders.iter().find(|f| f.role == "inbox")
+        && let Some(st) = statuses.get(&inbox.path)
+    {
+        report.inbox_snapshot = Some(InboxSnapshot {
+            uidvalidity: st.uid_validity,
+            uidnext: st.uid_next,
+            highest_modseq: st.highest_modseq,
+            exists: st.messages,
+        });
+    }
     let changed: Vec<SyncFolder> = folders
         .into_iter()
         .filter(|f| {
-            let flags_compare = mode == Mode::None && (full || f.role == "inbox");
+            // A folder that returned `[NOMODSEQ]` on a CONDSTORE/QRESYNC server
+            // has `synced == true` and `highestmodseq == None`: compare its
+            // flags on full passes (and every Inbox pass), just like `Mode::None`.
+            let folder_no_modseq = mode != Mode::None && f.synced && f.highestmodseq.is_none();
+            let flags_compare = (mode == Mode::None || folder_no_modseq) && (full || f.role == "inbox");
             if archiving && f.role == "inbox" {
                 return false;
             }
-            if selected.as_deref() == Some(f.path.as_str()) {
+            if selected.as_deref().is_some_and(|sel| sel == f.path || (sel.eq_ignore_ascii_case("INBOX") && f.path.eq_ignore_ascii_case("INBOX"))) {
                 return true;
             }
             match statuses.get(&f.path) {
@@ -252,18 +285,38 @@ pub(crate) async fn run(s: &mut Session, ctx: &mut Ctx<'_>, full: bool) -> Resul
     // 3. Discovery.
     let mut works: Vec<Work> = Vec::new();
     let mut deletions: BTreeMap<i64, BTreeSet<u32>> = BTreeMap::new();
+    let mut any_folder_failed = false;
     for f in changed {
         if ctx.control.stopped() {
             return Err(PassError::Stopped);
         }
-        let flags_compare = mode == Mode::None && (full || f.role == "inbox");
-        match discover(s, ctx, mode, f, flags_compare, &mut report).await {
+        let is_inbox = f.role == "inbox";
+        match discover(s, ctx, mode, f, full, &mut report).await {
             Ok(Some((work, gone))) => {
+                if is_inbox {
+                    report.inbox_snapshot = Some(InboxSnapshot {
+                        uidvalidity: Some(work.uidvalidity),
+                        uidnext: work.uidnext,
+                        highest_modseq: work.modseq,
+                        exists: Some(work.exists),
+                    });
+                }
                 deletions.insert(work.folder.id, gone);
                 works.push(work);
             }
-            Ok(None) => {}
-            Err(PassError::Imap(e)) if !e.is_fatal() => report.problems.push(e.to_string()),
+            Ok(None) => {
+                any_folder_failed = true;
+                if is_inbox {
+                    report.inbox_snapshot = None;
+                }
+            }
+            Err(PassError::Imap(e)) if !e.is_fatal() => {
+                any_folder_failed = true;
+                if is_inbox {
+                    report.inbox_snapshot = None;
+                }
+                report.problems.push(e.to_string());
+            }
             Err(e) => return Err(e),
         }
     }
@@ -275,6 +328,7 @@ pub(crate) async fn run(s: &mut Session, ctx: &mut Ctx<'_>, full: bool) -> Resul
     };
 
     // 4. Arrivals.
+    let mut failed_arrivals: BTreeSet<i64> = BTreeSet::new();
     for w in &works {
         if w.new_uids.is_empty() {
             continue;
@@ -285,6 +339,11 @@ pub(crate) async fn run(s: &mut Session, ctx: &mut Ctx<'_>, full: bool) -> Resul
                 return Err(e.into());
             }
             report.problems.push(format!("{}: {e}", w.folder.path));
+            failed_arrivals.insert(w.folder.id);
+            any_folder_failed = true;
+            if w.folder.role == "inbox" {
+                report.inbox_snapshot = None;
+            }
             continue;
         }
         if w.folder.role == "inbox"
@@ -323,11 +382,25 @@ pub(crate) async fn run(s: &mut Session, ctx: &mut Ctx<'_>, full: bool) -> Resul
         if total > 0 {
             ctx.host.transient(Event::SyncProgress { account_id, folder_id: Some(w.folder.id), stage: "headers".into(), done, total });
         }
+        let mut folder_ok = true;
         for chunk in w.new_uids.chunks(HEADER_BATCH) {
             if ctx.control.stopped() {
                 return Err(PassError::Stopped);
             }
-            let fetched = s.uid_fetch(&Uids::Set(UidSet::from_uids(chunk.iter().copied())), &items).await?;
+            let fetched = match s.uid_fetch(&Uids::Set(UidSet::from_uids(chunk.iter().copied())), &items).await {
+                Ok(f) => f,
+                Err(e) if e.is_fatal() => return Err(e.into()),
+                Err(e) => {
+                    report.problems.push(format!("{}: {e}", w.folder.path));
+                    failed_arrivals.insert(w.folder.id);
+                    any_folder_failed = true;
+                    if w.folder.role == "inbox" {
+                        report.inbox_snapshot = None;
+                    }
+                    folder_ok = false;
+                    break;
+                }
+            };
             // Parsed before taking the store's lock.
             let mut batch: Vec<Arrival> = fetched
                 .into_iter()
@@ -363,11 +436,24 @@ pub(crate) async fn run(s: &mut Session, ctx: &mut Ctx<'_>, full: bool) -> Resul
                 ctx.host.transient(Event::SyncProgress { account_id, folder_id: Some(folder_id), stage: "headers".into(), done, total });
             }
         }
+        let _ = folder_ok;
     }
 
     // 5. End of each folder.
     for w in works {
+        // Never advance uidnext/modseq for a folder whose arrivals failed in
+        // step 4: on QRESYNC servers that would skip its messages permanently.
+        if failed_arrivals.contains(&w.folder.id) {
+            continue;
+        }
         let gone = deletions.remove(&w.folder.id).unwrap_or_default();
+        // If another folder failed discovery or arrivals in this pass, a
+        // message moved into that folder has not been matched out of `gone`
+        // yet: defer finalizing folders that still have pending deletions so
+        // cross-folder moves are never turned into deletions.
+        if any_folder_failed && !gone.is_empty() {
+            continue;
+        }
         let state = FolderState { uidvalidity: w.uidvalidity, uidnext: w.uidnext, highestmodseq: w.modseq };
         let folder_id = w.folder.id;
         let keywords_local = ctx.keywords.get(&w.folder.path) == Some(&false);
@@ -389,7 +475,7 @@ async fn discover(
     ctx: &mut Ctx<'_>,
     mode: Mode,
     mut f: SyncFolder,
-    flags_compare: bool,
+    full: bool,
     report: &mut PassReport,
 ) -> Result<Option<(Work, BTreeSet<u32>)>, PassError> {
     let name = MailboxName::new(&f.path);
@@ -419,6 +505,7 @@ async fn discover(
         report.problems.push(format!("{}: UIDVALIDITY changed, its {n} messages dropped, the folder is fetched again", f.path));
         f.uidnext = None;
         f.highestmodseq = None;
+        f.screening_start = None;
         f.messages = 0;
         announce = false;
         reset = true;
@@ -439,11 +526,25 @@ async fn discover(
         f.screening_start = boundary;
     }
     let modseq = if mode != Mode::None && !sel.no_modseq { sel.highest_modseq } else { None };
+    let flags_compare = (mode == Mode::None || sel.no_modseq) && (full || f.role == "inbox");
 
     let mut gone = BTreeSet::new();
     let mut flags = Vec::new();
     let new_uids: Vec<u32> = if qresync.is_some() && !reset && mode == Mode::Qresync && !sel.no_modseq {
-        gone.extend(sel.vanished.iter());
+        if !sel.vanished.is_empty() {
+            // A server may answer VANISHED (EARLIER) with a huge range such as
+            // `1:UIDNEXT`. Expanding it blindly would allocate gigabytes; when
+            // it exceeds 1024 UIDs, intersect with the UIDs we actually hold.
+            if sel.vanished.len() <= 1024 {
+                gone.extend(sel.vanished.iter());
+            } else {
+                for uid in read(host, |st| st.known_uids(folder_id))? {
+                    if sel.vanished.contains(uid) {
+                        gone.insert(uid);
+                    }
+                }
+            }
+        }
         flags.extend(sel.changed.iter().filter_map(|c| {
             Some(FlagUpdate { uid: c.uid?, flags: ServerFlags::parse(c.flags.as_deref()?), modseq: c.modseq })
         }));
@@ -456,41 +557,47 @@ async fn discover(
             v.sort_unstable();
             v
         }
-    } else {
-        // Compare with what the database has.
+    } else if flags_compare && !reset {
+        // Compare UIDs and flags with what the database has.
         let known = read(host, |st| st.known_messages(folder_id))?;
         let known: BTreeMap<u32, ServerFlags> = known.into_iter().map(|k| (k.uid, k.flags)).collect();
         let mut server: BTreeSet<u32> = BTreeSet::new();
         if sel.exists > 0 {
-            if flags_compare && !reset {
-                // UIDs and flags in one command.
-                let items = FetchItems { flags: true, ..FetchItems::default() };
-                for m in s.uid_fetch(&Uids::From(1), &items).await? {
-                    let Some(uid) = m.uid else { continue };
-                    server.insert(uid);
-                    let sf = ServerFlags::parse(m.flags.as_deref().unwrap_or(&[]));
-                    if known.get(&uid).is_some_and(|k| *k != sf) {
-                        flags.push(FlagUpdate { uid, flags: sf, modseq: None });
-                    }
-                }
-            } else {
-                server.extend(s.uid_search(&SearchKey::All).await?);
-                if mode == Mode::Condstore
-                    && !reset
-                    && let (Some(old), false) = (f.highestmodseq, sel.no_modseq)
-                {
-                    let items = FetchItems { flags: true, modseq: true, changed_since: Some(old), ..FetchItems::default() };
-                    for m in s.uid_fetch(&Uids::From(1), &items).await? {
-                        let Some(uid) = m.uid else { continue };
-                        if let Some(fl) = &m.flags {
-                            flags.push(FlagUpdate { uid, flags: ServerFlags::parse(fl), modseq: m.modseq });
-                        }
-                    }
+            // UIDs and flags in one command.
+            let items = FetchItems { flags: true, ..FetchItems::default() };
+            for m in s.uid_fetch(&Uids::From(1), &items).await? {
+                let Some(uid) = m.uid else { continue };
+                server.insert(uid);
+                let sf = ServerFlags::parse(m.flags.as_deref().unwrap_or(&[]));
+                if known.get(&uid).is_some_and(|k| *k != sf) {
+                    flags.push(FlagUpdate { uid, flags: sf, modseq: None });
                 }
             }
         }
         gone.extend(known.keys().filter(|u| !server.contains(u)));
         server.iter().filter(|u| !known.contains_key(u)).copied().collect()
+    } else {
+        // No full flag comparison needed (CONDSTORE or non-full non-Inbox pass
+        // or fresh folder): read only UIDs, skipping the `message_keyword` join.
+        let known: BTreeSet<u32> = read(host, |st| st.known_uids(folder_id))?.into_iter().collect();
+        let mut server: BTreeSet<u32> = BTreeSet::new();
+        if sel.exists > 0 {
+            server.extend(s.uid_search(&SearchKey::All).await?);
+            if mode == Mode::Condstore
+                && !reset
+                && let (Some(old), false) = (f.highestmodseq, sel.no_modseq)
+            {
+                let items = FetchItems { flags: true, modseq: true, changed_since: Some(old), ..FetchItems::default() };
+                for m in s.uid_fetch(&Uids::From(1), &items).await? {
+                    let Some(uid) = m.uid else { continue };
+                    if let Some(fl) = &m.flags {
+                        flags.push(FlagUpdate { uid, flags: ServerFlags::parse(fl), modseq: m.modseq });
+                    }
+                }
+            }
+        }
+        gone.extend(known.iter().filter(|u| !server.contains(u)).copied());
+        server.iter().filter(|u| !known.contains(u)).copied().collect()
     };
     // The UIDs a move of the spool takes away, not sent yet: the server
     // still has them here, the database already has the message in its
@@ -498,7 +605,7 @@ async fn discover(
     let leaving = read(host, |st| st.pending_source_uids(folder_id))?;
     let new_uids: Vec<u32> = new_uids.into_iter().filter(|u| !leaving.contains(u)).collect();
     let uidnext = sel.uid_next.or_else(|| new_uids.last().map(|u| u + 1)).or(f.uidnext);
-    Ok(Some((Work { folder: f, uidvalidity: uv, uidnext, modseq, new_uids, flags, announce }, gone)))
+    Ok(Some((Work { folder: f, uidvalidity: uv, uidnext, modseq, exists: sel.exists, new_uids, flags, announce }, gone)))
 }
 
 /// Detects the account's `authserv-id` from the first `Authentication-Results`

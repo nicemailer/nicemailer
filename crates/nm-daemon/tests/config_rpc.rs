@@ -18,6 +18,13 @@ fn accounts(c: &mut Client) -> Vec<Value> {
     c.call("list_accounts", json!({})).unwrap()["items"].as_array().unwrap().clone()
 }
 
+/// Whether the account's credential is accepted by the core: no error, or
+/// only its worker's failure to reach a server (`imap_failed`), which
+/// `list_accounts` gives too and which a saved password does not mend.
+fn credential_ok(a: &Value) -> bool {
+    a["error"].is_null() || a["why"]["reason"] == "imap_failed"
+}
+
 /// Writes `file` (`config.toml` or `accounts.toml`) as editors do: a
 /// temporary file renamed over it. The events received before are
 /// forgotten, so the test waits for those of this save.
@@ -89,7 +96,7 @@ fn an_install_from_before_the_themes_keeps_geek() {
         assert_eq!(c.call("theme_get", json!({})).unwrap()["name"], "geek");
         let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
         assert_eq!(text, format!("{mine}theme = \"geek\"\n"), "the rest of the file is kept");
-        assert!(dir.path().join("themes/clean.toml").exists(), "themes/ created after");
+        assert!(dir.path().join("themes").is_dir(), "themes/ created after");
     }
     // The user removes the line to get the default: the next start keeps it so.
     std::fs::write(dir.path().join("config.toml"), mine).unwrap();
@@ -161,7 +168,7 @@ fn the_folder_names_reach_the_app_and_follow_the_file() {
     let _core = start(dir.path());
     let mut c = Client::connect(dir.path());
     let names = c.call("config_status", json!({})).unwrap()["folder_names"].clone();
-    assert_eq!(names.as_object().unwrap().len(), 15, "the 12 roles and the 3 virtual folders: {names}");
+    assert_eq!(names.as_object().unwrap().len(), 20, "the 12 roles, the 3 virtual folders and the 5 screens: {names}");
     assert_eq!((names["waiting"].clone(), names["inbox"].clone()), (json!("En attente"), json!("Inbox")));
     c.call("subscribe", json!({})).unwrap();
     std::thread::sleep(Duration::from_millis(500));
@@ -175,6 +182,26 @@ fn the_folder_names_reach_the_app_and_follow_the_file() {
     assert_eq!(e["key"], "folder_names.waiting", "{e}");
     let status = c.call("config_status", json!({})).unwrap();
     assert_eq!((status["folder_names"]["inbox"].clone(), status["folder_names"]["waiting"].clone()), (json!("Réception"), json!("En attente")));
+}
+
+/// `[folder_order]` reaches the app with `config_status`, completed, and a
+/// change of the file is announced (`configuration.md`, "Folder order").
+#[test]
+fn the_folder_order_reaches_the_app_and_follows_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = start(dir.path());
+    let mut c = Client::connect(dir.path());
+    let order = c.call("config_status", json!({})).unwrap()["folder_order"].clone();
+    assert_eq!(order["screens"], json!(["contacts", "tags", "groups", "files", "|", "history"]));
+    assert_eq!(order["folders"][0], "inbox");
+    c.call("subscribe", json!({})).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    save(&mut c, dir.path(), "config.toml", "[folder_order]\nfolders = [\"archive\", \"|\", \"inbox\"]\n");
+    let e = c.event("ConfigChanged", 15);
+    assert!(e["keys"].as_array().unwrap().iter().any(|k| k.as_str().unwrap().starts_with("folder_order")), "{e}");
+    let order = c.call("config_status", json!({})).unwrap()["folder_order"]["folders"].clone();
+    assert_eq!((order[0].clone(), order[1].clone(), order[2].clone()), (json!("archive"), json!("|"), json!("inbox")));
+    assert_eq!(order.as_array().unwrap().len(), 15 + 1);
 }
 
 #[test]
@@ -309,7 +336,8 @@ fn a_password_saved_by_the_cli_goes_to_the_keychain() {
     c.clear_events();
     c.call("set_password", json!({"account": "perso", "password": "nicemailer"})).unwrap();
     assert_eq!(c.event("AccountChanged", 5)["account_id"], id);
-    assert!(accounts(&mut c)[0]["error"].is_null());
+    let a = &accounts(&mut c)[0];
+    assert!(credential_ok(a), "{a}");
 
     // In the keychain of the core, for the server of the file.
     let out = std::process::Command::new("/usr/bin/security")
@@ -336,7 +364,8 @@ fn a_password_saved_by_the_cli_goes_to_the_keychain() {
         assert!(std::time::Instant::now() < deadline, "no binding error, last: {e}");
     }
     c.call("set_password", json!({"account": "perso", "password": "nicemailer"})).unwrap();
-    assert!(accounts(&mut c)[0]["error"].is_null());
+    let a = &accounts(&mut c)[0];
+    assert!(credential_ok(a), "{a}");
 
     // Traced, without the password.
     let history = c.call("list_history", json!({"limit": 50})).unwrap().to_string();
@@ -382,4 +411,96 @@ fn only_the_app_changes_the_protected_settings() {
     let lines: Vec<&Value> = history["items"].as_array().unwrap().iter().filter(|h| h["entity"] == "config").collect();
     assert_eq!(lines.len(), 1, "{history}");
     assert_eq!(lines[0]["detail"], json!({"key": "mcp.allow_filing", "before": false, "after": true, "protected": true}));
+}
+
+/// A worker that cannot reach its server says it with `AccountError`, and
+/// `list_accounts` gives the same error: the Preferences read the accounts,
+/// not the events, and showed such an account as connected while the
+/// window's bar said it could not connect. A client connected after the
+/// event (the app started later) sees it too.
+#[test]
+fn a_server_out_of_reach_is_the_account_error_of_list_accounts() {
+    // A port nothing listens on: bound, then freed.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("accounts.toml"), ACCOUNT.replace("31993", &port.to_string())).unwrap();
+    let _core = start(dir.path());
+    let mut c = Client::connect(dir.path());
+    c.call("subscribe", json!({})).unwrap();
+    let id = accounts(&mut c)[0]["id"].clone();
+    c.clear_events();
+    c.call("set_password", json!({"account": "perso", "password": "nicemailer"})).unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let e = loop {
+        let e = c.event("AccountError", 20);
+        if e["why"]["reason"] == "imap_failed" {
+            break e;
+        }
+        assert!(std::time::Instant::now() < deadline, "no connection error, last: {e}");
+    };
+    assert_eq!(e["account_id"], id);
+    let a = &accounts(&mut c)[0];
+    assert_eq!(a["why"]["reason"], "imap_failed", "{a}");
+    assert_eq!(a["error"], e["error"], "the text of the event");
+
+    // Another client, connected after the event.
+    let mut later = Client::connect(dir.path());
+    assert_eq!(accounts(&mut later)[0]["why"]["reason"], "imap_failed");
+
+    // Inactive: no worker, no error.
+    save(&mut c, dir.path(), "accounts.toml", "");
+    c.event("AccountChanged", 10);
+    let a = &accounts(&mut c)[0];
+    assert!(a["enabled"] == false && a["error"].is_null(), "{a}");
+}
+
+/// Settings > Folders (`folders_set`, `configuration.md`, "Folder names"):
+/// names and order in `config.toml`, keys in `keymap.toml`, applied at once;
+/// a refusal changes neither file.
+#[test]
+fn folders_set_writes_both_files_and_applies_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = start(dir.path());
+    let mut c = Client::connect(dir.path());
+    c.call("subscribe", json!({})).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let r = c
+        .call(
+            "folders_set",
+            json!({
+                "names": {"waiting": "Pending", "history": "Journal", "inbox": null},
+                "keys": {"todo": "f", "junk": null},
+                "folders": ["todo", "inbox", "|", "archive"],
+            }),
+        )
+        .unwrap();
+    assert_eq!((r["config_written"].clone(), r["keymap_written"].clone()), (json!(true), json!(true)), "{r}");
+    let status = c.call("config_status", json!({})).unwrap();
+    assert_eq!(status["folder_names"]["waiting"], "Pending");
+    assert_eq!(status["folder_names"]["history"], "Journal");
+    assert_eq!(status["folder_order"]["folders"][0], "todo");
+    // The key of Todo in `;`, in `m` and nowhere else.
+    let keymap = c.call("keymap_get", json!({})).unwrap();
+    let rows = |menu: &str| -> Vec<(String, String)> {
+        let m = keymap["menus"].as_array().unwrap().iter().find(|m| m["name"] == menu).unwrap().clone();
+        m["entries"].as_array().unwrap().iter().map(|e| (e["key"].as_str().unwrap().into(), e["action"].as_str().unwrap().into())).collect()
+    };
+    assert!(rows("goto").contains(&("f".into(), "goto.todo".into())));
+    assert!(rows("move").contains(&("f".into(), "move.todo".into())));
+    assert!(!rows("move").iter().any(|(k, _)| k == "t"));
+
+    // The same state again writes nothing.
+    let r = c.call("folders_set", json!({"names": {"waiting": "Pending"}, "keys": {"todo": "f"}})).unwrap();
+    assert_eq!((r["config_written"].clone(), r["keymap_written"].clone()), (json!(false), json!(false)), "{r}");
+
+    // A clash: neither file changes, the reason says why.
+    let config = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    let keymap = std::fs::read_to_string(dir.path().join("keymap.toml")).unwrap();
+    let e = c.call("folders_set", json!({"names": {"archive": "Pending"}, "keys": {"todo": "g"}})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "folders_not_written", "{e}");
+    assert_eq!(std::fs::read_to_string(dir.path().join("config.toml")).unwrap(), config);
+    assert_eq!(std::fs::read_to_string(dir.path().join("keymap.toml")).unwrap(), keymap);
+    let e = c.call("folders_set", json!({"keys": {"todo": "ctrl-x"}})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "folders_not_written", "{e}");
 }

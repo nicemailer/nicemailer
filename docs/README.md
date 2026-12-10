@@ -8,6 +8,7 @@ User and developer documentation, in English. It is written together with the co
 | [import-mbox.md](import-mbox.md) | Importing a whole mailbox from an mbox file into an archive account |
 | [accounts.md](accounts.md) | Creating an IMAP account (its servers found from the address, through the database of mail providers and the MX of its domain; the SMTP server tried) with its initial import (archiving on the server, correspondents), folder roles, renaming and removing an account, how `accounts.toml` is written |
 | [sync.md](sync.md) | The synchronization of the IMAP accounts, server to database: passes, moves made elsewhere, IDLE, failures, `nicemailer sync status | now | verify` |
+| [config-sync.md](config-sync.md) | Settings shared between Macs through the mailbox (`config_sync`): turning it on, adding a Mac to a shared mailbox, what is shared, the folder `nicemailer-sync`, when changes leave and arrive, compaction, the authors (refuse, accept, undo), checking, the app, the problems, stopping it, Gmail, the limits, diagnosing, the tests |
 | [senders.md](senders.md) | People and robots: the clues read in the headers of each mail, the verdict on an address, the filter human / robot, forcing an address from Contacts, the catch-up of stored mail |
 | [screening.md](screening.md) | New mail sorted at reception: authentication verdict (`Authentication-Results`, Public Suffix List), routing, conversations back from Todo/Waiting, mail found in Sent |
 | [spool.md](spool.md) | The changes made in NiceMailer sent to the server: actions, merging, grouping, retries, refusals undone, crash recovery, two Macs on one mailbox |
@@ -23,7 +24,7 @@ User and developer documentation, in English. It is written together with the co
 | [updates.md](updates.md) | Updates by Sparkle: the core in maintenance while the app is replaced or the database upgraded, `prepare_update`, the backup around a migration, what each client does, the keys and the appcast of a release |
 | [migrations.md](migrations.md) | Upgrading a database: schema migrations at opening, reinterpretation of stored mail after a parser change, and how to add either |
 | [themes.md](themes.md) | The themes of the app in `themes/`: choosing one, modifying a built-in one, writing your own, the keys, errors, `nicemailer theme list | check | show | defaults | new` |
-| [keymap.md](keymap.md) | The keys of the app redefined in `keymap.toml`: writing a key, contexts, actions, menus of your own, errors, `nicemailer keymap check | defaults | show` |
+| [keymap.md](keymap.md) | The keys of the app redefined in `keymap.toml`: writing a key, contexts, actions, menus of your own, errors, Settings > Shortcuts, `nicemailer keymap check | defaults | show | add | remove | reset` |
 | [configuration.md](configuration.md) | Settings in `config.toml` and accounts in `accounts.toml`: where they are, how they are created at the first start, what is checked, how changes apply while the core runs, passwords in development, the read pool |
 | [imap.md](imap.md) | The IMAP client of the core: connection, certificates, login, commands and their fallbacks, large messages, failures, IDLE, `nicemailer imap probe` |
 | [deep-links.md](deep-links.md) | The URL of each mail, `nicemailer://m/<key>`, the same on every Mac: copying it from `l` (Markdown for Obsidian), opening it, `make bundle` |

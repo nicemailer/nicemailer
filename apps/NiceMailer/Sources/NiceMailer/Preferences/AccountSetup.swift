@@ -137,6 +137,21 @@ struct AccountTestReport: Decodable, Equatable {
     let unreadBefore: String
     let archiveRead: Int
     let archiveUnread: Int
+    /// The settings other Macs share already in the mailbox (the folder
+    /// `nicemailer-sync`, read without writing anything): the account will
+    /// share them too (`synchronisation-configuration.md`, section 7).
+    /// `nil` when the mailbox shares nothing, or for an older core.
+    var shared: SharedSettings? = nil
+}
+
+/// What `test_account` read in the folder `nicemailer-sync` (`SharedSettings`).
+struct SharedSettings: Decodable, Equatable {
+    /// Who shares the mailbox, by the names their Macs chose.
+    let authors: [String]
+    /// Entries read: decisions, roles, tags, groups, titles.
+    let entries: Int
+    /// A message of a newer NiceMailer: this one reads what it understands.
+    let newerFormat: Bool
 }
 
 /// One SMTP server tried (`SmtpAttempt`).
@@ -200,6 +215,15 @@ struct AccountInfo: Decodable, Identifiable, Equatable {
     var correspondentsAccepted: Bool? = nil
 
     var isCorrespondentsAccepted: Bool { correspondentsAccepted == true }
+
+    /// `config_sync = true`: the settings of the mailbox are shared with
+    /// the other Macs (`docs/config-sync.md`). Absent from an older core.
+    var configSync: Bool? = nil
+    /// The name the other Macs see for this one's changes, kept in the file
+    /// even when the sharing is off.
+    var configSyncAuthor: String? = nil
+
+    var isConfigSync: Bool { configSync == true }
 
     /// The account's error in the user's language (`CoreReason`).
     var shownError: String? { CoreReason.text(why: why?.values, message: error) }
@@ -393,7 +417,7 @@ struct ServerPlan: Equatable {
 final class AccountSetup {
     /// A field the flow can point at (error, focus).
     enum Field: Hashable {
-        case email, password, displayName, imapHost, imapPort, smtpHost, smtpPort, smtpPassword
+        case email, password, displayName, imapHost, imapPort, smtpHost, smtpPort, smtpPassword, syncAuthor
     }
 
     var email = "" {
@@ -448,6 +472,24 @@ final class AccountSetup {
     /// "On the server": shown once the servers work, before anything is
     /// written. `nil` until then.
     var plan: ServerPlan?
+
+    /// Share the settings of the mailbox with the other Macs
+    /// (`config_sync`): chosen under "On the server", off by default; on,
+    /// and not changeable, when the mailbox shares them already
+    /// (`sharingLocked`).
+    var shareSettings = false
+    /// The name the other Macs will see for this one's changes: the short
+    /// name of the macOS user until the user types another.
+    var syncAuthor = ConfigSyncDisplay.defaultAuthor()
+
+    /// The mailbox shares its settings already (`test_account` found the
+    /// folder `nicemailer-sync`): the account shares them too, whatever
+    /// the switch says (`synchronisation-configuration.md`, section 7).
+    var sharingLocked: Bool { test?.shared != nil }
+
+    /// The account will share its settings: asked, or the mailbox does
+    /// already. Never when only looking (`config_sync_read_only`).
+    var sharing: Bool { plan?.lookOnly != true && (shareSettings || sharingLocked) }
 
     /// The import screen, shown with the plan when the core offers to
     /// archive and the account is organized now.
@@ -532,6 +574,7 @@ final class AccountSetup {
         if step <= .imapTest {
             test = nil
             plan = nil
+            shareSettings = false
         }
         if step <= .smtp {
             smtpChoice = nil
@@ -673,10 +716,14 @@ final class AccountSetup {
         // account from it.
         guard let plan else {
             plan = ServerPlan(t)
+            // A shared mailbox: the switch shows it on.
+            if t.shared != nil { shareSettings = true }
             errorField = nil
             return
         }
         if let problem = plan.problem { return stop(nil, problem) }
+        let author = syncAuthor.trimmingCharacters(in: .whitespaces)
+        if sharing, let problem = ConfigSyncDisplay.authorProblem(author) { return stop(.syncAuthor, problem) }
 
         // 7. The account.
         busy = L("Adding %@…", email)
@@ -687,6 +734,10 @@ final class AccountSetup {
             .merging(plan.params(t)) { _, new in new }
         if let f = oauthFlow { p["oauth"] = ["flow": f] }
         if !name.isEmpty { p["display_name"] = name }
+        if sharing {
+            p["config_sync"] = true
+            p["config_sync_author"] = author
+        }
         if let s = smtpChoice {
             p["smtp"] = s.json
             if let pw = smtpPassword, !pw.isEmpty { p["smtp_password"] = pw }
@@ -694,9 +745,12 @@ final class AccountSetup {
         do {
             let _: AddAccountResult = try await client.call("add_account", p)
             let archived = plan.archived(t)
+            let shared = sharing ? t.shared : nil
             reset()
             added = plan.lookOnly
                 ? L("%@ added: NiceMailer shows its mail and changes nothing on the server. Organize it from its page when you are ready.", email)
+                : shared != nil
+                ? L("%@ added, with the settings other Macs share: its mail is being downloaded.", email)
                 : archived > 0
                 ? L("%@ added: %lld old mails are being archived on the server.", email, archived)
                 : L("%@ added: its mail is being downloaded.", email)
@@ -759,7 +813,7 @@ final class AccountSetup {
             // the flow is running, even before it finished.
             oauthFlow = b.flow
             oauthUrl = b.url
-            if let u = URL(string: b.url) { NSWorkspace.shared.open(u) }
+            if let u = URL(string: b.url) { client.openExternally(u) }
             while let ev = await client.waitEvent("OAuthFinished") {
                 guard ev.params["flow"]?.string == b.flow else { continue }
                 if ev.params["ok"]?.bool == true {
@@ -803,7 +857,7 @@ final class AccountSetup {
     /// Reopens the authorization page ("Reopen the page").
     func reopenSignIn() {
         guard !oauthSignedIn else { return }
-        if let u = oauthUrl.flatMap({ URL(string: $0) }) { NSWorkspace.shared.open(u) }
+        if let u = oauthUrl.flatMap({ URL(string: $0) }) { client.openExternally(u) }
     }
 
     /// The `why` of an event (`{"reason": …, …values}`), as text with the
@@ -1146,6 +1200,9 @@ final class AccountPassword {
 struct UpdateAccountResult: Decodable, Sendable, Equatable {
     let key: String
     let active: Bool
+    /// Whether the account shares its settings after the update; `nil`
+    /// from an older core.
+    var configSync: Bool? = nil
 }
 
 /// Edits an account's display name, key in `accounts.toml`, and active state
@@ -1273,7 +1330,7 @@ final class AccountOAuth {
         do {
             let b: OauthBeginResult = try await client.call("oauth_begin", ["account": key])
             flow = b.flow
-            if let u = URL(string: b.url) { NSWorkspace.shared.open(u) }
+            if let u = URL(string: b.url) { client.openExternally(u) }
             while let ev = await client.waitEvent("OAuthFinished") {
                 guard ev.params["flow"]?.string == b.flow else { continue }
                 flow = nil

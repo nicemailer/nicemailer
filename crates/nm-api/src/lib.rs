@@ -157,10 +157,40 @@ pub mod method {
     /// context and by menu, and why the file is refused (`KeymapView`,
     /// `raccourcis.md`).
     pub const KEYMAP_GET: &str = "keymap_get";
-    /// The theme in effect, resolved: `ui.theme` of `config.toml`, its
-    /// file of `themes/` and those it extends, every key with its value
-    /// (`ThemeView`, `themes.md`).
+    /// A theme resolved: by default the one in effect (`ui.theme` of
+    /// `config.toml`), or the one `name` gives (`ThemeGetParams`); its file
+    /// of `themes/` and those it extends, every key with its value and the
+    /// theme of the chain that sets it (`ThemeView`, `themes.md`).
     pub const THEME_GET: &str = "theme_get";
+    /// What a theme can set: every key of the catalog with its type and its
+    /// bounds or choices, from which the editor of the Preferences builds
+    /// its controls (`ThemeCatalogView`, `themes.md`, section 12.6).
+    pub const THEME_CATALOG: &str = "theme_catalog";
+    /// Creates a theme of the user that extends another one, its file
+    /// listing every key commented out (`ThemeCreateParams`, section 12.3).
+    pub const THEME_CREATE: &str = "theme_create";
+    /// Copies a theme under another name: a built-in one gives a theme that
+    /// extends it, one of the user a file with the same parent and values
+    /// (`ThemeDuplicateParams`, section 12.3).
+    pub const THEME_DUPLICATE: &str = "theme_duplicate";
+    /// Gives keys of a theme of the user a value, in its file, comments and
+    /// order kept (`ThemeSetParams`, section 12.9).
+    pub const THEME_SET: &str = "theme_set";
+    /// Brings keys of a theme of the user back to the value of its parent:
+    /// their lines are commented out again (`ThemeUnsetParams`).
+    pub const THEME_UNSET: &str = "theme_unset";
+    /// Renames a theme of the user: its displayed name and its file, with
+    /// the themes that extend it and `ui.theme` (`ThemeRenameParams`).
+    pub const THEME_RENAME: &str = "theme_rename";
+    /// Puts the file of a theme of the user in the Trash; refused while
+    /// another theme extends it (`ThemeDeleteParams`, section 12.4).
+    pub const THEME_DELETE: &str = "theme_delete";
+    /// The text of a theme's file, to save elsewhere; `flatten` makes it
+    /// extend a built-in theme (`ThemeExportParams`, section 12.8).
+    pub const THEME_EXPORT: &str = "theme_export";
+    /// Adds a theme from the text of a file received
+    /// (`ThemeImportParams`, section 12.8).
+    pub const THEME_IMPORT: &str = "theme_import";
     /// The themes that can be chosen: the built-in ones and the files of
     /// `themes/`, with their origin, their parent and why a file is refused
     /// (`ThemeListView`).
@@ -172,6 +202,16 @@ pub mod method {
     /// as it is: the mode ⇧⌘T converted a draft to becomes the mode of the
     /// next mails (`ConfigSetComposeFormatParams`, `edition.md`, section 3).
     pub const CONFIG_SET_COMPOSE_FORMAT: &str = "config_set_compose_format";
+    /// Settings > Folders: writes the names and the order of the folders
+    /// and of the screens in `config.toml`, and their keys in `[menu.goto]`
+    /// of `keymap.toml`, the rest of both files kept as it is
+    /// (`FoldersSetParams`, `configuration.md`, "Folder names").
+    pub const FOLDERS_SET: &str = "folders_set";
+    /// Settings > Shortcuts: changes `keymap.toml` key by key, line by
+    /// line, the rest of the file kept as it is; answers the keys in
+    /// effect, those another action lost, and how to undo
+    /// (`KeymapSetParams`, `raccourcis.md`, section 12.9).
+    pub const KEYMAP_SET: &str = "keymap_set";
     /// Changes the display order of the accounts (account picker, sidebar).
     pub const SET_ACCOUNT_ORDER: &str = "set_account_order";
     /// Saves the IMAP password of an account in the Keychain, for the
@@ -199,6 +239,21 @@ pub mod method {
     /// Compares, folder by folder, the server and the database: UIDs,
     /// flags, raw files of complete messages.
     pub const SYNC_VERIFY: &str = "sync_verify";
+    /// The settings shared between Macs, for each account that shares them
+    /// or for one: folder, problem, changes waiting to leave or for their
+    /// conversation, authors seen (`synchronisation-configuration.md`,
+    /// sections 7 and 8).
+    pub const CONFIG_SYNC_STATUS: &str = "config_sync_status";
+    /// Refuses the changes of an author of the shared settings on an
+    /// account, or accepts them again (section 8). Reserved to people.
+    pub const SET_SYNC_AUTHOR_REFUSED: &str = "set_sync_author_refused";
+    /// Puts back, entry by entry, the values an author's changes replaced,
+    /// unless they changed since ("Annuler ses décisions", section 8).
+    /// Reserved to people.
+    pub const REVERT_SYNC_AUTHOR: &str = "revert_sync_author";
+    /// Compares the folder `nicemailer-sync` on the server and the
+    /// database, entry by entry, both ways. Changes nothing.
+    pub const CONFIG_SYNC_VERIFY: &str = "config_sync_verify";
     /// Tries the server of an account not created yet: capabilities,
     /// folders with the proposed roles, counts for the import screen
     /// (`import-initial.md`, sections 2 and 3).
@@ -548,13 +603,78 @@ pub mod reason {
 
         /// `config_set_theme` with a name no theme has (`themes.md`).
         THEME_UNKNOWN = "theme_unknown": "no theme {theme}: neither built in nor a file of the folder themes";
+        /// A change to a built-in theme: they are models (`themes.md`,
+        /// section 12).
+        THEME_BUILTIN_READONLY = "theme_builtin_readonly": "the theme {theme} is built in: create a theme from it to change it";
+        /// A displayed name another theme has already, case and accents
+        /// aside.
+        THEME_NAME_TAKEN = "theme_name_taken": "a theme is already named {name}";
+        /// A displayed name empty or longer than 40 characters.
+        THEME_NAME_INVALID = "theme_name_invalid": "{name} cannot name a theme: 1 to 40 characters";
+        /// The file of the theme is refused as it is: fix it by hand first.
+        THEME_FILE_INVALID = "theme_file_invalid": "the file of the theme {theme} is refused: {detail}";
+        /// A value out of its bounds or its choices, or of the wrong type.
+        THEME_VALUE_INVALID = "theme_value_invalid": "{key}: {detail}";
+        /// `theme_delete` of a theme that others extend.
+        THEME_HAS_CHILDREN = "theme_has_children": "{themes} extend this theme: it cannot be deleted";
+        /// `theme_import` of a file the core would refuse.
+        THEME_IMPORT_INVALID = "theme_import_invalid": "the theme cannot be imported: {detail}";
+        /// The file of a theme cannot be written, renamed or put in the
+        /// Trash.
+        THEME_NOT_WRITTEN = "theme_not_written": "the theme was not changed: {detail}";
         /// `config_set_theme` could not write `config.toml`: the file is
         /// refused as it is, or cannot be written.
         CONFIG_NOT_WRITTEN = "config_not_written": "config.toml was not changed: {detail}";
+        /// `folders_set` could not write `config.toml` or `keymap.toml`: a
+        /// file is refused as it is, the change would make it invalid (two
+        /// folders with the same name), or it cannot be written. Neither
+        /// file is changed then, unless the second one could not be written.
+        FOLDERS_NOT_WRITTEN = "folders_not_written": "the folders were not changed: {detail}";
+        /// `keymap_set` on a `keymap.toml` the core refuses as it is: the
+        /// user fixes the file first (`raccourcis.md`, section 12.9).
+        KEYMAP_REFUSED = "keymap_refused": "keymap.toml is refused, fix it first: {detail}";
+        /// `keymap_set`: `esc` and `cmd-q` are never bound nor removed.
+        KEY_RESERVED = "key_reserved": "{key} cannot be changed: Escape always goes back, and ⌘Q always quits";
+        /// `keymap_set`: a key that types a character, where text is typed
+        /// (`raccourcis.md`, section 5.2). `table` is the context.
+        KEY_TYPES_CHARACTER = "key_types_character": "{key} types a character, and text is typed in [{table}]: add ctrl- or cmd-, or use a named key";
+        /// `keymap_set`: a key the text needs for itself there.
+        KEY_EDITS_TEXT = "key_edits_text": "{key} edits the text in [{table}]: it cannot be changed there";
+        /// `keymap_set`: the action already has this key there.
+        KEY_ALREADY_BOUND = "key_already_bound": "{key} already runs {action} in [{table}]";
+        /// `keymap_set` removes a key the action does not have there.
+        KEY_NOT_BOUND = "key_not_bound": "{key} does not run {action} in [{table}]";
+        /// `keymap_set` in a table where Settings > Shortcuts does not
+        /// change this action (section 12.1): the file is the place.
+        KEYMAP_NOT_EDITABLE = "keymap_not_editable": "{action} cannot be changed in [{table}] here: edit keymap.toml";
+        /// `keymap_set` undo after the file changed (by hand, by Settings
+        /// > Folders): undoing would erase that change.
+        KEYMAP_CHANGED_SINCE = "keymap_changed_since": "keymap.toml changed since: the change cannot be undone";
+        /// `keymap_set` could not write `keymap.toml`: the change would
+        /// make it invalid (a menu no key opens), the table is written in
+        /// a form the core cannot change, a table, action or key unknown,
+        /// or the file cannot be written. It is not changed.
+        KEYMAP_NOT_WRITTEN = "keymap_not_written": "keymap.toml was not changed: {detail}";
         /// `config_set_compose_format` with a mode the editor does not have.
         COMPOSE_FORMAT_UNKNOWN = "compose_format_unknown": "no mode {format}: text or html";
         /// An empty password given.
         PASSWORD_EMPTY = "password_empty": "empty password";
+        /// Sharing settings asked, or the mailbox shares them already, and
+        /// no author name given (`synchronisation-configuration.md`,
+        /// section 7, "Ajout d'un compte").
+        CONFIG_SYNC_AUTHOR_MISSING = "config_sync_author_missing": "the settings of this mailbox are shared between Macs: give the name the other Macs will see (config_sync_author)";
+        /// An author name of several lines, or too long.
+        CONFIG_SYNC_AUTHOR_INVALID = "config_sync_author_invalid": "author name {author}: one line, 64 characters at most";
+        /// Sharing settings asked for an account only looked at.
+        CONFIG_SYNC_READ_ONLY = "config_sync_read_only": "a read-only account does not share its settings";
+        /// A method of the shared settings on an account that does not
+        /// share them (`config_sync` off in `accounts.toml`).
+        CONFIG_SYNC_OFF = "config_sync_off": "account {account} does not share its settings";
+        /// The folder `nicemailer-sync` of the account was not found or
+        /// created yet: its first read is not done.
+        CONFIG_SYNC_NOT_READ = "config_sync_not_read": "the shared settings of account {account} were not read yet";
+        /// A name never seen in the shared settings of the account.
+        SYNC_AUTHOR_UNKNOWN = "sync_author_unknown": "no author {author} in the shared settings of this account";
         /// An empty SMTP password given.
         SMTP_PASSWORD_EMPTY = "smtp_password_empty": "empty SMTP password";
         /// An SMTP password for an account without SMTP server.
@@ -622,6 +742,12 @@ pub mod reason {
         IMAP_UNREACHABLE = "imap_unreachable": "the server could not be reached: {server_text}";
         /// Any other failure of the IMAP server.
         IMAP_FAILED = "imap_failed": "the server failed: {server_text}";
+        /// No login before the end of a pause the server imposed by
+        /// refusing the last ones (`docs/sync.md`, "Pace of the
+        /// connections"): said when the pause outlived a restart of the
+        /// core, which forgot the server's own words. `time`: the next
+        /// attempt, local time of the Mac, `HH:MM`.
+        IMAP_LOGINS_HELD_BACK = "imap_logins_held_back": "logins held back after the server refused them: at most {limit} an hour, next attempt at {time}";
 
         // --- Replying and sending ---
 
@@ -1073,6 +1199,11 @@ pub enum Event {
     /// with `theme_get`. A refused theme file also gives `ConfigError` with
     /// `file` `themes/<name>.toml` (`themes.md`, section 3).
     ThemeChanged {},
+    /// Themes of the folder `themes/` were created, changed, renamed,
+    /// deleted, imported or refused, by the editor or by hand: `names`
+    /// lists them, with those that extend them. The editor of the
+    /// Preferences reads them again (`themes.md`, section 12.10).
+    ThemesChanged { names: Vec<String> },
     /// `config.toml` or `accounts.toml` is invalid and both were refused
     /// whole: the previous settings stay applied (`configuration.md`,
     /// section 4). `file` names the file at fault (`config.toml` or
@@ -1089,9 +1220,13 @@ pub enum Event {
     /// turns into a notification. Not sent for the first synchronization
     /// of a folder, whose every mail would be "new".
     MessageArrived { message_id: i64, folder_id: i64 },
-    /// Progress of a synchronization: `done` of `total` (messages whose
-    /// headers or bodies are fetched). Transient: without sequence number,
-    /// never replayed (`evenements.md`), at most a few per second.
+    /// Progress of a synchronization: `done` of `total` messages, by
+    /// `stage`: `headers` (of the folder `folder_id`), `bodies` (of the
+    /// account, `folder_id` null), or `archiving` (the old mail of the
+    /// Inbox moved to Archive on the server at the initial import, before
+    /// the Inbox is synchronized; `folder_id` null). Transient: without
+    /// sequence number, never replayed (`evenements.md`), at most a few per
+    /// second.
     SyncProgress { account_id: i64, folder_id: Option<i64>, stage: String, done: u64, total: u64 },
     /// The server refused for good a change made in NiceMailer (`kind`:
     /// `move`, `set_flags`): it was undone locally, with the later changes
@@ -1143,6 +1278,17 @@ pub enum Event {
     /// API key was saved or removed: read `ai_status` again. The
     /// Preferences follow it.
     AiStatusChanged,
+    /// The state of the settings shared by an account changed: a problem
+    /// appeared or went (`folder_gone`, `clock_ahead`, `format_newer`,
+    /// `stock_too_big`), an author was refused or accepted again. Read it
+    /// again with `config_sync_status`. Not sent for the changes waiting to
+    /// leave, which come and go all the time.
+    ConfigSyncChanged { account_id: i64 },
+    /// A name never seen before on this account wrote in its folder
+    /// `nicemailer-sync`: the app alerts the user, who may refuse its
+    /// changes (`synchronisation-configuration.md`, section 8, "Nouvel
+    /// auteur"). Followed by `ConfigSyncChanged`.
+    ConfigSyncNewAuthor { account_id: i64, author: String },
 }
 
 // ---------------------------------------------------------------------------
@@ -1980,6 +2126,15 @@ pub struct FolderView {
     /// `"imap"`, or `"archive"` for an account created by an mbox import,
     /// which never has a server.
     pub account_kind: String,
+    /// A folder of an IMAP account not synchronized completely yet
+    /// (`folder.date_last_sync` empty): an account just added, an Inbox
+    /// waiting for the archiving of its old mail, a folder fetched again
+    /// after its `UIDVALIDITY` changed. A client says so rather than "No
+    /// mail" while its list is empty (`docs/sync.md`, "Progress").
+    /// Rust note: `#[serde(default)]` reads a missing key as `false`, so a
+    /// client built against an older core still decodes the answer.
+    #[serde(default)]
+    pub first_sync_pending: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2165,6 +2320,13 @@ pub struct MessageView {
     /// ([`deep_link::url`], `docs/deep-links.md`).
     #[serde(default)]
     pub link: String,
+    /// Who the sender's address is: a person or a robot, the user's choice
+    /// when they made one (`set_sender_kind`), else the core's verdict
+    /// (`expediteurs.md`, section 6), as the contacts screen shows it.
+    /// `None` before any mail of the address was counted. The reader shows
+    /// it as an icon at the end of the sender's line (`ui.md`, "Expéditeur").
+    #[serde(default)]
+    pub from_kind: Option<SenderKind>,
 }
 
 /// A link of a message (`MessageView.links`).
@@ -2706,6 +2868,12 @@ pub struct UpdateDraftParams {
     /// switches mode (`⇧⌘T`).
     #[serde(default)]
     pub body_format: Option<String>,
+    /// Where to file the conversation after sending, chosen on the line
+    /// "Filing" of the reply before sending (`reponse.md`, section 8):
+    /// saved in the draft as `send_draft`'s `after_send` is, and applied
+    /// by the next send. Absent: unchanged.
+    #[serde(default)]
+    pub after_send: Option<AfterSend>,
 }
 
 /// The address a draft is sent from, and the account it belongs to.
@@ -3254,6 +3422,10 @@ pub struct ListHistoryParams {
     /// empty. What an AI agent did is `["mcp"]` (`mcp.md`, `agent_history`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
+    /// Only the changes received from these authors of the shared settings
+    /// (`tracabilite.md`, section 6); every line when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<String>,
 }
 
 /// One `audit_log` line.
@@ -3274,6 +3446,10 @@ pub struct HistoryEntry {
     pub summary: String,
     /// The raw JSON `detail` of the line.
     pub detail: Value,
+    /// For a change received from another Mac (`source` `config_sync`):
+    /// the author it declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
 }
 
 /// Parameters of `list_history_groups`: cursor pagination, newest first.
@@ -3298,6 +3474,10 @@ pub struct ListHistoryGroupsParams {
     /// did it, the filter of the History screen. Every source when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
+    /// Only the changes received from these authors of the shared settings:
+    /// "the decisions received from bob". Every line when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<String>,
 }
 
 /// Consecutive `audit_log` lines of one action: one source doing the same
@@ -3313,6 +3493,10 @@ pub struct HistoryGroup {
     pub date: i64,
     /// Who did it: `app`, `cli`, `core`…
     pub source: String,
+    /// For changes received from another Mac (`config_sync`): the author
+    /// they declared. Two authors make two groups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
     /// `message`, `address`, `account`… and the id of the newest line's.
     pub entity: String,
     pub entity_id: i64,
@@ -3624,6 +3808,15 @@ pub struct AccountView {
     /// this is `false`.
     #[serde(default)]
     pub correspondents_accepted: bool,
+    /// `config_sync = true` in `accounts.toml`: the settings of the mailbox
+    /// are shared with the other Macs (`synchronisation-configuration.md`).
+    #[serde(default)]
+    pub config_sync: bool,
+    /// `config_sync_author` of an active account, kept in the file even
+    /// when the sharing is off: the name a client proposes when it is
+    /// turned on again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_sync_author: Option<String>,
 }
 
 /// Params of `set_password`. The password is never logged nor stored
@@ -3759,8 +3952,19 @@ pub struct KeymapView {
 /// a file nor walks the inheritance itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ThemeView {
-    /// The theme applied: `ui.theme`, or `geek` when it names no theme.
+    /// The theme resolved: the one asked for, or `ui.theme`, or the
+    /// default theme (clean) when it names no theme.
     pub name: String,
+    /// Its displayed name: `name` of its file, the name of a built-in theme
+    /// (`Clean`), or the name of the file (`themes.md`, section 12.3).
+    #[serde(default)]
+    pub display_name: String,
+    /// Path of its file; `None` for a built-in theme.
+    #[serde(default)]
+    pub file: Option<String>,
+    /// What it extends; `None` for a built-in theme.
+    #[serde(default)]
+    pub parent: Option<String>,
     /// The chain of inheritance, from the theme to the built-in one it
     /// rests on: `["sepia", "clean"]`.
     pub chain: Vec<String>,
@@ -3780,6 +3984,168 @@ pub struct ThemeView {
     /// Unknown keys, a missing `extends`, a `ui.theme` naming no theme,
     /// and the colors below the contrast of WCAG AA (section 6.5).
     pub warnings: Vec<ConfigProblem>,
+    /// For each dotted key (`layout.row_height`), the theme of the chain
+    /// that sets its value: the theme itself when its file writes it, else
+    /// a parent (`themes.md`, section 12.5).
+    #[serde(default)]
+    pub origins: BTreeMap<String, String>,
+    /// Each pair of colors below the contrast of WCAG AA, by appearance,
+    /// for the editor to mark both lines (section 6.5); also in `warnings`.
+    #[serde(default)]
+    pub contrast: Vec<ThemeContrast>,
+    /// What to say once: a file of a built-in theme turned into a theme of
+    /// the user at start (`themes.md`, section 12.11).
+    #[serde(default)]
+    pub notices: Vec<String>,
+}
+
+/// A pair of colors below the contrast of WCAG AA (`ThemeView`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeContrast {
+    /// The text color: `colors.muted`.
+    pub key: String,
+    /// The background it is read on: `colors.list`.
+    pub other_key: String,
+    /// `light` or `dark`.
+    pub appearance: String,
+    /// The contrast, from 1 to 21.
+    pub ratio: f64,
+}
+
+/// Parameters of `theme_get`: the theme to resolve, by default the one in
+/// effect.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ThemeGetParams {
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// Result of `theme_catalog` (`themes.md`, section 12.6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeCatalogView {
+    /// Every key, in the order of the files.
+    pub keys: Vec<ThemeCatalogKey>,
+    /// The colors of macOS a theme may name (`accent` for `system.accent`).
+    pub system_colors: Vec<String>,
+    /// The fonts of the system a theme may name instead of a family.
+    pub system_fonts: Vec<String>,
+    /// The blocks of the status bar or toolbar, without the separators.
+    pub blocks: Vec<String>,
+    /// The separators of the blocks: a wide gap (`|`), that may come back,
+    /// and all the room left (`->`).
+    pub block_gap: String,
+    pub block_spring: String,
+}
+
+/// One key of `ThemeCatalogView`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeCatalogKey {
+    /// `layout.row_height`.
+    pub key: String,
+    pub table: String,
+    pub name: String,
+    /// `choice`, `bool`, `int`, `int_or_zero`, `float`, `color`, `font`,
+    /// `blocks` or `names`.
+    pub kind: String,
+    /// The bounds of a number, both included (`int`, `int_or_zero`,
+    /// `float`); for `int_or_zero`, 0 is allowed too.
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    /// The values of a `choice`, the names of `names`.
+    #[serde(default)]
+    pub choices: Vec<String>,
+    /// What it does, in English, as the comment of the files says it.
+    pub role: String,
+}
+
+/// Parameters of `theme_create`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeCreateParams {
+    /// The name shown, 1 to 40 characters; the core derives the name of
+    /// the file from it.
+    pub display_name: String,
+    /// The theme it extends: built in, or one of the user.
+    pub extends: String,
+}
+
+/// Parameters of `theme_duplicate`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeDuplicateParams {
+    pub name: String,
+    pub display_name: String,
+}
+
+/// Parameters of `theme_set`: every value is written, or none.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeSetParams {
+    pub name: String,
+    pub values: Vec<ThemeKeyValue>,
+}
+
+/// One value of `ThemeSetParams`, in the form `theme_get` gives: a number,
+/// a boolean, a string (a choice, a font, `"#RRGGBB"`, `"system.accent"`),
+/// `{light, dark}`, `{system}`, or a list of names.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeKeyValue {
+    /// `layout.row_height`.
+    pub key: String,
+    pub value: serde_json::Value,
+}
+
+/// Parameters of `theme_unset`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeUnsetParams {
+    pub name: String,
+    /// Dotted keys.
+    pub keys: Vec<String>,
+}
+
+/// Parameters of `theme_rename`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeRenameParams {
+    pub name: String,
+    pub display_name: String,
+}
+
+/// Parameters of `theme_delete`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeDeleteParams {
+    pub name: String,
+}
+
+/// Parameters of `theme_export`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeExportParams {
+    pub name: String,
+    /// Write a file that extends the built-in theme at the end of the
+    /// chain, with every value the chain sets above it.
+    #[serde(default)]
+    pub flatten: bool,
+}
+
+/// Result of `theme_export`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeExportResult {
+    pub text: String,
+    /// `sepia.toml`.
+    pub file_name: String,
+}
+
+/// Parameters of `theme_import`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeImportParams {
+    pub text: String,
+    /// The name of the file received (`sepia.toml`): the displayed name of
+    /// a file without `name`, and the parent of a file of a built-in theme
+    /// without `extends`.
+    pub file_name: String,
+}
+
+/// Result of `theme_create`, `theme_duplicate`, `theme_rename` and
+/// `theme_import`: the name of the theme, that of its file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeNameResult {
+    pub name: String,
 }
 
 /// `[window]` of a theme (`themes.md`, section 6.1).
@@ -3904,9 +4270,15 @@ pub struct ThemeListView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemeEntry {
     pub name: String,
-    /// `builtin`, `builtin_modified` (a file of the same name modifies it)
-    /// or `user`.
+    /// The name shown (`themes.md`, section 12.3).
+    #[serde(default)]
+    pub display_name: String,
+    /// `builtin` or `user` (a file of the same name no longer modifies a
+    /// built-in theme, section 4).
     pub origin: String,
+    /// Path of its file; `None` for a built-in theme.
+    #[serde(default)]
+    pub file: Option<String>,
     /// What it extends; `None` for a built-in theme.
     pub parent: Option<String>,
     /// Why its file, or one it extends, is refused; `None` when it can be
@@ -3919,6 +4291,96 @@ pub struct ThemeEntry {
 pub struct ConfigSetThemeParams {
     /// The name of a theme `theme_list` gives.
     pub name: String,
+}
+
+/// Parameters of `folders_set` (`configuration.md`, "Folder names" and
+/// "Folder order"; `keymap.md`, "Folder keys"). What is left out is not
+/// changed; Settings > Folders sends its whole state at each change, and
+/// the core writes only what differs from the files.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FoldersSetParams {
+    /// The name of each folder, virtual folder or screen, by id (`waiting`,
+    /// `all_mail`, `history`); `null`, an empty name or the English name
+    /// go back to the English name.
+    #[serde(default)]
+    pub names: BTreeMap<String, Option<String>>,
+    /// The key of each folder or screen in the menu `;`, by id: one
+    /// character, without ctrl, alt or cmd; `null` or the default key go
+    /// back to the default key. The menu `m` and Quarantine follow.
+    #[serde(default)]
+    pub keys: BTreeMap<String, Option<String>>,
+    /// The order of the folders, `"|"` between blocks.
+    #[serde(default)]
+    pub folders: Option<Vec<String>>,
+    /// The order of the screens, `"|"` between blocks.
+    #[serde(default)]
+    pub screens: Option<Vec<String>>,
+}
+
+/// Result of `folders_set`: which files changed. The changes arrive as
+/// usual, `ConfigChanged` and `KeymapChanged`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FoldersSetResult {
+    pub config_written: bool,
+    pub keymap_written: bool,
+}
+
+/// One change of `keymap_set` (`raccourcis.md`, section 12.9). Tables
+/// and keys as the file writes them: `mail`, `menu.save`, `ctrl-d`.
+///
+/// Serialized with its kind in `op`:
+/// `{"op": "add", "table": "mail", "action": "mail.archive", "key": "e"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum KeymapChange {
+    /// One more key for the action, in a context of its default keys.
+    Add { table: String, action: String, key: String },
+    /// Takes the key from the action, in a context or in `menu.save` and
+    /// `menu.view` (the row then leaves the menu).
+    Remove { table: String, action: String, key: String },
+    /// The second key of a row of `menu.save` or `menu.view` (`menu` is
+    /// `save` or `view`).
+    SetMenuKey { menu: String, action: String, key: String },
+    /// The action gets exactly its default keys back in the table; another
+    /// action that had one loses it.
+    Reset { table: String, action: String },
+    /// Undo: the `undo` of a `KeymapSetResult`, as it came, alone in its
+    /// call. Refused (`keymap_changed_since`) once the file changed.
+    Restore { text: String, expected: String },
+}
+
+/// Parameters of `keymap_set`: applied in order, all or none.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeymapSetParams {
+    pub changes: Vec<KeymapChange>,
+}
+
+/// A key another action lost to a `keymap_set` (`d` no longer archives).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeymapDisplaced {
+    /// `mail`, `menu.save`.
+    pub table: String,
+    /// Canonical spelling.
+    pub key: String,
+    pub action: String,
+}
+
+/// How to undo a `keymap_set`: send it back as `KeymapChange::Restore`.
+/// `text` is the file before the change; `expected` the SHA-256 of the
+/// file the change wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeymapUndo {
+    pub text: String,
+    pub expected: String,
+}
+
+/// Result of `keymap_set`. `KeymapChanged` follows as usual.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeymapSetResult {
+    /// The keys now in effect, as `keymap_get` gives them.
+    pub keymap: KeymapView,
+    pub displaced: Vec<KeymapDisplaced>,
+    pub undo: KeymapUndo,
 }
 
 /// Parameters of `config_set_compose_format`.
@@ -3985,14 +4447,31 @@ pub struct ConfigStatus {
     pub protected: ProtectedSettings,
     /// `[folder_names]`: the name the app shows for each folder of the
     /// workflow, by role id (`inbox`, `waiting`…), and for the virtual
-    /// folders of the app (`work`, `all_mail`, `everything`): always these
-    /// 15, English unless the file names it (`configuration.md`, "Noms des
-    /// dossiers"). For display only: `FolderView.name`, the CLI and the MCP
-    /// agent keep the English names. Empty from an older core: the client
-    /// then shows its own English names.
+    /// folders of the app (`work`, `all_mail`, `everything`), and for the
+    /// screens of the menu `;` (`contacts`, `tags`, `groups`, `files`,
+    /// `history`): always these 20, English unless the file names it
+    /// (`configuration.md`, "Folder names"). For display only:
+    /// `FolderView.name`, the CLI and the MCP agent keep the English names.
+    /// Empty from an older core: the client then shows its own names.
     #[serde(default)]
     pub folder_names: BTreeMap<String, String>,
+    /// `[folder_order]`: the order of the folders and of the screens, with
+    /// `"|"` for a gap between two blocks, every id present once
+    /// (`configuration.md`, "Folder order"). Absent from an older core: the
+    /// client keeps its own order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_order: Option<FolderOrderConfig>,
     pub as_of: Position,
+}
+
+/// `[folder_order]` of `config.toml` (`configuration.md`, "Folder order"),
+/// as `config_status` sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderOrderConfig {
+    /// The 12 roles and the 3 virtual folders, with `"|"` between blocks.
+    pub folders: Vec<String>,
+    /// The 5 screens, with `"|"` between blocks.
+    pub screens: Vec<String>,
 }
 
 /// The settings of `[mcp]` of `config.toml` (`mcp.md`, section 11): the
@@ -4685,9 +5164,30 @@ pub struct TestAccountReport {
     pub archive_unread: u64,
     /// The folder each workflow role would get, in sidebar order, Inbox
     /// first: what `add_account` does without `roles` (`dossiers.md`, "A
-    /// la création du compte IMAP dans niceMailer").
+    /// la création du compte IMAP dans niceMailer"). In a mailbox whose
+    /// settings are shared, the roles the other Macs set come first.
     #[serde(default)]
     pub roles: Vec<RolePlan>,
+    /// The mailbox shares its settings between Macs already (folder
+    /// `nicemailer-sync`): `add_account` turns the sharing on and applies
+    /// them first (`synchronisation-configuration.md`, section 7, "Ajout
+    /// d'un compte"). `None`: not shared.
+    #[serde(default)]
+    pub shared: Option<SharedSettings>,
+}
+
+/// What `test_account` read in the folder `nicemailer-sync` of a mailbox,
+/// without writing anything.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedSettings {
+    /// The authors of its messages, by name: the screen says who shares
+    /// the mailbox.
+    pub authors: Vec<String>,
+    /// Entries read (decisions, roles, tags, groups, titles).
+    pub entries: u64,
+    /// A message was written by a newer NiceMailer: this one reads what it
+    /// understands.
+    pub newer_format: bool,
 }
 
 /// The folder of a workflow role, as planned.
@@ -4808,6 +5308,16 @@ pub struct AddAccountParams {
     /// `set_password` with `smtp` would. Refused without `smtp`.
     #[serde(default)]
     pub smtp_password: Option<String>,
+    /// Share the settings of the mailbox with the other Macs
+    /// (`config_sync = true`). Turned on whatever this says when the
+    /// mailbox shares them already.
+    #[serde(default)]
+    pub config_sync: bool,
+    /// The name the other Macs see for this one's changes
+    /// (`config_sync_author`); the app proposes the short name of the
+    /// macOS user. Required when the settings are shared.
+    #[serde(default)]
+    pub config_sync_author: Option<String>,
 }
 
 fn yes() -> bool {
@@ -4825,6 +5335,12 @@ pub struct AddAccountResult {
     pub correspondents: u64,
     /// The server-side archiving is queued; `sync status` follows it.
     pub archive_queued: bool,
+    /// The account shares its settings with the other Macs.
+    #[serde(default)]
+    pub config_sync: bool,
+    /// Entries of the shared settings applied before anything else.
+    #[serde(default)]
+    pub shared_applied: u64,
 }
 
 /// Params of `accept_correspondents`.
@@ -4862,6 +5378,15 @@ pub struct UpdateAccountParams {
     /// `None` leaves the state unchanged.
     #[serde(default)]
     pub active: Option<bool>,
+    /// `Some(true)` shares the settings of the mailbox with the other Macs
+    /// (`config_sync = true`, with `config_sync_author`), `Some(false)`
+    /// stops sharing on this Mac, `None` leaves it unchanged.
+    #[serde(default)]
+    pub config_sync: Option<bool>,
+    /// The author name, with `config_sync: true`; omitted: the one already
+    /// in the file.
+    #[serde(default)]
+    pub config_sync_author: Option<String>,
 }
 
 /// What `update_account` left in place.
@@ -4871,6 +5396,143 @@ pub struct UpdateAccountResult {
     pub key: String,
     /// Resulting active state (`true` if active in `accounts.toml`, `false` if inactive).
     pub active: bool,
+    /// Whether the account shares its settings after the update.
+    #[serde(default)]
+    pub config_sync: bool,
+}
+
+/// Params of `config_sync_status`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConfigSyncStatusParams {
+    /// Account key; every account that shares its settings if omitted.
+    #[serde(default)]
+    pub account: Option<String>,
+}
+
+/// Result of `config_sync_status`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConfigSyncStatus {
+    /// The accounts that share their settings (`config_sync = true`), in
+    /// the order of `list_accounts`.
+    pub accounts: Vec<AccountConfigSync>,
+}
+
+/// The shared settings of one account.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AccountConfigSync {
+    pub account_id: i64,
+    pub key: String,
+    /// The name this Mac writes under (`config_sync_author`).
+    pub author: String,
+    /// The path of the folder on the server; `None` until the worker found
+    /// or created it.
+    pub folder: Option<String>,
+    /// Whether the folder was read once: `false` while the activation is
+    /// not done.
+    pub read: bool,
+    /// Why the sharing is stopped or limited: `folder_gone`, `clock_ahead`,
+    /// `format_newer`, `stock_too_big` (`docs/config-sync.md`, "Problems").
+    pub problem: Option<String>,
+    /// Changes of this Mac waiting to leave, and the date of the oldest.
+    pub outbox: u64,
+    pub outbox_since: Option<i64>,
+    /// Entries received, waiting for their conversation, folder or group.
+    pub pending: u64,
+    /// The other names seen in the folder, by name.
+    pub authors: Vec<SyncAuthorView>,
+}
+
+/// An author seen in the folder of an account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncAuthorView {
+    pub name: String,
+    /// When this Mac first read a change of theirs (Unix time).
+    pub first_seen: i64,
+    /// When the user refused their changes; `None`: accepted.
+    pub refused: Option<i64>,
+}
+
+/// Params of `set_sync_author_refused`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetSyncAuthorRefusedParams {
+    /// Account key.
+    pub account: String,
+    pub author: String,
+    /// `true` refuses their changes from the next read on; `false` accepts
+    /// them again, and the whole folder is read again.
+    pub refused: bool,
+}
+
+/// Result of `set_sync_author_refused`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetSyncAuthorRefusedResult {
+    /// Whether the state of the author changed.
+    pub changed: bool,
+}
+
+/// Params of `revert_sync_author`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevertSyncAuthorParams {
+    /// Account key.
+    pub account: String,
+    pub author: String,
+}
+
+/// Result of `revert_sync_author`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevertSyncAuthorResult {
+    /// Entries put back; those changed since the author's change stay.
+    pub reverted: u64,
+}
+
+/// Params of `config_sync_verify`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigSyncVerifyParams {
+    /// Account key.
+    pub account: String,
+}
+
+/// Result of `config_sync_verify`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConfigSyncVerifyReport {
+    pub account: String,
+    /// No difference left unexplained: every difference is a change waiting
+    /// to leave, a refused author's, or an entry waiting for its target.
+    pub ok: bool,
+    /// Entries (or attributes of an address or a domain) on the server,
+    /// checked and merged, and those of this Mac compared with them.
+    pub server_entries: u64,
+    pub local_entries: u64,
+    /// Every difference, most unexplained first, at most 100;
+    /// `differences_count` counts them all.
+    pub differences: Vec<ConfigSyncDifference>,
+    pub differences_count: u64,
+    pub seconds: f64,
+}
+
+/// One entry that differs between the server and the database.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConfigSyncDifference {
+    /// `addresses`, `domains`, `folder_roles`, `tags`, `groups`,
+    /// `group_members`, `thread_titles`.
+    pub section: String,
+    pub key: String,
+    /// The attribute of an address or a domain (`screening`…); empty for an
+    /// entry replaced whole.
+    pub attribute: String,
+    /// The value and its date on each side; `None` where it is missing.
+    pub local: Option<Value>,
+    pub local_at: Option<i64>,
+    pub server: Option<Value>,
+    pub server_at: Option<i64>,
+    /// The author of the server's value.
+    pub server_author: Option<String>,
+    /// Why: `outbox` (this Mac's change waits to leave), `refused` (the
+    /// server's value is of a refused author), `pending` (it waits for its
+    /// conversation, folder or group), or the unexplained `not_sent` (this
+    /// Mac's change is newer and nothing will send it) and `not_applied`
+    /// (the server's is newer and was not applied).
+    pub why: String,
 }
 
 /// Params of `discover_account`.

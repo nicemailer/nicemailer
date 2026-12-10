@@ -44,11 +44,13 @@ mod ai;
 mod drafts;
 mod events;
 mod extract;
+mod config_sync;
 mod limits;
 mod rights;
 mod setup;
 mod signing;
 mod sync;
+mod theme_edit;
 mod update;
 
 use std::fs::{self, File};
@@ -356,6 +358,10 @@ async fn run(args: Args, data_dir: &Path) -> anyhow::Result<()> {
         }
         Err(e) => eprintln!("config : création impossible ({e}) ; valeurs par défaut"),
     }
+    // The files of the built-in themes from before December 2026 become
+    // themes of the user, before config.toml and the themes are read
+    // (`themes.md`, section 12.11).
+    let theme_notices = theme_edit::migrate_at_start(&config_path);
     let accounts_path = nm_engine::config::accounts_path(&config_path);
     let mut engine = Engine::new(config_path.clone(), secrets);
     let startup_events = engine.reload(&mut store, true)?;
@@ -382,6 +388,7 @@ async fn run(args: Args, data_dir: &Path) -> anyhow::Result<()> {
     // `themes/`; a file refused at start gives `ConfigError` too.
     let themes_dir = nm_engine::theme::dir(&config_path);
     let mut themes = nm_engine::theme::ThemeSet::new(themes_dir.clone(), &engine.config().ui.theme);
+    themes.add_notices(theme_notices);
     let theme_events = themes.reload(true);
     log_themes(&themes);
     let mut events = EventLog::new(settings.replay_buffer as usize, settings.client_queue as usize);
@@ -598,9 +605,10 @@ async fn run(args: Args, data_dir: &Path) -> anyhow::Result<()> {
             _ = sigterm.recv() => break,
         }
     }
-    // A batch in progress ends; the workers stop at their next check.
+    // A batch in progress ends; the workers stop at their next check, after
+    // sending what waits in the configuration outbox.
     if let Some(syncer) = core.syncer.get() {
-        syncer.stop_all(std::time::Duration::from_secs(2));
+        syncer.stop_all(nm_engine::sync::STOP_WAIT);
     }
     // Both files emptied of their logs and marked, under the store lock so
     // that nothing writes in between: the next start skips the
@@ -979,10 +987,13 @@ fn runs_in_parallel(method: &str) -> bool {
             | method::SUGGEST_RECIPIENTS
             | method::LIST_SENDERS
             | method::SYNC_STATUS
+            | method::CONFIG_SYNC_STATUS
             | method::CONFIG_STATUS
             | method::KEYMAP_GET
             | method::THEME_GET
             | method::THEME_LIST
+            | method::THEME_CATALOG
+            | method::THEME_EXPORT
     )
 }
 
@@ -1367,23 +1378,42 @@ fn to_value<T: serde::Serialize>(v: T) -> Result<Value, RpcError> {
 ///   (the caller may be paused while the closure runs elsewhere). That is
 ///   why callers write `move |s| ...`: the closure takes ownership of what
 ///   it uses.
-async fn with_store<T: Send + 'static>(
+pub(crate) async fn with_store<T: Send + 'static>(
     core: &Arc<Core>,
     f: impl FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
 ) -> Result<T, RpcError> {
-    let core = core.clone();
+    let core2 = core.clone();
     let asked = Instant::now();
-    let (result, waited) = tokio::task::spawn_blocking(move || {
-        let mut store = core.lock_store("request");
+    let (result, outbox_changed, waited) = tokio::task::spawn_blocking(move || {
+        let mut store = core2.lock_store("request");
         // From the call to the lock: a blocking thread, then the lock.
         let waited = asked.elapsed();
-        (f(&mut store), waited)
+        let outbox = |st: &Store| -> (i64, i64) {
+            st.conn()
+                .prepare_cached("SELECT count(*), coalesce(max(date_modified), 0) FROM config_sync_outbox")
+                .and_then(|mut s| s.query_row([], |r| Ok((r.get(0)?, r.get(1)?))))
+                .unwrap_or((0, 0))
+        };
+        let before = outbox(&store);
+        let r = f(&mut store);
+        let changed = if r.is_ok() {
+            let after = outbox(&store);
+            after.0 > 0 && after != before
+        } else {
+            false
+        };
+        (r, changed, waited)
     })
     .await
     // Two layers of errors: the first `map_err` handles a failure of the
     // blocking task itself (a panic), the second converts a store error.
     .map_err(|e| RpcError::internal(e))?;
     add_db_wait(waited);
+    if outbox_changed
+        && let Some(syncer) = core.syncer.get()
+    {
+        syncer.wake_config_sync();
+    }
     result.map_err(store_error)
 }
 
@@ -1769,6 +1799,138 @@ async fn config_set_compose_format(
     .map_err(RpcError::internal)?
     .map_err(|e| RpcError::new(error_code::INVALID_PARAMS, nm_api::reason::CONFIG_NOT_WRITTEN.with("detail", e)))?;
     Ok(drafts::compose_formats(core))
+}
+
+/// `folders_set`: Settings > Folders (`configuration.md`, "Folder names").
+/// Both files are computed first, from what they say now, so that a
+/// refusal of either changes neither; then each is written, only when it
+/// changes, and applied at once, as `config_set_theme` does.
+async fn folders_set(core: &Arc<Core>, p: nm_api::FoldersSetParams) -> Result<nm_api::FoldersSetResult, RpcError> {
+    use nm_engine::{config_write, folder_settings};
+    let config_path = core.engine.lock().unwrap().path().to_path_buf();
+    let keymap_path = core.keymap.lock().unwrap().path().to_path_buf();
+    let settings = folder_settings::FolderSettings { names: p.names, keys: p.keys, folders: p.folders, screens: p.screens };
+    let core2 = core.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<nm_api::FoldersSetResult, String> {
+        // Validate and write both files under a single `WRITE_LOCK` so no
+        // TOCTOU race can occur between dry-run validation and writing.
+        let (config_changes, keymap_changes) = config_write::update_pair(
+            &config_path,
+            |t| folder_settings::apply_config(t, &settings),
+            &keymap_path,
+            |t| folder_settings::apply_keymap(t, &settings),
+        )?;
+        if config_changes {
+            reload_config(&core2);
+        }
+        if keymap_changes {
+            reload_keymap(&core2);
+        }
+        Ok(nm_api::FoldersSetResult { config_written: config_changes, keymap_written: keymap_changes })
+    })
+    .await
+    .map_err(RpcError::internal)?;
+    result.map_err(|e| RpcError::new(error_code::INVALID_PARAMS, nm_api::reason::FOLDERS_NOT_WRITTEN.with("detail", e)))
+}
+
+/// The keys in effect, as `keymap_get` and `keymap_set` answer them.
+fn keymap_view(core: &Arc<Core>) -> nm_api::KeymapView {
+    let keymap = core.keymap.lock().unwrap();
+    let (contexts, menus) = nm_engine::keymap::view(keymap.keymap());
+    nm_api::KeymapView {
+        path: keymap.path().display().to_string(),
+        exists: keymap.path().exists(),
+        contexts,
+        menus,
+        error: keymap.error().map(nm_engine::problem_view),
+        warnings: keymap.warnings().iter().map(nm_engine::problem_view).collect(),
+    }
+}
+
+/// `keymap_set`: Settings > Shortcuts and `nicemailer keymap add|remove|
+/// reset` (`raccourcis.md`, section 12.9). The changes are applied to the
+/// file as it is now, under the write lock of the settings files, so that
+/// Settings > Folders or another client writing at the same moment is not
+/// lost; then the file is read again at once, as `folders_set` does, and
+/// the answer carries the keys in effect.
+async fn keymap_set(core: &Arc<Core>, p: nm_api::KeymapSetParams) -> Result<nm_api::KeymapSetResult, RpcError> {
+    use nm_engine::keymap::edit::{self, Change, EditError};
+    let path = core.keymap.lock().unwrap().path().to_path_buf();
+    let changes: Vec<Change> = p
+        .changes
+        .into_iter()
+        .map(|c| match c {
+            nm_api::KeymapChange::Add { table, action, key } => Change::Add { table, action, key },
+            nm_api::KeymapChange::Remove { table, action, key } => Change::Remove { table, action, key },
+            nm_api::KeymapChange::SetMenuKey { menu, action, key } => Change::SetMenuKey { menu, action, key },
+            nm_api::KeymapChange::Reset { table, action } => Change::Reset { table, action },
+            nm_api::KeymapChange::Restore { text, expected } => Change::Restore { text, expected },
+        })
+        .collect();
+    let core2 = core.clone();
+    // Rust note: `spawn_blocking` runs file I/O on a thread of its own,
+    // off the async workers. The closure returns the engine's typed error
+    // beside the `String` `config_write::update` needs, so that the reason
+    // sent to the client is precise.
+    let result = tokio::task::spawn_blocking(move || -> Result<edit::Applied, Result<EditError, String>> {
+        let mut refused: Option<EditError> = None;
+        let mut applied: Option<edit::Applied> = None;
+        let written = nm_engine::config_write::update(&path, |text| match edit::apply(text, &changes) {
+            Ok(a) => {
+                let out = a.text.clone();
+                applied = Some(a);
+                Ok(out)
+            }
+            Err(e) => {
+                let message = e.to_string();
+                refused = Some(e);
+                Err(message)
+            }
+        });
+        match (written, refused, applied) {
+            (Err(_), Some(e), _) => Err(Ok(e)),
+            (Err(io), None, _) => Err(Err(io)),
+            (Ok(_), _, Some(a)) => {
+                reload_keymap(&core2);
+                Ok(a)
+            }
+            (Ok(_), _, None) => Err(Err("nothing applied".into())),
+        }
+    })
+    .await
+    .map_err(RpcError::internal)?;
+    let applied = result.map_err(|e| {
+        use nm_api::reason;
+        use nm_engine::keymap::Refusal;
+        let why = match e {
+            Ok(EditError::FileRefused(p)) => reason::KEYMAP_REFUSED.with("detail", p.to_string()),
+            Ok(EditError::Refused { refusal, table, key }) => match refusal {
+                Refusal::Reserved => reason::KEY_RESERVED.with("key", key),
+                Refusal::TypesCharacter => reason::KEY_TYPES_CHARACTER.with("key", key).with("table", table),
+                Refusal::EditsText => reason::KEY_EDITS_TEXT.with("key", key).with("table", table),
+            },
+            Ok(EditError::AlreadyBound { table, key, action }) => {
+                reason::KEY_ALREADY_BOUND.with("key", key).with("action", action).with("table", table)
+            }
+            Ok(EditError::NotBound { table, key, action }) => {
+                reason::KEY_NOT_BOUND.with("key", key).with("action", action).with("table", table)
+            }
+            Ok(EditError::NotEditable { table, action }) => {
+                reason::KEYMAP_NOT_EDITABLE.with("action", action).with("table", table)
+            }
+            Ok(EditError::Changed) => reason::KEYMAP_CHANGED_SINCE.into(),
+            Ok(other) => reason::KEYMAP_NOT_WRITTEN.with("detail", other.to_string()),
+            Err(io) => reason::KEYMAP_NOT_WRITTEN.with("detail", io),
+        };
+        RpcError::new(error_code::INVALID_PARAMS, why)
+    })?;
+    let displaced = applied
+        .displaced
+        .into_iter()
+        .map(|d| nm_api::KeymapDisplaced { table: d.table, key: d.key, action: d.action })
+        .collect();
+    let undo = nm_api::KeymapUndo { text: applied.undo.text, expected: applied.undo.expected };
+    Ok(nm_api::KeymapSetResult { keymap: keymap_view(core), displaced, undo })
 }
 
 /// Reads the directory of the themes again after a change seen by its
@@ -2311,7 +2473,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
         method::LIST_HISTORY => {
             let p: ListHistoryParams = params(req.params)?;
             let as_of = as_of();
-            let filter = nm_store::library::HistoryFilter { since: p.since, sources: p.sources };
+            let filter = nm_store::library::HistoryFilter { since: p.since, sources: p.sources, authors: p.authors };
             let (items, next_cursor) =
                 with_reader(core, move |s| s.list_history_filtered(p.cursor.as_deref(), limit(p.limit), &filter)).await?;
             to_value(Page { items, next_cursor, as_of })
@@ -2323,6 +2485,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                 include_read: p.include_read,
                 range: p.first_id.zip(p.last_id),
                 sources: p.sources,
+                authors: p.authors,
             };
             let (items, next_cursor) =
                 with_reader(core, move |s| s.list_history_groups(p.cursor.as_deref(), limit(p.limit), &query)).await?;
@@ -2562,6 +2725,10 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             let p: nm_api::SyncVerifyParams = params(req.params)?;
             to_value(sync::verify(core, p).await?)
         }
+        method::CONFIG_SYNC_STATUS => to_value(config_sync::status(core, params(req.params)?).await?),
+        method::SET_SYNC_AUTHOR_REFUSED => to_value(config_sync::set_author_refused(core, params(req.params)?, source).await?),
+        method::REVERT_SYNC_AUTHOR => to_value(config_sync::revert_author(core, params(req.params)?, source).await?),
+        method::CONFIG_SYNC_VERIFY => to_value(config_sync::verify(core, params(req.params)?).await?),
         method::PROBE_ACCOUNT => {
             let p: ProbeAccountParams = params(req.params)?;
             to_value(probe_account(core, p).await?)
@@ -2570,20 +2737,22 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             let p: SetAccountOrderParams = params(req.params)?;
             command(core, move |s| s.set_account_order(&p.account_ids, source)).await
         }
-        method::KEYMAP_GET => {
-            let keymap = core.keymap.lock().unwrap();
-            let (contexts, menus) = nm_engine::keymap::view(keymap.keymap());
-            to_value(nm_api::KeymapView {
-                path: keymap.path().display().to_string(),
-                exists: keymap.path().exists(),
-                contexts,
-                menus,
-                error: keymap.error().map(nm_engine::problem_view),
-                warnings: keymap.warnings().iter().map(nm_engine::problem_view).collect(),
-            })
+        method::KEYMAP_GET => to_value(keymap_view(core)),
+        method::KEYMAP_SET => {
+            let p: nm_api::KeymapSetParams = params(req.params)?;
+            to_value(keymap_set(core, p).await?)
         }
-        method::THEME_GET => to_value(core.themes.lock().unwrap().view()),
+        method::THEME_GET => to_value(theme_edit::get(core, params(req.params)?)?),
         method::THEME_LIST => to_value(core.themes.lock().unwrap().list()),
+        method::THEME_CATALOG => to_value(nm_engine::theme::catalog::view()),
+        method::THEME_CREATE => to_value(theme_edit::create(core, params(req.params)?).await?),
+        method::THEME_DUPLICATE => to_value(theme_edit::duplicate(core, params(req.params)?).await?),
+        method::THEME_SET => to_value(theme_edit::set(core, params(req.params)?).await?),
+        method::THEME_UNSET => to_value(theme_edit::unset(core, params(req.params)?).await?),
+        method::THEME_RENAME => to_value(theme_edit::rename(core, params(req.params)?).await?),
+        method::THEME_DELETE => to_value(theme_edit::delete(core, params(req.params)?).await?),
+        method::THEME_EXPORT => to_value(theme_edit::export(core, params(req.params)?).await?),
+        method::THEME_IMPORT => to_value(theme_edit::import(core, params(req.params)?).await?),
         method::CONFIG_SET_THEME => {
             let p: nm_api::ConfigSetThemeParams = params(req.params)?;
             to_value(config_set_theme(core, p).await?)
@@ -2608,6 +2777,10 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                 core.events.lock().unwrap().push(Event::ConfigChanged { keys: vec![key] });
             }
             to_value(now)
+        }
+        method::FOLDERS_SET => {
+            let p: nm_api::FoldersSetParams = params(req.params)?;
+            to_value(folders_set(core, p).await?)
         }
         method::CONFIG_STATUS => {
             let as_of = as_of();
@@ -2637,6 +2810,10 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                 unsubscribe: nm_api::UnsubscribeConfig { in_banned: engine.config().unsubscribe.in_banned },
                 protected,
                 folder_names: engine.config().folder_names.to_map(),
+                folder_order: Some(nm_api::FolderOrderConfig {
+                    folders: engine.config().folder_order.folders.clone(),
+                    screens: engine.config().folder_order.screens.clone(),
+                }),
                 as_of,
             })
         }

@@ -1,0 +1,7 @@
+# A theme of the user, refused: its line 7 is out of range.
+version = 1
+extends = "clean"
+
+[layout]
+zebra = true
+row_height = 3

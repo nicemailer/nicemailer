@@ -52,7 +52,7 @@ expect filters =
 key ;
 key q
 expect folder = Quarantine
-expect status_targets = inbox,newsletter,paperwork,junk,banned,deleted
+expect status_targets = inbox,newsletter,paperwork,deleted,junk,banned
 expect status_fit = full
 expect toolbar_nav_stable = true
 hover status:target-inbox
@@ -233,6 +233,7 @@ expect folder = Inbox
 # Bcc button shown.
 key r
 expect composing = true
+key shift-tab
 key shift-tab
 key shift-tab
 key shift-tab

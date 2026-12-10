@@ -26,6 +26,7 @@
 pub mod config;
 pub mod config_write;
 pub mod discover;
+pub mod folder_settings;
 pub mod folders;
 pub mod keychain;
 pub mod keymap;
@@ -36,6 +37,7 @@ pub mod secrets;
 pub mod setup;
 pub mod sync;
 pub mod theme;
+pub(crate) mod toml_lines;
 pub mod watch;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -76,14 +78,32 @@ pub struct Engine {
     ids: BTreeMap<String, i64>,
     /// Why an account cannot connect, by account id.
     account_errors: BTreeMap<i64, nm_api::Why>,
-    /// Why a worker stopped trying an account, by account id, when only a
-    /// person can unblock it: an OAuth2 refresh token refused at run time
-    /// (`oauth2.md`, section 6). The static check above cannot see it (the
-    /// Keychain item is there), so the worker reports it through
-    /// [`Engine::set_worker_error`]. Forgotten at the next check of the
-    /// accounts (a new sign-in, a password saved, the file changed): the
-    /// new credential has not been refused yet.
-    worker_errors: BTreeMap<i64, nm_api::Why>,
+    /// Why a worker cannot connect its account, by account id, as it last
+    /// announced it (`AccountError`): a refused login, an OAuth2 refresh
+    /// token refused at run time (`oauth2.md`, section 6), a server that
+    /// does not answer or locks the account. The static check above cannot
+    /// see these (the Keychain item is there), so the worker reports them
+    /// through [`Engine::set_worker_error`], and `list_accounts` gives them:
+    /// without it, the Preferences showed a refused account as connected
+    /// while the window's bar said it could not connect. An error only a
+    /// person can mend ([`WorkerError::needs_person`]) is forgotten at the
+    /// next check of the accounts (a new sign-in, a password saved, the
+    /// file changed): the new credential has not been refused yet. The
+    /// others stay until the worker connects again.
+    worker_errors: BTreeMap<i64, WorkerError>,
+}
+
+/// Why a worker cannot connect its account, as it reports it to the
+/// engine ([`Engine::set_worker_error`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkerError {
+    /// The reason, as `AccountError` carries it.
+    pub why: nm_api::Why,
+    /// Whether the worker stopped trying until a person acts (a refused
+    /// password or refresh token, IMAP disabled for the mailbox), rather
+    /// than trying again on its own (a server out of reach, a lock for too
+    /// many logins).
+    pub needs_person: bool,
 }
 
 impl Engine {
@@ -159,38 +179,100 @@ impl Engine {
         if self.last_text.as_ref() == Some(&text) {
             return Ok(Vec::new());
         }
-        self.last_text = Some(text.clone());
         let (config_text, accounts_text) = &text;
         let parsed = match config::parse(config_text.as_deref().unwrap_or(""), accounts_text.as_deref().unwrap_or("")) {
             Ok(p) => p,
-            Err(p) => return Ok(self.refuse(p)),
+            Err(p) => {
+                self.last_text = Some(text);
+                return Ok(self.refuse(p));
+            }
         };
 
-        let had_error = self.error.take().is_some();
+        // Run every fallible `Store` call BEFORE mutating `self.last_text`,
+        // `self.config`, `self.warnings`, or `self.error`: a database error
+        // leaves `Engine` completely unchanged so a later reload retries and
+        // `self.ids` never diverges from `self.config.accounts`.
         let keys = config::changed_keys(&self.config, &parsed.config);
-        self.config = parsed.config;
-        self.warnings = parsed.warnings;
-        let mut events = Vec::new();
-        if !startup {
-            if !keys.is_empty() {
-                store.record_config_reload(&keys)?;
-            }
-            if !keys.is_empty() || had_error {
-                events.push(Event::ConfigChanged { keys: keys.clone() });
+        if !startup && !keys.is_empty() {
+            store.record_config_reload(&keys)?;
+        }
+        let names: Vec<&str> = parsed.config.accounts.keys().map(String::as_str).collect();
+        let sync = store.sync_config_accounts(&names)?;
+
+        // Also locate database ids of inactive accounts whose settings changed
+        // (e.g. `display_name` edited while deactivated) so `AccountChanged`
+        // is emitted for them too.
+        let mut inactive_changed: BTreeSet<i64> = BTreeSet::new();
+        let changed_inactive_keys: BTreeSet<&str> = parsed
+            .config
+            .inactive_accounts
+            .keys()
+            .filter(|key| {
+                let prefix = format!("inactive_accounts.{key}.");
+                keys.iter().any(|k| k.starts_with(&prefix))
+            })
+            .map(String::as_str)
+            .collect();
+        if !changed_inactive_keys.is_empty() {
+            for row in store.list_account_rows()? {
+                if row.kind == "imap" && changed_inactive_keys.contains(row.config_key.as_str()) {
+                    inactive_changed.insert(row.id);
+                }
             }
         }
-        events.extend(self.sync_accounts(store, &keys)?);
+
         // The user's addresses cannot be members of a group (`groupes.md`,
-        // "Adresses de l'utilisateur"): one declared now, or put in a group
-        // before the rule, leaves it. Usually nothing to do.
-        let own: Vec<String> = self
+        // "Adresses de l'utilisateur"): active and inactive accounts alike,
+        // including their identities.
+        let own: Vec<String> = parsed
             .config
             .accounts
             .values()
             .flat_map(|a| std::iter::once(a.email.to_lowercase()).chain(a.identities.iter().map(|i| i.email.to_lowercase())))
-            .chain(self.config.inactive_accounts.values().map(|a| a.email.to_lowercase()))
+            .chain(
+                parsed
+                    .config
+                    .inactive_accounts
+                    .values()
+                    .flat_map(|a| std::iter::once(a.email.to_lowercase()).chain(a.identities.iter().map(|i| i.email.to_lowercase()))),
+            )
             .collect();
         store.remove_own_from_groups(&own, Source::ConfigSync)?;
+
+        // All fallible store calls succeeded: commit state atomically.
+        self.last_text = Some(text);
+        let had_error = self.error.take().is_some();
+        self.config = parsed.config;
+        self.warnings = parsed.warnings;
+        self.warnings.extend(sync.clashes.iter().map(|k| Problem {
+            file: config::ACCOUNTS_FILE.into(),
+            line: None,
+            key: Some(format!("accounts.{k}")),
+            message: "this name is already used by an archive account: this account is ignored until one of \
+                      the two is renamed"
+                .into(),
+        }));
+
+        let mut events = Vec::new();
+        if !startup && (!keys.is_empty() || had_error) {
+            events.push(Event::ConfigChanged { keys: keys.clone() });
+        }
+
+        // Accounts whose own settings changed.
+        let mut changed: BTreeSet<i64> = inactive_changed;
+        for (key, id) in &sync.ids {
+            let prefix = format!("accounts.{key}.");
+            if keys.iter().any(|k| k.starts_with(&prefix)) {
+                changed.insert(*id);
+            }
+        }
+        changed.extend(sync.created.iter().chain(&sync.enabled).chain(&sync.disabled));
+
+        let (errored, cleared) = self.account_errors_for(&sync.ids);
+        changed.extend(cleared);
+        events.extend(changed.iter().map(|id| Event::AccountChanged { account_id: *id }));
+        events.extend(errored);
+        self.ids = sync.ids;
         Ok(events)
     }
 
@@ -210,38 +292,6 @@ impl Engine {
         }]
     }
 
-    /// Brings the accounts of the database in line with the file, and works
-    /// out which accounts changed or cannot connect.
-    fn sync_accounts(&mut self, store: &mut Store, keys: &[String]) -> Result<Vec<Event>, StoreError> {
-        let names: Vec<&str> = self.config.accounts.keys().map(String::as_str).collect();
-        let sync = store.sync_config_accounts(&names)?;
-        self.warnings.extend(sync.clashes.iter().map(|k| Problem {
-            file: config::ACCOUNTS_FILE.into(),
-            line: None,
-            key: Some(format!("accounts.{k}")),
-            message: "this name is already used by an archive account: this account is ignored until one of \
-                      the two is renamed"
-                .into(),
-        }));
-
-        // Accounts whose own settings changed.
-        let mut changed: BTreeSet<i64> = BTreeSet::new();
-        for (key, id) in &sync.ids {
-            let prefix = format!("accounts.{key}.");
-            if keys.iter().any(|k| k.starts_with(&prefix)) {
-                changed.insert(*id);
-            }
-        }
-        changed.extend(sync.created.iter().chain(&sync.enabled).chain(&sync.disabled));
-
-        let (errored, cleared) = self.account_errors_for(&sync.ids);
-        changed.extend(cleared);
-        let mut events: Vec<Event> = changed.iter().map(|id| Event::AccountChanged { account_id: *id }).collect();
-        events.extend(errored);
-        self.ids = sync.ids;
-        Ok(events)
-    }
-
     /// Checks again whether each account could log in, after a password
     /// was saved: `AccountChanged` for the accounts whose error went away,
     /// `AccountError` for the new errors.
@@ -259,12 +309,20 @@ impl Engine {
     /// (`secrets::check`): safe with the locks held.
     fn account_errors_for(&mut self, ids: &BTreeMap<String, i64>) -> (Vec<Event>, Vec<i64>) {
         let mut errors = BTreeMap::new();
-        // The workers' verdicts are about the old credential: dropped, and
-        // announced as gone (`AccountChanged`) unless the static check
-        // finds an error of its own.
-        let stale: Vec<i64> = ids.values().filter(|id| self.worker_errors.remove(id).is_some()).copied().collect();
+        // The workers' verdicts that wait for a person are about the old
+        // credential: dropped, and announced as gone (`AccountChanged`)
+        // unless the static check finds an error of its own; the worker
+        // says it again if the new one is refused too. The others (a
+        // server out of reach) do not depend on the credential: they stay
+        // until the worker connects. The errors of accounts no longer
+        // active go silently: their `AccountChanged` comes with the change.
+        let stale: Vec<i64> = ids.values().filter(|id| self.worker_errors.get(id).is_some_and(|e| e.needs_person)).copied().collect();
+        for id in &stale {
+            self.worker_errors.remove(id);
+        }
+        self.worker_errors.retain(|id, _| ids.values().any(|v| v == id));
         for (key, id) in ids {
-            let account = &self.config.accounts[key];
+            let Some(account) = self.config.accounts.get(key) else { continue };
             if let Err(refusal) = secrets::check(self.secrets.as_ref(), key, account) {
                 errors.insert(*id, refusal.why(key, account));
             }
@@ -287,12 +345,16 @@ impl Engine {
         (errored, cleared)
     }
 
-    /// Records (`Some`) or forgets (`None`) why the worker of `account_id`
-    /// stopped trying until a person acts. Returns whether it changed, so
-    /// that the caller announces it only then.
-    pub fn set_worker_error(&mut self, account_id: i64, why: Option<nm_api::Why>) -> bool {
-        match why {
-            Some(w) => self.worker_errors.insert(account_id, w.clone()).as_ref() != Some(&w),
+    /// Records (`Some`) or forgets (`None`, the worker connects) why the
+    /// worker of `account_id` cannot connect. Returns whether it changed:
+    /// the worker announces it again then, even with the same text, since
+    /// a check of the accounts may have dropped it meanwhile. An account
+    /// that is not active (any more) has no worker: what a stopping worker
+    /// reports late is ignored.
+    pub fn set_worker_error(&mut self, account_id: i64, error: Option<WorkerError>) -> bool {
+        match error {
+            Some(_) if !self.ids.values().any(|id| *id == account_id) => false,
+            Some(e) => self.worker_errors.insert(account_id, e.clone()).as_ref() != Some(&e),
             None => self.worker_errors.remove(&account_id).is_some(),
         }
     }
@@ -300,7 +362,7 @@ impl Engine {
     /// The error `list_accounts` gives for an account: the static check's
     /// first (no credential, wrong binding), else the worker's.
     fn account_error(&self, id: i64) -> Option<&nm_api::Why> {
-        self.account_errors.get(&id).or_else(|| self.worker_errors.get(&id))
+        self.account_errors.get(&id).or_else(|| self.worker_errors.get(&id).map(|e| &e.why))
     }
 
     /// The `list_accounts` view of the rows of the database: their address
@@ -334,10 +396,14 @@ impl Engine {
                     error: self.account_error(row.id).map(|w| w.message()),
                     why: self.account_error(row.id).map(|w| w.data()),
                     position: row.position,
-                    read_only: active.is_some_and(|a| a.read_only),
+                    read_only: active.is_some_and(|a| a.read_only) || inactive.is_some_and(|a| a.read_only),
                     auth: active.map(|a| auth_str(a.auth)).or_else(|| inactive.map(|a| auth_str(a.auth))),
                     in_config: active.is_some() || inactive.is_some(),
                     correspondents_accepted: row.correspondents_accepted,
+                    config_sync: active.is_some_and(|a| a.config_sync && !a.read_only),
+                    config_sync_author: active
+                        .and_then(|a| a.config_sync_author.clone())
+                        .or_else(|| inactive.and_then(|a| a.config_sync_author.clone())),
                     key: row.config_key,
                     kind: row.kind,
                 }

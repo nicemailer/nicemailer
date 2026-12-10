@@ -260,9 +260,16 @@ fn extends_names_another_theme() {
     refused("mine", "extends = \"mine\"\n", Some(1), "cannot extend itself");
     refused("mine", "extends = \"Clean\"\n", Some(1), "lowercase letters");
     refused("mine", "extends = 3\n", Some(1), "expected the name of a theme");
-    // A file of a built-in theme modifies it: no other parent.
-    refused("clean", "extends = \"geek\"\n", Some(1), "modifies the built-in theme clean");
-    assert!(ok("clean", "extends = \"clean\"\n").extends.is_some());
+}
+
+#[test]
+fn the_displayed_name_is_checked() {
+    let layer = ok("sepia", "version = 1\nextends = \"clean\"\nname = \"  Sépia du soir \"\n");
+    assert_eq!(layer.display_name, Some(("Sépia du soir".into(), Some(3))));
+    refused("sepia", "name = \"\"\n", Some(1), "1 to 40 characters");
+    refused("sepia", &format!("name = \"{}\"\n", "x".repeat(41)), Some(1), "1 to 40 characters");
+    refused("sepia", "name = \"two\\nlines\"\n", Some(1), "on one line");
+    refused("sepia", "name = 3\n", Some(1), "expected the displayed name");
 }
 
 // --- Inheritance -----------------------------------------------------------
@@ -280,8 +287,10 @@ fn a_theme_of_the_user_is_laid_over_its_parent() {
 }
 
 #[test]
-fn a_chain_of_files_rests_on_a_builtin_theme_modified_by_the_user() {
+fn a_chain_of_files_rests_on_a_builtin_theme_as_it_is() {
     let ls = layers(&[
+        // A layer under the name of a built-in theme changes nothing: the
+        // built-in themes are models (section 4).
         ("clean", "[motion]\nsidebar_ms = 0\n"),
         ("soft", "extends = \"clean\"\n[layout]\nrow_height = 26\n"),
         ("softer", "extends = \"soft\"\n[layout]\nrow_radius = 12\n"),
@@ -290,10 +299,13 @@ fn a_chain_of_files_rests_on_a_builtin_theme_modified_by_the_user() {
     assert_eq!(r.chain, vec!["softer", "soft", "clean"]);
     assert_eq!(r.values["layout.row_radius"], Value::Int(12));
     assert_eq!(r.values["layout.row_height"], Value::Int(26));
-    // The user's change of clean reaches the themes that extend it.
-    assert_eq!(r.values["motion.sidebar_ms"], Value::Int(0));
-    // And clean itself is modified.
-    assert_eq!(resolve("clean", &ls).unwrap().values["motion.sidebar_ms"], Value::Int(0));
+    assert_eq!(r.values["motion.sidebar_ms"], Value::Int(120));
+    assert_eq!(&resolve("clean", &ls).unwrap().values, builtin("clean").unwrap());
+    // Where each value comes from: the editor marks the theme's own.
+    assert_eq!(r.origins["layout.row_radius"], "softer");
+    assert_eq!(r.origins["layout.row_height"], "soft");
+    assert_eq!(r.origins["motion.sidebar_ms"], "clean");
+    assert_eq!(r.origins.len(), KEYS.len());
 }
 
 #[test]
@@ -367,7 +379,7 @@ fn the_reader_shows_text_or_html_only() {
 #[test]
 fn the_view_carries_every_key_of_the_catalog() {
     let r = resolve("regular", &BTreeMap::new()).unwrap();
-    let v = serde_json::to_value(view(&r, Path::new("/t"), None, &[])).unwrap();
+    let v = serde_json::to_value(view(&r, Path::new("/t"), None, &[], ViewExtras::default())).unwrap();
     for key in KEYS {
         let found = if key.table == "colors" { &v["colors"][key.name] } else { &v[key.table][key.name] };
         assert!(!found.is_null(), "{} missing from the view", key.dotted());
@@ -428,7 +440,7 @@ fn uncommenting_any_line_of_a_template_gives_its_value() {
 #[test]
 fn a_new_theme_extends_its_parent_and_changes_nothing() {
     let values = resolve("clean", &BTreeMap::new()).unwrap().values;
-    let text = new_theme_file("mine", "clean", &values);
+    let text = new_theme_file("mine", "Mine", "clean", &values);
     let l = ok("mine", &text);
     assert_eq!(l.extends.as_ref().map(|(p, _)| p.as_str()), Some("clean"));
     assert!(l.values.is_empty());
@@ -531,15 +543,21 @@ fn a_theme_refused_at_start_gives_the_default_and_says_why() {
 }
 
 #[test]
-fn a_builtin_file_refused_at_start_leaves_the_builtin_theme() {
+fn a_file_named_like_a_builtin_theme_is_refused() {
+    // Section 3: such a file no longer modifies the built-in theme; it is
+    // migrated at start (section 12.11), and refused if it comes later.
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("themes");
-    write(&dir, "clean", "[layout]\nzebra = 7\n");
-    let mut set = ThemeSet::new(dir, "clean");
+    let mut set = ThemeSet::new(dir.clone(), "clean");
     set.reload(true);
-    assert_eq!(set.applied().name, "clean");
+    write(&dir, "clean", "[layout]\nzebra = true\n");
+    let events = set.reload(false);
+    assert_eq!(errors(&events), vec!["themes/clean.toml"]);
     assert_eq!(&set.applied().values, builtin("clean").unwrap());
-    assert_eq!(set.error().unwrap().file, "themes/clean.toml");
+    assert!(set.warnings().iter().any(|w| w.file == "themes/clean.toml" && w.message.contains("rename the file")));
+    assert_eq!(set.list().themes.len(), BUILTINS.len());
+    // Said once.
+    assert!(errors(&set.reload(false)).is_empty());
 }
 
 #[test]
@@ -576,17 +594,54 @@ fn a_parent_deleted_breaks_the_chain() {
 }
 
 #[test]
-fn deleting_the_file_of_a_builtin_theme_brings_it_back() {
+fn a_displayed_name_taken_refuses_the_second_file() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("themes");
-    write(&dir, "clean", "[layout]\nzebra = true\n");
+    write(&dir, "amber", "extends = \"clean\"\nname = \"Ambre\"\n");
+    write(&dir, "zinc", "extends = \"clean\"\nname = \"ambre\"\n");
+    write(&dir, "fake", "extends = \"clean\"\nname = \"Clean\"\n");
     let mut set = ThemeSet::new(dir.clone(), "clean");
-    set.reload(true);
-    assert_eq!(set.list().themes[1].origin, "builtin_modified");
-    std::fs::remove_file(dir.join("clean.toml")).unwrap();
-    assert!(changed(&set.reload(false)));
-    assert_eq!(&set.applied().values, builtin("clean").unwrap());
-    assert_eq!(set.list().themes[1].origin, "builtin");
+    let events = set.reload(true);
+    let mut refused = errors(&events);
+    refused.sort();
+    assert_eq!(refused, vec!["themes/fake.toml", "themes/zinc.toml"]);
+    let list = set.list();
+    let error = |n: &str| list.themes.iter().find(|t| t.name == n).unwrap().error.clone();
+    assert!(error("amber").is_none());
+    assert!(error("zinc").unwrap().message.contains("amber is already named"));
+    assert!(error("fake").unwrap().message.contains("clean is already named"));
+    // Renamed by hand: valid again, and the editor is told.
+    write(&dir, "zinc", "extends = \"clean\"\nname = \"Zinc\"\n");
+    let events = set.reload(false);
+    assert!(events.iter().any(|e| matches!(e, nm_api::Event::ThemesChanged { names } if names.contains(&"zinc".to_string()))));
+    assert!(set.list().themes.iter().find(|t| t.name == "zinc").unwrap().error.is_none());
+    assert_eq!(set.display_name("zinc"), "Zinc");
+    assert_eq!(set.display_name("clean"), "Clean");
+}
+
+#[test]
+fn themes_changed_names_the_themes_that_extend_one_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("themes");
+    write(&dir, "base", "extends = \"clean\"\n");
+    write(&dir, "child", "extends = \"base\"\n");
+    write(&dir, "other", "extends = \"geek\"\n");
+    let mut set = ThemeSet::new(dir.clone(), "clean");
+    assert!(!set.reload(true).iter().any(|e| matches!(e, nm_api::Event::ThemesChanged { .. })));
+    write(&dir, "base", "extends = \"clean\"\n[layout]\nzebra = true\n");
+    let events = set.reload(false);
+    let names = events
+        .iter()
+        .find_map(|e| match e {
+            nm_api::Event::ThemesChanged { names } => Some(names.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(names, vec!["base", "child"]);
+    // Not the theme in effect: no ThemeChanged.
+    assert!(!changed(&events));
+    // Nothing new: nothing said.
+    assert!(set.reload(false).is_empty());
 }
 
 #[test]
@@ -651,17 +706,84 @@ fn the_json_of_the_app_is_up_to_date() {
 }
 
 #[test]
-fn the_file_created_leaves_a_builtin_theme_unmodified() {
-    // The core creates every built-in file with its keys commented out:
-    // the theme is listed as built in, not modified, until a line is
-    // uncommented.
+fn contrast_handles_malformed_inputs_without_panicking() {
+    for bad in ["", "#", "#fff", "#12345", "#1234567", "ééééééé", "#GGGGGG", "system.accent"] {
+        assert_eq!(contrast(bad, "#FFFFFF"), 1.0, "{bad:?}");
+        assert_eq!(contrast("#000000", bad), 1.0, "{bad:?}");
+    }
+    assert!((contrast("#000000FF", "#FFFFFFFF") - 21.0).abs() < 1e-9);
+}
+
+#[test]
+fn contrast_warnings_checks_opaque_appearance_and_ff_alpha() {
+    // Pale text in `light` (opaque #RRGGBBFF) with translucent `dark` (#RRGGBB80):
+    // light must still be warned on even though dark has transparency.
+    let ls = layers(&[(
+        "mixed",
+        "extends = \"clean\"\n[colors]\ntext = { light = \"#BBBBBBFF\", dark = \"#22222280\" }\n",
+    )]);
+    let r = resolve("mixed", &ls).unwrap();
+    let w = contrast_warnings("mixed", &r.values);
+    assert_eq!(w.len(), 2, "light appearance checked on background and list: {w:?}");
+    assert!(w.iter().all(|p| p.message.contains("light appearance")), "{w:?}");
+}
+
+#[test]
+fn deleting_the_active_user_theme_falls_back_to_default() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("themes");
-    write(&dir, "clean", &template("clean").unwrap());
-    let mut set = ThemeSet::new(dir.clone(), "clean");
+    write(&dir, "sepia", "extends = \"clean\"\n[layout]\nzebra = true\n");
+    let mut set = ThemeSet::new(dir.clone(), "sepia");
     set.reload(true);
-    assert_eq!(set.list().themes[1].origin, "builtin");
-    write(&dir, "clean", &template("clean").unwrap().replace("# zebra = false", "zebra = true"));
-    set.reload(false);
-    assert_eq!(set.list().themes[1].origin, "builtin_modified");
+    assert_eq!(set.applied().name, "sepia");
+
+    std::fs::remove_file(dir.join("sepia.toml")).unwrap();
+    let events = set.reload(false);
+    assert!(changed(&events), "falling back to default emits ThemeChanged: {events:?}");
+    assert_eq!(set.applied().name, DEFAULT_THEME);
+    assert!(
+        set.warnings().iter().any(|w| w.message.contains("no theme named sepia")),
+        "warns about missing theme: {:?}",
+        set.warnings()
+    );
+}
+
+#[test]
+fn broken_chain_edit_keeps_previous_valid_layer_for_dependents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("themes");
+    write(&dir, "base", "extends = \"clean\"\n[layout]\nrow_height = 40\n");
+    write(&dir, "child", "extends = \"base\"\n");
+    let mut set = ThemeSet::new(dir.clone(), "child");
+    set.reload(true);
+    assert_eq!(set.applied().values["layout.row_height"], Value::Int(40));
+
+    // Break `base`'s chain with a missing parent: `base`'s last valid layer
+    // stays intact so `child` keeps working while surfacing `base`'s error.
+    write(&dir, "base", "extends = \"nowhere\"\n[layout]\nrow_height = 20\n");
+    let events = set.reload(false);
+    assert_eq!(errors(&events), vec!["themes/base.toml"]);
+    assert_eq!(set.applied().values["layout.row_height"], Value::Int(40));
+    assert_eq!(set.error().unwrap().file, "themes/base.toml");
+    // Another theme resolving `base` still succeeds using its last valid layer.
+    assert_eq!(set.resolve("child").unwrap().values["layout.row_height"], Value::Int(40));
+
+    // Fixing `base` restores normal resolution and clears the error.
+    write(&dir, "base", "extends = \"clean\"\n[layout]\nrow_height = 24\n");
+    let events = set.reload(false);
+    assert!(changed(&events));
+    assert!(set.error().is_none());
+    assert_eq!(set.applied().values["layout.row_height"], Value::Int(24));
+}
+
+#[test]
+fn non_regular_theme_entries_are_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("themes");
+    std::fs::create_dir_all(dir.join("folder.toml")).unwrap();
+    let mut set = ThemeSet::new(dir, "clean");
+    let events = set.reload(true);
+    assert_eq!(errors(&events), vec!["themes/folder.toml"]);
+    let entry = set.list().themes.into_iter().find(|t| t.name == "folder").unwrap();
+    assert!(entry.error.unwrap().message.contains("not a regular file"));
 }

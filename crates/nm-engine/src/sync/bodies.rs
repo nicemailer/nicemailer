@@ -28,7 +28,7 @@
 //! (`nm_proto::imap::Session::fetch_body`). The difference is logged and
 //! counted in `sync_status` (`bodies_size_differs`).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -69,22 +69,31 @@ pub(crate) struct Bodies {
     pending: Vec<Done>,
     pending_bytes: u64,
     oldest: Option<Instant>,
-    /// Folder selected on the session, by id.
-    selected: Option<i64>,
+    /// Messages whose body fetch got a non-fatal server refusal (`NO`/`BAD`)
+    /// on this session: skipped in the background queue until the next session
+    /// so a single poison message cannot cause an infinite reconnect loop.
+    skipped: BTreeSet<i64>,
     /// Bodies completed since the queue was read, for the progress.
     done: u64,
 }
 
 impl Bodies {
     pub(crate) fn new() -> Bodies {
-        Bodies { queue: VecDeque::new(), stale: true, pending: Vec::new(), pending_bytes: 0, oldest: None, selected: None, done: 0 }
+        Bodies {
+            queue: VecDeque::new(),
+            stale: true,
+            pending: Vec::new(),
+            pending_bytes: 0,
+            oldest: None,
+            skipped: BTreeSet::new(),
+            done: 0,
+        }
     }
 
-    /// A new session: no folder selected on it, and the queue read again
-    /// from the database. The body being downloaded when the previous
-    /// session failed had left the queue: it is found again there.
+    /// A new session: the queue is read again from the database, and any
+    /// messages skipped on the previous session may be tried again.
     pub(crate) fn new_session(&mut self) {
-        self.selected = None;
+        self.skipped.clear();
         self.stale = true;
     }
 
@@ -121,7 +130,7 @@ impl Bodies {
             if self.batch_due() {
                 self.flush(host)?;
             }
-            let Some(next) = self.next(host, account_id, control)? else {
+            let Some((next, is_priority)) = self.next(host, account_id, control)? else {
                 self.flush(host)?;
                 // The end said, whatever the time since the last progress:
                 // the app then stops showing the download at once.
@@ -131,13 +140,28 @@ impl Bodies {
                 return Ok(false);
             };
             if self.pending.iter().any(|d| d.id == next.id) {
+                if is_priority {
+                    self.flush(host)?;
+                }
                 continue;
             }
-            if self.selected != Some(next.folder_id) {
+            // Always compare against the session's live selected mailbox rather
+            // than caching a folder id: on a shared work connection, `spool`,
+            // `pass`, and `wait` select other folders between slices, and a
+            // failed `EXAMINE` resets `Session` to Authenticated.
+            let mailbox = MailboxName::new(&next.path);
+            let already_selected = s.selected().is_some_and(|(m, _)| {
+                m.name == mailbox.name
+                    || (m.name.eq_ignore_ascii_case("INBOX") && mailbox.name.eq_ignore_ascii_case("INBOX"))
+            });
+            if !already_selected {
                 // Read-only: fetching a body never changes the folder.
-                match s.examine(&MailboxName::new(&next.path), None).await {
-                    Ok(_) => self.selected = Some(next.folder_id),
-                    Err(e) if e.is_fatal() => return Err(e.into()),
+                match s.examine(&mailbox, None).await {
+                    Ok(_) => {}
+                    Err(e) if e.is_fatal() => {
+                        let _ = self.flush(host);
+                        return Err(e.into());
+                    }
                     Err(_) => {
                         // The folder cannot be opened now (gone?): its
                         // bodies wait for the next reading of the queue.
@@ -148,10 +172,33 @@ impl Bodies {
             }
             // An unknown size: fetched in pieces, whatever its size.
             let announced = next.size.and_then(|n| u32::try_from(n).ok());
-            let mut w = host.raw().writer(true).map_err(io)?;
-            let got = s.fetch_body(next.uid, announced.unwrap_or(u32::MAX), &mut |piece: &[u8]| w.write(piece)).await?;
+            let mut w = match host.raw().writer(true) {
+                Ok(w) => w,
+                Err(e) => {
+                    let _ = self.flush(host);
+                    return Err(io(e));
+                }
+            };
+            let got = match s.fetch_body(next.uid, announced.unwrap_or(u32::MAX), &mut |piece: &[u8]| w.write(piece)).await {
+                Ok(got) => got,
+                Err(e) if e.is_fatal() => {
+                    let _ = self.flush(host);
+                    return Err(e.into());
+                }
+                Err(e) => {
+                    // Non-fatal refusal on one message (`NO`/`BAD`): skip it
+                    // for this session instead of disconnecting and entering
+                    // a reconnect loop across both connections.
+                    eprintln!("sync: body of message {} (uid {} in {}): {e}; skipped for this session", next.id, next.uid, next.path);
+                    self.skipped.insert(next.id);
+                    continue;
+                }
+            };
             match got {
-                Err(e) => return Err(io(e)),
+                Err(e) => {
+                    let _ = self.flush(host);
+                    return Err(io(e));
+                }
                 // Gone from the server meanwhile: the next pass deletes it.
                 Ok(None) => continue,
                 Ok(Some(_)) => {}
@@ -165,15 +212,28 @@ impl Bodies {
                 eprintln!("sync: body of message {}: {} bytes received, {n} announced (stored all the same)", next.id, w.size());
                 control.size_differs.fetch_add(1, Ordering::SeqCst);
             }
-            let finished = w.finish(None).map_err(io)?;
+            let finished = match w.finish(None) {
+                Ok(f) => f,
+                Err(e) => {
+                    let _ = self.flush(host);
+                    return Err(io(e));
+                }
+            };
             let parsed = match &finished.plain {
                 Some(plain) => parse(plain),
                 None => ParsedMessage::default(),
             };
             self.pending_bytes += finished.written.size;
             self.oldest.get_or_insert_with(Instant::now);
+            // Rust note: `finished.pin` is kept inside `Done` so the raw store
+            // GC cannot remove the file before `flush` commits its SQLite row.
             self.pending.push(Done { id: next.id, written: finished.written, parsed, _pin: finished.pin });
             self.done += 1;
+            if is_priority {
+                // Flush right away when a person opened this message instead
+                // of holding it up to `BATCH_AGE` (2 s).
+                self.flush(host)?;
+            }
             if last_progress.elapsed() >= Duration::from_millis(500) {
                 last_progress = Instant::now();
                 let total = self.done + self.queue.len() as u64;
@@ -188,16 +248,19 @@ impl Bodies {
             || self.oldest.is_some_and(|t| t.elapsed() >= BATCH_AGE)
     }
 
-    /// The next body to download: one the user waits for, else the queue,
-    /// read again from the database when stale or empty.
-    fn next(&mut self, host: &dyn SyncHost, account_id: i64, control: &Control) -> Result<Option<MissingBody>, PassError> {
+    /// The next body to download: one the user waits for (`true`), else the
+    /// queue (`false`), read again from the database when stale or empty.
+    fn next(&mut self, host: &dyn SyncHost, account_id: i64, control: &Control) -> Result<Option<(MissingBody, bool)>, PassError> {
         loop {
             let wanted = control.priority.lock().unwrap().pop_front();
             let Some(id) = wanted else { break };
             if let Some((acc, b)) = read(host, |st| st.missing_body(id))?
                 && acc == account_id
             {
-                return Ok(Some(b));
+                // Remove from the background queue so opening a message does
+                // not download its body a second time when the queue reaches it.
+                self.queue.retain(|q| q.id != b.id);
+                return Ok(Some((b, true)));
             }
         }
         // Read again when marked stale (start, a pass brought new mail);
@@ -208,7 +271,12 @@ impl Bodies {
             self.stale = false;
             self.done = 0;
         }
-        Ok(self.queue.pop_front())
+        while let Some(b) = self.queue.pop_front() {
+            if !self.skipped.contains(&b.id) {
+                return Ok(Some((b, false)));
+            }
+        }
+        Ok(None)
     }
 
     /// Writes the bodies downloaded: their files flushed to stable

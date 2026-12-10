@@ -210,14 +210,37 @@ struct AddressBookTests {
     @Test func theHeaderOfAnUnfoldedMessageCarriesItsIcon() {
         let t = thread([(10, "alice@example.org", "inbox"), (12, "dave@example.org", "inbox")])
         let blocks = ThreadDisplay.blocks(t, ThreadDisplay.State(showAll: true), book: [10: .known, 12: .unknown])
-        let books = blocks.compactMap { b -> SenderBook? in
-            if case .header(_, _, _, _, _, _, _, _, let book) = b { return book } else { return nil }
+        let icons = blocks.compactMap { b -> [String]? in
+            if case .header(_, _, _, _, _, _, _, _, let icons) = b { return icons.map(\.name) } else { return nil }
         }
-        #expect(books == [.known, .unknown])
+        #expect(icons == [["book", "mails", "copy"], ["book-struck", "mails", "copy"]])
         // Folded, the line is short: no icon.
         let folded = ThreadDisplay.blocks(t, ThreadDisplay.State(folding: [10: false]), book: [10: .known])
-        guard case .header(10, true, _, _, _, _, _, _, let book) = folded.first else { Issue.record("\(folded)"); return }
-        #expect(book == nil)
+        guard case .header(10, true, _, _, _, _, _, _, let none) = folded.first else { Issue.record("\(folded)"); return }
+        #expect(none.isEmpty)
+    }
+
+    /// The four icons of the sender's line (`SenderIcon`, `ui.md`,
+    /// "Expéditeur"): the book, struck out for a sender not in Contacts,
+    /// the mails, the copy, then a person or a robot, which is no link.
+    /// Each tooltip names its key; the user's own messages have none.
+    @Test func theSenderLineHasFourIcons() throws {
+        var m = try #require(thread([(10, "alice@example.org", "inbox")]).messages.first)
+        m.fromKind = "robot"
+        let keys = SenderIcon.Keys(card: "⌃C", mails: "⌃⇧C", copy: "⌃Y")
+        let icons = SenderIcon.icons(m, book: .unknown, keys: keys)
+        #expect(icons.map(\.name) == ["book-struck", "mails", "copy", "robot"])
+        #expect(icons.map(\.link) == ["nm://book/10", "nm://mails/10", "nm://copy/10", nil])
+        #expect(icons[0].label == L("Not in Contacts: click to create the card (%@)", "⌃C"))
+        #expect(icons[1].label.hasSuffix("(⌃⇧C)") && icons[2].label.hasSuffix("(⌃Y)"))
+        #expect(icons[0].image(size: 11, color: .gray) != nil)
+        m.fromKind = "person"
+        #expect(SenderIcon.icons(m, book: .known).map(\.name) == ["book", "mails", "copy", "person"])
+        // The book not read: no book rather than a wrong one.
+        m.fromKind = nil
+        #expect(SenderIcon.icons(m, book: nil).map(\.name) == ["mails", "copy"])
+        let mine = try #require(thread([(11, "me@example.com", "sent")]).messages.first)
+        #expect(SenderIcon.icons(mine, book: nil).isEmpty)
     }
 
     @Test func theSenderActedOnIsTheCurrentMessageOrTheLatestReceivedBeforeIt() {
@@ -258,7 +281,9 @@ struct AddressBookTests {
         #expect(controller.pasteboard.string(forType: .string) == nil)
     }
 
-    @Test func ctrlCCopiesTheAddressOfAnUnknownSender() async {
+    /// An unknown sender: ctrl-c creates the card, opens it, and the icon
+    /// turns to the book; nothing is copied (that is ctrl-y).
+    @Test func ctrlCCreatesTheCardOfAnUnknownSender() async {
         book.setAccess(.authorized)
         book.setCards([:])
         await model.loadSenderCards(asking: false)
@@ -266,10 +291,19 @@ struct AddressBookTests {
         var opened: [String] = []
         model.openFile = { opened.append($0.absoluteString) }
         press("ctrl-c")
-        _ = await eventually { model.flash != nil }
+        _ = await eventually { !opened.isEmpty }
+        #expect(book.created.map(\.email) == ["alice@example.org"])
+        #expect(opened == ["addressbook://card-new-1"])
+        #expect(model.senderBook[13] == .known)
+        #expect(controller.pasteboard.string(forType: .string) == nil)
+        #expect(cardName("Anne de Villiers") == ("Anne", "de Villiers"))
+        #expect(cardName(nil) == ("", ""))
+    }
+
+    @Test func ctrlYCopiesTheAddress() {
+        press("ctrl-y")
         #expect(controller.pasteboard.string(forType: .string) == "alice@example.org")
         #expect(model.flash == L("Copied: %@", "alice@example.org"))
-        #expect(opened.isEmpty)
     }
 
     @Test func ctrlCAsksForContactsTheFirstTime() async {
@@ -282,11 +316,13 @@ struct AddressBookTests {
         #expect(opened == ["addressbook://A1:ABPerson"])
     }
 
-    @Test func ctrlCCopiesWhenTheBookCannotBeRead() async {
+    @Test func ctrlCSaysWhenTheBookCannotBeRead() async {
         book.setAccess(.denied)
         press("ctrl-c")
-        _ = await eventually { controller.pasteboard.string(forType: .string) != nil }
-        #expect(controller.pasteboard.string(forType: .string) == "alice@example.org")
+        _ = await eventually { model.flash != nil }
+        #expect(model.flash?.hasPrefix(L("Contacts cannot be read: allow NiceMailer in System Settings > Privacy & Security > Contacts").prefix(20)) == true)
+        #expect(book.created.isEmpty)
+        #expect(controller.pasteboard.string(forType: .string) == nil)
     }
 
     @Test func aClickOnTheIconDoesWhatCtrlCDoesForItsMessage() async {
@@ -297,6 +333,9 @@ struct AddressBookTests {
         #expect(controller.readerLink(URL(string: "nm://book/12")!, command: false))
         _ = await eventually { !opened.isEmpty }
         #expect(opened == ["addressbook://B1"])
+        // The two sheets copy that message's sender, not the current one.
+        #expect(controller.readerLink(URL(string: "nm://copy/12")!, command: false))
+        #expect(controller.pasteboard.string(forType: .string) == "bob@example.org")
     }
 
     @Test func aCardAddedInContactsShowsWithoutReopeningTheMail() async {

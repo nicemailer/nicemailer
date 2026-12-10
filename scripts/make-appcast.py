@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Write the appcast of a release: the feed Sparkle reads to find updates.
 
-scripts/make-release.sh runs it once the disk image is notarized and signed
-for Sparkle (`sign_update`, EdDSA), and the appcast is published as an
-asset of the GitHub release, next to the image (docs/updates.md). The app
-reads it at `SUFeedURL`, by default
-https://github.com/nicemailer/nicemailer/releases/latest/download/appcast.xml:
-the appcast of the latest release, which only needs to describe that
-release. One item, then: Sparkle offers it when its `sparkle:version` (the
-build number, `CFBundleVersion`) is greater than the app's.
+scripts/make-release.sh runs it once for each architecture, when the
+update archive (NiceMailer-<version>-<AppleSilicon|Intel>.zip, the app
+notarized, stapled and zipped) is signed for Sparkle (`sign_update`,
+EdDSA); the appcast is published as an asset of the GitHub release, next
+to the archive (docs/updates.md). An app reads the appcast of its own
+architecture at `SUFeedURL`, by default
+https://github.com/nicemailer/nicemailer/releases/latest/download/appcast.xml
+(Apple Silicon) or …/appcast-intel.xml (Intel): the appcast of the latest
+release, which only needs to describe that release. One item, then:
+Sparkle offers it when its `sparkle:version` (the build number,
+`CFBundleVersion`) is greater than the app's.
 
 The release notes (notes.md, from CHANGELOG.md) are embedded as HTML in
 the item's description, which Sparkle shows: `- ` lines become a list,
@@ -18,7 +21,7 @@ starts each entry), `` `code` `` and `[text](https://…)` links. Every
 other text is escaped.
 
 Usage: scripts/make-appcast.py --version 0.2.0 --build 812 \\
-         --url https://…/NiceMailer-0.2.0.dmg --signature <EdDSA> \\
+         --url https://…/NiceMailer-0.2.0-AppleSilicon.zip --signature <EdDSA> \\
          --length <bytes> --notes notes.md [--minimum-system 14.0] > appcast.xml
 """
 

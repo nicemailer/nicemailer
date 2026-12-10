@@ -414,3 +414,17 @@ fn a_mail_without_raw_file_is_caught_up_without_clue() {
     let kind: Option<String> = store.conn().query_row("SELECT sender_kind FROM message WHERE id = ?1", [m], |r| r.get(0)).unwrap();
     assert_eq!(kind.as_deref(), Some("robot"));
 }
+
+/// The reader shows whether the sender of each message is a person or a
+/// robot (`MessageView.from_kind`, `ui.md`, "Expéditeur"): the verdict on
+/// the address, and the user's choice once they made one.
+#[test]
+fn the_messages_of_a_thread_say_who_their_sender_is() {
+    let mut e = Env::new();
+    let news = e.one(e.inbox, mail("hello@shop.example", "me@home.fr", "Soldes", NEWSLETTER));
+    let thread: i64 = e.store.conn().query_row("SELECT thread_id FROM message WHERE id = ?1", [news], |r| r.get(0)).unwrap();
+    let kind = |e: &Env| e.store.get_thread(thread, &[]).unwrap().1[0].from_kind;
+    assert_eq!(kind(&e), Some(SenderKind::Robot));
+    e.store.set_sender_kind(e.address("hello@shop.example"), Some(SenderKind::Person), Source::App).unwrap();
+    assert_eq!(kind(&e), Some(SenderKind::Person), "the user's choice wins");
+}

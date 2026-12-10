@@ -169,12 +169,13 @@ struct HistoryScreenTests {
 
     @Test func eachFilterOnWhoAsksForItsSources() {
         let sources = HistoryDisplay.SourceFilter.allCases.map(\.sources)
-        #expect(sources == [["app"], ["core"], ["cli", "tui"], ["mcp"], []])
+        #expect(sources == [["app"], ["core"], ["cli", "tui"], ["mcp"], ["config_sync"], []])
         // The answers of the choice are said as the column "who" says them.
         #expect(HistoryDisplay.SourceFilter.me.label == L("Me"))
         #expect(HistoryDisplay.SourceFilter.nicemailer.label == "NiceMailer")
         #expect(HistoryDisplay.SourceFilter.terminal.label == L("Terminal"))
         #expect(HistoryDisplay.SourceFilter.agent.label == L("AI agent"))
+        #expect(HistoryDisplay.SourceFilter.otherMacs.label == L("Another Mac"))
         #expect(HistoryDisplay.SourceFilter.everyone.label == L("everyone"))
         let keys = HistoryDisplay.SourceFilter.allCases.map(\.key)
         #expect(Set(keys).count == keys.count, "one key per answer")

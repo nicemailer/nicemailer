@@ -1,7 +1,8 @@
-//! End to end: the core creates the files of the built-in themes, sends the
+//! End to end: the core creates the directory of the themes, sends the
 //! theme `ui.theme` names with `theme_get`, follows the directory, refuses
-//! an invalid file on its own, and writes `ui.theme` for the Preferences
-//! (`themes.md`, section 11).
+//! an invalid file on its own, writes `ui.theme` for the Preferences
+//! (`themes.md`, section 11), changes the themes for the editor, and
+//! migrates the files of the built-in themes from before (section 12).
 
 mod common;
 
@@ -23,14 +24,12 @@ fn save(c: &mut Client, dir: &Path, file: &str, text: &str) {
 }
 
 #[test]
-fn the_builtin_themes_are_created_and_clean_is_sent() {
+fn the_directory_is_created_empty_and_clean_is_sent() {
     let dir = tempfile::tempdir().unwrap();
     let _core = start(dir.path());
     let mut c = Client::connect(dir.path());
-    for name in ["geek", "clean", "regular", "minimal"] {
-        let text = std::fs::read_to_string(dir.path().join(format!("themes/{name}.toml"))).unwrap();
-        assert_eq!(text, nm_engine::theme::template(name).unwrap());
-    }
+    // The built-in themes are models: no file of theirs (section 3).
+    assert_eq!(std::fs::read_dir(dir.path().join("themes")).unwrap().count(), 0);
     let t = c.call("theme_get", json!({})).unwrap();
     assert_eq!(t["name"], "clean", "the default of a new install");
     assert_eq!(t["chain"], json!(["clean"]));
@@ -41,18 +40,20 @@ fn the_builtin_themes_are_created_and_clean_is_sent() {
 
     let l = c.call("theme_list", json!({})).unwrap();
     assert_eq!(l["selected"], "clean");
-    let names: Vec<_> = l["themes"].as_array().unwrap().iter().map(|t| (t["name"].clone(), t["origin"].clone())).collect();
-    // The files created change nothing: the themes are still the built-in
-    // ones, not "modified".
+    let names: Vec<_> =
+        l["themes"].as_array().unwrap().iter().map(|t| (t["name"].clone(), t["display_name"].clone(), t["origin"].clone())).collect();
     assert_eq!(
         names,
         vec![
-            (json!("geek"), json!("builtin")),
-            (json!("clean"), json!("builtin")),
-            (json!("regular"), json!("builtin")),
-            (json!("minimal"), json!("builtin")),
+            (json!("geek"), json!("Geek"), json!("builtin")),
+            (json!("clean"), json!("Clean"), json!("builtin")),
+            (json!("regular"), json!("Regular"), json!("builtin")),
+            (json!("minimal"), json!("Minimal"), json!("builtin")),
         ]
     );
+    assert_eq!(t["display_name"], "Clean");
+    assert!(t["file"].is_null());
+    assert_eq!(t["origins"]["layout.row_height"], "clean");
 }
 
 #[test]
@@ -189,4 +190,120 @@ fn config_set_compose_format_writes_the_file_and_applies_it() {
     let e = c.call("config_set_compose_format", json!({"format": "html"})).unwrap_err();
     assert_eq!(e["data"]["reason"], "config_not_written");
     assert_eq!(std::fs::read_to_string(dir.path().join("config.toml")).unwrap(), "[sync]\npoll_interval_secs = 1\n");
+}
+
+/// The value of `name` in `ThemesChanged` events until one names it.
+fn themes_changed(c: &mut Client, name: &str) {
+    loop {
+        let e = c.event("ThemesChanged", 15);
+        if e["names"].as_array().unwrap().iter().any(|n| n == name) {
+            return;
+        }
+    }
+}
+
+#[test]
+fn the_editor_creates_changes_and_deletes_a_theme() {
+    let dir = tempfile::tempdir().unwrap();
+    write_config(dir.path(), "[ui]\ntext_size = 13\n");
+    let _core = start(dir.path());
+    let mut c = Client::connect(dir.path());
+    c.call("subscribe", json!({})).unwrap();
+
+    let catalog = c.call("theme_catalog", json!({})).unwrap();
+    let keys = catalog["keys"].as_array().unwrap();
+    assert_eq!(keys.len(), nm_engine::theme::catalog::KEYS.len());
+    let row = keys.iter().find(|k| k["key"] == "layout.row_height").unwrap();
+    assert_eq!((row["kind"].clone(), row["min"].clone(), row["max"].clone()), (json!("int"), json!(14.0), json!(48.0)));
+    assert!(catalog["system_colors"].as_array().unwrap().contains(&json!("accent")));
+
+    // Create: the file is named after the name shown.
+    let r = c.call("theme_create", json!({"display_name": "Sépia du soir", "extends": "clean"})).unwrap();
+    assert_eq!(r["name"], "sepia-du-soir");
+    themes_changed(&mut c, "sepia-du-soir");
+    assert!(dir.path().join("themes/sepia-du-soir.toml").exists());
+    let e = c.call("theme_create", json!({"display_name": "SEPIA du soir", "extends": "clean"})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "theme_name_taken");
+
+    // Set: the theme as it now is is answered; the one in effect is not it.
+    let t = c
+        .call(
+            "theme_set",
+            json!({"name": "sepia-du-soir", "values": [
+                {"key": "layout.row_height", "value": 22},
+                {"key": "colors.background", "value": {"light": "#F6F0E4", "dark": "#221E18"}},
+            ]}),
+        )
+        .unwrap();
+    assert_eq!(t["layout"]["row_height"], 22);
+    assert_eq!(t["origins"]["layout.row_height"], "sepia-du-soir");
+    assert_eq!(t["colors"]["background"], json!({"light": "#F6F0E4", "dark": "#221E18"}));
+    assert_eq!(c.call("theme_get", json!({})).unwrap()["name"], "clean");
+    let other = c.call("theme_get", json!({"name": "sepia-du-soir"})).unwrap();
+    assert_eq!(other["display_name"], "Sépia du soir");
+    assert_eq!(other["parent"], "clean");
+    let e = c.call("theme_set", json!({"name": "sepia-du-soir", "values": [{"key": "layout.row_height", "value": 4}]})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "theme_value_invalid");
+    assert_eq!(e["data"]["key"], "layout.row_height");
+    let e = c.call("theme_set", json!({"name": "clean", "values": [{"key": "layout.zebra", "value": true}]})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "theme_builtin_readonly");
+
+    // Unset: back to clean's value.
+    let t = c.call("theme_unset", json!({"name": "sepia-du-soir", "keys": ["layout.row_height"]})).unwrap();
+    assert_eq!(t["layout"]["row_height"], 30);
+    assert_eq!(t["origins"]["layout.row_height"], "clean");
+
+    // Chosen, then renamed: ui.theme follows.
+    c.call("config_set_theme", json!({"name": "sepia-du-soir"})).unwrap();
+    let r = c.call("theme_rename", json!({"name": "sepia-du-soir", "display_name": "Ambre"})).unwrap();
+    assert_eq!(r["name"], "ambre");
+    let config = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(config.contains("theme = \"ambre\""), "{config}");
+    assert!(!dir.path().join("themes/sepia-du-soir.toml").exists());
+    let t = c.call("theme_get", json!({})).unwrap();
+    assert_eq!((t["name"].clone(), t["display_name"].clone()), (json!("ambre"), json!("Ambre")));
+
+    // Exported, imported under another name.
+    let exported = c.call("theme_export", json!({"name": "ambre"})).unwrap();
+    assert_eq!(exported["file_name"], "ambre.toml");
+    let r = c.call("theme_import", json!({"text": exported["text"], "file_name": "ambre.toml"})).unwrap();
+    assert_eq!(r["name"], "ambre-2");
+    let e = c.call("theme_import", json!({"text": "zebra =", "file_name": "x.toml"})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "theme_import_invalid");
+
+    // Deleted while in effect: its parent takes its place, the file is in
+    // the Trash.
+    c.call("theme_delete", json!({"name": "ambre"})).unwrap();
+    assert!(dir.path().join("Trash/ambre.toml").exists());
+    assert!(!dir.path().join("themes/ambre.toml").exists());
+    assert_eq!(c.call("theme_get", json!({})).unwrap()["name"], "clean");
+    let config = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(config.contains("theme = \"clean\""), "{config}");
+    let e = c.call("theme_delete", json!({"name": "geek"})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "theme_builtin_readonly");
+}
+
+#[test]
+fn the_files_of_builtin_themes_are_migrated_at_start() {
+    let dir = tempfile::tempdir().unwrap();
+    write_config(dir.path(), "[ui]\ntheme = \"regular\"\n");
+    let themes = dir.path().join("themes");
+    std::fs::write(themes.join("clean.toml"), nm_engine::theme::template("clean").unwrap()).unwrap();
+    std::fs::write(themes.join("regular.toml"), "version = 1\n[layout]\nzebra = false\n").unwrap();
+    std::fs::write(themes.join("child.toml"), "version = 1\nextends = \"regular\"\n").unwrap();
+    let _core = start(dir.path());
+    let mut c = Client::connect(dir.path());
+    // Untouched: in the Trash. Modified: a theme of the user, in effect.
+    assert!(dir.path().join("Trash/clean.toml").exists());
+    assert!(!themes.join("regular.toml").exists());
+    let t = c.call("theme_get", json!({})).unwrap();
+    assert_eq!(t["name"], "regular-perso");
+    assert_eq!(t["display_name"], "Regular (perso)");
+    assert_eq!(t["layout"]["zebra"], false);
+    assert_eq!(t["notices"][0], "Your changes to the theme regular are now the theme \u{201C}Regular (perso)\u{201D}");
+    let config = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert_eq!(config, "[ui]\ntheme = \"regular-perso\"\n");
+    let child = c.call("theme_get", json!({"name": "child"})).unwrap();
+    assert_eq!(child["parent"], "regular-perso");
+    assert_eq!(child["layout"]["zebra"], false);
 }

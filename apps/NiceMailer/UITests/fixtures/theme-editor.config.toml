@@ -1,0 +1,6 @@
+# Settings of theme-editor.uiscript: a theme of the user, sepia, which
+# extends clean (fixtures/theme-editor.themes/sepia.toml), in effect.
+[ui]
+text_size = 12
+status_bar_text_size = 12
+theme = "sepia"

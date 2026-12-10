@@ -712,12 +712,22 @@ struct AccountOAuthTests {
         await Self.untilCalled(core, "oauth_begin")
         try? await Task.sleep(for: .milliseconds(100)) // the waiter registers
         #expect(core.calls("oauth_begin")[0]["email"] as? String == "me@outlook.com")
+        // The flow's page goes to the browser through the core's link
+        // (`openExternally`): the fake core records it, so the test never
+        // opens the browser of the Mac running it. "Reopen the page" asks
+        // for it again while the flow waits.
+        let page = URL(string: "http://127.0.0.1:9/authorize?x=1")!
+        #expect(core.opened == [page])
+        setup.reopenSignIn()
+        #expect(core.opened == [page, page])
         core.pushEvent("OAuthFinished", ["flow": "f1", "ok": true, "account": NSNull(), "email": "me@outlook.com", "why": NSNull()])
         await task.value
         #expect(setup.oauthFlow == "f1")
         // Signed in: no more waiting, and Cancel no longer throws the
         // finished flow's tokens away.
         #expect(setup.oauthSignedIn)
+        setup.reopenSignIn()
+        #expect(core.opened.count == 2, "signed in: nothing to reopen")
         await setup.cancelSignIn()
         #expect(core.calls("oauth_cancel").isEmpty)
         // The adding resumed: the flow's tokens, not the password.
@@ -876,6 +886,7 @@ struct AccountOAuthTests {
         await Self.untilCalled(core, "oauth_begin")
         try? await Task.sleep(for: .milliseconds(100)) // the waiter registers
         #expect(core.calls("oauth_begin")[0]["account"] as? String == "me")
+        #expect(core.opened == [URL(string: "http://127.0.0.1:9/a")!], "the page, recorded by the fake core")
         core.pushEvent("OAuthFinished", ["flow": "f9", "ok": true, "account": "me", "email": "me@outlook.com", "why": NSNull()])
         await task.value
         #expect(o.done == L("Signed in: NiceMailer connects again.") && o.error == nil && o.flow == nil)

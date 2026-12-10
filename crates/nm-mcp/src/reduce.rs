@@ -463,6 +463,7 @@ mod tests {
             links: vec![],
             verification_code: None,
             link: String::new(),
+            from_kind: None,
         }
     }
 

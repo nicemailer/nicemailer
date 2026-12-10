@@ -259,10 +259,21 @@ fn record_decision_with_date(
     if before == target {
         return Ok(before);
     }
+    // The date of a decision orders it against the same decision taken on
+    // another Mac (`synchronisation-configuration.md`, section 5, "Dates"):
+    // a change made here takes `max(now, previous + 1)`, so it always wins
+    // over what this Mac knew, even a date set ahead by another Mac's clock.
+    // Undoing a first decision gives back NULL (no decision ever: the import
+    // may decide again). Undoing a user decision that replaced an automatic
+    // (date 0) or earlier user decision is a new user change, dated ahead so
+    // it beats the undone decision on other Macs (`synchronisation-configuration.md`,
+    // section 5).
     match restore_date {
         Some(ts) => {
             let sql = format!(
-                "UPDATE {} SET screening_target = ?2, date_screening_modified = ?3,
+                "UPDATE {} SET screening_target = ?2,
+                        date_screening_modified = CASE WHEN ?3 IS NULL THEN NULL
+                            ELSE max(unixepoch(), coalesce(date_screening_modified, 0) + 1) END,
                         date_modified = unixepoch(), modified_by = ?4 WHERE id = ?1",
                 kind.table()
             );
@@ -270,7 +281,8 @@ fn record_decision_with_date(
         }
         None => {
             let sql = format!(
-                "UPDATE {} SET screening_target = ?2, date_screening_modified = unixepoch(),
+                "UPDATE {} SET screening_target = ?2,
+                        date_screening_modified = max(unixepoch(), coalesce(date_screening_modified, 0) + 1),
                         date_modified = unixepoch(), modified_by = ?3 WHERE id = ?1",
                 kind.table()
             );
@@ -309,7 +321,9 @@ pub(crate) fn record_auth_policy(
         return Ok(());
     }
     conn.execute(
-        "UPDATE address SET auth_policy = ?2, date_auth_policy_modified = unixepoch(),
+        // `max(now, previous + 1)`: see `record_decision_with_date`.
+        "UPDATE address SET auth_policy = ?2,
+                date_auth_policy_modified = max(unixepoch(), coalesce(date_auth_policy_modified, 0) + 1),
                 date_modified = unixepoch(), modified_by = ?3 WHERE id = ?1",
         params![address_id, policy.as_str(), source.as_str()],
     )?;

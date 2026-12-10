@@ -148,6 +148,13 @@ pub struct SendJob {
     pub message_id_hdr: String,
     /// The server may have the mail already (see the header of this file).
     pub data_sent: bool,
+    /// The SMTP server already returned 250 OK for this mail, but storing
+    /// the raw file or recording `send_accepted` failed and is being retried:
+    /// never re-send via SMTP.
+    pub smtp_accepted: bool,
+    /// Recipients refused during SMTP acceptance, carried for retry of
+    /// `send_accepted` when `smtp_accepted` is true.
+    pub smtp_refused: Vec<String>,
     pub attempts: i64,
 }
 
@@ -198,6 +205,10 @@ pub struct DraftEdit {
     /// `text` (text only) or `html` (formatted, the editor's HTML in
     /// `body`), `edition.md`, section 3. Anything else is refused.
     pub body_format: Option<String>,
+    /// The filing chosen on the line "Filing" of the reply, before sending
+    /// (`reponse.md`, section 8): saved in `draft.after_send`, as `⇧⌘↩`
+    /// saves it, and applied by the next `⌘↩`.
+    pub after_send: Option<AfterSend>,
 }
 
 /// Checks a draft's format and the size of its body: `text` or `html`,
@@ -778,14 +789,15 @@ impl Store {
         let mut changes = ChangeSet::default();
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let rev = editable(&tx, id, revision)?;
-        type Row = (String, String, String, i64, String, Option<String>, Option<i64>, String, bool);
-        let (recipients, subject, body, mut account_id, from_addr, from_name, send_account, body_format, new_mail): Row = tx.query_row(
-            "SELECT recipients, subject, body, account_id, from_addr, from_name, send_account_id, body_format,
-                    reply_to_message_id IS NULL AND forward_of_message_id IS NULL
-               FROM draft WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
-        )?;
+        type Row = (String, String, String, i64, String, Option<String>, Option<i64>, String, bool, Option<String>);
+        let (recipients, subject, body, mut account_id, from_addr, from_name, send_account, body_format, new_mail, after_send): Row = tx
+            .query_row(
+                "SELECT recipients, subject, body, account_id, from_addr, from_name, send_account_id, body_format,
+                        reply_to_message_id IS NULL AND forward_of_message_id IS NULL, after_send
+                   FROM draft WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
+            )?;
         let moved = match &edit.from {
             Some((a, _)) if new_mail && *a != account_id => {
                 crate::draft_copies::forget_copies(&tx, id, source, &mut changes)?;
@@ -821,6 +833,8 @@ impl Store {
             Some((a, m)) => ((*a != account_id).then_some(*a), m.clone()),
             None => (send_account, Mailbox { addr: from_addr.clone(), name: from_name }),
         };
+        // The filing chosen, else the one saved (NULL: the preselection).
+        let new_after = edit.after_send.map(|a| a.as_str().to_string()).or(after_send);
         // Rust note: `params!` borrows each value; the `UPDATE` only
         // happens when something differs, so a save of what is already
         // there keeps the revision (and the draft is not "changed here").
@@ -828,11 +842,23 @@ impl Store {
         let n = tx.execute(
             "UPDATE draft SET recipients = ?2, subject = ?3, body = ?4, revision = revision + 1,
                     date_modified = unixepoch(), modified_by = ?5,
-                    send_account_id = ?6, from_addr = ?7, from_name = ?8, body_format = ?9
+                    send_account_id = ?6, from_addr = ?7, from_name = ?8, body_format = ?9, after_send = ?11
               WHERE id = ?1 AND (recipients <> ?2 OR subject <> ?3 OR body <> ?4
                                  OR send_account_id IS NOT ?6 OR from_addr <> ?7 OR from_name IS NOT ?8
-                                 OR body_format <> ?9 OR ?10)",
-            params![id, new_recipients, new_subject, new_body, source.as_str(), new_send, new_from.addr, new_from.name, new_format, moved],
+                                 OR body_format <> ?9 OR ?10 OR after_send IS NOT ?11)",
+            params![
+                id,
+                new_recipients,
+                new_subject,
+                new_body,
+                source.as_str(),
+                new_send,
+                new_from.addr,
+                new_from.name,
+                new_format,
+                moved,
+                new_after
+            ],
         )?;
         if n > 0 && journaled(source) {
             // What changed, by name, and the new subject and recipients:
@@ -1169,6 +1195,8 @@ impl Store {
                 copy,
                 message_id_hdr: msgid.to_string(),
                 data_sent: p["data_sent"] == true,
+                smtp_accepted: p["smtp_accepted"] == true,
+                smtp_refused: p["smtp_refused"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect(),
                 attempts,
             });
         }
@@ -1191,6 +1219,17 @@ impl Store {
         self.conn.execute(
             "UPDATE pending_action SET payload = json_set(payload, '$.data_sent', json('true')) WHERE id = ?1",
             [action_id],
+        )?;
+        Ok(())
+    }
+
+    /// The SMTP server accepted the mail, but local persistence (`raw.write`
+    /// or `send_accepted`) failed: record the acceptance so retries only
+    /// finish local persistence and never send the mail a second time.
+    pub fn send_smtp_accepted(&mut self, action_id: i64, refused: &[String]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE pending_action SET payload = json_set(payload, '$.smtp_accepted', json('true'), '$.smtp_refused', json(?2)) WHERE id = ?1",
+            params![action_id, json!(refused).to_string()],
         )?;
         Ok(())
     }
@@ -1363,9 +1402,10 @@ impl Store {
         // Mail and Thunderbird set it: other mail clients show it, and the
         // "answered" attribute finds the thread through the flag too
         // (`ui.md`, "Sélecteur d'attributs"). Before (November 2026),
-        // nothing marked it.
+        // nothing marked it. And `\Seen`: answering it is reading it
+        // (December 2026).
         if let Some(r) = reply_to {
-            mark_answered(&tx, r, source, &mut changes, &mut threads)?;
+            mark_answered_and_seen(&tx, r, source, &mut changes, &mut threads)?;
         }
         // Its row of Drafts goes, and its copy on the server.
         crate::draft_copies::forget_copies(&tx, draft_id, source, &mut changes)?;
@@ -1393,14 +1433,21 @@ impl Store {
     pub fn send_retry(&mut self, action_id: i64, error: &str) -> Result<ChangeSet> {
         let (attempts, payload): (i64, String) =
             self.conn.query_row("SELECT attempts + 1, payload FROM pending_action WHERE id = ?1", [action_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        let append = serde_json::from_str::<Value>(&payload).is_ok_and(|p| p["phase"] == "append");
+        let p = serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null);
+        let append = p["phase"] == "append";
+        let smtp_accepted = p["smtp_accepted"] == true;
         if attempts >= crate::spool::MAX_ATTEMPTS {
             let why = nm_api::reason::ATTEMPTS_FAILED.with("attempts", attempts).with("server_text", error);
             let reason = why.message();
-            if append {
+            if append || smtp_accepted {
+                let msg = if append {
+                    format!("sent, but not copied to Sent: {reason}")
+                } else {
+                    format!("sent, but not stored locally: {reason}")
+                };
                 self.conn.execute(
                     "UPDATE pending_action SET state = 'done', attempts = ?2, last_error = ?3, date_modified = unixepoch() WHERE id = ?1",
-                    params![action_id, attempts, format!("sent, but not copied to Sent: {reason}")],
+                    params![action_id, attempts, msg],
                 )?;
                 return Ok(ChangeSet::default());
             }
@@ -2079,32 +2126,58 @@ fn parent_ids(conn: &Connection, parent: i64) -> Result<(Option<String>, Vec<Str
     Ok((msgid, references))
 }
 
-/// Marks the mail `message_id` answered (`\Answered`) after a reply to it
-/// left: locally, and on the server through the spool (a mail of an
-/// account without a server, an archive, is marked locally only). Nothing
-/// for a mail already marked, gone, or of a read-only account (nothing is
-/// changed in one). Not in the history: the `send` row says the mail was
-/// answered, and a row here would fall in the undo range of the filing,
-/// which undoing must not touch.
-fn mark_answered(
+/// Marks the mail `message_id` answered (`\Answered`) and read (`\Seen`)
+/// after a reply to it left: locally, and on the server through the spool
+/// (a mail of an account without a server, an archive, is marked locally
+/// only). Each flag only when missing: a mail answered a second time may
+/// have been marked unread since. Nothing for a mail gone or of a
+/// read-only account (nothing is changed in one).
+///
+/// Read, because answering a mail is reading it (`reponse.md`, section 7, step 4 bis,
+/// "Mail répondu"): the app marks a mail read once shown for a second, and
+/// `r` right after the click took the reader's place before that second,
+/// so the mail answered stayed unread (December 2026). Here rather than in
+/// the app, so that a reply sent by the CLI or an agent marks it too.
+///
+/// Not in the history: the `send` row says the mail was answered, and a
+/// row here would fall in the undo range of the filing, which undoing must
+/// not touch.
+fn mark_answered_and_seen(
     tx: &rusqlite::Transaction,
     message_id: i64,
     source: Source,
     changes: &mut ChangeSet,
     threads: &mut BTreeSet<i64>,
 ) -> Result<()> {
-    let row: Option<(Option<i64>, i64)> = tx
+    // Rust note: `query_row` with `.optional()` gives `Ok(None)` when no
+    // row matches, rather than an error.
+    let row: Option<(Option<i64>, i64, bool, bool)> = tx
         .query_row(
-            "SELECT thread_id, folder_id FROM message m
-              WHERE id = ?1 AND is_answered = 0
+            "SELECT thread_id, folder_id, is_answered, is_seen FROM message m
+              WHERE id = ?1
                 AND NOT EXISTS (SELECT 1 FROM temp.read_only_account r WHERE r.id = m.account_id)",
             [message_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let Some((thread, folder)) = row else { return Ok(()) };
-    tx.execute("UPDATE message SET is_answered = 1 WHERE id = ?1", [message_id])?;
-    crate::spool::enqueue_flag(tx, message_id, "\\Answered", true, source.as_str(), changes)?;
+    let Some((thread, folder, answered, seen)) = row else { return Ok(()) };
+    if answered && seen {
+        return Ok(());
+    }
+    if !answered {
+        tx.execute("UPDATE message SET is_answered = 1 WHERE id = ?1", [message_id])?;
+        crate::spool::enqueue_flag(tx, message_id, "\\Answered", true, source.as_str(), changes)?;
+    }
+    if !seen {
+        tx.execute(
+            "UPDATE message SET is_seen = 1, date_modified = unixepoch(), modified_by = ?2 WHERE id = ?1",
+            rusqlite::params![message_id, source.as_str()],
+        )?;
+        crate::spool::enqueue_flag(tx, message_id, "\\Seen", true, source.as_str(), changes)?;
+    }
+    // The thread's aggregates (its unread count) and the folder's counts
+    // are refreshed with the others at the end of the send
+    // (`screening::refresh_all`, over `threads`).
     changes.messages.insert((message_id, thread));
     changes.folders.insert(folder);
     threads.extend(thread);

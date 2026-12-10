@@ -23,7 +23,9 @@ import SwiftUI
 // (`KeymapTests`).
 
 /// Where a key is looked for (`raccourcis.md`, section 5). The raw value is
-/// the name of the table in `keymap.toml`.
+/// the name of the table in `keymap.toml`, except `quarantine`: the core
+/// derives it from `[menu.goto]` (the key of each folder Quarantine can move
+/// to, `docs/keymap.md`, "Folder keys"), and the file has no such table.
 enum KeyContext: String, CaseIterable {
     case everywhere, normal, mail, quarantine, screen, contacts, tags, groups, history, files
     case menuNavigation = "menu_navigation"
@@ -97,7 +99,8 @@ enum KeyAction: String, CaseIterable {
     case readerToggleAll = "reader.toggle_all"
     case readerSkipQuoted = "reader.skip_quoted"
     case pickerLinks = "picker.links"
-    case senderCardOrCopy = "sender.card_or_copy"
+    case senderCard = "sender.card"
+    case senderCopy = "sender.copy"
     case senderMails = "sender.mails"
     case mailArchive = "mail.archive"
     case menuMove = "menu.move"
@@ -149,6 +152,7 @@ enum KeyAction: String, CaseIterable {
     case viewToggleHtml = "view.toggle_html"
     case viewToggleRemoteImages = "view.toggle_remote_images"
     case viewResetColumnsWidth = "view.reset_columns_width"
+    case viewToggleKeyHints = "view.toggle_key_hints"
     case viewToggleListLayout = "view.toggle_list_layout"
     case viewChooseTheme = "view.choose_theme"
     case screenDown = "screen.down"
@@ -214,6 +218,7 @@ enum KeyAction: String, CaseIterable {
     case composeTogglePlain = "compose.toggle_plain"
     case composeAttach = "compose.attach"
     case composeFrom = "compose.from"
+    case composeFiling = "compose.filing"
     case composeBcc = "compose.bcc"
     case composeNextField = "compose.next_field"
     case composePreviousField = "compose.previous_field"
@@ -277,14 +282,15 @@ enum KeyAction: String, CaseIterable {
 
     /// The block of an action of the Display menu (`ui.md`, menu `v`):
     /// 0 the mail shown (text / HTML, remote images), 1 the columns, 2 the
-    /// presentation (the theme, the list, resetting column widths), 3 the sort.
+    /// presentation (the theme, the list, resetting column widths, the keys
+    /// in the bar), 3 the sort.
     /// The menu leaves a gap where the block changes, whatever order
     /// `keymap.toml` gives the rows; `nil` for any other action.
     var viewBlock: Int? {
         switch self {
         case .viewToggleHtml, .viewToggleRemoteImages: 0
         case .viewOneColumn, .viewTwoColumns, .viewThreeColumns: 1
-        case .viewChooseTheme, .viewToggleListLayout, .viewResetColumnsWidth: 2
+        case .viewChooseTheme, .viewToggleListLayout, .viewResetColumnsWidth, .viewToggleKeyHints: 2
         case .viewSortReceived, .viewSortModified: 3
         default: nil
         }
@@ -313,11 +319,12 @@ enum KeyAction: String, CaseIterable {
         }
     }
 
-    /// What the row of a menu says for the action, also used by the help.
-    /// A folder is named in English here; the menus name it as the file
-    /// does (`InterfaceController.label(of:)`). Only the actions that may be a row of a menu (those of the mail
-    /// screen and of every screen) need a label; the others, which move in
-    /// a panel, return their name.
+    /// What the row of a menu says for the action, also used by the help
+    /// and by Settings > Shortcuts, which names every action
+    /// (`raccourcis.md`, section 12.2): each one has a label, written as
+    /// the comment of its line in `defaults.toml` (a test checks none is
+    /// left as its name). A folder is named in English here; the menus name
+    /// it as the file does (`InterfaceController.label(of:)`).
     var label: String {
         if let role = moveRole { return Role.name(role) }
         if let role = gotoRole { return Role.name(role) }
@@ -341,7 +348,8 @@ enum KeyAction: String, CaseIterable {
         case .filesOpenMail: return L("go to the mail")
         case .filesPreview: return L("preview (Quick Look)")
         case .filesFilterName: return L("filter on the file name")
-        case .filesMarkDown, .filesMarkUp: return L("mark and move")
+        case .filesMarkDown: return L("mark and move down")
+        case .filesMarkUp: return L("mark and move up")
         case .filesSortDate: return L("Date")
         case .filesSortName: return L("Name")
         case .filesSortSender: return L("From / To")
@@ -359,12 +367,14 @@ enum KeyAction: String, CaseIterable {
         case .messageNext: return L("next message of the conversation")
         case .messagePrevious: return L("previous message of the conversation")
         case .mailOpen: return L("read the mail in the whole window (one column)")
-        case .readerOpenOrPageDown, .readerPageDown: return L("scroll the mail a page down")
+        case .readerOpenOrPageDown: return L("open the mail (one column), else a page down")
+        case .readerPageDown: return L("scroll the mail a page down")
         case .readerPageUp: return L("scroll the mail a page up")
         case .readerToggleAll: return L("show / hide quotes, signatures, folded mails")
         case .readerSkipQuoted: return L("skip to the text after the next quote")
         case .pickerLinks: return L("links of the mail")
-        case .senderCardOrCopy: return L("sender's card in Contacts, or copy address")
+        case .senderCard: return L("sender's card in Contacts, created if missing")
+        case .senderCopy: return L("copy the sender's address")
         case .senderMails: return L("mails of the sender")
         case .mailArchive: return L("done (archive)")
         case .menuMove: return L("move to a folder")
@@ -406,10 +416,67 @@ enum KeyAction: String, CaseIterable {
         case .viewToggleHtml: return L("text / HTML")
         case .viewToggleRemoteImages: return L("images: remote, attached images and PDFs")
         case .viewResetColumnsWidth: return L("Reset columns width")
+        // The row of the Show menu says what choosing it does, "Hide keys"
+        // while they are shown (`InterfaceController.label(of:)`); this is
+        // the label without that state.
+        case .viewToggleKeyHints: return L("Show keys")
         case .viewToggleListLayout: return L("list: one line or three per mail")
         case .viewChooseTheme: return L("theme…")
         case .aiComposeMenu: return L("in a reply: AI menu (proofread, rewrite, translate, subjects)")
         case .composeTogglePlain: return L("in a reply: text only or formatted text")
+        case .composeFiling: return L("in a reply: where the conversation goes after sending")
+        case .screenDown: return L("next row")
+        case .screenUp: return L("previous row")
+        case .screenOpen: return L("open the row: its mails, or the mail of a history line")
+        case .screenHalfPageDown: return L("half a page down in the list")
+        case .screenHalfPageUp: return L("half a page up in the list")
+        case .historyToggleRead: return L("show or hide the mails marked as read")
+        case .historyFilterSource: return L("only the actions of me, NiceMailer, the terminal or an AI agent")
+        case .contactsFilter: return L("filter the contacts")
+        case .contactsDecideAddress: return L("decision on the address")
+        case .contactsDecideDomain: return L("decision on the domain")
+        case .contactsSenderKind: return L("a person or a robot")
+        case .labelRename: return L("rename")
+        case .labelDelete: return L("delete")
+        case .menuNext: return L("highlight the next row")
+        case .menuPrevious: return L("highlight the previous row")
+        case .menuChoose: return L("choose the highlighted row")
+        case .menuChooseAlt: return L("the row's second action (save, then open)")
+        case .pickerNext: return L("next row")
+        case .pickerPrevious: return L("previous row")
+        case .pickerChoose: return L("choose the row")
+        case .pickerChooseAlt: return L("the row's second action (a file: save and open)")
+        case .contactFilterClose: return L("close the line, keep the filter")
+        case .lineStart: return L("to the start of the line")
+        case .lineEnd: return L("to the end of the line")
+        case .lineWordLeft: return L("one word left")
+        case .lineWordRight: return L("one word right")
+        case .lineDeleteWord: return L("delete the word before the cursor")
+        case .lineDeleteToStart: return L("delete to the start of the line")
+        case .lineSelectAll: return L("select all")
+        case .lineCopy: return L("copy")
+        case .lineCut: return L("cut")
+        case .linePaste: return L("paste, on one line")
+        case .choiceNext: return L("next answer")
+        case .choicePrevious: return L("previous answer")
+        case .choiceChoose: return L("choose the highlighted answer")
+        case .aiAccept: return L("accept the proposal")
+        case .aiRefuse: return L("refuse the proposal")
+        case .aiCopy: return L("copy the proposal")
+        case .aiConfirm: return L("accept, or choose the highlighted row")
+        case .aiOpen: return L("save an appointment or a contact, then open it")
+        case .aiNext: return L("next row")
+        case .aiPrevious: return L("previous row")
+        case .composeSend: return L("send")
+        case .composeFileAndSend: return L("choose where the conversation goes, then send")
+        case .composeAbandon: return L("abandon the draft")
+        case .composeAttach: return L("attach files")
+        case .composeFrom: return L("the address and account the mail is sent from")
+        case .composeBcc: return L("the Bcc line")
+        case .composeNextField: return L("next field (outside the text)")
+        case .composePreviousField: return L("previous field (outside the text)")
+        case .composePaste: return L("paste: files of the Finder attached, else the text")
+        case .composePastePlain: return L("paste the text alone")
         default: return rawValue
         }
     }
@@ -668,6 +735,14 @@ struct Keymap: Equatable {
     static let aiChain: [KeyContext] = [.aiPanel, .everywhere]
     static let pickerChain: [KeyContext] = [.picker, .lineEdit, .everywhere]
     static let mailChain: [KeyContext] = [.mail, .normal, .everywhere]
+
+    /// The keys the icons of the reader's sender line name in their
+    /// tooltips (`SenderIcon`), as this keymap binds them.
+    var senderIconKeys: SenderIcon.Keys {
+        SenderIcon.Keys(card: mention(.senderCard, in: Self.mailChain),
+                        mails: mention(.senderMails, in: Self.mailChain),
+                        copy: mention(.senderCopy, in: Self.mailChain))
+    }
 
     func menu(_ name: String) -> Menu? {
         menus.first { $0.name == name }

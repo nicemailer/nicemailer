@@ -1,0 +1,24 @@
+# Answering a mail marks it read (`reponse.md`, section 7, step 4 bis):
+# the core sets `\Seen` on the mail answered when the reply leaves. Before
+# (December 2026), `r` right after the click took the reader's place
+# before the app marked the mail read, and the mail answered stayed
+# unread. One column: the list alone marks nothing read, so the mail is
+# still unread when `r` answers it.
+expect folder = Inbox
+key v
+key 1
+expect columns = 1
+expect reading = false
+expect selected_unread > 0
+key r
+expect composing = true
+type Bien reçu, merci.
+# Sent and kept in the Inbox (`s`), to see the row after the sending.
+key shift-cmd-ret
+key s
+expect composing = false
+wait 4500
+expect flash ~ Sent
+expect folder = Inbox
+expect selected_unread = 0
+snap reply-read

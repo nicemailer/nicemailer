@@ -54,6 +54,9 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             21 => to_22(&tx)?,
             22 => to_23(&tx)?,
             23 => to_24(&tx)?,
+            24 => to_25(&tx)?,
+            25 => to_26(&tx)?,
+            26 => to_27(&tx)?,
             _ => unreachable!("no migration from schema version {version}"),
         }
         version += 1;
@@ -621,16 +624,191 @@ fn to_23(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Version 24: `audit_log.entity` accepts `draft`, for the lines of the
+/// Version 24: `draft.id` becomes `AUTOINCREMENT`, so that the id of a
+/// draft that left (sent, abandoned, deleted elsewhere) is never given to a
+/// new one.
+///
+/// Without it, SQLite gives a new row the largest id plus one: when the
+/// latest draft goes, the next one takes its id. The actions of the spool
+/// find their draft by the `draft_id` of their payload (`append_draft`,
+/// `send`, `delete`), and the app keeps the id of the draft it shows: an
+/// action of the draft that left could then act on the new one, for
+/// instance record as copied to the server a revision it never sent.
+///
+/// SQLite cannot add `AUTOINCREMENT` to a table: it is made again, as in
+/// version 5, its attachments kept aside since dropping `draft` deletes
+/// them (`ON DELETE CASCADE`). The ids of the rows do not change.
+///
+/// SQLite keeps the largest id ever given in `sqlite_sequence`. Copying the
+/// rows sets it to the largest id there now, but a draft that already left
+/// may have had a larger one, still named by an action: the counter starts
+/// above every `draft_id` of `pending_action` too.
+///
+/// Rust note: `conn.execute_batch` runs several statements separated by
+/// `;`, without parameters: everything here is fixed SQL.
+fn to_24(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE draft_new (
+             id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+             account_id          INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+             from_addr           TEXT NOT NULL,
+             from_name           TEXT,
+             recipients          TEXT NOT NULL DEFAULT '[]',
+             subject             TEXT NOT NULL DEFAULT '',
+             body                TEXT NOT NULL DEFAULT '',
+             body_format         TEXT NOT NULL DEFAULT 'text' CHECK (body_format IN ('text','html')),
+             reply_to_message_id INTEGER REFERENCES message(id) ON DELETE SET NULL,
+             after_send          TEXT CHECK (after_send IN ('archive','waiting','todo','stay')),
+             message_id_hdr      TEXT NOT NULL,
+             message_id          INTEGER REFERENCES message(id) ON DELETE SET NULL,
+             revision            INTEGER NOT NULL DEFAULT 1,
+             server_revision     INTEGER,
+             state               TEXT NOT NULL DEFAULT 'editing' CHECK (state IN ('editing','sending')),
+             date_created        INTEGER NOT NULL DEFAULT (unixepoch()),
+             date_modified       INTEGER NOT NULL DEFAULT (unixepoch()),
+             created_by          TEXT NOT NULL CHECK (created_by  IN ('core','app','cli','tui','web','mcp','config_sync','imap')),
+             modified_by         TEXT NOT NULL CHECK (modified_by IN ('core','app','cli','tui','web','mcp','config_sync','imap')),
+             forward_of_message_id INTEGER REFERENCES message(id) ON DELETE SET NULL,
+             send_account_id     INTEGER REFERENCES account(id) ON DELETE SET NULL,
+             UNIQUE (message_id_hdr)
+         ) STRICT;
+         INSERT INTO draft_new (id, account_id, from_addr, from_name, recipients, subject, body, body_format,
+                                reply_to_message_id, after_send, message_id_hdr, message_id, revision, server_revision,
+                                state, date_created, date_modified, created_by, modified_by, forward_of_message_id,
+                                send_account_id)
+             SELECT id, account_id, from_addr, from_name, recipients, subject, body, body_format,
+                    reply_to_message_id, after_send, message_id_hdr, message_id, revision, server_revision,
+                    state, date_created, date_modified, created_by, modified_by, forward_of_message_id,
+                    send_account_id
+               FROM draft;
+         CREATE TEMP TABLE draft_attachment_kept AS SELECT * FROM draft_attachment;
+         DROP TABLE draft;
+         ALTER TABLE draft_new RENAME TO draft;
+         CREATE INDEX idx_draft_message ON draft (message_id) WHERE message_id IS NOT NULL;
+         INSERT INTO draft_attachment SELECT * FROM temp.draft_attachment_kept;
+         DROP TABLE temp.draft_attachment_kept;
+         DELETE FROM sqlite_sequence WHERE name = 'draft';
+         INSERT INTO sqlite_sequence (name, seq)
+             SELECT 'draft', max(coalesce((SELECT max(id) FROM draft), 0),
+                                 coalesce((SELECT max(json_extract(payload, '$.draft_id')) FROM pending_action
+                                            WHERE json_valid(payload)), 0));",
+    )?;
+    Ok(())
+}
+
+/// Version 25: what the configuration sync between Macs needs from the
+/// local data (`synchronisation-configuration.md`, section 5, and
+/// "Titres de conversation"):
+///
+/// - the private title of a thread gets its key (the Message-ID of its
+///   first mail that has one) and its date (that of its last
+///   `rename_thread` line, or now);
+/// - an automatic decision (a correspondent given `inbox`) is dated 0, so
+///   that any decision of the user, here or on another Mac, wins over it;
+/// - a role proposed at the discovery of a folder is dated 0 for the same
+///   reason.
+///
+/// Only the rows concerned are read: the titled threads (a few dozen), and
+/// the journal lines of addresses and folders, through
+/// `idx_audit_log_entity`.
+fn to_25(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE thread ADD COLUMN custom_subject_key TEXT;
+         ALTER TABLE thread ADD COLUMN date_custom_subject_modified INTEGER;
+         UPDATE thread SET
+             custom_subject_key = (SELECT m.message_id_hdr FROM message m
+                                    WHERE m.thread_id = thread.id AND m.message_id_hdr IS NOT NULL
+                                    ORDER BY m.date_received, m.id LIMIT 1),
+             date_custom_subject_modified = coalesce(
+                 (SELECT max(a.date_created) FROM message m
+                    JOIN audit_log a ON a.entity = 'message' AND a.entity_id = m.id AND a.action = 'rename_thread'
+                   WHERE m.thread_id = thread.id),
+                 unixepoch())
+          WHERE custom_subject IS NOT NULL;
+         UPDATE address SET date_screening_modified = 0
+          WHERE screening_target IS NOT NULL
+            AND id IN (SELECT a.entity_id FROM audit_log a
+                        WHERE a.entity = 'address' AND a.action = 'screening'
+                          AND json_extract(a.detail, '$.reason') IN ('sent_to', 'sent_correspondent')
+                          AND a.id = (SELECT max(b.id) FROM audit_log b
+                                       WHERE b.entity = 'address' AND b.entity_id = a.entity_id
+                                         AND b.action = 'screening'));
+         UPDATE folder SET date_role_modified = 0
+          WHERE role IS NOT NULL
+            AND id IN (SELECT a.entity_id FROM audit_log a
+                        WHERE a.entity = 'folder' AND a.action = 'role'
+                          AND json_extract(a.detail, '$.reason') = 'proposed'
+                          AND a.id = (SELECT max(b.id) FROM audit_log b
+                                       WHERE b.entity = 'folder' AND b.entity_id = a.entity_id
+                                         AND b.action = 'role'));",
+    )?;
+    Ok(())
+}
+
+/// Version 26: the configuration sync between Macs
+/// (`synchronisation-configuration.md`, section 11): the source of a
+/// conversation title, the author of a received change in the audit log,
+/// the tables of the sync, and the triggers that fill its outbox. No row is
+/// written: the sync starts off, and the outbox only receives the changes
+/// made once an account is synced.
+fn to_26(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE thread ADD COLUMN custom_subject_by TEXT
+             CHECK (custom_subject_by IN ('core','app','cli','tui','web','mcp','config_sync','imap'));
+         UPDATE thread SET custom_subject_by = 'app'
+          WHERE custom_subject_key IS NOT NULL AND custom_subject_by IS NULL;
+         ALTER TABLE audit_log ADD COLUMN author TEXT;
+         CREATE INDEX idx_thread_custom_subject_key ON thread (account_id, custom_subject_key)
+             WHERE custom_subject_key IS NOT NULL;
+         CREATE TABLE config_sync_state (
+             account_id    INTEGER PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
+             uidvalidity   INTEGER,
+             applied       TEXT NOT NULL DEFAULT '[]',
+             status        TEXT,
+             problem       TEXT,
+             cleared_roles TEXT NOT NULL DEFAULT '{}'
+         ) STRICT;
+         CREATE TABLE config_sync_outbox (
+             account_id    INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+             section       TEXT NOT NULL,
+             entry_key     TEXT NOT NULL,
+             attribute     TEXT NOT NULL,
+             date_modified INTEGER NOT NULL,
+             modified_by   TEXT NOT NULL,
+             PRIMARY KEY (account_id, section, entry_key, attribute)
+         ) STRICT, WITHOUT ROWID;
+         CREATE TABLE config_sync_pending (
+             account_id  INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+             section     TEXT NOT NULL,
+             entry_key   TEXT NOT NULL,
+             entry       TEXT NOT NULL,
+             PRIMARY KEY (account_id, section, entry_key)
+         ) STRICT, WITHOUT ROWID;
+         CREATE TABLE sync_author (
+             account_id       INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+             name             TEXT NOT NULL,
+             date_first_seen  INTEGER NOT NULL,
+             date_refused     INTEGER,
+             PRIMARY KEY (account_id, name)
+         ) STRICT, WITHOUT ROWID;",
+    )?;
+    for trigger in sync_triggers() {
+        conn.execute_batch(trigger)?;
+    }
+    Ok(())
+}
+
+/// Version 27: `audit_log.entity` accepts `draft`, for the lines of the
 /// drafts of an AI agent (`tracabilite.md`, section 5; `mcp.md`, section
 /// 12: every change made by the agent is in the history).
 ///
 /// The `CHECK` cannot change in place: the table is made again (see
 /// `to_5`), its rows copied with their ids, which the undo tokens name
-/// (`screening::undo_token`). No table points to `audit_log`. The log holds
-/// a few MB a year (`tracabilite.md`, "Volume et purge"): a copy of one
-/// table, measured in the table of `docs/migrations.md`.
-fn to_24(conn: &Connection) -> Result<()> {
+/// (`screening::undo_token`), and with the `author` column added in version
+/// 26 for synced configuration changes. No table points to `audit_log`. The
+/// log holds a few MB a year (`tracabilite.md`, "Volume et purge"): a copy
+/// of one table, measured in the table of `docs/migrations.md`.
+fn to_27(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE audit_log_new (
              id           INTEGER PRIMARY KEY,
@@ -640,16 +818,38 @@ fn to_24(conn: &Connection) -> Result<()> {
                           ('account','folder','address','domain','contact_group','tag','message','config','draft')),
              entity_id    INTEGER NOT NULL,
              action       TEXT NOT NULL,
-             detail       TEXT
+             detail       TEXT,
+             author       TEXT
          ) STRICT;
-         INSERT INTO audit_log_new (id, date_created, created_by, entity, entity_id, action, detail)
-             SELECT id, date_created, created_by, entity, entity_id, action, detail FROM audit_log;
+         INSERT INTO audit_log_new (id, date_created, created_by, entity, entity_id, action, detail, author)
+             SELECT id, date_created, created_by, entity, entity_id, action, detail, author FROM audit_log;
          DROP TABLE audit_log;
          ALTER TABLE audit_log_new RENAME TO audit_log;
          CREATE INDEX idx_audit_log_entity ON audit_log (entity, entity_id, date_created);
          CREATE INDEX idx_audit_log_date   ON audit_log (date_created);",
     )?;
     Ok(())
+}
+
+/// The `CREATE TRIGGER config_sync_…` statements of `schema.sql`, taken
+/// from its text rather than copied here: the triggers are long, and two
+/// copies would drift apart. A later version that changes them drops them
+/// and creates them again from the same text.
+///
+/// Rust note: the returned slices borrow from `crate::SCHEMA`, a `&'static
+/// str` embedded in the binary, so they are `&'static str` too.
+pub(crate) fn sync_triggers() -> Vec<&'static str> {
+    let mut out = Vec::new();
+    let mut rest = crate::SCHEMA;
+    // Match only at the start of a line so a SQL comment mentioning
+    // `CREATE TRIGGER config_sync_` is never mistaken for a trigger.
+    while let Some(pos) = rest.find("\nCREATE TRIGGER config_sync_") {
+        let tail = &rest[pos + 1..];
+        let Some(end) = tail.find("\nEND;") else { break };
+        out.push(&tail[..end + "\nEND;".len()]);
+        rest = &tail[end..];
+    }
+    out
 }
 
 /// Decodes the encoded words left in the names and subjects stored before

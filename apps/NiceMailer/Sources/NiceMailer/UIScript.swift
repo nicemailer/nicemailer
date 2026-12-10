@@ -34,6 +34,9 @@ enum UIScript {
     /// Frames of the clickable rows, in window coordinates (bottom-left
     /// origin), recorded by `.uiTarget(_:)` while the script runs.
     static var frames: [String: CGRect] = [:]
+    /// The view that last recorded each target of the Preferences
+    /// (`UITargetRecorder`): only that one takes it away as it disappears.
+    static var frameOwners: [String: UUID] = [:]
     /// The fit the status bar or toolbar is drawn in (`BarFit` / `ToolbarFit`):
     /// `full`, `tight` or `icons`.
     static var statusFit = ""
@@ -95,6 +98,9 @@ enum UIScript {
     /// read, as a bug of the core once made one (`AppModel.threadFailure`).
     static var failingThread: String?
     static var statusBeforeMaintenance: AppModel.Status?
+    /// The restarts of the core the app asked for in the scenario
+    /// (`refuse`): counted, never made.
+    static var coreRestarts = 0
     /// Lines of the reader's title line, 1 or 2 (`ReaderTitleBar`).
     static var titleLines = 0
     /// The controls of the reader's title line, in the order shown
@@ -244,6 +250,45 @@ enum UIScript {
         preferencesAgents = s
     }
 
+    /// The model of the Folders tab, once it appeared.
+    static private(set) weak var preferencesFolders: FoldersSettings?
+
+    /// Called by `FoldersPane` when it appears.
+    static func preferencesFoldersOpened(_ s: FoldersSettings) {
+        guard isActive else { return }
+        preferencesFolders = s
+    }
+
+    /// The model of the Appearance tab, once it appeared.
+    static private(set) weak var preferencesAppearance: ThemeEditor?
+
+    /// Called by `AppearancePane` when it appears.
+    static func preferencesAppearanceOpened(_ e: ThemeEditor) {
+        guard isActive else { return }
+        preferencesAppearance = e
+    }
+
+    /// The model of the Shortcuts tab, once it appeared.
+    static private(set) weak var preferencesShortcuts: ShortcutsModel?
+
+    /// Called by `ShortcutsPane` once it has read the keymap.
+    static func preferencesShortcutsOpened(_ s: ShortcutsModel) {
+        guard isActive else { return }
+        preferencesShortcuts = s
+    }
+
+    /// The name of a tab in `prefs_tab`.
+    static func tabName(_ tab: PreferencesTab) -> String {
+        switch tab {
+        case .accounts: "accounts"
+        case .ai: "ai"
+        case .agents: "agents"
+        case .folders: "folders"
+        case .appearance: "appearance"
+        case .shortcuts: "shortcuts"
+        }
+    }
+
     /// The organizing of an account only looked at, once asked for.
     static private(set) weak var preferencesActivation: AccountActivation?
 
@@ -260,6 +305,16 @@ enum UIScript {
     static func preferencesSettingsShown(_ s: AccountSettingsEdit) {
         guard isActive else { return }
         preferencesSettings = s
+    }
+
+    /// The shared settings of the account selected, while its page shows
+    /// them.
+    static private(set) weak var preferencesSharing: AccountSharing?
+
+    /// Called by the page of an account that can share its settings.
+    static func preferencesSharingShown(_ s: AccountSharing) {
+        guard isActive else { return }
+        preferencesSharing = s
     }
 
     /// The new password of the account selected, while its page is shown.
@@ -290,7 +345,10 @@ enum UIScript {
         setupCore = fake
         model.accountsCoreOverride = fake
         let host = NSHostingView(rootView: PreferencesView().environment(model))
-        let w = ScriptWindow(contentRect: NSRect(x: -30_000, y: -32_000, width: 720, height: 540),
+        // Taller than a tab's least height (`PreferencesWindow.minHeight`):
+        // the tabs' bar above it, as in the window of the `Settings` scene.
+        let w = ScriptWindow(contentRect: NSRect(x: -30_000, y: -32_000, width: PreferencesWindow.width(for: model.preferencesTab),
+                                                 height: PreferencesWindow.minHeight(for: model.preferencesTab) + 60),
                              styleMask: [.borderless], backing: .buffered, defer: false)
         w.contentView = host
         w.isReleasedWhenClosed = false
@@ -393,20 +451,60 @@ extension View {
     /// outside UI script mode, so normal use pays no cost.
     @ViewBuilder func uiTarget(_ id: String, barType: String? = nil) -> some View {
         if UIScript.isActive {
+            modifier(UITargetRecorder(id: id, barType: barType))
+        } else {
+            self
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// Whether `uiTarget` records where its view is: not in the preview of
+    /// Settings > Appearance (`ThemePreviewRenderer`), which draws the
+    /// main window's views elsewhere, at another size. Their frames would
+    /// replace those of the real window, and a script would click there.
+    ///
+    /// Swift note: `@Entry` declares a value of the environment with its
+    /// default; a view sets it for everything under it with
+    /// `.environment(\.recordsUITargets, false)`.
+    @Entry var recordsUITargets = true
+}
+
+/// What `uiTarget` adds in UI script mode: the frame of its view, recorded
+/// as it appears and moves.
+private struct UITargetRecorder: ViewModifier {
+    let id: String
+    let barType: String?
+    @Environment(\.recordsUITargets) private var records
+    /// This view, among those that record the same target: when one view
+    /// replaces another (a color turned from one form to another), the
+    /// new one appears before the old one goes, which must not take the
+    /// new one's frame away with it.
+    @State private var token = UUID()
+
+    func body(content: Content) -> some View {
+        if records {
             let revision = ThemeStore.shared.revision
-            background(GeometryReader { geo in
+            content.background(GeometryReader { geo in
                 Color.clear
-                    .onAppear { UIScript.record(id, geo.frame(in: .global), revision: revision, barType: barType) }
+                    .onAppear {
+                        UIScript.frameOwners[id] = token
+                        UIScript.record(id, geo.frame(in: .global), revision: revision, barType: barType)
+                    }
                     .onChange(of: geo.frame(in: .global)) { _, f in UIScript.record(id, f, revision: revision, barType: barType) }
                     // A section of the Preferences that goes away takes
                     // its targets with it: a frame left behind would be
                     // found under the field now at its place (`prefs_focus`).
                     // The main window keeps its frames as before (a list's
                     // rows leave and come back as it scrolls).
-                    .onDisappear { if id.hasPrefix("prefs-") { UIScript.frames[id] = nil } }
+                    .onDisappear {
+                        guard id.hasPrefix("prefs-"), UIScript.frameOwners[id] == token else { return }
+                        UIScript.frames[id] = nil
+                        UIScript.frameOwners[id] = nil
+                    }
             })
         } else {
-            self
+            content
         }
     }
 }
@@ -529,6 +627,27 @@ private final class Runner {
                 }
                 try? await Task.sleep(for: .milliseconds(300))
             }
+        case "refuse":
+            // `refuse replaced`, `refuse other`: the next connection finds
+            // a core whose signature is refused (`CoreSignature`): ours,
+            // still running the program of a version replaced by hand, or
+            // another program. The app restarts the first once (counted in
+            // `core_restarts`, never made), and shows the error otherwise.
+            // `refuse off`: the status before it comes back.
+            if arg == "off" {
+                if let before = UIScript.statusBeforeMaintenance { model.showStatusForScript(before) }
+                UIScript.statusBeforeMaintenance = nil
+            } else if arg == "replaced" || arg == "other" {
+                if UIScript.statusBeforeMaintenance == nil { UIScript.statusBeforeMaintenance = model.status }
+                let refusal = CoreSignature.Refusal(why: "scripted", programReplaced: arg == "replaced",
+                                                    program: arg == "other" ? "/Applications/Other.app/Contents/MacOS/other" : nil)
+                await model.handleRefusedCore(socket: CoreClient.defaultSocketPath, refusal: refusal, agent: .enabled) {
+                    UIScript.coreRestarts += 1
+                }
+            } else {
+                fail(lineNumber, line, "refuse: replaced, other, or off")
+                return
+            }
         case "fail":
             // `fail get_thread <message>`: the next loads of a conversation
             // fail with this error, until `fail off`. Only `get_thread`:
@@ -566,7 +685,43 @@ private final class Runner {
             // To the waiters of `waitEvent` too (an `OAuthFinished` ends a
             // sign-in in the Preferences), then handled as the stream would.
             (model.core as? CoreClient)?.notifyWaiters(ev)
+            // Kept for the Preferences' `list_accounts`, as the real core
+            // keeps its workers' errors.
+            UIScriptAccountErrors.shared.event(method, object)
             model.handle(ev)
+        case "cli":
+            // The real CLI of the scenario (`NICEMAILER_CLI`) on the
+            // scenario's core, while the app runs: what another client
+            // does meanwhile, such as an account added. A word starting
+            // with `fixtures/` names a file of `UITests/fixtures`. Waits
+            // for the CLI to end; its failure fails the line.
+            guard let cli = DevEnvironment.value("NICEMAILER_CLI") else {
+                fail(lineNumber, line, "no NICEMAILER_CLI")
+                return
+            }
+            let fixtures = URL(fileURLWithPath: UIScript.path ?? "").deletingLastPathComponent().appendingPathComponent("fixtures")
+            let args = arg.split(separator: " ").map { w in
+                w.hasPrefix("fixtures/") ? fixtures.appendingPathComponent(String(w.dropFirst("fixtures/".count))).path : String(w)
+            }
+            // Swift note: `Process` runs another program; waited for on a
+            // queue of its own, through a continuation, so that the main
+            // actor keeps drawing the app meanwhile.
+            let status: Int32 = await withCheckedContinuation { cont in
+                DispatchQueue.global().async {
+                    let p = Process()
+                    p.executableURL = URL(fileURLWithPath: cli)
+                    p.arguments = args
+                    p.standardOutput = FileHandle.nullDevice
+                    do {
+                        try p.run()
+                        p.waitUntilExit()
+                        cont.resume(returning: p.terminationStatus)
+                    } catch {
+                        cont.resume(returning: -1)
+                    }
+                }
+            }
+            if status != 0 { fail(lineNumber, line, "the CLI ended with \(status)") }
         case "mailbox":
             // "Change Mailbox…" with this folder, as the panel would give
             // it: a path relative to the scenario's data directory
@@ -619,6 +774,27 @@ private final class Runner {
             // `preferences agents` on the AI Agents tab.
             if arg == "close" {
                 UIScript.closePreferences()
+            } else if arg == "folders" {
+                model.preferencesTab = .folders
+                UIScript.openPreferences()
+                if !(await waitUntil(seconds: 5, { UIScript.preferencesFolders?.loaded == true })) {
+                    fail(lineNumber, line, "the Preferences did not load the folders")
+                }
+            } else if arg == "appearance" {
+                // `preferences appearance`: the Appearance tab, on the theme
+                // in effect, as "Edit Themes…" of `v` `t` opens it.
+                model.appearanceRequest = model.theme.current.name
+                model.preferencesTab = .appearance
+                UIScript.openPreferences()
+                if !(await waitUntil(seconds: 5, { UIScript.preferencesAppearance?.loaded == true })) {
+                    fail(lineNumber, line, "the Preferences did not load the themes")
+                }
+            } else if arg == "shortcuts" {
+                model.preferencesTab = .shortcuts
+                UIScript.openPreferences()
+                if !(await waitUntil(seconds: 5, { UIScript.preferencesShortcuts?.loaded == true })) {
+                    fail(lineNumber, line, "the Preferences did not load the shortcuts")
+                }
             } else if arg == "ai" {
                 model.preferencesTab = .ai
                 UIScript.openPreferences()
@@ -637,6 +813,34 @@ private final class Runner {
                 if !(await waitUntil(seconds: 5, { UIScript.preferencesList?.loaded == true })) {
                     fail(lineNumber, line, "the Preferences did not load their accounts")
                 }
+            }
+        case "themeeditor":
+            // The items of the menus + and ⋯ of the Appearance tab, as a
+            // click on them would run them (an `NSMenu` runs a modal loop
+            // of its own, which would stop the script): `themeeditor new
+            // clean`, `duplicate`, `rename`, `delete` open their sheet;
+            // `export` and `export flatten` keep the text the core gives
+            // (`prefs_theme_export`) instead of a save panel; `import
+            // NAME` imports `fixtures/NAME`, as a file chosen or dropped.
+            guard let editor = UIScript.preferencesAppearance else {
+                fail(lineNumber, line, "the Appearance tab is not open")
+                return
+            }
+            let words = arg.split(separator: " ", maxSplits: 1).map(String.init)
+            switch (words.first ?? "", words.count > 1 ? words[1] : "") {
+            case ("new", let parent): editor.sheet = .create(parent: parent)
+            case ("duplicate", _): editor.sheet = .duplicate
+            case ("rename", _): editor.sheet = .rename
+            case ("delete", _): editor.sheet = .delete
+            case ("export", let how): editor.lastExport = await editor.export(flatten: how == "flatten")?.text
+            case ("import", let name):
+                let url = URL(fileURLWithPath: UIScript.path ?? "").deletingLastPathComponent().appendingPathComponent("fixtures/" + name)
+                guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+                    fail(lineNumber, line, "no such fixture")
+                    return
+                }
+                await editor.importFile(text: text, fileName: url.lastPathComponent)
+            default: fail(lineNumber, line, "unknown theme editor action")
             }
         case "clipboard":
             controller.pasteboard.clearContents()
@@ -772,6 +976,7 @@ private final class Runner {
         case "shift-tab": chars = "\u{19}"; code = KeyCode.tab; mods = .shift
         case "alt-cmd-b": chars = "b"; code = 11; mods = [.command, .option]
         case "alt-cmd-f": chars = "f"; code = 3; mods = [.command, .option]
+        case "alt-cmd-r": chars = "r"; code = 15; mods = [.command, .option]
         case "shift-cmd-a": chars = "A"; code = 0; mods = [.command, .shift]
         // Editing keys of a typed line (`LineEdit`).
         case "left": chars = "\u{F702}"; code = KeyCode.left; mods = .function
@@ -788,6 +993,8 @@ private final class Runner {
         // The reply's commands of the editor (`edition.md`, section 7).
         case "cmd-esc": chars = "\u{1b}"; code = KeyCode.escape; mods = .command
         case "shift-cmd-t": chars = "T"; code = 17; mods = [.command, .shift]
+        // Redo (⇧⌘Z), in the Appearance tab of the Preferences.
+        case "shift-cmd-z": chars = "z"; code = 6; mods = [.command, .shift]
         case "shift-alt-cmd-v": chars = "v"; code = 9; mods = [.command, .shift, .option]
         case "shift-ret": chars = "\r"; code = KeyCode.returnKey; mods = .shift
         // `#` starts a comment in a script line.
@@ -909,6 +1116,23 @@ private final class Runner {
             NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
         }
+        // A control of AppKit (the slider of a setting) follows the mouse in
+        // a loop of its own, started by the mouse down, which reads the
+        // next events from the queue: they are queued first, as for a
+        // click (`click(at:)`).
+        if sequence(first: target, next: { $0.superview }).contains(where: { $0 is NSControl }) {
+            var p = point
+            for _ in 0..<10 {
+                p.x += dx / 10
+                if let e = event(.leftMouseDragged, p) { NSApp.postEvent(e, atStart: false) }
+            }
+            if let e = event(.leftMouseUp, p) { NSApp.postEvent(e, atStart: false) }
+            // Through the window, as the window server's events come: the
+            // slider of macOS 26 follows them with gesture recognizers,
+            // which a mouse down sent to the view itself never reaches.
+            if let e = event(.leftMouseDown, point) { w.sendEvent(e) }
+            return
+        }
         if let e = event(.leftMouseDown, point) { target.mouseDown(with: e) }
         var p = point
         for _ in 0..<10 {
@@ -1020,7 +1244,7 @@ private final class Runner {
     func locate(_ target: String) async -> CGPoint? {
         let parts = target.split(separator: ":", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return nil }
-        if ["attachment", "reader-link", "reader-sender", "reader-book"].contains(parts[0]) {
+        if ["attachment", "reader-link", "reader-sender", "reader-book", "reader-mails", "reader-copy"].contains(parts[0]) {
             UIScript.remeasureReader?()
         }
         if parts[0] == "preview", let i = Int(parts[1]) { return await previewPoint(i) }
@@ -1206,12 +1430,16 @@ private final class Runner {
             // The lines of the help, `key label`, ` | ` between (while it
             // is open).
             "help_rows": c.overlay == .help
-                ? Help.groups(c.keymap, chain: c.helpChain, severalAccounts: c.hasSeveralAccounts, imagesOffered: m.imagesOffered).flatMap(\.entries).map { "\($0.key) \($0.label)" }.joined(separator: " | ") : "",
+                ? Help.groups(c.keymap, chain: c.helpChain, severalAccounts: c.hasSeveralAccounts, imagesOffered: m.imagesOffered, order: m.folderOrder).flatMap(\.entries).map { "\($0.key) \($0.label)" }.joined(separator: " | ") : "",
             // Why config.toml / accounts.toml or keymap.toml is refused, empty when applied.
             "config_problem": m.configProblem?.text ?? "",
             "keymap_problem": m.keymapProblem?.text ?? "",
             "theme": m.theme.current.name,
             "theme_chain": m.theme.current.chain.joined(separator: ","),
+            // The row height of the theme the window draws in, as the core
+            // last sent it: a change made in Settings > Appearance to the
+            // theme in effect shows here.
+            "theme_row_height": "\(Int(m.theme.current.layout.rowHeight))",
             "theme_problem": m.themeProblem?.text ?? "",
             // The blocks of the status bar or the toolbar, from left to
             // right (`window.blocks`), by their names: `account,folder,m`.
@@ -1227,7 +1455,18 @@ private final class Runner {
             // What the status bar says of the synchronization in progress,
             // empty when there is none (`AppModel+Sync.swift`).
             "sync_line": m.syncLine ?? "",
+            // What the empty list says: "No mail", the launch, or how far a
+            // first synchronization is (`AppModel.emptyListText`), title
+            // and detail separated by " | "; empty while the list has rows.
+            "list_empty": {
+                guard m.threads.isEmpty else { return "" }
+                if let starting = m.startupPhase.message { return starting }
+                guard let w = m.emptyListText else { return L("No mail") }
+                return w.detail.map { w.title + " | " + $0 } ?? w.title
+            }(),
             "account_alert": m.accountAlertLine ?? "",
+            "sync_author_alert": m.syncAuthorAlertLine ?? "",
+            "config_sync_shared": ConfigSyncDisplay.sharedWithOthers(m.configSyncAccounts).sorted().map(String.init).joined(separator: ","),
             // The keys of the folders in the folder column (`;` menu), as
             // `i Inbox, t Todo…`.
             "folder_keys": c.scopeFolders.map { "\(c.gotoKeyLabel($0)) \($0.name)" }.joined(separator: ", "),
@@ -1374,6 +1613,9 @@ private final class Runner {
             // Whose actions are shown (`HistoryDisplay.SourceFilter`), and
             // the chip of the status bar that says it ("" when none).
             "history_source": c.historySource.rawValue,
+            "history_author": c.historyAuthor ?? "",
+            // The panel of `ctrl-r` says the title is seen on other Macs.
+            "retitle_seen_elsewhere": { if case .picker(.retitle(let id, _, _)) = c.overlay { return "\(c.retitleSeenElsewhere(id))" }; return "" }(),
             "history_source_chip": c.historySourceChip ?? "",
             "history_actions": c.historyRows.map { let a = HistoryDisplay.action($0.group, names: m.folderNames); return a.verb + " " + a.detail }.joined(separator: " | "),
             "tags_count": "\(c.tags.count)",
@@ -1502,6 +1744,11 @@ private final class Runner {
             }(),
             // The maintenance that left the app without a core: its reason.
             "last_maintenance": m.lastMaintenance?.reason.rawValue ?? "",
+            // The restarts of the core asked in the scenario (`refuse`), and
+            // whether "Try Again" would restart a core refused because its
+            // program was replaced.
+            "core_restarts": "\(UIScript.coreRestarts)",
+            "refused_replaced_core": "\(m.refusedReplacedCore)",
             // "Check for Updates…" can be used (`Updater`).
             "updates_available": "\(Updater.shared.canCheck)",
             // Menu items that would open another window (`SingleWindow`),
@@ -1540,6 +1787,8 @@ private final class Runner {
             // that size, not with the window's.
             "status_bar_font_size": "\(Int(TextSize.shared.statusBarSize))",
             "status_help_height": "\(Int((UIScript.frames["status-help"]?.height ?? 0).rounded()))",
+            // Its width: the reminder of its key (`key_hints`) widens it.
+            "status_help_width": "\(Int((UIScript.frames["status-help"]?.width ?? 0).rounded()))",
             // The fit of the status bar or toolbar in the width of the window
             // (`BarFit`: full, tight, icons; `ToolbarFit`: full, icons), and
             // whether the name of the folder is drawn whole, not cut ("Qu…"):
@@ -1612,9 +1861,27 @@ private final class Runner {
             // book ("bob@example.org known | news@example.net unknown").
             "reader_books": m.openThread.map { thread in
                 ThreadDisplay.blocks(thread, c.readerState, book: m.senderBook).compactMap { block -> String? in
-                    guard case .header(let id, _, _, _, _, _, _, _, let book?) = block else { return nil }
-                    return "\(thread.messages.first { $0.id == id }?.fromAddr ?? "") \(book.name)"
+                    guard case .header(let id, _, _, _, _, _, _, _, let icons) = block,
+                          let book = icons.first(where: { $0.role == .book }) else { return nil }
+                    return "\(thread.messages.first { $0.id == id }?.fromAddr ?? "") \(book.struck ? "unknown" : "known")"
                 }.joined(separator: " | ")
+            } ?? "",
+            // Every icon of the sender's line of each unfolded message
+            // (`SenderIcon.name`), "bob@example.org book,mails,copy,person | …".
+            "reader_sender_icons": m.openThread.map { thread in
+                ThreadDisplay.blocks(thread, c.readerState, book: m.senderBook).compactMap { block -> String? in
+                    guard case .header(let id, _, _, _, _, _, _, _, let icons) = block, !icons.isEmpty else { return nil }
+                    let addr = thread.messages.first { $0.id == id }?.fromAddr ?? ""
+                    return "\(addr) " + icons.map(\.name).joined(separator: ",")
+                }.joined(separator: " | ")
+            } ?? "",
+            // The tooltips of those icons of the first unfolded message,
+            // " | " between.
+            "reader_sender_tips": m.openThread.flatMap { thread in
+                ThreadDisplay.blocks(thread, c.readerState, book: m.senderBook, keys: m.keymap.senderIconKeys).lazy.compactMap { block -> String? in
+                    guard case .header(_, _, _, _, _, _, _, _, let icons) = block, !icons.isEmpty else { return nil }
+                    return icons.map(\.label).joined(separator: " | ")
+                }.first
             } ?? "",
             "filters": m.attributes.chips.map(\.label).joined(separator: ", "),
             // Position of the first row of the open menu, in window
@@ -1723,6 +1990,9 @@ private final class Runner {
             // How the list shows each mail (`ListLayout`, `v` `l`):
             // `columns` or `stacked`.
             "list_layout": controller.listLayout.rawValue,
+            // Whether the blocks of the bar remind their key
+            // (`InterfaceController.keyHints`, `v` `?`).
+            "key_hints": "\(controller.keyHints)",
             // The third line of the selected row in stacked, as drawn
             // (`ListLayout.snippetLine`); empty in columns.
             "selected_snippet": controller.listLayout == .stacked
@@ -1869,8 +2139,11 @@ private final class Runner {
             "compose_attachments": m.composer.map { $0.attachments.map(\.filename).joined(separator: ",") } ?? "",
             "compose_attachment_index": m.composer.map { String($0.attachmentIndex) } ?? "",
             "compose_suggestion_index": m.composer?.suggestionIndex.map(String.init) ?? "",
-            "compose_after": m.composer.flatMap { Compose.afterSend($0.draft) } ?? "",
-            "compose_after_line": m.composer.flatMap { Compose.afterSendLine($0.draft, names: m.folderNames) } ?? "",
+            "compose_after": m.composer.flatMap { Compose.afterSend($0.draft, chosen: $0.headers.afterSend) } ?? "",
+            "compose_from_help": m.composer == nil ? "" : Compose.fromHelp(key: m.keymap.mention(.composeFrom, in: Keymap.composeChain)),
+            "compose_filing_help": m.composer.flatMap { Compose.offersFiling($0.draft) ? $0 : nil } == nil ? "" : Compose.filingHelp(key: m.keymap.mention(.composeFiling, in: Keymap.composeChain)),
+            "compose_filing_hint": m.composer?.focus == .filing ? Compose.filingFocusHint : "",
+            "compose_filing": m.composer.flatMap { Compose.filingValue($0.draft, chosen: $0.headers.afterSend, names: m.folderNames) } ?? "",
             // The text as the editor last reported it, `|` at the cursor in
             // text only (its offsets are UTF-16 units, as `NSString`'s).
             "compose_text": m.composer.map { c in
@@ -1905,6 +2178,9 @@ private final class Runner {
             "editor_in_window": "\(controller.editorView.window != nil)",
         ]
         return main.merging(preferencesState()) { $1 }.merging(aiPreferencesState()) { $1 }.merging(agentsPreferencesState()) { $1 }
+            .merging(preferencesFoldersState()) { $1 }
+            .merging(appearanceState()) { $1 }
+            .merging(preferencesShortcutsState()) { $1 }
     }
 
     /// `title_controls_order`: the controls of the title line shown, from
@@ -1933,15 +2209,6 @@ private final class Runner {
         "unsubscribed": "unsubscribed", "reply_all": "reply_all", "reply_sender": "reply_sender",
         "forward": "forward", "unsubscribe": "unsubscribe", "flag": "flag", "text_or_html": "format"]
 
-    /// The tab of the Preferences shown, as `prefs_tab` says it.
-    var prefsTab: String {
-        switch model.preferencesTab {
-        case .accounts: "accounts"
-        case .ai: "ai"
-        case .agents: "agents"
-        }
-    }
-
     /// The AI Agents tab's state (`UITests/README.md`): empty until it
     /// appeared.
     func agentsPreferencesState() -> [String: String] {
@@ -1954,7 +2221,7 @@ private final class Runner {
         case .failed(let reason): "failed: \(reason)"
         }
         return [
-            "prefs_tab": prefsTab,
+            "prefs_tab": UIScript.tabName(model.preferencesTab),
             "agents_desktop": desktop,
             "agents_filing": a.allowFiling.map { $0 ? "true" : "false" } ?? "",
             "agents_message": a.message ?? "",
@@ -1997,7 +2264,114 @@ private final class Runner {
             "ai_prompts_files": ai.openedPromptsFolder.map { dir in
                 ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix(".toml") }.sorted().joined(separator: ",")
             } ?? "",
-            "prefs_tab": prefsTab,
+            "prefs_tab": UIScript.tabName(model.preferencesTab),
+        ]
+    }
+
+    /// The Appearance tab (`UITests/README.md`): empty until it appeared.
+    /// `prefs_theme_own`: the keys the selected theme writes with their
+    /// values, `key=value` joined by `; `; `prefs_theme_value_<key>` each
+    /// value shown, preview included.
+    func appearanceState() -> [String: String] {
+        guard let e = UIScript.preferencesAppearance else { return [:] }
+        var out: [String: String] = [
+            "prefs_tab": UIScript.tabName(model.preferencesTab),
+            "prefs_themes": (e.builtinEntries + e.userEntries).map(\.name).joined(separator: ","),
+            "prefs_theme_names": (e.builtinEntries + e.userEntries).map(\.displayName).joined(separator: ","),
+            "prefs_theme_selected": e.selected ?? "",
+            "prefs_theme_current": e.current,
+            "prefs_theme_parent": e.selectedEntry?.parent ?? "",
+            "prefs_theme_editable": "\(e.editable)",
+            "prefs_theme_refused": e.selectedEntry?.error?.text ?? "",
+            "prefs_theme_error": e.error ?? "",
+            "prefs_theme_undo": "\(e.undoStack.count)",
+            "prefs_theme_redo": "\(e.redoStack.count)",
+            "prefs_theme_search": e.search,
+            "prefs_theme_only_modified": "\(e.onlyModified)",
+            "prefs_theme_rows": ThemeSection.allCases.flatMap { e.rows($0) }.joined(separator: ","),
+            "prefs_theme_sheet": e.sheet?.id ?? "",
+            "prefs_theme_export": e.lastExport ?? "",
+            "prefs_theme_children": e.children.map(\.name).joined(separator: ","),
+            // The drawings of the preview so far, and the row height of the
+            // theme it last drew in: a change shows there before the core
+            // writes it (a drag).
+            "prefs_theme_preview": "\(e.previewDrawn)",
+            "prefs_theme_preview_row_height": e.previewTheme.map { "\(Int($0.layout.rowHeight))" } ?? "",
+        ]
+        let keys = e.catalog?.keys ?? []
+        out["prefs_theme_own"] = keys.filter { e.isOwn($0.key) }
+            .map { "\($0.key)=\(e.value($0.key)?.text(kind: $0.kind) ?? "")" }.joined(separator: "; ")
+        out["prefs_theme_warnings"] = keys.filter { !e.warnings($0.key).isEmpty }.map(\.key).joined(separator: ",")
+        for k in keys {
+            out["prefs_theme_value_\(k.key)"] = e.value(k.key)?.text(kind: k.kind) ?? ""
+        }
+        return out
+    }
+
+    /// The Folders tab (`UITests/README.md`): empty while closed. The rows
+    /// as `id`, a gap as `|`; the names and keys chosen as `id=value`; the
+    /// problems as `id: message`.
+    func preferencesFoldersState() -> [String: String] {
+        guard let f = UIScript.preferencesFolders else { return [:] }
+        let rows = { (rows: [FolderRow]) in rows.map { $0.isSeparator ? "|" : $0.id }.joined(separator: ",") }
+        let all = f.folders + f.screens
+        let problems = f.problems
+        return [
+            // Also given by the AI tab, which may not have appeared.
+            "prefs_tab": UIScript.tabName(model.preferencesTab),
+            "prefs_folders": rows(f.folders),
+            "prefs_screens": rows(f.screens),
+            "prefs_folder_names": all.filter { !$0.name.isEmpty }.map { "\($0.id)=\($0.name)" }.joined(separator: ","),
+            "prefs_folder_keys": all.compactMap { r in r.key.map { "\(r.id)=\($0)" } }.joined(separator: ","),
+            "prefs_folder_problems": all.compactMap { r in
+                problems[r.id].map { p in "\(r.id): " + [p.conflict, p.name, p.warning].compactMap { $0 }.joined(separator: "; ") }
+            }.joined(separator: " | "),
+            "prefs_folders_selection": f.selection ?? "",
+            "prefs_folders_focus": f.focus.map { f in
+                switch f {
+                case .name(let id): "name:\(id)"
+                case .key(let id): "key:\(id)"
+                }
+            } ?? "",
+            "prefs_folders_saves": "\(f.saves)",
+            // The window can be resized (its style, `PreferencesWindow`).
+            "prefs_resizable": "\(UIScript.preferencesWindow?.styleMask.contains(.resizable) ?? false)",
+            "prefs_folders_error": f.error ?? "",
+        ]
+    }
+
+    /// The Shortcuts tab (`UITests/README.md`): empty while closed. Each
+    /// row as `table action=keys`, its keys separated by spaces, a row of a
+    /// menu as `opener+key` (`-` without an opener); the rows shown by id.
+    func preferencesShortcutsState() -> [String: String] {
+        guard let s = UIScript.preferencesShortcuts else { return [:] }
+        func keys(_ r: ShortcutRow) -> String {
+            // A key of another table (section 12.6) as `[table]key`.
+            r.keys.map { k in
+                if k.fromFile { return "[\(k.table)]\(k.key)" }
+                guard let openers = r.openers else { return k.key }
+                return "\(openers.first ?? "-")+\(k.key)"
+            }.joined(separator: " ")
+        }
+        let capture: String = switch s.capture {
+        case .add(let id): "add:\(id)"
+        case .replace(let id, let key): "replace:\(id):\(key)"
+        case .search: "search"
+        case nil: ""
+        }
+        return [
+            "prefs_tab": UIScript.tabName(model.preferencesTab),
+            "prefs_shortcuts_keys": s.sections.flatMap(\.rows).map { "\($0.id)=\(keys($0))" }.joined(separator: " | "),
+            "prefs_shortcuts_shown": s.shown.flatMap(\.rows).map(\.id).joined(separator: ","),
+            "prefs_shortcuts_modified": s.sections.flatMap(\.rows).filter(\.modified).map(\.id).joined(separator: ","),
+            "prefs_shortcuts_notice": (s.notices.map(\.text) + [s.undoError].compactMap { $0 }).joined(separator: " | "),
+            "prefs_shortcuts_undo": "\(s.undo != nil)",
+            "prefs_shortcuts_error": s.rowError.map { "\($0.row): \($0.text)" } ?? "",
+            "prefs_shortcuts_readonly": "\(s.readOnly)",
+            "prefs_shortcuts_capture": capture,
+            "prefs_shortcuts_capture_focused": "\(s.captureFocused)",
+            "prefs_shortcuts_key_filter": s.keyFilter ?? "",
+            "prefs_shortcuts_saves": "\(s.saves)",
         ]
     }
 
@@ -2009,6 +2383,7 @@ private final class Runner {
         let settings = UIScript.preferencesSettings
         let pw = UIScript.preferencesPassword
         let corr = UIScript.preferencesCorrespondents
+        let share = UIScript.preferencesSharing
         // A plan as one line: `role=folder` for each role, `+` before a
         // folder to create.
         func roles(_ p: ServerPlan?) -> String {
@@ -2041,6 +2416,8 @@ private final class Runner {
             "prefs_account_states": accountStates,
             "prefs_selection": selection,
             "prefs_error": list.error ?? "",
+            // The error the selected account's page shows under its address.
+            "prefs_account_error": selectedAccount?.shownError ?? "",
             "prefs_focus": focused,
             "setup_email": s.email,
             "setup_name": s.displayName,
@@ -2058,6 +2435,7 @@ private final class Runner {
             "setup_oauth_url": s.oauthUrl ?? "",
             "setup_oauth_signed_in": "\(s.oauthSignedIn)",
             "setup_calls": (UIScript.setupCore?.calls ?? []).joined(separator: " | "),
+            "setup_opened": (UIScript.setupCore?.opened ?? []).joined(separator: " | "),
             "setup_look_only": "\(s.plan?.lookOnly == true)",
             "setup_created": s.plan?.created.joined(separator: ",") ?? "",
             "setup_roles": roles(s.plan),
@@ -2087,6 +2465,19 @@ private final class Runner {
             "correspondents_offered": "\(correspondentsOffered)",
             "correspondents_done": corr?.done ?? "",
             "correspondents_error": corr?.error ?? "",
+            "setup_share": "\(s.shareSettings)",
+            "setup_share_author": s.syncAuthor,
+            "setup_share_locked": "\(s.sharingLocked)",
+            "setup_shared_authors": s.test?.shared?.authors.joined(separator: ",") ?? "",
+            "share_account": share?.key ?? "",
+            "share_on": "\(share?.isOn == true)",
+            "share_author": share?.author ?? "",
+            "share_state": share?.status.map(ConfigSyncDisplay.state) ?? "",
+            // The other Macs: `name`, or `name:refused`.
+            "share_authors": share?.status?.authors.map { $0.isRefused ? "\($0.name):refused" : $0.name }.joined(separator: ",") ?? "",
+            "share_confirming": share?.confirmingRevert ?? "",
+            "share_saved": share?.saved ?? "",
+            "share_error": share?.error ?? "",
         ]
         return accounts
     }

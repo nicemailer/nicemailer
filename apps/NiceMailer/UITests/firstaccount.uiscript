@@ -1,0 +1,24 @@
+# A first launch: the app starts without any account (fixtures/
+# firstaccount.empty), then an account is added while it runs. Its Inbox
+# is chosen and listed as soon as its folders appear: before, nothing was
+# selected, and the list stayed empty while the status bar said the mail
+# was coming in (AppModel.selectFirstList, docs/accounts.md, "In the app").
+expect thread_count = 0
+expect folder = 
+expect list_empty = No mail
+snap no-account
+# Another client adds an account meanwhile: the real CLI, on the
+# scenario's core, which announces it with its events.
+cli import-mbox fixtures/sample.mbox --account first --address me@example.com
+expect folder = Inbox
+expect folder_keys ~ Archive
+# An mbox import files its mail in Archive and Sent: the Inbox of this
+# archive account is truly empty, with no synchronization to wait for.
+expect thread_count = 0
+expect list_empty = No mail
+snap first-account
+key ;
+key a
+expect folder = Archive
+expect thread_count > 0
+expect list_empty = 

@@ -67,8 +67,10 @@ struct RootView: View {
     }
 }
 
-/// The window content, once the controller exists.
-private struct WindowContent: View {
+/// The window content, once the controller exists. Also drawn, on a fixed
+/// set of mails, by the preview of Settings > Appearance
+/// (`ThemePreviewRenderer`): the same views, which cannot diverge.
+struct WindowContent: View {
     @Environment(AppModel.self) private var model
     let controller: InterfaceController
 
@@ -101,6 +103,9 @@ private struct WindowContent: View {
         // The layout of a theme arrived from the core (`window.default_columns`).
         .onChange(of: model.theme.revision, initial: true) { _, _ in controller.applyThemeLayout() }
         .animation(Look.popupAnimation, value: controller.overlay)
+        // The reminder of the keys in the blocks of the bar: the user's
+        // choice (`v` `?`), else the theme's (`InterfaceController.keyHints`).
+        .environment(\.keyHints, controller.keyHints)
         .id(textSize)
     }
 
@@ -193,20 +198,13 @@ private struct WindowContent: View {
     /// and ⇧⌘↩ the line "After sending: …" (`reponse.md`, sections 4 ter
     /// and 8), so the corner leaves them alone.
     private func drawnInPlace(_ choice: InterfaceController.Choice) -> Bool {
-        (choice == .sendFrom || choice == .sendThen) && model.composer != nil
+        (choice == .sendFrom || choice == .sendThen || choice == .filing) && model.composer != nil
     }
 
     @ViewBuilder private var menusAndPickers: some View {
         switch controller.overlay {
         case .menu(let prefix):
-            let menu = KeyMenu(title: menuTitle(prefix),
-                               entries: controller.menuEntries(prefix).map {
-                                   .init(key: $0.key, label: $0.label, muted: $0.disabled, gapBefore: $0.gapBefore, detail: $0.detail,
-                                         detailMuted: $0.detailStyle == .info, virtual: $0.virtual)
-                               },
-                               highlighted: controller.menuIndex,
-                               onSelect: { controller.chooseMenuEntry($0) },
-                               onHover: { controller.hoverMenu($0, inside: $1) })
+            let menu = KeyMenu.of(prefix, controller: controller)
             // The menu never takes more than the window's content height
             // (`KeyMenu.available`): in a short window its rows scroll
             // inside it instead of the menu growing past the window, which
@@ -248,7 +246,8 @@ private struct WindowContent: View {
         case .help:
             HelpPanel(groups: Help.groups(controller.keymap, chain: controller.helpChain,
                                           severalAccounts: controller.hasSeveralAccounts,
-                                          imagesOffered: controller.model.imagesOffered))
+                                          imagesOffered: controller.model.imagesOffered,
+                                          order: controller.model.folderOrder))
         case .picker(let kind):
             // Swift note: a `GeometryReader` gives its content the size it
             // is offered, here the window's content: the links panel takes
@@ -264,7 +263,22 @@ private struct WindowContent: View {
         }
     }
 
-    private func menuTitle(_ p: InterfaceController.Prefix) -> String { p.title }
+}
+
+extension KeyMenu {
+    /// The menu of a block of the status bar (`m`, `;`, `v`, `s`), as the
+    /// window draws it open; the preview of Settings > Appearance draws
+    /// the same one.
+    static func of(_ prefix: InterfaceController.Prefix, controller: InterfaceController) -> KeyMenu {
+        KeyMenu(title: prefix.title,
+                entries: controller.menuEntries(prefix).map {
+                    .init(key: $0.key, label: $0.label, muted: $0.disabled, gapBefore: $0.gapBefore, detail: $0.detail,
+                          detailMuted: $0.detailStyle == .info, virtual: $0.virtual)
+                },
+                highlighted: controller.menuIndex,
+                onSelect: { controller.chooseMenuEntry($0) },
+                onHover: { controller.hoverMenu($0, inside: $1) })
+    }
 }
 
 extension InterfaceController.Prefix {
@@ -343,6 +357,12 @@ struct StatusMessage: Equatable {
             return StatusMessage(text: short, tone: .muted, truncation: .tail)
         } else if let alert = model.accountAlertLine, let first = model.accountAlerts.first {
             return StatusMessage(text: alert, tone: .error, alertAccountKey: first.key, truncation: .middle)
+        } else if let line = model.syncAuthorAlertLine, let first = model.syncAuthorAlerts.first {
+            // A Mac never seen before shares the settings of an account
+            // (`docs/config-sync.md`, "State"): its changes apply already,
+            // and a click opens the account, where they can be refused.
+            let key = model.alertAccounts.first { $0.id == first.accountId }?.key ?? first.key
+            return StatusMessage(text: line, tone: .accent, alertAccountKey: key, truncation: .middle)
         } else if let problem = model.configProblem {
             // `config.toml` or `accounts.toml` refused (`configuration.md`,
             // section 4): the previous settings stay (or defaults at start)
@@ -520,11 +540,16 @@ struct StatusBarView: View {
         // regular: a macOS toolbar, whose buttons are the same blocks
         // (`window.bar_type = "toolbar"`, `ToolbarView`); geek and clean:
         // the status bar.
-        if Look.toolbar {
-            ToolbarView(controller: controller, message: currentMessage, onOpenAccount: openAccountSettings)
-        } else {
-            statusBar
+        Group {
+            if Look.toolbar {
+                ToolbarView(controller: controller, message: currentMessage, onOpenAccount: openAccountSettings)
+            } else {
+                statusBar
+            }
         }
+        // "Edit Themes…" of the picker `v` `t` opens the Preferences from
+        // the controller, which has no `openSettings` of its own.
+        .onAppear { [openSettings, model] in model.openSettingsAction = { openSettings() } }
     }
 
     var currentMessage: StatusMessage? {
@@ -1522,7 +1547,20 @@ extension View {
     }
 }
 
+extension EnvironmentValues {
+    /// Whether the blocks of the bar remind their key
+    /// (`InterfaceController.keyHints`): given once by the window rather
+    /// than to each of the many `StatusBlock`s of the status bar and the
+    /// toolbar.
+    ///
+    /// Swift note: `@Entry` declares a value of the SwiftUI environment and
+    /// its default; a view reads it with `@Environment(\.keyHints)`, and
+    /// `.environment(\.keyHints, …)` sets it for every view below.
+    @Entry var keyHints = false
+}
+
 private struct StatusBlock: View {
+    @Environment(\.keyHints) private var keyHints
     /// `nil`: no icon (a move target of Quarantine, after the group's arrow).
     let icon: String?
     let text: String
@@ -1544,7 +1582,7 @@ private struct StatusBlock: View {
 
     /// The name the block would draw, when it draws none: its tooltip
     /// then says it, with the key (the reminder of the key is not drawn
-    /// in every theme, `window.key_hints`).
+    /// in every theme, `window.key_hints`, nor once the user hid it).
     private var hiddenLabel: String? {
         guard text.isEmpty, let label, !(Look.blockLabels && showsLabel) else { return nil }
         return key.isEmpty ? label : L("%@ (%@)", label, key)
@@ -1568,8 +1606,9 @@ private struct StatusBlock: View {
                 Text(label).lineLimit(1).foregroundStyle(pill ? (active ? Palette.text : Palette.muted) : Palette.text)
             }
             // The reminder of the key, unless the theme leaves it out
-            // (`window.key_hints`): the key works either way.
-            if Look.keyHints {
+            // (`window.key_hints`) or the user hid it (`v` `?`): the key
+            // works either way.
+            if keyHints {
                 Text(key)
                     .font(.interfaceBar(9))
                     .foregroundStyle(Palette.muted)
@@ -2013,8 +2052,25 @@ private struct ThreadRows: View {
                         // During the launch, what is happening (the core
                         // starting, the list loading) rather than "No
                         // mail", which an empty list would otherwise say
-                        // of a full mailbox.
-                        Text(model.startupPhase.message ?? L("No mail")).foregroundStyle(Palette.muted)
+                        // of a full mailbox. Then, while a first
+                        // synchronization fills the folders, how far it is
+                        // (`AppModel.emptyListText`).
+                        if let starting = model.startupPhase.message {
+                            Text(starting).foregroundStyle(Palette.muted)
+                        } else if let waiting = model.emptyListText {
+                            VStack(spacing: 6) {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text(waiting.title)
+                                }
+                                if let detail = waiting.detail { Text(detail) }
+                            }
+                            .foregroundStyle(Palette.muted)
+                            .multilineTextAlignment(.center)
+                            .padding(24)
+                        } else {
+                            Text(L("No mail")).foregroundStyle(Palette.muted)
+                        }
                     }
                 }
             }
@@ -2564,7 +2620,7 @@ struct ReaderColumn: View {
             let state = preview?.1 ?? controller.readerState
             // The address book's icons are part of the blocks: the text is
             // rebuilt when the cards arrive (`TextReader.refresh`).
-            let blocks = ThreadDisplay.blocks(thread, state, book: model.senderBook)
+            let blocks = ThreadDisplay.blocks(thread, state, book: model.senderBook, keys: model.keymap.senderIconKeys)
             // The controls of the title line, in the order the theme lists
             // them (`reader.title_actions`).
             let actions = ReaderTitleAction.shown(configured: ThemeStore.active.reader.titleActions, titleContext(state))
@@ -2877,8 +2933,8 @@ struct ReaderColumn: View {
         /* Previews of the attached images and PDFs (images mode). */
         \(AttachmentPreviews.css)
         summary img { width: 11px; height: 11px; vertical-align: -1px; }
-        /* The address book's icon keeps its own proportions. */
-        summary a.book img { width: auto; }
+        /* The icons of the sender keep their own proportions. */
+        summary .book img { width: auto; }
         /* No scroll bar in the geek theme (ui.md). */
         html { scrollbar-width: none; }
         ::-webkit-scrollbar { display: none; }
@@ -2908,11 +2964,17 @@ struct ReaderColumn: View {
                 let alert = ThreadDisplay.senderAlert(m) ? " alert" : ""
                 address = " · <a class=\"addr\(alert)\" href=\"nm://sender/\(m.id)\">\(esc(addr))</a>"
             }
-            // The address book's icon at the end of the line, as in the text
-            // reader: a link that does what `ctrl-c` does.
-            if unfolded, let book = model.senderBook[m.id] {
-                address += " &nbsp;<a class=\"book\" href=\"nm://book/\(m.id)\" title=\"\(esc(book.label))\">"
-                    + "<img src=\"\(Self.symbolDataURI(book.symbol))\" alt=\"\(esc(book.label))\"></a>"
+            // The icons at the end of the line, as in the text reader
+            // (`SenderIcon`): links that do what their keys do, but the
+            // person / robot, which only says.
+            if unfolded {
+                let icons = SenderIcon.icons(m, book: model.senderBook[m.id], keys: model.keymap.senderIconKeys)
+                for (i, icon) in icons.enumerated() {
+                    let img = "<img src=\"\(Self.iconDataURI(icon))\" alt=\"\(esc(icon.label))\">"
+                    address += i == 0 ? " &nbsp;" : " "
+                    address += icon.link.map { "<a class=\"book\" href=\"\($0)\" title=\"\(esc(icon.label))\">\(img)</a>" }
+                        ?? "<span class=\"book\" title=\"\(esc(icon.label))\">\(img)</span>"
+                }
             }
             var summary = unfolded ? "\(arrow)\(who) · \(date)\(address)"
                 : "\(arrow)\(who) · \(date)\(domain) — \(esc(ThreadDisplay.snippet(m)))"
@@ -3006,6 +3068,20 @@ struct ReaderColumn: View {
     /// cannot draw SF Symbols), gray like the page's muted text. Rendered
     /// once per symbol.
     private static var symbolURIs: [String: String] = [:]
+    /// An icon of the sender's line as a PNG, cached by its symbol and
+    /// whether it is struck out (the tooltip is the `title` of its tag).
+    private static func iconDataURI(_ icon: SenderIcon) -> String {
+        guard icon.struck else { return symbolDataURI(icon.symbol) }
+        let key = icon.symbol + "/struck"
+        if let uri = symbolURIs[key] { return uri }
+        guard let image = icon.image(size: 32, color: NSColor(white: 0.53, alpha: 1)),
+              let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else { return "" }
+        let uri = "data:image/png;base64," + png.base64EncodedString()
+        symbolURIs[key] = uri
+        return uri
+    }
+
     private static func symbolDataURI(_ name: String) -> String {
         if let uri = symbolURIs[name] { return uri }
         let config = NSImage.SymbolConfiguration(pointSize: 32, weight: .regular)
@@ -3183,7 +3259,7 @@ private struct TextReader: NSViewRepresentable {
             switch b {
             case .separator:
                 add("\n", small)
-            case .header(let id, let folded, let title, let detail, let files, let address, let alert, let foldable, let book):
+            case .header(let id, let folded, let title, let detail, let files, let address, let alert, let foldable, let icons):
                 let titleAttrs: [NSAttributedString.Key: Any] = [
                     .font: Fonts.scaled(12, weight: folded ? .regular : .semibold),
                     .foregroundColor: folded ? muted : NSColor(Palette.text),
@@ -3202,13 +3278,12 @@ private struct TextReader: NSViewRepresentable {
                     add(" · ", small)
                     add(address, addressAttrs, link: "nm://sender/\(id)")
                 }
-                if let book {
-                    // At the end of the line: the sender is in the address
-                    // book, or not. A click does what `ctrl-c` does (opens
-                    // the card, or copies the address).
-                    add("  ", small)
-                    out.append(Self.symbol(book.symbol, size: scaled(11), color: muted, link: "nm://book/\(id)",
-                                           label: book.label))
+                // At the end of the line: the address book, the sender's
+                // mails, the address copied, a person or a robot
+                // (`SenderIcon`); a click on one does what its key does.
+                for (i, icon) in icons.enumerated() {
+                    add(i == 0 ? "  " : " ", small)
+                    out.append(Self.icon(icon, size: scaled(11), color: muted))
                 }
                 if folded && files > 0 {
                     // A paperclip and the number of files of the folded mail.
@@ -3252,6 +3327,22 @@ private struct TextReader: NSViewRepresentable {
     /// An SF Symbol as a character of the text, in `color`, aligned on the
     /// text around it.
     /// `label`: the tooltip, and what VoiceOver reads.
+    /// An icon of the sender's line (`SenderIcon`), as `symbol` draws one:
+    /// a link when it has one, its tooltip always.
+    static func icon(_ icon: SenderIcon, size: CGFloat, color: NSColor) -> NSAttributedString {
+        guard let image = icon.image(size: size, color: color, background: NSColor(Palette.background)) else {
+            return NSAttributedString()
+        }
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = CGRect(x: 0, y: -size * 0.2, width: image.size.width, height: image.size.height)
+        let s = NSMutableAttributedString(attachment: attachment)
+        let all = NSRange(location: 0, length: s.length)
+        if let link = icon.link, let url = URL(string: link) { s.addAttribute(.link, value: url, range: all) }
+        s.addAttribute(.toolTip, value: icon.label, range: all)
+        return s
+    }
+
     static func symbol(_ name: String, size: CGFloat, color: NSColor, link: String? = nil, label: String? = nil)
         -> NSAttributedString {
         let config = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
@@ -3350,13 +3441,16 @@ private struct TextReader: NSViewRepresentable {
         }
         guard UIScript.isActive, let storage = text.textStorage else { return }
         UIScript.readerText = storage.string
-        var n = 0, files = 0, senders = 0, books = 0
+        var n = 0, files = 0, senders = 0
+        var icons: [String: Int] = [:]
         storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
             guard let url = value as? URL, url.scheme == "nm" else { return }
-            if url.host == "book" {
-                // The address book's icon of an unfolded message.
-                UIScript.frames["reader-book-\(books)"] = text.convert(rect(range), to: nil)
-                books += 1
+            if let host = url.host, ["book", "mails", "copy"].contains(host) {
+                // An icon of the sender's line of an unfolded message
+                // (`SenderIcon`): `reader-book-0`, `reader-mails-0`…
+                let i = icons[host, default: 0]
+                UIScript.frames["reader-\(host)-\(i)"] = text.convert(rect(range), to: nil)
+                icons[host] = i + 1
                 return
             }
             if url.host == "sender" {
@@ -4178,7 +4272,10 @@ struct PickerPopup: View {
         case .ai: controller.aiVariantsOf?.label ?? L("AI")
         case .rename(.tag, _, _): L("Rename the tag")
         case .rename(.group, _, _): L("Rename the group")
-        case .retitle: L("Private title")
+        // Other Macs share the settings of its account: they see the
+        // title too (`ui.md`, "Titre privé d'une conversation").
+        case .retitle(let id, _, _):
+            controller.retitleSeenElsewhere(id) ? L("Private title, seen by the others who share this mailbox") : L("Private title")
         case .themes: L("Theme")
         }
     }
@@ -4341,7 +4438,7 @@ private struct HistoryRow: View {
         let muted = Look.ink(Palette.muted, selected: selected, faint: true)
         HStack(spacing: 8) {
             Text(Format.historyDate(g.date)).foregroundStyle(muted).frame(width: scaled(112), alignment: .leading)
-            Text(HistoryDisplay.who(g.source)).foregroundStyle(Look.ink(Palette.accentText, selected: selected))
+            Text(HistoryDisplay.who(g)).foregroundStyle(Look.ink(Palette.accentText, selected: selected))
                 .frame(width: scaled(84), alignment: .leading)
             HStack(spacing: scaled(5)) {
                 if g.count > 1 {

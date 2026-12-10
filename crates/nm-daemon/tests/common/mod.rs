@@ -205,6 +205,10 @@ pub fn start_logged(dir: &Path, env: &[(&str, &str)], log: Option<&Path>) -> Cor
             .arg(dir.join("config.toml"))
             .arg("--keychain")
             .arg(&keychain)
+            // A theme deleted, or a file of a built-in theme migrated
+            // (`themes.md`, sections 12.4 and 12.11), goes to a Trash of
+            // the test, never to the user's.
+            .env("NICEMAILER_TRASH_DIR", dir.join("Trash"))
             .envs(env.iter().copied())
             .stderr(match log {
                 Some(path) => std::process::Stdio::from(std::fs::File::create(path).unwrap()),

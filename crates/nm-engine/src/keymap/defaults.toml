@@ -37,7 +37,8 @@ S = "reader.skip_quoted"                      # skip to the text after the next 
 h = "view.toggle_html"                        # text / HTML of the mail shown (also v h)
 i = "view.toggle_remote_images"               # images mode: remote images, previews of attachments (also v i)
 l = "picker.links"                            # links of the mail
-"ctrl-c" = "sender.card_or_copy"              # sender's card in Contacts, or copy the address
+"ctrl-c" = "sender.card"                      # sender's card in Contacts, created when missing
+"ctrl-y" = "sender.copy"                      # copy the sender's address
 "ctrl-shift-c" = "sender.mails"               # mails of the sender
 d = "mail.archive"                            # done (archive)
 m = "menu.move"                               # move to a folder
@@ -60,14 +61,6 @@ a = "ai.menu"                                 # AI menu of the mail or of the li
 f = "picker.attributes"                       # filter by attributes
 "@" = "picker.accounts"                       # go to an account
 v = "menu.view"                               # display
-
-[quarantine]
-i = "move.inbox"                              # move to Inbox, without `m`
-n = "move.newsletter"                         # move to Newsletter
-p = "move.paperwork"                          # move to Paperwork
-x = "move.junk"                               # move to Junk
-b = "move.banned"                             # move to Banned
-d = "move.deleted"                            # move to Deleted
 
 [screen]
 j = "screen.down"                             # next row
@@ -168,25 +161,18 @@ up = "ai.previous"                            # previous row
 "cmd-shift-t" = "compose.toggle_plain"        # text only or formatted text
 "cmd-shift-a" = "compose.attach"              # attach files
 "cmd-alt-f" = "compose.from"                  # the address and account the mail is sent from
+"cmd-alt-r" = "compose.filing"                # where the conversation goes after sending, without sending
 "cmd-alt-b" = "compose.bcc"                   # the Bcc line
 tab = "compose.next_field"                    # next field (outside the text)
 "shift-tab" = "compose.previous_field"        # previous field (outside the text)
 "cmd-v" = "compose.paste"                     # files of the Finder attached, else the text pasted
 "cmd-alt-shift-v" = "compose.paste_plain"     # paste the text alone
 
-[menu.move]
-i = "move.inbox"                              # Inbox
-t = "move.todo"                               # Todo
-w = "move.waiting"                            # Waiting
-a = "move.archive"                            # Archive
-n = "move.newsletter"                         # Newsletter
-p = "move.paperwork"                          # Paperwork
-q = "move.quarantine"                         # Quarantine
-d = "move.deleted"                            # Deleted
-x = "move.junk"                               # Junk
-b = "move.banned"                             # Banned
-
 [menu.goto]
+# The keys of the folders, for the whole app: the move menu `m` gives each
+# folder its key here (`mt` moves to Todo as `;t` goes there), and so do the
+# direct moves of Quarantine (`i` moves to Inbox). There is no table of
+# its own for either (docs/keymap.md, "Folder keys").
 i = "goto.inbox"                              # Inbox
 t = "goto.todo"                               # Todo
 w = "goto.waiting"                            # Waiting
@@ -237,6 +223,7 @@ i = "view.toggle_remote_images"               # remote images
 t = "view.choose_theme"                       # theme…
 l = "view.toggle_list_layout"                 # list: one line or three per mail
 r = "view.reset_columns_width"                # reset the list column to its standard width
+"?" = "view.toggle_key_hints"                 # show or hide the keys in the bar
 c = "view.sort_received"                      # sort by reception date
 m = "view.sort_modified"                      # sort by modification date
 # On the Files screen, the sort block lists the five columns instead (`fichiers.md`, section 5).

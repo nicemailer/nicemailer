@@ -314,6 +314,9 @@ struct AISettingsTests {
         await settings.load()
         await settings.openPromptsFolder()
         #expect(core.calls("ai_prompts_dir").count == 1)
+        // Opened through the core's link: the fake core records it, so the
+        // test never brings the Finder to the front.
+        #expect(core.opened.count == 1 && core.opened.first?.isFileURL == true)
     }
 
     @Test func theTestOfAProviderThatAnswersButIsOffSaysReady() {

@@ -77,8 +77,9 @@ Le dépôt est un workspace Cargo de dix crates plus l'app SwiftUI ; chaque crat
 | `nm-core`   | Domaine pur : modèles, règles, état, sans I/O direct                     | rien d'interne                    |
 | `nm-proto`  | Adaptateurs réseau : IMAP d'abord, SMTP, OAuth2, puis JMAP               | `nm-core`                         |
 | `nm-store`  | Stockage local : SQLite, corps des messages, index plein texte              | `nm-core`                         |
-| `nm-engine` | Orchestration : synchro, file d'envoi, recherche, émission d'événements  | `nm-core`, `nm-proto`, `nm-store` |
+| `nm-engine` | Orchestration : synchro, file d'envoi, recherche, émission d'événements  | `nm-core`, `nm-proto`, `nm-store`, `nm-sync` |
 | `nm-api`    | Contrat public stable : commandes, requêtes, événements, versionnage     | `nm-core`                         |
+| `nm-sync`   | Synchronisation de la configuration entre Mac : format des messages, fusion, contrôles, sans I/O (`synchronisation-configuration.md`) | `nm-core`, `nm-api` |
 | `nm-daemon` | Processus noyau : serveur JSON-RPC sur socket Unix, hébergeant le moteur | `nm-engine`, `nm-api`             |
 | `nm-cli`    | Binaire en ligne de commande, client du socket                           | `nm-api`                          |
 | `nm-tui`    | Interface terminal (ratatui), client du socket                           | `nm-api`                          |

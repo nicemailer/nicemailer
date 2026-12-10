@@ -147,6 +147,9 @@ struct NiceMailerApp: App {
                 PreferencesView().environment(model)
             }
         }
+        // The window takes the bounds of its content: a width fixed, a
+        // height from 540 points up (`PreferencesView`).
+        .windowResizability(.contentSize)
     }
 }
 
@@ -182,15 +185,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     /// An update waits to be installed at quit (`Updater`): the quit is
-    /// delayed the time to prepare the core (`prepare_update`, at most 5
-    /// s), so that it is in maintenance while Sparkle replaces the bundle.
+    /// delayed the time to prepare the core (`prepare_update`, at most 8
+    /// s, above `STOP_WAIT` = 6 s), so that it is in maintenance while
+    /// Sparkle replaces the bundle.
     @MainActor
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard Updater.shared.installsOnQuit, let model = Updater.shared.model, !model.installingUpdate else {
             return .terminateNow
         }
         Task { @MainActor in
-            await model.prepareUpdate(limit: .seconds(5))
+            await model.prepareUpdate(limit: .seconds(8))
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

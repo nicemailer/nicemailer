@@ -54,30 +54,31 @@ Index : la clé primaire sert à lister les membres d'un groupe ; `idx_contact_g
 
 Les groupes et leurs membres sont partagés par la synchronisation de la configuration (`synchronisation-configuration.md`), comme les décisions de screening.
 
-Format, dans le document `nicemailer-config.json` :
+Format, dans les messages de synchronisation (`synchronisation-configuration.md`, section 4) :
 
 ```json
 "groups": {
-  "g_3fa9c2d41b0e7a55": {"name": "VIP",     "color": "#f59e0b", "position": 0, "at": 1760000000},
-  "g_8d01e6f2a9c4b310": {"name": null,                                           "at": 1760500000}
+  "g_3fa9c2d41b0e7a55": {"value": {"name": "VIP", "color": "#f59e0b", "position": 0}, "at": 1765000000, "by": "app"},
+  "g_8d01e6f2a9c4b310": {"value": null, "at": 1765500000, "by": "app"}
 },
 "group_members": {
   "g_3fa9c2d41b0e7a55": {
-    "patron@entreprise.fr": {"member": true,  "at": 1760000100},
-    "ancien@entreprise.fr": {"member": false, "at": 1760400000}
+    "patron@entreprise.example": {"value": {"member": true},  "at": 1765000100, "by": "app"},
+    "ancien@entreprise.example": {"value": {"member": false}, "at": 1765400000, "by": "cli"}
   }
 }
 ```
 
-- Un groupe est une entrée, avec un seul horodatage pour le nom, la couleur et la position. `"name": null` est une suppression.
+- Un groupe est une entrée remplacée en bloc, avec un seul horodatage pour le nom, la couleur et la position. `"value": null` est une suppression.
 - Une appartenance est une entrée par couple (groupe, adresse). `"member": false` est un retrait.
+- Dans le stock, chaque entrée porte aussi son `author`.
 - Fusion : la règle commune (`synchronisation-configuration.md`, section 5) ; l'entrée la plus récente l'emporte.
 - **Deux groupes de même nom** créés sur deux Mac avant synchronisation ont deux `sync_key` différentes. À la réception, si le nom est déjà pris par un autre groupe actif, le groupe reçu est renommé localement « VIP (2) » et l'utilisateur fusionne s'il le souhaite. La fusion automatique est écartée : elle ne serait pas commutative si les deux groupes divergent ensuite.
 
 **Confidentialité** (section 6 du même document) :
 
-- une appartenance n'est écrite dans le document d'une boîte que si l'adresse a été vue dans cette boîte ;
-- un groupe n'est écrit que s'il a au moins une appartenance écrite dans ce document, ou s'il y figure déjà. Les collègues d'une boîte partagée ne voient donc pas les noms de groupes sans rapport avec la boîte, comme « Famille ».
+- une appartenance n'est publiée dans une boîte que si l'adresse a été vue dans cette boîte ;
+- un groupe (création, renommage, couleur, suppression) n'est publié dans une boîte que si au moins un de ses membres, actuel ou retiré, y a été vu. Les collègues d'une boîte partagée ne voient donc pas les noms de groupes sans rapport avec la boîte, comme « Famille ».
 
 ## 5. Traçabilité
 

@@ -1,0 +1,39 @@
+# The reminder of the keys in the blocks of the bar (raccourcis.md,
+# menu.view; docs/geek-ui.md): geek shows it (window.key_hints = true)
+# until the user hides it with v ?, the row right after "Reset columns
+# width" in the block of the presentation. The row says what it does:
+# "Hide keys" while the keys are shown, "Show keys" once hidden.
+expect theme = geek
+appearance light
+expect key_hints = true
+# The ? block: its icon, then its key in a small frame.
+expect status_help_width > 20
+snap key-hints-shown
+key v
+expect overlay ~ menu
+expect menu_rows ~ l List: one line or three per mail | r Reset columns width | ? Hide keys || c Sort by reception date
+snap key-hints-menu
+key ?
+# The menu's own row, not the help: ? in a menu runs the row.
+expect overlay = none
+expect key_hints = false
+# The icon alone: the block narrows.
+expect status_help_width < 20
+snap key-hints-hidden
+# The keys work as well without their reminder.
+key v
+expect overlay ~ menu
+expect menu_rows ~ ? Show keys
+# A click on the row does what its key does: the ninth row, after h i,
+# 1 2 3, t l r.
+click menu:8
+expect overlay = none
+expect key_hints = true
+expect status_help_width > 20
+# Without v r (the list at its standard width), the row follows the list.
+key v
+key r
+key v
+expect menu_rows ~ l List: one line or three per mail | ? Hide keys || c Sort by reception date
+key esc
+expect overlay = none

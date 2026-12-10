@@ -1,0 +1,7 @@
+# A theme of the user that another one extends (night.toml).
+version = 1
+extends = "clean"
+name = "Base"
+
+[layout]
+zebra = true

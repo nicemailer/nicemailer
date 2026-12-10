@@ -44,7 +44,8 @@
     "reader.toggle_all",
     "reader.skip_quoted",
     "picker.links",
-    "sender.card_or_copy",
+    "sender.card",
+    "sender.copy",
     "sender.mails",
     "mail.archive",
     "menu.move",
@@ -96,6 +97,7 @@
     "view.toggle_html",
     "view.toggle_remote_images",
     "view.reset_columns_width",
+    "view.toggle_key_hints",
     "view.toggle_list_layout",
     "view.choose_theme",
     "screen.down",
@@ -161,6 +163,7 @@
     "compose.toggle_plain",
     "compose.attach",
     "compose.from",
+    "compose.filing",
     "compose.bcc",
     "compose.next_field",
     "compose.previous_field",
@@ -240,6 +243,10 @@
       {
         "action": "compose.from",
         "key": "cmd-alt-f"
+      },
+      {
+        "action": "compose.filing",
+        "key": "cmd-alt-r"
       },
       {
         "action": "compose.bcc",
@@ -534,8 +541,12 @@
         "key": "l"
       },
       {
-        "action": "sender.card_or_copy",
+        "action": "sender.card",
         "key": "ctrl-c"
+      },
+      {
+        "action": "sender.copy",
+        "key": "ctrl-y"
       },
       {
         "action": "sender.mails",
@@ -992,6 +1003,10 @@
         {
           "action": "view.reset_columns_width",
           "key": "r"
+        },
+        {
+          "action": "view.toggle_key_hints",
+          "key": "?"
         },
         {
           "action": "view.sort_received",

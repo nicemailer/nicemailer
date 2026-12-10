@@ -454,6 +454,23 @@ fn drafts_follow_the_server(port: u16) {
     c.event("DraftSent", 60);
     wait_until("the copy gone from Drafts", 30, || phone.find("Drafts", &hdr2).is_empty());
     wait_until("the mail in Sent", 30, || phone.find("Sent", &hdr2).len() == 1);
+    // The action that removed the copy is recorded as done: left `running`,
+    // it was queued again at every start of the core, counted for ever
+    // among the changes to send (`sync status`), and never purged.
+    // `sync` waits for no action pending, `running` ones included.
+    sync(&mut c);
+    let removals: Vec<(String, Option<String>)> = db(dir.path())
+        .prepare("SELECT state, last_error FROM pending_action WHERE kind = 'delete'")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(removals, vec![("done".to_string(), None)]);
+    // The first draft is gone, the second sent: two drafts, two ids. A new
+    // draft never takes the id of one that left, whose actions may still
+    // name it (schema version 24).
+    assert_ne!(id2, id);
 }
 
 #[test]

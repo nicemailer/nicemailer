@@ -42,6 +42,16 @@ final class FakeCore: CoreCalling, @unchecked Sendable {
         return try CoreClient.decoder.decode(R.self, from: data)
     }
 
+    /// The pages and folders `openExternally` was asked to open, in order: recorded,
+    /// never opened, so that a test never drives the browser of the Mac
+    /// running it.
+    private var openedURLs: [URL] = []
+    var opened: [URL] { lock.withLock { openedURLs } }
+
+    func openExternally(_ url: URL) {
+        lock.withLock { openedURLs.append(url) }
+    }
+
     /// Waiters of one event each, as `CoreClient` keeps them.
     private var eventWaiters: [(method: String, continuation: CheckedContinuation<CoreEvent?, Never>)] = []
 

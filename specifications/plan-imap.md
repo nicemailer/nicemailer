@@ -11,7 +11,7 @@ Méthode : **une phase = une revue = un commit**. Chaque phase livre son code, s
 | Inclus | Exclu de ce plan (phases suivantes) |
 | --- | --- |
 | Client IMAP, connexion et authentification par mot de passe | Envoi SMTP, brouillons, `append_draft`, `send` (`brouillons.md`) |
-| Récupération complète : en-têtes, puis tous les corps en tâche de fond | Synchronisation de la configuration entre Mac (`synchronisation-configuration.md`) |
+| Récupération complète : en-têtes, puis tous les corps en tâche de fond | Synchronisation de la configuration entre Mac (`synchronisation-configuration.md`), réalisée à part : `plan-synchronisation-configuration.md` |
 | Synchronisation des dossiers du workflow, dans les deux sens (spool) | Dossiers sans rôle : non gérés, choix assumé (`dossiers.md`) |
 | Screening à la réception, authentification de l'expéditeur | OAuth2, sauf s'il se révèle facile (section 6) |
 | Création d'un compte et import initial | Gmail et Microsoft 365 comme cibles de V1 (section 6) |

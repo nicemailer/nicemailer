@@ -5,11 +5,16 @@ enum PreferencesTab: Hashable {
     case accounts
     case ai
     case agents
+    case folders
+    case appearance
+    case shortcuts
 }
 
 /// The Preferences window (the app menu's "Settings…", ⌘,): the accounts
 /// (`docs/accounts.md`, "In the app"), the AI (`docs/ai.md`, "Settings")
-/// and the AI agents (`docs/mcp.md`, "In the app").
+/// the AI agents (`docs/mcp.md`, "In the app"), the folders
+/// (`docs/configuration.md`, "Folder names"), the themes (`themes.md`,
+/// section 12) and the keys (`docs/keymap.md`, "Settings > Shortcuts").
 ///
 /// Its controls are the Mac's standard ones in either theme: a window of
 /// settings is not a place for the geek theme's keys.
@@ -30,18 +35,39 @@ struct PreferencesView: View {
                 TabView(selection: $m.preferencesTab) {
                     // The window's title follows the tab shown.
                     AccountsPane(client: core)
+                        .preferencesPane()
                         .navigationTitle(L("Accounts"))
                         .tabItem { Label(L("Accounts"), systemImage: "person.crop.circle") }
                         .tag(PreferencesTab.accounts)
                     // The icon of the AI block of the status bar.
                     AIPane(client: core)
+                        .preferencesPane()
                         .navigationTitle(L("AI"))
                         .tabItem { Label(L("AI"), systemImage: "sparkles") }
                         .tag(PreferencesTab.ai)
                     AgentsPane(client: core)
+                        .preferencesPane()
                         .navigationTitle(L("AI Agents"))
                         .tabItem { Label(L("AI Agents"), systemImage: "point.3.connected.trianglepath.dotted") }
                         .tag(PreferencesTab.agents)
+                    // The icon of the folder block of the status bar.
+                    FoldersPane(client: core)
+                        .preferencesPane()
+                        .navigationTitle(L("Folders"))
+                        .tabItem { Label(L("Folders"), systemImage: "folder") }
+                        .tag(PreferencesTab.folders)
+                    // The themes and their editor (`themes.md`, section
+                    // 12), wider than the other tabs.
+                    AppearancePane(client: core) { [model] in model.theme.apply($0) }
+                        .preferencesPane(.appearance)
+                        .navigationTitle(L("Appearance"))
+                        .tabItem { Label(L("Appearance"), systemImage: "paintpalette") }
+                        .tag(PreferencesTab.appearance)
+                    ShortcutsPane(client: core)
+                        .preferencesPane()
+                        .navigationTitle(L("Shortcuts"))
+                        .tabItem { Label(L("Shortcuts"), systemImage: "keyboard") }
+                        .tag(PreferencesTab.shortcuts)
                 }
                 // A new connection (the core restarted) makes new panes:
                 // the old ones would keep calling a closed socket. The
@@ -55,7 +81,96 @@ struct PreferencesView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(width: 720, height: 540)
+        .preferencesPane(model.preferencesTab)
+        // SwiftUI makes the window of a `Settings` scene without a handle
+        // to resize it, whatever its content allows: the window is given
+        // one here, at the width of the tab shown.
+        .background(PreferencesWindow(tab: model.preferencesTab))
+    }
+}
+
+extension View {
+    /// The size of a tab of the Preferences: a fixed width, the height the
+    /// user's, from `PreferencesWindow.minHeight` up, for the long list of
+    /// the Folders tab and the form of the AI tab. On each tab, not around
+    /// the `TabView`: the window of a `Settings` scene takes the size of the
+    /// tab shown, from its own content. Swift note: a `maxHeight` of
+    /// `.infinity` lets the window grow (`windowResizability(.contentSize)`
+    /// in `NiceMailerApp`).
+    func preferencesPane(_ tab: PreferencesTab = .accounts) -> some View {
+        frame(width: PreferencesWindow.width(for: tab))
+            .frame(minHeight: PreferencesWindow.minHeight(for: tab), idealHeight: PreferencesWindow.minHeight(for: tab),
+                   maxHeight: .infinity)
+    }
+}
+
+/// Makes the Preferences window resizable in height: AppKit's
+/// `.resizable` style, with its width fixed and its height from
+/// `minHeight` up. Drawn nothing; it only reaches the window it is in (an
+/// `NSViewRepresentable`, as `MainWindowReader`).
+struct PreferencesWindow: NSViewRepresentable {
+    static let width: CGFloat = 720
+    static let minHeight: CGFloat = 540
+    /// The tab shown: the Appearance tab is wider and taller, for its three
+    /// columns (`themes.md`, section 12.2).
+    var tab: PreferencesTab = .accounts
+
+    static func width(for tab: PreferencesTab) -> CGFloat { tab == .appearance ? 1080 : width }
+    static func minHeight(for tab: PreferencesTab) -> CGFloat { tab == .appearance ? 640 : minHeight }
+
+    func makeNSView(context: Context) -> ResizerView { ResizerView() }
+    func updateNSView(_ view: ResizerView, context: Context) {
+        view.tab = tab
+        view.apply()
+    }
+
+    final class ResizerView: NSView {
+        private var observers: [NSObjectProtocol] = []
+        var tab: PreferencesTab = .accounts
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            if let window {
+                // Again after SwiftUI sized the window: changing tab, or
+                // the window coming back, may set its bounds anew.
+                for name in [NSWindow.didResizeNotification, NSWindow.didBecomeKeyNotification, NSWindow.didUpdateNotification] {
+                    observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                        MainActor.assumeIsolated { self?.apply(now: true) }
+                    })
+                }
+            }
+            apply()
+        }
+
+        deinit {
+            observers.forEach(NotificationCenter.default.removeObserver)
+        }
+
+        /// Later too: SwiftUI sets the window's style after the view
+        /// joined it, and would take the handle away again.
+        func apply(now: Bool = false) {
+            Self.makeResizable(window, tab: tab)
+            if now { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                Self.makeResizable(self.window, tab: self.tab)
+            }
+        }
+
+        static func makeResizable(_ window: NSWindow?, tab: PreferencesTab) {
+            guard let window else { return }
+            let width = PreferencesWindow.width(for: tab)
+            let min = NSSize(width: width, height: PreferencesWindow.minHeight(for: tab))
+            let max = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+            // Only what differs: setting the style or the bounds would
+            // send the notifications above again.
+            guard !window.styleMask.contains(.resizable) || window.contentMinSize != min || window.contentMaxSize != max else { return }
+            window.styleMask.insert(.resizable)
+            window.contentMinSize = min
+            window.contentMaxSize = max
+        }
     }
 }
 
@@ -139,7 +254,12 @@ struct AccountsPane: View {
     private func selectRequestedAccount() {
         guard list.loaded, let key = model.preferencesAccountRequest else { return }
         model.preferencesAccountRequest = nil
-        if let a = list.items.first(where: { $0.key == key }) { list.selection = .account(a.id) }
+        if let a = list.items.first(where: { $0.key == key }) {
+            list.selection = .account(a.id)
+            // Clear the new-author alert even if this account was already selected
+            // (in which case `AccountDetail.onAppear` does not run again).
+            model.syncAuthorsSeen(accountId: a.id)
+        }
     }
 
     /// "Organize…" on an account only looked at: what it would do, read
@@ -363,12 +483,14 @@ private struct RadioButton: NSViewRepresentable {
     }
 }
 
-/// An account of the list, selected: organized into four blocks:
+/// An account of the list, selected: organized into five blocks:
 /// 1. Address (read-only) and any connection error;
 /// 2. Editable account settings in `accounts.toml` (From name, key, active/inactive);
 /// 3. Password (collapsed behind "Change password") or Microsoft sign-in;
-/// 4. Correspondents (or "Only looked at" / Organize plan for read-only accounts).
+/// 4. Correspondents (or "Only looked at" / Organize plan for read-only accounts);
+/// 5. The settings shared with the other Macs.
 private struct AccountDetail: View {
+    @Environment(AppModel.self) private var model
     let account: AccountInfo
     /// The organizing asked for, if any.
     let activation: AccountActivation?
@@ -381,6 +503,8 @@ private struct AccountDetail: View {
     @State private var oauthEdit: AccountOAuth
     /// Accepts Sent correspondents on demand after setup / activation.
     @State private var correspondentsEdit: AccountCorrespondents
+    /// The settings shared with the other Macs (`AccountSharing`).
+    @State private var sharing: AccountSharing
 
     init(account: AccountInfo, activation: AccountActivation?, organize: @escaping () -> Void,
          client: any CoreCalling, reload: @escaping () async -> Void) {
@@ -399,6 +523,16 @@ private struct AccountDetail: View {
         let corr = AccountCorrespondents(client: client, key: account.key)
         corr.onDone = reload
         _correspondentsEdit = State(initialValue: corr)
+        let share = AccountSharing(client: client, account: account)
+        share.onSaved = reload
+        _sharing = State(initialValue: share)
+    }
+
+    /// An account that can share its settings: one of `accounts.toml`,
+    /// active, that changes things on its server (`config_sync_read_only`:
+    /// one only looked at never shares).
+    private static func canShare(_ a: AccountInfo) -> Bool {
+        a.kind == "imap" && a.isInConfig && a.enabled && !a.isReadOnly
     }
 
     /// An archive has no server, and an account no longer in accounts.toml
@@ -453,6 +587,10 @@ private struct AccountDetail: View {
                 } else if showCorrespondentsSection {
                     CorrespondentsSection(edit: correspondentsEdit, showButton: canAcceptCorrespondents)
                 }
+                // Block 5: the settings shared with the other Macs.
+                if Self.canShare(account) && activation == nil {
+                    SharingSection(edit: sharing)
+                }
             }
             .formStyle(.grouped)
             if account.isReadOnly || activation?.done != nil {
@@ -464,12 +602,27 @@ private struct AccountDetail: View {
             if account.isInConfig { UIScript.preferencesSettingsShown(settingsEdit) }
             if takesPassword { UIScript.preferencesPasswordShown(passwordEdit) }
             if showCorrespondentsSection { UIScript.preferencesCorrespondentsShown(correspondentsEdit) }
+            if Self.canShare(account) { UIScript.preferencesSharingShown(sharing) }
         }
+        // Read when the page appears, when the core announces a change
+        // (`accountsRevision`, which `ConfigSyncChanged` raises), and when the
+        // account's key, sharing flag or eligibility changes (e.g. turned on
+        // from the CLI or activated while this page is already open).
+        .task(id: "\(model.accountsRevision)|\(account.key)|\(account.isConfigSync)|\(Self.canShare(account))") {
+            if Self.canShare(account) { await sharing.load() }
+        }
+        // The other Macs of the account are on its page: the alert of the
+        // status bar about them has done its work, both when opened and when
+        // a new author arrives while this page is already shown.
+        .onAppear { model.syncAuthorsSeen(accountId: account.id) }
+        .onChange(of: model.syncAuthorAlerts) { model.syncAuthorsSeen(accountId: account.id) }
         .onChange(of: account) { _, updated in
             settingsEdit.sync(from: updated)
             passwordEdit.key = updated.key
             oauthEdit.key = updated.key
             correspondentsEdit.key = updated.key
+            sharing.sync(from: updated)
+            if Self.canShare(updated) { UIScript.preferencesSharingShown(sharing) }
             if updated.isInConfig { UIScript.preferencesSettingsShown(settingsEdit) }
             if updated.signIn == .password { UIScript.preferencesPasswordShown(passwordEdit) }
             if !updated.isReadOnly && updated.enabled && (!updated.isCorrespondentsAccepted || correspondentsEdit.done != nil) {
@@ -697,6 +850,92 @@ private struct CorrespondentsSection: View {
     }
 }
 
+/// Block 5: the settings shared with the other Macs (`AccountSharing`,
+/// `docs/config-sync.md`): turned on or off with the name this Mac goes by,
+/// where the sharing stands, and the other Macs, each one refused or
+/// accepted again, its changes undone after a confirmation.
+private struct SharingSection: View {
+    @Bindable var edit: AccountSharing
+
+    var body: some View {
+        Section {
+            Toggle(L("Share the settings of this mailbox with other Macs"), isOn: $edit.isOn)
+                .uiTarget("prefs-share")
+            if edit.isOn {
+                TextField(L("Name the other Macs see"), text: $edit.author)
+                    .onSubmit { Task { await edit.save() } }
+                    .uiTarget("prefs-share-author")
+            }
+            if edit.hasChanges || edit.busy != nil || edit.error != nil || edit.saved != nil {
+                HStack(spacing: 10) {
+                    Button(L("Save")) { Task { await edit.save() } }
+                        .disabled(!edit.hasChanges || edit.busy != nil)
+                        .uiTarget("prefs-share-save")
+                    if let busy = edit.busy {
+                        ProgressView().controlSize(.small)
+                        Text(busy).font(.callout).foregroundStyle(.secondary)
+                    } else if let e = edit.error {
+                        Text(e).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                    } else if let saved = edit.saved {
+                        Text(saved).font(.callout).foregroundStyle(.green)
+                    }
+                    Spacer()
+                }
+            }
+            if let s = edit.status {
+                Text(ConfigSyncDisplay.state(s))
+                    .font(.callout)
+                    .foregroundStyle(s.problem == nil ? Color.secondary : Color.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .uiTarget("prefs-share-state")
+                ForEach(s.authors) { a in authorRow(a) }
+                if let name = edit.confirmingRevert {
+                    // Asked here rather than in a dialog: the changes are
+                    // undone on every Mac, which deserves a sentence.
+                    Text(L("Undo the changes of %@ that nobody changed since? What they replaced comes back, on every Mac.", name))
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 10) {
+                        Spacer()
+                        Button(L("Cancel")) { edit.confirmingRevert = nil }
+                            .uiTarget("prefs-revert-cancel")
+                        Button(L("Undo its changes")) { Task { await edit.confirmRevert() } }
+                            .uiTarget("prefs-revert-confirm")
+                    }
+                }
+            }
+        } header: {
+            Text(L("Shared with other Macs"))
+        } footer: {
+            Text(L("The decisions on senders, the folders of the workflow, the tags, the groups and the private titles of conversations are the same on every Mac that shares the mailbox, through a folder of the mailbox itself."))
+                .font(.caption).foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// Another Mac: its name, whether its changes are refused, and what can
+    /// be done about it.
+    private func authorRow(_ a: SyncAuthorView) -> some View {
+        HStack(spacing: 10) {
+            Text(a.name)
+            if a.isRefused {
+                Text(L("refused")).font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button(a.isRefused ? L("Accept") : L("Refuse")) { Task { await edit.setRefused(a.name, !a.isRefused) } }
+                .disabled(edit.busy != nil)
+                .help(a.isRefused ? L("Its changes apply again") : L("Its next changes are ignored on this Mac"))
+                .uiTarget("prefs-author-refuse-\(a.name)")
+            Button(L("Undo its changes…")) { edit.askRevert(a.name) }
+                .disabled(edit.busy != nil)
+                .uiTarget("prefs-author-revert-\(a.name)")
+        }
+    }
+}
+
 /// Under a password field: the provider asks for an app password, with a
 /// link to the guide of the website (`AppPasswordProvider`).
 struct AppPasswordHint: View {
@@ -788,6 +1027,9 @@ struct AddAccountForm: View {
                     if setup.plan != nil {
                         ServerPlanSection(plan: planBinding, lookOnlyOffered: true).id(AccountSetup.Section.server)
                     }
+                    // Right under "On the server": whether the account
+                    // shares its settings is part of what it will do there.
+                    if setup.plan?.lookOnly == false { sharingSection }
                     if setup.importShown, let t = setup.test {
                         ImportSection(choices: planBinding.importChoices, report: t).id(AccountSetup.Section.importScreen)
                     }
@@ -880,6 +1122,44 @@ struct AddAccountForm: View {
             sendLaterToggle
         } header: {
             Text(L("Outgoing mail (SMTP)"))
+        }
+    }
+
+    /// Sharing the settings with the other Macs (`docs/config-sync.md`):
+    /// a choice for a mailbox no Mac shares yet; for one that is shared,
+    /// on and not changeable, with who shares it. The folders the other
+    /// Macs chose come first in the plan below already.
+    private var sharingSection: some View {
+        Section {
+            Toggle(L("Share the settings of this mailbox with other Macs"), isOn: $setup.shareSettings)
+                .disabled(setup.sharingLocked)
+                .uiTarget("prefs-setup-share")
+            if let shared = setup.test?.shared {
+                Text(shared.authors.isEmpty
+                     ? L("This mailbox shares its settings already: the account will use them.")
+                     : L("This mailbox shares its settings already, with %@: the account will use them, and the folders they chose are proposed below.", shared.authors.joined(separator: ", ")))
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .uiTarget("prefs-setup-shared")
+                if shared.newerFormat {
+                    Text(ConfigSyncDisplay.problem("format_newer"))
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if setup.sharing {
+                TextField(L("Name the other Macs see"), text: $setup.syncAuthor)
+                    .focused($focus, equals: .syncAuthor)
+                    .uiTarget("prefs-setup-share-author")
+            }
+        } header: {
+            Text(L("Shared with other Macs"))
+        } footer: {
+            Text(L("The decisions on senders, the folders of the workflow, the tags, the groups and the private titles of conversations are the same on every Mac that shares the mailbox, through a folder of the mailbox itself."))
+                .font(.caption).foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

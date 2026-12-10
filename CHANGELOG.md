@@ -19,6 +19,69 @@ How to write it:
 - **AI agents:** An agent connected by MCP (Claude Desktop, Claude Code) can keep your contact groups: create one, rename it, change its colour or place, add and remove people (by address or by conversation), list its members and the conversations of its members. It cannot delete a group, and its changes are in the History.
 - **AI agents:** Settings has an AI Agents tab: connect Claude Desktop or disconnect it, see whether it is connected (or still points to an old copy of NiceMailer), copy the command for Claude Code or the configuration for another client, and open the History of what agents did. From the terminal, `nicemailer config protected` shows the rights of the agents, which only the app changes.
 - **AI agents:** What an agent does to its drafts is in the History: each draft it creates, changes or discards, with the recipients and the files it attached (never the text), so you can check whom it prepared to write to.
+- **Themes:** Settings > Appearance makes and changes your themes: a control for each value (sliders, switches, color swatches with light and dark, fonts, the blocks of the bar drawn like the bar and dragged into place), the value of the parent back in one click, ⌘Z to undo, export and import, with a preview of the window and a menu drawn in the theme as you change it. `v` `t` ends with "Edit Themes…".
+- **Themes:** Your themes have a name of their own, shown in the app, and `nicemailer theme new`, `duplicate`, `set`, `unset`, `rename`, `delete`, `export` and `import` create and change them without opening their file.
+- **Accounts:** A mailbox used from several Macs can share its settings between them (`config_sync` and `config_sync_author`): screening decisions, folder roles, tags, contact groups and conversation titles sync through a `nicemailer-sync` folder on the server, managed from account setup, Settings, and `nicemailer config-sync status | refuse | accept | revert | push | verify`.
+- **History:** Changes received from other Macs show their author name in the "who" column, can be filtered by Mac (`f` then `o` or a digit), and a new Mac writing to a shared mailbox triggers a status-bar alert.
+- **Status bar:** Show menu (`v`) > Show keys / Hide keys (`v` `?`) shows or hides the key next to each block of the bar, whatever the theme. NiceMailer remembers the choice.
+- **Keys:** Settings > Shortcuts changes any key without opening `keymap.toml`: add, replace or remove the keys of each action, change the keys of the menus `s` and `v` and the key that opens each menu, search by name or by pressing a key, and undo a key taken from another action.
+- **Keys:** `nicemailer keymap add | remove | reset` changes a key of `keymap.toml` from the terminal: the file keeps its comments, the new keys apply at once, and the command says which action lost a key it took.
+- **Install:** NiceMailer runs on Intel Macs with macOS 14 or later: each release has a disk image for Apple Silicon and one for Intel, and each app updates itself with its own.
+
+### Changed
+
+- **Conversations:** When two conversations that both have a private title become one, the title given most recently is kept, instead of the older conversation's.
+- **Themes:** The four built-in themes can no longer be changed: you make your own from them. A `clean.toml` (or `geek.toml`, `regular.toml`, `minimal.toml`) you had changed becomes a theme of yours, « Clean (perso) », chosen in its place so that nothing looks different; one you never changed goes to the Trash.
+
+### Fixed
+
+- **Sync:** Body downloads and queued folder changes now check the folder and its IMAP `UIDVALIDITY` before writing to the mailbox or acting on the server, preventing stale operations from affecting the wrong message after a folder rebuild.
+- **Sync:** Syncing recovers more cleanly after Mac sleep, transient connection drops, and servers that rename or refuse a folder during a pass, without hanging or losing progress.
+- **Sending:** A sent message whose local save fails is no longer sent a second time on retry, and a draft whose remote copy is already gone no longer stalls draft synchronization.
+- **Accounts:** OAuth2 sign-in now binds strictly to loopback with a timeout and per-attempt cancellation, Keychain updates no longer lose credentials on error, and server changes are re-verified across IPv6/port formatting differences.
+- **Accounts:** Editing, deactivating, renaming or deleting an account named `perso` no longer interferes with the commented example in `accounts.toml`, and removing the last account keeps the template comments intact.
+- **Themes:** Deleting the active custom theme file now falls back cleanly to the default theme, and an edit that breaks a theme's inheritance chain no longer disrupts other themes that extend it.
+- **Keys:** Multiple keys assigned to the same action in `keymap.toml` now keep their declared order, reserved menu navigation names (`next`, `previous`, `choose`, `choose_alt`) are rejected as custom menu names, and multi-line `[folder_order]` lists are edited cleanly by Settings > Folders.
+
+## 0.3.5 — 2026-12-07
+
+A version updated by hand no longer refuses to open, and an account that cannot connect says why in Settings > Accounts too, even after a restart.
+
+### Fixed
+
+- **Updates:** A new version installed by hand (dragged into Applications rather than installed by the updater) no longer opens on "is not NiceMailer's core": the app restarts the core of the previous version on the new one, upgrading the mailbox if needed.
+- **Accounts:** An account that cannot connect (a refused password, a server out of reach, a pause for too many logins) shows its error in Settings > Accounts too, not only in the window's bar, and the bar no longer forgets it when another account changes or when the app is restarted. An account waiting out a pause the server imposed for too many logins says so, with the time of the next attempt, even after NiceMailer restarts.
+- **Accounts:** The same wrong password saved twice is said to be refused again, instead of the account then showing as connected.
+
+## 0.3.4 — 2026-12-04
+
+Settings has a Folders tab to rename the folders, choose their keys and their order, and a reply now says where the conversation goes after sending. A folder now has a single key in the whole app: if you changed keys in the `[quarantine]` or `[menu.move]` tables of `keymap.toml`, set them in `[menu.goto]` instead.
+
+### Added
+
+- **Folders:** Settings has a Folders tab: rename each folder and each screen of the `;` menu, choose its key, and drag the rows to change their order and the gaps between blocks, everywhere folders are listed. A key or a name already taken turns red as you type, and nothing is saved until it is fixed. It writes `config.toml` and `keymap.toml` for you, keeping your comments.
+- **Folders:** The order of the folders and screens can also be set by hand in `[folder_order]` of `config.toml`, and the screens (Contacts, Tags, Groups, Files, History) renamed in `[folder_names]`.
+- **Writing:** The headers of a reply have a line "Filing" saying where the conversation goes after sending; a click on it, ⌥⌘R, or Return once Tab reached it changes that folder without sending, so ⌘↩ then sends to it.
+
+### Changed
+
+- **Reading:** The sender's line ends with four icons: the address book (struck out when the sender is not in Contacts; a click opens the card, or creates it), every mail of the sender, the address copied, and whether a person or a robot writes. Each tooltip gives its key. `ctrl-c` now creates the card of a sender who has none instead of copying the address: `ctrl-y` copies it.
+- **Writing:** The choices of ⇧⌘↩ use the keys and names of Settings > Folders for Archive, Waiting and Todo, and "leave it where it is" is no longer marked as a trial. The lines "From" and "Filing" of a reply say in a tooltip that a click changes them, with their key.
+- **Settings:** The window can be made taller, to see more of a long tab (Folders, AI) at once.
+- **Keys:** A folder now has a single key in the whole app, the one of the `;` menu: the move menu `m` and the direct moves of Quarantine use it too, so changing it in `[menu.goto]` of `keymap.toml` changes it everywhere. The `[quarantine]` and `[menu.move]` tables are no longer read.
+- **Accounts:** While a new account is first synchronized, its empty Inbox says what it waits for instead of "No mail": the old mail being moved to Archive on the server, then the mail being imported, with how far each has gone (the status bar says the moving too).
+- **Help:** The list of keys (`?`) starts with the menus of the bar, in the bar's order (`@` `;` `f` `v` `m` `s` `a` `?`): the keys the others depend on, together at the top.
+
+### Fixed
+
+- **Accounts:** The first account added to NiceMailer shows its Inbox at once: the list no longer stays empty, with no folder chosen, while the status bar says the mail is coming in.
+- **Sending:** The mail you reply to is marked read when your reply leaves, here and on the server: it no longer stays unread when you pressed `r` right after opening it.
+- **Drafts:** Removing the copy of a sent or abandoned draft from the server is no longer done again at every start, nor counted for ever among the changes to send in `nicemailer sync status`.
+- **Drafts:** A new draft no longer takes the number of one just sent or abandoned, which could leave it out of the server's Drafts folder.
+
+### Removed
+
+- **Folders:** The folders of your mail server that have no role in the workflow are no longer shown in the folder column and the `;` menu, for now; their mail is still in All Mail, Everything and the search.
 
 ## 0.3.3 — 2026-12-03
 

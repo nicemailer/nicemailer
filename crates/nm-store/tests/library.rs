@@ -160,7 +160,7 @@ fn history_filters_by_source_and_date_and_pages_through_them() {
             )
             .unwrap();
     }
-    let mcp = HistoryFilter { since: None, sources: vec!["mcp".into()] };
+    let mcp = HistoryFilter { since: None, sources: vec!["mcp".into()], authors: vec![] };
     let (items, next) = store.list_history_filtered(None, 10, &mcp).unwrap();
     assert_eq!(items.iter().map(|e| e.date).collect::<Vec<_>>(), [3_000, 2_000, 1_000]);
     assert!(items.iter().all(|e| e.source == "mcp"));
@@ -178,16 +178,16 @@ fn history_filters_by_source_and_date_and_pages_through_them() {
     }
     assert_eq!(dates, [3_000, 2_000, 1_000]);
     // Since: the date itself included.
-    let since = HistoryFilter { since: Some(2_000), sources: vec!["mcp".into()] };
+    let since = HistoryFilter { since: Some(2_000), sources: vec!["mcp".into()], authors: vec![] };
     let (items, _) = store.list_history_filtered(None, 10, &since).unwrap();
     assert_eq!(items.iter().map(|e| e.date).collect::<Vec<_>>(), [3_000, 2_000]);
     // Several sources; the move of the app is among them.
-    let both = HistoryFilter { since: None, sources: vec!["mcp".into(), "app".into()] };
+    let both = HistoryFilter { since: None, sources: vec!["mcp".into(), "app".into()], authors: vec![] };
     let (items, _) = store.list_history_filtered(None, 50, &both).unwrap();
     assert!(items.iter().any(|e| e.source == "app"));
     assert_eq!(items.iter().filter(|e| e.source == "mcp").count(), 3);
     // An unknown source is a mistake of the client, not an empty list.
-    let bad = HistoryFilter { since: None, sources: vec!["robot".into()] };
+    let bad = HistoryFilter { since: None, sources: vec!["robot".into()], authors: vec![] };
     assert!(matches!(store.list_history_filtered(None, 10, &bad), Err(StoreError::InvalidParams(_))));
 }
 
@@ -227,6 +227,32 @@ fn tags_are_created_listed_shown_and_removed() {
         .map(|r| r.unwrap())
         .collect();
     assert_eq!(kws, vec!["Cafe", "Cafe_2"]);
+}
+
+/// Tags, groups and members are entries of the configuration sync, dated by
+/// `date_modified`: a change made here comes after a date set ahead by
+/// another Mac's clock (`synchronisation-configuration.md`, section 5).
+#[test]
+fn tag_and_group_changes_win_over_a_date_ahead() {
+    let mut store = seeded();
+    let (thread, _) = inbox_thread(&store);
+    let date = |store: &Store, sql: &str| -> i64 { store.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
+    store.tag_thread(thread, "Client", false, Source::App).unwrap();
+    store.conn().execute("UPDATE tag SET date_modified = 4000000000", []).unwrap();
+    store.rename_tag("Client", "Clients", Source::App).unwrap();
+    assert_eq!(date(&store, "SELECT date_modified FROM tag WHERE name = 'Clients'"), 4_000_000_001);
+    store.delete_tag("Clients", Source::App).unwrap();
+    assert_eq!(date(&store, "SELECT date_modified FROM tag"), 4_000_000_002);
+
+    store.set_group_member("VIP", Some("vip@x.example"), None, false, &[], Source::App).unwrap();
+    store.conn().execute("UPDATE contact_group SET date_modified = 4000000000", []).unwrap();
+    store.conn().execute("UPDATE contact_group_member SET date_modified = 4000000000", []).unwrap();
+    store.rename_group("VIP", "Proches", Source::App).unwrap();
+    assert_eq!(date(&store, "SELECT date_modified FROM contact_group"), 4_000_000_001);
+    store.set_group_member("Proches", Some("vip@x.example"), None, true, &[], Source::App).unwrap();
+    assert_eq!(date(&store, "SELECT date_modified FROM contact_group_member"), 4_000_000_001);
+    store.delete_group("Proches", Source::App).unwrap();
+    assert_eq!(date(&store, "SELECT date_modified FROM contact_group"), 4_000_000_002);
 }
 
 /// Thread ids of a list, as a set.

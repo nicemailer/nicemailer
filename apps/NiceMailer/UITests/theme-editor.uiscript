@@ -1,0 +1,115 @@
+# The editor of the themes, Settings > Appearance (docs/themes.md, "The
+# editor"; specifications/themes.md, section 12): sepia, a theme of the
+# user extending clean (fixtures/theme-editor.themes/sepia.toml), in effect.
+# Every change goes through the core, which writes the scenario's own
+# themes/ folder.
+
+# v t: the last row opens the tab on the theme in effect.
+key v
+key t
+expect picker_rows ~ Sépia
+expect picker_rows ~ Edit Themes…
+type edit
+key ret
+expect prefs_tab = appearance
+expect prefs_theme_selected = sepia
+expect prefs_theme_current = sepia
+expect prefs_theme_names = Geek,Clean,Regular,Minimal,Sépia
+expect prefs_theme_editable = true
+expect prefs_theme_own ~ layout.row_height=32
+expect prefs_theme_own ~ colors.background=#F6F0E4 / #221E18
+appearance light
+snap theme-editor-light
+appearance dark
+snap theme-editor-dark
+appearance light
+
+# A switch is written at once in sepia.toml, by the core; ⌘Z writes back
+# what was there (the key inherited again), ⇧⌘Z writes it anew.
+expect prefs_theme_value_layout.zebra = Off
+click prefs:theme-control-layout.zebra right
+expect prefs_theme_own ~ layout.zebra=On
+expect prefs_theme_undo = 1
+key cmd-z
+expect prefs_theme_own !~ layout.zebra
+expect prefs_theme_redo = 1
+key shift-cmd-z
+expect prefs_theme_own ~ layout.zebra=On
+
+# ↺ on its row: back to clean's value, inherited.
+click prefs:theme-revert-layout.zebra
+expect prefs_theme_own !~ layout.zebra
+expect prefs_theme_value_layout.zebra = Off
+
+# "Only modified values": the rows sepia writes.
+click prefs:theme-only-modified
+expect prefs_theme_rows = layout.row_height,colors.background,colors.text
+snap theme-editor-modified
+click prefs:theme-only-modified
+
+# A built-in theme: shown, its controls disabled, "Create a Theme from".
+click prefs:theme-clean
+expect prefs_theme_selected = clean
+expect prefs_theme_editable = false
+snap theme-editor-builtin
+
+# "Create a Theme from Clean": the sheet asks for a name, filled in; the
+# core writes the file, the new theme is selected, not applied.
+click prefs:theme-create-from
+click prefs:theme-name-ok
+expect prefs_theme_selected = new-theme
+expect prefs_theme_parent = clean
+expect prefs_theme_current = sepia
+expect prefs_theme_names ~ New theme
+expect prefs_theme_editable = true
+snap theme-editor-created
+
+# Rename…: the name and the file change together (Night.toml).
+themeeditor rename
+expect prefs_theme_sheet = rename
+click prefs:theme-name-field
+key cmd-right
+key del
+key del
+key del
+key del
+key del
+key del
+key del
+key del
+key del
+type Night
+click prefs:theme-name-ok
+expect prefs_theme_selected = night
+expect prefs_theme_names ~ Night
+
+# Duplicate: a theme of the same parent, with the same values.
+themeeditor duplicate
+click prefs:theme-name-ok
+expect prefs_theme_selected = copy-of-night
+expect prefs_theme_parent = clean
+
+# Use This Theme: written in config.toml, the window follows.
+click prefs:theme-use
+expect prefs_theme_current = copy-of-night
+expect theme = copy-of-night
+
+# Delete…: the theme in effect goes to the Trash, the parent takes its
+# place.
+themeeditor delete
+expect prefs_theme_sheet = delete
+click prefs:theme-delete-ok
+expect prefs_themes !~ copy-of-night
+expect prefs_theme_current = clean
+expect theme = clean
+
+# Export: the text of the file; Import: a file chosen, selected, not
+# applied.
+click prefs:theme-sepia
+themeeditor export
+expect prefs_theme_export ~ name = "Sépia"
+themeeditor import theme-editor-import.toml
+expect prefs_theme_selected = paper
+expect prefs_theme_names ~ Paper
+expect prefs_theme_own ~ layout.zebra=On
+expect prefs_theme_current = clean

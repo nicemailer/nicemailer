@@ -1,0 +1,6 @@
+# Settings of theme-editor-files.uiscript: the theme in effect is night,
+# which extends base (fixtures/theme-editor-files.themes/).
+[ui]
+text_size = 12
+status_bar_text_size = 12
+theme = "night"

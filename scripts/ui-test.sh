@@ -50,7 +50,19 @@ for script in "${scripts[@]}"; do
     # a number of conversations), to go deep into a list.
     threads=300
     if [ -f "$APP/UITests/fixtures/$name.seed" ]; then threads=$(cat "$APP/UITests/fixtures/$name.seed"); fi
-    NICEMAILER_DATA_DIR="$dir" "$CLI" seed --threads "$threads" --seed 1 >/dev/null
+    # A scenario may start without any account, as a first launch
+    # (fixtures/<scenario>.empty, an empty file): no seed, no import.
+    empty=false
+    if [ -f "$APP/UITests/fixtures/$name.empty" ]; then empty=true; fi
+    if [ "$empty" = false ]; then
+        NICEMAILER_DATA_DIR="$dir" "$CLI" seed --threads "$threads" --seed 1 >/dev/null
+    fi
+    # A scenario may change the seeded database before its core starts
+    # (fixtures/<scenario>.sql): an account in a state no seed makes,
+    # such as an IMAP account whose folders were never synchronized.
+    if [ "$empty" = false ] && [ -f "$APP/UITests/fixtures/$name.sql" ]; then
+        sqlite3 "$dir/nicemailer.db" < "$APP/UITests/fixtures/$name.sql"
+    fi
     # A scenario may have settings of its own (fixtures/<scenario>.config.toml),
     # read by the core when it starts.
     # Without one, the text sizes are 12 pt: the size the layout is
@@ -86,7 +98,7 @@ PYEOF
         cp "$APP/UITests/fixtures/$name.keymap.toml" "$dir/keymap.toml"
     fi
     # ... and themes of its own (fixtures/<scenario>.themes/, docs/themes.md),
-    # beside the three the core creates in themes/ at its start.
+    # in themes/, which the core creates empty at its start.
     if [ -d "$APP/UITests/fixtures/$name.themes" ]; then
         mkdir -p "$dir/themes"
         cp "$APP/UITests/fixtures/$name.themes/"*.toml "$dir/themes/"
@@ -108,8 +120,11 @@ PYEOF
     /usr/bin/security create-keychain -p test "$NICEMAILER_KEYCHAIN" >/dev/null
     /usr/bin/security unlock-keychain -p test "$NICEMAILER_KEYCHAIN" >/dev/null
     /usr/bin/security set-keychain-settings "$NICEMAILER_KEYCHAIN" >/dev/null
-    # No request leaves the machine (one-click unsubscribe).
-    NICEMAILER_DATA_DIR="$dir" NICEMAILER_CONFIG="$dir/config.toml" NICEMAILER_FAKE_NETWORK=1 "$CORE" 2>"$dir/core.log" &
+    # No request leaves the machine (one-click unsubscribe). A theme deleted
+    # or migrated goes to a Trash of the scenario's own, never the user's
+    # (`NICEMAILER_TRASH_DIR`, docs/themes.md).
+    NICEMAILER_DATA_DIR="$dir" NICEMAILER_CONFIG="$dir/config.toml" NICEMAILER_FAKE_NETWORK=1 \
+        NICEMAILER_TRASH_DIR="$dir/Trash" "$CORE" 2>"$dir/core.log" &
     # Mailboxes for "Change Mailbox…" (mailbox.uiscript): one of an earlier
     # data format, an early development one, one of a newer version, an
     # empty folder. The app checks and upgrades them with this CLI.
@@ -123,7 +138,7 @@ PYEOF
     # (fixtures/<scenario>.single-account, an empty file): no account
     # "fixture", neither the sample mbox nor the scenario's own.
     single=false
-    if [ -f "$APP/UITests/fixtures/$name.single-account" ]; then single=true; fi
+    if [ -f "$APP/UITests/fixtures/$name.single-account" ] || [ "$empty" = true ]; then single=true; fi
     if [ "$single" = false ]; then
         NICEMAILER_DATA_DIR="$dir" "$CLI" import-mbox "$APP/UITests/fixtures/sample.mbox" \
             --account fixture --address me@example.com >/dev/null 2>&1

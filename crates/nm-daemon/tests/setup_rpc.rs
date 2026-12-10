@@ -246,11 +246,31 @@ fn old_mail_is_archived_on_the_server_as_counted() {
     let mut phone = Phone::open(&user);
     big_inbox(&mut phone, &email(&user));
     let (_core, mut c) = core(dir.path(), SMALL_THRESHOLDS);
+    let mut events = Client::connect(dir.path());
+    events.call("subscribe", json!({})).unwrap();
     add_with_defaults(&mut c, &user);
+    // The archiving is said from 0, then after each batch (one mail each
+    // here), with no folder: the app says what the empty Inbox waits for
+    // (`docs/sync.md`, "Progress").
+    let mut said: Vec<(u64, u64)> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while said.last() != Some(&(3, 3)) {
+        assert!(Instant::now() < deadline, "archiving said: {said:?}");
+        let e = events.next_event();
+        if e["method"] == "SyncProgress" && e["params"]["stage"] == "archiving" {
+            assert_eq!(e["params"]["folder_id"], Value::Null);
+            said.push((e["params"]["done"].as_u64().unwrap(), e["params"]["total"].as_u64().unwrap()));
+        }
+    }
+    assert_eq!(said, [(0, 3), (1, 3), (2, 3), (3, 3)]);
     settled(&mut c, "dovecot");
     assert_eq!(status(&mut c, "dovecot")["initial_archive"], "done");
     archived_as_counted(&mut phone, dir.path());
     verify_ok(&mut c, "dovecot");
+    // Every role folder synchronized once: none said waiting any more.
+    let folders = c.call("list_folders", json!({})).unwrap();
+    let pending: Vec<&Value> = folders["items"].as_array().unwrap().iter().filter(|f| f["first_sync_pending"] == true).collect();
+    assert!(pending.is_empty(), "{pending:?}");
 }
 
 #[test]

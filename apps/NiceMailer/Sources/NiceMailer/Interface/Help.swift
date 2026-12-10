@@ -34,8 +34,9 @@ enum Help {
     /// as blocks, and the panel too wide to take in at a glance.
     static let maxColumns = 3
 
-    /// The keys, by group, in reading order: moving and reading first, then
-    /// what one does to mails, then finding them, then the window. One key
+    /// The keys, by group, in reading order: the menus of the bar first,
+    /// then moving and reading, what one does to mails, finding them, and
+    /// the window. One key
     /// (or one pair of opposite keys) per line, so the eye never has to
     /// match "u  *" with "read / unread, flag".
     ///
@@ -54,7 +55,8 @@ enum Help {
     /// images mode's key, which then does nothing.
     static func groups(_ keymap: Keymap = .defaults,
                        chain: [KeyContext] = [.mail, .normal, .everywhere],
-                       severalAccounts: Bool = true, imagesOffered: Bool = true) -> [HelpGroup] {
+                       severalAccounts: Bool = true, imagesOffered: Bool = true,
+                       order: FolderOrder = .standard) -> [HelpGroup] {
         let compose: [KeyContext] = [.compose, .everywhere]
         // Swift note: a nested function, used as a shorthand below.
         func line(_ actions: [KeyAction], _ label: String, arrows: Arrows = .yes, suffix: String = "",
@@ -62,13 +64,31 @@ enum Help {
             let key = keys(keymap, actions, in: c ?? chain, arrows: arrows)
             return key.isEmpty ? nil : HelpEntry(key: key + suffix, label: label)
         }
-        // The direct moves of Quarantine: its own keys, in file order.
-        let quarantine = (keymap.contexts[.quarantine] ?? [])
-            .filter { KeyAction(rawValue: $0.action)?.moveRole != nil }
-            .map { KeyChord.display($0.key) }
+        // The direct moves of Quarantine: their keys, in the order of the
+        // folders (`[folder_order]`), as the status bar shows the targets.
+        let direct = (keymap.contexts[.quarantine] ?? []).compactMap { b -> (String, String)? in
+            KeyAction(rawValue: b.action)?.moveRole.map { ($0, b.key) }
+        }
+        let quarantine = order.sorted(roles: direct.map(\.0))
+            .compactMap { role in direct.first { $0.0 == role }.map { KeyChord.display($0.1) } }
             .joined(separator: " ")
         let move = keymap.label(.menuMove, in: chain)
         var groups: [(String, [HelpEntry?])] = [
+            // First, the keys the others hang on: each opens a menu or a
+            // picker that has its block in the bar, in the bar's order
+            // (`ui.md`, "Barre de statut"), so that the help reads as the
+            // bar does. Each key is said once: here, not again in the
+            // group of what its menu does.
+            (L("Menus of the bar"), [
+                severalAccounts ? line([.pickerAccounts], L("go to an account")) : nil,
+                line([.menuGoto], L("go to a folder or a screen"), suffix: "…"),
+                line([.pickerAttributes], L("filter by attributes")),
+                line([.menuView], L("show"), suffix: "…"),
+                line([.menuMove], L("move to a folder"), suffix: "…"),
+                line([.menuSave], L("save"), suffix: "…"),
+                line([.aiMenu], L("AI menu of the mail: summary, translation, quick replies, security")),
+                line([.helpShow], L("this list of keys")),
+            ]),
             (L("Navigate"), [
                 line([.listDown, .listUp], L("next / previous mail"), arrows: .no),
                 line([.listHalfPageDown, .listHalfPageUp], L("half a page down / up in the list")),
@@ -84,7 +104,8 @@ enum Help {
                 line([.readerSkipQuoted], L("skip to the text after the next quote")),
                 imagesOffered ? line([.viewToggleRemoteImages], L("images of the mail: remote, attached images and PDFs")) : nil,
                 line([.pickerLinks], L("links of the mail")),
-                line([.senderCardOrCopy], L("sender's card in Contacts, or copy address")),
+                line([.senderCard], L("sender's card in Contacts, created if missing")),
+                line([.senderCopy], L("copy the sender's address")),
             ]),
             (L("Select"), [
                 line([.listMarkDown, .listMarkUp], L("mark and move (multiple selection)"), arrows: .no),
@@ -93,7 +114,6 @@ enum Help {
             ]),
             (L("Act on mails"), [
                 line([.mailArchive], L("done (archive)")),
-                line([.menuMove], L("move to a folder"), suffix: "…"),
                 quarantine.isEmpty ? nil
                     : HelpEntry(key: quarantine, label: move.isEmpty ? L("in Quarantine: move")
                         : L("in Quarantine: move without %@", move)),
@@ -104,7 +124,6 @@ enum Help {
                 line([.pickerTag], L("add / remove a tag")),
                 line([.pickerGroup], L("add / remove a group")),
                 line([.mailRename], L("private title of the conversation")),
-                line([.menuSave], L("save"), suffix: "…"),
                 line([.undoLast], L("undo the last move or decision")),
                 line([.mailUnsubscribe], L("unsubscribe from the list")),
             ]),
@@ -115,20 +134,14 @@ enum Help {
                 line([.composeNew], L("write a new mail")),
                 line([.aiComposeMenu], L("in a reply: AI menu (proofread, rewrite, translate, subjects)"), in: compose),
                 line([.composeTogglePlain], L("in a reply: text only or formatted text"), in: compose),
-                line([.aiMenu], L("AI menu of the mail: summary, translation, quick replies, security")),
             ]),
             (L("Find and go"), [
                 line([.pickerSearch], L("search everywhere, in All Mail")),
-                line([.pickerAttributes], L("filter by attributes")),
                 line([.senderMails], L("mails of the sender")),
-                severalAccounts ? line([.pickerAccounts], L("go to an account")) : nil,
-                line([.menuGoto], L("go to a folder or a screen"), suffix: "…"),
             ]),
             (L("Window"), [
-                line([.menuView], L("show"), suffix: "…"),
                 line([.textBigger, .textSmaller, .textReset], L("text size: bigger, smaller, default")),
                 line([.windowFullScreen], L("full screen")),
-                line([.helpShow], L("this list of keys")),
             ]),
         ]
         // On the Files screen, its own group (`fichiers.md`, section 7).
