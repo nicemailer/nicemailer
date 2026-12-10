@@ -68,7 +68,11 @@ key f
 key n
 expect history_source = nicemailer
 expect history_who = NiceMailer
+# Two mails screened together on arrival (fixtures/history.sql): one row,
+# "Sorted", and the moves the screening made are not shown again.
+expect history_actions ~ Sorted into Paperwork
 expect history_actions !~ Moved
+snap history-who-nicemailer
 # The terminal: the CLI imported the fixture.
 key f
 key t
