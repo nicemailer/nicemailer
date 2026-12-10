@@ -297,11 +297,13 @@ struct TokenErrorResponse {
     error_description: Option<String>,
 }
 
-/// The claims of an `id_token` the core reads: `nonce` to check, the
-/// address to compare, `tid`/`oid` to keep (`oauth2.md`, section 5).
+/// The claims of an `id_token` the core reads: `nonce` to check, `aud`
+/// (audience) to check against `client_id`, the address to compare,
+/// `tid`/`oid` to keep (`oauth2.md`, section 5).
 #[derive(Deserialize)]
 struct IdTokenClaims {
     nonce: Option<String>,
+    aud: Option<serde_json::Value>,
     email: Option<String>,
     preferred_username: Option<String>,
     tid: Option<String>,
@@ -319,19 +321,22 @@ fn token_error_why(account: Option<&str>, error: &str, description: &str) -> Tok
         Some(key) => w.with("account", key),
         None => w,
     });
-    if error == "invalid_grant" || error == "interaction_required" {
-        return reauth(r::OAUTH_REAUTH_NEEDED.into());
-    }
+    // Check specific Entra ID policy / admin-consent codes BEFORE generic
+    // `invalid_grant` / `interaction_required`, because Microsoft routinely
+    // wraps `AADSTS65001` / `AADSTS90094` / `AADSTS53003` inside them.
     if description.contains("AADSTS65001") || description.contains("AADSTS90094") {
         return TokenError::Refused(r::OAUTH_ADMIN_CONSENT_NEEDED.with("system_text", system_text));
     }
     if description.contains("AADSTS53003") {
         return TokenError::Refused(r::OAUTH_BLOCKED_BY_POLICY.with("system_text", system_text));
     }
+    if error == "invalid_grant" || error == "interaction_required" {
+        return reauth(r::OAUTH_REAUTH_NEEDED.into());
+    }
     if error == "invalid_client" || error == "unauthorized_client" {
         return TokenError::Refused(r::OAUTH_CLIENT_REJECTED.with("system_text", system_text));
     }
-    if error == "temporarily_unavailable" {
+    if error == "temporarily_unavailable" || error == "server_error" {
         return TokenError::Temporary(system_text);
     }
     // An unknown 4xx is a configuration problem: signing in again is the
@@ -343,6 +348,28 @@ fn token_error_why(account: Option<&str>, error: &str, description: &str) -> Tok
     }
 }
 
+/// Maps an `/authorize` error redirect (`?error=...&error_description=...`)
+/// while preserving Entra ID admin consent and conditional access reasons.
+fn authorize_error_why(error: &str, description: &str) -> Why {
+    let system_text = format!("{error}: {}", description.trim());
+    if description.contains("AADSTS65001") || description.contains("AADSTS90094") {
+        return r::OAUTH_ADMIN_CONSENT_NEEDED.with("system_text", system_text);
+    }
+    if description.contains("AADSTS53003") {
+        return r::OAUTH_BLOCKED_BY_POLICY.with("system_text", system_text);
+    }
+    if error == "access_denied" {
+        return Why::from(r::OAUTH_DENIED);
+    }
+    if error == "invalid_client" || error == "unauthorized_client" {
+        return r::OAUTH_CLIENT_REJECTED.with("system_text", system_text);
+    }
+    if error == "temporarily_unavailable" || error == "server_error" {
+        return r::IMAP_UNREACHABLE.with("server_text", system_text);
+    }
+    Why::from(r::OAUTH_DENIED)
+}
+
 // ---------------------------------------------------------------------------
 // The flow manager
 // ---------------------------------------------------------------------------
@@ -350,12 +377,15 @@ fn token_error_why(account: Option<&str>, error: &str, description: &str) -> Tok
 struct Flow {
     email: String,
     account: Option<String>,
+    client_id: String,
     state: String,
     nonce: String,
     verifier: String,
     port: u16,
     created: Instant,
     cancel: tokio::sync::watch::Sender<bool>,
+    /// Ensures `OAuthFinished` is emitted at most once per flow.
+    finished: bool,
     /// Set when the flow ended successfully; the tokens stay attached to
     /// the flow until `add_account` stores them (`oauth2.md`, section 5).
     tokens: Option<FlowTokens>,
@@ -366,6 +396,11 @@ struct Inner {
     flows: BTreeMap<String, Flow>,
     /// Access tokens in memory, by account key. Never written to disk.
     tokens: BTreeMap<String, FlowTokens>,
+    /// Monotonic generation per account key: bumped on every `store_flow`,
+    /// token refresh, rename, or removal so concurrent forced refreshes reuse
+    /// a freshly renewed token and an in-flight refresh cannot overwrite a
+    /// newer `store_flow` sign-in.
+    token_gen: BTreeMap<String, u64>,
     /// One renewal at a time per account: the connections of an account
     /// (folders, bodies, IDLE, SMTP) may need a token at the same instant.
     refresh_locks: BTreeMap<String, Arc<tokio::sync::Mutex<()>>>,
@@ -508,18 +543,34 @@ impl Oauth {
             for k in cancelled {
                 if let Some(f) = inner.flows.remove(&k) {
                     let _ = f.cancel.send(true);
-                    cancelled_events.push(Event::OAuthFinished {
-                        flow: k,
-                        ok: false,
-                        account: f.account,
-                        email: f.email,
-                        why: Some(Why::from(r::OAUTH_CANCELLED).data()),
-                    });
+                    // Only emit cancellation for flows still in flight; an
+                    // already-finished flow already emitted `OAuthFinished`.
+                    if !f.finished {
+                        cancelled_events.push(Event::OAuthFinished {
+                            flow: k,
+                            ok: false,
+                            account: f.account,
+                            email: f.email,
+                            why: Some(Why::from(r::OAUTH_CANCELLED).data()),
+                        });
+                    }
                 }
             }
             inner.flows.insert(
                 id.clone(),
-                Flow { email: email.to_string(), account, state, nonce, verifier, port, created: Instant::now(), cancel, tokens: None },
+                Flow {
+                    email: email.to_string(),
+                    account,
+                    client_id,
+                    state,
+                    nonce,
+                    verifier,
+                    port,
+                    created: Instant::now(),
+                    cancel,
+                    finished: false,
+                    tokens: None,
+                },
             );
         }
         for ev in cancelled_events {
@@ -539,7 +590,7 @@ impl Oauth {
         let f = self.inner.lock().unwrap().flows.remove(flow);
         if let Some(f) = f {
             let _ = f.cancel.send(true);
-            if f.tokens.is_none() {
+            if !f.finished {
                 self.emit(Event::OAuthFinished {
                     flow: flow.to_string(),
                     ok: false,
@@ -551,11 +602,47 @@ impl Oauth {
         }
     }
 
+    /// Drops cached in-memory access tokens, unsaved rotated refresh tokens,
+    /// and refresh locks for a removed account so nothing stale remains if
+    /// the key is later reused.
+    pub fn forget_account(&self, key: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.tokens.remove(key);
+        inner.unsaved_refresh.remove(key);
+        inner.refresh_locks.remove(key);
+        let generation = inner.token_gen.entry(key.to_string()).or_insert(0);
+        *generation = generation.wrapping_add(1);
+    }
+
+    /// Migrates in-memory OAuth2 state when an account key is renamed.
+    pub fn rename_account(&self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(t) = inner.tokens.remove(from) {
+            inner.tokens.insert(to.to_string(), t);
+        }
+        if let Some(rt) = inner.unsaved_refresh.remove(from) {
+            inner.unsaved_refresh.insert(to.to_string(), rt);
+        }
+        inner.refresh_locks.remove(from);
+        let g1 = inner.token_gen.entry(from.to_string()).or_insert(0);
+        *g1 = g1.wrapping_add(1);
+        let g2 = inner.token_gen.entry(to.to_string()).or_insert(0);
+        *g2 = g2.wrapping_add(1);
+    }
+
     /// The tokens of a finished flow, for `test_account`/`test_smtp`/
     /// `add_account` (`oauth: {flow}` instead of a password). The flow must
-    /// have succeeded and be for the same address.
+    /// have succeeded, not have expired, and be for the same address.
     pub fn take_flow(&self, flow: &str, email: &str) -> Result<FlowTokens, Why> {
-        let inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap();
+        let expired = inner.flows.get(flow).is_some_and(|f| f.created.elapsed() > FLOW_TIMEOUT);
+        if expired {
+            inner.flows.remove(flow);
+            return Err(Why::from(r::OAUTH_TIMEOUT));
+        }
         let f = inner.flows.get(flow).ok_or_else(|| r::INVALID_PARAMS.with("flow", flow))?;
         let tokens = f.tokens.clone().ok_or_else(|| Why::from(r::OAUTH_DENIED))?;
         if !tokens.email.eq_ignore_ascii_case(email) {
@@ -571,7 +658,7 @@ impl Oauth {
     pub fn store_flow(&self, key: &str, email: &str, imap_host: &str, username: &str, secrets: &dyn Secrets, flow: &str) -> Result<(), Why> {
         let tokens = self.take_flow(flow, email)?;
         let cred = OauthCredential {
-            binding: Binding { host: imap_host.to_string(), username: username.to_string() },
+            binding: Binding::new(imap_host, username),
             refresh_token: tokens.refresh_token.clone(),
             provider: "microsoft".to_string(),
             client_id: tokens.client_id.clone(),
@@ -583,8 +670,11 @@ impl Oauth {
         let mut inner = self.inner.lock().unwrap();
         inner.tokens.insert(key.to_string(), tokens);
         // The new sign-in's refresh token replaces any rotated one still
-        // waiting to be written.
+        // waiting to be written, and bumping `token_gen` ensures an in-flight
+        // refresh from before this sign-in cannot overwrite these tokens.
         inner.unsaved_refresh.remove(key);
+        let generation = inner.token_gen.entry(key.to_string()).or_insert(0);
+        *generation = generation.wrapping_add(1);
         inner.flows.remove(flow);
         Ok(())
     }
@@ -604,27 +694,40 @@ impl Oauth {
 
     async fn token(&self, key: &str, account: &AccountConfig, secrets: &dyn Secrets, force: bool) -> Result<SecretString, TokenError> {
         debug_assert!(account.auth == AuthMethod::Oauth2);
-        if provider_for_imap(&account.imap.host).is_none() {
+        // Custom `ca_file` is forbidden on OAuth2 accounts (`secrets.rs`).
+        if provider_for_imap(&account.imap.host).is_none() || account.imap.ca_file.is_some() {
             return Err(TokenError::Refused(r::OAUTH2_UNKNOWN_SERVER.with("host", account.imap.host.as_str())));
         }
-        if !force
-            && let Some(t) = self.inner.lock().unwrap().tokens.get(key)
-            && t.access_expires > Instant::now() + RENEW_MARGIN
-        {
-            return Ok(t.access_token.clone());
-        }
+        let before_gen = {
+            let inner = self.inner.lock().unwrap();
+            if !force
+                && let Some(t) = inner.tokens.get(key)
+                && t.access_expires > Instant::now() + RENEW_MARGIN
+            {
+                return Ok(t.access_token.clone());
+            }
+            inner.token_gen.get(key).copied().unwrap_or(0)
+        };
         let lock = {
             let mut inner = self.inner.lock().unwrap();
             inner.refresh_locks.entry(key.to_string()).or_default().clone()
         };
         let _guard = lock.lock().await;
-        // Another connection may have renewed while we waited.
-        if !force
-            && let Some(t) = self.inner.lock().unwrap().tokens.get(key)
-            && t.access_expires > Instant::now() + RENEW_MARGIN
-        {
-            return Ok(t.access_token.clone());
-        }
+        // Another connection (or `store_flow`) may have renewed while we
+        // waited on `refresh_locks`: even when `force == true`, reuse the
+        // fresh token if `token_gen` advanced since before we waited, avoiding
+        // redundant serial refresh-token rotations under concurrency.
+        let start_gen = {
+            let inner = self.inner.lock().unwrap();
+            let current_gen = inner.token_gen.get(key).copied().unwrap_or(0);
+            if (!force || current_gen != before_gen)
+                && let Some(t) = inner.tokens.get(key)
+                && t.access_expires > Instant::now() + RENEW_MARGIN
+            {
+                return Ok(t.access_token.clone());
+            }
+            current_gen
+        };
         let cred = match crate::secrets::oauth_credential(secrets, key, account) {
             Ok(Some(c)) => c,
             Ok(None) => return Err(TokenError::Reauth(r::OAUTH_REAUTH_NEEDED.with("account", key))),
@@ -645,14 +748,27 @@ impl Oauth {
         }
         let resp = self.refresh(&cred, Some(key)).await?;
         let mut new_cred = cred.clone();
-        if let Some(rt) = &resp.refresh_token {
-            new_cred.refresh_token = SecretString::new(rt.clone());
+        if let Some(rt) = resp.refresh_token.as_deref().filter(|s| !s.is_empty()) {
+            new_cred.refresh_token = SecretString::new(rt.to_string());
+        }
+        // Check whether `store_flow` / `forget_account` superseded this
+        // refresh while the HTTP request was in flight.
+        {
+            let inner = self.inner.lock().unwrap();
+            let now_gen = inner.token_gen.get(key).copied().unwrap_or(0);
+            if now_gen != start_gen {
+                if let Some(t) = inner.tokens.get(key) {
+                    return Ok(t.access_token.clone());
+                }
+                return Err(TokenError::Reauth(r::OAUTH_REAUTH_NEEDED.with("account", key)));
+            }
         }
         // Rotation: the new refresh token is stored *before* the access
         // token is used. If the write fails (locked Keychain), the access
         // token is still used, the new refresh token is kept in memory,
         // presented at the next renewal and written again then.
-        if resp.refresh_token.is_some() || pending.is_some() {
+        let rotated = resp.refresh_token.as_deref().is_some_and(|s| !s.is_empty());
+        if rotated || pending.is_some() {
             let written = secrets.set_oauth(key, &new_cred);
             let mut inner = self.inner.lock().unwrap();
             match written {
@@ -675,15 +791,20 @@ impl Oauth {
             email: cred.email.clone(),
         };
         let access = tokens.access_token.clone();
-        self.inner.lock().unwrap().tokens.insert(key.to_string(), tokens);
+        let mut inner = self.inner.lock().unwrap();
+        inner.tokens.insert(key.to_string(), tokens);
+        let generation = inner.token_gen.entry(key.to_string()).or_insert(0);
+        *generation = generation.wrapping_add(1);
         Ok(access)
     }
 
-    /// POSTs to the token endpoint (blocking HTTP, off the async runtime).
-    async fn token_post(&self, form: &str) -> Result<TokenResponse, TokenError> {
+    /// POSTs to the token endpoint (blocking HTTP, off the async runtime),
+    /// bounding the response body to 64 KiB so a broken endpoint cannot OOM.
+    async fn post_token(&self, form: &str, account: Option<&str>) -> Result<TokenResponse, TokenError> {
         let url = self.token_url.lock().unwrap().clone();
         let https_only = *self.https_only.lock().unwrap();
         let form = form.to_string();
+        let account = account.map(str::to_string);
         tokio::task::spawn_blocking(move || -> Result<TokenResponse, TokenError> {
             let agent: ureq::Agent = ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(30)))
@@ -699,15 +820,22 @@ impl Oauth {
                 .send(&form)
                 .map_err(|e| TokenError::Temporary(format!("token endpoint: {e}")))?;
             let status = response.status().as_u16();
-            let body = response.into_body().read_to_string().map_err(|e| TokenError::Temporary(format!("token endpoint: {e}")))?;
+            let body = response
+                .into_body()
+                .with_config()
+                .limit(64 * 1024)
+                .read_to_string()
+                .map_err(|e| TokenError::Temporary(format!("token endpoint: {e}")))?;
             if (200..300).contains(&status) {
                 serde_json::from_str(&body).map_err(|e| TokenError::Temporary(format!("unreadable token answer ({status}): {e}")))
             } else if status >= 500 {
                 Err(TokenError::Temporary(format!("token endpoint: HTTP {status}")))
             } else {
-                let err: TokenErrorResponse = serde_json::from_str(&body)
-                    .map_err(|_| TokenError::Temporary(format!("token endpoint: HTTP {status}: {body}")))?;
-                Err(token_error_why(None, &err.error, err.error_description.as_deref().unwrap_or("")))
+                let err: TokenErrorResponse = serde_json::from_str(&body).map_err(|_| {
+                    let snippet: String = body.chars().take(512).collect();
+                    TokenError::Temporary(format!("token endpoint: HTTP {status}: {snippet}"))
+                })?;
+                Err(token_error_why(account.as_deref(), &err.error, err.error_description.as_deref().unwrap_or("")))
             }
         })
         .await
@@ -720,7 +848,7 @@ impl Oauth {
         let (verifier, port, client_id, nonce, email) = {
             let inner = self.inner.lock().unwrap();
             let f = inner.flows.get(flow_id).ok_or_else(|| r::INVALID_PARAMS.with("flow", flow_id))?;
-            (f.verifier.clone(), f.port, self.client_id().unwrap_or_default(), f.nonce.clone(), f.email.clone())
+            (f.verifier.clone(), f.port, f.client_id.clone(), f.nonce.clone(), f.email.clone())
         };
         let redirect_uri = format!("http://127.0.0.1:{port}");
         let form = form_encode(&[
@@ -730,14 +858,21 @@ impl Oauth {
             ("client_id", &client_id),
             ("code_verifier", &verifier),
         ]);
-        let resp = self.token_post(&form).await.map_err(|e| match e {
+        let resp = self.post_token(&form, None).await.map_err(|e| match e {
             TokenError::Temporary(m) => r::IMAP_UNREACHABLE.with("server_text", m),
             TokenError::Reauth(w) | TokenError::Refused(w) => w,
         })?;
+        // A refresh token is required (`offline_access`): never persist an
+        // empty one that would fail silently on the first renewal.
+        let refresh_token = resp
+            .refresh_token
+            .filter(|rt| !rt.is_empty())
+            .ok_or_else(|| r::IMAP_UNREACHABLE.with("server_text", "token endpoint returned no refresh_token"))?;
         let id_token = resp.id_token.ok_or_else(|| Why::from(r::OAUTH_STATE_MISMATCH))?;
         let claims = decode_id_token(&id_token).ok_or_else(|| Why::from(r::OAUTH_STATE_MISMATCH))?;
-        // The nonce ties the id_token to this flow.
-        if claims.nonce.as_deref() != Some(nonce.as_str()) {
+        // The nonce ties the id_token to this flow, and when `aud` is present
+        // it must match the client_id we sent.
+        if claims.nonce.as_deref() != Some(nonce.as_str()) || !aud_matches(claims.aud.as_ref(), &client_id) {
             return Err(Why::from(r::OAUTH_STATE_MISMATCH));
         }
         // The user must have authorized the account that was asked for.
@@ -751,7 +886,7 @@ impl Oauth {
         Ok(FlowTokens {
             access_token: SecretString::new(resp.access_token),
             access_expires: Instant::now() + Duration::from_secs(resp.expires_in.unwrap_or(3600)),
-            refresh_token: SecretString::new(resp.refresh_token.unwrap_or_default()),
+            refresh_token: SecretString::new(refresh_token),
             client_id,
             tenant: claims.tid,
             user_id: claims.oid.or(claims.sub),
@@ -768,102 +903,100 @@ impl Oauth {
             ("client_id", &client_id),
             ("scope", SCOPES),
         ]);
-        // The account key, for the reasons that name it (owned: the
-        // blocking call below outlives this method's borrows).
-        let account = account.map(str::to_string);
-        let url = self.token_url.lock().unwrap().clone();
-        let https_only = *self.https_only.lock().unwrap();
-        tokio::task::spawn_blocking(move || -> Result<TokenResponse, TokenError> {
-            let agent: ureq::Agent = ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(30)))
-                .https_only(https_only)
-                .max_redirects(0)
-                .user_agent("NiceMailer")
-                .http_status_as_error(false)
-                .build()
-                .into();
-            let response = agent
-                .post(&url)
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .send(&form)
-                .map_err(|e| TokenError::Temporary(format!("token endpoint: {e}")))?;
-            let status = response.status().as_u16();
-            let body = response.into_body().read_to_string().map_err(|e| TokenError::Temporary(format!("token endpoint: {e}")))?;
-            if (200..300).contains(&status) {
-                serde_json::from_str(&body).map_err(|e| TokenError::Temporary(format!("unreadable token answer ({status}): {e}")))
-            } else if status >= 500 {
-                Err(TokenError::Temporary(format!("token endpoint: HTTP {status}")))
-            } else {
-                let err: TokenErrorResponse = serde_json::from_str(&body)
-                    .map_err(|_| TokenError::Temporary(format!("token endpoint: HTTP {status}: {body}")))?;
-                Err(token_error_why(account.as_deref(), &err.error, err.error_description.as_deref().unwrap_or("")))
-            }
-        })
-        .await
-        .map_err(|e| TokenError::Temporary(format!("token endpoint task: {e}")))?
+        self.post_token(&form, account).await
     }
 
     /// The accept loop of one flow, then the code exchange, then the
-    /// `OAuthFinished` event. One `GET /` ends the flow; any other
-    /// request gets a 404 and the listener keeps waiting.
+    /// `OAuthFinished` event. Each accepted connection is read in its own
+    /// bounded task so a browser preconnect or slow peer can never stall
+    /// cancellation, timeout, or the real redirect.
     async fn drive(self: Arc<Self>, flow_id: String, l4: TcpListener, l6: Option<TcpListener>, mut cancel_rx: tokio::sync::watch::Receiver<bool>) {
         let deadline = tokio::time::Instant::now() + FLOW_TIMEOUT;
         enum Outcome {
             Cancelled,
             Timeout,
-            Denied,
-            StateMismatch,
-            Code(String),
+            Error { error: String, description: String, stream: TcpStream, accept_language: Option<String> },
+            StateMismatch { stream: TcpStream, accept_language: Option<String> },
+            Code { code: String, stream: TcpStream, accept_language: Option<String> },
         }
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<(BTreeMap<String, String>, Option<String>, TcpStream)>(8);
+        let permits = Arc::new(tokio::sync::Semaphore::new(8));
         let outcome = loop {
-            let accept = tokio::select! {
+            tokio::select! {
                 _ = cancel_rx.changed() => break Outcome::Cancelled,
                 _ = tokio::time::sleep_until(deadline) => break Outcome::Timeout,
-                a = l4.accept() => a.map(|(s, _)| s),
-                a = async { match &l6 { Some(l) => l.accept().await.map(|(s, _)| s), None => std::future::pending().await } } => a,
-            };
-            let Ok(stream) = accept else { continue };
-            match read_redirect(stream).await {
-                Redirect::Params(params, accept_language, stream) => {
+                a = l4.accept() => {
+                    if let Ok((stream, _)) = a {
+                        spawn_reader(stream, tx.clone(), permits.clone());
+                    }
+                }
+                a = async { match &l6 { Some(l) => l.accept().await.map(|(s, _)| s), None => std::future::pending().await } } => {
+                    if let Ok(stream) = a {
+                        spawn_reader(stream, tx.clone(), permits.clone());
+                    }
+                }
+                Some((params, accept_language, stream)) = rx.recv() => {
+                    // Stray `GET /?foo=bar` without OAuth parameters: return
+                    // 404 and keep listening so unrelated local requests do
+                    // not abort an active sign-in.
+                    if !params.contains_key("state") && !params.contains_key("code") && !params.contains_key("error") {
+                        respond_404(stream).await;
+                        continue;
+                    }
+                    // Never treat `None == None` as a valid state match.
                     let state_ok = {
                         let inner = self.inner.lock().unwrap();
-                        inner.flows.get(&flow_id).map(|f| f.state.as_str()) == params.get("state").map(String::as_str)
+                        match (inner.flows.get(&flow_id).map(|f| f.state.as_str()), params.get("state").map(String::as_str)) {
+                            (Some(expected), Some(got)) => expected == got,
+                            _ => false,
+                        }
                     };
                     if !state_ok {
-                        respond_page(stream, false, accept_language).await;
-                        break Outcome::StateMismatch;
+                        break Outcome::StateMismatch { stream, accept_language };
                     }
-                    if params.contains_key("error") {
-                        respond_page(stream, false, accept_language).await;
-                        break Outcome::Denied;
+                    if let Some(error) = params.get("error") {
+                        let description = params.get("error_description").cloned().unwrap_or_default();
+                        break Outcome::Error { error: error.clone(), description, stream, accept_language };
                     }
                     if let Some(code) = params.get("code") {
-                        respond_page(stream, true, accept_language).await;
-                        break Outcome::Code(code.clone());
+                        break Outcome::Code { code: code.clone(), stream, accept_language };
                     }
-                    // `GET /` without code nor error: not this flow's
-                    // redirection, keep listening.
                     respond_404(stream).await;
                 }
-                Redirect::Other(stream) => respond_404(stream).await,
-                Redirect::Closed(stream) => drop(stream),
             }
         };
         let result = match outcome {
             Outcome::Cancelled => Err(r::OAUTH_CANCELLED.into()),
             Outcome::Timeout => Err(r::OAUTH_TIMEOUT.into()),
-            Outcome::Denied => Err(r::OAUTH_DENIED.into()),
-            Outcome::StateMismatch => Err(r::OAUTH_STATE_MISMATCH.into()),
-            Outcome::Code(code) => self.exchange(&flow_id, &code).await,
+            Outcome::Error { error, description, stream, accept_language } => {
+                respond_page(stream, false, accept_language).await;
+                Err(authorize_error_why(&error, &description))
+            }
+            Outcome::StateMismatch { stream, accept_language } => {
+                respond_page(stream, false, accept_language).await;
+                Err(r::OAUTH_STATE_MISMATCH.into())
+            }
+            Outcome::Code { code, stream, accept_language } => {
+                // Exchange the code before writing the browser page so the
+                // page never says "Sign-in complete" when exchange or account
+                // verification fails.
+                let res = self.exchange(&flow_id, &code).await;
+                respond_page(stream, res.is_ok(), accept_language).await;
+                res
+            }
         };
         self.finish_flow(&flow_id, result);
     }
 
-    /// Records the end of a flow and emits `OAuthFinished`.
+    /// Records the end of a flow and emits `OAuthFinished` (at most once).
     fn finish_flow(&self, flow_id: &str, result: Result<FlowTokens, Why>) {
         let (email, account) = {
             let mut inner = self.inner.lock().unwrap();
             let Some(f) = inner.flows.get_mut(flow_id) else { return };
+            if f.finished {
+                return;
+            }
+            f.finished = true;
             if let Ok(t) = &result {
                 f.tokens = Some(t.clone());
             }
@@ -877,14 +1010,56 @@ impl Oauth {
     }
 }
 
-/// Decodes the payload of an `id_token` (base64url JSON). The signature is
-/// not checked: the token comes directly from the provider over TLS, in
-/// answer to our own request, which OpenID Connect Core (3.1.3.7)
-/// dispenses us from; the IMAP server decides the access anyway.
+/// Checks JWT `aud` claim when present: may be a single string or an array of
+/// strings (RFC 7519 §4.1.3).
+fn aud_matches(aud: Option<&serde_json::Value>, client_id: &str) -> bool {
+    match aud {
+        None => true,
+        Some(serde_json::Value::String(s)) => s == client_id,
+        Some(serde_json::Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some(client_id)),
+        Some(_) => false,
+    }
+}
+
+/// Decodes the payload of an `id_token` (base64url JSON, strictly 3 JWT
+/// segments `header.payload.signature`). The signature is not checked: the
+/// token comes directly from the provider over TLS, in answer to our own
+/// request, which OpenID Connect Core (3.1.3.7) dispenses us from; the IMAP
+/// server decides the access anyway.
 fn decode_id_token(id_token: &str) -> Option<IdTokenClaims> {
-    let payload = id_token.split('.').nth(1)?;
+    let mut parts = id_token.split('.');
+    let _header = parts.next()?;
+    let payload = parts.next()?;
+    let _sig = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
     let json = b64url_decode(payload)?;
     serde_json::from_slice(&json).ok()
+}
+
+/// Spawns a bounded reader task for one accepted loopback connection.
+fn spawn_reader(
+    stream: TcpStream,
+    tx: tokio::sync::mpsc::Sender<(BTreeMap<String, String>, Option<String>, TcpStream)>,
+    permits: Arc<tokio::sync::Semaphore>,
+) {
+    let Ok(permit) = permits.try_acquire_owned() else {
+        drop(stream);
+        return;
+    };
+    tokio::spawn(async move {
+        let _permit = permit;
+        match read_redirect(stream).await {
+            Redirect::Params(params, accept_language, stream) => {
+                if let Err(tokio::sync::mpsc::error::SendError((_, _, s))) = tx.send((params, accept_language, stream)).await {
+                    drop(s);
+                }
+            }
+            Redirect::Other(stream) => respond_404(stream).await,
+            Redirect::Closed(stream) => drop(stream),
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -912,11 +1087,13 @@ async fn read_redirect(mut stream: TcpStream) -> Redirect {
             if buf.windows(4).any(|w| w == b"\r\n\r\n") {
                 return Ok(());
             }
-            if buf.len() > MAX_HEADERS {
+            let room = MAX_HEADERS.saturating_sub(buf.len());
+            if room == 0 {
                 return Err(());
             }
             let mut chunk = [0u8; 1024];
-            let n = stream.read(&mut chunk).await.map_err(|_| ())?;
+            let max_read = room.min(chunk.len());
+            let n = stream.read(&mut chunk[..max_read]).await.map_err(|_| ())?;
             if n == 0 {
                 return Err(());
             }
@@ -960,13 +1137,31 @@ async fn respond_page(mut stream: TcpStream, ok: bool, accept_language: Option<S
         if ok { ("Sign-in complete", "The sign-in succeeded. You can close this tab.") } else { ("Sign-in failed", "The sign-in failed. You can close this tab.") }
     };
     let page = format!("<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head><body><p>{body}</p></body></html>");
-    let head = format!("HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", page.len());
+    let head = format!(
+        "HTTP/1.1 200 OK\r\n\
+         content-type: text/html; charset=utf-8\r\n\
+         content-length: {}\r\n\
+         cache-control: no-store\r\n\
+         x-content-type-options: nosniff\r\n\
+         content-security-policy: default-src 'none'\r\n\
+         referrer-policy: no-referrer\r\n\
+         connection: close\r\n\r\n",
+        page.len()
+    );
     let _ = stream.write_all(head.as_bytes()).await;
     let _ = stream.write_all(page.as_bytes()).await;
 }
 
 async fn respond_404(mut stream: TcpStream) {
-    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+    let _ = stream
+        .write_all(
+            b"HTTP/1.1 404 Not Found\r\n\
+              content-length: 0\r\n\
+              cache-control: no-store\r\n\
+              x-content-type-options: nosniff\r\n\
+              connection: close\r\n\r\n",
+        )
+        .await;
 }
 
 #[cfg(test)]
@@ -1020,6 +1215,22 @@ mod tests {
         assert!(matches!(e, TokenError::Refused(w) if w.reason.name == "oauth_client_rejected"));
         let e = token_error_why(None, "temporarily_unavailable", "down");
         assert!(e.is_temporary());
+        // `server_error` is transient too, and `AADSTS*` codes win even when
+        // Microsoft wraps them in `invalid_grant` / `interaction_required`.
+        assert!(token_error_why(None, "server_error", "transient").is_temporary());
+        let e = token_error_why(Some("k"), "invalid_grant", "AADSTS65001: user has not consented");
+        assert!(matches!(e, TokenError::Refused(w) if w.reason.name == "oauth_admin_consent_needed"));
+        let e = token_error_why(Some("k"), "interaction_required", "AADSTS53003: conditional access");
+        assert!(matches!(e, TokenError::Refused(w) if w.reason.name == "oauth_blocked_by_policy"));
+        // `/authorize` errors preserve Entra policy/consent reasons too.
+        assert_eq!(authorize_error_why("access_denied", "AADSTS65001: consent").reason.name, "oauth_admin_consent_needed");
+        assert_eq!(authorize_error_why("access_denied", "user cancelled").reason.name, "oauth_denied");
+        // JWT must have exactly 3 segments.
+        let payload = b64url(br#"{"nonce":"n","email":"a@b.c"}"#);
+        assert!(decode_id_token(&format!("a.{payload}")).is_none());
+        assert!(decode_id_token(&format!("a.{payload}.c.d")).is_none());
+        assert!(aud_matches(Some(&serde_json::json!("cid")), "cid"));
+        assert!(!aud_matches(Some(&serde_json::json!("other")), "cid"));
     }
 
     #[test]

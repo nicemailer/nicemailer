@@ -317,6 +317,25 @@ final class InterfaceController {
             if !applyingTheme { defaults.set(listLayout.rawValue, forKey: ListLayout.defaultsKey) }
         }
     }
+    /// Whether the blocks of the bar remind their key, as the user chose
+    /// with `v` `?` (`view.toggle_key_hints`): nil until they choose, and
+    /// the theme's `window.key_hints` decides (`keyHints`). Once chosen,
+    /// remembered as `listLayout` is, in every theme: a user who learnt
+    /// the keys hides them once, not once per theme.
+    ///
+    /// Swift note: `Bool?` has three states, `true`, `false` and `nil`;
+    /// `nil` here means "no choice", which a plain `Bool` cannot say.
+    var keyHintsChoice: Bool? = nil {
+        didSet { defaults.set(keyHintsChoice, forKey: Self.keyHintsKey) }
+    }
+    /// Where `keyHintsChoice` is remembered (`AppDefaults.store`), next to
+    /// `geek.columns` and `geek.listLayout`.
+    static let keyHintsKey = "geek.keyHints"
+    /// Whether the blocks of the bar remind their key now: the user's
+    /// choice, else the theme's (`window.key_hints`). Read again when
+    /// the theme changes, since it reads the observed theme.
+    var keyHints: Bool { keyHintsChoice ?? model.theme.current.window.keyHints }
+
     /// Width of the mail list of each presentation, as a fraction of the
     /// window: three lines per mail are made for a narrower list than one
     /// line in columns, so each keeps the width the user gave it
@@ -460,6 +479,9 @@ final class InterfaceController {
     /// screen is left, like `historyIncludesRead`: the chip of the status
     /// bar says it is on (`historySourceChip`).
     var historySource: HistoryDisplay.SourceFilter = .everyone
+    /// One other Mac, by the name it chose: the screen shows its changes
+    /// only (`historySource` is then `.otherMacs`).
+    var historyAuthor: String?
     /// A mail was opened from the History screen: Escape goes back to it.
     var returnsToHistory = false
     /// A page of the screen is being read: scrolling asks for the next one
@@ -819,6 +841,10 @@ final class InterfaceController {
         // (a later version's) falls back to columns.
         listLayout = ListLayout(rawValue: defaults.string(forKey: ListLayout.defaultsKey) ?? "")
             ?? ListLayout(rawValue: window.listLayout) ?? .columns
+        // The keys in the bar as chosen last; nil (the theme decides) when
+        // never chosen. `as? Bool` also gives nil for a value of another
+        // type, which then counts as no choice.
+        keyHintsChoice = defaults.object(forKey: Self.keyHintsKey) as? Bool
         // The width of each presentation's list, where the user left it.
         // Swift note: built aside, then stored once: `init` must give every
         // stored property a value before a method or subscript of `self`
@@ -1213,6 +1239,9 @@ final class InterfaceController {
         case .viewToggleHtml: model.toggleBodyFormat()
         case .viewToggleRemoteImages: if model.toggleRemoteImages() == "images" { unfoldImageMessages() }
         case .viewResetColumnsWidth: resetColumnsWidth()
+        // The opposite of what the bar shows now, whatever gave it (the
+        // theme or an earlier choice).
+        case .viewToggleKeyHints: keyHintsChoice = !keyHints
         case .viewChooseTheme: openPicker(.themes)
         case .viewToggleListLayout:
             listLayout = listLayout.toggled
@@ -1734,6 +1763,9 @@ final class InterfaceController {
         if let role = action.moveRole ?? action.gotoRole { return model.folderNames.name(role) }
         if let v = action.gotoVirtual { return model.folderNames.name(of: v) }
         if let id = action.gotoScreen?.id { return model.folderNames.screenName(id, localized: action.label) }
+        // The row of the keys says what choosing it does: hide them while
+        // the bar shows them, show them otherwise.
+        if action == .viewToggleKeyHints { return keyHints ? L("Hide keys") : L("Show keys") }
         // The rows of the Show and Save menus start with a capital, as the
         // blocks of the bar do ("Filter", "Show"…): "Text / HTML",
         // "As PDF" (`ThreadFilter.capitalizedFirst`). The files' rows of the
@@ -3398,6 +3430,14 @@ final class InterfaceController {
         overlay = .picker(.retitle(threadId: t.id, subject: t.subject, title: t.customSubject))
     }
 
+    /// Whether other Macs share the settings of the conversation's account,
+    /// and so see its private title: the panel says so in its title.
+    func retitleSeenElsewhere(_ threadId: Int) -> Bool {
+        guard let t = model.threads.first(where: { $0.id == threadId }),
+              let account = model.accountId(ofFolder: t.folderId) else { return false }
+        return model.sharedWithOthers(accountId: account)
+    }
+
     /// The row of the title panel: what Return does with the text typed
     /// (`ThreadTitle.plan`), or why it cannot. No row when nothing would
     /// change. Not filtered by the text typed: it is the title.
@@ -3505,11 +3545,21 @@ final class InterfaceController {
             }
         case .historySource:
             // The current filter is marked, as the current decision is.
-            return HistoryDisplay.SourceFilter.allCases.map { filter in
-                Entry(key: filter.key, label: filter.label, detail: filter == historySource ? "•" : nil) { [weak self] in
-                    self?.filterHistory(filter)
+            var entries = HistoryDisplay.SourceFilter.allCases.filter { $0 != .everyone }.map { filter in
+                Entry(key: filter.key, label: filter.label, detail: filter == historySource && historyAuthor == nil ? "•" : nil) {
+                    [weak self] in self?.filterHistory(filter)
                 }
             }
+            // Each other Mac by its name, under "another Mac": the digits,
+            // in the order of the names (`docs/config-sync.md`, "Authors").
+            for (i, author) in ConfigSyncDisplay.authors(model.configSyncAccounts).prefix(9).enumerated() {
+                entries.append(Entry(key: "\(i + 1)", label: author, detail: historyAuthor == author ? "•" : nil) { [weak self] in
+                    self?.filterHistory(.otherMacs, author: author)
+                })
+            }
+            entries.append(Entry(key: HistoryDisplay.SourceFilter.everyone.key, label: HistoryDisplay.SourceFilter.everyone.label,
+                                 detail: historySource == .everyone ? "•" : nil) { [weak self] in self?.filterHistory(.everyone) })
+            return entries
         case .deleteLabel(let kind, let name, let id, _):
             return [
                 Entry(key: "y", label: kind == .tag ? L("delete the tag") : L("delete the group")) { [weak self] in
@@ -4099,8 +4149,9 @@ final class InterfaceController {
 
     /// Shows the actions of `filter` only, from the top of the log: the
     /// rows read so far were of another filter.
-    func filterHistory(_ filter: HistoryDisplay.SourceFilter) {
+    func filterHistory(_ filter: HistoryDisplay.SourceFilter, author: String? = nil) {
         historySource = filter
+        historyAuthor = filter == .otherMacs ? author : nil
         screenIndex = 0
         Task { await loadHistory(reset: true) }
     }
@@ -4110,13 +4161,14 @@ final class InterfaceController {
     /// would not say that the others are hidden.
     var historySourceChip: String? {
         guard screen == .history, historySource != .everyone else { return nil }
-        return historySource.label
+        return historyAuthor ?? historySource.label
     }
 
     func loadHistory(reset: Bool) async {
         guard let client = model.core else { return }
         var params: [String: Any] = ["limit": 100, "include_read": historyIncludesRead]
         if !historySource.sources.isEmpty { params["sources"] = historySource.sources }
+        if let a = historyAuthor { params["authors"] = [a] }
         if !reset, let c = historyCursor { params["cursor"] = c }
         if reset { historyRequest += 1 }
         let request = historyRequest

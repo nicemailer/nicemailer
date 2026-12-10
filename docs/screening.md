@@ -36,6 +36,7 @@ For a mail from address `A`, of domain `D`:
 Then `A.auth_seen` becomes 1 if the verdict is `pass`, and never goes back to 0.
 
 - A mail from one of the user's addresses stays in the Inbox (rule `self`), whatever decision the address has, Banned included. They are the main address and the identities of **every** account of `accounts.toml`, not only of the account that receives, and the address of every archive account: a mail the user sends from one of their accounts to another is their own mail. The list is shared by the workers and read again at each pass, so an identity added to an account applies at once, without a new connection (`Syncer::apply`).
+- The rules of `A` and `D` may come from another Mac, when the account shares its settings ([config-sync.md](config-sync.md)); the decisions the core takes by itself (a correspondent accepted) are dated 0, so that any decision of a user, here or there, wins over them.
 - A mail without `From`, or with several addresses in it, goes to Quarantine (rule `no_sender`).
 - A suspect mail has `message.auth_suspect = 1`: the app warns of a probable spoofing.
 - Each screened mail has a `screen` row in `audit_log` (source `core`): target folder, rule (`address`, `domain`, `conversation`, `self`, `no_sender`, `unknown_sender`), verdict, suspect.

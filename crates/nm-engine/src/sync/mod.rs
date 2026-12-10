@@ -33,13 +33,14 @@
 //!   (`sync.rs`), whose functions talk to no server; the daemon gives the
 //!   workers the store and emits the events ([`SyncHost`]).
 //!
-//! # Read-only towards the server
+//! # Read-only accounts (`read_only = true`)
 //!
-//! Until the spool (phase 5), NiceMailer sends no change to the server:
-//! every folder is opened with `EXAMINE`, the read-only `SELECT`, and every
-//! fetch is a `PEEK`. The synchronization cannot mark a mail read, move or
-//! delete anything, even by mistake. The commands that change mail are
-//! refused on these accounts (`nm-store`, `refuse_imap_thread`).
+//! On a normal account, local actions (moves, flags, drafts, sends) are
+//! replayed to the server by the spool (`spool.rs`), `drafts.rs`, and
+//! `send.rs`. On a `read_only = true` account, the session forbids all
+//! writing IMAP commands (`Session::forbid_writes`), every folder is opened
+//! with `EXAMINE`, and every fetch is a `PEEK`, so synchronization cannot
+//! alter the server even by mistake.
 //!
 //! # Threads
 //!
@@ -51,6 +52,7 @@
 mod account;
 mod bodies;
 mod clock;
+pub mod config_sync;
 mod drafts;
 mod pace;
 mod pass;
@@ -130,6 +132,13 @@ pub(crate) fn read<T>(host: &dyn SyncHost, f: impl FnOnce(&Store) -> Result<T, S
     Ok(out.expect("read ran"))
 }
 
+/// How long the core waits for its workers when it stops: a little more
+/// than the send of the configuration outbox at the stop
+/// (`config_sync.rs`, `FLUSH_MAX`), so that a change made just before
+/// quitting reaches the other Macs. A worker that stops at once costs
+/// nothing more.
+pub const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(config_sync::FLUSH_MAX.as_secs() + 1);
+
 /// One IMAP account to synchronize.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountSpec {
@@ -137,6 +146,10 @@ pub struct AccountSpec {
     pub key: String,
     pub account_id: i64,
     pub config: AccountConfig,
+    /// The pace of the configuration sync, `[config_sync]` of
+    /// `config.toml`: the same for every account, copied here so that a
+    /// change restarts the workers like any change of their settings.
+    pub config_sync: crate::config::ConfigSyncSettings,
 }
 
 /// Signals between the daemon and the threads of one worker.
@@ -144,8 +157,19 @@ pub struct AccountSpec {
 pub(crate) struct Control {
     /// The worker must end (account removed, changed, core stopping).
     stop: AtomicBool,
+    /// Whether the worker should flush its config-sync outbox on stop: true
+    /// on core shutdown (`stop_all`), false when stopping because the account
+    /// was removed or its sharing settings changed (`apply`, `stop_and_join`).
+    flush_on_stop: AtomicBool,
     /// A pass is asked for now (`sync_now`).
     now: AtomicBool,
+    /// The configuration sync is asked for now (`sync_now` or
+    /// `config_sync_now`): a read whatever the `STATUS`, the outbox whatever
+    /// its timers. Apart from `now`, which the pass takes.
+    config_now: AtomicBool,
+    /// A local change entered `config_sync_outbox`: wake IDLE to recompute
+    /// `ConfigSync::until_due` without running a mail pass.
+    config_wake: AtomicBool,
     /// Something changed that may unblock a worker waiting without retry
     /// (a password saved after an authentication failure).
     kick: AtomicBool,
@@ -188,6 +212,10 @@ impl Control {
         self.stop.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn flush_on_stop(&self) -> bool {
+        self.flush_on_stop.load(Ordering::SeqCst)
+    }
+
     fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
         // `notify_one` keeps a permit when nobody waits yet: the signal is
@@ -195,6 +223,11 @@ impl Control {
         self.work.notify_one();
         self.bodies.notify_one();
         self.send.notify_one();
+    }
+
+    fn stop_with_flush(&self) {
+        self.flush_on_stop.store(true, Ordering::SeqCst);
+        self.stop();
     }
 
     /// Whether the work connection fetches the bodies now: one connection
@@ -210,8 +243,41 @@ impl Control {
         self.now.swap(false, Ordering::SeqCst)
     }
 
+    pub(crate) fn config_now_pending(&self) -> bool {
+        self.config_now.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn take_config_now(&self) -> bool {
+        self.config_now.swap(false, Ordering::SeqCst)
+    }
+
+    pub(crate) fn restore_config_now(&self) {
+        self.config_now.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn take_config_wake(&self) -> bool {
+        self.config_wake.swap(false, Ordering::SeqCst)
+    }
+
+    /// Whether a pass is asked for, without taking the request.
+    pub(crate) fn now_pending(&self) -> bool {
+        self.now.load(Ordering::SeqCst)
+    }
+
     pub(crate) fn take_kick(&self) -> bool {
         self.kick.swap(false, Ordering::SeqCst)
+    }
+
+    pub(crate) fn has_now(&self) -> bool {
+        self.now.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn has_kick(&self) -> bool {
+        self.kick.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn has_priority(&self) -> bool {
+        !self.priority.lock().unwrap().is_empty()
     }
 }
 
@@ -229,7 +295,15 @@ pub struct Syncer {
     secrets: Arc<dyn Secrets>,
     /// The OAuth2 state: access tokens in memory, renewals (`oauth2.rs`).
     oauth: Arc<crate::oauth2::Oauth>,
+    /// Serializes [`apply`](Self::apply) calls without holding `workers`
+    /// across database reads and OS thread spawns.
+    apply_lock: Mutex<()>,
     workers: Mutex<BTreeMap<String, Worker>>,
+    /// Threads of stopped workers that did not finish before a timeout or
+    /// were removed by `apply`, keyed by `account_id`: a new worker for the
+    /// same account waits for them, and [`stop_all`](Self::stop_all) joins
+    /// them rather than detaching live writers.
+    draining: Mutex<BTreeMap<i64, Vec<JoinHandle<()>>>>,
     /// The user's addresses, lowercase: those of every IMAP account and
     /// its identities, whatever the account that receives (`apply`).
     /// Read by each pass of each worker: mail from one of them is never
@@ -248,7 +322,15 @@ pub(crate) type Own = Arc<RwLock<Arc<Vec<String>>>>;
 
 impl Syncer {
     pub fn new(host: Arc<dyn SyncHost>, secrets: Arc<dyn Secrets>, oauth: Arc<crate::oauth2::Oauth>) -> Syncer {
-        Syncer { host, secrets, oauth, workers: Mutex::new(BTreeMap::new()), own: Own::default() }
+        Syncer {
+            host,
+            secrets,
+            oauth,
+            apply_lock: Mutex::new(()),
+            workers: Mutex::new(BTreeMap::new()),
+            draining: Mutex::new(BTreeMap::new()),
+            own: Own::default(),
+        }
     }
 
     /// Brings the workers in line with the accounts of the file: starts
@@ -261,25 +343,67 @@ impl Syncer {
     /// The user's addresses are those of every account of the file, with
     /// its identities: they apply from the next pass of each worker.
     pub fn apply(&self, accounts: Vec<AccountSpec>) {
+        let _applying = self.apply_lock.lock().unwrap();
         *self.own.write().unwrap() = Arc::new(own_addresses(&accounts));
-        let mut workers = self.workers.lock().unwrap();
-        let keys: Vec<String> = workers.keys().cloned().collect();
-        let mut previous: BTreeMap<String, Vec<JoinHandle<()>>> = BTreeMap::new();
-        for key in keys {
-            let keep = accounts.iter().any(|a| a.key == key && workers[&key].spec == *a);
-            if !keep {
-                let w = workers.remove(&key).expect("listed");
-                w.control.stop();
-                previous.insert(key, w.threads);
+        let mut previous: BTreeMap<i64, Vec<JoinHandle<()>>> = BTreeMap::new();
+        let to_start: Vec<AccountSpec>;
+        {
+            let mut workers = self.workers.lock().unwrap();
+            let keys: Vec<String> = workers.keys().cloned().collect();
+            for key in keys {
+                let keep = accounts.iter().any(|a| a.key == key && workers[&key].spec == *a);
+                if !keep {
+                    let w = workers.remove(&key).expect("listed");
+                    w.control.stop();
+                    previous.entry(w.spec.account_id).or_default().extend(w.threads);
+                }
+            }
+            to_start = accounts.into_iter().filter(|spec| !workers.contains_key(&spec.key)).collect();
+        }
+        // Pull in any threads left over from an earlier removal or timed-out
+        // `stop_and_join` of the same account_id (including across renames),
+        // and reap already-finished handles of other accounts.
+        {
+            let mut draining = self.draining.lock().unwrap();
+            for spec in &to_start {
+                if let Some(handles) = draining.remove(&spec.account_id) {
+                    previous.entry(spec.account_id).or_default().extend(handles);
+                }
+            }
+            draining.retain(|_, handles| {
+                let mut still = Vec::new();
+                for t in std::mem::take(handles) {
+                    if t.is_finished() {
+                        let _ = t.join();
+                    } else {
+                        still.push(t);
+                    }
+                }
+                *handles = still;
+                !handles.is_empty()
+            });
+        }
+        // Spawn new workers outside `self.workers` so `status()`, `wake()`,
+        // and `prioritize()` never block on database reads or thread creation.
+        let mut started = Vec::with_capacity(to_start.len());
+        for spec in to_start {
+            let wait = previous.remove(&spec.account_id).unwrap_or_default();
+            let w = account::start(spec.clone(), self.host.clone(), self.secrets.clone(), self.oauth.clone(), self.own.clone(), wait);
+            started.push((spec.key, w));
+        }
+        if !started.is_empty() {
+            let mut workers = self.workers.lock().unwrap();
+            for (key, w) in started {
+                workers.insert(key, w);
             }
         }
-        for spec in accounts {
-            if workers.contains_key(&spec.key) {
-                continue;
+        // Keep handles of removed accounts tracked in `draining` so `stop_all`
+        // or a later re-add can still join them.
+        if !previous.is_empty() {
+            let mut draining = self.draining.lock().unwrap();
+            for (id, handles) in previous {
+                draining.entry(id).or_default().extend(handles);
             }
-            let wait = previous.remove(&spec.key).unwrap_or_default();
-            let w = account::start(spec.clone(), self.host.clone(), self.secrets.clone(), self.oauth.clone(), self.own.clone(), wait);
-            workers.insert(spec.key.clone(), w);
         }
     }
 
@@ -300,6 +424,7 @@ impl Syncer {
         for w in self.workers.lock().unwrap().values() {
             if w.spec.account_id == account_id {
                 w.control.password_saved.store(true, Ordering::SeqCst);
+                w.control.kick.store(true, Ordering::SeqCst);
                 w.control.work.notify_one();
                 w.control.bodies.notify_one();
             }
@@ -314,12 +439,39 @@ impl Syncer {
         for (k, w) in workers.iter() {
             if key.is_none_or(|key| key == k) {
                 w.control.now.store(true, Ordering::SeqCst);
+                w.control.config_now.store(true, Ordering::SeqCst);
                 w.control.kick.store(true, Ordering::SeqCst);
                 w.control.work.notify_one();
                 found = true;
             }
         }
         found
+    }
+
+    /// Reads the folder `nicemailer-sync` of `key` now, without a pass of
+    /// the mail: after an author is accepted again, whose entries the whole
+    /// folder read again brings (`synchronisation-configuration.md`,
+    /// section 8). Returns whether the account has a worker.
+    pub fn config_sync_now(&self, key: &str) -> bool {
+        let workers = self.workers.lock().unwrap();
+        let Some(w) = workers.get(key) else { return false };
+        w.control.config_now.store(true, Ordering::SeqCst);
+        w.control.kick.store(true, Ordering::SeqCst);
+        w.control.work.notify_one();
+        true
+    }
+
+    /// Wakes workers that share settings so their idle timer recomputes
+    /// `push_delay_secs` / `push_max_delay_secs` after a local change that
+    /// did not queue a spool action (title, tag, group, screening without
+    /// Inbox mail). Runs no mail pass.
+    pub fn wake_config_sync(&self) {
+        for w in self.workers.lock().unwrap().values() {
+            if w.spec.config.config_sync && !w.spec.config.read_only {
+                w.control.config_wake.store(true, Ordering::SeqCst);
+                w.control.work.notify_one();
+            }
+        }
     }
 
     /// Commands queued actions for these accounts: their workers send them
@@ -402,18 +554,52 @@ impl Syncer {
 
     /// Stops the worker of `key` and waits for its threads, at most `wait`:
     /// before its account's data is deleted, nothing may still write it.
-    pub fn stop_and_join(&self, key: &str, wait: std::time::Duration) {
-        let Some(w) = self.workers.lock().unwrap().remove(key) else { return };
+    /// Returns `true` if every thread exited within `wait`; any threads still
+    /// running are kept in `draining` rather than detached.
+    pub fn stop_and_join(&self, key: &str, wait: std::time::Duration) -> bool {
+        let Some(w) = self.workers.lock().unwrap().remove(key) else { return true };
         w.control.stop();
         let deadline = std::time::Instant::now() + wait;
+        let mut remaining = Vec::new();
         for t in w.threads {
             while !t.is_finished() && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             if t.is_finished() {
                 let _ = t.join();
+            } else {
+                remaining.push(t);
             }
         }
+        let all_done = remaining.is_empty();
+        if !all_done {
+            self.draining.lock().unwrap().entry(w.spec.account_id).or_default().extend(remaining);
+        }
+        all_done
+    }
+
+    /// Async counterpart of [`stop_and_join`](Self::stop_and_join): yields to
+    /// the tokio runtime while waiting so RPC handler threads are not blocked.
+    pub async fn stop_and_join_async(&self, key: &str, wait: std::time::Duration) -> bool {
+        let Some(w) = self.workers.lock().unwrap().remove(key) else { return true };
+        w.control.stop();
+        let deadline = std::time::Instant::now() + wait;
+        let mut remaining = Vec::new();
+        for t in w.threads {
+            while !t.is_finished() && std::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            if t.is_finished() {
+                let _ = t.join();
+            } else {
+                remaining.push(t);
+            }
+        }
+        let all_done = remaining.is_empty();
+        if !all_done {
+            self.draining.lock().unwrap().entry(w.spec.account_id).or_default().extend(remaining);
+        }
+        all_done
     }
 
     /// Stops every worker and waits for them, at most `wait` (core
@@ -422,17 +608,17 @@ impl Syncer {
     pub fn stop_all(&self, wait: std::time::Duration) {
         let workers: Vec<Worker> = std::mem::take(&mut *self.workers.lock().unwrap()).into_values().collect();
         for w in &workers {
-            w.control.stop();
+            w.control.stop_with_flush();
         }
+        let mut threads: Vec<JoinHandle<()>> = workers.into_iter().flat_map(|w| w.threads).collect();
+        threads.extend(std::mem::take(&mut *self.draining.lock().unwrap()).into_values().flatten());
         let deadline = std::time::Instant::now() + wait;
-        for w in workers {
-            for t in w.threads {
-                while !t.is_finished() && std::time::Instant::now() < deadline {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                if t.is_finished() {
-                    let _ = t.join();
-                }
+        for t in threads {
+            while !t.is_finished() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            if t.is_finished() {
+                let _ = t.join();
             }
         }
     }
@@ -471,7 +657,7 @@ mod tests {
                     [[accounts.outlook.identities]]\nemail = \"acelin@bertes.example\"\n";
         let accounts = crate::config::parse_accounts(text).unwrap();
         let specs: Vec<AccountSpec> =
-            accounts.into_iter().enumerate().map(|(i, (key, config))| AccountSpec { key, account_id: i as i64 + 1, config }).collect();
+            accounts.into_iter().enumerate().map(|(i, (key, config))| AccountSpec { key, account_id: i as i64 + 1, config, config_sync: Default::default() }).collect();
         assert_eq!(own_addresses(&specs), ["acelin@bertes.example", "acelin@outlook.example", "contact@bertes.example"]);
     }
 }

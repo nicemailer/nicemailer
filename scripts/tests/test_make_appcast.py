@@ -29,7 +29,7 @@ A paragraph ]]> with the end of a CDATA.
 
 class AppcastTests(unittest.TestCase):
     def item(self, **kw):
-        args = dict(version="0.2.0", build="812", url="https://example.org/NiceMailer-0.2.0.dmg?a=1&b=2",
+        args = dict(version="0.2.0", build="812", url="https://example.org/NiceMailer-0.2.0-AppleSilicon.zip?a=1&b=2",
                     signature="c2lnbmF0dXJl==", length=12345, notes=NOTES,
                     date=datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc))
         args.update(kw)
@@ -43,7 +43,7 @@ class AppcastTests(unittest.TestCase):
         self.assertEqual(item.find(f"{SPARKLE}minimumSystemVersion").text, "14.0")
         self.assertEqual(item.find("pubDate").text, "Tue, 01 Dec 2026 10:00:00 +0000")
         enclosure = item.find("enclosure")
-        self.assertEqual(enclosure.get("url"), "https://example.org/NiceMailer-0.2.0.dmg?a=1&b=2")
+        self.assertEqual(enclosure.get("url"), "https://example.org/NiceMailer-0.2.0-AppleSilicon.zip?a=1&b=2")
         self.assertEqual(enclosure.get("length"), "12345")
         self.assertEqual(enclosure.get(f"{SPARKLE}edSignature"), "c2lnbmF0dXJl==")
 

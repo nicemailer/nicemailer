@@ -230,6 +230,9 @@ fn read_layer(text: &str) -> Result<Layer, Problem> {
                 continue;
             }
             let key_line = line(table.get_key_value(name).and_then(|(k, _)| k.span())).or(line(item.span()));
+            if catalog::is_navigation_action(name) {
+                return Err(problem(key_line, Some(format!("menu.{name}")), format!("menu.{name} is reserved for menu navigation")));
+            }
             if !catalog::valid_menu_name(name) {
                 return Err(problem(key_line, Some(format!("menu.{name}")), "a menu name is made of a-z, 0-9 and _, 32 at most"));
             }
@@ -389,19 +392,32 @@ fn read_table(
 fn merge(keymap: &mut Keymap, layer: Layer, defaults: bool) {
     for (context, bindings) in layer.contexts {
         let list = keymap.contexts.entry(context).or_default();
+        // Count how many new bindings this layer has already inserted for each
+        // action so that multiple new keys for the same action stay in their
+        // declared order (before the default keys) rather than reversing.
+        let mut inserted_for: BTreeMap<String, usize> = BTreeMap::new();
         for b in bindings {
             if let Some(x) = list.iter_mut().find(|x| x.chord == b.chord) {
                 x.action = b.action;
                 continue;
             }
-            // The user's key before the first key of the same action, if
-            // it has one; the defaults keep their own order (`j`, then
+            // The user's keys before the first key of the same action, in
+            // declaration order; the defaults keep their own order (`j`, then
             // `down`).
             let at = if defaults {
                 None
             } else {
-                b.action.as_ref().and_then(|a| list.iter().position(|x| x.action.as_ref() == Some(a)))
+                b.action.as_ref().and_then(|a| {
+                    let first = list.iter().position(|x| x.action.as_ref() == Some(a))?;
+                    let already = inserted_for.get(a).copied().unwrap_or(0);
+                    Some((first + already).min(list.len()))
+                })
             };
+            if !defaults
+                && let Some(a) = &b.action
+            {
+                *inserted_for.entry(a.clone()).or_insert(0) += 1;
+            }
             match at {
                 Some(i) => list.insert(i, b),
                 None => list.push(b),

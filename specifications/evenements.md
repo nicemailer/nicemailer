@@ -89,6 +89,8 @@ Les événements **séquencés** passent par le tampon et sont rejoués. Les év
 | `AccountChanged` | `account_id` | séquencé | Compte ajouté, modifié ou supprimé |
 | `AccountError` | `account_id`, `error` | séquencé | Erreur de connexion ou d'authentification d'un compte |
 | `ActionReverted` | `message_id`, `kind`, `reason` | séquencé | Action locale annulée après un échec définitif (`modele de donnees.md`, section 6) |
+| `ConfigSyncChanged` | `account_id` | séquencé | État de la synchronisation des réglages d'un compte modifié : problème apparu ou disparu, auteur refusé ou accepté de nouveau, nouvel auteur ; l'app le relit par `config_sync_status`. Pas émis pour les modifications en attente d'envoi, qui vont et viennent sans cesse (`synchronisation-configuration.md`) |
+| `ConfigSyncNewAuthor` | `account_id`, `author` | séquencé | Un nom jamais vu sur ce compte a écrit dans son dossier `nicemailer-sync` : l'app alerte l'utilisateur (`synchronisation-configuration.md`, section 8, « Nouvel auteur »). Suivi de `ConfigSyncChanged` |
 | `SendConfirmationRequested` | `request_id` | séquencé | Un agent demande un envoi (`architecture.md`, section 9) |
 | `DraftChanged` | `draft_id` | séquencé | Brouillon remplacé par une version modifiée ailleurs, ou dédoublé après un conflit (`brouillons.md`, section 6) |
 | `ConfigChanged` | `keys` | séquencé | Réglages de `config.toml` ou d'`accounts.toml` modifiés, par une commande ou une édition directe (`configuration.md`). `keys` vide : les fichiers sont de nouveau valides après un `ConfigError`, sans changement des réglages appliqués |

@@ -44,6 +44,7 @@ mod ai;
 mod drafts;
 mod events;
 mod extract;
+mod config_sync;
 mod limits;
 mod rights;
 mod setup;
@@ -604,9 +605,10 @@ async fn run(args: Args, data_dir: &Path) -> anyhow::Result<()> {
             _ = sigterm.recv() => break,
         }
     }
-    // A batch in progress ends; the workers stop at their next check.
+    // A batch in progress ends; the workers stop at their next check, after
+    // sending what waits in the configuration outbox.
     if let Some(syncer) = core.syncer.get() {
-        syncer.stop_all(std::time::Duration::from_secs(2));
+        syncer.stop_all(nm_engine::sync::STOP_WAIT);
     }
     // Both files emptied of their logs and marked, under the store lock so
     // that nothing writes in between: the next start skips the
@@ -984,6 +986,7 @@ fn runs_in_parallel(method: &str) -> bool {
             | method::SUGGEST_RECIPIENTS
             | method::LIST_SENDERS
             | method::SYNC_STATUS
+            | method::CONFIG_SYNC_STATUS
             | method::CONFIG_STATUS
             | method::KEYMAP_GET
             | method::THEME_GET
@@ -1374,23 +1377,42 @@ fn to_value<T: serde::Serialize>(v: T) -> Result<Value, RpcError> {
 ///   (the caller may be paused while the closure runs elsewhere). That is
 ///   why callers write `move |s| ...`: the closure takes ownership of what
 ///   it uses.
-async fn with_store<T: Send + 'static>(
+pub(crate) async fn with_store<T: Send + 'static>(
     core: &Arc<Core>,
     f: impl FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
 ) -> Result<T, RpcError> {
-    let core = core.clone();
+    let core2 = core.clone();
     let asked = Instant::now();
-    let (result, waited) = tokio::task::spawn_blocking(move || {
-        let mut store = core.lock_store("request");
+    let (result, outbox_changed, waited) = tokio::task::spawn_blocking(move || {
+        let mut store = core2.lock_store("request");
         // From the call to the lock: a blocking thread, then the lock.
         let waited = asked.elapsed();
-        (f(&mut store), waited)
+        let outbox = |st: &Store| -> (i64, i64) {
+            st.conn()
+                .prepare_cached("SELECT count(*), coalesce(max(date_modified), 0) FROM config_sync_outbox")
+                .and_then(|mut s| s.query_row([], |r| Ok((r.get(0)?, r.get(1)?))))
+                .unwrap_or((0, 0))
+        };
+        let before = outbox(&store);
+        let r = f(&mut store);
+        let changed = if r.is_ok() {
+            let after = outbox(&store);
+            after.0 > 0 && after != before
+        } else {
+            false
+        };
+        (r, changed, waited)
     })
     .await
     // Two layers of errors: the first `map_err` handles a failure of the
     // blocking task itself (a panic), the second converts a store error.
     .map_err(|e| RpcError::internal(e))?;
     add_db_wait(waited);
+    if outbox_changed
+        && let Some(syncer) = core.syncer.get()
+    {
+        syncer.wake_config_sync();
+    }
     result.map_err(store_error)
 }
 
@@ -1789,22 +1811,18 @@ async fn folders_set(core: &Arc<Core>, p: nm_api::FoldersSetParams) -> Result<nm
     let settings = folder_settings::FolderSettings { names: p.names, keys: p.keys, folders: p.folders, screens: p.screens };
     let core2 = core.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<nm_api::FoldersSetResult, String> {
-        let read = |path: &std::path::Path| match std::fs::read_to_string(path) {
-            Ok(t) => Ok(t),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-            Err(e) => Err(format!("{}: {e}", path.display())),
-        };
-        // A dry run of both: the errors before anything is written.
-        let config_before = read(&config_path)?;
-        let keymap_before = read(&keymap_path)?;
-        let config_changes = folder_settings::apply_config(&config_before, &settings)? != config_before;
-        let keymap_changes = folder_settings::apply_keymap(&keymap_before, &settings)? != keymap_before;
+        // Validate and write both files under a single `WRITE_LOCK` so no
+        // TOCTOU race can occur between dry-run validation and writing.
+        let (config_changes, keymap_changes) = config_write::update_pair(
+            &config_path,
+            |t| folder_settings::apply_config(t, &settings),
+            &keymap_path,
+            |t| folder_settings::apply_keymap(t, &settings),
+        )?;
         if config_changes {
-            config_write::update(&config_path, |t| folder_settings::apply_config(t, &settings))?;
             reload_config(&core2);
         }
         if keymap_changes {
-            config_write::update(&keymap_path, |t| folder_settings::apply_keymap(t, &settings))?;
             reload_keymap(&core2);
         }
         Ok(nm_api::FoldersSetResult { config_written: config_changes, keymap_written: keymap_changes })
@@ -2354,7 +2372,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
         method::LIST_HISTORY => {
             let p: ListHistoryParams = params(req.params)?;
             let as_of = as_of();
-            let filter = nm_store::library::HistoryFilter { since: p.since, sources: p.sources };
+            let filter = nm_store::library::HistoryFilter { since: p.since, sources: p.sources, authors: p.authors };
             let (items, next_cursor) =
                 with_reader(core, move |s| s.list_history_filtered(p.cursor.as_deref(), limit(p.limit), &filter)).await?;
             to_value(Page { items, next_cursor, as_of })
@@ -2366,6 +2384,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                 include_read: p.include_read,
                 range: p.first_id.zip(p.last_id),
                 sources: p.sources,
+                authors: p.authors,
             };
             let (items, next_cursor) =
                 with_reader(core, move |s| s.list_history_groups(p.cursor.as_deref(), limit(p.limit), &query)).await?;
@@ -2572,6 +2591,10 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             let p: nm_api::SyncVerifyParams = params(req.params)?;
             to_value(sync::verify(core, p).await?)
         }
+        method::CONFIG_SYNC_STATUS => to_value(config_sync::status(core, params(req.params)?).await?),
+        method::SET_SYNC_AUTHOR_REFUSED => to_value(config_sync::set_author_refused(core, params(req.params)?, source).await?),
+        method::REVERT_SYNC_AUTHOR => to_value(config_sync::revert_author(core, params(req.params)?, source).await?),
+        method::CONFIG_SYNC_VERIFY => to_value(config_sync::verify(core, params(req.params)?).await?),
         method::PROBE_ACCOUNT => {
             let p: ProbeAccountParams = params(req.params)?;
             to_value(probe_account(core, p).await?)

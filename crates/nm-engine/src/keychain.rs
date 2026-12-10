@@ -51,13 +51,21 @@
 //! access that would need one fails instead, and the account's error says
 //! why.
 
+use core_foundation::array::CFArray;
+use core_foundation::base::{CFType, TCFType};
 use core_foundation::data::CFData;
+use core_foundation::dictionary::CFDictionary;
+use core_foundation::string::CFString;
 use security_framework::base::Error;
 use security_framework::item::{ItemAddOptions, ItemAddValue, ItemClass, ItemSearchOptions, Location, SearchResult};
 use security_framework::os::macos::keychain::SecKeychain;
+use security_framework_sys::item::{
+    kSecAttrAccount, kSecAttrComment, kSecAttrLabel, kSecAttrService, kSecClass, kSecClassGenericPassword, kSecMatchSearchList, kSecValueData,
+};
+use security_framework_sys::keychain_item::SecItemUpdate;
 
 use crate::config::SecretString;
-use crate::secrets::{Binding, Credential, OauthCredential, Secrets, StoredOauth};
+use crate::secrets::{Binding, Credential, OauthCredential, SecretKind, Secrets, StoredOauth};
 
 const SERVICE: &str = "NiceMailer";
 
@@ -131,14 +139,36 @@ impl Keychain {
     }
 }
 
-/// The comment holding the server: `{"host": …, "username": …}`.
+/// The comment holding the server: `{"host": …, "username": …, "kind": …, "ca_file": …}`.
 fn binding_of(attrs: &std::collections::HashMap<String, String>) -> Result<Binding, String> {
     let comment = attrs.get("icmt").ok_or("Keychain item without its server: save the password again")?;
     let v: serde_json::Value = serde_json::from_str(comment).map_err(|_| "Keychain item with an unreadable server: save the password again")?;
+    let kind = match v["kind"].as_str() {
+        Some("password") => Some(SecretKind::Password),
+        Some("oauth2") => Some(SecretKind::Oauth2),
+        _ => None,
+    };
+    let ca_file = v["ca_file"].as_str().map(str::to_string);
     match (v["host"].as_str(), v["username"].as_str()) {
-        (Some(h), Some(u)) => Ok(Binding { host: h.to_string(), username: u.to_string() }),
+        (Some(h), Some(u)) => Ok(Binding { host: h.to_string(), username: u.to_string(), ca_file, kind }),
         _ => Err("Keychain item with an unreadable server: save the password again".into()),
     }
+}
+
+fn binding_comment(binding: &Binding, kind: SecretKind) -> String {
+    let kind_str = match kind {
+        SecretKind::Password => "password",
+        SecretKind::Oauth2 => "oauth2",
+    };
+    let mut obj = serde_json::json!({
+        "host": binding.host,
+        "username": binding.username,
+        "kind": kind_str,
+    });
+    if let Some(ca) = &binding.ca_file {
+        obj["ca_file"] = serde_json::json!(ca);
+    }
+    obj.to_string()
 }
 
 /// A message for the user about a failure of the Keychain.
@@ -197,12 +227,18 @@ impl Keychain {
     fn get(&self, proto: Proto, key: &str) -> Result<Option<Credential>, String> {
         let Some(attrs) = self.find(proto, key, true)? else { return Ok(None) };
         let binding = binding_of(&attrs)?;
+        if matches!(proto, Proto::Imap) && binding.kind == Some(SecretKind::Oauth2) {
+            return Ok(None);
+        }
         let secret = attrs.get("v_Data").ok_or("Keychain item without a password: save it again")?;
+        if matches!(proto, Proto::Imap) && serde_json::from_str::<StoredOauth>(secret).is_ok() {
+            return Ok(None);
+        }
         Ok(Some(Credential { binding, secret: SecretString::new(secret.clone()) }))
     }
 
     fn set(&self, proto: Proto, key: &str, credential: &Credential) -> Result<(), String> {
-        let comment = serde_json::json!({ "host": credential.binding.host, "username": credential.binding.username }).to_string();
+        let comment = binding_comment(&credential.binding, SecretKind::Password);
         let data = CFData::from_buffer(credential.secret.expose().as_bytes());
         self.add_item(proto, key, comment, data)
     }
@@ -215,41 +251,84 @@ impl Keychain {
     fn get_oauth(&self, key: &str) -> Result<Option<OauthCredential>, String> {
         let Some(attrs) = self.find(Proto::Imap, key, true)? else { return Ok(None) };
         let binding = binding_of(&attrs)?;
+        if binding.kind == Some(SecretKind::Password) {
+            return Ok(None);
+        }
         let data = attrs.get("v_Data").ok_or("Keychain item without data: sign in again")?;
-        let stored: StoredOauth =
-            serde_json::from_str(data).map_err(|_| "the Keychain item of this account is a password, not an OAuth2 entry: sign in again".to_string())?;
+        let Ok(stored) = serde_json::from_str::<StoredOauth>(data) else {
+            // A legacy password item without `"kind"`: treat as missing OAuth2
+            // so the caller asks the user to sign in (`OAUTH_REAUTH_NEEDED`).
+            return Ok(None);
+        };
         Ok(Some(OauthCredential::from_stored(binding, stored)))
     }
 
     fn set_oauth(&self, key: &str, credential: &OauthCredential) -> Result<(), String> {
-        let comment = serde_json::json!({ "host": credential.binding.host, "username": credential.binding.username }).to_string();
+        let comment = binding_comment(&credential.binding, SecretKind::Oauth2);
         let data = CFData::from_buffer(serde_json::to_string(&credential.to_stored()).map_err(|e| e.to_string())?.as_bytes());
         self.add_item(Proto::Imap, key, comment, data)
     }
 
-    /// Deletes the old item (when there is one) and adds the new one.
-    /// Deleting needs the item's permission, which the core has for the
-    /// items it created; an item saved by another build is refused, and
-    /// the message says what to do.
+    /// Adds a new item, or updates an existing item atomically in place via
+    /// `SecItemUpdate` (never delete-then-add, which could lose an existing
+    /// secret or create a transient `Missing` window during token rotation).
     fn add_item(&self, proto: Proto, key: &str, comment: String, data: CFData) -> Result<(), String> {
-        match self.search(proto, key).delete() {
-            Ok(()) => {}
-            Err(e) if e.code() == NOT_FOUND => {}
-            Err(e) => return Err(describe(proto, e)),
-        }
-        let mut add = ItemAddOptions::new(ItemAddValue::Data { class: ItemClass::generic_password(), data });
+        let account = Self::account(proto, key);
+        let label = format!("NiceMailer: {key} ({})", proto.label());
+        let mut add = ItemAddOptions::new(ItemAddValue::Data { class: ItemClass::generic_password(), data: data.clone() });
         add.set_service(SERVICE)
-            .set_account_name(Self::account(proto, key))
-            .set_label(format!("NiceMailer: {key} ({})", proto.label()))
-            .set_comment(comment);
+            .set_account_name(&account)
+            .set_label(&label)
+            .set_comment(&comment);
         add.set_location(match &self.file {
             Some(kc) => Location::FileKeychain(kc.clone()),
             None => Location::DefaultFileKeychain,
         });
         match add.add() {
             Ok(()) => Ok(()),
-            Err(e) if e.code() == DUPLICATE => Err("the Keychain already has this item and refused to replace it".into()),
+            Err(e) if e.code() == DUPLICATE => {
+                // Verify our ACL can read the existing item before updating it
+                // in place: on macOS file keychains, `SecItemUpdate` can
+                // overwrite an item created by another build while keeping
+                // that build's ACL (leaving the updated secret unreadable).
+                self.find(proto, key, true)?;
+                self.update_item(proto, &account, &label, &comment, data)
+            }
             Err(e) => Err(describe(proto, e)),
+        }
+    }
+
+    /// Atomically updates an existing Keychain item's label, comment and data
+    /// via `SecItemUpdate`. If the item was created by another build/app,
+    /// macOS refuses the update with `AUTH_FAILED`/`INTERACTION_NOT_ALLOWED`
+    /// while leaving the existing item intact.
+    fn update_item(&self, proto: Proto, account: &str, label: &str, comment: &str, data: CFData) -> Result<(), String> {
+        // SAFETY: the `kSec*` symbols are valid immutable Core Foundation
+        // `CFStringRef` constants provided by Security.framework, and
+        // `wrap_under_get_rule` retains them properly.
+        unsafe {
+            let mut query_pairs: Vec<(CFString, CFType)> = vec![
+                (CFString::wrap_under_get_rule(kSecClass), CFString::wrap_under_get_rule(kSecClassGenericPassword).as_CFType()),
+                (CFString::wrap_under_get_rule(kSecAttrService), CFString::new(SERVICE).as_CFType()),
+                (CFString::wrap_under_get_rule(kSecAttrAccount), CFString::new(account).as_CFType()),
+            ];
+            if let Some(kc) = &self.file {
+                let list = CFArray::from_CFTypes(&[kc.clone()]);
+                query_pairs.push((CFString::wrap_under_get_rule(kSecMatchSearchList), list.as_CFType()));
+            }
+            let query = CFDictionary::from_CFType_pairs(&query_pairs);
+            let update_pairs: Vec<(CFString, CFType)> = vec![
+                (CFString::wrap_under_get_rule(kSecAttrLabel), CFString::new(label).as_CFType()),
+                (CFString::wrap_under_get_rule(kSecAttrComment), CFString::new(comment).as_CFType()),
+                (CFString::wrap_under_get_rule(kSecValueData), data.as_CFType()),
+            ];
+            let update = CFDictionary::from_CFType_pairs(&update_pairs);
+            let status = SecItemUpdate(query.as_concrete_TypeRef(), update.as_concrete_TypeRef());
+            if status == 0 {
+                Ok(())
+            } else {
+                Err(describe(proto, Error::from_code(status)))
+            }
         }
     }
 }

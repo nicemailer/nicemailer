@@ -16,6 +16,8 @@ nicemailer account add perso --email me@example.fr --host imap.example.fr
 # --archive-read-before 2026-11-07    --archive-unread-before 2026-10-07
 # --no-archive    --no-correspondents    --yes (no confirmation)
 # --read-only     never change anything on this server (docs/sync.md, "Read-only accounts")
+# --share         share the settings of the mailbox with the other Macs (docs/config-sync.md)
+# --author alice  the name the other Macs see; default: the short name of the macOS user
 ```
 
 The **key** is optional (next section). The command prints the one it proposes and why, and stops before asking anything if an account has that key already.
@@ -24,7 +26,7 @@ The **key** is optional (next section). The command prints the one it proposes a
 
 The password is asked without echo, or read from the standard input (`printf %s "$PW" | nicemailer account add … --yes`). Then:
 
-1. **Test connection** (`test_account`): the server's capabilities and folders, the role proposed for each (special-use attribute, then the usual names in English and French: the rules of `nicemailer imap probe`), the plan of the roles (`roles`: the folder each role will get, and whether the server has it; the command prints it, `(created)` after a folder to create), the Inbox's counts and `UIDNEXT`, and the number of people written to (distinct recipients of Sent, the account's own address excluded). Nothing is written anywhere.
+1. **Test connection** (`test_account`): the server's capabilities and folders, the role proposed for each (special-use attribute, then the usual names in English and French: the rules of `nicemailer imap probe`), the plan of the roles (`roles`: the folder each role will get, and whether the server has it; the command prints it, `(created)` after a folder to create), the Inbox's counts and `UIDNEXT`, and the number of people written to (distinct recipients of Sent, the account's own address excluded). In a mailbox whose settings other Macs share already (folder `nicemailer-sync`), it also reads them (`shared`: the authors, the number of entries) and the roles they set come first in the plan. Nothing is written anywhere.
 2. **The import screen**, in text: what would be archived, what stays, how many correspondents go straight to the Inbox. The archiving is offered when the Inbox holds more than `import.threshold_total` (100) mails or `import.threshold_unseen` (50) unread ones; by default, every read mail and the unread ones older than `import.unseen_default_age_days` (30) days. Flagged mails always stay. The counts are exact (`count_archive`: the same `UID SEARCH` the archiving will run).
 3. **SMTP** (`test_smtp`): the SMTP servers found are tried in order, and the first that works is kept (below). Not for a read-only account, nor with `--no-smtp`.
 4. **Confirmation** (unless `--yes`), then `add_account`, with the SMTP server kept written to `[accounts.<key>.smtp]`.
@@ -33,13 +35,14 @@ The password is asked without echo, or read from the standard input (`printf %s 
 
 | Step | What |
 | --- | --- |
-| Folders | Each workflow role gets a folder: the one given (`--role`), else the proposal, else a new folder under the role's English name (`Todo`, `Quarantine`…, in the personal namespace), created on the server |
-| Account | Its row, the roles (`audit_log`: `role`, with the client's source), and the Inbox's screening boundary (`uid_screening_start`): the `UIDNEXT` read by the test connection, so that a mail arriving while the user reads the screen is screened (`import-initial.md`, section 5) |
-| Correspondents | The recipients of the mails of Sent without decision, and who never had one, get the decision `inbox` (`created_by = 'core'`, reason `sent_correspondent`), unless `--no-correspondents`; unknown ones are created with `imported_from = 'imap_initial'` |
+| Shared settings | In a mailbox shared already: read again, before anything else ([config-sync.md](config-sync.md), "Adding an account") |
+| Folders | Each workflow role gets a folder: the one given (`--role`), else the one the other Macs gave it, else the proposal, else a new folder under the role's English name (`Todo`, `Quarantine`…, in the personal namespace), created on the server |
+| Account | Its row, the roles, and the Inbox's screening boundary. A role left as proposed is the core's choice (`audit_log`: `role`, `created_by = 'core'`, dated 0: not shared, and a role shared by another Mac wins over it); a role the user changed is theirs, with the client's source. Then the shared settings are applied (`created_by = 'config_sync'`, with their author). The boundary (`uid_screening_start`): the `UIDNEXT` read by the test connection, so that a mail arriving while the user reads the screen is screened (`import-initial.md`, section 5) |
+| Correspondents | The recipients of the mails of Sent without decision, and who never had one, get the decision `inbox` (`created_by = 'core'`, reason `sent_correspondent`), unless `--no-correspondents`; unknown ones are created with `imported_from = 'imap_initial'`. A decision received from another Mac is a decision: the correspondent keeps it |
 | Archiving | One spool action `initial_archive` on the account, with the criteria, if dates were given |
 | Password | In the Keychain, bound to this server (host and user) |
 | SMTP password | The IMAP one by default, when the SMTP server is of the same provider; else saved apart with `nicemailer account password <key> --smtp` ([sending.md](sending.md)), which the command says to do |
-| File | `[accounts.<key>]` added to `accounts.toml` (below), then applied at once: the worker starts |
+| File | `[accounts.<key>]` added to `accounts.toml` (below), with `config_sync = true` and `config_sync_author` when the settings are shared, then applied at once: the worker starts |
 
 ### The key
 
@@ -157,12 +160,13 @@ A failure before the file is written leaves the account read-only: the folders c
 
 The app menu's **Settings…** (⌘,, "Réglages…" in French) opens the Preferences (`apps/NiceMailer/Sources/NiceMailer/Preferences/`). Their **Accounts** tab lists every account in display order (the order of the account picker `@` and of the folder column), with a colored status dot next to each account (green when active, red when it cannot connect, hollow grey when inactive) and a subtitle for its state (inactive, disabled, cannot connect, archive of an mbox import, or only looked at).
 
-Selecting an account shows four blocks:
+Selecting an account shows five blocks:
 
 1. **Address**: read-only email address, plus any connection error.
-2. **Account settings** (`update_account`, also `nicemailer account set <key> [--name …] [--rename …] [--active | --inactive]`): editable **Name shown in "From"**, **Account name in the accounts list** (its key in `accounts.toml`), and **State** (**Active** / **Inactive** radio buttons). Changes are written atomically to `accounts.toml`; setting an account inactive comments out its `[accounts.<key>.imap]` and `[accounts.<key>.smtp]` sections and stops synchronization while keeping its mail readable, and setting it active uncomments them again.
+2. **Account settings** (`update_account`, also `nicemailer account set <key> [--name …] [--rename …] [--active | --inactive] [--share [--author …] | --no-share]`): editable **Name shown in "From"**, **Account name in the accounts list** (its key in `accounts.toml`), and **State** (**Active** / **Inactive** radio buttons). Changes are written atomically to `accounts.toml`; setting an account inactive comments out its `[accounts.<key>.imap]` and `[accounts.<key>.smtp]` sections and stops synchronization while keeping its mail readable, and setting it active uncomments them again.
 3. **Password** (or **Microsoft sign-in** for OAuth2 accounts): for a password account, shows only a **Change password** button until clicked, which then reveals the new-password field and **Save** button.
 4. **Correspondents** (or **Only looked at** / **Organize…** for a read-only account): shown only when Sent correspondents have not yet been accepted for this account (`account.correspondents_accepted = 0`), letting you run **Accept people I have written to** once.
+5. **Shared with other Macs** (an active account that changes its server): the switch that shares the settings of the mailbox, the name the other Macs see, where the sharing stands, and the other Macs with **Refuse** / **Accept** and **Undo its changes…** ([config-sync.md](config-sync.md), "In the app").
 
 Changing an account's servers or removing it is still done with the CLI. If the core refused `config.toml` or `accounts.toml` (`specifications/configuration.md`, section 4), a red banner at the top of the Accounts pane (and in the main window's bar) names the file, line and error until the file is fixed.
 

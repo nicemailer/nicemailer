@@ -96,6 +96,9 @@ struct WindowContent: View {
         // The layout of a theme arrived from the core (`window.default_columns`).
         .onChange(of: model.theme.revision, initial: true) { _, _ in controller.applyThemeLayout() }
         .animation(Look.popupAnimation, value: controller.overlay)
+        // The reminder of the keys in the blocks of the bar: the user's
+        // choice (`v` `?`), else the theme's (`InterfaceController.keyHints`).
+        .environment(\.keyHints, controller.keyHints)
         .id(textSize)
     }
 
@@ -347,6 +350,12 @@ struct StatusMessage: Equatable {
             return StatusMessage(text: short, tone: .muted, truncation: .tail)
         } else if let alert = model.accountAlertLine, let first = model.accountAlerts.first {
             return StatusMessage(text: alert, tone: .error, alertAccountKey: first.key, truncation: .middle)
+        } else if let line = model.syncAuthorAlertLine, let first = model.syncAuthorAlerts.first {
+            // A Mac never seen before shares the settings of an account
+            // (`docs/config-sync.md`, "State"): its changes apply already,
+            // and a click opens the account, where they can be refused.
+            let key = model.alertAccounts.first { $0.id == first.accountId }?.key ?? first.key
+            return StatusMessage(text: line, tone: .accent, alertAccountKey: key, truncation: .middle)
         } else if let problem = model.configProblem {
             // `config.toml` or `accounts.toml` refused (`configuration.md`,
             // section 4): the previous settings stay (or defaults at start)
@@ -1531,7 +1540,20 @@ extension View {
     }
 }
 
+extension EnvironmentValues {
+    /// Whether the blocks of the bar remind their key
+    /// (`InterfaceController.keyHints`): given once by the window rather
+    /// than to each of the many `StatusBlock`s of the status bar and the
+    /// toolbar.
+    ///
+    /// Swift note: `@Entry` declares a value of the SwiftUI environment and
+    /// its default; a view reads it with `@Environment(\.keyHints)`, and
+    /// `.environment(\.keyHints, …)` sets it for every view below.
+    @Entry var keyHints = false
+}
+
 private struct StatusBlock: View {
+    @Environment(\.keyHints) private var keyHints
     /// `nil`: no icon (a move target of Quarantine, after the group's arrow).
     let icon: String?
     let text: String
@@ -1553,7 +1575,7 @@ private struct StatusBlock: View {
 
     /// The name the block would draw, when it draws none: its tooltip
     /// then says it, with the key (the reminder of the key is not drawn
-    /// in every theme, `window.key_hints`).
+    /// in every theme, `window.key_hints`, nor once the user hid it).
     private var hiddenLabel: String? {
         guard text.isEmpty, let label, !(Look.blockLabels && showsLabel) else { return nil }
         return key.isEmpty ? label : L("%@ (%@)", label, key)
@@ -1577,8 +1599,9 @@ private struct StatusBlock: View {
                 Text(label).lineLimit(1).foregroundStyle(pill ? (active ? Palette.text : Palette.muted) : Palette.text)
             }
             // The reminder of the key, unless the theme leaves it out
-            // (`window.key_hints`): the key works either way.
-            if Look.keyHints {
+            // (`window.key_hints`) or the user hid it (`v` `?`): the key
+            // works either way.
+            if keyHints {
                 Text(key)
                     .font(.interfaceBar(9))
                     .foregroundStyle(Palette.muted)
@@ -4242,7 +4265,10 @@ struct PickerPopup: View {
         case .ai: controller.aiVariantsOf?.label ?? L("AI")
         case .rename(.tag, _, _): L("Rename the tag")
         case .rename(.group, _, _): L("Rename the group")
-        case .retitle: L("Private title")
+        // Other Macs share the settings of its account: they see the
+        // title too (`ui.md`, "Titre privé d'une conversation").
+        case .retitle(let id, _, _):
+            controller.retitleSeenElsewhere(id) ? L("Private title, seen by the others who share this mailbox") : L("Private title")
         case .themes: L("Theme")
         }
     }
@@ -4405,7 +4431,7 @@ private struct HistoryRow: View {
         let muted = Look.ink(Palette.muted, selected: selected, faint: true)
         HStack(spacing: 8) {
             Text(Format.historyDate(g.date)).foregroundStyle(muted).frame(width: scaled(112), alignment: .leading)
-            Text(HistoryDisplay.who(g.source)).foregroundStyle(Look.ink(Palette.accentText, selected: selected))
+            Text(HistoryDisplay.who(g)).foregroundStyle(Look.ink(Palette.accentText, selected: selected))
                 .frame(width: scaled(84), alignment: .leading)
             HStack(spacing: scaled(5)) {
                 if g.count > 1 {

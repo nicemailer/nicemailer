@@ -178,38 +178,100 @@ impl Engine {
         if self.last_text.as_ref() == Some(&text) {
             return Ok(Vec::new());
         }
-        self.last_text = Some(text.clone());
         let (config_text, accounts_text) = &text;
         let parsed = match config::parse(config_text.as_deref().unwrap_or(""), accounts_text.as_deref().unwrap_or("")) {
             Ok(p) => p,
-            Err(p) => return Ok(self.refuse(p)),
+            Err(p) => {
+                self.last_text = Some(text);
+                return Ok(self.refuse(p));
+            }
         };
 
-        let had_error = self.error.take().is_some();
+        // Run every fallible `Store` call BEFORE mutating `self.last_text`,
+        // `self.config`, `self.warnings`, or `self.error`: a database error
+        // leaves `Engine` completely unchanged so a later reload retries and
+        // `self.ids` never diverges from `self.config.accounts`.
         let keys = config::changed_keys(&self.config, &parsed.config);
-        self.config = parsed.config;
-        self.warnings = parsed.warnings;
-        let mut events = Vec::new();
-        if !startup {
-            if !keys.is_empty() {
-                store.record_config_reload(&keys)?;
-            }
-            if !keys.is_empty() || had_error {
-                events.push(Event::ConfigChanged { keys: keys.clone() });
+        if !startup && !keys.is_empty() {
+            store.record_config_reload(&keys)?;
+        }
+        let names: Vec<&str> = parsed.config.accounts.keys().map(String::as_str).collect();
+        let sync = store.sync_config_accounts(&names)?;
+
+        // Also locate database ids of inactive accounts whose settings changed
+        // (e.g. `display_name` edited while deactivated) so `AccountChanged`
+        // is emitted for them too.
+        let mut inactive_changed: BTreeSet<i64> = BTreeSet::new();
+        let changed_inactive_keys: BTreeSet<&str> = parsed
+            .config
+            .inactive_accounts
+            .keys()
+            .filter(|key| {
+                let prefix = format!("inactive_accounts.{key}.");
+                keys.iter().any(|k| k.starts_with(&prefix))
+            })
+            .map(String::as_str)
+            .collect();
+        if !changed_inactive_keys.is_empty() {
+            for row in store.list_account_rows()? {
+                if row.kind == "imap" && changed_inactive_keys.contains(row.config_key.as_str()) {
+                    inactive_changed.insert(row.id);
+                }
             }
         }
-        events.extend(self.sync_accounts(store, &keys)?);
+
         // The user's addresses cannot be members of a group (`groupes.md`,
-        // "Adresses de l'utilisateur"): one declared now, or put in a group
-        // before the rule, leaves it. Usually nothing to do.
-        let own: Vec<String> = self
+        // "Adresses de l'utilisateur"): active and inactive accounts alike,
+        // including their identities.
+        let own: Vec<String> = parsed
             .config
             .accounts
             .values()
             .flat_map(|a| std::iter::once(a.email.to_lowercase()).chain(a.identities.iter().map(|i| i.email.to_lowercase())))
-            .chain(self.config.inactive_accounts.values().map(|a| a.email.to_lowercase()))
+            .chain(
+                parsed
+                    .config
+                    .inactive_accounts
+                    .values()
+                    .flat_map(|a| std::iter::once(a.email.to_lowercase()).chain(a.identities.iter().map(|i| i.email.to_lowercase()))),
+            )
             .collect();
         store.remove_own_from_groups(&own, Source::ConfigSync)?;
+
+        // All fallible store calls succeeded: commit state atomically.
+        self.last_text = Some(text);
+        let had_error = self.error.take().is_some();
+        self.config = parsed.config;
+        self.warnings = parsed.warnings;
+        self.warnings.extend(sync.clashes.iter().map(|k| Problem {
+            file: config::ACCOUNTS_FILE.into(),
+            line: None,
+            key: Some(format!("accounts.{k}")),
+            message: "this name is already used by an archive account: this account is ignored until one of \
+                      the two is renamed"
+                .into(),
+        }));
+
+        let mut events = Vec::new();
+        if !startup && (!keys.is_empty() || had_error) {
+            events.push(Event::ConfigChanged { keys: keys.clone() });
+        }
+
+        // Accounts whose own settings changed.
+        let mut changed: BTreeSet<i64> = inactive_changed;
+        for (key, id) in &sync.ids {
+            let prefix = format!("accounts.{key}.");
+            if keys.iter().any(|k| k.starts_with(&prefix)) {
+                changed.insert(*id);
+            }
+        }
+        changed.extend(sync.created.iter().chain(&sync.enabled).chain(&sync.disabled));
+
+        let (errored, cleared) = self.account_errors_for(&sync.ids);
+        changed.extend(cleared);
+        events.extend(changed.iter().map(|id| Event::AccountChanged { account_id: *id }));
+        events.extend(errored);
+        self.ids = sync.ids;
         Ok(events)
     }
 
@@ -227,38 +289,6 @@ impl Engine {
             key: problem.key,
             message: problem.message,
         }]
-    }
-
-    /// Brings the accounts of the database in line with the file, and works
-    /// out which accounts changed or cannot connect.
-    fn sync_accounts(&mut self, store: &mut Store, keys: &[String]) -> Result<Vec<Event>, StoreError> {
-        let names: Vec<&str> = self.config.accounts.keys().map(String::as_str).collect();
-        let sync = store.sync_config_accounts(&names)?;
-        self.warnings.extend(sync.clashes.iter().map(|k| Problem {
-            file: config::ACCOUNTS_FILE.into(),
-            line: None,
-            key: Some(format!("accounts.{k}")),
-            message: "this name is already used by an archive account: this account is ignored until one of \
-                      the two is renamed"
-                .into(),
-        }));
-
-        // Accounts whose own settings changed.
-        let mut changed: BTreeSet<i64> = BTreeSet::new();
-        for (key, id) in &sync.ids {
-            let prefix = format!("accounts.{key}.");
-            if keys.iter().any(|k| k.starts_with(&prefix)) {
-                changed.insert(*id);
-            }
-        }
-        changed.extend(sync.created.iter().chain(&sync.enabled).chain(&sync.disabled));
-
-        let (errored, cleared) = self.account_errors_for(&sync.ids);
-        changed.extend(cleared);
-        let mut events: Vec<Event> = changed.iter().map(|id| Event::AccountChanged { account_id: *id }).collect();
-        events.extend(errored);
-        self.ids = sync.ids;
-        Ok(events)
     }
 
     /// Checks again whether each account could log in, after a password
@@ -291,7 +321,7 @@ impl Engine {
         }
         self.worker_errors.retain(|id, _| ids.values().any(|v| v == id));
         for (key, id) in ids {
-            let account = &self.config.accounts[key];
+            let Some(account) = self.config.accounts.get(key) else { continue };
             if let Err(refusal) = secrets::check(self.secrets.as_ref(), key, account) {
                 errors.insert(*id, refusal.why(key, account));
             }
@@ -365,10 +395,14 @@ impl Engine {
                     error: self.account_error(row.id).map(|w| w.message()),
                     why: self.account_error(row.id).map(|w| w.data()),
                     position: row.position,
-                    read_only: active.is_some_and(|a| a.read_only),
+                    read_only: active.is_some_and(|a| a.read_only) || inactive.is_some_and(|a| a.read_only),
                     auth: active.map(|a| auth_str(a.auth)).or_else(|| inactive.map(|a| auth_str(a.auth))),
                     in_config: active.is_some() || inactive.is_some(),
                     correspondents_accepted: row.correspondents_accepted,
+                    config_sync: active.is_some_and(|a| a.config_sync && !a.read_only),
+                    config_sync_author: active
+                        .and_then(|a| a.config_sync_author.clone())
+                        .or_else(|| inactive.and_then(|a| a.config_sync_author.clone())),
                     key: row.config_key,
                     kind: row.kind,
                 }

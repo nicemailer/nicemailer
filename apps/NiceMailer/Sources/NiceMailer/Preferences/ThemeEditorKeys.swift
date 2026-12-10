@@ -281,7 +281,7 @@ enum ThemeKeyText {
         case "window.bar_height": L("The height of the status bar or the toolbar.")
         case "window.block_style": L("Plain: icon, name and key side by side. Pills: each block in a pill, the block open highlighted.")
         case "window.block_labels": L("The blocks of actions say their name beside their icon.")
-        case "window.key_hints": L("The blocks remind their key. The keys work either way.")
+        case "window.key_hints": L("The blocks remind their key, unless you chose Show keys or Hide keys (v ?), which counts in every theme. The keys work either way.")
         case "window.bar_line": L("A line between the status bar and the mails.")
         case "window.blocks": L("The blocks of the bar, in order. A gap sets two groups apart; a spring sends what follows to the right.")
         case "window.default_columns": L("The columns of a first window: the list alone, with the reader, or with the folders too.")

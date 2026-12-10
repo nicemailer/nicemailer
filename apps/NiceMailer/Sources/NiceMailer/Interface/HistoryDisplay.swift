@@ -44,16 +44,28 @@ enum HistoryDisplay {
         }
     }
 
+    /// Who did it, for a row: a change received from another Mac is said
+    /// by the name that Mac chose (`docs/config-sync.md`, "Authors").
+    static func who(_ g: HistoryGroup) -> String {
+        if g.source == "config_sync", let author = g.author, !author.isEmpty { return author }
+        return who(g.source)
+    }
+
     /// Who the screen shows the actions of (`history.filter_source`): one
     /// of the authors of the column "who", or everyone. The terminal is the
     /// CLI and the TUI together, as the column says them both "Terminal".
-    /// The other sources (the mail server, another Mac, the web) are rare in
-    /// the log and shown only with everyone.
+    /// The other Macs that share the settings, all of them, or one by its
+    /// name (`InterfaceController.historyAuthor`). The other sources (the
+    /// mail server, the web) are rare in the log and shown only with
+    /// everyone.
     ///
     /// Swift note: `CaseIterable` gives `allCases`, the cases in the order
-    /// written, which is the order of the answers of the choice.
+    /// written, which is the order of the answers of the choice. A case
+    /// with `= "…"` gives its raw value, here the name UI scripts read.
     enum SourceFilter: String, CaseIterable {
-        case me, nicemailer, terminal, agent, everyone
+        case me, nicemailer, terminal, agent
+        case otherMacs = "other_macs"
+        case everyone
 
         /// The sources sent to the core (`list_history_groups`, `sources`);
         /// empty: every source.
@@ -63,6 +75,7 @@ enum HistoryDisplay {
             case .nicemailer: ["core"]
             case .terminal: ["cli", "tui"]
             case .agent: ["mcp"]
+            case .otherMacs: ["config_sync"]
             case .everyone: []
             }
         }
@@ -75,6 +88,7 @@ enum HistoryDisplay {
             case .nicemailer: "n"
             case .terminal: "t"
             case .agent: "a"
+            case .otherMacs: "o"
             case .everyone: "-"
             }
         }

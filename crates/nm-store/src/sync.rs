@@ -108,12 +108,23 @@ pub struct FolderListChange {
 }
 
 /// The flags of a message on the server: system flags and keywords.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Eq)]
 pub struct ServerFlags {
     pub flags: Flags,
     /// Keywords as the server spells them (`$Forwarded`, `$NmWasTodo`…),
     /// sorted, without duplicates (compared without case).
     pub keywords: Vec<String>,
+}
+
+/// Rust note: IMAP keywords are case-insensitive (RFC 3501), so `ServerFlags`
+/// implements `PartialEq` manually rather than deriving byte-exact string
+/// equality on `keywords`. Both lists are kept sorted by ASCII lowercase.
+impl PartialEq for ServerFlags {
+    fn eq(&self, other: &Self) -> bool {
+        self.flags == other.flags
+            && self.keywords.len() == other.keywords.len()
+            && self.keywords.iter().zip(&other.keywords).all(|(a, b)| a.eq_ignore_ascii_case(b))
+    }
 }
 
 impl ServerFlags {
@@ -233,9 +244,12 @@ impl Store {
         let has_roles = existing.values().any(|(_, role, _)| role.is_some());
         let listed_paths: BTreeSet<&str> = listed.iter().map(|l| l.path.as_str()).collect();
         // Role folders gone from the listing: candidates for a rename.
+        // The `config` folder (`nicemailer-sync`) is managed by config_sync
+        // itself and is never exposed to clients or reported as missing
+        // (`synchronisation-configuration.md`, section 4).
         let mut gone: Vec<(&String, i64, Option<u32>)> = existing
             .iter()
-            .filter(|(p, (_, role, _))| role.is_some() && !listed_paths.contains(p.as_str()))
+            .filter(|(p, (_, role, _))| role.is_some() && role.as_deref() != Some("config") && !listed_paths.contains(p.as_str()))
             .map(|(p, (id, _, uv))| (p, *id, *uv))
             .collect();
 
@@ -249,7 +263,9 @@ impl Store {
             {
                 let (old, id, _) = gone.remove(pos);
                 tx.execute(
-                    "UPDATE folder SET path = ?2, delimiter = ?3, date_modified = unixepoch(), modified_by = 'imap' WHERE id = ?1",
+                    "UPDATE folder SET path = ?2, delimiter = ?3, date_modified = unixepoch(),
+                            modified_by = CASE WHEN modified_by = 'config_sync' THEN 'config_sync' ELSE 'imap' END
+                      WHERE id = ?1",
                     params![id, l.path, l.delimiter],
                 )?;
                 change.renamed.push((old.clone(), l.path.clone()));
@@ -257,9 +273,12 @@ impl Store {
                 continue;
             }
             let role = if has_roles { None } else { l.proposed_role };
+            // A role proposed here is dated 0: a role the user chose, here
+            // or on another Mac, wins over it (`synchronisation-configuration.md`,
+            // section 5).
             tx.execute(
                 "INSERT INTO folder (account_id, path, delimiter, role, date_role_modified, created_by, modified_by)
-                 VALUES (?1, ?2, ?3, ?4, CASE WHEN ?4 IS NULL THEN NULL ELSE unixepoch() END, 'imap', 'imap')",
+                 VALUES (?1, ?2, ?3, ?4, CASE WHEN ?4 IS NULL THEN NULL ELSE 0 END, 'imap', 'imap')",
                 params![account_id, l.path, l.delimiter, role],
             )?;
             let id = tx.last_insert_rowid();
@@ -399,6 +418,19 @@ impl Store {
     pub fn start_folder(&mut self, folder_id: i64, uidvalidity: u32) -> Result<()> {
         self.conn.execute("UPDATE folder SET uidvalidity = ?2 WHERE id = ?1 AND uidvalidity IS NULL", params![folder_id, uidvalidity])?;
         Ok(())
+    }
+
+    /// The UIDs currently stored for a folder, in ascending order. Lighter
+    /// than [`known_messages`](Self::known_messages): skips the
+    /// `message_keyword` join and flag columns when the caller only needs to
+    /// diff UID presence (CONDSTORE passes and large QRESYNC `VANISHED`
+    /// ranges).
+    pub fn known_uids(&self, folder_id: i64) -> Result<Vec<u32>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT uid FROM message WHERE folder_id = ?1 AND uid IS NOT NULL ORDER BY uid",
+        )?;
+        let rows = stmt.query_map([folder_id], |r| r.get::<_, u32>(0))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Into::into)
     }
 
     /// The messages of a folder, by UID, with their flags: what the

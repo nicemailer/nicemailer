@@ -92,6 +92,10 @@ impl Env {
         self.s.conn().query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
+    fn text(&self, sql: &str) -> Option<String> {
+        self.s.conn().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
     /// The rows of Everything, as a client lists them.
     fn rows(&self, filter: &ThreadFilter) -> Vec<ThreadSummary> {
         self.s.list_everything(None, None, 50, ThreadSort::Received, filter, &[]).unwrap().0
@@ -250,15 +254,79 @@ fn a_merge_keeps_a_title() {
     assert_eq!(e.thread_of(m), ta);
     assert_eq!(e.thread_of(b), ta);
     assert_eq!(e.row(ta).custom_subject.as_deref(), Some(TITLE));
-    // Two titles: the older thread's stays.
-    let c = e.deliver(&alice("w1@a.example", "Troisième"));
-    let tc = e.thread_of(c);
+    // It came with its key and its date.
+    assert_eq!(e.text(&format!("SELECT custom_subject_key FROM thread WHERE id = {ta}")).as_deref(), Some("y1@a.example"));
+}
+
+/// Two titled threads merge: the most recent title wins, with its key, the
+/// same on every Mac whatever the order the mails came in
+/// (`synchronisation-configuration.md`, "Titres de conversation").
+#[test]
+fn a_merge_keeps_the_most_recent_title() {
+    for (older_first, kept) in [(true, "Récent"), (false, "Récent")] {
+        let mut e = env();
+        let a = e.deliver(&alice("x1@a.example", "Premier"));
+        let c = e.deliver(&alice("w1@a.example", "Second"));
+        let (ta, tc) = (e.thread_of(a), e.thread_of(c));
+        e.s.rename_thread(ta, Some("Ancien"), Source::App).unwrap();
+        e.s.rename_thread(tc, Some("Récent"), Source::App).unwrap();
+        // The dates the titles got on their Macs: either thread may hold the
+        // most recent one.
+        let (da, dc) = if older_first { (100, 200) } else { (200, 100) };
+        let (title_a, title_c) = if older_first { ("Ancien", "Récent") } else { ("Récent", "Ancien") };
+        e.s.conn()
+            .execute(&format!("UPDATE thread SET custom_subject = '{title_a}', date_custom_subject_modified = {da} WHERE id = {ta}"), [])
+            .unwrap();
+        e.s.conn()
+            .execute(&format!("UPDATE thread SET custom_subject = '{title_c}', date_custom_subject_modified = {dc} WHERE id = {tc}"), [])
+            .unwrap();
+        let key_of_recent = if older_first { "w1@a.example" } else { "x1@a.example" };
+        let both = "Message-ID: <z1@a.example>\r\nReferences: <x1@a.example> <w1@a.example>\r\n\
+                    From: Alice <alice@a.example>\r\nTo: Me <me@hey.example>\r\nSubject: Re: tout\r\n\r\nLes deux.\r\n";
+        e.deliver(both);
+        assert_eq!(e.thread_of(c), ta);
+        assert_eq!(e.row(ta).custom_subject.as_deref(), Some(kept), "older_first = {older_first}");
+        assert_eq!(e.int(&format!("SELECT date_custom_subject_modified FROM thread WHERE id = {ta}")), 200);
+        assert_eq!(e.text(&format!("SELECT custom_subject_key FROM thread WHERE id = {ta}")).as_deref(), Some(key_of_recent));
+    }
+}
+
+#[test]
+fn a_title_removed_after_the_other_was_given_stays_removed() {
+    let mut e = env();
+    let a = e.deliver(&alice("x1@a.example", "Premier"));
+    let c = e.deliver(&alice("w1@a.example", "Second"));
+    let (ta, tc) = (e.thread_of(a), e.thread_of(c));
+    e.s.rename_thread(ta, Some("Ancien"), Source::App).unwrap();
+    e.s.rename_thread(ta, None, Source::App).unwrap();
     e.s.rename_thread(tc, Some("Autre"), Source::App).unwrap();
-    let again = "Message-ID: <z2@a.example>\r\nReferences: <x1@a.example> <w1@a.example>\r\n\
-                 From: Alice <alice@a.example>\r\nTo: Me <me@hey.example>\r\nSubject: Re: tout\r\n\r\nEncore.\r\n";
-    e.deliver(again);
-    assert_eq!(e.thread_of(c), ta);
-    assert_eq!(e.row(ta).custom_subject.as_deref(), Some(TITLE));
+    e.s.conn().execute(&format!("UPDATE thread SET date_custom_subject_modified = 300 WHERE id = {ta}"), []).unwrap();
+    e.s.conn().execute(&format!("UPDATE thread SET date_custom_subject_modified = 100 WHERE id = {tc}"), []).unwrap();
+    let both = "Message-ID: <z1@a.example>\r\nReferences: <x1@a.example> <w1@a.example>\r\n\
+                From: Alice <alice@a.example>\r\nTo: Me <me@hey.example>\r\nSubject: Re: tout\r\n\r\nLes deux.\r\n";
+    e.deliver(both);
+    assert_eq!(e.row(ta).custom_subject, None, "the removal is more recent");
+}
+
+/// The key that names the title on the other Macs is chosen once.
+#[test]
+fn the_key_of_a_title_is_chosen_once_and_its_date_follows_the_changes() {
+    let (mut e, _, t) = renamed();
+    let key = |e: &Env| e.text(&format!("SELECT custom_subject_key FROM thread WHERE id = {t}"));
+    assert_eq!(key(&e).as_deref(), Some("a1@a.example"));
+    // A mail older than the first one joins the thread: the key stays.
+    let reply = "Message-ID: <a0@a.example>\r\nReferences: <a1@a.example>\r\n\
+                 From: Alice <alice@a.example>\r\nTo: Me <me@hey.example>\r\nSubject: Re: Devis\r\n\r\nAvant.\r\n";
+    let older = e.deliver(reply);
+    e.s.conn().execute(&format!("UPDATE message SET date_received = 1 WHERE id = {older}"), []).unwrap();
+    e.s.rename_thread(t, Some("Second"), Source::App).unwrap();
+    assert_eq!(key(&e).as_deref(), Some("a1@a.example"));
+    // A date set ahead by another Mac's clock: a change made here comes after.
+    e.s.conn().execute(&format!("UPDATE thread SET date_custom_subject_modified = 4000000000 WHERE id = {t}"), []).unwrap();
+    e.s.rename_thread(t, None, Source::App).unwrap();
+    assert_eq!(e.int(&format!("SELECT date_custom_subject_modified FROM thread WHERE id = {t}")), 4_000_000_001);
+    // Removed: a tombstone, the key and the date stay.
+    assert_eq!(key(&e).as_deref(), Some("a1@a.example"));
 }
 
 #[test]

@@ -99,6 +99,11 @@ pub(crate) const PEOPLE_ONLY: &[&str] = &[
     method::PREPARE_DRAFT,
     method::SEND_DRAFT,
     method::CANCEL_SEND,
+    // Whose changes of the shared settings apply on this Mac, and putting
+    // back what one author did: the user's choice (`synchronisation-
+    // configuration.md`, section 8), not a server's or an agent's.
+    method::SET_SYNC_AUTHOR_REFUSED,
+    method::REVERT_SYNC_AUTHOR,
 ];
 
 /// Whether `source` is a person's client.
@@ -231,6 +236,11 @@ mod tests {
             assert!(contract_methods().iter().any(|c| c == m), "{m} is not a method of the contract");
         }
         assert!(human(Source::Cli).is_ok());
+        // Whose changes of the shared settings apply: the user's choice.
+        for m in [method::SET_SYNC_AUTHOR_REFUSED, method::REVERT_SYNC_AUTHOR] {
+            assert_eq!(check(Source::Web, m).unwrap_err().code, error_code::FORBIDDEN, "{m}");
+            assert!(check(Source::App, m).is_ok());
+        }
         assert_eq!(human(Source::Web).unwrap_err().code, error_code::FORBIDDEN);
     }
 
@@ -256,6 +266,10 @@ mod tests {
             method::AI_RUN,
             method::EXPORT_MESSAGE,
             method::PREPARE_DRAFT,
+            method::CONFIG_SYNC_STATUS,
+            method::SET_SYNC_AUTHOR_REFUSED,
+            method::REVERT_SYNC_AUTHOR,
+            method::CONFIG_SYNC_VERIFY,
         ] {
             assert_eq!(check(Source::Mcp, m).unwrap_err().code, error_code::FORBIDDEN, "{m}");
         }

@@ -1,0 +1,17 @@
+# The Rust toolchain of the project, read by rustup (docs/app-bundle.md,
+# "Architectures"): every machine that builds NiceMailer uses the same
+# compiler, and rustup installs it, with the two targets, on the first
+# `cargo` run in the repository.
+#
+# The two targets are the two apps that are distributed: Apple Silicon
+# (aarch64-apple-darwin) and Intel (x86_64-apple-darwin). Building the Intel
+# core, CLI and MCP server on an Apple Silicon Mac needs the standard
+# library of x86_64-apple-darwin, which only rustup installs: the Rust of
+# Homebrew has the native one alone.
+#
+# Raise `channel` in a commit of its own, after `make test`.
+[toolchain]
+channel = "1.99.0"
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+components = ["rustfmt", "clippy"]
+profile = "minimal"

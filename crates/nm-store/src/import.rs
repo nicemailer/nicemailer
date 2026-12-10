@@ -634,8 +634,10 @@ impl Writer {
                     .collect::<std::result::Result<_, _>>()?
             };
             for id in &ids {
+                // Dated 0: an automatic decision loses against any decision
+                // of the user (`synchronisation-configuration.md`, section 5).
                 tx.execute(
-                    "UPDATE address SET screening_target = 'inbox', date_screening_modified = unixepoch(),
+                    "UPDATE address SET screening_target = 'inbox', date_screening_modified = 0,
                             date_modified = unixepoch(), modified_by = 'core'
                       WHERE id = ?1",
                     [id],

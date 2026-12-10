@@ -49,7 +49,7 @@ fn account(key: &str, host: &str) -> String {
 /// Secrets with a password saved for `key` on `host` (user `key@example.com`).
 fn stored(key: &str, host: &str) -> Arc<MemorySecrets> {
     let secrets = MemorySecrets::default();
-    let binding = Binding { host: host.into(), username: format!("{key}@example.com") };
+    let binding = Binding::new(host, format!("{key}@example.com"));
     secrets.set_imap(key, &Credential { binding, secret: SecretString::new("pw") }).unwrap();
     Arc::new(secrets)
 }

@@ -14,8 +14,6 @@
 //! stored before this module, `senders.rs`) and decide whether a
 //! mail is automatic without parsing it again.
 
-use std::collections::HashSet;
-use std::sync::OnceLock;
 
 use nm_core::SenderKind;
 
@@ -421,25 +419,9 @@ pub fn is_role(local: &str) -> bool {
     })
 }
 
-/// The public mail domains (`domaines-publics.md`), from the list kept in
-/// the repository. Built once, at the first use.
-///
-/// Rust note: `OnceLock` holds a value computed at most once, by the first
-/// thread that asks; the others wait for it, then share it.
-fn public_domains() -> &'static HashSet<&'static str> {
-    static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    SET.get_or_init(|| {
-        include_str!("../../../data/public-domains/public-domains.txt")
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .collect()
-    })
-}
-
-pub fn is_public_domain(domain: &str) -> bool {
-    public_domains().contains(domain.trim().to_ascii_lowercase().as_str())
-}
+/// Whether a domain is public (`domaines-publics.md`): the list now lives
+/// in `nm-core`, which the sync format reads too.
+pub use nm_core::public_domains::is_public_domain;
 
 #[cfg(test)]
 mod tests {

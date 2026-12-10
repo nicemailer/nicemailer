@@ -8,7 +8,7 @@ An email client for the Mac that stays instant with hundreds of thousands of ema
 lets into your inbox only the people you chose, and keeps your mail on your Mac.
 
 [![Latest release](https://img.shields.io/github/v/release/nicemailer/nicemailer?label=download)](https://github.com/nicemailer/nicemailer/releases/latest)
-![macOS 14+, Apple Silicon](https://img.shields.io/badge/macOS-14%2B%20·%20Apple%20Silicon-lightgrey)
+![macOS 14+, Apple Silicon and Intel](https://img.shields.io/badge/macOS-14%2B%20·%20Apple%20Silicon%20·%20Intel-lightgrey)
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPLv3-blue)](LICENSE)
 
 [Website](https://nicemailer.org) · [Download](https://github.com/nicemailer/nicemailer/releases/latest) · [Changelog](CHANGELOG.md) · [Documentation](docs/README.md)
@@ -57,7 +57,7 @@ The full tour is on **[nicemailer.org](https://nicemailer.org)**.
 
 ## Install
 
-[Download the latest release](https://github.com/nicemailer/nicemailer/releases/latest) (a signed and notarized disk image), and move NiceMailer to Applications. It needs macOS 14 or later on Apple Silicon, and updates itself.
+[Download the latest release](https://github.com/nicemailer/nicemailer/releases/latest), choosing the disk image of your Mac: `AppleSilicon` or `Intel` (signed and notarized), and move NiceMailer to Applications. It needs macOS 14 or later, and updates itself.
 
 Or with Homebrew: `brew install --cask nicemailer/tap/nicemailer` (from the [nicemailer/homebrew-tap](https://github.com/nicemailer/homebrew-tap) tap).
 
@@ -73,6 +73,7 @@ crates/
   nm-store/    SQLite storage: schema, paginated queries, mutations, raw message files
   nm-engine/   configuration, accounts, secrets, synchronization
   nm-proto/    network: IMAP and SMTP clients, one-click unsubscribe
+  nm-sync/     settings shared between Macs: the message format, the merge, the checks
   nm-ai/       AI assistance: providers and prompts
   nm-api/      the contract: methods, views, events, error codes
   nm-daemon/   nicemailer-core, the JSON-RPC server

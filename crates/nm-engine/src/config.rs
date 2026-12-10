@@ -67,8 +67,8 @@ pub const ACCOUNTS_FILE: &str = "accounts.toml";
 ///
 /// `Serialize` is used only to list the keys that changed between two
 /// versions of the file ([`changed_keys`]); the file itself is never
-/// written from this struct (writing arrives with `set_config`, through
-/// `toml_edit`, to keep the user's comments).
+/// written from this struct (writes go through `config_write` and
+/// `folder_settings` via `toml_edit`, preserving user comments).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Config {
     pub version: i64,
@@ -156,15 +156,40 @@ impl Default for SyncSettings {
     }
 }
 
-/// `[config_sync]` (`synchronisation-configuration.md`).
+/// `[config_sync]` (`synchronisation-configuration.md`, section 12): the
+/// pace of the configuration sync between Macs.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ConfigSyncSettings {
+    /// Seconds between two reads of the folder `nicemailer-sync`. A read
+    /// is one `STATUS` when nothing changed, so it can be more frequent
+    /// than `sync.poll_interval_secs`.
+    pub poll_interval_secs: u64,
+    /// Seconds without a new local change before an update is written: a
+    /// series of decisions (cleaning the Quarantine) makes one message.
     pub push_delay_secs: u64,
+    /// Seconds at most between the first change waiting and the update,
+    /// so that a long series does not hold everything back until its end.
+    pub push_max_delay_secs: u64,
+    /// Updates in the folder beyond which a Mac compacts them into the stock.
+    pub compact_max_updates: u64,
+    /// Age in days of the oldest update beyond which a Mac compacts.
+    pub compact_max_age_days: u64,
 }
 
 impl Default for ConfigSyncSettings {
+    /// The other Macs read every `poll_interval_secs`: a decision reaches
+    /// them about `push_delay_secs + poll_interval_secs / 2` after it was
+    /// taken, two minutes on average with these values. Writing sooner
+    /// would gain almost nothing (`synchronisation-configuration.md`,
+    /// section 7, "Écriture des updates").
     fn default() -> Self {
-        ConfigSyncSettings { push_delay_secs: 5 }
+        ConfigSyncSettings {
+            poll_interval_secs: 120,
+            push_delay_secs: 60,
+            push_max_delay_secs: 300,
+            compact_max_updates: 200,
+            compact_max_age_days: 14,
+        }
     }
 }
 
@@ -200,6 +225,7 @@ impl Default for ImportSettings {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RawSettings {
     /// Root of the raw store; `None` means `<data_dir>/raw.noindex`.
+    #[serde(serialize_with = "serialize_opt_path")]
     pub dir: Option<PathBuf>,
     /// 9: measured on 300 MB of a real mailbox (`nm-store`, `raw.rs`).
     pub zstd_level: u64,
@@ -248,18 +274,19 @@ pub struct UiSettings {
     pub export_directory: String,
 }
 
-/// The default of `ui.export_directory`: Téléchargements.
+/// The default of `ui.export_directory`: Downloads.
 pub const DEFAULT_EXPORT_DIRECTORY: &str = "~/Downloads";
 
 /// Expands a leading `~` (or `~/…`) of `path` to the home directory; any
 /// other path is kept as it is. Used for `ui.export_directory`, written as
 /// `~/Downloads` by default: the home is read at each use, so the setting
-/// follows a moved home.
+/// follows a moved home. Strips extra leading `/` after `~/` so `~//etc`
+/// cannot replace `HOME` via `PathBuf::join`.
 pub fn expand_tilde(path: &str) -> PathBuf {
     if path == "~" {
         home_dir()
     } else if let Some(rest) = path.strip_prefix("~/") {
-        home_dir().join(rest)
+        home_dir().join(rest.trim_start_matches('/'))
     } else {
         PathBuf::from(path)
     }
@@ -534,7 +561,7 @@ impl FolderOrder {
     /// on one of its sides).
     ///
     /// Used by the reader of the file and by the Preferences before they
-    /// write ([`crate::config_write::set_folders`]).
+    /// write ([`crate::folder_settings::apply_config`]).
     pub fn complete(written: &[String], ids: impl Iterator<Item = &'static str>) -> Result<Vec<String>, String> {
         let ids: Vec<&str> = ids.collect();
         let mut out: Vec<String> = Vec::new();
@@ -567,6 +594,19 @@ impl FolderOrder {
 /// the status bar block or the folder column of "Everything" at the usual
 /// text sizes, and it is more likely a mistake than a name.
 pub const FOLDER_NAME_MAX_CHARS: usize = 24;
+
+/// Whether `name` can be the `config_sync_author` of an account, as the
+/// file would accept it once trimmed: the rule of `nm_sync`, for a client
+/// that gives the name (`add_account`, `update_account`).
+pub fn valid_sync_author(name: &str) -> bool {
+    nm_sync::valid_author(name.trim())
+}
+
+/// Longest `config_sync_author`: a name read in a history column, not a
+/// sentence (`synchronisation-configuration.md`, section 8). The sync
+/// format holds the rule (`nm-sync`), so a name this file accepts is one
+/// a message subject accepts too.
+pub const SYNC_AUTHOR_MAX_CHARS: usize = nm_sync::AUTHOR_MAX_CHARS;
 
 /// The French names the created `config.toml` proposes, commented out
 /// (`configuration.md`, "Noms des dossiers"): removing the `# ` of a line
@@ -940,7 +980,7 @@ pub struct AiProviderSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access: Option<AiAccess>,
     /// The CLI binary (access `cli`); `None`: searched (`ia.md`, section 3).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "serialize_opt_path")]
     pub path: Option<PathBuf>,
     /// The server's address (Ollama, OpenAI-compatible).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1005,12 +1045,31 @@ pub fn ai_url_problem(url: &str) -> Option<&'static str> {
     if authority.is_empty() || authority.starts_with(':') {
         return Some("must name a server");
     }
-    if let Some(after_open) = authority.strip_prefix('[') {
+    let port_part = if let Some(after_open) = authority.strip_prefix('[') {
         let Some((v6, tail)) = after_open.split_once(']') else {
             return Some("must name a server");
         };
-        if v6.parse::<std::net::Ipv6Addr>().is_err() || (!tail.is_empty() && !tail.starts_with(':')) {
+        if v6.parse::<std::net::Ipv6Addr>().is_err() {
             return Some("must name a server");
+        }
+        if tail.is_empty() {
+            None
+        } else if let Some(p) = tail.strip_prefix(':') {
+            Some(p)
+        } else {
+            return Some("must name a server");
+        }
+    } else if let Some((host, p)) = authority.split_once(':') {
+        if host.is_empty() || p.contains(':') {
+            return Some("must name a server");
+        }
+        Some(p)
+    } else {
+        None
+    };
+    if let Some(p) = port_part {
+        if p.parse::<u16>().ok().filter(|&n| n >= 1).is_none() {
+            return Some("port must be between 1 and 65535");
         }
     }
     None
@@ -1085,8 +1144,13 @@ pub struct AccountConfig {
     pub display_name: Option<String>,
     pub auth: AuthMethod,
     /// Whether this account carries the synchronized configuration
-    /// (`synchronisation-configuration.md`; not implemented yet).
+    /// (`synchronisation-configuration.md`).
     pub config_sync: bool,
+    /// The name this Mac signs its changes with in the synchronized
+    /// configuration, shown in the other Macs' history
+    /// (`synchronisation-configuration.md`, section 8). Required when
+    /// `config_sync` is true.
+    pub config_sync_author: Option<String>,
     /// Never change anything on this account's server: the mail is
     /// synchronized and screened "dry" (where each mail would go is
     /// journaled, nothing moves), and the commands that change mail are
@@ -1117,7 +1181,12 @@ pub struct InactiveAccountConfig {
     pub email: String,
     pub display_name: Option<String>,
     pub auth: AuthMethod,
+    pub config_sync: bool,
+    pub config_sync_author: Option<String>,
     pub read_only: bool,
+    /// Identities declared on the inactive account: still count as the user's
+    /// own addresses so `remove_own_from_groups` keeps them out of groups.
+    pub identities: Vec<Identity>,
 }
 
 enum ParsedAccount {
@@ -1126,20 +1195,41 @@ enum ParsedAccount {
 }
 
 /// Whether `text` (`accounts.toml`) contains a commented-out
-/// `[accounts.<key>.imap]` section header. Distinguishes an intentionally
-/// deactivated account (IMAP/SMTP commented out) from a hand-edited account
-/// that forgot its `[accounts.<key>.imap]` table.
+/// `[accounts.<key>.imap]` section header scoped under the live
+/// `[accounts.<key>]` table (never matching the commented-out example account
+/// `perso` in `accounts_template()`).
 pub fn has_commented_imap(text: &str, key: &str) -> bool {
-    let header = format!("[accounts.{key}.imap]");
-    text.lines().any(|line| {
+    let target = format!("accounts.{key}.imap");
+    let account_prefix = format!("accounts.{key}");
+    let account_sub = format!("accounts.{key}.");
+    let mut in_live_account = false;
+    for line in text.lines() {
         let t = line.trim_start();
-        let Some(rest) = t.strip_prefix('#') else { return false };
-        let after = rest.trim_start();
-        match after.strip_prefix(&header) {
-            Some(tail) => tail.trim_start().is_empty() || tail.trim_start().starts_with('#'),
-            None => false,
+        if let Some(rest) = t.strip_prefix('#') {
+            if !in_live_account {
+                continue;
+            }
+            let after = rest.trim_start();
+            if let Some(h) = parse_header_name(after)
+                && h == target
+            {
+                return true;
+            }
+        } else if let Some(h) = parse_header_name(t) {
+            in_live_account = h == account_prefix || h.starts_with(&account_sub);
         }
-    })
+    }
+    false
+}
+
+/// Extracts the section name from a TOML header line (`[a.b]` or `[[a.b]]`),
+/// ignoring a trailing `# ...` comment.
+fn parse_header_name(trimmed: &str) -> Option<&str> {
+    if !trimmed.starts_with('[') {
+        return None;
+    }
+    let body = trimmed.split('#').next().unwrap_or("").trim();
+    body.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")).or_else(|| body.strip_prefix('[').and_then(|s| s.strip_suffix(']')))
 }
 
 /// `auth`: how the core proves who it is to the servers.
@@ -1176,7 +1266,17 @@ pub struct ServerConfig {
     /// Extra certificate authority (PEM file) trusted for this server, on
     /// top of the system's: for a self-hosted server, and for the test
     /// servers (`dev/dovecot`). Certificate checks are never disabled.
+    #[serde(serialize_with = "serialize_opt_path")]
     pub ca_file: Option<PathBuf>,
+}
+
+/// Serializes an optional `PathBuf` lossily as UTF-8 so [`flatten`] never
+/// panics if `HOME` or a configured path contains non-UTF-8 bytes.
+fn serialize_opt_path<S: serde::Serializer>(path: &Option<PathBuf>, s: S) -> Result<S::Ok, S::Error> {
+    match path {
+        Some(p) => s.serialize_some(&p.to_string_lossy()),
+        None => s.serialize_none(),
+    }
 }
 
 /// One entry of `[[accounts.<key>.identities]]`.
@@ -1239,10 +1339,10 @@ pub struct Parsed {
 // Reading the file
 // ---------------------------------------------------------------------------
 
-/// Path of `config.toml`: `NICEMAILER_CONFIG` when set, otherwise
-/// `~/.config/nicemailer/config.toml` (`configuration.md`, section 3).
+/// Path of `config.toml`: `NICEMAILER_CONFIG` when set and non-empty,
+/// otherwise `~/.config/nicemailer/config.toml` (`configuration.md`, section 3).
 pub fn default_path() -> PathBuf {
-    if let Some(p) = std::env::var_os("NICEMAILER_CONFIG") {
+    if let Some(p) = std::env::var_os("NICEMAILER_CONFIG").filter(|p| !p.is_empty()) {
         return PathBuf::from(p);
     }
     home().join(".config/nicemailer").join(CONFIG_FILE)
@@ -1431,6 +1531,28 @@ impl<'t> Reader<'t> {
         }
     }
 
+    /// `config_sync_author`: the name in the subject of the sync messages,
+    /// after the second `_` (`synchronisation-configuration.md`, section 4).
+    /// One line, no control character, 64 characters at most; required
+    /// when `config_sync` is on, since every change carries it.
+    fn sync_author(&self, s: &mut Section, config_sync: bool) -> R<Option<String>> {
+        let item = s.table.get("config_sync_author");
+        let Some(name) = self.string(s, "config_sync_author")? else {
+            return if config_sync { Err(self.missing(s, "config_sync_author")) } else { Ok(None) };
+        };
+        if name.chars().any(char::is_control) {
+            return Err(self.problem(item, s.key("config_sync_author"), "must be on one line, without control characters"));
+        }
+        if name.chars().count() > SYNC_AUTHOR_MAX_CHARS {
+            return Err(self.problem(
+                item,
+                s.key("config_sync_author"),
+                format!("must be at most {SYNC_AUTHOR_MAX_CHARS} characters"),
+            ));
+        }
+        Ok(Some(name))
+    }
+
     /// A string, trimmed; an empty one is refused (a key set to `""` is
     /// more likely a mistake than a wish for "nothing", which is said by
     /// leaving the key out).
@@ -1480,6 +1602,9 @@ impl<'t> Reader<'t> {
         let item = s.table.get(key);
         let Some(v) = self.string(s, key)? else { return Ok(None) };
         let path = match v.strip_prefix("~/") {
+            Some(rest) if rest.starts_with('/') => {
+                return Err(self.problem(item, s.key(key), "expected a path relative to ~/ (no extra leading /)"));
+            }
             Some(rest) => home().join(rest),
             None => PathBuf::from(&v),
         };
@@ -1495,7 +1620,12 @@ impl<'t> Reader<'t> {
         let item = s.table.get(key);
         let Some(v) = self.string(s, key)? else { return Ok(None) };
         match v.split_once('@') {
-            Some((local, domain)) if !local.is_empty() && !domain.is_empty() && !v.contains(char::is_whitespace) => {
+            Some((local, domain))
+                if !local.is_empty()
+                    && !domain.is_empty()
+                    && !v.contains(char::is_whitespace)
+                    && !v.contains(char::is_control) =>
+            {
                 Ok(Some(v.to_lowercase()))
             }
             _ => Err(self.problem(item, s.key(key), format!("not an email address: {v}"))),
@@ -1705,9 +1835,22 @@ impl<'t> Reader<'t> {
         let config_sync = match self.table(&mut s, "config_sync")? {
             None => d.config_sync,
             Some(mut t) => {
+                let dc = &d.config_sync;
+                let max_item = t.table.get("push_max_delay_secs");
                 let c = ConfigSyncSettings {
-                    push_delay_secs: self.int(&mut t, "push_delay_secs", d.config_sync.push_delay_secs, 0..=3_600)?,
+                    poll_interval_secs: self.int(&mut t, "poll_interval_secs", dc.poll_interval_secs, 30..=86_400)?,
+                    push_delay_secs: self.int(&mut t, "push_delay_secs", dc.push_delay_secs, 0..=3_600)?,
+                    push_max_delay_secs: self.int(&mut t, "push_max_delay_secs", dc.push_max_delay_secs, 0..=86_400)?,
+                    compact_max_updates: self.int(&mut t, "compact_max_updates", dc.compact_max_updates, 10..=100_000)?,
+                    compact_max_age_days: self.int(&mut t, "compact_max_age_days", dc.compact_max_age_days, 1..=3_650)?,
                 };
+                if c.push_delay_secs > c.push_max_delay_secs {
+                    return Err(self.problem(
+                        max_item,
+                        t.key("push_max_delay_secs"),
+                        format!("must be at least push_delay_secs ({})", c.push_delay_secs),
+                    ));
+                }
                 self.finish(t);
                 c
             }
@@ -2007,7 +2150,7 @@ impl<'t> Reader<'t> {
                     return Err(self.problem(
                         item,
                         all.key(key),
-                        "an account key is made of letters, digits, - _ . (64 at most)",
+                        "an account key is made of letters, digits, - and _ (64 at most)",
                     ));
                 }
                 let Some(table) = item.and_then(|i| i.as_table_like()) else {
@@ -2063,6 +2206,7 @@ impl<'t> Reader<'t> {
             _ => AuthMethod::Password,
         };
         let config_sync = self.bool(&mut s, "config_sync", false)?;
+        let config_sync_author = self.sync_author(&mut s, config_sync)?;
         let read_only = self.bool(&mut s, "read_only", false)?;
         let authserv_id = self.string(&mut s, "authserv_id")?;
         let imap = match self.table(&mut s, "imap")? {
@@ -2095,6 +2239,7 @@ impl<'t> Reader<'t> {
                 display_name,
                 auth,
                 config_sync,
+                config_sync_author,
                 read_only,
                 authserv_id,
                 imap,
@@ -2104,14 +2249,22 @@ impl<'t> Reader<'t> {
                 sync,
                 import,
             })),
-            None => Ok(ParsedAccount::Inactive(InactiveAccountConfig { email, display_name, auth, read_only })),
+            None => Ok(ParsedAccount::Inactive(InactiveAccountConfig {
+                email,
+                display_name,
+                auth,
+                config_sync,
+                config_sync_author,
+                read_only,
+                identities,
+            })),
         }
     }
 
     fn server(&mut self, mut s: Section, email: &str, protocol: Protocol) -> R<ServerConfig> {
         let host_item = s.table.get("host");
         let host = self.string(&mut s, "host")?.ok_or_else(|| self.missing(&s, "host"))?.to_lowercase();
-        if host.contains(char::is_whitespace) || host.contains('/') || host.contains("://") {
+        if host.contains(char::is_whitespace) || host.contains(char::is_control) || host.contains('/') || host.contains("://") {
             return Err(self.problem(host_item, s.key("host"), "expected a host name, e.g. imap.example.com"));
         }
         let security_item = s.table.get("security");
@@ -2128,7 +2281,11 @@ impl<'t> Reader<'t> {
             ));
         }
         let port = self.int(&mut s, "port", protocol.default_port(security) as u64, 1..=65_535)? as u16;
+        let user_item = s.table.get("username");
         let username = self.string(&mut s, "username")?.unwrap_or_else(|| email.to_string());
+        if username.contains(char::is_control) {
+            return Err(self.problem(user_item, s.key("username"), "username must not contain control characters"));
+        }
         let ca_file = self.path(&mut s, "ca_file")?;
         // No secret in the file (`configuration.md`, section 2): a password
         // here is refused rather than ignored, so it does not stay, in clear
@@ -2205,10 +2362,11 @@ impl Protocol {
     }
 }
 
-/// Same rule as the names of archive accounts (`nm-store`, `import.rs`):
-/// keys end up in file names and Keychain entries.
+/// Same rule as `config_write::check_key`: letters, digits, `-` and `_`, up to
+/// 64 characters. Dots are forbidden so keys cannot collide with dotted TOML
+/// table headers (`[accounts.a.b]`), prefix checks, or relative paths.
 pub fn valid_account_key(key: &str) -> bool {
-    !key.is_empty() && key.len() <= 64 && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    !key.is_empty() && key.len() <= 64 && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
 /// A host that is this Mac: the only one allowed without encryption.
@@ -2386,16 +2544,18 @@ version = {FORMAT_VERSION}
 # # below.
 # email = "me@example.com"
 # display_name = "My Name"
-# auth = "password"            # or "oauth2" (not supported yet)
+# auth = "password"            # or "oauth2" (Microsoft 365 / Outlook.com)
 # # Share the decisions of this mailbox with the other Macs (or the other
 # # people) using it, through the mailbox itself: the screening of
-# # addresses and domains, the roles of the folders, the tags and the
-# # groups are written to a folder "nicemailer-sync" on its server, and
-# # read back by the others. Off by default: anyone who can open the
-# # mailbox, its administrator included, can read that folder. Neither
+# # addresses and domains, the roles of the folders, the tags, the groups
+# # and conversation titles are written to a folder "nicemailer-sync" on its
+# # server, and read back by the others. Off by default: anyone who can open
+# # the mailbox, its administrator included, can read that folder. Neither
 # # the passwords nor these two files are ever shared that way.
-# # Not implemented yet: true is accepted and does nothing.
 # config_sync = false
+# # The name the other Macs see on the changes of this one, in their
+# # history; required when config_sync is true.
+# config_sync_author = "bob"
 # read_only = false              # true: never change anything on the server
 # authserv_id = "mx.example.com"   # only to replace the detected one
 # save_sent = "auto"           # copy sent mail to Sent: auto (not on Gmail
@@ -2466,8 +2626,17 @@ poll_interval_secs = {poll_interval_secs}
 max_connections = {max_connections}
 
 [config_sync]
-# Seconds of grouping before writing the synchronized configuration.
+# The configuration sync between Macs, for the accounts where config_sync
+# is on. Seconds between two reads of the folder nicemailer-sync.
+poll_interval_secs = {config_sync_poll_interval_secs}
+# A change made here is written after push_delay_secs without a new one,
+# and at most push_max_delay_secs after the first one waiting.
 push_delay_secs = {push_delay_secs}
+push_max_delay_secs = {push_max_delay_secs}
+# The small update messages are merged into one when there are more than
+# compact_max_updates of them, or when the oldest is compact_max_age_days old.
+compact_max_updates = {compact_max_updates}
+compact_max_age_days = {compact_max_age_days}
 
 [events]
 # Events kept in memory, replayed to a client that reconnects.
@@ -2667,7 +2836,11 @@ in_banned = {unsubscribe_in_banned}
         update_timeout_secs = d.core.update_timeout_secs,
         poll_interval_secs = d.sync.poll_interval_secs,
         max_connections = d.sync.max_connections,
+        config_sync_poll_interval_secs = d.config_sync.poll_interval_secs,
         push_delay_secs = d.config_sync.push_delay_secs,
+        push_max_delay_secs = d.config_sync.push_max_delay_secs,
+        compact_max_updates = d.config_sync.compact_max_updates,
+        compact_max_age_days = d.config_sync.compact_max_age_days,
         replay_buffer = d.events.replay_buffer,
         client_queue = d.events.client_queue,
         threshold_total = d.import.threshold_total,

@@ -314,6 +314,9 @@ fn a_mail_found_in_sent_accepts_its_recipients_and_files_its_conversation() {
     assert_eq!(carol, "newsletter", "an existing decision is kept");
     assert_eq!(count(&e.s, &format!("SELECT count(*) FROM address WHERE addr = '{ME}' AND screening_target IS NOT NULL")), 0, "not oneself");
     assert_eq!(count(&e.s, "SELECT count(*) FROM audit_log WHERE action = 'screening' AND json_extract(detail, '$.reason') = 'sent_to'"), 1);
+    // Automatic, so dated 0: a decision of the user always wins over it
+    // (`synchronisation-configuration.md`, section 5).
+    assert_eq!(count(&e.s, "SELECT date_screening_modified FROM address WHERE addr = 'bob@b.example'"), 0);
     assert_eq!(e.role_of(bobs), "inbox", "Bob's mail leaves the Quarantine");
 
     // A reply sent elsewhere files its conversation as preselected: from

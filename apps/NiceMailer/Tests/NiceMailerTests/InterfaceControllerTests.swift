@@ -747,6 +747,18 @@ struct InterfaceControllerTests {
 
     // MARK: Private title (`ui.md`, "Titre privé d'une conversation")
 
+    @Test func thePanelSaysTheTitleIsSeenByTheOthersWhoShareTheMailbox() throws {
+        let t = model.threads[0]
+        #expect(!controller.retitleSeenElsewhere(t.id))
+        let account = try #require(model.accountId(ofFolder: t.folderId))
+        // Another Mac shares the settings of its account: it sees the title.
+        model.configSyncAccounts = [ConfigSyncTests.status(accountId: account, authors: [("alice", false)])]
+        #expect(controller.retitleSeenElsewhere(t.id))
+        // Shared by this Mac alone: nobody else sees it.
+        model.configSyncAccounts = [ConfigSyncTests.status(accountId: account, authors: [])]
+        #expect(!controller.retitleSeenElsewhere(t.id))
+    }
+
     @Test func ctrlRGivesTheConversationAPrivateTitle() async {
         let id = model.threads[0].id
         let subject = model.threads[0].subject
@@ -1605,7 +1617,7 @@ struct InterfaceControllerTests {
     /// block but the first.
     @Test func theDisplayMenuIsInFourBlocks() {
         let rows = controller.menuEntries(.view)
-        #expect(rows.map(\.key) == ["h", "i", "1", "2", "3", "t", "l", "r", "c", "m"])
+        #expect(rows.map(\.key) == ["h", "i", "1", "2", "3", "t", "l", "r", "?", "c", "m"])
         #expect(rows.filter(\.gapBefore).map(\.key) == ["1", "t", "c"])
     }
 

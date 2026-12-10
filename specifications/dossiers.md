@@ -306,7 +306,7 @@ Le détail (verdicts, confiance au premier usage, politique par adresse, interfa
 
 Le screening n'a lieu que si NiceMailer tourne sur au moins un Mac : Mac éteint, les mails restent dans l'Inbox du serveur et sont triés au prochain démarrage. Les règles Sieve côté serveur sont écartées.
 
-Quand plusieurs Mac traitent la même boîte (un utilisateur au bureau et à la maison, ou une boîte partagée comme support@), ils partagent les décisions de screening et la configuration de la boîte par un message déposé dans un dossier `nicemailer-sync` du serveur. Cette synchronisation s'active par compte ; la dernière modification l'emporte. Une boîte ne reçoit que les décisions sur des adresses qu'elle a déjà vues. Le détail est dans `synchronisation-configuration.md`.
+Quand plusieurs Mac traitent la même boîte (un utilisateur au bureau et à la maison, ou une boîte partagée comme support@), ils partagent les décisions de screening et la configuration de la boîte par de petits messages déposés dans un dossier `nicemailer-sync` du serveur. Cette synchronisation s'active par compte, d'office si la boîte est déjà synchronisée quand on l'ajoute ; la dernière modification l'emporte, mais une décision de l'utilisateur l'emporte toujours sur une décision automatique du noyau, qui n'est pas partagée. Chaque Mac signe ses modifications d'un nom d'auteur. Une boîte ne reçoit que les décisions sur des adresses qu'elle a déjà vues. Le détail est dans `synchronisation-configuration.md`.
 
 ### Tags
 

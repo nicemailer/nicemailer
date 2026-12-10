@@ -15,6 +15,7 @@ nm-api = { path = "crates/nm-api" }
 nm-proto = { path = "crates/nm-proto" }
 nm-engine = { path = "crates/nm-engine" }
 nm-signing = { path = "crates/nm-signing" }
+nm-sync = { path = "crates/nm-sync" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.37", features = ["bundled", "trace"] }
@@ -40,6 +41,16 @@ pdf-extract = "0.12"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # Text attachments in a legacy charset (Windows-1252), UTF-16 with a BOM.
 encoding_rs = "0.8"
+# Keys of the configuration sync (`nm-sync`): internationalized domains
+# written in Unicode, NFC, never in punycode. Both are already built for
+# the HTTP and DNS clients. unicode-normalization also folds the displayed
+# names of themes, for the names of their files and to tell two names
+# apart (`nm-engine`, `theme/edit.rs`).
+idna = "1"
+unicode-normalization = "0.1"
+# Property tests of the sync merge (`nm-sync`): commutative, associative,
+# idempotent on random documents. A test dependency only.
+proptest = "1"
 zstd = "0.14"
 tempfile = "3"
 libc = "0.2"
@@ -49,14 +60,12 @@ ureq = "3"
 # config.toml: parsed with the position of every key, for errors with a
 # line number; later edited in place, keeping comments (`configuration.md`).
 toml_edit = "0.25"
-# Displayed names of themes without accents, for the names of their files
-# and to tell two names apart (`nm-engine`, `theme/edit.rs`).
-unicode-normalization = "0.1"
 # Watches config.toml (FSEvents on macOS) to apply it without a restart.
 notify = "8"
 # The macOS Keychain, where the core keeps the passwords of the accounts
 # (`nm-engine`, `keychain.rs`), and the Core Foundation types it takes.
 security-framework = "3"
+security-framework-sys = "2"
 core-foundation = "0.10"
 # IMAP client of nm-proto (`nm-proto/src/imap/`). imap-codec parses the
 # server's responses; it is an alpha, pinned to the exact version tried in

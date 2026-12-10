@@ -1,6 +1,6 @@
 [package]
 name = "nm-engine"
-description = "Mail engine of the core: configuration, accounts, secrets, IMAP probe, and (later) the synchronization"
+description = "Mail engine of the core: configuration, accounts, secrets, IMAP probe, and synchronization"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,7 @@ nm-core.workspace = true
 nm-api.workspace = true
 nm-store.workspace = true
 nm-proto.workspace = true
+nm-sync.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -25,9 +26,8 @@ notify.workspace = true
 # tests (`oauth2.rs`).
 ureq.workspace = true
 security-framework.workspace = true
+security-framework-sys.workspace = true
 core-foundation.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-toml_edit.workspace = true
-rand.workspace = true

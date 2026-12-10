@@ -7,10 +7,14 @@
 //!
 //! `add_account`, in this order, so that the worker that `accounts.toml`
 //! starts finds everything ready:
-//! 1. log in; list the folders; create those the roles need;
+//! 1. log in; list the folders; in a mailbox whose settings other Macs
+//!    share already (folder `nicemailer-sync`), read them first: their
+//!    roles choose the folders (`synchronisation-configuration.md`,
+//!    section 7, "Ajout d'un compte"); create those the roles need;
 //! 2. read the boundary of the screening and the recipients of Sent;
-//! 3. database: the account, the roles, the boundary, the correspondents'
-//!    decisions, the server-side archiving queued;
+//! 3. database: the account, the roles, the shared settings applied, the
+//!    boundary, the correspondents' decisions (never over a decision
+//!    received), the server-side archiving queued;
 //! 4. the password in the Keychain, bound to this server;
 //! 5. `accounts.toml`, read again and written atomically; then applied at
 //!    once (the worker starts, sends the archiving, then synchronizes).
@@ -241,6 +245,18 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
     if p.read_only && (p.archive_read_before.is_some() || p.archive_unread_before.is_some()) {
         return Err(refused(reason::READ_ONLY_ARCHIVES_NOTHING));
     }
+    if p.read_only && p.config_sync {
+        return Err(refused(reason::CONFIG_SYNC_READ_ONLY));
+    }
+    let author = p.config_sync_author.as_deref().map(str::trim).filter(|a| !a.is_empty()).map(String::from);
+    if let Some(a) = &author
+        && !nm_engine::config::valid_sync_author(a)
+    {
+        return Err(refused(reason::CONFIG_SYNC_AUTHOR_INVALID.with("author", a.as_str())));
+    }
+    if p.config_sync && author.is_none() {
+        return Err(refused(reason::CONFIG_SYNC_AUTHOR_MISSING));
+    }
     let spec = setup::spec_of(&p.imap).map_err(invalid)?;
     let user = setup::username_of(&p.imap, &p.email);
     let own = own(&p.email, &[]);
@@ -261,7 +277,7 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
         (Some(pw), _) if pw.is_empty() => return Err(refused(reason::SMTP_PASSWORD_EMPTY)),
         (Some(_), None) => return Err(refused(reason::SMTP_PASSWORD_WITHOUT_SERVER)),
         (Some(pw), Some(s)) => Some(Credential {
-            binding: Binding { host: s.host.clone(), username: s.username.clone() },
+            binding: Binding::with_ca_file(&s.host, &s.username, s.ca_file.as_deref().map(std::path::Path::new)),
             secret: nm_engine::config::SecretString::new(pw.clone()),
         }),
     };
@@ -277,7 +293,32 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
     }
     let namespace = s.namespace().await.ok().and_then(|n| n.personal.into_iter().next());
     let entries = s.list().await.map_err(server)?;
-    let mut roles = roles_for(&p.roles, &entries, namespace.as_ref());
+    // Settings other Macs share already: read before anything is created,
+    // so that their roles choose the folders. A read-only account never
+    // shares (it would write to the server).
+    let prefix = namespace.as_ref().map(|n| n.prefix.clone()).unwrap_or_default();
+    let shared_path = if p.read_only {
+        None
+    } else {
+        let selectable = entries.iter().filter(|e| e.selectable()).map(|e| e.name.name.as_str());
+        nm_engine::sync::config_sync::find_folder(selectable, &prefix)
+    };
+    if shared_path.is_some() && author.is_none() {
+        s.logout().await;
+        return Err(refused(reason::CONFIG_SYNC_AUTHOR_MISSING));
+    }
+    let received = match &shared_path {
+        Some(path) => Some(nm_engine::sync::config_sync::read_folder(&mut s, path, &p.key).await.map_err(server)?),
+        None => None,
+    };
+    let sharing = author.is_some() && (p.config_sync || received.is_some());
+    // The user's choices win over the roles received, which win over the
+    // proposals: the screen showed the received ones as its defaults.
+    let received_roles = received.as_ref().map(|r| r.roles()).unwrap_or_default();
+    let shown = roles_for(&received_roles, &entries, namespace.as_ref());
+    let mut chosen = received_roles;
+    chosen.extend(p.roles.clone());
+    let mut roles = roles_for(&chosen, &entries, namespace.as_ref());
     let created = if p.read_only {
         // Nothing created: the roles without folder stay unassigned.
         let existing: BTreeSet<String> = entries.iter().map(|e| e.name.name.clone()).collect();
@@ -287,10 +328,9 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
         let paths: Vec<String> = roles.values().cloned().collect();
         setup::create_folders(&mut s, &paths).await.map_err(server)?
     };
-    let boundary = match p.uidnext {
-        Some(u) => u,
-        None => s.status(&nm_proto::imap::MailboxName::inbox()).await.map_err(server)?.uid_next.unwrap_or(1),
-    };
+    let inbox_status = s.status(&nm_proto::imap::MailboxName::inbox()).await.map_err(server)?;
+    let boundary = p.uidnext.unwrap_or_else(|| inbox_status.uid_next.unwrap_or(1));
+    let inbox_uidvalidity = inbox_status.uid_validity;
     let recipients = if p.correspondents && let Some(sent) = roles.get(&FolderRole::Sent) {
         setup::sent_recipients(&mut s, sent, &own).await.map_err(server)?
     } else {
@@ -301,18 +341,24 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
     // 3: the database.
     let delimiter: BTreeMap<String, Option<String>> = entries.iter().map(|e| (e.name.name.clone(), e.delimiter.map(String::from))).collect();
     let default_delim = entries.iter().find_map(|e| e.delimiter).map(String::from);
-    let assignments: Vec<RoleAssignment> = roles
+    // The app sends every role, changed or not. A role left as the screen
+    // showed it (the one received, or the proposal) is the core's choice,
+    // dated 0: it is not published, and a role received wins over it. A
+    // role the user changed is theirs, and published
+    // (`synchronisation-configuration.md`, section 5, "Dates").
+    let (kept, changed): (Vec<RoleAssignment>, Vec<RoleAssignment>) = roles
         .iter()
         .map(|(role, path)| RoleAssignment {
             path: path.clone(),
             delimiter: delimiter.get(path).cloned().unwrap_or_else(|| default_delim.clone()),
             role: Some(*role),
         })
-        .collect();
+        .partition(|a| a.role.and_then(|r| shown.get(&r)) == Some(&a.path));
     let archive_to = roles.get(&FolderRole::Archive).cloned().unwrap_or_default();
     let archive = (p.archive_read_before.is_some() || p.archive_unread_before.is_some()).then(|| ArchiveCriteria {
         from_path: "INBOX".into(),
         to_path: archive_to,
+        from_uidvalidity: inbox_uidvalidity,
         boundary,
         read_before: p.archive_read_before.clone(),
         unread_before: p.archive_unread_before.clone(),
@@ -321,9 +367,29 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
     let key = p.key.clone();
     let own2 = own.clone();
     let mark_correspondents = p.correspondents;
-    let (account_id, correspondents) = with_store(core, move |st| {
+    let config_delimiter = shared_path.as_ref().and_then(|p| delimiter.get(p).cloned()).flatten();
+    let shared = received.zip(shared_path.clone()).zip(author.clone());
+    let (account_id, correspondents, shared_applied) = with_store(core, move |st| {
         let id = st.prepare_imap_account(&key, source)?;
-        st.set_folder_roles(id, &assignments, source)?;
+        st.set_folder_roles(id, &kept, Source::Core)?;
+        // Apply the shared settings **before** the user's explicit role
+        // overrides (`changed`), so a user override gets `max(now, remote + 1)`
+        // and wins even if a peer's clock is slightly ahead. Also before the
+        // correspondents and the first screening: a sender another Mac decided
+        // is never put in the Quarantine here, nor accepted automatically over
+        // that decision. The read is recorded, so that the worker does not
+        // read the same messages again, nor write a first stock.
+        let mut applied = 0;
+        if let Some(((r, path), author)) = &shared {
+            st.config_sync_enable(id)?;
+            st.config_sync_folder(id, path, config_delimiter.as_deref())?;
+            applied = st.apply_config_sync(id, &r.document, author)?.applied as u64;
+            st.config_sync_save_read(id, r.uidvalidity, &r.uids, &r.status)?;
+            if r.newer_format {
+                st.config_sync_set_problem(id, Some("format_newer"))?;
+            }
+        }
+        st.set_folder_roles(id, &changed, source)?;
         let inbox: i64 = st.conn().query_row("SELECT id FROM folder WHERE account_id = ?1 AND role = 'inbox'", [id], |r| r.get(0))?;
         st.set_screening_start(inbox, boundary)?;
         let n = st.add_correspondents(&recipients, &own2)?;
@@ -333,7 +399,7 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
         if let Some(c) = &archive {
             st.queue_initial_archive(id, c, source)?;
         }
-        Ok((id, n))
+        Ok((id, n, applied))
     })
     .await?;
 
@@ -344,8 +410,14 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
     let key = p.key.clone();
     let secrets2 = secrets.clone();
     let oauth2 = core.oauth.clone();
-    let (flow, email2, host2, user2, password2) =
-        (p.oauth.as_ref().map(|o| o.flow.clone()), p.email.clone(), p.imap.host.clone(), user.clone(), p.password.clone());
+    let (flow, email2, host2, user2, ca2, password2) = (
+        p.oauth.as_ref().map(|o| o.flow.clone()),
+        p.email.clone(),
+        p.imap.host.clone(),
+        user.clone(),
+        p.imap.ca_file.clone(),
+        p.password.clone(),
+    );
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         match &flow {
             Some(flow) => {
@@ -353,7 +425,7 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
             }
             None => {
                 let credential = Credential {
-                    binding: Binding { host: host2, username: user2 },
+                    binding: Binding::with_ca_file(&host2, &user2, ca2.as_deref().map(std::path::Path::new)),
                     secret: nm_engine::config::SecretString::new(password2),
                 };
                 secrets2.set_imap(&key, &credential)?;
@@ -381,6 +453,7 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
         read_only: p.read_only,
         auth: p.oauth.as_ref().map(|_| "oauth2".to_string()),
         smtp,
+        config_sync_author: author.clone().filter(|_| sharing),
     };
     write_file(core, move |t| config_write::add_account(t, &new), &config_path).await?;
     Ok(AddAccountResult {
@@ -389,6 +462,8 @@ pub async fn add_account(core: &Arc<Core>, p: AddAccountParams, source: Source) 
         roles: roles.into_iter().collect(),
         correspondents,
         archive_queued: p.archive_read_before.is_some() || p.archive_unread_before.is_some(),
+        config_sync: sharing,
+        shared_applied,
     })
 }
 
@@ -533,10 +608,9 @@ pub async fn activate_account(core: &Arc<Core>, p: ActivateAccountParams, source
     let roles = roles_for(&p.roles, &entries, namespace.as_ref());
     let paths: Vec<String> = roles.values().cloned().collect();
     let created = setup::create_folders(&mut s, &paths).await.map_err(server)?;
-    let boundary = match p.uidnext {
-        Some(u) => u,
-        None => s.status(&nm_proto::imap::MailboxName::inbox()).await.map_err(server)?.uid_next.unwrap_or(1),
-    };
+    let inbox_status = s.status(&nm_proto::imap::MailboxName::inbox()).await.map_err(server)?;
+    let boundary = p.uidnext.unwrap_or_else(|| inbox_status.uid_next.unwrap_or(1));
+    let inbox_uidvalidity = inbox_status.uid_validity;
     let recipients = match (p.correspondents, roles.get(&FolderRole::Sent)) {
         (true, Some(sent)) => setup::sent_recipients(&mut s, sent, &own).await.map_err(server)?,
         _ => Vec::new(),
@@ -557,6 +631,7 @@ pub async fn activate_account(core: &Arc<Core>, p: ActivateAccountParams, source
     let archive = (p.archive_read_before.is_some() || p.archive_unread_before.is_some()).then(|| ArchiveCriteria {
         from_path: "INBOX".into(),
         to_path: roles.get(&FolderRole::Archive).cloned().unwrap_or_default(),
+        from_uidvalidity: inbox_uidvalidity,
         boundary,
         read_before: p.archive_read_before.clone(),
         unread_before: p.archive_unread_before.clone(),
@@ -741,7 +816,7 @@ pub async fn rename_account(core: &Arc<Core>, p: RenameAccountParams, source: So
         (engine.accounts_path(), engine.secrets())
     };
     if let Some(syncer) = core.syncer.get() {
-        syncer.stop_and_join(&p.from, Duration::from_secs(5));
+        syncer.stop_and_join_async(&p.from, Duration::from_secs(5)).await;
     }
     let (from, to) = (p.from.clone(), p.to.clone());
     with_store(core, move |st| st.rename_account(&from, &to, source)).await?;
@@ -749,6 +824,9 @@ pub async fn rename_account(core: &Arc<Core>, p: RenameAccountParams, source: So
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         if let Some(c) = secrets.imap(&from)? {
             secrets.set_imap(&to, &c)?;
+            secrets.remove_imap(&from)?;
+        } else if let Some(c) = secrets.oauth(&from)? {
+            secrets.set_oauth(&to, &c)?;
             secrets.remove_imap(&from)?;
         }
         // The SMTP password saved apart follows the account too.
@@ -761,6 +839,7 @@ pub async fn rename_account(core: &Arc<Core>, p: RenameAccountParams, source: So
     .await
     .map_err(|e| RpcError::internal(e))?
     .map_err(|e| RpcError::new(error_code::SECRETS, reason::KEYCHAIN.with("system_text", e)))?;
+    core.oauth.rename_account(&p.from, &p.to);
     let (from, to) = (p.from.clone(), p.to.clone());
     write_file(core, move |t| config_write::rename_account(t, &from, &to), &path).await
 }
@@ -775,11 +854,13 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
     if let Some(ref to) = rename_to {
         config_write::check_key(to).map_err(invalid)?;
     }
-    let (path, secrets, was_active) = {
+    let (path, secrets, was_active, sync_author, sharing_now, write_sync) = {
         let engine = core.engine.lock().unwrap();
         let cfg = engine.config();
         let active_now = cfg.accounts.contains_key(&p.account);
-        if !active_now && !cfg.inactive_accounts.contains_key(&p.account) {
+        let account = cfg.accounts.get(&p.account);
+        let inactive = cfg.inactive_accounts.get(&p.account);
+        if !active_now && inactive.is_none() {
             return Err(RpcError::new(error_code::NOT_FOUND, reason::ACCOUNT_UNKNOWN.with("account", p.account.as_str())));
         }
         if let Some(ref to) = rename_to
@@ -787,20 +868,80 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
         {
             return Err(refused(reason::ACCOUNT_EXISTS.with("account", to.as_str())));
         }
-        (engine.accounts_path(), engine.secrets(), active_now)
+        let read_only = account.is_some_and(|a| a.read_only) || inactive.is_some_and(|a| a.read_only);
+        let existing_author = account
+            .and_then(|a| a.config_sync_author.clone())
+            .or_else(|| inactive.and_then(|a| a.config_sync_author.clone()));
+        let sharing_now = account.is_some_and(|a| a.config_sync) || inactive.is_some_and(|a| a.config_sync);
+        // Sharing the settings (`synchronisation-configuration.md`, section
+        // 7, "Activation"): the worker, restarted by the file, does the rest.
+        let given = match p.config_sync_author.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(refused(reason::CONFIG_SYNC_AUTHOR_INVALID.with("author", raw)));
+                }
+                if !nm_engine::config::valid_sync_author(trimmed) {
+                    return Err(refused(reason::CONFIG_SYNC_AUTHOR_INVALID.with("author", trimmed)));
+                }
+                Some(trimmed.to_string())
+            }
+            None => None,
+        };
+        let author = given.clone().or(existing_author);
+        if p.config_sync == Some(true) {
+            if read_only {
+                return Err(refused(reason::CONFIG_SYNC_READ_ONLY));
+            }
+            match &author {
+                None => return Err(refused(reason::CONFIG_SYNC_AUTHOR_MISSING)),
+                Some(a) if !nm_engine::config::valid_sync_author(a) => {
+                    return Err(refused(reason::CONFIG_SYNC_AUTHOR_INVALID.with("author", a.as_str())));
+                }
+                Some(_) => {}
+            }
+        }
+        let write_sync = match p.config_sync {
+            Some(on) => Some(on),
+            // Updating `config_sync_author` alone on an already-sharing account.
+            None if given.is_some() && sharing_now => Some(true),
+            None => None,
+        };
+        (engine.accounts_path(), engine.secrets(), active_now, author, sharing_now, write_sync)
     };
 
     // Validate the file edit before touching the database or Keychain so a
     // failure (for example activating an account with no commented IMAP
     // section) leaves nothing half-changed.
     let current_text = std::fs::read_to_string(&path).unwrap_or_default();
-    config_write::update_account(&current_text, &p.account, p.display_name.as_deref(), rename_to.as_deref(), p.active).map_err(invalid)?;
+    let final_key = rename_to.clone().unwrap_or_else(|| p.account.clone());
+    let edit = move |t: &str, key: &str, display_name: Option<&str>, new_key: Option<&str>, active: Option<bool>| -> Result<String, String> {
+        let t = config_write::update_account(t, key, display_name, new_key, active)?;
+        match write_sync {
+            Some(on) => config_write::set_config_sync(&t, &final_key, if on { sync_author.as_deref() } else { None }),
+            None => Ok(t),
+        }
+    };
+    edit(&current_text, &p.account, p.display_name.as_deref(), rename_to.as_deref(), p.active).map_err(invalid)?;
 
     let final_active = p.active.unwrap_or(was_active);
     if (rename_to.is_some() || (was_active && !final_active))
         && let Some(syncer) = core.syncer.get()
     {
-        syncer.stop_and_join(&p.account, Duration::from_secs(5));
+        syncer.stop_and_join_async(&p.account, Duration::from_secs(5)).await;
+    }
+    if was_active && !final_active {
+        // A deactivated account has no worker to run `ConfigSync::start` and
+        // clean up `config_sync_state`: disable it here so triggers stop
+        // filling `config_sync_outbox` for it.
+        let key_now = p.account.clone();
+        with_store(core, move |st| {
+            if let Some(row) = st.list_account_rows()?.into_iter().find(|r| r.config_key == key_now) {
+                st.config_sync_disable(row.id)?;
+            }
+            Ok(())
+        })
+        .await?;
     }
     if let Some(ref to) = rename_to {
         let (from, to2) = (p.account.clone(), to.clone());
@@ -809,6 +950,9 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
         tokio::task::spawn_blocking(move || -> Result<(), String> {
             if let Some(c) = secrets.imap(&from)? {
                 secrets.set_imap(&to2, &c)?;
+                secrets.remove_imap(&from)?;
+            } else if let Some(c) = secrets.oauth(&from)? {
+                secrets.set_oauth(&to2, &c)?;
                 secrets.remove_imap(&from)?;
             }
             if let Some(c) = secrets.smtp(&from)? {
@@ -820,11 +964,16 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
         .await
         .map_err(|e| RpcError::internal(e))?
         .map_err(|e| RpcError::new(error_code::SECRETS, reason::KEYCHAIN.with("system_text", e)))?;
+        core.oauth.rename_account(&p.account, to);
     }
 
     let (key, display_name, new_key, active) = (p.account.clone(), p.display_name.clone(), rename_to.clone(), p.active);
-    write_file(core, move |t| config_write::update_account(t, &key, display_name.as_deref(), new_key.as_deref(), active), &path).await?;
-    Ok(UpdateAccountResult { key: rename_to.unwrap_or(p.account), active: final_active })
+    write_file(core, move |t| edit(t, &key, display_name.as_deref(), new_key.as_deref(), active), &path).await?;
+    Ok(UpdateAccountResult {
+        key: rename_to.unwrap_or(p.account),
+        active: final_active,
+        config_sync: write_sync.unwrap_or(sharing_now),
+    })
 }
 
 /// `remove_account`: the worker stopped and waited for, the file, the
@@ -839,7 +988,7 @@ pub async fn remove_account(core: &Arc<Core>, p: RemoveAccountParams, source: So
         (engine.accounts_path(), engine.secrets())
     };
     if let Some(syncer) = core.syncer.get() {
-        syncer.stop_and_join(&p.account, Duration::from_secs(5));
+        syncer.stop_and_join_async(&p.account, Duration::from_secs(5)).await;
     }
     let key = p.account.clone();
     write_file(core, move |t| config_write::remove_account(t, &key), &path).await?;
@@ -851,6 +1000,7 @@ pub async fn remove_account(core: &Arc<Core>, p: RemoveAccountParams, source: So
         Ok(())
     })
     .await?;
+    core.oauth.forget_account(&p.account);
     let key = p.account.clone();
     tokio::task::spawn_blocking(move || secrets.remove_imap(&key).and_then(|()| secrets.remove_smtp(&key)))
         .await

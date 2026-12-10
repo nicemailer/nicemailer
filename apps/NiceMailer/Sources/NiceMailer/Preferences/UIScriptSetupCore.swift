@@ -17,6 +17,7 @@ import Foundation
 /// | `…@nosmtp.test` | no SMTP server answers: the SMTP server is asked, or "without sending" |
 /// | `…@look.test` | servers found by the domain, the SMTP server takes the IMAP password; a small Inbox: nothing asked but "On the server" |
 /// | `…@gmail.com` | as `look.test`, its provider Google's (`googlemail.com`): the app-password hint |
+/// | `…@shared.test` | as `look.test`, and its mailbox shares its settings already, with `alice` and `bob`: the sharing is on and locked; once added, its page shows them (`config_sync_status`, answered here for the accounts added here) |
 /// | `…@outlook.test` | OAuth2: no password field but the "Sign in with Microsoft" button; `oauth_begin` is answered here, the `OAuthFinished` event is pushed by the script (`event OAuthFinished {…}`) |
 ///
 /// The password `wrong` is refused by every IMAP server. `set_password` is
@@ -42,6 +43,9 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
     /// Each `set_ai_key` answered: `provider=… key=set|removed`, never the
     /// key.
     private var aiKeyRecorded: [String] = []
+    /// The other Macs of the accounts added here that share their settings,
+    /// by account id: each name, and whether its changes are refused.
+    private var syncAuthors: [Int: [(name: String, refused: Bool)]] = [:]
 
     /// The pages the app asked to open outside it (the OAuth2 sign-in):
     /// recorded, never opened, as the rest of the script mode keeps off the
@@ -72,6 +76,16 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
         case "activate_account": answer = try activate(params)
         case "accept_correspondents": answer = acceptCorrespondents(params)
         case "update_account": answer = try updateAccount(params)
+        // The shared settings of the accounts added here; the others' are
+        // the real core's.
+        case "config_sync_status":
+            if let key = params["account"] as? String, let i = lock.withLock({ added.firstIndex { $0["key"] as? String == key } }) {
+                answer = ["accounts": sharingStatus(at: i).map { [$0] } ?? []]
+            } else {
+                return try await real.call(method, params)
+            }
+        case "set_sync_author_refused": answer = try setAuthorRefused(params)
+        case "revert_sync_author": answer = try revertAuthor(params)
         // Never the real core's: it would write the scenario's Keychain.
         case "set_password": answer = ["changed": 0]
         // The OAuth2 flow of `…@outlook.test`: answered here, the
@@ -155,8 +169,12 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
             if let active = p["active"] as? Bool {
                 added[i]["enabled"] = active
             }
+            if let on = p["config_sync"] as? Bool {
+                added[i]["config_sync"] = on
+                if let author = p["config_sync_author"] as? String { added[i]["config_sync_author"] = author }
+            }
             let active = added[i]["enabled"] as? Bool ?? true
-            return ["key": newKey, "active": active]
+            return ["key": newKey, "active": active, "config_sync": added[i]["config_sync"] as? Bool ?? false]
         }
     }
 
@@ -244,7 +262,7 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
             r["oauth_provider"] = "microsoft"
             r["imap"] = ["server": server("outlook.office365.com", 993), "origin": "provider"]
             r["smtp"] = [["server": server("smtp.office365.com", 587, "starttls"), "origin": "provider"]]
-        case "known.test", "other.test", "nosmtp.test", "look.test", "gmail.com":
+        case "known.test", "other.test", "nosmtp.test", "look.test", "gmail.com", "shared.test":
             r["by_domain"] = provider
             r["imap"] = ["server": server("imap.\(d)", 993), "origin": "provider"]
             let smtpHost = d == "other.test" ? "smtp.elsewhere.example" : "smtp.\(d)"
@@ -279,7 +297,12 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
             let found = folders.first { $0.1 == role }?.0
             return ["role": role, "path": found ?? english[role]!, "exists": found != nil]
         }
+        // The mailbox of `shared.test` shares its settings already.
+        let shared: Any = domain(p) == "shared.test"
+            ? ["authors": ["alice", "bob"], "entries": 42, "newer_format": false] as [String: Any]
+            : NSNull()
         return [
+            "shared": shared,
             "probe": ["server": "x", "security": "tls", "capabilities_before_login": [String](), "capabilities": [String](), "enabled": [String](),
                       "namespace": NSNull(), "connect_ms": 1, "login_ms": 1, "list_ms": 1,
                       "folders": folders.map { ["name": $0.0, "delimiter": "/", "attributes": [String](), "selectable": true,
@@ -347,7 +370,12 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
                 "auth": p["oauth"] != nil ? "oauth2" : "password",
                 "in_config": true,
                 "correspondents_accepted": p["correspondents"] as? Bool ?? true,
+                // A mailbox that shares its settings already shares them
+                // whatever was asked, as the core does.
+                "config_sync": p["config_sync"] as? Bool ?? false || Self.domain(p) == "shared.test",
+                "config_sync_author": p["config_sync_author"] ?? NSNull(),
             ])
+            if Self.domain(p) == "shared.test" { syncAuthors[id] = [("alice", false), ("bob", false)] }
             return id
         }
         return ["account_id": id, "created": [String](), "roles": [String: String](), "correspondents": 3,
@@ -356,6 +384,44 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
 }
 
 extension UIScriptSetupCore {
+    /// The state of an account added here, while it shares its settings.
+    fileprivate func sharingStatus(at i: Int) -> [String: Any]? {
+        lock.withLock {
+            let a = added[i]
+            guard a["config_sync"] as? Bool == true, let id = a["id"] as? Int else { return nil }
+            let authors = (syncAuthors[id] ?? []).map { ["name": $0.name, "first_seen": 1_765_000_000, "refused": $0.refused ? 1_765_000_100 : NSNull()] as [String: Any] }
+            return ["account_id": id, "key": a["key"] ?? "", "author": a["config_sync_author"] ?? "", "folder": "nicemailer-sync",
+                    "read": true, "problem": NSNull(), "outbox": 0, "outbox_since": NSNull(), "pending": 0, "authors": authors]
+        }
+    }
+
+    /// The other Macs of an added account, or the core's refusal.
+    fileprivate func sharingAuthor(_ p: [String: Any]) throws -> (id: Int, name: String) {
+        let key = p["account"] as? String ?? "", name = p["author"] as? String ?? ""
+        let id: Int? = lock.withLock { added.first { $0["key"] as? String == key }?["id"] as? Int }
+        guard let id, lock.withLock({ syncAuthors[id]?.contains { $0.name == name } == true }) else {
+            throw CoreClient.RPCError(code: 1001, message: "no author \(name) in the shared settings of this account",
+                                      data: ["reason": "sync_author_unknown", "author": name])
+        }
+        return (id, name)
+    }
+
+    fileprivate func setAuthorRefused(_ p: [String: Any]) throws -> [String: Any] {
+        let (id, name) = try sharingAuthor(p)
+        let refused = p["refused"] as? Bool ?? true
+        let changed: Bool = lock.withLock {
+            guard let i = syncAuthors[id]?.firstIndex(where: { $0.name == name }), syncAuthors[id]![i].refused != refused else { return false }
+            syncAuthors[id]![i].refused = refused
+            return true
+        }
+        return ["changed": changed]
+    }
+
+    fileprivate func revertAuthor(_ p: [String: Any]) throws -> [String: Any] {
+        _ = try sharingAuthor(p)
+        return ["reverted": 3]
+    }
+
     /// The account added here under a key, read-only, or an error as the
     /// core's.
     fileprivate func lookedAt(_ p: [String: Any]) throws -> Int {
@@ -454,7 +520,8 @@ private struct AccountInfoListJSON: Decodable {
                     "enabled": a.enabled, "error": a.error ?? NSNull(), "why": a.why?.values ?? NSNull(),
                     "position": a.position, "read_only": a.isReadOnly,
                     "auth": a.auth ?? NSNull(), "in_config": a.isInConfig,
-                    "correspondents_accepted": a.isCorrespondentsAccepted]
+                    "correspondents_accepted": a.isCorrespondentsAccepted,
+                    "config_sync": a.isConfigSync, "config_sync_author": a.configSyncAuthor ?? NSNull()]
         }
     }
 }

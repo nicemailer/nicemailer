@@ -61,7 +61,7 @@ fn a_name_written_by_hand_keeps_its_line_and_comment() {
     // Back to English: no commented line to put back other than the
     // proposed one, which takes its place.
     let out = apply_config(text, &names(&[("inbox", None)])).unwrap();
-    assert!(out.contains("[folder_names]\n# mine\n# inbox = \"Réception\"\n"), "{out}");
+    assert!(out.contains("[folder_names]\n# mine\n# inbox = \"Réception\"   # French\n"), "{out}");
 }
 
 /// A file without `[folder_names]` gets the table at its end.
@@ -137,7 +137,7 @@ fn a_key_replaces_the_commented_line_of_its_folder() {
     assert!(!out.contains("# t = \"goto.todo\""));
     assert_eq!(created.lines().count(), out.lines().count());
     assert_eq!(goto_key(&out, "todo").as_deref(), Some("f"));
-    // `m` and Quarantine follow (lot 1).
+    // `m` and Quarantine follow (batch 1).
     let k = keymap::parse(&out).unwrap().keymap;
     assert!(k.menu("move").unwrap().entries.iter().any(|(c, a)| c.canonical() == "f" && a == "move.todo"));
 
@@ -185,4 +185,30 @@ fn keys_are_checked() {
     assert!(valid_folder_key("T") && valid_folder_key(";") && valid_folder_key("é") && !valid_folder_key(""));
     assert_eq!(default_key("history").as_deref(), Some("h"));
     assert_eq!(default_key("tags").as_deref(), Some("T"));
+}
+
+#[test]
+fn multiline_folder_order_single_quoted_header_conflicts_and_crlf() {
+    // Multi-line `[folder_order]` array is replaced whole without leaving
+    // trailing lines behind.
+    let multiline = "[folder_order]\nfolders = [\n  \"todo\",\n  \"inbox\",\n]\n\n[[other]]\nx = 1\n";
+    let mut s = FolderSettings::default();
+    s.folders = Some(vec!["inbox".into(), "todo".into()]);
+    let out = apply_config(multiline, &s).unwrap();
+    assert!(out.contains("folders = [\"inbox\", \"todo\""), "{out}");
+    assert!(out.contains("[[other]]\nx = 1\n"), "[[...]] table preserved: {out}");
+
+    // Single-quoted table header works too.
+    let sq = "['folder_names']\ninbox = \"Old\"\n";
+    let out = apply_config(sq, &names(&[("inbox", Some("New"))])).unwrap();
+    assert!(out.contains("inbox = \"New\""), "{out}");
+
+    // CRLF line endings are preserved.
+    let crlf = "[folder_names]\r\ninbox = \"Old\"   # keep\r\n";
+    let out = apply_config(crlf, &names(&[("inbox", None)])).unwrap();
+    assert!(out.contains("\r\n") && out.contains("# keep"), "{out:?}");
+
+    // Conflicting keys in one batch are rejected cleanly.
+    let err = apply_keymap("", &keys(&[("todo", Some("x")), ("junk", Some("x"))])).unwrap_err();
+    assert!(err.contains("cannot be assigned to both"), "{err}");
 }

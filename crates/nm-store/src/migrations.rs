@@ -54,6 +54,8 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             21 => to_22(&tx)?,
             22 => to_23(&tx)?,
             23 => to_24(&tx)?,
+            24 => to_25(&tx)?,
+            25 => to_26(&tx)?,
             _ => unreachable!("no migration from schema version {version}"),
         }
         version += 1;
@@ -691,6 +693,129 @@ fn to_24(conn: &Connection) -> Result<()> {
                                             WHERE json_valid(payload)), 0));",
     )?;
     Ok(())
+}
+
+/// Version 25: what the configuration sync between Macs needs from the
+/// local data (`synchronisation-configuration.md`, section 5, and
+/// "Titres de conversation"):
+///
+/// - the private title of a thread gets its key (the Message-ID of its
+///   first mail that has one) and its date (that of its last
+///   `rename_thread` line, or now);
+/// - an automatic decision (a correspondent given `inbox`) is dated 0, so
+///   that any decision of the user, here or on another Mac, wins over it;
+/// - a role proposed at the discovery of a folder is dated 0 for the same
+///   reason.
+///
+/// Only the rows concerned are read: the titled threads (a few dozen), and
+/// the journal lines of addresses and folders, through
+/// `idx_audit_log_entity`.
+fn to_25(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE thread ADD COLUMN custom_subject_key TEXT;
+         ALTER TABLE thread ADD COLUMN date_custom_subject_modified INTEGER;
+         UPDATE thread SET
+             custom_subject_key = (SELECT m.message_id_hdr FROM message m
+                                    WHERE m.thread_id = thread.id AND m.message_id_hdr IS NOT NULL
+                                    ORDER BY m.date_received, m.id LIMIT 1),
+             date_custom_subject_modified = coalesce(
+                 (SELECT max(a.date_created) FROM message m
+                    JOIN audit_log a ON a.entity = 'message' AND a.entity_id = m.id AND a.action = 'rename_thread'
+                   WHERE m.thread_id = thread.id),
+                 unixepoch())
+          WHERE custom_subject IS NOT NULL;
+         UPDATE address SET date_screening_modified = 0
+          WHERE screening_target IS NOT NULL
+            AND id IN (SELECT a.entity_id FROM audit_log a
+                        WHERE a.entity = 'address' AND a.action = 'screening'
+                          AND json_extract(a.detail, '$.reason') IN ('sent_to', 'sent_correspondent')
+                          AND a.id = (SELECT max(b.id) FROM audit_log b
+                                       WHERE b.entity = 'address' AND b.entity_id = a.entity_id
+                                         AND b.action = 'screening'));
+         UPDATE folder SET date_role_modified = 0
+          WHERE role IS NOT NULL
+            AND id IN (SELECT a.entity_id FROM audit_log a
+                        WHERE a.entity = 'folder' AND a.action = 'role'
+                          AND json_extract(a.detail, '$.reason') = 'proposed'
+                          AND a.id = (SELECT max(b.id) FROM audit_log b
+                                       WHERE b.entity = 'folder' AND b.entity_id = a.entity_id
+                                         AND b.action = 'role'));",
+    )?;
+    Ok(())
+}
+
+/// Version 26: the configuration sync between Macs
+/// (`synchronisation-configuration.md`, section 11): the source of a
+/// conversation title, the author of a received change in the audit log,
+/// the tables of the sync, and the triggers that fill its outbox. No row is
+/// written: the sync starts off, and the outbox only receives the changes
+/// made once an account is synced.
+fn to_26(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE thread ADD COLUMN custom_subject_by TEXT
+             CHECK (custom_subject_by IN ('core','app','cli','tui','web','mcp','config_sync','imap'));
+         UPDATE thread SET custom_subject_by = 'app'
+          WHERE custom_subject_key IS NOT NULL AND custom_subject_by IS NULL;
+         ALTER TABLE audit_log ADD COLUMN author TEXT;
+         CREATE INDEX idx_thread_custom_subject_key ON thread (account_id, custom_subject_key)
+             WHERE custom_subject_key IS NOT NULL;
+         CREATE TABLE config_sync_state (
+             account_id    INTEGER PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
+             uidvalidity   INTEGER,
+             applied       TEXT NOT NULL DEFAULT '[]',
+             status        TEXT,
+             problem       TEXT,
+             cleared_roles TEXT NOT NULL DEFAULT '{}'
+         ) STRICT;
+         CREATE TABLE config_sync_outbox (
+             account_id    INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+             section       TEXT NOT NULL,
+             entry_key     TEXT NOT NULL,
+             attribute     TEXT NOT NULL,
+             date_modified INTEGER NOT NULL,
+             modified_by   TEXT NOT NULL,
+             PRIMARY KEY (account_id, section, entry_key, attribute)
+         ) STRICT, WITHOUT ROWID;
+         CREATE TABLE config_sync_pending (
+             account_id  INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+             section     TEXT NOT NULL,
+             entry_key   TEXT NOT NULL,
+             entry       TEXT NOT NULL,
+             PRIMARY KEY (account_id, section, entry_key)
+         ) STRICT, WITHOUT ROWID;
+         CREATE TABLE sync_author (
+             account_id       INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+             name             TEXT NOT NULL,
+             date_first_seen  INTEGER NOT NULL,
+             date_refused     INTEGER,
+             PRIMARY KEY (account_id, name)
+         ) STRICT, WITHOUT ROWID;",
+    )?;
+    for trigger in sync_triggers() {
+        conn.execute_batch(trigger)?;
+    }
+    Ok(())
+}
+
+/// The `CREATE TRIGGER config_sync_…` statements of `schema.sql`, taken
+/// from its text rather than copied here: the triggers are long, and two
+/// copies would drift apart. A later version that changes them drops them
+/// and creates them again from the same text.
+///
+/// Rust note: the returned slices borrow from `crate::SCHEMA`, a `&'static
+/// str` embedded in the binary, so they are `&'static str` too.
+pub(crate) fn sync_triggers() -> Vec<&'static str> {
+    let mut out = Vec::new();
+    let mut rest = crate::SCHEMA;
+    // Match only at the start of a line so a SQL comment mentioning
+    // `CREATE TRIGGER config_sync_` is never mistaken for a trigger.
+    while let Some(pos) = rest.find("\nCREATE TRIGGER config_sync_") {
+        let tail = &rest[pos + 1..];
+        let Some(end) = tail.find("\nEND;") else { break };
+        out.push(&tail[..end + "\nEND;".len()]);
+        rest = &tail[end..];
+    }
+    out
 }
 
 /// Decodes the encoded words left in the names and subjects stored before

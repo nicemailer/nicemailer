@@ -45,6 +45,10 @@ pub struct NewAccount {
     pub auth: Option<String>,
     /// `[accounts.<key>.smtp]`; none: the account cannot send.
     pub smtp: Option<NewServer>,
+    /// `config_sync = true` with this `config_sync_author`: the settings
+    /// of the mailbox are shared with the other Macs
+    /// (`synchronisation-configuration.md`). None: not written (off).
+    pub config_sync_author: Option<String>,
 }
 
 /// The SMTP server of a new account.
@@ -56,6 +60,11 @@ pub struct NewServer {
     pub username: String,
     pub ca_file: Option<String>,
 }
+
+/// Process-wide write lock shared by [`update`], [`update_pair`], and
+/// [`keep_geek_for_earlier_install`] so concurrent writes (e.g. App + CLI)
+/// never clobber each other's edits.
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The name of the file the account commands write, for their messages.
 const FILE: &str = config::ACCOUNTS_FILE;
@@ -101,6 +110,10 @@ pub fn add_account(text: &str, a: &NewAccount) -> Result<String, String> {
     }
     if let Some(auth) = &a.auth {
         t["auth"] = value(auth.as_str());
+    }
+    if let Some(author) = &a.config_sync_author {
+        t["config_sync"] = value(true);
+        t["config_sync_author"] = value(author.as_str());
     }
     let imap = NewServer {
         host: a.host.clone(),
@@ -221,6 +234,30 @@ pub fn set_account_active(text: &str, key: &str, active: bool) -> Result<String,
     Ok(out)
 }
 
+/// Shares the settings of the account with the other Macs (`Some(author)`:
+/// `config_sync = true` and `config_sync_author`), or stops (`None`:
+/// `config_sync = false`, the author kept for a later start). The other
+/// keys and the comments stay as they are.
+pub fn set_config_sync(text: &str, key: &str, author: Option<&str>) -> Result<String, String> {
+    let mut doc = doc(text)?;
+    let accounts = accounts(&mut doc)?;
+    let account = accounts
+        .get_mut(key)
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| format!("{FILE} has no account {key}"))?;
+    let set_preserving_decor = |table: &mut dyn toml_edit::TableLike, field: &str, mut val: toml_edit::Value| {
+        if let Some(old) = table.get(field).and_then(Item::as_value) {
+            *val.decor_mut() = old.decor().clone();
+        }
+        table.insert(field, Item::Value(val));
+    };
+    set_preserving_decor(account, "config_sync", toml_edit::Value::from(author.is_some()));
+    if let Some(author) = author {
+        set_preserving_decor(account, "config_sync_author", toml_edit::Value::from(author));
+    }
+    finish(doc)
+}
+
 /// Applies any combination of display-name change, key rename and active-state
 /// toggle to `accounts.toml` in one atomic transformation.
 pub fn update_account(
@@ -258,8 +295,27 @@ fn table_header(line: &str) -> Option<&str> {
     body.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")).or_else(|| body.strip_prefix('[').and_then(|s| s.strip_suffix(']')))
 }
 
+fn is_account_header(header: &str, key: &str) -> bool {
+    header == format!("accounts.{key}") || header.starts_with(&format!("accounts.{key}."))
+}
+
 fn is_server_header(header: &str, key: &str) -> bool {
     header == format!("accounts.{key}.imap") || header == format!("accounts.{key}.smtp")
+}
+
+/// Whether `line` parses as a single TOML `key = value` entry (ignoring any
+/// trailing comment). Used by [`uncomment_servers`] so prose comments right
+/// after a commented server block are never accidentally uncommented.
+fn is_toml_kv(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
+        return false;
+    }
+    let Ok(doc) = trimmed.parse::<DocumentMut>() else {
+        return false;
+    };
+    let mut items = doc.as_table().iter();
+    matches!((items.next(), items.next()), (Some((_, item)), None) if item.is_value())
 }
 
 /// Splits `text` into lines keeping each line's original line ending (`\n` or `\r\n`).
@@ -271,6 +327,9 @@ fn split_lines_keep_ending(text: &str) -> Vec<&str> {
 }
 
 /// Comments out `[accounts.<key>.imap]` and `[accounts.<key>.smtp]` sections.
+/// Internal blank lines inside a server section become `#` (preserving the
+/// contiguous commented block so keys after a blank line are never dropped
+/// when reactivated).
 fn comment_servers(text: &str, key: &str) -> String {
     let lines = split_lines_keep_ending(text);
     let mut comment = vec![false; lines.len()];
@@ -293,10 +352,8 @@ fn comment_servers(text: &str, key: &str) -> String {
                     last = idx;
                 }
             }
-            for idx in i..=last {
-                if !lines[idx].trim().is_empty() {
-                    comment[idx] = true;
-                }
+            for flag in comment.iter_mut().take(last + 1).skip(i) {
+                *flag = true;
             }
             i = end;
         } else {
@@ -306,7 +363,11 @@ fn comment_servers(text: &str, key: &str) -> String {
     let mut out = String::with_capacity(text.len() + 64);
     for (idx, line) in lines.iter().enumerate() {
         if comment[idx] {
-            out.push_str("# ");
+            if line.trim().is_empty() {
+                out.push('#');
+            } else {
+                out.push_str("# ");
+            }
         }
         out.push_str(line);
     }
@@ -325,13 +386,21 @@ fn strip_comment_once(line: &str) -> Option<String> {
     Some(out)
 }
 
-/// Uncomments `# [accounts.<key>.imap]` and `# [accounts.<key>.smtp]` sections.
+/// Uncomments `# [accounts.<key>.imap]` and `# [accounts.<key>.smtp]` sections
+/// scoped strictly under a live `[accounts.<key>]` table (never touching the
+/// commented-out `perso` example in `accounts_template()`), and stops before
+/// trailing prose comments.
 fn uncomment_servers(text: &str, key: &str) -> String {
     let lines = split_lines_keep_ending(text);
     let mut out = String::with_capacity(text.len());
+    let mut in_live_account = false;
     let mut in_block = false;
     for line in lines {
         if let Some(uncommented) = strip_comment_once(line) {
+            if !in_live_account {
+                out.push_str(line);
+                continue;
+            }
             if let Some(h) = table_header(&uncommented) {
                 if is_server_header(h, key) {
                     in_block = true;
@@ -341,14 +410,22 @@ fn uncomment_servers(text: &str, key: &str) -> String {
                     in_block = false;
                 }
             } else if in_block {
-                out.push_str(&uncommented);
-                continue;
+                // Uncomment only lines that belong to the commented server
+                // table: valid TOML key-value pairs, double-commented lines
+                // (`# # ...`, originally `# ...` inside the table), or `#`
+                // internal blank lines. Stop before trailing prose comments.
+                let trimmed = uncommented.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') || is_toml_kv(&uncommented) {
+                    out.push_str(&uncommented);
+                    continue;
+                }
+                in_block = false;
             }
-        } else if !line.trim().is_empty() {
-            in_block = false;
         } else {
-            // Blank line ends a commented server section.
             in_block = false;
+            if let Some(h) = table_header(line) {
+                in_live_account = is_account_header(h, key);
+            }
         }
         out.push_str(line);
     }
@@ -356,24 +433,71 @@ fn uncomment_servers(text: &str, key: &str) -> String {
 }
 
 /// Rewrites commented `# [accounts.<from>.imap]` / `# [accounts.<from>.smtp]`
-/// headers to `<to>` when renaming an inactive account.
+/// headers to `<to>` when renaming an inactive account, scoped strictly under
+/// the live `[accounts.<to>]` table (which `rename_account` already renamed
+/// in the `toml_edit` document), so the commented `perso` template is never
+/// rewritten.
 fn rename_commented_servers(text: &str, from: &str, to: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let from_imap = format!("[accounts.{from}.imap]");
     let to_imap = format!("[accounts.{to}.imap]");
     let from_smtp = format!("[accounts.{from}.smtp]");
     let to_smtp = format!("[accounts.{to}.smtp]");
+    let mut in_live_account = false;
     for line in split_lines_keep_ending(text) {
-        if let Some(uncommented) = strip_comment_once(line)
-            && let Some(h) = table_header(&uncommented)
-        {
-            if h == format!("accounts.{from}.imap") {
-                out.push_str(&line.replacen(&from_imap, &to_imap, 1));
+        if let Some(uncommented) = strip_comment_once(line) {
+            if in_live_account
+                && let Some(h) = table_header(&uncommented)
+            {
+                if h == format!("accounts.{from}.imap") {
+                    out.push_str(&line.replacen(&from_imap, &to_imap, 1));
+                    continue;
+                }
+                if h == format!("accounts.{from}.smtp") {
+                    out.push_str(&line.replacen(&from_smtp, &to_smtp, 1));
+                    continue;
+                }
+            }
+        } else if let Some(h) = table_header(line) {
+            in_live_account = is_account_header(h, to);
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// Removes commented `# [accounts.<key>.imap]` / `# [accounts.<key>.smtp]`
+/// blocks scoped under a live `[accounts.<key>]` table when removing an
+/// inactive account, leaving no orphaned commented server blocks behind.
+fn remove_commented_servers(text: &str, key: &str) -> String {
+    let lines = split_lines_keep_ending(text);
+    let mut out = String::with_capacity(text.len());
+    let mut in_live_account = false;
+    let mut skipping = false;
+    for line in lines {
+        if let Some(uncommented) = strip_comment_once(line) {
+            if !in_live_account {
+                out.push_str(line);
                 continue;
             }
-            if h == format!("accounts.{from}.smtp") {
-                out.push_str(&line.replacen(&from_smtp, &to_smtp, 1));
-                continue;
+            if let Some(h) = table_header(&uncommented) {
+                if is_server_header(h, key) {
+                    skipping = true;
+                    continue;
+                } else {
+                    skipping = false;
+                }
+            } else if skipping {
+                let trimmed = uncommented.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') || is_toml_kv(&uncommented) {
+                    continue;
+                }
+                skipping = false;
+            }
+        } else {
+            skipping = false;
+            if let Some(h) = table_header(line) {
+                in_live_account = is_account_header(h, key);
             }
         }
         out.push_str(line);
@@ -381,11 +505,26 @@ fn rename_commented_servers(text: &str, from: &str, to: &str) -> String {
     out
 }
 
-/// The file without the account `key`.
+/// The file without the account `key` (and without any commented server
+/// sections under `[accounts.<key>]` if it was inactive).
 pub fn remove_account(text: &str, key: &str) -> Result<String, String> {
-    let mut doc = doc(text)?;
+    let cleaned = remove_commented_servers(text, key);
+    let mut doc = doc(&cleaned)?;
     let accounts = accounts(&mut doc)?;
-    accounts.remove(key).ok_or_else(|| format!("{FILE} has no account {key}"))?;
+    let removed = accounts.remove(key).ok_or_else(|| format!("{FILE} has no account {key}"))?;
+    // When removing the sole account in a file, `toml_edit` stores any
+    // preceding file-level comments (such as the default template examples
+    // moved there by `add_account`) on the table's prefix decor. Restore them
+    // to the document trailing text so deleting the last account does not wipe
+    // out the template or header comments.
+    if accounts.is_empty()
+        && let Some(t) = removed.as_table()
+        && let Some(prefix) = t.decor().prefix().and_then(|p| p.as_str())
+        && !prefix.trim().is_empty()
+    {
+        let existing = doc.trailing().as_str().unwrap_or("");
+        doc.set_trailing(format!("{prefix}{existing}"));
+    }
     finish(doc)
 }
 
@@ -538,6 +677,7 @@ pub fn set_ai(text: &str, changes: &[AiChange]) -> Result<String, String> {
     if !had_ai {
         doc.insert("ai", Item::Table(Table::new()));
     }
+    let ai_is_inline = doc["ai"].is_inline_table();
     let ai = doc["ai"].as_table_like_mut().ok_or_else(|| format!("{FILE}: ai is not a table"))?;
 
     // The old keys, read by the parser as their new form: written in that
@@ -587,7 +727,7 @@ pub fn set_ai(text: &str, changes: &[AiChange]) -> Result<String, String> {
         let new = c.value.as_ref().map(AiValue::toml).filter(|v| Some(v.to_string().trim().to_string()) != default);
         let mut parts: Vec<&str> = c.key.split('.').collect();
         let leaf = parts.pop().unwrap_or_default();
-        let table = table_at(ai, &parts, new.is_some())?;
+        let table = table_at(ai, &parts, new.is_some(), ai_is_inline)?;
         if let Some(table) = table {
             set_in(table, leaf, new);
         }
@@ -610,30 +750,34 @@ pub fn set_ai(text: &str, changes: &[AiChange]) -> Result<String, String> {
 
 /// The table at `path` under `root`, created when `create` and missing: a
 /// provider's table as `[ai.<provider>]`, its models inline
-/// (`models = { fast = "…" }`), as the created file writes them. `None`
-/// when it is missing and not created: there is nothing to remove.
+/// (`models = { fast = "…" }`), as the created file writes them. When the
+/// parent is already an inline table (`ai = { ... }`), every created child
+/// must also be an `InlineTable` (inserting a `Table` into an `InlineTable`
+/// panics in `toml_edit`). `None` when missing and not created.
 fn table_at<'a>(
     root: &'a mut dyn toml_edit::TableLike,
     path: &[&str],
     create: bool,
+    parent_is_inline: bool,
 ) -> Result<Option<&'a mut dyn toml_edit::TableLike>, String> {
     let Some((first, rest)) = path.split_first() else { return Ok(Some(root)) };
     if !root.contains_key(first) {
         if !create {
             return Ok(None);
         }
-        let item = if rest.is_empty() && *first == "models" {
+        let item = if parent_is_inline || (rest.is_empty() && *first == "models") {
             Item::Value(toml_edit::Value::InlineTable(toml_edit::InlineTable::new()))
         } else {
             Item::Table(Table::new())
         };
         root.insert(first, item);
     }
+    let child_is_inline = parent_is_inline || root.get(first).is_some_and(Item::is_inline_table);
     let next = root
         .get_mut(first)
         .and_then(Item::as_table_like_mut)
         .ok_or_else(|| format!("ai.{first} is not a table"))?;
-    table_at(next, rest, create)
+    table_at(next, rest, create, child_is_inline)
 }
 
 /// `key = value` in `table`, or the key removed for `None`. The comment
@@ -689,28 +833,77 @@ fn finish(doc: DocumentMut) -> Result<String, String> {
     Ok(text)
 }
 
+/// Resolves a symlink chain (including a dangling symlink whose target does
+/// not exist yet) so atomic writes create or update the symlink's target
+/// instead of replacing and destroying a dotfiles symlink.
+fn resolve_symlink_target(path: &Path) -> Result<PathBuf, String> {
+    let mut cur = path.to_path_buf();
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&cur) {
+            Ok(m) if m.file_type().is_symlink() => {
+                let link = std::fs::read_link(&cur).map_err(|e| format!("{}: {e}", cur.display()))?;
+                cur = if link.is_absolute() {
+                    link
+                } else {
+                    cur.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).join(link)
+                };
+            }
+            Ok(_) => return Ok(cur),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(cur),
+            Err(e) => return Err(format!("{}: {e}", cur.display())),
+        }
+    }
+    Err(format!("{}: too many levels of symbolic links", path.display()))
+}
+
+fn read_or_empty(target: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(target) {
+        Ok(t) => Ok(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("{}: {e}", target.display())),
+    }
+}
+
 /// Applies `change` to the file at `path` as it is now (missing: empty),
 /// and writes the result atomically. Returns the new text.
 ///
 /// Serialized process-wide so concurrent writes (e.g. App + CLI hitting the
 /// core at once) never lose each other's edits.
 pub fn update(path: &Path, change: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
-    static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    // Follow a symlink (e.g. dotfiles) so atomic rename updates the target
-    // instead of replacing the symlink with a regular file.
-    let target = match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
-        _ => path.to_path_buf(),
-    };
-    let current = match std::fs::read_to_string(&target) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("{}: {e}", target.display())),
-    };
+    let target = resolve_symlink_target(path)?;
+    let current = read_or_empty(&target)?;
     let text = change(&current)?;
     write_atomic(&target, &text)?;
     Ok(text)
+}
+
+/// Validates and applies changes to two files (`path_a` and `path_b`) under
+/// a single [`WRITE_LOCK`] acquisition so neither file is written if either
+/// validation fails and no TOCTOU window exists between dry-run and write.
+/// Returns `(wrote_a, wrote_b)`.
+pub fn update_pair(
+    path_a: &Path,
+    change_a: impl FnOnce(&str) -> Result<String, String>,
+    path_b: &Path,
+    change_b: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<(bool, bool), String> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let target_a = resolve_symlink_target(path_a)?;
+    let target_b = resolve_symlink_target(path_b)?;
+    let cur_a = read_or_empty(&target_a)?;
+    let cur_b = read_or_empty(&target_b)?;
+    let next_a = change_a(&cur_a)?;
+    let next_b = change_b(&cur_b)?;
+    let wrote_a = next_a != cur_a;
+    let wrote_b = next_b != cur_b;
+    if wrote_a {
+        write_atomic(&target_a, &next_a)?;
+    }
+    if wrote_b {
+        write_atomic(&target_b, &next_b)?;
+    }
+    Ok((wrote_a, wrote_b))
 }
 
 /// Writes `text` to `path` through a temporary file in the same directory
@@ -814,6 +1007,7 @@ pub const EARLIER_INSTALL_THEME: &str = "geek";
 ///   points to is written, so the link stays a link; a link that points
 ///   nowhere is left alone, as `create_missing` does.
 pub fn keep_geek_for_earlier_install(config_path: &Path) -> Result<bool, String> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let themes = crate::theme::dir(config_path);
     // `symlink_metadata` describes a link itself, so a dangling link
     // still counts as there.
@@ -867,7 +1061,7 @@ mod tests {
     use super::*;
 
     const TEXT: &str = "# My accounts, in Git.\nversion = 1\n\n\
-# The personal account.\n[accounts.perso]\nemail = \"me@example.fr\"\n[accounts.perso.imap]\nhost = \"imap.example.fr\"\n\
+# The personal account.\n[accounts.perso]\nemail = \"me@example.org\"\n[accounts.perso.imap]\nhost = \"imap.example.org\"\n\
 port = 993\nsecurity = \"tls\"\n\n# Work.\n[accounts.pro]\nemail = \"me@work.example\"\n[accounts.pro.imap]\nhost = \"imap.work.example\"\n\
 port = 993\nsecurity = \"tls\"\n";
 
@@ -884,7 +1078,30 @@ port = 993\nsecurity = \"tls\"\n";
             read_only: false,
             auth: None,
             smtp: None,
+            config_sync_author: None,
         }
+    }
+
+    #[test]
+    fn sharing_the_settings_writes_both_keys_and_stopping_keeps_the_author() {
+        let mut a = new("bob");
+        a.config_sync_author = Some("Bob Martin".into());
+        let out = add_account(TEXT, &a).unwrap();
+        let parsed = config::parse("", &out).unwrap().config;
+        assert!(parsed.accounts["bob"].config_sync);
+        assert_eq!(parsed.accounts["bob"].config_sync_author.as_deref(), Some("Bob Martin"));
+
+        let off = set_config_sync(&out, "bob", None).unwrap();
+        let parsed = config::parse("", &off).unwrap().config;
+        assert!(!parsed.accounts["bob"].config_sync);
+        assert!(off.contains("config_sync_author = \"Bob Martin\""), "kept for a later start: {off}");
+        assert!(off.contains("# My accounts, in Git."), "comments kept");
+
+        let on = set_config_sync(TEXT, "perso", Some("alice")).unwrap();
+        let parsed = config::parse("", &on).unwrap().config;
+        assert!(parsed.accounts["perso"].config_sync);
+        assert!(set_config_sync(TEXT, "nobody", Some("alice")).is_err());
+        assert!(set_config_sync(TEXT, "perso", Some("two\nlines")).is_err(), "the author is checked as the file is read");
     }
 
     #[test]
@@ -929,7 +1146,7 @@ port = 993\nsecurity = \"tls\"\n";
     #[test]
     fn renaming_keeps_the_tables_where_they_were() {
         let out = rename_account(TEXT, "perso", "home").unwrap();
-        assert!(out.contains("# The personal account.\n[accounts.home]\nemail = \"me@example.fr\"\n[accounts.home.imap]"), "{out}");
+        assert!(out.contains("# The personal account.\n[accounts.home]\nemail = \"me@example.org\"\n[accounts.home.imap]"), "{out}");
         assert!(out.find("[accounts.home]").unwrap() < out.find("[accounts.pro]").unwrap());
         assert!(out.contains("# My accounts, in Git.\nversion = 1\n"));
         assert!(rename_account(TEXT, "perso", "pro").is_err());
@@ -1241,12 +1458,12 @@ port = 993\nsecurity = \"tls\"\n";
 
         // Deactivate `perso` (middle of file, followed by `# Work.`): `# Work.` stays uncommented.
         let deactivated = set_account_active(&before, "perso", false).unwrap();
-        assert!(deactivated.contains("[accounts.perso]\nemail = \"me@example.fr\"\n"), "{deactivated}");
-        assert!(deactivated.contains("# [accounts.perso.imap]\n# host = \"imap.example.fr\"\n"), "{deactivated}");
+        assert!(deactivated.contains("[accounts.perso]\nemail = \"me@example.org\"\n"), "{deactivated}");
+        assert!(deactivated.contains("# [accounts.perso.imap]\n# host = \"imap.example.org\"\n"), "{deactivated}");
         assert!(deactivated.contains("\n# Work.\n[accounts.pro]\n"), "comment above next table stays untouched:\n{deactivated}");
         let parsed = config::parse("", &deactivated).unwrap().config;
         assert!(!parsed.accounts.contains_key("perso"));
-        assert_eq!(parsed.inactive_accounts["perso"].email, "me@example.fr");
+        assert_eq!(parsed.inactive_accounts["perso"].email, "me@example.org");
         assert!(parsed.accounts.contains_key("pro"));
         assert!(parsed.accounts.contains_key("bob"));
 
@@ -1430,6 +1647,67 @@ port = 993\nsecurity = \"tls\"\n";
         std::os::unix::fs::symlink(&target, &link).unwrap();
         update(&link, |s| set_ai(s, &[ai("enabled", Some(AiValue::Bool(true)))])).unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "symlink kept");
+        assert!(std::fs::read_to_string(&target).unwrap().contains("enabled = true"));
+    }
+
+    #[test]
+    fn perso_account_with_default_template_deactivates_reactivates_and_renames_cleanly() {
+        let base = add_account(&config::accounts_template(), &new("perso")).unwrap();
+        // Deactivate -> reactivate does not touch the commented template block.
+        let off = set_account_active(&base, "perso", false).unwrap();
+        let parsed = config::parse("", &off).unwrap().config;
+        assert!(parsed.accounts.is_empty());
+        assert!(parsed.inactive_accounts.contains_key("perso"));
+        let on = set_account_active(&off, "perso", true).unwrap();
+        let parsed = config::parse("", &on).unwrap().config;
+        assert!(parsed.accounts.contains_key("perso"));
+        assert!(on.contains("# [accounts.perso.imap]"), "template example stays commented");
+
+        // Renaming inactive `perso` leaves the template untouched and rewrites
+        // only the live account's commented server header.
+        let renamed = rename_account(&off, "perso", "home").unwrap();
+        assert!(renamed.contains("# [accounts.perso.imap]"), "template stays perso");
+        assert!(renamed.contains("# [accounts.home.imap]"), "real account renamed");
+        let on_home = set_account_active(&renamed, "home", true).unwrap();
+        assert!(config::parse("", &on_home).unwrap().config.accounts.contains_key("home"));
+
+        // Removing an inactive account removes its commented server blocks too.
+        let removed = remove_account(&renamed, "home").unwrap();
+        assert!(!removed.contains("accounts.home"), "no orphaned commented blocks: {removed}");
+        assert!(removed.contains("# [accounts.perso.imap]"), "template still intact");
+
+        // Forgetting `[accounts.perso.imap]` under the template is NOT mistaken
+        // for an inactive account.
+        let broken = format!("{}\n[accounts.perso]\nemail = \"me@example.org\"\n", config::accounts_template());
+        assert!(!config::has_commented_imap(&broken, "perso"));
+        assert!(config::parse("", &broken).is_err());
+    }
+
+    #[test]
+    fn set_ai_on_inline_ai_table_does_not_panic() {
+        let out = set_ai("ai = { enabled = true }\n", &[ai("claude.access", s("api"))]).unwrap();
+        let cfg = config::parse(&out, "").unwrap().config;
+        assert!(cfg.ai.enabled);
+        assert_eq!(cfg.ai.providers.claude.access, Some(config::AiAccess::Api));
+    }
+
+    #[test]
+    fn comment_and_uncomment_preserve_blank_lines_and_trailing_prose() {
+        let text = "version = 1\n\n[accounts.a]\nemail = \"a@example.org\"\n\n[accounts.a.imap]\nhost = \"imap.example.org\"\n\n# internal note\nport = 993\n# trailing note for next section\n\n[accounts.b]\nemail = \"b@example.org\"\n[accounts.b.imap]\nhost = \"imap.b.example\"\n";
+        let off = set_account_active(text, "a", false).unwrap();
+        let on = set_account_active(&off, "a", true).unwrap();
+        assert_eq!(on, text, "lossless round-trip with blank line and trailing prose");
+    }
+
+    #[test]
+    fn update_preserves_dangling_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("dotfiles-config.toml");
+        let link = dir.path().join("config.toml");
+        // Target does not exist yet (dangling symlink).
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        update(&link, |s| set_ai(s, &[ai("enabled", Some(AiValue::Bool(true)))])).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "dangling symlink preserved");
         assert!(std::fs::read_to_string(&target).unwrap().contains("enabled = true"));
     }
 }
