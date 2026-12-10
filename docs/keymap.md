@@ -1,6 +1,6 @@
 # Keys: `keymap.toml`
 
-Every key of the geek theme can be changed in `keymap.toml`, a text file next to `config.toml` (`~/.config/nicemailer/keymap.toml`, or the folder of `NICEMAILER_CONFIG`). There is no screen to edit it: it is meant for users who are at ease with a TOML file, and to be kept in a dotfiles repository. NiceMailer never syncs it between Macs. The specification (in French) is `specifications/raccourcis.md`.
+Every key of the geek theme can be changed in `keymap.toml`, a text file next to `config.toml` (`~/.config/nicemailer/keymap.toml`, or the folder of `NICEMAILER_CONFIG`). It can be edited by hand, kept in a dotfiles repository, or changed from the app without opening it: Settings > Shortcuts (see below) and `nicemailer keymap add | remove | reset` write it line by line and keep its comments. NiceMailer never syncs it between Macs. The specification (in French) is `specifications/raccourcis.md`.
 
 The keys named in the other pages of this documentation, and in `ui.md`, are the defaults.
 
@@ -34,8 +34,14 @@ nicemailer keymap check             # validate keymap.toml without applying it (
 nicemailer keymap check other.toml
 nicemailer keymap show              # the keys in effect, by context and by menu
 nicemailer keymap show --json
+nicemailer keymap add mail mail.archive e        # e archives too, on the mail screen
+nicemailer keymap add menu.save save.text x      # x saves as text in the menu s, instead of t
+nicemailer keymap remove mail mail.archive d     # d no longer archives
+nicemailer keymap reset mail mail.archive        # back to the default keys of the action
 nicemailer config path              # config.toml, accounts.toml, keymap.toml
 ```
+
+`add`, `remove` and `reset` go through the running core, which writes the file and applies it: they follow the rules of Settings > Shortcuts below, and say which action lost a key they took.
 
 ## Writing a key
 
@@ -133,6 +139,21 @@ f = "goto.todo"   # ;f goes to Todo, mf moves there
 - `move.<folder>` can still be bound to a key of its own in `[mail]` (`X = "move.todo"`), as `goto.<folder>` in `[normal]`.
 - **Settings > Folders** sets the key of each folder and screen in `;` without editing the file, and says at once when a key is taken ([configuration.md](configuration.md), "Settings > Folders"). It writes `[menu.goto]` line by line, keeping the rest of the file and its comments; the direct keys of `[normal]` are left to the file.
 
+## Settings > Shortcuts
+
+The Shortcuts tab of the Settings (⌘,) lists every key in effect, without opening the file. Each row is an action in a context where it has default keys (`menu.save` has a row for the mail screen and one for the Files screen), named by its label, its context and the name the file gives it, with its keys as pastilles in the order of the keymap: the first one is the key the help and the status bar show. A key that is not a default key is in the accent colour. The sections follow the help (Menus of the bar, Navigate, Read…), then the screens, a reply, the AI panel, the menus and pickers, the lines of text, and the four menus.
+
+- **+** waits for a key and adds it: the next key pressed is taken as it is, with its modifiers, and runs nothing (not even ⌘W or ⌘,). Escape stops waiting, and so does a click elsewhere; ⌘Q still quits.
+- **A click on a pastille** replaces that key by the next one pressed; **×** removes it. **Reset** (the circular arrow, on a row whose keys differ from the defaults) gives the action its default keys back.
+- **A key another action has** in the same context goes to the new one: a line above the list says so ("d no longer does “done (archive)”"), with **Undo**, which puts the file back as it was, to the character, unless it changed since. The line also says when the new key hides a key of a parent context there, when a child context keeps its own action on it, and when a folder of Quarantine takes it first.
+- **A key refused** (reserved, typing a character where text is typed, one the editor needs) is not written: the core's reason shows under the row until the next change.
+- **Menus**: the key that opens a menu is changed on its row in "Menus of the bar"; the rows of `s` and `v` show the whole sequence (`s` in grey, then `T`) and have one key each. The keys of `;` and `m` are those of the folders: shown here, changed in Settings > Folders ("Change in Folders"). Menus of your own are shown, and changed in the file.
+- **A line written by hand** in a context where the action has no default key (`G = "goto.inbox"` in `[mail]`) shows on the action's row with a small mark; it can be removed, not replaced.
+- **Search** filters the rows on the label, the action's name, the context, or a key written either way (`cmd-shift-t` or `⇧⌘T`). The keyboard button at its end waits for a key and keeps the rows that use it, in every context: what already uses ⌃D? **Modified only** keeps the rows whose keys differ from the defaults.
+- **A refused file**: the keys in effect are shown greyed, under the error and its line, with "Open keymap.toml" and "Show in Finder". The tab can change keys again as soon as the file is fixed.
+
+Each change is written at once, line by line: the comments stay, a new key goes under the commented-out line of the same key, and a key back to its default becomes that commented-out line again.
+
 ## Errors
 
 The file is checked whole. A file with a mistake is **refused whole**, and the keys in effect stay (the defaults, at start). The status bar says it in red, with the line, until the file is fixed: "keymap.toml refused, previous keys kept: keymap.toml, line 7: mail.esc: …". `nicemailer keymap check` says the same. A refused `keymap.toml` never affects `config.toml` or `accounts.toml`, nor the reverse.
@@ -150,4 +171,6 @@ Everything that shows a key takes it from the keymap in effect: the help (`?`; a
 - **The core** reads the file (`crates/nm-engine/src/keymap/`): `notation.rs` (spelling a key), `catalog.rs` (contexts and actions), `mod.rs` (reading, merging into the defaults, checks, `KeymapFile` followed by the watch of `config.toml`). The defaults are `defaults.toml`, embedded in the core; the template of the created file is made from it. The contract gives the result: `keymap_get` and the event `KeymapChanged` (`contract.md`); a refused file gives `ConfigError` with `file` `keymap.toml`.
 - **The app** (`apps/NiceMailer/Sources/NiceMailer/Interface/Keymap.swift`) spells each `NSEvent` as the core spells the keys (`KeyChord`), and looks it up in the contexts of what has the keys (`InterfaceController.keyChain`); `InterfaceController.perform` runs the action. It embeds the defaults as `Resources/keymap-defaults.json`, written by the core: after a change to the catalogue or the defaults, run `nicemailer keymap show --defaults --json > apps/NiceMailer/Sources/NiceMailer/Resources/keymap-defaults.json`. A test of the core fails while the file is stale, and a test of the app checks that the app knows exactly the actions of the core.
 - **Adding an action**: a line in `catalog.rs` (with the highest context it belongs to), its default key in `defaults.toml` (every action has one, so the help shows it), a row in `raccourcis.md`, section 6.1 (a test checks it), the case in `KeyAction` with its label, its code in `InterfaceController.perform` (or in the handler of its panel), the JSON regenerated.
-- **Tests**: `crates/nm-engine/src/keymap/tests.rs`, `crates/nm-daemon/tests/keymap_rpc.rs`, `KeymapTests.swift`, and the UI scenarios `keymap.uiscript` and `keymaperror.uiscript` (a scenario's `fixtures/<scenario>.keymap.toml` is its core's `keymap.toml`).
+- **Changing the file** (`keymap_set`, Settings > Shortcuts and `nicemailer keymap add | remove | reset`): `crates/nm-engine/src/keymap/edit.rs` applies a list of changes to the text of the file, line by line (`toml_lines.rs`, shared with Settings > Folders), checks the result as a file read by hand would be, and answers the keys another action lost and the text to restore for Undo, with the digest of what it wrote. The rules of the tab live there alone: the app shows the core's refusals.
+- **The tab** (`apps/NiceMailer/Sources/NiceMailer/Preferences/`): `ShortcutSections.swift` builds its sections and rows from the keymap in effect, its search and its notices (pure functions); `ShortcutsPane.swift` holds `ShortcutsModel` (each gesture one `keymap_set`) and the view; `KeyCapture.swift` takes a key press as such; `ShortcutNames.swift` names the contexts and the actions. A new action needs a label (`KeyAction.label`) and a place in a section of `ShortcutSections.contextSections`: a test fails until it has both.
+- **Tests**: `crates/nm-engine/src/keymap/tests.rs` and `edit_tests.rs`, `crates/nm-daemon/tests/keymap_rpc.rs`, `crates/nm-cli/tests/keymap.rs`, `KeymapTests.swift`, `ShortcutSectionsTests.swift`, `ShortcutsModelTests.swift`, and the UI scenarios `keymap.uiscript`, `keymaperror.uiscript`, `keymap-settings.uiscript` and `keymap-settings-refused.uiscript` (a scenario's `fixtures/<scenario>.keymap.toml` is its core's `keymap.toml`).

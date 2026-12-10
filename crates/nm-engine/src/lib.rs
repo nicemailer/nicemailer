@@ -37,6 +37,7 @@ pub mod secrets;
 pub mod setup;
 pub mod sync;
 pub mod theme;
+pub(crate) mod toml_lines;
 pub mod watch;
 
 use std::collections::{BTreeMap, BTreeSet};

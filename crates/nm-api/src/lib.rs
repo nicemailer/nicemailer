@@ -193,6 +193,11 @@ pub mod method {
     /// of `keymap.toml`, the rest of both files kept as it is
     /// (`FoldersSetParams`, `configuration.md`, "Folder names").
     pub const FOLDERS_SET: &str = "folders_set";
+    /// Settings > Shortcuts: changes `keymap.toml` key by key, line by
+    /// line, the rest of the file kept as it is; answers the keys in
+    /// effect, those another action lost, and how to undo
+    /// (`KeymapSetParams`, `raccourcis.md`, section 12.9).
+    pub const KEYMAP_SET: &str = "keymap_set";
     /// Changes the display order of the accounts (account picker, sidebar).
     pub const SET_ACCOUNT_ORDER: &str = "set_account_order";
     /// Saves the IMAP password of an account in the Keychain, for the
@@ -602,6 +607,31 @@ pub mod reason {
         /// folders with the same name), or it cannot be written. Neither
         /// file is changed then, unless the second one could not be written.
         FOLDERS_NOT_WRITTEN = "folders_not_written": "the folders were not changed: {detail}";
+        /// `keymap_set` on a `keymap.toml` the core refuses as it is: the
+        /// user fixes the file first (`raccourcis.md`, section 12.9).
+        KEYMAP_REFUSED = "keymap_refused": "keymap.toml is refused, fix it first: {detail}";
+        /// `keymap_set`: `esc` and `cmd-q` are never bound nor removed.
+        KEY_RESERVED = "key_reserved": "{key} cannot be changed: Escape always goes back, and ⌘Q always quits";
+        /// `keymap_set`: a key that types a character, where text is typed
+        /// (`raccourcis.md`, section 5.2). `table` is the context.
+        KEY_TYPES_CHARACTER = "key_types_character": "{key} types a character, and text is typed in [{table}]: add ctrl- or cmd-, or use a named key";
+        /// `keymap_set`: a key the text needs for itself there.
+        KEY_EDITS_TEXT = "key_edits_text": "{key} edits the text in [{table}]: it cannot be changed there";
+        /// `keymap_set`: the action already has this key there.
+        KEY_ALREADY_BOUND = "key_already_bound": "{key} already runs {action} in [{table}]";
+        /// `keymap_set` removes a key the action does not have there.
+        KEY_NOT_BOUND = "key_not_bound": "{key} does not run {action} in [{table}]";
+        /// `keymap_set` in a table where Settings > Shortcuts does not
+        /// change this action (section 12.1): the file is the place.
+        KEYMAP_NOT_EDITABLE = "keymap_not_editable": "{action} cannot be changed in [{table}] here: edit keymap.toml";
+        /// `keymap_set` undo after the file changed (by hand, by Settings
+        /// > Folders): undoing would erase that change.
+        KEYMAP_CHANGED_SINCE = "keymap_changed_since": "keymap.toml changed since: the change cannot be undone";
+        /// `keymap_set` could not write `keymap.toml`: the change would
+        /// make it invalid (a menu no key opens), the table is written in
+        /// a form the core cannot change, a table, action or key unknown,
+        /// or the file cannot be written. It is not changed.
+        KEYMAP_NOT_WRITTEN = "keymap_not_written": "keymap.toml was not changed: {detail}";
         /// `config_set_compose_format` with a mode the editor does not have.
         COMPOSE_FORMAT_UNKNOWN = "compose_format_unknown": "no mode {format}: text or html";
         /// An empty password given.
@@ -4165,6 +4195,64 @@ pub struct FoldersSetParams {
 pub struct FoldersSetResult {
     pub config_written: bool,
     pub keymap_written: bool,
+}
+
+/// One change of `keymap_set` (`raccourcis.md`, section 12.9). Tables
+/// and keys as the file writes them: `mail`, `menu.save`, `ctrl-d`.
+///
+/// Serialized with its kind in `op`:
+/// `{"op": "add", "table": "mail", "action": "mail.archive", "key": "e"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum KeymapChange {
+    /// One more key for the action, in a context of its default keys.
+    Add { table: String, action: String, key: String },
+    /// Takes the key from the action, in a context or in `menu.save` and
+    /// `menu.view` (the row then leaves the menu).
+    Remove { table: String, action: String, key: String },
+    /// The second key of a row of `menu.save` or `menu.view` (`menu` is
+    /// `save` or `view`).
+    SetMenuKey { menu: String, action: String, key: String },
+    /// The action gets exactly its default keys back in the table; another
+    /// action that had one loses it.
+    Reset { table: String, action: String },
+    /// Undo: the `undo` of a `KeymapSetResult`, as it came, alone in its
+    /// call. Refused (`keymap_changed_since`) once the file changed.
+    Restore { text: String, expected: String },
+}
+
+/// Parameters of `keymap_set`: applied in order, all or none.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeymapSetParams {
+    pub changes: Vec<KeymapChange>,
+}
+
+/// A key another action lost to a `keymap_set` (`d` no longer archives).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeymapDisplaced {
+    /// `mail`, `menu.save`.
+    pub table: String,
+    /// Canonical spelling.
+    pub key: String,
+    pub action: String,
+}
+
+/// How to undo a `keymap_set`: send it back as `KeymapChange::Restore`.
+/// `text` is the file before the change; `expected` the SHA-256 of the
+/// file the change wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeymapUndo {
+    pub text: String,
+    pub expected: String,
+}
+
+/// Result of `keymap_set`. `KeymapChanged` follows as usual.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeymapSetResult {
+    /// The keys now in effect, as `keymap_get` gives them.
+    pub keymap: KeymapView,
+    pub displaced: Vec<KeymapDisplaced>,
+    pub undo: KeymapUndo,
 }
 
 /// Parameters of `config_set_compose_format`.

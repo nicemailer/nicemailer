@@ -253,6 +253,26 @@ enum UIScript {
         preferencesAppearance = e
     }
 
+    /// The model of the Shortcuts tab, once it appeared.
+    static private(set) weak var preferencesShortcuts: ShortcutsModel?
+
+    /// Called by `ShortcutsPane` once it has read the keymap.
+    static func preferencesShortcutsOpened(_ s: ShortcutsModel) {
+        guard isActive else { return }
+        preferencesShortcuts = s
+    }
+
+    /// The name of a tab in `prefs_tab`.
+    static func tabName(_ tab: PreferencesTab) -> String {
+        switch tab {
+        case .accounts: "accounts"
+        case .ai: "ai"
+        case .folders: "folders"
+        case .appearance: "appearance"
+        case .shortcuts: "shortcuts"
+        }
+    }
+
     /// The organizing of an account only looked at, once asked for.
     static private(set) weak var preferencesActivation: AccountActivation?
 
@@ -751,6 +771,12 @@ private final class Runner {
                 UIScript.openPreferences()
                 if !(await waitUntil(seconds: 5, { UIScript.preferencesAppearance?.loaded == true })) {
                     fail(lineNumber, line, "the Preferences did not load the themes")
+                }
+            } else if arg == "shortcuts" {
+                model.preferencesTab = .shortcuts
+                UIScript.openPreferences()
+                if !(await waitUntil(seconds: 5, { UIScript.preferencesShortcuts?.loaded == true })) {
+                    fail(lineNumber, line, "the Preferences did not load the shortcuts")
                 }
             } else if arg == "ai" {
                 model.preferencesTab = .ai
@@ -2130,6 +2156,7 @@ private final class Runner {
         ]
         return main.merging(preferencesState()) { $1 }.merging(aiPreferencesState()) { $1 }.merging(preferencesFoldersState()) { $1 }
             .merging(appearanceState()) { $1 }
+            .merging(preferencesShortcutsState()) { $1 }
     }
 
     /// `title_controls_order`: the controls of the title line shown, from
@@ -2193,18 +2220,8 @@ private final class Runner {
             "ai_prompts_files": ai.openedPromptsFolder.map { dir in
                 ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix(".toml") }.sorted().joined(separator: ",")
             } ?? "",
-            "prefs_tab": prefsTab,
+            "prefs_tab": UIScript.tabName(model.preferencesTab),
         ]
-    }
-
-    /// The tab of the Preferences shown, by name.
-    private var prefsTab: String {
-        switch model.preferencesTab {
-        case .accounts: "accounts"
-        case .ai: "ai"
-        case .folders: "folders"
-        case .appearance: "appearance"
-        }
     }
 
     /// The Appearance tab (`UITests/README.md`): empty until it appeared.
@@ -2214,7 +2231,7 @@ private final class Runner {
     func appearanceState() -> [String: String] {
         guard let e = UIScript.preferencesAppearance else { return [:] }
         var out: [String: String] = [
-            "prefs_tab": prefsTab,
+            "prefs_tab": UIScript.tabName(model.preferencesTab),
             "prefs_themes": (e.builtinEntries + e.userEntries).map(\.name).joined(separator: ","),
             "prefs_theme_names": (e.builtinEntries + e.userEntries).map(\.displayName).joined(separator: ","),
             "prefs_theme_selected": e.selected ?? "",
@@ -2257,7 +2274,7 @@ private final class Runner {
         let problems = f.problems
         return [
             // Also given by the AI tab, which may not have appeared.
-            "prefs_tab": prefsTab,
+            "prefs_tab": UIScript.tabName(model.preferencesTab),
             "prefs_folders": rows(f.folders),
             "prefs_screens": rows(f.screens),
             "prefs_folder_names": all.filter { !$0.name.isEmpty }.map { "\($0.id)=\($0.name)" }.joined(separator: ","),
@@ -2276,6 +2293,41 @@ private final class Runner {
             // The window can be resized (its style, `PreferencesWindow`).
             "prefs_resizable": "\(UIScript.preferencesWindow?.styleMask.contains(.resizable) ?? false)",
             "prefs_folders_error": f.error ?? "",
+        ]
+    }
+
+    /// The Shortcuts tab (`UITests/README.md`): empty while closed. Each
+    /// row as `table action=keys`, its keys separated by spaces, a row of a
+    /// menu as `opener+key` (`-` without an opener); the rows shown by id.
+    func preferencesShortcutsState() -> [String: String] {
+        guard let s = UIScript.preferencesShortcuts else { return [:] }
+        func keys(_ r: ShortcutRow) -> String {
+            // A key of another table (section 12.6) as `[table]key`.
+            r.keys.map { k in
+                if k.fromFile { return "[\(k.table)]\(k.key)" }
+                guard let openers = r.openers else { return k.key }
+                return "\(openers.first ?? "-")+\(k.key)"
+            }.joined(separator: " ")
+        }
+        let capture: String = switch s.capture {
+        case .add(let id): "add:\(id)"
+        case .replace(let id, let key): "replace:\(id):\(key)"
+        case .search: "search"
+        case nil: ""
+        }
+        return [
+            "prefs_tab": UIScript.tabName(model.preferencesTab),
+            "prefs_shortcuts_keys": s.sections.flatMap(\.rows).map { "\($0.id)=\(keys($0))" }.joined(separator: " | "),
+            "prefs_shortcuts_shown": s.shown.flatMap(\.rows).map(\.id).joined(separator: ","),
+            "prefs_shortcuts_modified": s.sections.flatMap(\.rows).filter(\.modified).map(\.id).joined(separator: ","),
+            "prefs_shortcuts_notice": (s.notices.map(\.text) + [s.undoError].compactMap { $0 }).joined(separator: " | "),
+            "prefs_shortcuts_undo": "\(s.undo != nil)",
+            "prefs_shortcuts_error": s.rowError.map { "\($0.row): \($0.text)" } ?? "",
+            "prefs_shortcuts_readonly": "\(s.readOnly)",
+            "prefs_shortcuts_capture": capture,
+            "prefs_shortcuts_capture_focused": "\(s.captureFocused)",
+            "prefs_shortcuts_key_filter": s.keyFilter ?? "",
+            "prefs_shortcuts_saves": "\(s.saves)",
         ]
     }
 

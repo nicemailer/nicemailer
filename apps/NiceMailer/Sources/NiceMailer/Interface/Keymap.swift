@@ -319,11 +319,12 @@ enum KeyAction: String, CaseIterable {
         }
     }
 
-    /// What the row of a menu says for the action, also used by the help.
-    /// A folder is named in English here; the menus name it as the file
-    /// does (`InterfaceController.label(of:)`). Only the actions that may be a row of a menu (those of the mail
-    /// screen and of every screen) need a label; the others, which move in
-    /// a panel, return their name.
+    /// What the row of a menu says for the action, also used by the help
+    /// and by Settings > Shortcuts, which names every action
+    /// (`raccourcis.md`, section 12.2): each one has a label, written as
+    /// the comment of its line in `defaults.toml` (a test checks none is
+    /// left as its name). A folder is named in English here; the menus name
+    /// it as the file does (`InterfaceController.label(of:)`).
     var label: String {
         if let role = moveRole { return Role.name(role) }
         if let role = gotoRole { return Role.name(role) }
@@ -347,7 +348,8 @@ enum KeyAction: String, CaseIterable {
         case .filesOpenMail: return L("go to the mail")
         case .filesPreview: return L("preview (Quick Look)")
         case .filesFilterName: return L("filter on the file name")
-        case .filesMarkDown, .filesMarkUp: return L("mark and move")
+        case .filesMarkDown: return L("mark and move down")
+        case .filesMarkUp: return L("mark and move up")
         case .filesSortDate: return L("Date")
         case .filesSortName: return L("Name")
         case .filesSortSender: return L("From / To")
@@ -365,7 +367,8 @@ enum KeyAction: String, CaseIterable {
         case .messageNext: return L("next message of the conversation")
         case .messagePrevious: return L("previous message of the conversation")
         case .mailOpen: return L("read the mail in the whole window (one column)")
-        case .readerOpenOrPageDown, .readerPageDown: return L("scroll the mail a page down")
+        case .readerOpenOrPageDown: return L("open the mail (one column), else a page down")
+        case .readerPageDown: return L("scroll the mail a page down")
         case .readerPageUp: return L("scroll the mail a page up")
         case .readerToggleAll: return L("show / hide quotes, signatures, folded mails")
         case .readerSkipQuoted: return L("skip to the text after the next quote")
@@ -422,6 +425,58 @@ enum KeyAction: String, CaseIterable {
         case .aiComposeMenu: return L("in a reply: AI menu (proofread, rewrite, translate, subjects)")
         case .composeTogglePlain: return L("in a reply: text only or formatted text")
         case .composeFiling: return L("in a reply: where the conversation goes after sending")
+        case .screenDown: return L("next row")
+        case .screenUp: return L("previous row")
+        case .screenOpen: return L("open the row: its mails, or the mail of a history line")
+        case .screenHalfPageDown: return L("half a page down in the list")
+        case .screenHalfPageUp: return L("half a page up in the list")
+        case .historyToggleRead: return L("show or hide the mails marked as read")
+        case .historyFilterSource: return L("only the actions of me, NiceMailer, the terminal or an AI agent")
+        case .contactsFilter: return L("filter the contacts")
+        case .contactsDecideAddress: return L("decision on the address")
+        case .contactsDecideDomain: return L("decision on the domain")
+        case .contactsSenderKind: return L("a person or a robot")
+        case .labelRename: return L("rename")
+        case .labelDelete: return L("delete")
+        case .menuNext: return L("highlight the next row")
+        case .menuPrevious: return L("highlight the previous row")
+        case .menuChoose: return L("choose the highlighted row")
+        case .menuChooseAlt: return L("the row's second action (save, then open)")
+        case .pickerNext: return L("next row")
+        case .pickerPrevious: return L("previous row")
+        case .pickerChoose: return L("choose the row")
+        case .pickerChooseAlt: return L("the row's second action (a file: save and open)")
+        case .contactFilterClose: return L("close the line, keep the filter")
+        case .lineStart: return L("to the start of the line")
+        case .lineEnd: return L("to the end of the line")
+        case .lineWordLeft: return L("one word left")
+        case .lineWordRight: return L("one word right")
+        case .lineDeleteWord: return L("delete the word before the cursor")
+        case .lineDeleteToStart: return L("delete to the start of the line")
+        case .lineSelectAll: return L("select all")
+        case .lineCopy: return L("copy")
+        case .lineCut: return L("cut")
+        case .linePaste: return L("paste, on one line")
+        case .choiceNext: return L("next answer")
+        case .choicePrevious: return L("previous answer")
+        case .choiceChoose: return L("choose the highlighted answer")
+        case .aiAccept: return L("accept the proposal")
+        case .aiRefuse: return L("refuse the proposal")
+        case .aiCopy: return L("copy the proposal")
+        case .aiConfirm: return L("accept, or choose the highlighted row")
+        case .aiOpen: return L("save an appointment or a contact, then open it")
+        case .aiNext: return L("next row")
+        case .aiPrevious: return L("previous row")
+        case .composeSend: return L("send")
+        case .composeFileAndSend: return L("choose where the conversation goes, then send")
+        case .composeAbandon: return L("abandon the draft")
+        case .composeAttach: return L("attach files")
+        case .composeFrom: return L("the address and account the mail is sent from")
+        case .composeBcc: return L("the Bcc line")
+        case .composeNextField: return L("next field (outside the text)")
+        case .composePreviousField: return L("previous field (outside the text)")
+        case .composePaste: return L("paste: files of the Finder attached, else the text")
+        case .composePastePlain: return L("paste the text alone")
         default: return rawValue
         }
     }

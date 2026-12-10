@@ -311,7 +311,7 @@ Les touches citées dans `ui.md` et `docs/` sont celles par défaut ; `docs/keym
 
 ## 12. Réglages > Raccourcis
 
-Proposé en décembre 2026, à valider. L'onglet **Raccourcis** des Préférences (⌘,) change les touches sans ouvrir `keymap.toml`. Il vient après Dossiers et a pour icône `keyboard`. Comme l'onglet Dossiers (`ui.md`, « Préférences »), il n'écrit rien lui-même : chaque changement passe par le noyau (`keymap_set`), qui écrit le fichier ligne à ligne. Les règles des sections 3 à 7 s'appliquent sans exception : l'onglet ne permet rien que le fichier refuserait.
+Implémenté le 9 décembre 2026. L'onglet **Raccourcis** des Préférences (⌘,) change les touches sans ouvrir `keymap.toml`. Il vient après Dossiers et a pour icône `keyboard`. Comme l'onglet Dossiers (`ui.md`, « Préférences »), il n'écrit rien lui-même : chaque changement passe par le noyau (`keymap_set`), qui écrit le fichier ligne à ligne. Les règles des sections 3 à 7 s'appliquent sans exception : l'onglet ne permet rien que le fichier refuserait.
 
 ### 12.1 Ce que l'onglet modifie, et ce qu'il laisse au fichier
 
@@ -366,7 +366,7 @@ Une **action sans touche** a une ligne en orange : « Aucune touche : l'action n
 
 ### 12.3 Capturer une touche
 
-- **+** sur une ligne crée une pastille « Tapez une touche… ». Un double clic sur une pastille la remplace par la touche capturée, en un seul changement.
+- **+** sur une ligne crée une pastille « Tapez une touche… ». Un clic sur une pastille la remplace par la touche capturée, en un seul changement.
 - La touche suivante est prise telle quelle, avec ses modificateurs, et épelée comme l'app l'épelle (`KeyChord`, section 4). Elle n'agit pas : ni ⌘R, ni ⌘,, ni ⌘W, ni une touche du thème. Une pression sur un modificateur seul n'est pas une touche ; la capture attend.
 - **Échap** abandonne la capture. Elle ne peut donc pas être capturée, ce qui correspond à sa règle (section 4.4). **⌘Q** quitte toujours l'app, même pendant une capture.
 - Un clic hors de la pastille, ou une perte du focus de la fenêtre, abandonne aussi la capture.
@@ -382,7 +382,7 @@ Le fichier ne permet pas deux actions sur une même touche d'une même table (se
 - **Une table parente a la touche** (`?` ajouté à `contacts.filter` dans `[contacts]`) : la touche est prise dans cette table seulement, et masque celle du parent là (section 5.1). Avis : « `?` n'affiche plus l'aide sur l'écran Contacts ».
 - **Une table enfant a la touche** (`d` ajouté à `help.show` dans `[normal]`, alors que `d` archive dans `[mail]`) : l'enfant garde sa touche, et la nouvelle ne marchera pas là. Avis en orange, sans changement de l'enfant : « `d` garde son action sur l'écran des mails ».
 - **Une touche d'un dossier en Quarantaine** (la touche d'une cible dans `;`, prise en Quarantaine avant `[mail]`) : avis en orange, comme dans l'onglet Dossiers : « En Quarantaine, `t` déplace dans Todo ».
-- **Annuler** renvoie au noyau les changements inverses que `keymap_set` a donnés (section 12.9). Si le fichier a changé entre-temps (édition à la main), l'annulation peut être refusée comme tout changement, et elle le dit.
+- **Annuler** remet le fichier tel qu'il était avant le changement, au caractère près (`restore`, section 12.9). Si le fichier a changé entre-temps (édition à la main, onglet Dossiers), l'annulation est refusée et le dit : elle effacerait ce changement.
 
 ### 12.5 Menus et raccourcis en deux touches
 
@@ -390,7 +390,7 @@ Une rangée de menu est un raccourci en deux touches, mais la première touche a
 
 - **La touche qui ouvre le menu** se modifie dans sa ligne, dans « Menus de la barre », comme toute action d'un contexte.
 - **La seconde touche** se modifie dans la section du menu. Chaque rangée y affiche la suite complète, la touche d'ouverture en gris et la seconde touche en pastille : « `s` `T` ». Changer la touche d'ouverture met à jour toutes les rangées. Une rangée de l'écran Fichiers (`files.save_all`, `files.sort_name`) affiche la touche d'ouverture de `[files]`. Si le menu n'a pas de touche d'ouverture, la rangée affiche « — » à sa place.
-- **Une seule touche par rangée** (section 7, « Une ligne par action ») : pas de bouton +. Un double clic remplace la touche, et × retire la rangée du menu (`"none"`). Une touche déjà prise dans le menu passe à la nouvelle rangée, avec un avis et Annuler (section 12.4) ; l'ancienne rangée se retrouve sans touche et disparaît du menu.
+- **Une seule touche par rangée** (section 7, « Une ligne par action ») : pas de bouton +. Un clic remplace la touche, et × retire la rangée du menu (`"none"`). Une touche déjà prise dans le menu passe à la nouvelle rangée, avec un avis et Annuler (section 12.4) ; l'ancienne rangée se retrouve sans touche et disparaît du menu.
 - Dans `menu.save`, une action et sa variante `_open` sont deux lignes de la section (« En texte », « En texte, et ouvrir »), même si le menu les montre en une rangée : chacune a sa touche.
 - **Aller à (`;`) et Déplacer (`m`)** : les rangées en lecture seule (dossiers, écrans, cibles de la Quarantaine sans `m`), avec un lien « Modifier dans Dossiers » qui ouvre l'onglet Dossiers. La touche d'ouverture `;` ou `m` se modifie ici, dans sa ligne.
 - **Vos menus** : chaque menu de l'utilisateur, sa touche d'ouverture et ses rangées, en lecture seule, avec « Ouvrir keymap.toml ».
@@ -416,9 +416,10 @@ Une touche donnée à la main dans une autre table que celles de la ligne (`I = 
   - `add {table, action, key}` : une touche de plus pour l'action, dans un contexte ;
   - `remove {table, action, key}` : retire une touche, d'un contexte ou d'un menu ;
   - `set_menu_key {menu, action, key}` : la seconde touche d'une rangée de `menu.save` ou `menu.view` ;
-  - `reset {table, action}` : section 12.8.
+  - `reset {table, action}` : section 12.8 ;
+  - `restore {text, expected}` : réservé à Annuler, seul dans son appel. Il réécrit `text`, le fichier d'avant, si le fichier est encore celui dont `expected` est l'empreinte, et le refuse sinon. Il n'a pas de commande CLI.
 
-  Elle renvoie la keymap obtenue (`KeymapView`), les touches qu'une autre action a perdues (`{table, key, action}`, pour les avis) et la liste de changements qui annule l'opération. Une table autre que celles des lignes de l'action (section 12.1), un menu autre que `save` ou `view`, ou un fichier refusé donnent une erreur, sans rien écrire. Un remplacement (double clic) est un `remove` suivi d'un `add`, en un seul appel.
+  Elle renvoie la keymap obtenue (`KeymapView`), les touches qu'une autre action a perdues (`{table, key, action}`, pour les avis) et l'annulation : le texte d'avant et l'empreinte du texte écrit, à renvoyer tels quels dans un `restore`. Des changements inverses ne suffisaient pas : une ligne retirée puis remise ne revient ni à sa place ni avec son commentaire. Une table autre que celles des lignes de l'action (section 12.1), un menu autre que `save` ou `view`, ou un fichier refusé donnent une erreur, sans rien écrire. Un remplacement (clic sur une pastille) est un `remove` suivi d'un `add`, en un seul appel.
 - **Le fichier est écrit comme par l'onglet Dossiers** (`folder_settings.rs`) : il est relu avant chaque écriture et écrit de façon atomique, les commentaires de l'utilisateur sont gardés, et une ligne revenue au défaut redevient la ligne commentée du fichier créé (`# d = "mail.archive"   # done (archive)`). Une ligne nouvelle prend la place de la ligne commentée de la même touche, sinon elle va à la fin de sa table. Une table absente est créée, à sa place dans l'ordre des valeurs par défaut. Un fichier absent est d'abord créé depuis le gabarit (section 3). Le résultat est validé avant d'être écrit : un changement qui rendrait le fichier invalide est refusé avec la raison, et le fichier n'est pas modifié.
 - **Fichier refusé** (une faute faite à la main) : l'onglet montre les touches en vigueur, grisées et non modifiables, avec en haut l'erreur et sa ligne, ainsi que « Ouvrir keymap.toml » et « Afficher dans le Finder ». Il redevient modifiable dès que le fichier est corrigé (`KeymapChanged`). Un avertissement (action inconnue, menu non ouvert) ne bloque pas : il s'affiche en orange au même endroit.
 - **Édition à la main pendant que l'onglet est ouvert** : l'onglet suit `KeymapChanged`. Une capture en cours est abandonnée si sa ligne disparaît.

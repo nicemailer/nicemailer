@@ -31,6 +31,7 @@
 //! key press is a lookup, not a search.
 
 pub mod catalog;
+pub mod edit;
 pub mod notation;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -313,29 +314,12 @@ fn read_table(
         if let Some(first) = written.insert(chord, key.to_string()) {
             return Err(err(format!("{key:?} is the same key as {first:?}, already in this table")));
         }
-        if chord.is_reserved() {
-            return Err(err(format!("{chord} cannot be changed: Escape always goes back, and ⌘Q always quits")));
-        }
-        if let Where::Context(c) = place {
-            if c.is_typing() && chord.types_character() {
-                return Err(err(format!(
-                    "{chord} types a character, and text is typed in [{}]: add ctrl- or cmd-, or use a named key",
-                    c.name()
-                )));
-            }
-            // The keys a text needs for itself (`raccourcis.md`, section
-            // 5.3): in a reply, those of its editor (but Tab, which goes
-            // from field to field outside the text); in a line, ← → ⌫ ⌦.
-            // `everywhere` applies in a reply: it takes neither.
-            let editor = match c {
-                Context::Everywhere => chord.edits_text(),
-                Context::Compose => chord.edits_text() && chord.key != notation::Key::Named(notation::Named::Tab),
-                Context::LineEdit | Context::Picker | Context::ContactFilter => chord.edits_line(),
-                _ => false,
-            };
-            if editor {
-                return Err(err(format!("{chord} edits the text in [{}]: it cannot be changed there", c.name())));
-            }
+        let context = match place {
+            Where::Context(c) => Some(c),
+            Where::Menu => None,
+        };
+        if let Some(refusal) = refusal(context, &chord) {
+            return Err(err(refusal.message(&chord, context)));
         }
 
         let Some(id) = item.as_str() else {
@@ -368,6 +352,57 @@ fn read_table(
         out.push(Binding { chord, action: Some(id.to_string()) });
     }
     Ok(out)
+}
+
+/// Why a key cannot be bound in a table, whatever the action
+/// (`raccourcis.md`, sections 4.4 and 5.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// `esc` and `cmd-q`, in any table.
+    Reserved,
+    /// A key that types a character, where text is typed.
+    TypesCharacter,
+    /// A key the text needs for itself (its editor in a reply, ← → ⌫ ⌦ in a
+    /// line).
+    EditsText,
+}
+
+impl Refusal {
+    /// The message of `keymap check` and of a refused file.
+    pub fn message(self, chord: &Chord, context: Option<Context>) -> String {
+        let table = context.map_or("", |c| c.name());
+        match self {
+            Refusal::Reserved => format!("{chord} cannot be changed: Escape always goes back, and ⌘Q always quits"),
+            Refusal::TypesCharacter => {
+                format!("{chord} types a character, and text is typed in [{table}]: add ctrl- or cmd-, or use a named key")
+            }
+            Refusal::EditsText => format!("{chord} edits the text in [{table}]: it cannot be changed there"),
+        }
+    }
+}
+
+/// Whether `chord` may be bound in `context` (`None`: a menu), whatever
+/// the action. One rule for the reading of a file and for Settings >
+/// Shortcuts (`edit.rs`), so that both refuse the same keys.
+pub fn refusal(context: Option<Context>, chord: &Chord) -> Option<Refusal> {
+    if chord.is_reserved() {
+        return Some(Refusal::Reserved);
+    }
+    let c = context?;
+    if c.is_typing() && chord.types_character() {
+        return Some(Refusal::TypesCharacter);
+    }
+    // The keys a text needs for itself (`raccourcis.md`, section 5.3): in a
+    // reply, those of its editor (but Tab, which goes from field to field
+    // outside the text); in a line, ← → ⌫ ⌦. `everywhere` applies in a
+    // reply: it takes neither.
+    let editor = match c {
+        Context::Everywhere => chord.edits_text(),
+        Context::Compose => chord.edits_text() && chord.key != notation::Key::Named(notation::Named::Tab),
+        Context::LineEdit | Context::Picker | Context::ContactFilter => chord.edits_line(),
+        _ => false,
+    };
+    editor.then_some(Refusal::EditsText)
 }
 
 // ---------------------------------------------------------------------------

@@ -1832,6 +1832,106 @@ async fn folders_set(core: &Arc<Core>, p: nm_api::FoldersSetParams) -> Result<nm
     result.map_err(|e| RpcError::new(error_code::INVALID_PARAMS, nm_api::reason::FOLDERS_NOT_WRITTEN.with("detail", e)))
 }
 
+/// The keys in effect, as `keymap_get` and `keymap_set` answer them.
+fn keymap_view(core: &Arc<Core>) -> nm_api::KeymapView {
+    let keymap = core.keymap.lock().unwrap();
+    let (contexts, menus) = nm_engine::keymap::view(keymap.keymap());
+    nm_api::KeymapView {
+        path: keymap.path().display().to_string(),
+        exists: keymap.path().exists(),
+        contexts,
+        menus,
+        error: keymap.error().map(nm_engine::problem_view),
+        warnings: keymap.warnings().iter().map(nm_engine::problem_view).collect(),
+    }
+}
+
+/// `keymap_set`: Settings > Shortcuts and `nicemailer keymap add|remove|
+/// reset` (`raccourcis.md`, section 12.9). The changes are applied to the
+/// file as it is now, under the write lock of the settings files, so that
+/// Settings > Folders or another client writing at the same moment is not
+/// lost; then the file is read again at once, as `folders_set` does, and
+/// the answer carries the keys in effect.
+async fn keymap_set(core: &Arc<Core>, p: nm_api::KeymapSetParams) -> Result<nm_api::KeymapSetResult, RpcError> {
+    use nm_engine::keymap::edit::{self, Change, EditError};
+    let path = core.keymap.lock().unwrap().path().to_path_buf();
+    let changes: Vec<Change> = p
+        .changes
+        .into_iter()
+        .map(|c| match c {
+            nm_api::KeymapChange::Add { table, action, key } => Change::Add { table, action, key },
+            nm_api::KeymapChange::Remove { table, action, key } => Change::Remove { table, action, key },
+            nm_api::KeymapChange::SetMenuKey { menu, action, key } => Change::SetMenuKey { menu, action, key },
+            nm_api::KeymapChange::Reset { table, action } => Change::Reset { table, action },
+            nm_api::KeymapChange::Restore { text, expected } => Change::Restore { text, expected },
+        })
+        .collect();
+    let core2 = core.clone();
+    // Rust note: `spawn_blocking` runs file I/O on a thread of its own,
+    // off the async workers. The closure returns the engine's typed error
+    // beside the `String` `config_write::update` needs, so that the reason
+    // sent to the client is precise.
+    let result = tokio::task::spawn_blocking(move || -> Result<edit::Applied, Result<EditError, String>> {
+        let mut refused: Option<EditError> = None;
+        let mut applied: Option<edit::Applied> = None;
+        let written = nm_engine::config_write::update(&path, |text| match edit::apply(text, &changes) {
+            Ok(a) => {
+                let out = a.text.clone();
+                applied = Some(a);
+                Ok(out)
+            }
+            Err(e) => {
+                let message = e.to_string();
+                refused = Some(e);
+                Err(message)
+            }
+        });
+        match (written, refused, applied) {
+            (Err(_), Some(e), _) => Err(Ok(e)),
+            (Err(io), None, _) => Err(Err(io)),
+            (Ok(_), _, Some(a)) => {
+                reload_keymap(&core2);
+                Ok(a)
+            }
+            (Ok(_), _, None) => Err(Err("nothing applied".into())),
+        }
+    })
+    .await
+    .map_err(RpcError::internal)?;
+    let applied = result.map_err(|e| {
+        use nm_api::reason;
+        use nm_engine::keymap::Refusal;
+        let why = match e {
+            Ok(EditError::FileRefused(p)) => reason::KEYMAP_REFUSED.with("detail", p.to_string()),
+            Ok(EditError::Refused { refusal, table, key }) => match refusal {
+                Refusal::Reserved => reason::KEY_RESERVED.with("key", key),
+                Refusal::TypesCharacter => reason::KEY_TYPES_CHARACTER.with("key", key).with("table", table),
+                Refusal::EditsText => reason::KEY_EDITS_TEXT.with("key", key).with("table", table),
+            },
+            Ok(EditError::AlreadyBound { table, key, action }) => {
+                reason::KEY_ALREADY_BOUND.with("key", key).with("action", action).with("table", table)
+            }
+            Ok(EditError::NotBound { table, key, action }) => {
+                reason::KEY_NOT_BOUND.with("key", key).with("action", action).with("table", table)
+            }
+            Ok(EditError::NotEditable { table, action }) => {
+                reason::KEYMAP_NOT_EDITABLE.with("action", action).with("table", table)
+            }
+            Ok(EditError::Changed) => reason::KEYMAP_CHANGED_SINCE.into(),
+            Ok(other) => reason::KEYMAP_NOT_WRITTEN.with("detail", other.to_string()),
+            Err(io) => reason::KEYMAP_NOT_WRITTEN.with("detail", io),
+        };
+        RpcError::new(error_code::INVALID_PARAMS, why)
+    })?;
+    let displaced = applied
+        .displaced
+        .into_iter()
+        .map(|d| nm_api::KeymapDisplaced { table: d.table, key: d.key, action: d.action })
+        .collect();
+    let undo = nm_api::KeymapUndo { text: applied.undo.text, expected: applied.undo.expected };
+    Ok(nm_api::KeymapSetResult { keymap: keymap_view(core), displaced, undo })
+}
+
 /// Reads the directory of the themes again after a change seen by its
 /// watch, and emits `ThemeChanged` or `ConfigError`. Like the keymap, it
 /// needs neither the store nor the engine.
@@ -2603,17 +2703,10 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             let p: SetAccountOrderParams = params(req.params)?;
             command(core, move |s| s.set_account_order(&p.account_ids, source)).await
         }
-        method::KEYMAP_GET => {
-            let keymap = core.keymap.lock().unwrap();
-            let (contexts, menus) = nm_engine::keymap::view(keymap.keymap());
-            to_value(nm_api::KeymapView {
-                path: keymap.path().display().to_string(),
-                exists: keymap.path().exists(),
-                contexts,
-                menus,
-                error: keymap.error().map(nm_engine::problem_view),
-                warnings: keymap.warnings().iter().map(nm_engine::problem_view).collect(),
-            })
+        method::KEYMAP_GET => to_value(keymap_view(core)),
+        method::KEYMAP_SET => {
+            let p: nm_api::KeymapSetParams = params(req.params)?;
+            to_value(keymap_set(core, p).await?)
         }
         method::THEME_GET => to_value(theme_edit::get(core, params(req.params)?)?),
         method::THEME_LIST => to_value(core.themes.lock().unwrap().list()),

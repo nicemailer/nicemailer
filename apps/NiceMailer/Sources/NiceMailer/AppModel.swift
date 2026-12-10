@@ -1157,6 +1157,13 @@ final class AppModel {
 
     func loadKeymap() async {
         guard let client, let view: KeymapView = try? await client.call("keymap_get", [:]) else { return }
+        applyKeymap(view)
+    }
+
+    /// Takes the keys of a `KeymapView`: from `keymap_get`, or the answer
+    /// of a change of Settings > Shortcuts (`keymap_set`), so the main
+    /// window has the new keys without waiting for `KeymapChanged`.
+    func applyKeymap(_ view: KeymapView) {
         let new = Keymap(contexts: view.contexts, menus: view.menus)
         if new != keymap { keymap = new }
         keymapProblem = view.error
