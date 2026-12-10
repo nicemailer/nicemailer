@@ -358,18 +358,20 @@ pub(crate) fn draft_view(conn: &Connection, id: i64) -> Result<DraftView> {
 
 /// The attachments of a draft, in order, with the hash of their file.
 fn draft_attachments(conn: &Connection, id: i64) -> Result<Vec<(DraftAttachmentView, crate::raw::Hash)>> {
-    let rows: Vec<(i64, String, String, i64, Vec<u8>)> = conn
+    // Rust note: a type alias names a long tuple once.
+    type Row = (i64, String, String, i64, Vec<u8>, Option<String>);
+    let rows: Vec<Row> = conn
         .prepare_cached(
-            "SELECT a.id, a.filename, a.mime_type, b.size, a.hash FROM draft_attachment a JOIN outgoing_blob b ON b.hash = a.hash
+            "SELECT a.id, a.filename, a.mime_type, b.size, a.hash, a.origin_path FROM draft_attachment a JOIN outgoing_blob b ON b.hash = a.hash
               WHERE a.draft_id = ?1 ORDER BY a.position, a.id",
         )?
-        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
         .collect::<std::result::Result<_, _>>()?;
     Ok(rows
         .into_iter()
-        .filter_map(|(id, filename, mime_type, size, hash)| {
+        .filter_map(|(id, filename, mime_type, size, hash, origin)| {
             let hash = <crate::raw::Hash>::try_from(hash.as_slice()).ok()?;
-            Some((DraftAttachmentView { id, filename, mime_type, size }, hash))
+            Some((DraftAttachmentView { id, filename, mime_type, size, origin }, hash))
         })
         .collect())
 }
@@ -474,7 +476,7 @@ impl Store {
                 compose::ATTACHMENTS_WARN >> 20
             )
         });
-        Ok((rev + 1, DraftAttachmentView { id: attachment_id, filename, mime_type, size: size as i64 }, warning))
+        Ok((rev + 1, DraftAttachmentView { id: attachment_id, filename, mime_type, size: size as i64, origin: None }, warning))
     }
 
     /// Removes an attachment from a draft: a new revision. Its file stays
@@ -634,6 +636,7 @@ impl Store {
                 filename: compose::clean_filename(&f.name),
                 mime_type: compose::clean_mime_type(&f.mime_type),
                 size: size as i64,
+                origin: None,
             });
         }
         Ok((plan.view(&self.conn, shown)?, false, missing))
@@ -1015,9 +1018,7 @@ impl Store {
     pub fn discard_draft(&mut self, id: i64, source: Source) -> Result<(DraftView, ChangeSet)> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let view = draft_view(&tx, id)?;
-        if view.state == "sending" {
-            return Err(StoreError::DraftSending);
-        }
+        refuse_frozen(&view.state)?;
         // Its row of Drafts goes, and its copy on the server.
         let mut changes = ChangeSet::default();
         crate::draft_copies::forget_copies(&tx, id, source, &mut changes)?;
@@ -2072,22 +2073,36 @@ fn pick_sender(tx: &Connection, sending: &Sending, original: &Original, fake: bo
 }
 
 /// The revision of an editable draft, checked against the client's.
-fn editable(tx: &Transaction, id: i64, revision: i64) -> Result<i64> {
+pub(crate) fn editable(tx: &Transaction, id: i64, revision: i64) -> Result<i64> {
     let row: Option<(i64, String)> =
         tx.query_row("SELECT revision, state FROM draft WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
     let Some((current, state)) = row else { return Err(StoreError::NotFound(format!("draft {id}"))) };
-    if state == "sending" {
-        return Err(StoreError::DraftSending);
-    }
+    refuse_frozen(&state)?;
     if current != revision {
         return Err(StoreError::RevisionConflict { current });
     }
     Ok(current)
 }
 
+/// The state of a draft an AI agent asked to send, until the user decides
+/// (`mcp.md`, sections 6 and 17).
+pub const AWAITING_CONFIRMATION: &str = "awaiting_confirmation";
+
+/// Refuses a change to a draft that cannot change: being sent
+/// (`DraftSending`), or waiting for the user's confirmation of an agent's
+/// sending (`AwaitingConfirmation`). The one check of every path that
+/// writes a draft.
+pub(crate) fn refuse_frozen(state: &str) -> Result<()> {
+    match state {
+        "sending" => Err(StoreError::DraftSending),
+        AWAITING_CONFIRMATION => Err(StoreError::AwaitingConfirmation),
+        _ => Ok(()),
+    }
+}
+
 /// Writes the body, and its format when given, a new revision if either
 /// changed; returns the revision.
-fn save_body(tx: &Transaction, id: i64, rev: i64, body: &str, body_format: Option<&str>, source: Source) -> Result<i64> {
+pub(crate) fn save_body(tx: &Transaction, id: i64, rev: i64, body: &str, body_format: Option<&str>, source: Source) -> Result<i64> {
     let current: String = tx.query_row("SELECT body_format FROM draft WHERE id = ?1", [id], |r| r.get(0))?;
     let format = body_format.unwrap_or(&current);
     check_body(format, body)?;

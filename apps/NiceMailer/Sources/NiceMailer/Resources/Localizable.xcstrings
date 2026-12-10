@@ -174883,6 +174883,230 @@
           }
         }
       }
+    },
+    "An AI agent asked to send this mail: it cannot change until you send or refuse it": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un agent IA a demandé l’envoi de ce mail : il ne peut pas changer avant que vous l’envoyiez ou le refusiez"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein KI-Agent möchte diese Mail senden: Sie kann sich nicht ändern, bis du sie sendest oder ablehnst"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un agente de IA pidió enviar este correo: no puede cambiar hasta que lo envíes o lo rechaces"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un agente IA ha chiesto di inviare questa mail: non può cambiare finché non la invii o la rifiuti"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Um agente de IA pediu para enviar este e-mail: ele não pode mudar até que você o envie ou recuse"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Um agente de IA pediu para enviar este e-mail: não pode mudar até que o envie ou recuse"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Een AI-agent vroeg om deze mail te versturen: hij kan niet veranderen tot je hem verstuurt of weigert"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En AI-agent bad om att skicka det här mejlet: det kan inte ändras förrän du skickar eller nekar det"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En AI-agent bad om at sende denne mail: den kan ikke ændres, før du sender eller afviser den"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En AI-agent ba om å sende denne e-posten: den kan ikke endres før du sender eller avslår den"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tekoälyagentti pyysi lähettämään tämän viestin: sitä ei voi muuttaa ennen kuin lähetät tai hylkäät sen"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent AI poprosił o wysłanie tej wiadomości: nie może się zmienić, dopóki jej nie wyślesz lub nie odrzucisz"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ИИ-агент попросил отправить это письмо: его нельзя изменить, пока вы не отправите или не отклоните его"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ШІ-агент попросив надіслати цей лист: його не можна змінити, доки ви не надішлете або не відхилите його"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI エージェントがこのメールの送信を求めました：送信または拒否するまで変更できません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 代理请求发送此邮件：在你发送或拒绝之前无法更改"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 代理請求傳送此郵件：在你傳送或拒絕之前無法變更"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 에이전트가 이 메일의 전송을 요청했습니다: 보내거나 거절하기 전에는 변경할 수 없습니다"
+          }
+        }
+      }
+    },
+    "This request to send was already decided": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cette demande d’envoi a déjà été décidée"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Über diese Sendeanfrage wurde bereits entschieden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ya se decidió sobre esta solicitud de envío"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questa richiesta di invio è già stata decisa"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta solicitação de envio já foi decidida"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este pedido de envio já foi decidido"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Over dit verzoek om te versturen is al beslist"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Den här begäran om att skicka är redan avgjord"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Denne anmodning om at sende er allerede afgjort"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Denne forespørselen om å sende er allerede avgjort"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tästä lähetyspyynnöstä on jo päätetty"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ta prośba o wysłanie została już rozstrzygnięta"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "По этому запросу на отправку уже принято решение"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Щодо цього запиту на надсилання вже ухвалено рішення"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この送信リクエストはすでに決定済みです"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此发送请求已有决定"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此傳送請求已有決定"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 전송 요청은 이미 결정되었습니다"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

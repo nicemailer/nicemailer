@@ -1959,3 +1959,151 @@ fn the_drafts_of_an_agent_are_journaled_those_of_a_person_are_not() {
          "Re: Devis (body, recipients) → alice@a.example, eve@e.example", "Re: Devis → alice@a.example"]
     );
 }
+
+// ---------------------------------------------------------------------------
+// The sending of an AI agent, confirmed by the user (`send_requests.rs`,
+// `specifications/mcp.md`, sections 6 and 17).
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+}
+
+impl Env {
+    /// A reply written by an agent, and its request to send.
+    fn agent_request(&mut self, id: &str, timeout: i64) -> (nm_api::DraftView, i64) {
+        let m = self.deliver("inbox", &alice(id));
+        let d = self.s.create_reply_draft(m, false, &self.sending(), "On Nov 7, Alice wrote:", None, Source::Mcp).unwrap().0;
+        let (rid, changes) =
+            self.s.request_send(d.id, d.revision, "Merci, à jeudi.", None, Some(AfterSend::Archive), timeout, 3, Source::Mcp).unwrap();
+        assert_eq!(changes.send_requested, [rid]);
+        (d, rid)
+    }
+
+    fn audit_actions(&self, draft: i64) -> Vec<(String, String)> {
+        self.s
+            .conn()
+            .prepare("SELECT created_by, action FROM audit_log WHERE entity = 'draft' AND entity_id = ?1 AND action LIKE 'send_%' ORDER BY id")
+            .unwrap()
+            .query_map([draft], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+}
+
+#[test]
+fn an_agent_sending_waits_frozen_for_the_user() {
+    let mut e = env();
+    let (d, rid) = e.agent_request("m1@a.example", 3600);
+    // Alice was written to before; Bob and Carol never were.
+    e.s.conn().execute("UPDATE address SET written_to = 1 WHERE addr = 'alice@a.example'", []).unwrap();
+    // Nothing queued: only a request, and the draft frozen with its text.
+    assert_eq!(e.int("SELECT count(*) FROM pending_action WHERE kind = 'send'"), 0);
+    let v = e.s.get_draft(d.id).unwrap();
+    assert_eq!((v.state.as_str(), v.body.as_str()), ("awaiting_confirmation", "Merci, à jeudi."));
+    assert!(matches!(e.s.update_draft(d.id, v.revision, "Autre chose", Source::Mcp), Err(StoreError::AwaitingConfirmation)));
+    assert!(matches!(e.s.update_draft(d.id, v.revision, "Autre chose", Source::App), Err(StoreError::AwaitingConfirmation)));
+    assert!(matches!(e.s.discard_draft(d.id, Source::App), Err(StoreError::AwaitingConfirmation)));
+    assert_eq!(e.s.send_request_view(rid).unwrap().outcome, "pending");
+    // What the app shows: the mail, its account, the strangers.
+    let shown = e.s.pending_confirmations().unwrap();
+    assert_eq!(shown.len(), 1);
+    assert_eq!((shown[0].request_id, shown[0].account.as_str()), (rid, "perso"));
+    assert_eq!(shown[0].draft.body, "Merci, à jeudi.");
+    assert_eq!(shown[0].never_written, ["bob@b.example", "carol@c.example"]);
+
+    // Accepted: the draft is sent as the app sends it, undo delay included.
+    let nm_store::send_requests::Accept::Send { draft_id, revision, body, body_format, after_send } =
+        e.s.begin_accept(rid, now(), Source::App).unwrap()
+    else {
+        panic!("not expired")
+    };
+    assert_eq!((draft_id, revision, after_send), (d.id, v.revision, Some(AfterSend::Archive)));
+    e.s.send_draft(draft_id, revision, &body, Some(&body_format), after_send, 30, "NiceMailer/test", Source::App).unwrap();
+    let sent = e.s.send_request_view(rid).unwrap();
+    assert_eq!((sent.outcome.as_str(), sent.delivered), ("sent", false));
+    assert!(e.s.pending_confirmations().unwrap().is_empty());
+    // A second decision is refused.
+    assert!(matches!(e.s.refuse_send_request(rid, Source::App), Err(StoreError::Invalid(_))));
+    // Cancelled by the user during the delay: the agent is told.
+    e.s.cancel_send(d.id, Source::App).unwrap();
+    assert_eq!(e.s.send_request_view(rid).unwrap().outcome, "cancelled");
+    assert_eq!(e.audit_actions(d.id), [("mcp".into(), "send_request".into()), ("app".into(), "send_confirm".into())]);
+}
+
+#[test]
+fn an_agent_sending_delivered_is_reported_once_the_draft_is_gone() {
+    let mut e = env();
+    let (_, rid) = e.agent_request("m1@a.example", 3600);
+    let nm_store::send_requests::Accept::Send { draft_id, revision, body, body_format, after_send } =
+        e.s.begin_accept(rid, now(), Source::App).unwrap()
+    else {
+        panic!("not expired")
+    };
+    e.s.send_draft(draft_id, revision, &body, Some(&body_format), after_send, 0, "NiceMailer/test", Source::App).unwrap();
+    let jobs = e.s.send_claim(e.acc).unwrap();
+    let written = e.raw.write(&jobs[0].mime).unwrap();
+    e.s.send_accepted(jobs[0].action_id, &written, &[], &e.ids.own()).unwrap();
+    let v = e.s.send_request_view(rid).unwrap();
+    assert_eq!((v.outcome.as_str(), v.delivered), ("sent", true));
+}
+
+#[test]
+fn an_agent_sending_refused_or_expired_stays_in_drafts() {
+    let mut e = env();
+    // Refused: editable again, the text kept, in Drafts.
+    let (d, rid) = e.agent_request("m1@a.example", 3600);
+    let changes = e.s.refuse_send_request(rid, Source::App).unwrap();
+    assert_eq!(changes.send_resolved, [(rid, "refused".to_string())]);
+    let v = e.s.get_draft(d.id).unwrap();
+    assert_eq!((v.state.as_str(), v.body.as_str()), ("editing", "Merci, à jeudi."));
+    assert_eq!(e.s.send_request_view(rid).unwrap().outcome, "refused");
+    assert!(e.s.update_draft(d.id, v.revision, "Merci.", Source::Mcp).is_ok());
+
+    // Expired by the core's task.
+    let (d2, rid2) = e.agent_request("m2@a.example", 60);
+    assert!(e.s.expire_send_requests(now()).unwrap().send_resolved.is_empty());
+    let changes = e.s.expire_send_requests(now() + 61).unwrap();
+    assert_eq!(changes.send_resolved, [(rid2, "expired".to_string())]);
+    assert_eq!(e.s.get_draft(d2.id).unwrap().state, "editing");
+    assert_eq!(e.audit_actions(d2.id).last().unwrap(), &("core".to_string(), "send_expire".to_string()));
+
+    // Accepted too late: expired, not sent.
+    let (d3, rid3) = e.agent_request("m3@a.example", 60);
+    assert!(matches!(e.s.begin_accept(rid3, now() + 61, Source::App).unwrap(), nm_store::send_requests::Accept::Closed(_)));
+    assert_eq!(e.s.get_draft(d3.id).unwrap().state, "editing");
+    assert_eq!(e.int("SELECT count(*) FROM pending_action WHERE kind = 'send'"), 0);
+
+    // A sending that could not start: failed, with why.
+    let (d4, rid4) = e.agent_request("m4@a.example", 3600);
+    e.s.begin_accept(rid4, now(), Source::App).unwrap();
+    let why = nm_api::reason::NO_SMTP_SERVER.with("account", "perso");
+    e.s.fail_send_request(rid4, &why.data(), &why.message()).unwrap();
+    let v = e.s.send_request_view(rid4).unwrap();
+    assert_eq!(v.outcome, "failed");
+    assert_eq!(v.why.unwrap()["reason"], "no_smtp_server");
+    assert!(v.message.unwrap().contains("perso"));
+    assert_eq!(e.s.get_draft(d4.id).unwrap().state, "editing");
+
+    // Its draft gone while it waits: failed by the core's task.
+    let (d5, rid5) = e.agent_request("m5@a.example", 3600);
+    e.s.conn().execute("DELETE FROM draft WHERE id = ?1", [d5.id]).unwrap();
+    assert!(e.s.pending_confirmations().unwrap().is_empty());
+    assert_eq!(e.s.expire_send_requests(now()).unwrap().send_resolved, [(rid5, "failed".to_string())]);
+    assert_eq!(e.s.send_request_view(rid5).unwrap().why.unwrap()["reason"], "not_found");
+}
+
+#[test]
+fn an_agent_has_at_most_three_mails_waiting() {
+    let mut e = env();
+    for i in 0..3 {
+        e.agent_request(&format!("m{i}@a.example"), 3600);
+    }
+    let m = e.deliver("inbox", &alice("m9@a.example"));
+    let d = e.s.create_reply_draft(m, false, &e.sending(), "On Nov 7, Alice wrote:", None, Source::Mcp).unwrap().0;
+    let refused = e.s.request_send(d.id, d.revision, "Merci", None, None, 3600, 3, Source::Mcp).unwrap_err();
+    let StoreError::RateLimited(why) = refused else { panic!("{refused:?}") };
+    assert_eq!(why.data()["count"], 3);
+    // Refused, changing nothing.
+    assert_eq!(e.s.get_draft(d.id).unwrap().state, "editing");
+}

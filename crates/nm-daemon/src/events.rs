@@ -157,6 +157,13 @@ impl EventLog {
         for (draft_id, reply_to, why) in &changes.send_failed {
             self.push(Event::SendFailed { draft_id: *draft_id, reply_to: *reply_to, message: why.message(), why: why.data() });
         }
+        // The confirmation of an agent's sending (`mcp.md`, section 6).
+        for request_id in &changes.send_requested {
+            self.push(Event::SendConfirmationRequested { request_id: *request_id });
+        }
+        for (request_id, outcome) in &changes.send_resolved {
+            self.push(Event::SendConfirmationResolved { request_id: *request_id, outcome: outcome.clone() });
+        }
     }
 
     /// Broadcasts a transient event (`SyncProgress`, `evenements.md`): no

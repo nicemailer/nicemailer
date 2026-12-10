@@ -90,6 +90,10 @@ const DESTRUCTIVE_PER_SEC: f64 = 2.0;
 /// writes files could raise itself.
 const AGENT_BIN_PER_HOUR: f64 = 200.0;
 const AGENT_FILING_PER_MINUTE: f64 = 60.0;
+/// The send requests of the agents (`mcp.md`, section 4): 10 an hour. The
+/// requests waiting at once (3) are counted in the database
+/// (`send_requests.rs`), so that a restart does not reset them.
+const AGENT_SENDS_PER_HOUR: f64 = 10.0;
 
 /// The most conversations an agent's filing command may name
 /// (`mcp.md`, section 5, "Rangement").
@@ -131,6 +135,8 @@ pub(crate) struct Limits {
     /// [`AGENT_BIN_PER_HOUR`] and [`AGENT_FILING_PER_MINUTE`].
     pub agent_bin_per_hour: f64,
     pub agent_filing_per_minute: f64,
+    /// [`AGENT_SENDS_PER_HOUR`].
+    pub agent_sends_per_hour: f64,
 }
 
 impl Limits {
@@ -141,7 +147,8 @@ impl Limits {
     /// `NICEMAILER_TEST_SESSION_BURST` / `_PER_SEC`,
     /// `NICEMAILER_TEST_MAX_CONNECTIONS` (the unverified connections),
     /// `NICEMAILER_TEST_AGENT_BIN_PER_HOUR`,
-    /// `NICEMAILER_TEST_AGENT_FILING_PER_MINUTE`.
+    /// `NICEMAILER_TEST_AGENT_FILING_PER_MINUTE`,
+    /// `NICEMAILER_TEST_AGENT_SENDS_PER_HOUR`.
     pub fn from_env() -> Limits {
         // Rust note: a generic function; `T: FromStr` says it works for any
         // type that can be parsed from text (numbers here).
@@ -166,6 +173,7 @@ impl Limits {
             agent_filing_per_minute: var("NICEMAILER_TEST_AGENT_FILING_PER_MINUTE")
                 .unwrap_or(AGENT_FILING_PER_MINUTE)
                 .min(AGENT_FILING_PER_MINUTE),
+            agent_sends_per_hour: var("NICEMAILER_TEST_AGENT_SENDS_PER_HOUR").unwrap_or(AGENT_SENDS_PER_HOUR).min(AGENT_SENDS_PER_HOUR),
         }
     }
 
@@ -279,6 +287,8 @@ pub(crate) enum FilingCost {
     Bin(usize),
     /// Any other filing command.
     Command,
+    /// A send request (`send_draft` from an agent).
+    Send,
 }
 
 impl FilingCost {
@@ -304,6 +314,7 @@ impl FilingCost {
 pub(crate) struct AgentFiling {
     bin: Mutex<RateLimit>,
     other: Mutex<RateLimit>,
+    send: Mutex<RateLimit>,
 }
 
 /// An agent's filing refused for its rate: which budget, and how long
@@ -321,6 +332,7 @@ impl AgentFiling {
         AgentFiling {
             bin: Mutex::new(RateLimit::new((limits.agent_bin_per_hour, limits.agent_bin_per_hour / 3600.0))),
             other: Mutex::new(RateLimit::new((limits.agent_filing_per_minute, limits.agent_filing_per_minute / 60.0))),
+            send: Mutex::new(RateLimit::new((limits.agent_sends_per_hour, limits.agent_sends_per_hour / 3600.0))),
         }
     }
 
@@ -329,6 +341,7 @@ impl AgentFiling {
         let (bucket, n, limit) = match cost {
             FilingCost::Bin(n) => (&self.bin, n, "conversations moved to Deleted, Junk or Banned per hour"),
             FilingCost::Command => (&self.other, 1, "filing commands per minute"),
+            FilingCost::Send => (&self.send, 1, "requests to send per hour"),
         };
         let mut bucket = bucket.lock().unwrap();
         bucket.take(n as f64, now).map_err(|wait| FilingRefused {
@@ -425,6 +438,7 @@ mod tests {
             unverified_connections: UNVERIFIED_CONNECTIONS,
             agent_bin_per_hour: AGENT_BIN_PER_HOUR,
             agent_filing_per_minute: AGENT_FILING_PER_MINUTE,
+            agent_sends_per_hour: AGENT_SENDS_PER_HOUR,
         }
     }
 
@@ -460,6 +474,12 @@ mod tests {
             assert_eq!(FilingCost::of(m, &p), FilingCost::Command, "{m}");
         }
         assert_eq!(FilingCost::of(method::MOVE_THREAD, &serde_json::json!({"target": "deleted"})), FilingCost::Bin(1));
+        // Ten send requests an hour; the eleventh waits six minutes.
+        for _ in 0..10 {
+            assert!(filing.take(FilingCost::Send, now).is_ok());
+        }
+        let refused = filing.take(FilingCost::Send, now).unwrap_err();
+        assert_eq!((refused.limit.as_str(), refused.retry_after.as_secs()), ("10 requests to send per hour", 360));
     }
 
     /// The token bucket lets the burst through, refuses beyond it, and

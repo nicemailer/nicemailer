@@ -81,6 +81,7 @@ pub mod screening;
 pub mod unsubscribe;
 pub mod upgrade;
 pub mod seed;
+pub mod send_requests;
 pub mod senders;
 pub mod sender_kind;
 pub mod setup;
@@ -164,7 +165,7 @@ pub use rusqlite;
 ///     `config_sync_*` triggers for sharing mailbox settings between Macs.
 /// 27: `audit_log.entity` accepts `draft`: the drafts of an AI agent are
 ///     journaled (`tracabilite.md`, section 5; `mcp.md`, section 12).
-pub const SCHEMA_VERSION: i64 = 27;
+pub const SCHEMA_VERSION: i64 = 28;
 
 /// Full text of the schema, at the latest version. `include_str!` reads the
 /// file at compile time and embeds it in the binary as a `&'static str`; the
@@ -315,6 +316,13 @@ pub enum StoreError {
     /// `cancel_send` too late.
     #[error("too late to cancel: the mail is leaving, or has left")]
     SendStarted,
+    /// An AI agent asked to send this draft: frozen until the user decides
+    /// (`mcp.md`, section 17).
+    #[error("an AI agent asked to send this draft: it cannot change until the user decides")]
+    AwaitingConfirmation,
+    /// A limit of the sends of AI agents (`mcp.md`, section 4).
+    #[error("{0}")]
+    RateLimited(nm_api::Why),
 }
 
 /// Shorthand used throughout the crate: `Result<T>` means
@@ -373,6 +381,11 @@ pub struct ChangeSet {
     /// Drafts sent to some recipients only, with the others and the
     /// server's answer for each (`SendPartial`).
     pub send_partial: Vec<(i64, Vec<String>)>,
+    /// Send requests of AI agents opened (`SendConfirmationRequested`).
+    pub send_requested: Vec<i64>,
+    /// Send requests decided or expired, with their outcome
+    /// (`SendConfirmationResolved`).
+    pub send_resolved: Vec<(i64, String)>,
 }
 
 impl ChangeSet {

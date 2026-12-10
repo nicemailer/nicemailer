@@ -47,6 +47,7 @@ mod extract;
 mod config_sync;
 mod limits;
 mod rights;
+mod send_requests;
 mod setup;
 mod signing;
 mod sync;
@@ -498,6 +499,9 @@ async fn run(args: Args, data_dir: &Path) -> anyhow::Result<()> {
     // identity added, the first start after the migration to version 19).
     // Lock order: store, then engine, as `reload_config`.
     sync_own_addresses(&core);
+    // The send requests of AI agents past their time expire, now and every
+    // 30 seconds (`mcp.md`, section 17).
+    send_requests::spawn_expiry(core.clone());
     // Kept alive until the end of `main`: dropping it stops the watch. A
     // watch that cannot start is not fatal: the file is then read at the
     // next start only.
@@ -1354,6 +1358,8 @@ pub(crate) fn store_error(e: StoreError) -> RpcError {
         StoreError::BodyPending => RpcError::new(error_code::BODY_PENDING, reason::BODY_PENDING),
         StoreError::DraftSending => RpcError::new(error_code::DRAFT_SENDING, reason::DRAFT_SENDING),
         StoreError::SendStarted => RpcError::new(error_code::SEND_ALREADY_STARTED, reason::SEND_STARTED),
+        StoreError::AwaitingConfirmation => RpcError::new(error_code::DRAFT_SENDING, reason::DRAFT_AWAITING_CONFIRMATION),
+        StoreError::RateLimited(why) => RpcError::new(error_code::RATE_LIMITED, why),
         StoreError::RevisionConflict { current } => {
             RpcError::new(error_code::REVISION_CONFLICT, reason::REVISION_CONFLICT.with("revision", current))
         }
@@ -2726,6 +2732,9 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
         method::DISCARD_DRAFT => to_value(drafts::discard(core, params(req.params)?, source).await?),
         method::SEND_DRAFT => to_value(drafts::send(core, params(req.params)?, source).await?),
         method::CANCEL_SEND => to_value(drafts::cancel(core, params(req.params)?, source).await?),
+        method::GET_SEND_REQUEST => to_value(send_requests::get(core, params(req.params)?).await?),
+        method::LIST_PENDING_CONFIRMATIONS => to_value(send_requests::pending(core).await?),
+        method::CONFIRM_SEND => to_value(send_requests::confirm(core, params(req.params)?, source).await?),
         method::AI_STATUS => to_value(ai::status(core, params(req.params)?).await?),
         method::CONFIG_SET_AI => to_value(ai::config_set_ai(core, params(req.params)?, source).await?),
         method::SET_AI_KEY => to_value(ai::set_ai_key(core, params(req.params)?, source).await?),
@@ -2841,6 +2850,8 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                 mcp: nm_api::McpConfig {
                     message_chars: engine.config().mcp.message_chars,
                     response_chars: engine.config().mcp.response_chars,
+                    confirm_timeout_minutes: engine.config().mcp.confirm_timeout_minutes,
+                    send_wait_seconds: engine.config().mcp.send_wait_seconds,
                 },
                 unsubscribe: nm_api::UnsubscribeConfig { in_banned: engine.config().unsubscribe.in_banned },
                 protected,

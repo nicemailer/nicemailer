@@ -40,7 +40,10 @@ fn an_agent_reads_and_is_refused_everything_else() {
     // accounts and the settings.
     let refused = [
         ("set_password", json!({"account": "hey", "password": "x"})),
-        ("send_draft", json!({"id": 1, "revision": 1, "body": "x"})),
+        // The decision on a sending is the user's, in the app.
+        ("confirm_send", json!({"request_id": 1, "accept": true})),
+        ("list_pending_confirmations", json!({})),
+        ("cancel_send", json!({"id": 1})),
         ("move_thread", json!({"thread_id": thread, "target": "deleted"})),
         ("move_threads", json!({"threads": [{"thread_id": thread}], "target": "banned"})),
         ("set_thread_seen", json!({"thread_id": thread, "seen": true})),
@@ -65,8 +68,8 @@ fn an_agent_reads_and_is_refused_everything_else() {
         assert_eq!(code(&e), FORBIDDEN, "{m}: {e}");
     }
     // A refusal says what to do instead.
-    let e = agent.call("send_draft", json!({"id": 1, "revision": 1, "body": "x"})).unwrap_err();
-    assert!(e["message"].as_str().unwrap().contains("Drafts"), "{e}");
+    let e = agent.call("set_thread_flagged", json!({"thread_id": thread, "flagged": true})).unwrap_err();
+    assert!(e["message"].as_str().unwrap().contains("Settings > AI Agents"), "{e}");
     // Nothing of it ran: the thread is not flagged, still in Archive.
     let t = agent.call("get_thread", json!({"thread_id": thread})).unwrap();
     assert_eq!((t["messages"][0]["is_flagged"].clone(), t["messages"][0]["folder_role"].clone()), (json!(false), json!("archive")));
@@ -97,6 +100,8 @@ fn an_agent_writes_its_own_drafts_and_only_reads_the_users() {
         ("remove_draft_attachment", json!({"id": id, "revision": revision, "attachment_id": 1})),
         ("close_draft", json!({"id": id})),
         ("discard_draft", json!({"id": id})),
+        // Nor sent: its sending is asked for its own drafts only.
+        ("send_draft", json!({"id": id, "revision": revision, "body": "pwned"})),
     ] {
         let e = agent.call(m, params).unwrap_err();
         assert_eq!(code(&e), FORBIDDEN, "{m}: {e}");
@@ -125,10 +130,6 @@ fn an_agent_writes_its_own_drafts_and_only_reads_the_users() {
     let rev = r["revision"].clone();
     assert!(app.call("update_draft", json!({"id": mine_id, "revision": rev, "body": "Oui, jeudi 10 h."})).is_ok());
     assert_eq!(draft_sources(dir.path(), mine_id), ("mcp".into(), "app".into()));
-    // Sending stays the user's.
-    let d = agent.call("open_draft", json!({"id": mine_id})).unwrap();
-    let e = agent.call("send_draft", json!({"id": mine_id, "revision": d["revision"], "body": d["body"]})).unwrap_err();
-    assert_eq!(code(&e), FORBIDDEN, "{e}");
 
     // A new mail of its own, then discarded.
     let new = agent.call("create_draft", json!({"kind": "new", "body": "Bonjour"})).unwrap()["draft"].clone();
@@ -395,4 +396,132 @@ fn an_agent_files_within_its_budgets() {
     assert!(e["message"].as_str().unwrap().contains("2 filing commands per minute"), "{e}");
     // The app is never limited.
     assert!(app.call("tag_thread", json!({"thread_id": docs, "name": "x"})).is_ok());
+}
+
+const DRAFT_SENDING: i64 = 1013;
+const RATE_LIMITED: i64 = 1019;
+
+/// The agent's reply to `message_id_hdr`, written and ready: its id, revision
+/// and body.
+fn agent_reply(dir: &std::path::Path, agent: &mut Client, message_id_hdr: &str) -> (i64, Value, Value) {
+    let (mail, _) = message(dir, "hey", message_id_hdr);
+    let d = agent.call("create_draft", json!({"reply_to": mail, "quote_header": "Alice wrote:"})).unwrap()["draft"].clone();
+    (d["id"].as_i64().unwrap(), d["revision"].clone(), json!(format!("Oui, jeudi.\n\n{}", d["body"].as_str().unwrap())))
+}
+
+/// `mcp.md`, sections 6 and 17: an agent's `send_draft` sends nothing. The
+/// draft waits, frozen, for the user's decision in the app, which alone may
+/// give it; accepted, it is sent as the app sends it, undo delay included.
+#[test]
+fn an_agent_sends_only_once_the_user_confirms() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = prepared(dir.path());
+    let mut agent = Client::connect_as(dir.path(), "mcp");
+    let mut app = Client::connect_as(dir.path(), "app");
+    app.call("subscribe", json!({})).unwrap();
+
+    // Asked: a request, no time of sending, an event for the app.
+    let (id, revision, body) = agent_reply(dir.path(), &mut agent, "m1@a.example");
+    let asked = agent.call("send_draft", json!({"id": id, "revision": revision, "body": body, "after_send": "archive"})).unwrap();
+    assert!(asked.get("send_at").is_none(), "{asked}");
+    let request = asked["request_id"].as_i64().unwrap();
+    assert_eq!(app.event("SendConfirmationRequested", 5)["request_id"], request);
+    assert_eq!(agent.call("get_send_request", json!({"request_id": request})).unwrap()["outcome"], "pending");
+
+    // Frozen: neither the agent nor the user may change it meanwhile.
+    let open = agent.call("open_draft", json!({"id": id})).unwrap();
+    assert_eq!(open["state"], "awaiting_confirmation");
+    for client in [&mut agent, &mut app] {
+        let e = client.call("update_draft", json!({"id": id, "revision": open["revision"], "body": "Autre"})).unwrap_err();
+        assert_eq!((code(&e), e["data"]["reason"].as_str()), (DRAFT_SENDING, Some("draft_awaiting_confirmation")), "{e}");
+    }
+    // The decision is the app's: not the CLI's, a program of the user.
+    let mut cli = Client::connect_as(dir.path(), "cli");
+    let e = cli.call("confirm_send", json!({"request_id": request, "accept": true})).unwrap_err();
+    assert_eq!(code(&e), FORBIDDEN, "{e}");
+
+    // What the app shows.
+    let pending = app.call("list_pending_confirmations", json!({})).unwrap()["items"].clone();
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+    assert_eq!((pending[0]["request_id"].as_i64(), pending[0]["account"].as_str()), (Some(request), Some("hey")));
+    assert!(pending[0]["draft"]["body"].as_str().unwrap().starts_with("Oui, jeudi."));
+    assert_eq!(pending[0]["never_written"], json!(["alice@a.example"]));
+
+    // Accepted: sent after the undo delay, which the user may still use.
+    app.clear_events();
+    let decided = app.call("confirm_send", json!({"request_id": request, "accept": true})).unwrap();
+    assert_eq!(decided["outcome"], "sent");
+    let resolved = app.event("SendConfirmationResolved", 5);
+    assert_eq!((resolved["request_id"].as_i64(), resolved["outcome"].as_str()), (Some(request), Some("sent")));
+    assert_eq!(agent.call("open_draft", json!({"id": id})).unwrap()["state"], "sending");
+    // Decided once.
+    let e = app.call("confirm_send", json!({"request_id": request, "accept": false})).unwrap_err();
+    assert_eq!(e["data"]["reason"], "send_request_closed", "{e}");
+    // Cancelling stays a person's.
+    assert_eq!(code(&agent.call("cancel_send", json!({"id": id})).unwrap_err()), FORBIDDEN);
+    app.call("cancel_send", json!({"id": id})).unwrap();
+    assert_eq!(agent.call("get_send_request", json!({"request_id": request})).unwrap()["outcome"], "cancelled");
+
+    // Refused: back in Drafts, editable, the text kept.
+    let d = agent.call("open_draft", json!({"id": id})).unwrap();
+    let again = agent.call("send_draft", json!({"id": id, "revision": d["revision"], "body": d["body"]})).unwrap()["request_id"].clone();
+    let refused = app.call("confirm_send", json!({"request_id": again, "accept": false})).unwrap();
+    assert_eq!(refused["outcome"], "refused");
+    let d = agent.call("open_draft", json!({"id": id})).unwrap();
+    assert_eq!(d["state"], "editing");
+    assert!(d["body"].as_str().unwrap().starts_with("Oui, jeudi."));
+
+    // Each step is in the History, on the draft.
+    let db = nm_store::rusqlite::Connection::open_with_flags(dir.path().join("nicemailer.db"), nm_store::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap();
+    let actions: Vec<String> = db
+        .prepare("SELECT created_by || ':' || action FROM audit_log WHERE entity = 'draft' AND entity_id = ?1 AND action LIKE 'send_%' ORDER BY id")
+        .unwrap()
+        .query_map([id], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(actions, ["mcp:send_request", "app:send_confirm", "mcp:send_request", "app:send_refuse"]);
+}
+
+/// `mcp.md`, sections 4 and 6: a request the user does not answer expires,
+/// the draft back in Drafts; an agent asks at most 3 at once and 10 an hour
+/// (lowered here), and its refusals are in the History.
+#[test]
+fn an_agent_sending_expires_and_has_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = start_with(
+        dir.path(),
+        &[
+            ("NICEMAILER_FAKE_NETWORK", "1"),
+            ("NICEMAILER_TEST_CONFIRM_TIMEOUT_SECS", "1"),
+            ("NICEMAILER_TEST_EXPIRY_TICK_MS", "200"),
+            ("NICEMAILER_TEST_AGENT_SENDS_PER_HOUR", "2"),
+        ],
+    );
+    let mut app = Client::connect_as(dir.path(), "app");
+    fixtures::import(dir.path(), &mut app, "hey");
+    let mut agent = Client::connect_as(dir.path(), "mcp");
+
+    let (id, revision, body) = agent_reply(dir.path(), &mut agent, "m1@a.example");
+    let request = agent.call("send_draft", json!({"id": id, "revision": revision, "body": body})).unwrap()["request_id"].clone();
+    let resolved = app.event("SendConfirmationResolved", 5);
+    assert_eq!((&resolved["request_id"], resolved["outcome"].as_str()), (&request, Some("expired")));
+    assert_eq!(agent.call("get_send_request", json!({"request_id": request})).unwrap()["outcome"], "expired");
+    let d = agent.call("open_draft", json!({"id": id})).unwrap();
+    assert_eq!(d["state"], "editing");
+
+    // The second of the hour passes; the third is refused, and logged.
+    agent.call("send_draft", json!({"id": id, "revision": d["revision"], "body": d["body"]})).unwrap();
+    app.event("SendConfirmationResolved", 5);
+    let d = agent.call("open_draft", json!({"id": id})).unwrap();
+    let e = agent.call("send_draft", json!({"id": id, "revision": d["revision"], "body": d["body"]})).unwrap_err();
+    assert_eq!((code(&e), e["data"]["reason"].as_str()), (RATE_LIMITED, Some("agent_rate_limited")), "{e}");
+    assert_eq!(e["data"]["limit"], "2 requests to send per hour");
+    let db = nm_store::rusqlite::Connection::open_with_flags(dir.path().join("nicemailer.db"), nm_store::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap();
+    let logged: i64 = db
+        .query_row("SELECT count(*) FROM audit_log WHERE entity = 'draft' AND entity_id = ?1 AND action = 'send_rate_limited'", [id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(logged, 1);
 }

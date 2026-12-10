@@ -73,6 +73,11 @@ pub(crate) const MCP_ALLOWED: &[&str] = &[
     method::REMOVE_DRAFT_ATTACHMENT,
     method::CLOSE_DRAFT,
     method::DISCARD_DRAFT,
+    // Sending, after the user's confirmation in the app (`mcp.md`, section
+    // 6): the agent's `send_draft` opens a request, never a sending
+    // (`send_requests.rs`). For people only otherwise (`PEOPLE_ONLY`).
+    method::SEND_DRAFT,
+    method::GET_SEND_REQUEST,
     // Contact groups (phase 2, `mcp.md`, section 5, "Groupes"): a group
     // changes neither filing nor screening and sends nothing out, so no
     // protected setting. `rename_group` is the app's (the agent changes a
@@ -148,6 +153,7 @@ pub(crate) const PEOPLE_ONLY: &[&str] = &[
     method::PREPARE_DRAFT,
     method::SEND_DRAFT,
     method::CANCEL_SEND,
+    method::LIST_PENDING_CONFIRMATIONS,
     // Whose changes of the shared settings apply on this Mac, and putting
     // back what one author did: the user's choice (`synchronisation-
     // configuration.md`, section 8), not a server's or an agent's.
@@ -170,6 +176,10 @@ pub(crate) fn human(source: Source) -> Result<(), RpcError> {
 pub(crate) fn check(source: Source, method: &str) -> Result<(), RpcError> {
     match source {
         Source::Mcp if !MCP_ALLOWED.contains(&method) && !MCP_FILING.contains(&method) => Err(RpcError::new(error_code::FORBIDDEN, refusal(method))),
+        // What the list opens to the agent, `send_draft` included, which
+        // `PEOPLE_ONLY` below keeps from the other clients that are not a
+        // person (the web server).
+        Source::Mcp => Ok(()),
         _ if !is_human(source) && PEOPLE_ONLY.contains(&method) => Err(RpcError::new(error_code::FORBIDDEN, reason::RESERVED_TO_PEOPLE)),
         // The protected settings are the app's: a script given the CLI
         // (or an agent with a terminal) must not grant an agent the right
@@ -189,7 +199,11 @@ pub(crate) fn check(source: Source, method: &str) -> Result<(), RpcError> {
 
 /// The methods reserved to NiceMailer.app: the update (`update.rs`) and
 /// the protected settings.
-pub(crate) const APP_ONLY: &[&str] = &[method::PREPARE_UPDATE, method::CANCEL_UPDATE, method::SET_PROTECTED_SETTING];
+/// The update's methods, the protected settings, and the decision on an
+/// agent's sending (`mcp.md`, section 6: "Seule l'app peut appeler
+/// `confirm_send`"), which a program of the user that is not the app (a
+/// script, an agent with a terminal) must not take for the user.
+pub(crate) const APP_ONLY: &[&str] = &[method::PREPARE_UPDATE, method::CANCEL_UPDATE, method::SET_PROTECTED_SETTING, method::CONFIRM_SEND];
 
 /// `Ok` for the app, the refusal otherwise: the second lock of the
 /// handlers of [`APP_ONLY`], as [`human`] is for [`PEOPLE_ONLY`].
@@ -202,7 +216,6 @@ pub(crate) fn app(source: Source) -> Result<(), RpcError> {
 /// given.
 fn refusal(m: &str) -> nm_api::Why {
     match m {
-        method::SEND_DRAFT | method::CANCEL_SEND => reason::AGENT_CANNOT_SEND.into(),
         method::UNSUBSCRIBE => reason::AGENT_CANNOT_UNSUBSCRIBE.into(),
         method::SET_PASSWORD => reason::AGENT_CANNOT_SET_PASSWORD.into(),
         method::SET_AI_KEY => reason::AGENT_CANNOT_SET_AI_KEY.into(),
@@ -285,8 +298,9 @@ mod tests {
             for (source, allowed) in expected {
                 assert_eq!(check(source, m).is_ok(), allowed, "{m} for {source:?}");
             }
-            // An agent is never let into what only people do.
-            assert!(!(people && MCP_ALLOWED.contains(&m)), "{m} is both for people only and open to agents");
+            // An agent is never let into what only people do, but
+            // `send_draft`, which for it only asks the user.
+            assert!(!(people && MCP_ALLOWED.contains(&m)) || m == method::SEND_DRAFT, "{m} is both for people only and open to agents");
             assert!(!(people && MCP_FILING.contains(&m)), "{m} is both for people only and open to agents' filing");
         }
         for m in PEOPLE_ONLY {
@@ -309,8 +323,9 @@ mod tests {
         // title (section 16).
         for m in [
             method::SET_PASSWORD,
-            method::SEND_DRAFT,
             method::CANCEL_SEND,
+            method::CONFIRM_SEND,
+            method::LIST_PENDING_CONFIRMATIONS,
             method::RENAME_THREAD,
             method::DELETE_GROUP,
             method::SET_ADDRESS_SCREENING,
@@ -348,7 +363,7 @@ mod tests {
 
     #[test]
     fn a_refusal_says_what_to_do_instead() {
-        assert!(refusal(method::SEND_DRAFT).message().contains("Drafts"));
+        assert_eq!(refusal(method::CANCEL_SEND).message(), "cancel_send is not available to AI agents");
         assert!(filing(false).unwrap_err().message.contains("Settings > AI Agents"));
         assert!(filing(true).is_ok());
         assert_eq!(refusal(method::RENAME_THREAD).message(), "rename_thread is not available to AI agents");
