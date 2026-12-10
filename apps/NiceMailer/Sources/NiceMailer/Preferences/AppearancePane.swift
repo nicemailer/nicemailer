@@ -35,6 +35,10 @@ struct AppearancePane: View {
             ThemePreviewColumn(editor: editor)
                 .frame(width: Column.preview)
         }
+        // The window's own background, which a window of a UI script, made
+        // transparent, does not draw: its snapshots in dark showed white
+        // text on white.
+        .background(Color(nsColor: .windowBackgroundColor))
         .task {
             await editor.load(select: model.appearanceRequest)
             model.appearanceRequest = nil
@@ -545,6 +549,14 @@ struct ThemeNameSheet: View {
 struct ThemePreviewColumn: View {
     @Environment(AppModel.self) private var model
     @Bindable var editor: ThemeEditor
+    /// Made when the column first appears: a model of its own, on the
+    /// invented mails (`ThemePreviewRenderer`).
+    @State private var renderer: ThemePreviewRenderer?
+    @State private var windowImage: NSImage?
+    @State private var menuImage: NSImage?
+    /// The appearance of the Preferences: "System" draws the preview in it,
+    /// and draws it again when it changes.
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -565,8 +577,75 @@ struct ThemePreviewColumn: View {
                 Button { model.changeTextSize(.bigger) } label: { Image(systemName: "plus") }
                     .help(L("Bigger text"))
             }
-            Spacer()
+            pictures
+            Spacer(minLength: 0)
         }
         .padding()
+        .task {
+            let r = ThemePreviewRenderer()
+            await r.load(like: model)
+            renderer = r
+            redraw()
+        }
+        // Each change, a step of a drag included: the values not written yet
+        // are in `previewTheme` (section 12.7).
+        .onChange(of: editor.previewTheme) { _, _ in redraw() }
+        .onChange(of: editor.previewAppearance) { _, _ in redraw() }
+        .onChange(of: model.textSize.size) { _, _ in redraw() }
+        .onChange(of: colorScheme) { _, _ in redraw() }
+    }
+
+    /// The window made small, then the menu Move open under it, at the
+    /// same scale: what the section Menus and panels changes.
+    @ViewBuilder private var pictures: some View {
+        if let windowImage {
+            let scale = ThemePreviewColumn.width / ThemePreviewRenderer.windowSize.width
+            VStack(alignment: .leading, spacing: 12) {
+                Image(nsImage: windowImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: ThemePreviewColumn.width, height: windowImage.size.height * scale)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
+                    .uiTarget("prefs-theme-preview")
+                if let menuImage {
+                    // The menu twice as large as the window: at the window's
+                    // scale its rows could not be read.
+                    let menuScale = min(1, scale * 2)
+                    Image(nsImage: menuImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: menuImage.size.width * menuScale, height: menuImage.size.height * menuScale)
+                        .uiTarget("prefs-theme-preview-menu")
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L("Preview of the theme"))
+        } else if editor.theme != nil {
+            ProgressView().controlSize(.small).frame(width: ThemePreviewColumn.width, height: 200)
+        }
+    }
+
+    /// The width of the window made small: the column's, less its margins.
+    static let width: CGFloat = 328
+
+    private var appearance: NSAppearance? {
+        switch editor.previewAppearance {
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        case .system: NSApp.effectiveAppearance
+        }
+    }
+
+    /// Draws the preview again, in the theme being edited.
+    private func redraw() {
+        guard let renderer, let theme = editor.previewTheme else {
+            windowImage = nil
+            menuImage = nil
+            return
+        }
+        windowImage = renderer.window(theme, appearance: appearance)
+        menuImage = renderer.menu(theme, appearance: appearance)
+        editor.previewDrawn += 1
     }
 }

@@ -60,8 +60,10 @@ struct RootView: View {
     }
 }
 
-/// The window content, once the controller exists.
-private struct WindowContent: View {
+/// The window content, once the controller exists. Also drawn, on a fixed
+/// set of mails, by the preview of Settings > Appearance
+/// (`ThemePreviewRenderer`): the same views, which cannot diverge.
+struct WindowContent: View {
     @Environment(AppModel.self) private var model
     let controller: InterfaceController
 
@@ -192,14 +194,7 @@ private struct WindowContent: View {
     @ViewBuilder private var menusAndPickers: some View {
         switch controller.overlay {
         case .menu(let prefix):
-            let menu = KeyMenu(title: menuTitle(prefix),
-                               entries: controller.menuEntries(prefix).map {
-                                   .init(key: $0.key, label: $0.label, muted: $0.disabled, gapBefore: $0.gapBefore, detail: $0.detail,
-                                         detailMuted: $0.detailStyle == .info, virtual: $0.virtual)
-                               },
-                               highlighted: controller.menuIndex,
-                               onSelect: { controller.chooseMenuEntry($0) },
-                               onHover: { controller.hoverMenu($0, inside: $1) })
+            let menu = KeyMenu.of(prefix, controller: controller)
             // The menu never takes more than the window's content height
             // (`KeyMenu.available`): in a short window its rows scroll
             // inside it instead of the menu growing past the window, which
@@ -258,7 +253,22 @@ private struct WindowContent: View {
         }
     }
 
-    private func menuTitle(_ p: InterfaceController.Prefix) -> String { p.title }
+}
+
+extension KeyMenu {
+    /// The menu of a block of the status bar (`m`, `;`, `v`, `s`), as the
+    /// window draws it open; the preview of Settings > Appearance draws
+    /// the same one.
+    static func of(_ prefix: InterfaceController.Prefix, controller: InterfaceController) -> KeyMenu {
+        KeyMenu(title: prefix.title,
+                entries: controller.menuEntries(prefix).map {
+                    .init(key: $0.key, label: $0.label, muted: $0.disabled, gapBefore: $0.gapBefore, detail: $0.detail,
+                          detailMuted: $0.detailStyle == .info, virtual: $0.virtual)
+                },
+                highlighted: controller.menuIndex,
+                onSelect: { controller.chooseMenuEntry($0) },
+                onHover: { controller.hoverMenu($0, inside: $1) })
+    }
 }
 
 extension InterfaceController.Prefix {

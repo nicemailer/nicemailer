@@ -72,6 +72,9 @@ final class ThemeEditor {
         let notices: [String]
         /// Every key of the catalog the core gave a value for.
         let values: [String: ThemeValue]
+        /// The whole answer of `theme_get`, from which the preview's theme
+        /// is decoded.
+        let json: ThemeJSON
 
         init(json: ThemeJSON, catalog: ThemeCatalog) {
             name = json["name"]?.string ?? ""
@@ -102,6 +105,7 @@ final class ThemeEditor {
                 if let j = json[k.table]?[k.name], let value = ThemeValue(json: j, kind: k.kind) { v[k.key] = value }
             }
             values = v
+            self.json = json
         }
 
         /// A `ConfigProblem` of the JSON.
@@ -170,6 +174,9 @@ final class ThemeEditor {
     /// default. A light-and-dark color made one keeps the half it shows.
     enum PreviewAppearance: Hashable { case light, dark, system }
     var previewAppearance = PreviewAppearance.system
+    /// How many times the preview was drawn: the UI scripts wait for a
+    /// drawing after a change (`prefs_theme_preview`).
+    var previewDrawn = 0
 
     /// The preview shows the dark appearance.
     var previewDark: Bool {
@@ -236,6 +243,9 @@ final class ThemeEditor {
 
     /// Shows `name`: the theme resolved, and its parent.
     func select(_ name: String) async {
+        // The same theme read again (a change of its file): the forms of
+        // its colors stay as chosen.
+        if selected != name { pairForms = [] }
         selected = name
         preview = [:]
         guard let catalog else { return }
@@ -310,7 +320,32 @@ final class ThemeEditor {
     // MARK: Values
 
     /// The value shown for `key`: the one being dragged, else the theme's.
-    func value(_ key: String) -> ThemeValue? { preview[key] ?? theme?.values[key] }
+    func value(_ key: String) -> ThemeValue? {
+        let v = preview[key] ?? theme?.values[key]
+        // Turned into light and dark, both halves still the same color:
+        // the file cannot tell it from one color (the core gives both as
+        // `{light, dark}`), the row keeps the form chosen.
+        if pairForms.contains(key), case .color(.same(let h))? = v { return .color(.pair(light: h, dark: h)) }
+        return v
+    }
+
+    /// The colors turned into "Light and dark" during the session, whose
+    /// halves are still equal (`value`).
+    private(set) var pairForms: Set<String> = []
+
+    /// The selected theme as the preview draws it (section 12.7): its
+    /// values with those of a drag or of the color panel not written yet,
+    /// decoded as the app's theme. `nil` for a refused theme.
+    var previewTheme: ThemeView? {
+        guard let t = theme, let catalog else { return nil }
+        var json = t.json
+        for (key, value) in preview {
+            guard let k = catalog.key(key) else { continue }
+            json = json.setting(k.table, k.name, to: ThemeJSON(value))
+        }
+        guard let data = try? JSONEncoder().encode(json) else { return nil }
+        return try? CoreClient.decoder.decode(ThemeView.self, from: data)
+    }
 
     /// The selected theme's file writes `key` (section 12.5): a dot before
     /// its label, ↺ at the end of its row.
@@ -343,6 +378,11 @@ final class ThemeEditor {
     func set(_ key: String, _ value: ThemeValue) async {
         guard editable, let t = theme else { return }
         if let n = value.int, n != 0, case .integerOrZero = control(key) { lastNonZero[key] = n }
+        // The form of a color changes even when its file would not: one
+        // color made light and dark with the same halves, and back.
+        if case .color(let c) = value {
+            if case .pair = c { pairForms.insert(key) } else { pairForms.remove(key) }
+        }
         // The same value as the theme's own: nothing to write.
         if isOwn(key), t.values[key] == value {
             preview[key] = nil
@@ -400,6 +440,7 @@ final class ThemeEditor {
     /// is shown when it is the selected one.
     private func write(_ name: String, _ key: String, _ value: ThemeValue?) async -> Bool {
         guard let catalog, let k = catalog.key(key) else { return false }
+        if case .color(.pair)? = value { pairForms.insert(key) } else { pairForms.remove(key) }
         do {
             let json: ThemeJSON
             if let value {
@@ -448,6 +489,8 @@ final class ThemeEditor {
     }
 
     func rows(_ keys: [String]) -> [String] {
+        // A refused theme has no values to show: its error stands instead.
+        guard theme != nil else { return [] }
         let words = ThemeEditor.fold(search).split(separator: " ").map(String.init)
         return keys.filter { key in
             guard let k = catalog?.key(key) else { return false }

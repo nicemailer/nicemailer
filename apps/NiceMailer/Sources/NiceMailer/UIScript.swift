@@ -34,6 +34,9 @@ enum UIScript {
     /// Frames of the clickable rows, in window coordinates (bottom-left
     /// origin), recorded by `.uiTarget(_:)` while the script runs.
     static var frames: [String: CGRect] = [:]
+    /// The view that last recorded each target of the Preferences
+    /// (`UITargetRecorder`): only that one takes it away as it disappears.
+    static var frameOwners: [String: UUID] = [:]
     /// The fit the status bar or toolbar is drawn in (`BarFit` / `ToolbarFit`):
     /// `full`, `tight` or `icons`.
     static var statusFit = ""
@@ -402,20 +405,60 @@ extension View {
     /// outside UI script mode, so normal use pays no cost.
     @ViewBuilder func uiTarget(_ id: String, barType: String? = nil) -> some View {
         if UIScript.isActive {
+            modifier(UITargetRecorder(id: id, barType: barType))
+        } else {
+            self
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// Whether `uiTarget` records where its view is: not in the preview of
+    /// Settings > Appearance (`ThemePreviewRenderer`), which draws the
+    /// main window's views elsewhere, at another size. Their frames would
+    /// replace those of the real window, and a script would click there.
+    ///
+    /// Swift note: `@Entry` declares a value of the environment with its
+    /// default; a view sets it for everything under it with
+    /// `.environment(\.recordsUITargets, false)`.
+    @Entry var recordsUITargets = true
+}
+
+/// What `uiTarget` adds in UI script mode: the frame of its view, recorded
+/// as it appears and moves.
+private struct UITargetRecorder: ViewModifier {
+    let id: String
+    let barType: String?
+    @Environment(\.recordsUITargets) private var records
+    /// This view, among those that record the same target: when one view
+    /// replaces another (a color turned from one form to another), the
+    /// new one appears before the old one goes, which must not take the
+    /// new one's frame away with it.
+    @State private var token = UUID()
+
+    func body(content: Content) -> some View {
+        if records {
             let revision = ThemeStore.shared.revision
-            background(GeometryReader { geo in
+            content.background(GeometryReader { geo in
                 Color.clear
-                    .onAppear { UIScript.record(id, geo.frame(in: .global), revision: revision, barType: barType) }
+                    .onAppear {
+                        UIScript.frameOwners[id] = token
+                        UIScript.record(id, geo.frame(in: .global), revision: revision, barType: barType)
+                    }
                     .onChange(of: geo.frame(in: .global)) { _, f in UIScript.record(id, f, revision: revision, barType: barType) }
                     // A section of the Preferences that goes away takes
                     // its targets with it: a frame left behind would be
                     // found under the field now at its place (`prefs_focus`).
                     // The main window keeps its frames as before (a list's
                     // rows leave and come back as it scrolls).
-                    .onDisappear { if id.hasPrefix("prefs-") { UIScript.frames[id] = nil } }
+                    .onDisappear {
+                        guard id.hasPrefix("prefs-"), UIScript.frameOwners[id] == token else { return }
+                        UIScript.frames[id] = nil
+                        UIScript.frameOwners[id] = nil
+                    }
             })
         } else {
-            self
+            content
         }
     }
 }
@@ -1014,6 +1057,23 @@ private final class Runner {
             NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
         }
+        // A control of AppKit (the slider of a setting) follows the mouse in
+        // a loop of its own, started by the mouse down, which reads the
+        // next events from the queue: they are queued first, as for a
+        // click (`click(at:)`).
+        if sequence(first: target, next: { $0.superview }).contains(where: { $0 is NSControl }) {
+            var p = point
+            for _ in 0..<10 {
+                p.x += dx / 10
+                if let e = event(.leftMouseDragged, p) { NSApp.postEvent(e, atStart: false) }
+            }
+            if let e = event(.leftMouseUp, p) { NSApp.postEvent(e, atStart: false) }
+            // Through the window, as the window server's events come: the
+            // slider of macOS 26 follows them with gesture recognizers,
+            // which a mouse down sent to the view itself never reaches.
+            if let e = event(.leftMouseDown, point) { w.sendEvent(e) }
+            return
+        }
         if let e = event(.leftMouseDown, point) { target.mouseDown(with: e) }
         var p = point
         for _ in 0..<10 {
@@ -1317,6 +1377,10 @@ private final class Runner {
             "keymap_problem": m.keymapProblem?.text ?? "",
             "theme": m.theme.current.name,
             "theme_chain": m.theme.current.chain.joined(separator: ","),
+            // The row height of the theme the window draws in, as the core
+            // last sent it: a change made in Settings > Appearance to the
+            // theme in effect shows here.
+            "theme_row_height": "\(Int(m.theme.current.layout.rowHeight))",
             "theme_problem": m.themeProblem?.text ?? "",
             // The blocks of the status bar or the toolbar, from left to
             // right (`window.blocks`), by their names: `account,folder,m`.
@@ -2147,6 +2211,11 @@ private final class Runner {
             "prefs_theme_sheet": e.sheet?.id ?? "",
             "prefs_theme_export": e.lastExport ?? "",
             "prefs_theme_children": e.children.map(\.name).joined(separator: ","),
+            // The drawings of the preview so far, and the row height of the
+            // theme it last drew in: a change shows there before the core
+            // writes it (a drag).
+            "prefs_theme_preview": "\(e.previewDrawn)",
+            "prefs_theme_preview_row_height": e.previewTheme.map { "\(Int($0.layout.rowHeight))" } ?? "",
         ]
         let keys = e.catalog?.keys ?? []
         out["prefs_theme_own"] = keys.filter { e.isOwn($0.key) }

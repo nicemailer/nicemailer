@@ -178,7 +178,10 @@ struct ChoiceControl: View {
         .pickerStyle(.segmented)
         .labelsHidden()
         .fixedSize()
-        .uiTarget("prefs-theme-control-\(key)")
+        // A UI script chooses a segment by its title (`select`).
+        .uiPicker("prefs-theme-control-\(key)", titles: values.map { ThemeKeyText.choice(key, $0) }) { i in
+            Task { await editor.set(key, .string(values[i])) }
+        }
     }
 }
 
@@ -213,7 +216,9 @@ struct ColumnsControl: View {
         .pickerStyle(.segmented)
         .labelsHidden()
         .fixedSize()
-        .uiTarget("prefs-theme-control-\(key)")
+        .uiPicker("prefs-theme-control-\(key)", titles: ["1", "2", "3"]) { i in
+            Task { await editor.set(key, .number(Double(i + 1))) }
+        }
     }
 }
 
@@ -297,13 +302,16 @@ struct IntegerOrZeroControl: View {
 
     var body: some View {
         let zero = (editor.value(key)?.int ?? 0) == 0
-        HStack(spacing: 10) {
+        // The switch on a line of its own, above the slider: beside it, its
+        // words were squeezed to a letter a line in a narrow window.
+        VStack(alignment: .leading, spacing: 4) {
             Toggle(ThemeKeyText.zeroLabel(key), isOn: Binding(
                 get: { zero },
                 set: { on in Task { await editor.setZero(key, on, range: range) } }
             ))
             .toggleStyle(.switch)
             .controlSize(.small)
+            .fixedSize()
             .uiTarget("prefs-theme-zero-\(key)")
             IntegerControl(editor: editor, key: key, range: range, off: zero,
                            shownWhenOff: editor.nonZeroValue(key, range: range))
@@ -383,7 +391,10 @@ struct ColorControl: View {
             }
             .labelsHidden()
             .fixedSize()
-            .uiTarget("prefs-theme-form-\(key)")
+            .uiPicker("prefs-theme-form-\(key)", titles: [L("Same color"), L("Light and dark"), L("System color")]) { i in
+                let form: ThemeColorValue.Form = [.same, .pair, .system][i]
+                Task { await editor.set(key, .color(color.converted(to: form, dark: editor.previewDark))) }
+            }
             switch color {
             case .same:
                 ColorSwatch(editor: editor, key: key, dark: nil)
@@ -411,6 +422,18 @@ struct ColorSwatch: View {
 
     var body: some View {
         let color = editor.value(key)?.color ?? .same("#000000")
+        // A popover is a window of its own, which a UI script cannot click:
+        // there, the swatches open under the button, in the window.
+        VStack(alignment: .leading, spacing: 6) {
+            button(color)
+            if open, UIScript.isActive {
+                ColorSwatches(editor: editor, key: key, dark: dark, isDark: isDark) { open = false }
+                    .background(RoundedRectangle(cornerRadius: 8).fill(.background).shadow(radius: 3))
+            }
+        }
+    }
+
+    private func button(_ color: ThemeColorValue) -> some View {
         Button { open.toggle() } label: {
             HStack(spacing: 4) {
                 if let dark { Text(dark ? "☾" : "☀︎").font(.caption) }
@@ -423,7 +446,7 @@ struct ColorSwatch: View {
         .buttonStyle(.plain)
         .help(color.hex(dark: isDark))
         .uiTarget("prefs-theme-swatch-\(key)\(dark.map { $0 ? "-dark" : "-light" } ?? "")")
-        .popover(isPresented: $open, arrowEdge: .bottom) {
+        .popover(isPresented: UIScript.isActive ? .constant(false) : $open, arrowEdge: .bottom) {
             ColorSwatches(editor: editor, key: key, dark: dark, isDark: isDark) { open = false }
         }
     }
@@ -451,10 +474,11 @@ struct ColorSwatches: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(L("Colors of this theme")).font(.caption).foregroundStyle(.secondary)
-            grid(themeColors.map { h in (h, h, { choose(.hex(h)) }) })
+            grid(themeColors.enumerated().map { i, h in (h, h, "prefs-theme-pick-\(i)", { choose(.hex(h)) }) })
             Text(L("System colors")).font(.caption).foregroundStyle(.secondary)
             grid((editor.catalog?.systemColors ?? []).map { name in
-                (ThemeColorValue.system(name).hex(dark: isDark), ThemeKeyText.systemColor(name), { choose(.system(name)) })
+                (ThemeColorValue.system(name).hex(dark: isDark), ThemeKeyText.systemColor(name), "prefs-theme-system-\(name)",
+                 { choose(.system(name)) })
             })
             HStack {
                 TextField("", text: $hex, prompt: Text(verbatim: "#RRGGBB"))
@@ -486,10 +510,12 @@ struct ColorSwatches: View {
     }
 
     @ViewBuilder
-    private func grid(_ items: [(String, String, () -> Void)]) -> some View {
+    /// The swatches: a color, its name, the target of a UI script and what
+    /// a click does.
+    private func grid(_ items: [(String, String, String, () -> Void)]) -> some View {
         LazyVGrid(columns: Array(repeating: GridItem(.fixed(22), spacing: 6), count: 10), alignment: .leading, spacing: 6) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                Button(action: item.2) {
+                Button(action: item.3) {
                     RoundedRectangle(cornerRadius: 4)
                         .fill(Color(nsColor: NSColor(hex: item.0) ?? .black))
                         .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.secondary.opacity(0.4)))
@@ -497,6 +523,7 @@ struct ColorSwatches: View {
                 }
                 .buttonStyle(.plain)
                 .help(item.1)
+                .uiTarget(item.2)
             }
         }
     }
@@ -544,8 +571,20 @@ struct FontControl: View {
 
     var body: some View {
         let name = editor.value(key)?.string ?? "system"
+        VStack(alignment: .leading, spacing: 6) {
+            button(name)
+            // In a UI script, under the button rather than in a popover
+            // (`ColorSwatch`).
+            if open, UIScript.isActive {
+                FontList(editor: editor, key: key) { open = false }
+                    .background(RoundedRectangle(cornerRadius: 8).fill(.background).shadow(radius: 3))
+            }
+        }
+    }
+
+    private func button(_ name: String) -> some View {
         let missing = !Fonts.isAvailable(name)
-        Button { open.toggle() } label: {
+        return Button { open.toggle() } label: {
             Text(missing ? L("%@ (missing)", name) : FontList.title(name, catalog: editor.catalog))
                 .font(Font(Fonts.named(name, size: NSFont.systemFontSize)))
                 .foregroundStyle(missing ? .red : .primary)
@@ -554,7 +593,7 @@ struct FontControl: View {
         }
         .help(missing ? L("Not installed on this Mac: the system font stands in") : "")
         .uiTarget("prefs-theme-font-\(key)")
-        .popover(isPresented: $open, arrowEdge: .bottom) {
+        .popover(isPresented: UIScript.isActive ? .constant(false) : $open, arrowEdge: .bottom) {
             FontList(editor: editor, key: key) { open = false }
         }
     }
@@ -611,7 +650,25 @@ struct FontList: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            List(FontList.names(system: editor.catalog?.systemFonts ?? [], search: search, filter: filter), id: \.self) { name in
+            .uiPicker("prefs-theme-font-filter", titles: [L("All"), L("Monospaced"), L("Proportional")]) { i in
+                filter = [Filter.all, .monospaced, .proportional][i]
+            }
+            // A plain stack in a scroll view rather than a `List`, whose rows
+            // take a click for a selection before their button sees it.
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(FontList.names(system: editor.catalog?.systemFonts ?? [], search: search, filter: filter), id: \.self) { name in
+                        fontRow(name)
+                    }
+                }
+            }
+            .frame(height: 300)
+        }
+        .padding(12)
+        .frame(width: 320)
+    }
+
+    private func fontRow(_ name: String) -> some View {
                 Button {
                     Task { await editor.set(key, .string(name)) }
                     close()
@@ -622,11 +679,8 @@ struct FontList: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-            }
-            .frame(height: 300)
-        }
-        .padding(12)
-        .frame(width: 320)
+                .padding(.vertical, 2)
+                .uiTarget("prefs-theme-font-row-\(name)")
     }
 }
 
@@ -695,6 +749,7 @@ struct BlocksControl: View {
                     .buttonStyle(.borderless)
                     .font(.caption2)
                     .help(L("Remove"))
+                    .uiTarget("prefs-theme-block-remove-\(index)")
             }
         }
         .font(.caption)
@@ -709,6 +764,7 @@ struct BlocksControl: View {
             return true
         }
         .onTapGesture { chosen = index; focused = true }
+        .uiTarget("prefs-theme-block-\(index)")
     }
 
     /// What a drop does: `move:<index>` moves a token, `add:<name>` adds
@@ -750,8 +806,10 @@ struct BlocksControl: View {
 // MARK: - Controls of the title line
 
 /// A row per control of the reader's title line, with a checkbox: the
-/// checked ones on top give the order written; unchecked, a control goes
-/// to "Hidden" (section 12.6).
+/// checked ones on top give the order written, dragged into place;
+/// unchecked, a control goes to "Hidden" (section 12.6). A stack rather
+/// than a `List`: the rows of a list take a click for a selection before
+/// their checkbox sees it.
 struct TitleActionsControl: View {
     let editor: ThemeEditor
     let key: String
@@ -761,18 +819,26 @@ struct TitleActionsControl: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            List {
-                ForEach(shown, id: \.self) { name in row(name, on: true) }
-                    .onMove { from, to in write(TitleActionList.moving(from, to: to, in: shown)) }
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(shown.enumerated()), id: \.element) { i, name in
+                    row(name, on: true)
+                        .draggable("title:\(i)")
+                        .dropDestination(for: String.self) { items, _ in
+                            guard let item = items.first, item.hasPrefix("title:"), let from = Int(item.dropFirst(6)) else { return false }
+                            // Dropped on a row: it takes that row's place.
+                            write(TitleActionList.moving(IndexSet(integer: from), to: from < i ? i + 1 : i, in: shown))
+                            return true
+                        }
+                }
                 let hidden = TitleActionList.hidden(shown, all: all)
                 if !hidden.isEmpty {
-                    Section(L("Hidden controls")) {
-                        ForEach(hidden, id: \.self) { name in row(name, on: false) }
-                    }
+                    Text(L("Hidden controls")).font(.caption).foregroundStyle(.secondary).padding(.top, 6)
+                    ForEach(hidden, id: \.self) { name in row(name, on: false) }
                 }
             }
-            .listStyle(.bordered)
-            .frame(height: CGFloat(all.count + 1) * 24 + 8)
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 6).strokeBorder(.secondary.opacity(0.4)))
             .uiTarget("prefs-theme-title-actions")
             Text(L("A control left out is hidden, not turned off: its key still works."))
                 .font(.caption).foregroundStyle(.secondary)

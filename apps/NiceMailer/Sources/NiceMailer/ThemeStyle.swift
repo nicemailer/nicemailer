@@ -282,8 +282,28 @@ final class ThemeStore {
     /// Swift note: `nonisolated(unsafe)` lets code outside the main actor
     /// read the property; the lock makes that safe.
     nonisolated static var active: ThemeView {
-        get { lock.withLock { stored } }
+        get { lock.withLock { drawingStored ?? stored } }
         set { lock.withLock { stored = newValue } }
+    }
+
+    /// The theme another theme's preview draws with, while it draws
+    /// (`drawing`): `nil` the rest of the time.
+    nonisolated static var drawingTheme: ThemeView? { lock.withLock { drawingStored } }
+    private nonisolated(unsafe) static var drawingStored: ThemeView?
+
+    /// Runs `body`, which draws views at once, as if `theme` were in
+    /// effect: `Look`, the colors of `Palette` and the fonts read it
+    /// instead of the app's theme (the preview of Settings > Appearance,
+    /// `themes.md`, section 12.7). The app's theme is not changed, so the
+    /// windows open are neither redrawn nor rebuilt.
+    ///
+    /// Only for drawing done before `body` returns, on the main thread
+    /// (`ThemePreviewRenderer`): the main window does not draw meanwhile,
+    /// since the main thread is busy with `body`.
+    static func drawing<T>(_ theme: ThemeView, _ body: () -> T) -> T {
+        lock.withLock { drawingStored = theme }
+        defer { lock.withLock { drawingStored = nil } }
+        return body()
     }
     /// The colors of `active`.
     nonisolated static var colors: ThemeColors { active.colors }

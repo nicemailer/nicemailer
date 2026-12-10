@@ -726,7 +726,7 @@ enum ThemeNumbers {
 ///
 /// Swift note: `indirect` lets an enum hold values of its own type (an
 /// array of `ThemeJSON`); Swift then boxes them.
-indirect enum ThemeJSON: Decodable, Equatable {
+indirect enum ThemeJSON: Codable, Equatable {
     case bool(Bool)
     case number(Double)
     case string(String)
@@ -758,6 +758,60 @@ indirect enum ThemeJSON: Decodable, Equatable {
     }
 
     var string: String? { if case .string(let s) = self { s } else { nil } }
+
+    /// Written back as JSON: the theme of the preview is decoded from it
+    /// (`ThemeEditor.previewTheme`).
+    func encode(to encoder: Encoder) throws {
+        switch self {
+        case .object(let o):
+            var c = encoder.container(keyedBy: AnyKey.self)
+            for (k, v) in o { try c.encode(v, forKey: AnyKey(stringValue: k)) }
+        case .array(let a):
+            var c = encoder.unkeyedContainer()
+            for v in a { try c.encode(v) }
+        case .bool(let b):
+            var c = encoder.singleValueContainer()
+            try c.encode(b)
+        case .number(let n):
+            var c = encoder.singleValueContainer()
+            // A whole number as an integer: `ThemeView` reads `row_height`
+            // as an `Int`, which `30.0` would not give.
+            if n == n.rounded(), abs(n) < 1e15 { try c.encode(Int(n)) } else { try c.encode(n) }
+        case .string(let str):
+            var c = encoder.singleValueContainer()
+            try c.encode(str)
+        case .null:
+            var c = encoder.singleValueContainer()
+            try c.encodeNil()
+        }
+    }
+
+    /// A key's value in the form `theme_get` gives it: a color always as
+    /// `{light, dark}` or `{system}`, the only forms `ThemeColor` reads.
+    init(_ value: ThemeValue) {
+        switch value {
+        case .bool(let b): self = .bool(b)
+        case .number(let n): self = .number(n)
+        case .string(let str): self = .string(str)
+        case .strings(let a): self = .array(a.map { .string($0) })
+        case .color(.same(let h)): self = .object(["light": .string(h), "dark": .string(h)])
+        case .color(.pair(let l, let d)): self = .object(["light": .string(l), "dark": .string(d)])
+        case .color(.system(let n)): self = .object(["system": .string(n)])
+        }
+    }
+
+    /// The same object with `value` at `table`.`name`, under the spelling
+    /// the object already uses for it (`rowHeight` after the client's
+    /// decoding), or `name` when it has none.
+    func setting(_ table: String, _ name: String, to value: ThemeJSON) -> ThemeJSON {
+        guard case .object(var o) = self else { return self }
+        let tableKey = o.keys.first { ThemeJSON.folded($0) == ThemeJSON.folded(table) } ?? table
+        guard case .object(var t)? = o[tableKey] ?? .object([:]) else { return self }
+        let key = t.keys.first { ThemeJSON.folded($0) == ThemeJSON.folded(name) } ?? name
+        t[key] = value
+        o[tableKey] = .object(t)
+        return .object(o)
+    }
 
     /// The value at `key` of an object. The client turns `row_height` into
     /// `rowHeight` (`convertFromSnakeCase`): both spellings are found.
