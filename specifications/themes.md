@@ -411,10 +411,11 @@ Le contrôle d'une clé se déduit de son type dans le catalogue (`theme_catalog
 - Un champ de recherche et un filtre « Toutes », « Chasse fixe », « Proportionnelles » réduisent la liste. Chaque famille est écrite dans sa propre police.
 - Une police nommée par le thème mais absente du Mac (thème importé) est montrée « Iosevka (absente) » en rouge, avec en aide la police qui la remplace (section 7).
 
-**Blocs** (`window.blocks`). Une bande imite la barre : un jeton par élément, dans l'ordre, avec l'icône et le nom de chaque bloc, `|` dessiné comme un espace et `->` comme un ressort.
+**Blocs** (`window.blocks`). Une bande imite la barre, sur une seule ligne et sur toute la largeur de l'éditeur, sous le libellé de la clé : un jeton par élément, dans l'ordre, l'icône de chaque bloc au-dessus de son nom, `|` dessiné comme un espace étroit en pointillés et `->` comme un ressort qui prend la place restante et pousse la suite à droite, comme dans la fenêtre. Quand les noms ne tiennent pas sur la ligne, la bande ne montre que les icônes, comme la barre dans une fenêtre étroite ; le nom reste dans l'aide du jeton.
 
 - Dessous, « Ajouter » donne les blocs absents de la bande et les deux séparateurs, toujours disponibles : un clic ajoute à la fin, un glisser ajoute à l'endroit voulu.
-- Un jeton se déplace en le glissant, et se retire en le sortant de la bande ou par son × au survol.
+- Un glisser vise un emplacement entre deux jetons, pas un jeton : la moitié gauche d'un jeton place avant lui, la moitié droite après. Pendant le glisser, une barre de la couleur d'accent montre cet emplacement et le jeton déplacé s'estompe ; aucune barre de part et d'autre du jeton déplacé, où rien ne changerait.
+- Un jeton se déplace en le glissant, et se retire en le ramenant sur « Ajouter » (qui s'éclaire alors) ou par son ×, montré au survol et sur le jeton choisi.
 - Au clavier : flèches pour choisir un jeton, ⌘← ⌘→ pour le déplacer, Suppr pour le retirer.
 - Un bloc apparaît une fois au plus, les séparateurs autant de fois qu'on veut (section 6.1). La bande rappelle sous elle qu'un bloc retiré est masqué, pas désactivé : sa touche marche toujours (section 2).
 

@@ -166,6 +166,57 @@ struct ThemeEditorKeysTests {
         #expect(BlockStrip.removing(9, from: strip) == strip)
     }
 
+    /// A drag lands in a slot between two tokens, whichever way it goes: a
+    /// token taken to the right can go before another, which a drop "on a
+    /// token" did not allow.
+    @Test func aDropLandsInASlot() throws {
+        let catalog = ThemeEditorTests.catalog
+        let strip = ["account", "|", "move", "->", "help"]
+        // Five tokens 40 points wide, 10 apart, then a wide spring.
+        let frames = [0, 50, 100].map { CGRect(x: $0, y: 4, width: 40, height: 30) }
+            + [CGRect(x: 150, y: 4, width: 200, height: 30), CGRect(x: 360, y: 4, width: 40, height: 30)]
+        // The slot: before the first token whose middle is right of the pointer.
+        #expect(BlockStrip.slot(at: -5, frames: frames) == 0)
+        #expect(BlockStrip.slot(at: 19, frames: frames) == 0)
+        #expect(BlockStrip.slot(at: 21, frames: frames) == 1)
+        #expect(BlockStrip.slot(at: 45, frames: frames) == 1)
+        // The spring: its left half before it, its right half after it.
+        #expect(BlockStrip.slot(at: 200, frames: frames) == 3)
+        #expect(BlockStrip.slot(at: 300, frames: frames) == 4)
+        #expect(BlockStrip.slot(at: 500, frames: frames) == 5)
+        #expect(BlockStrip.slot(at: 10, frames: []) == 0)
+        // The mark: halfway between two tokens, just outside the ends.
+        #expect(BlockStrip.caretX(0, frames: frames, padding: 4) == -2)
+        #expect(BlockStrip.caretX(1, frames: frames, padding: 4) == 45)
+        #expect(BlockStrip.caretX(5, frames: frames, padding: 4) == 402)
+        #expect(BlockStrip.caretX(0, frames: [], padding: 4) == 4)
+        // Moved into a slot, to the right then to the left.
+        #expect(BlockStrip.moving(0, toSlot: 3, in: strip) == ["|", "move", "account", "->", "help"])
+        #expect(BlockStrip.moving(0, toSlot: 5, in: strip) == ["|", "move", "->", "help", "account"])
+        #expect(BlockStrip.moving(4, toSlot: 0, in: strip) == ["help", "account", "|", "move", "->"])
+        #expect(BlockStrip.moving(4, toSlot: 2, in: strip) == ["account", "|", "help", "move", "->"])
+        // The two slots around a token leave it where it is: no mark there.
+        #expect(BlockStrip.moving(2, toSlot: 2, in: strip) == strip)
+        #expect(BlockStrip.moving(2, toSlot: 3, in: strip) == strip)
+        #expect(BlockStrip.isInPlace(2, slot: 2) && BlockStrip.isInPlace(2, slot: 3))
+        #expect(!BlockStrip.isInPlace(2, slot: 1) && !BlockStrip.isInPlace(2, slot: 4))
+        // The text a drag carries.
+        #expect(BlockStrip.Drag(payload: "move:3") == .move(3))
+        #expect(BlockStrip.Drag(payload: "add:ai") == .add("ai"))
+        #expect(BlockStrip.Drag(payload: "add:") == nil)
+        #expect(BlockStrip.Drag(payload: "move:x") == nil)
+        #expect(BlockStrip.Drag(payload: "hello") == nil)
+        #expect(BlockStrip.Drag.add("->").payload == "add:->")
+        // A drop on the strip: moved, or added in the slot.
+        #expect(BlockStrip.dropping(.move(1), inSlot: 4, on: strip, catalog: catalog) == ["account", "move", "->", "|", "help"])
+        #expect(BlockStrip.dropping(.add("ai"), inSlot: 0, on: strip, catalog: catalog) == ["ai"] + strip)
+        #expect(BlockStrip.dropping(.add("move"), inSlot: 0, on: strip, catalog: catalog) == strip)
+        #expect(BlockStrip.dropping(.add("|"), inSlot: 5, on: strip, catalog: catalog) == strip + ["|"])
+        // A drop on "Add": a token brought back leaves, a block of "Add" stays out.
+        #expect(BlockStrip.droppingOnTray(.move(0), from: strip) == ["|", "move", "->", "help"])
+        #expect(BlockStrip.droppingOnTray(.add("ai"), from: strip) == strip)
+    }
+
     @Test func theControlsOfTheTitleLine() {
         let all = ["folder_name", "show_all", "reply_all", "flag"]
         let shown = ["flag", "folder_name"]
