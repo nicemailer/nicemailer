@@ -20,7 +20,8 @@ Statut : validé pour la v1 (7 novembre 2026). Cette spécification décrit la p
 | Brouillon enregistré en local (table `draft`) | Copie dans Drafts sur le serveur, `append_draft`, conflits entre appareils (`brouillons.md`, sections 5 et 6) |
 | Destinataires calculés par le noyau, puis lignes À, Cc et Cci éditables, objet éditable (ajoutés en novembre 2026, section 6) | |
 | Rangement présélectionné par le noyau, affiché ; choix manuel à l'envoi par `⇧⌘↩` (ajouté en novembre 2026, section 8) | |
-| Envoi par le spool, délai d'annulation de 5 s ; pièces jointes (ajoutées en novembre 2026, `brouillons.md` section 7) | Signature |
+| Envoi par le spool, délai d'annulation de 5 s ; pièces jointes (ajoutées en novembre 2026, `brouillons.md` section 7) | Signature mise en forme |
+| Signature en texte brut par adresse d'expédition (ajoutée en décembre 2026, section 4, « Signature ») | |
 | Copie dans Sent | Commande CLI `nicemailer reply` |
 | Écrire à quelqu'un vaut décision Inbox | |
 | Choix du compte d'envoi pour tout mail ; réponse depuis un autre compte à un mail d'un compte qui ne peut pas envoyer (ajoutés en novembre 2026, section 4 ter) | |
@@ -45,6 +46,14 @@ Tout est calculé par le noyau (`create_draft(account, reply_to)`), conformémen
 ### Adresse d'expédition
 
 La première des identités du compte (adresse principale, puis identités d'`accounts.toml`, `configuration.md`, section 6) qui figure parmi les destinataires du mail (To, puis Cc ; `Delivered-To` n'est pas conservé en base). À défaut, l'adresse principale du compte. Le nom affiché est celui de l'identité, ou à défaut celui du compte.
+
+### Signature
+
+Un brouillon commence avec la signature de son adresse d'expédition (`configuration.md`, section 6, « Signatures »), écrite par le noyau (`nm_core::signature`) : sous une ligne `-- ` (RFC 3676, 4.3), après les deux lignes vides du curseur, au-dessus de la citation d'une réponse ou du mail transféré, à la fin d'un nouveau mail. Un corps donné (restauré, ou tapé dans une proposition) est gardé tel quel.
+
+**Changement d'expéditeur.** `update_draft` rend le changement (plage en unités UTF-16 du texte de l'éditeur, nouveau texte), sans l'enregistrer : l'éditeur l'applique comme une étape d'annulation, le curseur laissé où l'utilisateur écrit, puis l'enregistre à la pause suivante. Seule une signature restée telle que le brouillon l'a écrite est remplacée ; modifiée ou supprimée, elle est à l'utilisateur et n'est pas touchée. Une adresse sans signature retire l'ancienne avec sa ligne vide ; depuis une adresse sans signature, la nouvelle est insérée au-dessus de la citation, sauf si le texte a déjà un `-- ` de l'utilisateur. Dans un brouillon mis en forme, la signature est remplacée ou retirée, jamais insérée : le texte de ses blocs n'a pas de `>` pour trouver la citation. L'app n'applique le changement que si l'éditeur tient encore le texte enregistré.
+
+Un nouveau mail qui ne contient que sa signature est « laissé vide » (section 3) : abandonné, pas gardé dans Drafts.
 
 ### Destinataires (réponse à tous)
 

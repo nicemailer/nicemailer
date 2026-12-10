@@ -142,7 +142,12 @@ Sans cette règle, toute personne ou tout programme capable de modifier `account
 
 - Ce sont les seules adresses proposées et acceptées comme expéditeur d'un brouillon (`brouillons.md`).
 - Avec l'adresse principale, elles forment **les adresses du compte lui-même**, exclues de la règle « écrire vaut décision Inbox » (`dossiers.md`) et des correspondants de l'import initial (`import-initial.md`).
-- La signature, propre à chaque identité, sera spécifiée avec la composition.
+- Une identité n'appartient qu'à un compte : une adresse déjà principale ou identité d'un compte est refusée (`identity_duplicate`), sans quoi un mail reçu sur elle appartiendrait à deux comptes.
+- Les identités et leurs signatures se modifient dans Réglages > Comptes (`update_account`, la liste entière), ou à la main.
+
+### Signatures
+
+Chaque adresse d'un compte peut avoir sa signature : `signature` sur le compte pour l'adresse principale, et sur chaque identité. Texte brut, de plusieurs lignes au besoin (écrites entre `"""`). Le noyau la nettoie à la lecture : fins de ligne, espaces en fin de ligne, lignes vides autour et première ligne `-- ` retirées ; vide, il n'y a pas de signature ; au-delà de 2 000 caractères, le fichier est refusé (`signature_too_long` à l'écriture). Elle reste dans `accounts.toml`, propre à chaque Mac : sur une boîte partagée, chacun garde la sienne (section 7). Son usage dans les brouillons : `reponse.md`, section 4, « Signature ».
 
 ### `read_only`
 

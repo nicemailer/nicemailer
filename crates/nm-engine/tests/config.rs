@@ -295,6 +295,29 @@ fn identities_as_tables_or_inline() {
 }
 
 #[test]
+fn signatures_of_the_main_address_and_of_each_identity() {
+    let text = "[accounts.a]\nemail = \"a@b.c\"\nsignature = \"\"\"\n-- \nAlice   \r\nAcme\n\n\"\"\"\n[accounts.a.imap]\nhost = \"h\"\n\
+                [[accounts.a.identities]]\nemail = \"x@b.c\"\nsignature = \"Billing\"\n[[accounts.a.identities]]\nemail = \"y@b.c\"\n";
+    let a = accounts(text).unwrap().config.accounts["a"].clone();
+    assert_eq!(a.signature.as_deref(), Some("Alice\nAcme"), "separator, line ends, spaces and blank lines cleaned");
+    assert_eq!(a.identities[0].signature.as_deref(), Some("Billing"));
+    assert_eq!(a.identities[1].signature, None);
+    let long = format!("[accounts.a]\nemail = \"a@b.c\"\nsignature = \"{}\"\n[accounts.a.imap]\nhost = \"h\"\n", "x".repeat(config::SIGNATURE_MAX_CHARS + 1));
+    assert_eq!(refused_accounts(&long).key.as_deref(), Some("accounts.a.signature"));
+    let p = refused_accounts("[accounts.a]\nemail = \"a@b.c\"\n[accounts.a.imap]\nhost = \"h\"\n[[accounts.a.identities]]\nemail = \"x@b.c\"\nsignature = 3\n");
+    assert_eq!(p.key.as_deref(), Some("accounts.a.identities[0].signature"));
+}
+
+#[test]
+fn a_signature_is_cleaned_to_what_a_draft_writes() {
+    assert_eq!(config::clean_signature("--\nBob"), Some("Bob".into()));
+    assert_eq!(config::clean_signature("--"), None);
+    assert_eq!(config::clean_signature(" \n\t\n"), None);
+    assert_eq!(config::clean_signature("Bob\n\n  Acme  "), Some("Bob\n\n  Acme".into()), "inner blank lines and indent kept");
+    assert_eq!(config::clean_signature("Bob\r\nAcme\rLtd"), Some("Bob\nAcme\nLtd".into()));
+}
+
+#[test]
 fn paths_accept_the_home_folder() {
     let home = std::env::var("HOME").unwrap();
     let c = accounts("[accounts.a]\nemail = \"a@b.c\"\n[accounts.a.imap]\nhost = \"h\"\nca_file = \"~/certs/ca.pem\"\n").unwrap();

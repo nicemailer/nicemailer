@@ -1,0 +1,29 @@
+# The seeded account `perso`, declared with two addresses and their
+# signatures (signature.uiscript). Its servers are a closed port of this
+# Mac: nothing is ever reached, and nothing is sent.
+version = 1
+
+[accounts.perso]
+email = "me@perso.example"
+display_name = "Robin Martin"
+signature = """
+Robin Martin
+Perso Ltd"""
+
+[accounts.perso.imap]
+host = "127.0.0.1"
+port = 9
+security = "none"
+
+[accounts.perso.smtp]
+host = "127.0.0.1"
+port = 9
+security = "none"
+
+[[accounts.perso.identities]]
+email = "billing@perso.example"
+name = "Perso Billing"
+signature = "The billing desk"
+
+[[accounts.perso.identities]]
+email = "plain@perso.example"

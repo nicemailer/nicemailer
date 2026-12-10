@@ -83,7 +83,7 @@ export class MailEditor {
         this.replaceSelection(message.text, message.html)
         break
       case 'replaceRange':
-        this.replaceRange(message.start, message.end, message.text)
+        this.replaceRange(message.start, message.end, message.text, message.keepCursor === true)
         break
       case 'replaceContent':
         // The whole HTML the AI rewrote (formatted mode): one step of
@@ -270,7 +270,7 @@ export class MailEditor {
    * passage it replaces (`insertText` keeps the marks that run across
    * it): a word in bold replaced by the AI stays in bold.
    */
-  private replaceRange(start: number, end: number, text: string): void {
+  private replaceRange(start: number, end: number, text: string, keepCursor = false): void {
     const e = this.editor
     if (!e) return
     const view = e.view
@@ -283,6 +283,12 @@ export class MailEditor {
     } else {
       const nodes = textToParagraphs(text).map(p => view.state.schema.nodeFromJSON(p))
       tr.replaceRange(from, to, new Slice(Fragment.from(nodes), 1, 1))
+    }
+    if (keepCursor) {
+      // The selection stays the user's: the transaction maps it through
+      // the change by itself, and the view does not scroll to the change.
+      view.dispatch(tr)
+      return
     }
     // The cursor after the new words, where the writing goes on.
     tr.setSelection(TextSelection.near(tr.doc.resolve(tr.mapping.map(to, 1))))

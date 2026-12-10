@@ -49,7 +49,7 @@ fn env() -> Env {
     s.sync_folder_list(acc, &listed).unwrap();
     s.set_server_accounts(BTreeSet::from([acc])).unwrap();
     s.set_outgoing(nm_store::outgoing::OutgoingStore::open(dir.path()).unwrap());
-    let ids = Identities { list: vec![Mailbox::new(ME, Some("Me")), Mailbox::new("contact@hey.example", Some("Contact"))] };
+    let ids = Identities { list: vec![Mailbox::new(ME, Some("Me")), Mailbox::new("contact@hey.example", Some("Contact"))], ..Default::default() };
     Env { s, raw, _dir: dir, acc, ins: Inserter::new(Source::Imap, None), ids, next_uid: 1 }
 }
 
@@ -158,6 +158,30 @@ fn the_identity_the_mail_was_sent_to_answers() {
     let d = e.reply(m);
     assert_eq!(d.from.addr, "contact@hey.example");
     assert_eq!(d.from.name.as_deref(), Some("Contact"));
+}
+
+/// Each address its signature (`reponse.md`, section 4, "Signature"): the
+/// reply goes from the identity the mail was sent to, with its signature
+/// above the quotation; a forward too; a new mail from the main address
+/// with the main signature, and dropped when left with it alone.
+#[test]
+fn a_draft_starts_with_the_signature_of_its_sender() {
+    let mut e = env();
+    e.ids.signatures.insert(ME.to_lowercase(), "Me\nHey".into());
+    e.ids.signatures.insert("contact@hey.example".into(), "The contact desk".into());
+    let m = e.deliver("inbox", "Message-ID: <m@a>\r\nFrom: a@a.example\r\nTo: Contact@hey.example\r\nSubject: x\r\n\r\nHi\r\n");
+    let d = e.reply(m);
+    assert_eq!(d.from.addr, "contact@hey.example");
+    assert_eq!(d.body, "\n\n-- \nThe contact desk\n\nOn Nov 7, Alice wrote:\n> Hi\n");
+    let raw = e.raw.clone();
+    let (f, _, _) = e.s.create_forward_draft(m, &e.sending(), "----- Forwarded -----", None, &raw, Source::App).unwrap();
+    assert!(f.body.starts_with("\n\n-- \nThe contact desk\n\n----- Forwarded -----"), "{:?}", f.body);
+    let n = e.s.create_new_draft(e.acc, &e.ids, None, Source::App).unwrap();
+    assert_eq!(n.body, "\n\n-- \nMe\nHey");
+    assert!(e.s.drop_if_blank(n.id).unwrap(), "its signature alone: left blank");
+    // A body given back (restored, or typed in the proposal) is kept as is.
+    let n = e.s.create_new_draft(e.acc, &e.ids, Some("Bonjour"), Source::App).unwrap();
+    assert_eq!(n.body, "Bonjour");
 }
 
 #[test]
@@ -1307,10 +1331,10 @@ fn a_mail_of_an_account_that_cannot_send_is_answered_from_another() {
     let sending = Sending {
         own: e.ids.own(),
         senders: vec![
-            Sender { account_id: work, identities: Identities { list: vec![Mailbox::new("me@work.example", Some("Me at work"))] } },
+            Sender { account_id: work, identities: Identities { list: vec![Mailbox::new("me@work.example", Some("Me at work"))], ..Default::default() } },
             Sender {
                 account_id: sales,
-                identities: Identities { list: vec![Mailbox::new("team@sales.example", None), Mailbox::new("carol@c.example", Some("Carol"))] },
+                identities: Identities { list: vec![Mailbox::new("team@sales.example", None), Mailbox::new("carol@c.example", Some("Carol"))], ..Default::default() },
             },
         ],
     };
@@ -1556,7 +1580,7 @@ fn a_new_mail_is_proposed_without_writing() {
     assert_eq!(e.int("SELECT count(*) FROM draft"), 0);
     let d = e.s.create_new_draft(e.acc, &e.ids, None, Source::App).unwrap();
     assert_eq!(as_proposed(d), p);
-    let none = Identities { list: vec![] };
+    let none = Identities { list: vec![], ..Default::default() };
     assert!(matches!(read_only(&e, |s| s.prepare_new_draft(e.acc, &none, None)), Err(StoreError::CannotSend(_))));
 }
 

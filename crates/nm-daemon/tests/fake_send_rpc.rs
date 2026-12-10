@@ -296,3 +296,49 @@ fn a_reply_is_proposed_without_waiting_for_a_write() {
     let mut agent = Client::connect_as(dir.path(), "mcp");
     assert_eq!(agent.call("prepare_draft", json!({"reply_to": m})).unwrap_err()["code"], 1007);
 }
+
+/// Signatures (`reponse.md`, section 4, "Signature"): a reply starts with
+/// the signature of its sender above the quotation, a new mail with the
+/// one of the main address; when the sender changes, `update_draft` gives
+/// the change for the editor (not saved), in UTF-16 units of the text.
+#[test]
+fn drafts_start_with_the_signature_of_their_sender_and_the_change_follows_the_sender() {
+    let dir = tempfile::tempdir().unwrap();
+    let signed = "[accounts.work]\nemail = \"me@work.example\"\nsignature = \"Me\\nWork Ltd\"\n\
+                  [[accounts.work.identities]]\nemail = \"sales@work.example\"\nsignature = \"Sales — Work Ltd\"\n\
+                  [[accounts.work.identities]]\nemail = \"bare@work.example\"\n\
+                  [accounts.work.imap]\nhost = \"127.0.0.1\"\nport = 9\n\
+                  [accounts.work.smtp]\nhost = \"127.0.0.1\"\nport = 9\n";
+    std::fs::write(dir.path().join("accounts.toml"), signed).unwrap();
+    let _core = start(dir.path());
+    let mut c = Client::connect_as(dir.path(), "app");
+    import(dir.path(), &mut c);
+    let work = c.call("list_senders", json!({})).unwrap()["items"][0]["account_id"].as_i64().unwrap();
+
+    let d = c.call("create_draft", json!({"reply_to": message(dir.path()), "quote_header": "Alice wrote:"})).unwrap()["draft"].clone();
+    let body = d["body"].as_str().unwrap();
+    assert!(body.starts_with("\n\n-- \nMe\nWork Ltd\n\nAlice wrote:\n> Bonjour"), "{body:?}");
+
+    // To an address with a signature: its signature in place of the old one.
+    let r = c.call("update_draft", json!({"id": d["id"], "revision": d["revision"], "body": format!("Merci{body}"),
+                                          "from": {"account_id": work, "addr": "sales@work.example"}})).unwrap();
+    assert_eq!(r["signature"], json!({"start": 7, "end": 22, "text": "-- \nSales — Work Ltd"}), "{r}");
+    let saved = c.call("open_draft", json!({"id": d["id"]})).unwrap();
+    assert!(saved["body"].as_str().unwrap().contains("-- \nMe\nWork Ltd"), "the core saves nothing: the editor does");
+
+    // The client applies it; then to an address without signature: removed.
+    let applied = format!("Merci\n\n-- \nSales — Work Ltd{}", &body[2 + "-- \nMe\nWork Ltd".len()..]);
+    let r = c.call("update_draft", json!({"id": d["id"], "revision": r["revision"], "body": applied,
+                                          "from": {"account_id": work, "addr": "bare@work.example"}})).unwrap();
+    // The block and the empty line under it (20 + 2 units).
+    assert_eq!(r["signature"], json!({"start": 7, "end": 29, "text": ""}), "{r}");
+
+    // Headers alone, or the same sender again: no change given.
+    let r = c.call("update_draft", json!({"id": d["id"], "revision": r["revision"], "subject": "Re: Devis",
+                                          "from": {"account_id": work, "addr": "bare@work.example"}})).unwrap();
+    assert!(r.get("signature").is_none(), "{r}");
+
+    // A new mail: the signature of the main address, after two empty lines.
+    let n = c.call("create_draft", json!({"kind": "new", "account": work})).unwrap()["draft"].clone();
+    assert_eq!(n["body"], "\n\n-- \nMe\nWork Ltd");
+}

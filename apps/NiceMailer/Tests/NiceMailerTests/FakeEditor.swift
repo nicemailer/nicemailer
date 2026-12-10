@@ -72,10 +72,23 @@ final class FakeEditor: MailTextEditor {
     }
 
     func replaceRange(start: Int, end: Int, text: String) {
+        replaceRange(start: start, end: end, text: text, keepCursor: false)
+    }
+
+    /// The ranges replaced with the cursor kept where it was.
+    private(set) var keptCursor: [Bool] = []
+
+    func replaceRange(start: Int, end: Int, text: String, keepCursor: Bool) {
         ranges.append((start, end, text))
+        keptCursor.append(keepCursor)
         let s = content as NSString
         content = s.replacingCharacters(in: NSRange(location: start, length: end - start), with: text)
-        cursor = start + text.utf16.count
+        if !keepCursor {
+            cursor = start + text.utf16.count
+        } else if cursor >= end {
+            // After the change: moved by it, as ProseMirror maps it.
+            cursor += text.utf16.count - (end - start)
+        }
         revision += 1
         report()
     }

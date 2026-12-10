@@ -598,6 +598,13 @@ pub mod reason {
         ACCOUNT_READ_ONLY = "account_read_only": "this account is read-only (read_only = true in accounts.toml): nothing is changed";
         /// Sending from a read-only account.
         ACCOUNT_READ_ONLY_SEND = "account_read_only_send": "this account is read-only (read_only = true in accounts.toml): it cannot send";
+        /// An identity given to `update_account` that is not an address.
+        IDENTITY_INVALID = "identity_invalid": "{address} is not an email address";
+        /// An identity that is already an address of an account (this one's
+        /// main address, another identity, another account's).
+        IDENTITY_DUPLICATE = "identity_duplicate": "{address} is already an address of the account {account}";
+        /// A signature beyond `config::SIGNATURE_MAX_CHARS`.
+        SIGNATURE_TOO_LONG = "signature_too_long": "a signature holds {max} characters at most";
 
         // --- Themes ---
 
@@ -3118,6 +3125,25 @@ pub struct CreateDraftResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateDraftResult {
     pub revision: i64,
+    /// The sender changed: the signature of the old address replaced by
+    /// the new one's in the body just saved (`reponse.md`, section 4,
+    /// "Signature"). Not saved by the core: the client puts it in its
+    /// editor, as text typed, and saves it at the next pause, so that
+    /// nothing typed meanwhile is lost. Absent: nothing to change (the
+    /// same signature, or one the user edited).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<TextChangeView>,
+}
+
+/// A change of a draft's text, for the editor: the range `start..end` in
+/// UTF-16 units of the document's text (the body in text only; formatted,
+/// a line per text block, as `replaceRange` measures it), replaced by
+/// `text`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextChangeView {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
 }
 
 /// Result of `send_draft`.
@@ -3817,6 +3843,29 @@ pub struct AccountView {
     /// turned on again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_sync_author: Option<String>,
+    /// The signature of the main address (`signature` in `accounts.toml`),
+    /// plain text without its `-- ` line (`configuration.md`, section 6,
+    /// "Signatures"). Absent: none, or an account not in the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    /// The other addresses the account sends from
+    /// (`[[accounts.<key>.identities]]`), in the order of the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identities: Vec<IdentityView>,
+}
+
+/// An address of an account other than its main one (an alias, another
+/// domain delivered to the same mailbox): in `list_accounts`, and, the
+/// whole list, in `update_account`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentityView {
+    pub email: String,
+    /// The name shown in From; absent: the account's `display_name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its signature, plain text without its `-- ` line; absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
 }
 
 /// Params of `set_password`. The password is never logged nor stored
@@ -5387,6 +5436,17 @@ pub struct UpdateAccountParams {
     /// in the file.
     #[serde(default)]
     pub config_sync_author: Option<String>,
+    /// The signature of the main address: `Some("")` removes it, `None`
+    /// leaves it unchanged. Cleaned as the file is read (line ends, blank
+    /// lines around, a first `-- ` line); refused beyond 2,000 characters.
+    #[serde(default)]
+    pub signature: Option<String>,
+    /// The identities, the whole list in order (`Some([])` removes them
+    /// all), `None` leaves them unchanged. Refused: an address that is not
+    /// one, the main address, an address given twice or one of another
+    /// account (`identity_invalid`, `identity_duplicate`).
+    #[serde(default)]
+    pub identities: Option<Vec<IdentityView>>,
 }
 
 /// What `update_account` left in place.

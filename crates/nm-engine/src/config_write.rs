@@ -258,6 +258,109 @@ pub fn set_config_sync(text: &str, key: &str, author: Option<&str>) -> Result<St
     finish(doc)
 }
 
+/// An address of an account as Settings edits it (`configuration.md`,
+/// section 6, "Identités" and "Signatures").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentityEdit {
+    pub email: String,
+    pub name: Option<String>,
+    pub signature: Option<String>,
+}
+
+/// A string value for the file: a signature of several lines is written
+/// between `"""` on lines of its own, as a person would type it, rather
+/// than as one line full of `\n`.
+fn text_value(s: &str) -> toml_edit::Value {
+    if !s.contains('\n') {
+        return toml_edit::Value::from(s);
+    }
+    // A basic multi-line string: `\` and `"""` must be escaped in it; the
+    // first line break after the opening quotes is not part of the value.
+    let escaped = s.replace('\\', "\\\\").replace("\"\"\"", "\"\"\\\"");
+    let repr = format!("\"\"\"\n{escaped}\"\"\"");
+    // Rust note: `parse::<Value>()` reads the text as TOML, so the value
+    // keeps this exact form (its "repr") when the document is written.
+    repr.parse::<toml_edit::Value>().unwrap_or_else(|_| toml_edit::Value::from(s))
+}
+
+/// Sets (`Some`) or removes (`None`, or blank) `signature` on
+/// `[accounts.<key>]`: the signature of the main address.
+pub fn set_signature(text: &str, key: &str, signature: Option<&str>) -> Result<String, String> {
+    let mut doc = doc(text)?;
+    let account = accounts(&mut doc)?
+        .get_mut(key)
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| format!("{FILE} has no account {key}"))?;
+    match signature.and_then(config::clean_signature) {
+        Some(sig) => {
+            // The comment written after the old value stays with the new one.
+            let mut new = text_value(&sig);
+            if let Some(old) = account.get("signature").and_then(Item::as_value) {
+                *new.decor_mut() = old.decor().clone();
+            }
+            account.insert("signature", Item::Value(new));
+        }
+        None => {
+            account.remove("signature");
+        }
+    }
+    finish(doc)
+}
+
+/// Replaces the identities of `[accounts.<key>]` with `identities`, in
+/// this order, written as `[[accounts.<key>.identities]]` tables right
+/// after the account's other tables. An empty list removes them. The rest
+/// of the account and of the file is kept as it was.
+pub fn set_identities(text: &str, key: &str, identities: &[IdentityEdit]) -> Result<String, String> {
+    let mut doc = doc(text)?;
+    let account = accounts(&mut doc)?
+        .get_mut(key)
+        .and_then(Item::as_table_mut)
+        .ok_or_else(|| format!("{FILE} has no account {key}"))?;
+    // The comments written above the first identity are kept for the new
+    // first one: a person may have explained their aliases there.
+    let prefix = account
+        .get("identities")
+        .and_then(Item::as_array_of_tables)
+        .and_then(|a| a.get(0))
+        .and_then(|t| t.decor().prefix())
+        .and_then(|p| p.as_str())
+        .map(String::from);
+    account.remove("identities");
+    if identities.is_empty() {
+        return finish(doc);
+    }
+    // The last place of the account's tables in the file: the identities go
+    // there. Tables of equal place are written in the order of the
+    // document, and `identities`, inserted last, comes after the others.
+    let mut last = account.position();
+    for (_, item) in account.iter() {
+        if let Some(t) = item.as_table() {
+            last = last.max(t.position());
+        }
+    }
+    let mut aot = toml_edit::ArrayOfTables::new();
+    for (i, id) in identities.iter().enumerate() {
+        let mut t = Table::new();
+        t["email"] = value(id.email.trim());
+        if let Some(n) = id.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            t["name"] = value(n);
+        }
+        if let Some(sig) = id.signature.as_deref().and_then(config::clean_signature) {
+            t.insert("signature", Item::Value(text_value(&sig)));
+        }
+        t.set_position(last);
+        if i == 0
+            && let Some(p) = &prefix
+        {
+            t.decor_mut().set_prefix(p.as_str());
+        }
+        aot.push(t);
+    }
+    account.insert("identities", Item::ArrayOfTables(aot));
+    finish(doc)
+}
+
 /// Applies any combination of display-name change, key rename and active-state
 /// toggle to `accounts.toml` in one atomic transformation.
 pub fn update_account(
@@ -267,8 +370,35 @@ pub fn update_account(
     new_key: Option<&str>,
     active: Option<bool>,
 ) -> Result<String, String> {
+    update_account_with(text, key, &AccountEdit { display_name, new_key, active, ..AccountEdit::default() })
+}
+
+/// What [`update_account_with`] changes: each field `None` leaves its part
+/// of the account as it is.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AccountEdit<'a> {
+    pub display_name: Option<&'a str>,
+    pub new_key: Option<&'a str>,
+    pub active: Option<bool>,
+    /// The signature of the main address; `Some("")` removes it.
+    pub signature: Option<&'a str>,
+    /// The whole list of identities, in order; `Some(&[])` removes them.
+    pub identities: Option<&'a [IdentityEdit]>,
+}
+
+/// [`update_account`] with the addresses too: the signature of the main
+/// address and the identities, written before the rename so that each
+/// step names the account by the key the file has at that moment.
+pub fn update_account_with(text: &str, key: &str, e: &AccountEdit) -> Result<String, String> {
     let mut current = text.to_string();
     let mut cur_key = key.to_string();
+    let (display_name, new_key, active) = (e.display_name, e.new_key, e.active);
+    if let Some(sig) = e.signature {
+        current = set_signature(&current, &cur_key, Some(sig))?;
+    }
+    if let Some(ids) = e.identities {
+        current = set_identities(&current, &cur_key, ids)?;
+    }
     if let Some(name) = display_name {
         current = set_display_name(&current, &cur_key, Some(name))?;
     }
@@ -1709,5 +1839,86 @@ port = 993\nsecurity = \"tls\"\n";
         update(&link, |s| set_ai(s, &[ai("enabled", Some(AiValue::Bool(true)))])).unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "dangling symlink preserved");
         assert!(std::fs::read_to_string(&target).unwrap().contains("enabled = true"));
+    }
+
+    fn id(email: &str, name: Option<&str>, signature: Option<&str>) -> IdentityEdit {
+        IdentityEdit { email: email.into(), name: name.map(Into::into), signature: signature.map(Into::into) }
+    }
+
+    #[test]
+    fn identities_are_written_after_the_account_and_read_back() {
+        let ids = [id("sales@work.example", Some("Sales"), Some("Sales team\nWork Ltd")), id("billing@work.example", None, None)];
+        let out = set_identities(TEXT, "perso", &ids).unwrap();
+        let parsed = config::parse("", &out).unwrap().config;
+        let got = &parsed.accounts["perso"].identities;
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].email, "sales@work.example");
+        assert_eq!(got[0].name.as_deref(), Some("Sales"));
+        assert_eq!(got[0].signature.as_deref(), Some("Sales team\nWork Ltd"));
+        assert_eq!(got[1].name, None);
+        assert_eq!(got[1].signature, None);
+        // Right after the account, before the next one, and readable.
+        let first = out.find("[[accounts.perso.identities]]").unwrap();
+        assert!(first > out.find("[accounts.perso.imap]").unwrap());
+        assert!(first < out.find("# Work.").unwrap(), "{out}");
+        assert!(out.contains("signature = \"\"\"\nSales team\nWork Ltd\"\"\""), "a signature reads as typed: {out}");
+        assert!(out.contains("# My accounts, in Git."), "comments kept");
+        assert!(parsed.accounts["pro"].identities.is_empty(), "the other account untouched");
+    }
+
+    #[test]
+    fn identities_are_replaced_as_a_whole_and_removed_by_an_empty_list() {
+        let two = set_identities(TEXT, "pro", &[id("a@work.example", None, None), id("b@work.example", None, None)]).unwrap();
+        let one = set_identities(&two, "pro", &[id("b@work.example", Some("B"), None)]).unwrap();
+        let parsed = config::parse("", &one).unwrap().config;
+        assert_eq!(parsed.accounts["pro"].identities.len(), 1);
+        assert_eq!(parsed.accounts["pro"].identities[0].email, "b@work.example");
+        let none = set_identities(&one, "pro", &[]).unwrap();
+        assert!(!none.contains("identities"), "{none}");
+        assert_eq!(none, TEXT, "adding then removing gives the file back");
+    }
+
+    #[test]
+    fn inline_identities_become_tables_and_keep_their_comment() {
+        let text = "[accounts.a]\nemail = \"a@b.example\"\n\n# My aliases.\n[[accounts.a.identities]]\nemail = \"x@b.example\"\n\
+                    [accounts.a.imap]\nhost = \"h.example\"\n";
+        let out = set_identities(text, "a", &[id("y@b.example", None, None)]).unwrap();
+        assert!(out.contains("# My aliases.\n[[accounts.a.identities]]\nemail = \"y@b.example\""), "{out}");
+        let inline = "[accounts.a]\nemail = \"a@b.example\"\nidentities = [{ email = \"x@b.example\" }]\n[accounts.a.imap]\nhost = \"h.example\"\n";
+        let out = set_identities(inline, "a", &[id("y@b.example", None, None)]).unwrap();
+        assert_eq!(config::parse("", &out).unwrap().config.accounts["a"].identities[0].email, "y@b.example");
+        assert!(set_identities(TEXT, "nobody", &[]).is_err());
+    }
+
+    #[test]
+    fn an_identity_the_file_cannot_hold_is_refused_and_nothing_written() {
+        assert!(set_identities(TEXT, "perso", &[id("not an address", None, None)]).is_err());
+        let long = "x".repeat(config::SIGNATURE_MAX_CHARS + 1);
+        assert!(set_identities(TEXT, "perso", &[id("a@b.example", None, Some(&long))]).is_err());
+        assert!(set_signature(TEXT, "perso", Some(&long)).is_err());
+    }
+
+    #[test]
+    fn the_main_signature_is_set_kept_escaped_and_removed() {
+        let sig = "Alice Martin\nC:\\ \"\"\" quotes\n\tindented";
+        let out = set_signature(TEXT, "perso", Some(sig)).unwrap();
+        let parsed = config::parse("", &out).unwrap().config;
+        assert_eq!(parsed.accounts["perso"].signature.as_deref(), Some(sig), "{out}");
+        let one_line = set_signature(&out, "perso", Some("Alice")).unwrap();
+        assert!(one_line.contains("signature = \"Alice\""), "{one_line}");
+        let removed = set_signature(&one_line, "perso", Some("  \n ")).unwrap();
+        assert_eq!(removed, TEXT, "a blank signature is none");
+    }
+
+    #[test]
+    fn update_account_writes_the_addresses_before_renaming() {
+        let ids = [id("sales@work.example", None, Some("Sales"))];
+        let e = AccountEdit { new_key: Some("main"), signature: Some("Me"), identities: Some(&ids), ..AccountEdit::default() };
+        let out = update_account_with(TEXT, "perso", &e).unwrap();
+        let parsed = config::parse("", &out).unwrap().config;
+        let a = &parsed.accounts["main"];
+        assert_eq!(a.signature.as_deref(), Some("Me"));
+        assert_eq!(a.identities[0].signature.as_deref(), Some("Sales"));
+        assert!(out.contains("[[accounts.main.identities]]"), "{out}");
     }
 }

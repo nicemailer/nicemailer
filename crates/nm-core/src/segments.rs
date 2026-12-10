@@ -90,6 +90,28 @@ pub fn has_signature(body: &str) -> bool {
     classify(&lines).contains(&Kind::Signature)
 }
 
+/// Where the part of the body that is not the user's own words starts: the
+/// byte offset of its first line that is quoted, introduces a quotation or
+/// starts a forwarded mail. `None` for a body that has none (a new mail).
+/// A signature is placed above it (`crate::signature`).
+pub fn quoted_part_start(body: &str) -> Option<usize> {
+    let mut at = 0;
+    let lines: Vec<(usize, &str)> = body
+        .split_inclusive('\n')
+        .map(|l| {
+            let start = at;
+            at += l.len();
+            (start, l)
+        })
+        .collect();
+    let kinds = classify(&lines);
+    lines
+        .iter()
+        .zip(&kinds)
+        .find(|(_, k)| matches!(k, Kind::Quoted | Kind::Intro | Kind::Forwarded))
+        .map(|((start, _), _)| *start)
+}
+
 /// The kind of each line.
 fn classify(lines: &[(usize, &str)]) -> Vec<Kind> {
     let content = |l: &str| l.trim_end_matches(['\n', '\r']).to_string();

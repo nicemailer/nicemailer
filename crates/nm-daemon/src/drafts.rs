@@ -71,7 +71,7 @@ async fn sendable(core: &Arc<Core>, account_id: i64) -> Result<Sendable, RpcErro
             })
             .await?;
             if let Some(addr) = addr {
-                return Ok(Sendable { identities: Identities { list: vec![Mailbox::new(&addr, None)] }, fake: true });
+                return Ok(Sendable { identities: Identities { list: vec![Mailbox::new(&addr, None)], ..Default::default() }, fake: true });
             }
         }
     }
@@ -90,7 +90,13 @@ async fn sendable(core: &Arc<Core>, account_id: i64) -> Result<Sendable, RpcErro
     let list = std::iter::once(Mailbox::new(&cfg.email, main_name))
         .chain(cfg.identities.iter().map(|i| Mailbox::new(&i.email, i.name.as_deref().or(main_name))))
         .collect();
-    Ok(Sendable { identities: Identities { list }, fake: false })
+    // The signatures, by address (`configuration.md`, section 6,
+    // "Signatures"): the drafts of each address start with its own.
+    let signatures = std::iter::once((&cfg.email, &cfg.signature))
+        .chain(cfg.identities.iter().map(|i| (&i.email, &i.signature)))
+        .filter_map(|(addr, sig)| sig.clone().map(|s| (addr.to_lowercase(), s)))
+        .collect();
+    Ok(Sendable { identities: Identities { list, signatures }, fake: false })
 }
 
 /// An account that can send, for `list_senders` and the choice of the
@@ -405,12 +411,27 @@ pub async fn update(core: &Arc<Core>, p: UpdateDraftParams, source: Source) -> R
     let list = |l: Option<Vec<AddressView>>| l.map(|l| l.into_iter().map(|a| Mailbox { addr: a.addr, name: a.name }).collect());
     // The sender: an address of an account that can send, now; its name
     // is the one `accounts.toml` gives it.
+    // The signatures of the old and the new sender, when it changes.
+    let mut signatures: Option<(Option<String>, Option<String>)> = None;
     let from = match p.from {
         Some(f) => {
             let s = sendable(core, f.account_id).await?;
+            let new_signature = s.identities.signature(&f.addr).map(String::from);
             let Some(m) = s.identities.list.into_iter().find(|m| m.addr.eq_ignore_ascii_case(f.addr.trim())) else {
                 return Err(RpcError::new(error_code::INVALID_PARAMS, reason::NOT_OWN_ADDRESS.with("address", f.addr.as_str())));
             };
+            let id = p.id;
+            let before = with_reader(core, move |s| s.get_draft(id)).await?;
+            if !before.from.addr.eq_ignore_ascii_case(&m.addr) {
+                // The old address may no longer send (its account changed
+                // meanwhile): then its signature is unknown, and none is
+                // replaced.
+                let old_signature = sendable(core, before.send_account_id)
+                    .await
+                    .ok()
+                    .and_then(|s| s.identities.signature(&before.from.addr).map(String::from));
+                signatures = Some((old_signature, new_signature));
+            }
             Some((f.account_id, m))
         }
         None => None,
@@ -435,7 +456,34 @@ pub async fn update(core: &Arc<Core>, p: UpdateDraftParams, source: Source) -> R
         Ok(revision)
     })
     .await?;
-    Ok(UpdateDraftResult { revision })
+    let signature = match signatures {
+        Some((old, new)) => {
+            let id = p.id;
+            let saved = with_reader(core, move |s| s.get_draft(id)).await?;
+            signature_change(&saved.body, &saved.body_format, old.as_deref(), new.as_deref())
+        }
+        None => None,
+    };
+    Ok(UpdateDraftResult { revision, signature })
+}
+
+/// The change of signature of a draft whose sender changed
+/// (`nm_core::signature::change`), measured in the text the editor
+/// counts: the body in text only; formatted, the text of its blocks
+/// (`mail_html::ai_view`), where the quotation has no `>` to be found by,
+/// so a signature is replaced or removed there, never inserted.
+fn signature_change(body: &str, format: &str, old: Option<&str>, new: Option<&str>) -> Option<nm_api::TextChangeView> {
+    let html = format == "html";
+    let view;
+    let text = if html {
+        view = nm_store::mail_html::ai_view(body).view;
+        view.as_str()
+    } else {
+        body
+    };
+    let c = nm_core::signature::change(text, old, new, !html)?;
+    let r = c.utf16_range(text);
+    Some(nm_api::TextChangeView { start: r.start, end: r.end, text: c.text })
 }
 
 /// `add_draft_attachment`: the file the app put in `incoming.noindex`,
@@ -452,7 +500,7 @@ pub async fn add_attachment(core: &Arc<Core>, p: AddDraftAttachmentParams, sourc
 pub async fn remove_attachment(core: &Arc<Core>, p: RemoveDraftAttachmentParams, source: Source) -> Result<UpdateDraftResult, RpcError> {
     writer(core, source, p.id).await?;
     let revision = with_store(core, move |s| s.remove_draft_attachment(p.id, p.revision, p.attachment_id, source)).await?;
-    Ok(UpdateDraftResult { revision })
+    Ok(UpdateDraftResult { revision, signature: None })
 }
 
 /// `compose_formats`: the lists of `nm_core::formats`, and the mode a

@@ -1,0 +1,41 @@
+# Signatures (reponse.md, section 4, "Signature"): a reply starts with the
+# signature of its sender under "-- ", above the quoted mail; choosing
+# another address with ⌥⌘F puts that address's signature in its place, and
+# an address without one takes it away. The accounts come from
+# fixtures/signature.accounts.toml; nothing is sent.
+expect reader_subject != 
+key r
+expect composing = true
+expect compose_from = me@perso.example
+expect compose_text ~ -- \nRobin Martin\nPerso Ltd\n\n
+snap signature-reply
+# Another address: its signature in place of the first one.
+key alt-cmd-f
+expect choice = Send from
+key 2
+expect compose_from = billing@perso.example
+expect compose_text ~ -- \nThe billing desk\n\n
+# The cursor stays at the top, where the reply is written.
+expect compose_text ~ |\n\n-- \nThe billing desk
+expect compose_text !~ Perso Ltd
+snap signature-billing
+# An address without a signature: none left, the quotation in place.
+key alt-cmd-f
+key 3
+expect compose_from = plain@perso.example
+expect compose_text !~ \n-- \n
+expect compose_text !~ The billing desk
+# Back to the main address: its signature again.
+key alt-cmd-f
+key 1
+expect compose_text ~ -- \nRobin Martin\nPerso Ltd
+# A new mail: the main address's signature, after two empty lines; left
+# with it alone, it is dropped, not kept in Drafts.
+key esc
+expect composing = false
+key c
+expect composing = true
+expect compose_text ~ -- \nRobin Martin
+key esc
+expect composing = false
+expect flash ~ no draft kept

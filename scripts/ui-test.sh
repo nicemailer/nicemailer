@@ -92,6 +92,13 @@ if not in_ui:
     out += ["", "[ui]", 'export_directory = "%s"' % target]
 open(path, "w").write("\n".join(out) + "\n")
 PYEOF
+    # ... and accounts of its own (fixtures/<scenario>.accounts.toml, next to
+    # config.toml): the accounts of the seed declared, with what only the
+    # file holds (identities, signatures). Their servers are on a closed
+    # port of this Mac: nothing is ever reached.
+    if [ -f "$APP/UITests/fixtures/$name.accounts.toml" ]; then
+        cp "$APP/UITests/fixtures/$name.accounts.toml" "$dir/accounts.toml"
+    fi
     # ... and keys of its own (fixtures/<scenario>.keymap.toml, docs/keymap.md),
     # next to config.toml, where the core reads them.
     if [ -f "$APP/UITests/fixtures/$name.keymap.toml" ]; then

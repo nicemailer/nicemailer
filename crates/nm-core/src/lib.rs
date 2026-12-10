@@ -14,6 +14,7 @@ pub mod formats;
 pub mod public_domains;
 pub mod secret;
 pub mod segments;
+pub mod signature;
 
 use serde::{Deserialize, Serialize};
 

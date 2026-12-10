@@ -1168,6 +1168,10 @@ pub struct AccountConfig {
     pub save_sent: SaveSent,
     /// Other sending addresses of the account.
     pub identities: Vec<Identity>,
+    /// The signature of the main address (`signature`), plain text
+    /// written under `-- ` in a new draft (`configuration.md`, section 6,
+    /// "Signatures"). None: no signature.
+    pub signature: Option<String>,
     /// General `[sync]` settings, overridden by `[accounts.<key>.sync]`.
     pub sync: SyncSettings,
     /// General `[import]` settings, overridden by `[accounts.<key>.import]`.
@@ -1187,6 +1191,9 @@ pub struct InactiveAccountConfig {
     /// Identities declared on the inactive account: still count as the user's
     /// own addresses so `remove_own_from_groups` keeps them out of groups.
     pub identities: Vec<Identity>,
+    /// The signature of the main address, kept while the account is off so
+    /// that Settings can still show and edit it.
+    pub signature: Option<String>,
 }
 
 enum ParsedAccount {
@@ -1284,6 +1291,46 @@ fn serialize_opt_path<S: serde::Serializer>(path: &Option<PathBuf>, s: S) -> Res
 pub struct Identity {
     pub email: String,
     pub name: Option<String>,
+    /// The signature of this address (`signature`), plain text; None: no
+    /// signature (`configuration.md`, section 6, "Signatures").
+    pub signature: Option<String>,
+}
+
+/// Whether `v` reads as an email address for the file: something, `@`,
+/// something, no space nor control character. The servers decide the
+/// rest; this only keeps a typing mistake out of the file.
+pub fn valid_email(v: &str) -> bool {
+    matches!(v.split_once('@'), Some((local, domain)) if !local.is_empty() && !domain.is_empty())
+        && !v.contains(char::is_whitespace)
+        && !v.contains(char::is_control)
+}
+
+/// The longest signature accepted, in characters: a signature is a few
+/// lines (a name, a role, a phone number), not a letter. The bound keeps a
+/// pasted document out of every draft.
+pub const SIGNATURE_MAX_CHARS: usize = 2_000;
+
+/// A signature as drafts use it (`configuration.md`, section 6,
+/// "Signatures"): line ends made `\n`, the spaces at the end of each line
+/// and the blank lines around the text removed. `None` when nothing is
+/// left: an empty signature is no signature.
+///
+/// The `-- ` separator is not part of it: it is written by the drafts, so
+/// a signature typed with its own `-- ` first line loses it here rather
+/// than showing two.
+pub fn clean_signature(raw: &str) -> Option<String> {
+    let unified = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = unified.lines().map(str::trim_end).collect();
+    let mut text = lines.join("\n");
+    // Rust note: `trim_matches` with a closure removes the characters it
+    // accepts at both ends; here the blank lines around the text.
+    text = text.trim_matches('\n').to_string();
+    if let Some(rest) = text.strip_prefix("--\n").or_else(|| text.strip_prefix("-- \n")) {
+        text = rest.trim_start_matches('\n').to_string();
+    } else if text == "--" {
+        text.clear();
+    }
+    (!text.trim().is_empty()).then_some(text)
 }
 
 /// A secret (a password, an OAuth2 token) that never shows in logs or debug
@@ -1619,16 +1666,10 @@ impl<'t> Reader<'t> {
     fn email(&self, s: &mut Section, key: &'static str) -> R<Option<String>> {
         let item = s.table.get(key);
         let Some(v) = self.string(s, key)? else { return Ok(None) };
-        match v.split_once('@') {
-            Some((local, domain))
-                if !local.is_empty()
-                    && !domain.is_empty()
-                    && !v.contains(char::is_whitespace)
-                    && !v.contains(char::is_control) =>
-            {
-                Ok(Some(v.to_lowercase()))
-            }
-            _ => Err(self.problem(item, s.key(key), format!("not an email address: {v}"))),
+        if valid_email(&v) {
+            Ok(Some(v.to_lowercase()))
+        } else {
+            Err(self.problem(item, s.key(key), format!("not an email address: {v}")))
         }
     }
 
@@ -2219,6 +2260,7 @@ impl<'t> Reader<'t> {
             None => None,
         };
         let identities = self.identities(&mut s)?;
+        let signature = self.signature(&mut s)?;
         let save_sent = match self.choice(&mut s, "save_sent", &["auto", "always", "never"])? {
             Some("always") => SaveSent::Always,
             Some("never") => SaveSent::Never,
@@ -2246,6 +2288,7 @@ impl<'t> Reader<'t> {
                 smtp,
                 save_sent,
                 identities,
+                signature,
                 sync,
                 import,
             })),
@@ -2257,6 +2300,7 @@ impl<'t> Reader<'t> {
                 config_sync_author,
                 read_only,
                 identities,
+                signature,
             })),
         }
     }
@@ -2305,6 +2349,17 @@ impl<'t> Reader<'t> {
         Ok(ServerConfig { host, port, security, username, ca_file })
     }
 
+    /// `signature` of an account or an identity: a string, cleaned
+    /// ([`clean_signature`]), of at most [`SIGNATURE_MAX_CHARS`].
+    fn signature(&mut self, s: &mut Section) -> R<Option<String>> {
+        let item = s.table.get("signature");
+        let Some(raw) = self.string(s, "signature")? else { return Ok(None) };
+        if raw.chars().count() > SIGNATURE_MAX_CHARS {
+            return Err(self.problem(item, s.key("signature"), format!("a signature holds {SIGNATURE_MAX_CHARS} characters at most")));
+        }
+        Ok(clean_signature(&raw))
+    }
+
     /// `identities`, written as `[[accounts.<key>.identities]]` tables or as
     /// an inline array of `{ email = …, name = … }`.
     fn identities(&mut self, s: &mut Section) -> R<Vec<Identity>> {
@@ -2336,8 +2391,9 @@ impl<'t> Reader<'t> {
             let mut t = Section { table, path: format!("{path}[{i}]"), line: self.line(span), read: Vec::new() };
             let email = self.email(&mut t, "email")?.ok_or_else(|| self.missing(&t, "email"))?;
             let name = self.string(&mut t, "name")?;
+            let signature = self.signature(&mut t)?;
             self.finish(t);
-            out.push(Identity { email, name });
+            out.push(Identity { email, name, signature });
         }
         Ok(out)
     }
@@ -2544,6 +2600,12 @@ version = {FORMAT_VERSION}
 # # below.
 # email = "me@example.com"
 # display_name = "My Name"
+# # Written under "-- " in each new mail, reply and forward sent from the
+# # main address, above the quoted mail; plain text, several lines
+# # between triple quotes. Each identity has its own, below.
+# signature = """
+# My Name
+# +1 555 0100"""
 # auth = "password"            # or "oauth2" (Microsoft 365 / Outlook.com)
 # # Share the decisions of this mailbox with the other Macs (or the other
 # # people) using it, through the mailbox itself: the screening of
@@ -2588,6 +2650,7 @@ version = {FORMAT_VERSION}
 # [[accounts.perso.identities]]
 # email = "contact@example.com"
 # name = "My Company"            # the name shown; default: display_name
+# signature = "The My Company team"   # default: no signature
 #
 # [[accounts.perso.identities]]
 # email = "info@example.com"

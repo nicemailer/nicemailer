@@ -485,7 +485,8 @@ private struct RadioButton: NSViewRepresentable {
 
 /// An account of the list, selected: organized into five blocks:
 /// 1. Address (read-only) and any connection error;
-/// 2. Editable account settings in `accounts.toml` (From name, key, active/inactive);
+/// 2. Editable account settings in `accounts.toml` (From name, key, active/inactive),
+///    then the addresses it sends from and their signatures;
 /// 3. Password (collapsed behind "Change password") or Microsoft sign-in;
 /// 4. Correspondents (or "Only looked at" / Organize plan for read-only accounts);
 /// 5. The settings shared with the other Macs.
@@ -505,6 +506,8 @@ private struct AccountDetail: View {
     @State private var correspondentsEdit: AccountCorrespondents
     /// The settings shared with the other Macs (`AccountSharing`).
     @State private var sharing: AccountSharing
+    /// The addresses of the account and their signatures.
+    @State private var addresses: AccountAddressesEdit
 
     init(account: AccountInfo, activation: AccountActivation?, organize: @escaping () -> Void,
          client: any CoreCalling, reload: @escaping () async -> Void) {
@@ -526,6 +529,16 @@ private struct AccountDetail: View {
         let share = AccountSharing(client: client, account: account)
         share.onSaved = reload
         _sharing = State(initialValue: share)
+        let addresses = AccountAddressesEdit(client: client, account: account)
+        addresses.onSaved = reload
+        _addresses = State(initialValue: addresses)
+    }
+
+    /// An account whose addresses can be edited: an IMAP account of
+    /// `accounts.toml`, active or not (an archive has one address, and no
+    /// server to send from).
+    private static func editsAddresses(_ a: AccountInfo) -> Bool {
+        a.kind == "imap" && a.isInConfig
     }
 
     /// An account that can share its settings: one of `accounts.toml`,
@@ -565,6 +578,10 @@ private struct AccountDetail: View {
                 }
                 // Block 2: editable display name, key in accounts.toml, and state.
                 AccountSettingsSection(account: account, edit: settingsEdit)
+                // Block 2 bis: the addresses it sends from, and their signatures.
+                if Self.editsAddresses(account) {
+                    AccountAddressesSection(edit: addresses)
+                }
                 // Block 3: password (behind "Change password") or Microsoft sign-in.
                 switch account.signIn {
                 case .password: PasswordSection(edit: passwordEdit)
@@ -600,6 +617,7 @@ private struct AccountDetail: View {
         }
         .onAppear {
             if account.isInConfig { UIScript.preferencesSettingsShown(settingsEdit) }
+            if Self.editsAddresses(account) { UIScript.preferencesAddressesShown(addresses) }
             if takesPassword { UIScript.preferencesPasswordShown(passwordEdit) }
             if showCorrespondentsSection { UIScript.preferencesCorrespondentsShown(correspondentsEdit) }
             if Self.canShare(account) { UIScript.preferencesSharingShown(sharing) }
@@ -618,6 +636,8 @@ private struct AccountDetail: View {
         .onChange(of: model.syncAuthorAlerts) { model.syncAuthorsSeen(accountId: account.id) }
         .onChange(of: account) { _, updated in
             settingsEdit.sync(from: updated)
+            addresses.sync(from: updated)
+            if Self.editsAddresses(updated) { UIScript.preferencesAddressesShown(addresses) }
             passwordEdit.key = updated.key
             oauthEdit.key = updated.key
             correspondentsEdit.key = updated.key

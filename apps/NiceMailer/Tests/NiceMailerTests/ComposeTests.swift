@@ -1338,6 +1338,45 @@ struct ComposeControllerTests {
         #expect(from?["addr"] as? String == "me@work.example")
     }
 
+    /// Changing the sender changes the signature (`reponse.md`, section 4,
+    /// "Signature"): saved at once, the core answers with the change, which
+    /// the editor applies as one step of undo; not when the user typed
+    /// meanwhile, the offsets no longer being where the signature is.
+    @Test func changingTheSenderPutsItsSignatureInTheEditor() async {
+        let change: [String: Any] = ["start": 2, "end": 10, "text": "-- \nSales"]
+        core.handler = { method, params in
+            if method == "update_draft", params["from"] != nil {
+                return ["revision": (params["revision"] as? Int ?? 1) + 1, "signature": change]
+            }
+            return Fixture.answer(method, params)
+        }
+        await reply()
+        #expect(await eventually { model.senders.count == 3 })
+        controller.chooseSender()
+        press("3")
+        // Saved without waiting for the pause of typing.
+        #expect(await eventually { core.calls("update_draft").contains { $0["from"] != nil } })
+        #expect(await eventually { editor.ranges.count == 1 })
+        #expect(editor.ranges.first?.start == 2 && editor.ranges.first?.end == 10 && editor.ranges.first?.text == "-- \nSales")
+        #expect(editor.keptCursor == [true], "the cursor stays where the user writes")
+
+        // Typed meanwhile: the editor's text is no longer the one saved.
+        editor.answersFlush = true
+        core.handler = { method, params in
+            if method == "update_draft", params["from"] != nil {
+                // The user types while the core answers.
+                Task { @MainActor in self.type("y") }
+                return ["revision": (params["revision"] as? Int ?? 1) + 1, "signature": change]
+            }
+            return Fixture.answer(method, params)
+        }
+        controller.chooseSender()
+        press("1")
+        #expect(await eventually { core.calls("update_draft").filter { $0["from"] != nil }.count == 2 })
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(editor.ranges.count == 1, "left as it was rather than broken")
+    }
+
     /// A single address that can send: nothing to choose, the status bar
     /// says which.
     @Test func withOneSenderThereIsNothingToChoose() async {

@@ -404,6 +404,16 @@ impl Engine {
                     config_sync_author: active
                         .and_then(|a| a.config_sync_author.clone())
                         .or_else(|| inactive.and_then(|a| a.config_sync_author.clone())),
+                    signature: active.and_then(|a| a.signature.clone()).or_else(|| inactive.and_then(|a| a.signature.clone())),
+                    identities: active
+                        .map(|a| &a.identities)
+                        .or_else(|| inactive.map(|a| &a.identities))
+                        .map(|ids| {
+                            ids.iter()
+                                .map(|i| nm_api::IdentityView { email: i.email.clone(), name: i.name.clone(), signature: i.signature.clone() })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                     key: row.config_key,
                     kind: row.kind,
                 }
