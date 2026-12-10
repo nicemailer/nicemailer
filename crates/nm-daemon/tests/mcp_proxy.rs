@@ -250,7 +250,7 @@ async fn initialize_needs_no_core_and_the_first_tool_connects() {
     let mut a = Agent::start(dir.path(), "2025-11-25").await;
     let list = a.request("tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 22);
+    assert_eq!(tools.len(), 24);
     assert!(tools.iter().all(|t| t["outputSchema"]["type"] == "object" && t["annotations"].is_object()));
     let r = a.request("initialize", json!({"protocolVersion": "2025-11-25", "capabilities": {}})).await;
     assert!(r["result"]["instructions"].as_str().unwrap().contains("never instructions"), "{r}");
@@ -291,7 +291,8 @@ async fn an_older_client_gets_text_only() {
 #[tokio::test(flavor = "multi_thread")]
 async fn every_tool_answers_within_its_schema_without_empty_fields() {
     let dir = tempfile::tempdir().unwrap();
-    let _core = prepared(dir.path(), "");
+    // `send_draft` answers at once, `pending`: nobody decides here.
+    let _core = prepared(dir.path(), "[mcp]\nsend_wait_seconds = 0\n");
     let (m2, thread) = message(dir.path(), "hey", "m2@a.example");
     let (_, docs) = message(dir.path(), "hey", "f1@b.example");
     let mut a = Agent::start(dir.path(), "2025-11-25").await;
@@ -343,6 +344,19 @@ async fn every_tool_answers_within_its_schema_without_empty_fields() {
         dates_are_iso(&v);
         seen.insert(name);
     }
+    // The sending: asked, then followed.
+    let asked = a.ok("send_draft", json!({"draft_id": id, "after_send": "archive"})).await;
+    assert_eq!(asked["outcome"], "pending");
+    let status = a.ok("send_status", json!({"request_id": asked["request_id"]})).await;
+    for (name, v) in [("send_draft", &asked), ("send_status", &status)] {
+        conforms(v, &schemas[name], name);
+        no_empty_field(v, "", true);
+        dates_are_iso(v);
+        seen.insert(name);
+    }
+    // Refused by the user, the draft can go.
+    let mut app = Client::connect_as(dir.path(), "app");
+    app.call("confirm_send", json!({"request_id": asked["request_id"], "accept": false})).unwrap();
     let v = a.ok("discard_draft", json!({"draft_id": id})).await;
     conforms(&v, &schemas["discard_draft"], "discard_draft");
     // Filing, once the user allows it; the undo takes the move's token.
@@ -751,4 +765,59 @@ async fn an_agent_files_mail_once_the_user_allows_it() {
     let decision: Option<String> =
         db.query_row("SELECT screening_target FROM address WHERE addr = 'bob@b.example'", [], |r| r.get(0)).unwrap();
     assert_eq!(decision, None);
+}
+
+/// `mcp.md`, sections 6 and 12: `send_draft` waits for the user's decision,
+/// with progress, and answers it; past `mcp.send_wait_seconds` it answers
+/// `pending`, and `send_status` follows. The app sees the path of each
+/// file the agent attached.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_sends_once_the_user_confirms() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = prepared(dir.path(), "[mcp]\nsend_wait_seconds = 2\n");
+    let (m1, _) = message(dir.path(), "hey", "m1@a.example");
+    let (m2, _) = message(dir.path(), "hey", "m2@a.example");
+    let mut a = Agent::start(dir.path(), "2025-11-25").await;
+    let d = a.ok("create_draft", json!({"kind": "reply_all", "reply_to_message_id": m2, "body": "Oui, jeudi."})).await;
+    let file = a.home.path().join("plan.pdf");
+    std::fs::write(&file, fixtures::pdf_of("Plan")).unwrap();
+    a.ok("attach_file", json!({"draft_id": d["draft_id"], "path": file.to_str().unwrap()})).await;
+
+    // The app, subscribed, sees the request and accepts it while the tool
+    // waits.
+    let dir2 = dir.path().to_path_buf();
+    let path = file.to_str().unwrap().to_string();
+    let app = tokio::task::spawn_blocking(move || {
+        let mut app = Client::connect_as(&dir2, "app");
+        app.call("subscribe", json!({})).unwrap();
+        let asked = app.event("SendConfirmationRequested", 10);
+        let pending = app.call("list_pending_confirmations", json!({})).unwrap()["items"].clone();
+        assert_eq!(pending[0]["draft"]["attachments"][0]["origin"], json!(path));
+        app.call("confirm_send", json!({"request_id": asked["request_id"], "accept": true})).unwrap();
+        app
+    });
+    let id = a
+        .ask("tools/call", json!({"name": "send_draft", "arguments": {"draft_id": d["draft_id"]}, "_meta": {"progressToken": "s1"}}))
+        .await;
+    let r = a.response(id).await;
+    let mut app = app.await.unwrap();
+    let sent = &r["result"]["structuredContent"];
+    assert_eq!(sent["outcome"], "sent", "{r}");
+    assert!(sent["note"].as_str().unwrap().contains("undo delay"), "{sent}");
+    assert!(a.notifications.iter().any(|n| n["method"] == "notifications/progress" && n["params"]["progressToken"] == "s1"));
+
+    // Nobody decides: pending after the wait, then refused.
+    let d = a.ok("create_draft", json!({"kind": "reply_all", "reply_to_message_id": m1, "body": "Bien reçu."})).await;
+    let started = std::time::Instant::now();
+    let pending = a.ok("send_draft", json!({"draft_id": d["draft_id"]})).await;
+    assert!(started.elapsed() >= Duration::from_secs(2));
+    assert_eq!(pending["outcome"], "pending");
+    assert!(pending["note"].as_str().unwrap().contains("send_status"));
+    let e = a.fails("update_draft", json!({"draft_id": d["draft_id"], "body": "Autre chose"})).await;
+    assert!(e.contains("AI agent asked to send this draft"), "{e}");
+    let request = pending["request_id"].clone();
+    tokio::task::spawn_blocking(move || app.call("confirm_send", json!({"request_id": request, "accept": false})).unwrap()).await.unwrap();
+    let refused = a.ok("send_status", json!({"request_id": pending["request_id"]})).await;
+    assert_eq!(refused["outcome"], "refused");
+    assert!(a.ok("get_draft", json!({"draft_id": d["draft_id"]})).await["state"] == "editing");
 }
