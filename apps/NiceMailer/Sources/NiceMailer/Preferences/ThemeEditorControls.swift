@@ -42,6 +42,73 @@ enum BlockStrip {
         s.remove(at: index)
         return s
     }
+
+    // A drag lands in a *slot*, a place between two elements: slot 0 is
+    // before the first, slot `count` after the last. Thinking in slots
+    // rather than in "the token dropped on" is what lets a block go before
+    // any other, whichever way it travels: dropped on a token, it used to
+    // take that token's index, which puts it after the token when it comes
+    // from the left (the indices shift once it leaves its place).
+
+    /// What is dragged, written in the text the drag carries: a token of
+    /// the strip (`move:<index>`) or a block of "Add" (`add:<name>`).
+    enum Drag: Equatable {
+        case move(Int)
+        case add(String)
+
+        init?(payload: String) {
+            if payload.hasPrefix("move:"), let i = Int(payload.dropFirst(5)) { self = .move(i) }
+            else if payload.hasPrefix("add:"), payload.count > 4 { self = .add(String(payload.dropFirst(4))) }
+            else { return nil }
+        }
+
+        var payload: String {
+            switch self {
+            case .move(let i): "move:\(i)"
+            case .add(let name): "add:" + name
+            }
+        }
+    }
+
+    /// The slot a pointer at `x` points to: before the first element whose
+    /// middle is right of it. `frames` are the elements' frames, in order,
+    /// in the strip's coordinates.
+    static func slot(at x: CGFloat, frames: [CGRect]) -> Int {
+        frames.firstIndex { x < $0.midX } ?? frames.count
+    }
+
+    /// Where the insertion mark of `slot` is drawn: halfway between the two
+    /// elements around it, or just outside the first or the last.
+    static func caretX(_ slot: Int, frames: [CGRect], padding: CGFloat) -> CGFloat {
+        guard let first = frames.first, let last = frames.last else { return padding }
+        if slot <= 0 { return first.minX - 2 }
+        if slot >= frames.count { return last.maxX + 2 }
+        return (frames[slot - 1].maxX + frames[slot].minX) / 2
+    }
+
+    /// Whether moving the element at `from` into `slot` leaves it where it
+    /// is: the two slots on each side of it. No mark is drawn there.
+    static func isInPlace(_ from: Int, slot: Int) -> Bool { slot == from || slot == from + 1 }
+
+    /// The element at `from` moved into `slot`, counted before the move.
+    static func moving(_ from: Int, toSlot slot: Int, in strip: [String]) -> [String] {
+        moving(from, to: slot > from ? slot - 1 : slot, in: strip)
+    }
+
+    /// The strip after a drop on it, in `slot`.
+    static func dropping(_ drag: Drag, inSlot slot: Int, on strip: [String], catalog: ThemeCatalog) -> [String] {
+        switch drag {
+        case .move(let from): moving(from, toSlot: slot, in: strip)
+        case .add(let name): adding(name, at: slot, to: strip, catalog: catalog)
+        }
+    }
+
+    /// The strip after a drop on "Add": a token brought back there leaves
+    /// the strip; a block of "Add" dropped on "Add" changes nothing.
+    static func droppingOnTray(_ drag: Drag, from strip: [String]) -> [String] {
+        if case .move(let i) = drag { return removing(i, from: strip) }
+        return strip
+    }
 }
 
 /// The controls of the reader's title line (`reader.title_actions`,
@@ -76,42 +143,63 @@ struct ThemeKeyRow: View {
         let own = editor.isOwn(key)
         let warnings = editor.warnings(key)
         let k = editor.catalog?.key(key)
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Circle()
-                .fill(own ? Color.accentColor : Color.clear)
-                .frame(width: 6, height: 6)
-                .accessibilityHidden(!own)
-            // 150 points, on two lines if need be: with the control, the
-            // row holds in the 500 points of the editor (section 12.2).
-            Text(editor.label(key))
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(width: 150, alignment: .leading)
-                .help(ThemeKeyText.help(key, fallback: k?.role ?? ""))
-            if let k {
-                ThemeKeyControl(editor: editor, key: k)
-                    .disabled(!editor.editable)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        // The strip of the blocks imitates the bar on one line: beside the
+        // label it would have 290 points, not enough for a bar. It takes
+        // the whole width, under the label and the buttons of the row.
+        let wide = k.map { ThemeControl.of($0) == .blocks } ?? false
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Circle()
+                    .fill(own ? Color.accentColor : Color.clear)
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(!own)
+                // 150 points, on two lines if need be: with the control, the
+                // row holds in the 500 points of the editor (section 12.2).
+                Text(editor.label(key))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: wide ? nil : 150, alignment: .leading)
+                    .help(ThemeKeyText.help(key, fallback: k?.role ?? ""))
+                if let k, !wide {
+                    control(k)
+                } else if wide {
+                    Spacer()
+                }
+                trailing(own: own, warnings: warnings, k: k)
             }
-            if !warnings.isEmpty {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                    .help(warnings.joined(separator: "\n"))
-                    .uiTarget("prefs-theme-warning-\(key)")
+            if let k, wide {
+                // Under the label, from its left edge (past the dot).
+                control(k).padding(.leading, 14)
             }
-            Button {
-                Task { await editor.revert(key) }
-            } label: {
-                Image(systemName: "arrow.uturn.backward")
-            }
-            .buttonStyle(.borderless)
-            .opacity(own ? 1 : 0)
-            .disabled(!own || !editor.editable)
-            .help(revertHelp(k))
-            .uiTarget("prefs-theme-revert-\(key)")
         }
         .help(own ? "" : inheritedHelp)
         .uiTarget("prefs-theme-row-\(key)")
+    }
+
+    private func control(_ k: ThemeCatalog.Key) -> some View {
+        ThemeKeyControl(editor: editor, key: k)
+            .disabled(!editor.editable)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The warning triangle and ↺, at the right end of the row.
+    @ViewBuilder private func trailing(own: Bool, warnings: [String], k: ThemeCatalog.Key?) -> some View {
+        if !warnings.isEmpty {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .help(warnings.joined(separator: "\n"))
+                .uiTarget("prefs-theme-warning-\(key)")
+        }
+        Button {
+            Task { await editor.revert(key) }
+        } label: {
+            Image(systemName: "arrow.uturn.backward")
+        }
+        .buttonStyle(.borderless)
+        .opacity(own ? 1 : 0)
+        .disabled(!own || !editor.editable)
+        .help(revertHelp(k))
+        .uiTarget("prefs-theme-revert-\(key)")
     }
 
     /// "Back to the value of Clean: 8 pt".
@@ -686,99 +774,260 @@ struct FontList: View {
 
 // MARK: - Blocks
 
-/// The strip of the blocks of the bar (section 12.6): a token per element,
-/// in order. A token is dragged to move it, and out of the strip or by its
-/// × to remove it; "Add" puts a block at the end with a click, or where it
-/// is dropped. Keyboard: the arrows choose a token, ⌘← ⌘→ move it, Delete
-/// removes it.
+/// The strip of the blocks of the bar (section 12.6), drawn like the bar
+/// on one line: each block with its icon and its name under it, the gap as
+/// a narrow space, the spring as a stretch that sends what follows to the
+/// right end, as in the window.
+///
+/// - A token is dragged to move it; while it is dragged, a mark shows the
+///   slot it will land in (`BlockStrip.slot`), before or after any token.
+/// - Brought back onto "Add", or with its × (on hover or once chosen), a
+///   token leaves the strip.
+/// - "Add" puts a block at the end with a click, or in the slot where it
+///   is dropped.
+/// - Keyboard: the arrows choose a token, ⌘← ⌘→ move it, Delete removes it.
+///
+/// When the names do not fit on one line (a long strip, or a language with
+/// long words), the strip shows the icons alone, as the bar does in a
+/// narrow window; a token's name stays in its help.
 struct BlocksControl: View {
     let editor: ThemeEditor
     let key: String
     @State private var chosen: Int?
+    @State private var hovered: Int?
     @FocusState private var focused: Bool
+    /// The frames of the tokens in the strip's coordinates, by index,
+    /// measured as they are laid out; the drop turns a pointer into a slot
+    /// with them.
+    @State private var frames: [Int: CGRect] = [:]
+    /// The slot under the pointer during a drag over the strip, nil when
+    /// none is.
+    @State private var slot: Int?
+    /// What is being dragged, kept when the drag starts: it says which
+    /// token to dim, and where not to draw the mark (a token's own slots).
+    /// Only looks at it while the pointer is over the strip or "Add".
+    @State private var dragging: BlockStrip.Drag?
+    @State private var trayTargeted = false
 
+    private static let space = "blocks-strip"
     private var strip: [String] { editor.value(key)?.strings ?? [] }
 
+    /// The frames of the tokens shown, in order.
+    private var orderedFrames: [CGRect] { strip.indices.compactMap { frames[$0] } }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            FlowLayout(spacing: 4) {
-                ForEach(Array(strip.enumerated()), id: \.offset) { i, name in
-                    token(name, index: i)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(4)
-            .background(RoundedRectangle(cornerRadius: 6).strokeBorder(.secondary.opacity(0.4)))
-            .focusable()
-            .focused($focused)
-            .onKeyPress(keys: [.leftArrow, .rightArrow, .delete, .deleteForward]) { press in
-                handle(press)
-            }
-            .dropDestination(for: String.self) { items, _ in
-                // Dropped on the strip, not on a token: at the end.
-                guard let item = items.first else { return false }
-                write(place(item, at: nil))
-                return true
-            }
-            .uiTarget("prefs-theme-blocks")
+        VStack(alignment: .leading, spacing: 8) {
+            bar
             if let catalog = editor.catalog, editor.editable {
-                FlowLayout(spacing: 4) {
-                    Text(L("Add:")).font(.caption).foregroundStyle(.secondary)
-                    ForEach(BlockStrip.available(strip, catalog: catalog), id: \.self) { name in
-                        Button { write(BlockStrip.adding(name, to: strip, catalog: catalog)) } label: {
-                            Label(ThemeKeyText.block(name), systemImage: ThemeKeyText.blockIcon(name)).font(.caption)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .draggable("add:" + name)
-                        .uiTarget("prefs-theme-block-add-\(name == "|" ? "gap" : name == "->" ? "spring" : name)")
-                    }
-                }
+                tray(catalog)
             }
             Text(L("A block left out is hidden, not turned off: its key still works."))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
 
-    private func token(_ name: String, index: Int) -> some View {
-        HStack(spacing: 3) {
-            Image(systemName: ThemeKeyText.blockIcon(name))
-            Text(ThemeKeyText.block(name))
-            if editor.editable {
-                Button { write(BlockStrip.removing(index, from: strip)) } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.borderless)
-                    .font(.caption2)
-                    .help(L("Remove"))
-                    .uiTarget("prefs-theme-block-remove-\(index)")
+    // MARK: The strip
+
+    private var bar: some View {
+        // SwiftUI note: `ViewThatFits` shows the first of its views whose
+        // ideal width fits; the names come first, the icons alone second.
+        ViewThatFits(in: .horizontal) {
+            tokens(labels: true)
+            tokens(labels: false)
+        }
+        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+        .padding(4)
+        .coordinateSpace(name: Self.space)
+        .overlay(alignment: .topLeading) { caret }
+        .background(
+            RoundedRectangle(cornerRadius: 7)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .strokeBorder(slot != nil ? Color.accentColor : Color.secondary.opacity(0.4), lineWidth: slot != nil ? 2 : 1)
+        )
+        .focusable()
+        .focused($focused)
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .delete, .deleteForward]) { press in
+            handle(press)
+        }
+        // SwiftUI note: a `DropDelegate` is told where the pointer is at
+        // every move of a drag (`dropUpdated`), which `dropDestination`
+        // only says on release: the mark needs the former.
+        .onDrop(of: [.plainText], delegate: StripDropDelegate(
+            frames: { orderedFrames },
+            slot: $slot,
+            perform: { payload, slot in
+                dragging = nil
+                guard let drag = BlockStrip.Drag(payload: payload), let catalog = editor.catalog else { return }
+                write(BlockStrip.dropping(drag, inSlot: slot, on: strip, catalog: catalog))
+                if case .move = drag { chosen = nil }
             }
-        }
-        .font(.caption)
-        .lineLimit(1)
-        .fixedSize()
-        .padding(.horizontal, 6).padding(.vertical, 3)
-        .background(RoundedRectangle(cornerRadius: 5).fill(chosen == index && focused ? Color.accentColor.opacity(0.3) : Color.secondary.opacity(0.12)))
-        .draggable("move:\(index)")
-        .dropDestination(for: String.self) { items, _ in
-            guard let item = items.first else { return false }
-            write(place(item, at: index))
-            return true
-        }
-        .onTapGesture { chosen = index; focused = true }
-        .uiTarget("prefs-theme-block-\(index)")
+        ))
+        .animation(.easeOut(duration: 0.12), value: slot)
+        .uiTarget("prefs-theme-blocks")
     }
 
-    /// What a drop does: `move:<index>` moves a token, `add:<name>` adds
-    /// a block where it is dropped.
-    private func place(_ item: String, at index: Int?) -> [String] {
-        guard let catalog = editor.catalog else { return strip }
-        if item.hasPrefix("move:"), let from = Int(item.dropFirst(5)) {
-            return BlockStrip.moving(from, to: index ?? strip.count - 1, in: strip)
+    private func tokens(labels: Bool) -> some View {
+        HStack(spacing: 3) {
+            ForEach(Array(strip.enumerated()), id: \.offset) { i, name in
+                token(name, index: i, labels: labels)
+            }
         }
-        if item.hasPrefix("add:") {
-            return BlockStrip.adding(String(item.dropFirst(4)), at: index, to: strip, catalog: catalog)
-        }
-        return strip
     }
+
+    /// The insertion mark: an accent bar in the slot the drop would land
+    /// in, none where the token being moved already is.
+    @ViewBuilder private var caret: some View {
+        let frames = orderedFrames
+        if let slot, !frames.isEmpty, !isOwnSlot(slot) {
+            let x = BlockStrip.caretX(slot, frames: frames, padding: 4)
+            let top = frames.map(\.minY).min() ?? 4
+            let bottom = frames.map(\.maxY).max() ?? 40
+            Capsule()
+                .fill(Color.accentColor)
+                .frame(width: 3, height: bottom - top + 6)
+                .offset(x: x - 1.5, y: top - 3)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func isOwnSlot(_ slot: Int) -> Bool {
+        if case .move(let from) = dragging { return BlockStrip.isInPlace(from, slot: slot) }
+        return false
+    }
+
+    private func token(_ name: String, index: Int, labels: Bool) -> some View {
+        let separator = name == StatusLayout.gap || name == StatusLayout.spring
+        let selected = chosen == index && focused
+        let moving = slot != nil && dragging == .move(index)
+        return element(name, labels: labels)
+            .padding(.horizontal, 6).padding(.vertical, 4)
+            .background {
+                // A block is a filled button, the gap and the spring a
+                // dashed outline: room between blocks, not a block.
+                let shape = RoundedRectangle(cornerRadius: 5)
+                if selected {
+                    shape.fill(Color.accentColor.opacity(0.3))
+                } else if separator {
+                    shape.strokeBorder(Color.secondary.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                } else {
+                    shape.fill(Color.secondary.opacity(0.14))
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if editor.editable, hovered == index || chosen == index {
+                    removeButton(index)
+                }
+            }
+            .opacity(moving ? 0.35 : 1)
+            .help(ThemeKeyText.block(name))
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 ? index : (hovered == index ? nil : hovered) }
+            .onTapGesture { chosen = index; focused = true }
+            // SwiftUI note: `onDrag` runs its closure when the drag starts,
+            // which `draggable` does not tell: the control notes what is
+            // dragged there.
+            .onDrag {
+                dragging = .move(index)
+                return NSItemProvider(object: BlockStrip.Drag.move(index).payload as NSString)
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frames[index] = $0 }
+            .uiTarget("prefs-theme-block-\(index)")
+    }
+
+    /// The face of an element: icon over name for a block, a dashed bar for
+    /// the gap, arrows to the right end for the spring.
+    @ViewBuilder private func element(_ name: String, labels: Bool) -> some View {
+        VStack(spacing: 2) {
+            Group {
+                switch name {
+                case StatusLayout.gap:
+                    Rectangle()
+                        .fill(Color.secondary.opacity(0.6))
+                        .frame(width: 1)
+                        .padding(.horizontal, 3)
+                case StatusLayout.spring:
+                    SpringGlyph()
+                default:
+                    Image(systemName: ThemeKeyText.blockIcon(name))
+                        .font(.system(size: 13))
+                }
+            }
+            .frame(height: 16)
+            if labels {
+                Text(ThemeKeyText.block(name))
+                    .font(.system(size: 9))
+                    .foregroundStyle(name == StatusLayout.gap || name == StatusLayout.spring ? .secondary : .primary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+        // The spring takes the room left, as in the bar; it keeps enough of
+        // it to be seen and dropped on.
+        .frame(minWidth: name == StatusLayout.spring ? (labels ? 44 : 30) : nil,
+               idealWidth: name == StatusLayout.spring ? (labels ? 44 : 30) : nil,
+               maxWidth: name == StatusLayout.spring ? .infinity : nil)
+    }
+
+    private func removeButton(_ index: Int) -> some View {
+        Button {
+            write(BlockStrip.removing(index, from: strip))
+            chosen = nil; hovered = nil
+        } label: {
+            Image(systemName: "xmark.circle.fill")
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, Color.secondary)
+                .font(.system(size: 11))
+        }
+        .buttonStyle(.plain)
+        .offset(x: 5, y: -5)
+        .help(L("Remove"))
+        .uiTarget("prefs-theme-block-remove-\(index)")
+    }
+
+    // MARK: "Add"
+
+    /// The blocks not in the strip and the two separators, to click or to
+    /// drag in; a token dragged back here leaves the strip.
+    private func tray(_ catalog: ThemeCatalog) -> some View {
+        FlowLayout(spacing: 4) {
+            Text(L("Add:")).font(.caption).foregroundStyle(.secondary)
+            ForEach(BlockStrip.available(strip, catalog: catalog), id: \.self) { name in
+                Button { write(BlockStrip.adding(name, to: strip, catalog: catalog)) } label: {
+                    Label(ThemeKeyText.block(name), systemImage: ThemeKeyText.blockIcon(name)).font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .onDrag {
+                    dragging = .add(name)
+                    return NSItemProvider(object: BlockStrip.Drag.add(name).payload as NSString)
+                }
+                .uiTarget("prefs-theme-block-add-\(name == StatusLayout.gap ? "gap" : name == StatusLayout.spring ? "spring" : name)")
+            }
+        }
+        .padding(6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            // Lit while a token of the strip is over it: let go, it leaves.
+            let removing = trayTargeted && { if case .move = dragging { true } else { false } }()
+            RoundedRectangle(cornerRadius: 7)
+                .strokeBorder(removing ? Color.accentColor : Color.clear, style: StrokeStyle(lineWidth: 2, dash: [4, 3]))
+                .background(RoundedRectangle(cornerRadius: 7).fill(removing ? Color.accentColor.opacity(0.08) : Color.clear))
+        }
+        .onDrop(of: [.plainText], isTargeted: $trayTargeted) { providers in
+            BlocksControl.loadPayload(providers) { payload in
+                dragging = nil
+                guard let drag = BlockStrip.Drag(payload: payload) else { return }
+                write(BlockStrip.droppingOnTray(drag, from: strip))
+                chosen = nil
+            }
+        }
+        .uiTarget("prefs-theme-blocks-tray")
+    }
+
+    // MARK: Keys and writing
 
     private func handle(_ press: KeyPress) -> KeyPress.Result {
         guard editor.editable, !strip.isEmpty else { return .ignored }
@@ -800,6 +1049,70 @@ struct BlocksControl: View {
     private func write(_ next: [String]) {
         guard next != strip else { return }
         Task { await editor.set(key, .strings(next)) }
+    }
+
+    /// The text a drop carries, given to `then` on the main thread: an
+    /// item provider loads its data in the background and calls back there.
+    /// False when the drop carries no text.
+    static func loadPayload(_ providers: [NSItemProvider], then: @escaping (String) -> Void) -> Bool {
+        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else { return false }
+        _ = provider.loadObject(ofClass: NSString.self) { object, _ in
+            guard let text = object as? NSString else { return }
+            let payload = text as String
+            DispatchQueue.main.async { then(payload) }
+        }
+        return true
+    }
+}
+
+/// The drop on the strip: the slot under the pointer, followed at each move
+/// of the drag for the mark, and the drop itself in that slot.
+private struct StripDropDelegate: DropDelegate {
+    /// Read at each move: the tokens may have moved since the delegate was
+    /// made (the strip changes width when the names give way to the icons).
+    let frames: () -> [CGRect]
+    @Binding var slot: Int?
+    let perform: (String, Int) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: [.plainText]) }
+
+    func dropEntered(info: DropInfo) { slot = BlockStrip.slot(at: info.location.x, frames: frames()) }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        slot = BlockStrip.slot(at: info.location.x, frames: frames())
+        return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) { slot = nil }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let target = BlockStrip.slot(at: info.location.x, frames: frames())
+        slot = nil
+        return BlocksControl.loadPayload(info.itemProviders(for: [.plainText])) { perform($0, target) }
+    }
+}
+
+/// The spring: a dashed line between two arrows pointing at the ends, as
+/// the room it takes in the bar.
+private struct SpringGlyph: View {
+    var body: some View {
+        HStack(spacing: 1) {
+            Image(systemName: "chevron.left").font(.system(size: 8, weight: .semibold))
+            Line()
+                .stroke(style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                .frame(height: 1)
+            Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
+        }
+        .foregroundStyle(.secondary)
+    }
+
+    private struct Line: Shape {
+        func path(in rect: CGRect) -> Path {
+            Path { p in
+                p.move(to: CGPoint(x: rect.minX, y: rect.midY))
+                p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+            }
+        }
     }
 }
 

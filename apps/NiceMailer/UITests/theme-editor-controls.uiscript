@@ -120,13 +120,20 @@ appearance dark
 snap theme-editor-controls-contrast-dark
 appearance light
 
-# The blocks of the bar: the first removed, added back at the end, then
-# moved one place to the left with ⌘←.
+# The blocks of the bar, drawn as the bar on one line under the label:
+# the first chosen shows its ×, which removes it; added back at the end,
+# then moved one place to the left with ⌘←. (A drag cannot be played: the
+# slot a drop lands in is tested in ThemeEditorTests, aDropLandsInASlot.)
 click prefs:theme-search
 key cmd-right
 key shift-cmd-left
 type blocks of the bar
 expect prefs_theme_value_window.blocks ~ account
+snap theme-editor-controls-blocks
+appearance dark
+snap theme-editor-controls-blocks-dark
+appearance light
+click prefs:theme-block-0
 click prefs:theme-block-remove-0
 expect prefs_theme_own ~ window.blocks=
 expect prefs_theme_value_window.blocks !~ account
