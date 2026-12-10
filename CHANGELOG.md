@@ -14,21 +14,24 @@ How to write it:
 
 ## Unreleased
 
+## 0.4.0 — 2026-12-10
+
+NiceMailer now runs on Intel Macs, makes your own themes, keys and signatures from Settings, shares a mailbox's settings between your Macs, and gives AI agents your contact groups to keep. Nothing to do: a built-in theme you had changed becomes a theme of yours, « Clean (perso) », chosen in its place.
+
 ### Added
 
-- **AI agents:** An agent connected by MCP (Claude Desktop, Claude Code) can keep your contact groups: create one, rename it, change its colour or place, add and remove people (by address or by conversation), list its members and the conversations of its members. It cannot delete a group, and its changes are in the History.
-- **AI agents:** Settings has an AI Agents tab: connect Claude Desktop or disconnect it, see whether it is connected (or still points to an old copy of NiceMailer), copy the command for Claude Code or the configuration for another client, and open the History of what agents did. From the terminal, `nicemailer config protected` shows the rights of the agents, which only the app changes.
-- **AI agents:** What an agent does to its drafts is in the History: each draft it creates, changes or discards, with the recipients and the files it attached (never the text), so you can check whom it prepared to write to.
-- **Themes:** Settings > Appearance makes and changes your themes: a control for each value (sliders, switches, color swatches with light and dark, fonts, the blocks of the bar drawn like the bar and dragged into place), the value of the parent back in one click, ⌘Z to undo, export and import, with a preview of the window and a menu drawn in the theme as you change it. `v` `t` ends with "Edit Themes…".
-- **Themes:** Your themes have a name of their own, shown in the app, and `nicemailer theme new`, `duplicate`, `set`, `unset`, `rename`, `delete`, `export` and `import` create and change them without opening their file.
-- **Accounts:** Settings > Accounts edits the other addresses of a mailbox (its aliases, or other domains delivered to it) and a signature for each address, the main one included: no need to edit `accounts.toml` by hand.
-- **Sending:** A new mail, a reply or a forward starts with the signature of the address it is sent from, under `-- ` and above the quoted mail; choosing another address with ⌥⌘F puts that address's signature in its place, without moving the cursor.
-- **Accounts:** A mailbox used from several Macs can share its settings between them (`config_sync` and `config_sync_author`): screening decisions, folder roles, tags, contact groups and conversation titles sync through a `nicemailer-sync` folder on the server, managed from account setup, Settings, and `nicemailer config-sync status | refuse | accept | revert | push | verify`.
-- **History:** Changes received from other Macs show their author name in the "who" column, can be filtered by Mac (`f` then `o` or a digit), and a new Mac writing to a shared mailbox triggers a status-bar alert.
-- **Status bar:** Show menu (`v`) > Show keys / Hide keys (`v` `?`) shows or hides the key next to each block of the bar, whatever the theme. NiceMailer remembers the choice.
-- **Keys:** Settings > Shortcuts changes any key without opening `keymap.toml`: add, replace or remove the keys of each action, change the keys of the menus `s` and `v` and the key that opens each menu, search by name or by pressing a key, and undo a key taken from another action.
-- **Keys:** `nicemailer keymap add | remove | reset` changes a key of `keymap.toml` from the terminal: the file keeps its comments, the new keys apply at once, and the command says which action lost a key it took.
-- **Install:** NiceMailer runs on Intel Macs with macOS 14 or later: each release has a disk image for Apple Silicon and one for Intel, and each app updates itself with its own.
+- **Install:** NiceMailer runs on Intel Macs (macOS 14 or later). Each release has a disk image for Apple Silicon and one for Intel, and each app updates itself with its own.
+- **Themes:** Make your own themes in Settings > Appearance, with a live preview of the window and of a menu. Each value has its control (sliders, switches, color swatches for light and dark, fonts, the blocks of the bar dragged into place), with the parent's value back in one click, ⌘Z to undo, export and import. `v` `t` ends with "Edit Themes…".
+- **Themes:** Your themes have a name of their own, and `nicemailer theme new | duplicate | set | unset | rename | delete | export | import` manages them from the terminal, without opening their file.
+- **Several Macs:** A mailbox used from several Macs can share its settings between them: screening decisions, folder roles, tags, contact groups and conversation titles sync through a `nicemailer-sync` folder on the server. Turn it on in account setup or in Settings; `nicemailer config-sync status | refuse | accept | revert | push | verify` manages it from the terminal.
+- **Several Macs:** The History names the Mac behind each change it received and filters by Mac (`f`, then `o` or a digit), and the status bar warns when a new Mac starts writing to a shared mailbox.
+- **AI agents:** Connect Claude Desktop from the new AI Agents tab of Settings: see whether it is connected (or still points to an old copy of NiceMailer), copy the command for Claude Code or the configuration for another client, and open the History of what agents did. `nicemailer config protected` shows the agents' rights, which only the app changes.
+- **AI agents:** An agent can keep your contact groups: create, rename, recolour or move one, add and remove people (by address or by conversation), list the members and their conversations. It cannot delete a group, and each of its changes is in the History.
+- **AI agents:** The History shows each draft an agent creates, changes or discards, with its recipients and attached files (never its text), so you can check whom it prepared to write to.
+- **Signatures:** Give each address of a mailbox its own signature in Settings > Accounts, where its other addresses (aliases, other domains delivered to it) are edited too. A new mail, a reply or a forward starts with the signature of the address it is sent from, under `-- ` and above the quoted mail; ⌥⌘F changes the address and its signature together, without moving the cursor.
+- **Keys:** Change any key in Settings > Shortcuts, without opening `keymap.toml`: the keys of each action, of the menus `s` and `v` and of the key that opens each menu. Search by name or by pressing a key, and undo a key taken from another action.
+- **Keys:** `nicemailer keymap add | remove | reset` does the same from the terminal: the file keeps its comments, the new keys apply at once, and the command says which action lost a key it took.
+- **Status bar:** `v` `?` shows or hides the key next to each block of the bar, whatever the theme; NiceMailer remembers the choice.
 
 ### Changed
 
