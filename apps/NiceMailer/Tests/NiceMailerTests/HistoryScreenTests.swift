@@ -37,6 +37,13 @@ struct HistoryScreenTests {
         #expect(HistoryDisplay.action(group(1, kind: "brand_new")).verb == "brand new")
     }
 
+    /// A screening is "Filtré" in French: the word of the screening
+    /// (`screening.md`), not of an order ("Trié").
+    @Test func aScreeningIsFilteredInFrench() {
+        #expect(HistoryDisplay.action(group(1, kind: "screen", value: "paperwork")).verb == L("Sorted"))
+        #expect(L(in: "fr", "Sorted") == "Filtré")
+    }
+
     @Test func whoDidItIsSaidAsTheUserSaysIt() {
         #expect(HistoryDisplay.who("app") == L("Me"))
         #expect(HistoryDisplay.who("core") == "NiceMailer")

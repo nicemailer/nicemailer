@@ -135,6 +135,11 @@ struct GroupBuilder {
     detail: Value,
     /// The date of its oldest line so far.
     oldest: i64,
+    /// The smallest id of the log this group has reached: `group.first_id`,
+    /// or the id of a hidden line read just below it (the move of a
+    /// screening, [`list_history_groups`]). The next line continues the
+    /// group only if it is right below this one.
+    reach: i64,
 }
 
 impl GroupBuilder {
@@ -143,7 +148,7 @@ impl GroupBuilder {
     fn continues(&self, id: i64, date: i64, who: (&str, &Option<String>), entity: &str, kind: &str, value: &Option<String>) -> bool {
         let (source, author) = who;
         let g = &self.group;
-        g.first_id == id + 1
+        self.reach == id + 1
             && self.oldest - date <= HISTORY_GROUP_GAP_SECS
             && g.source == source
             && g.author == *author
@@ -475,6 +480,17 @@ impl Store {
     /// as the page is full. Hiding the mails marked as read may read many
     /// lines to fill a page, so consecutive lines with the same `detail`,
     /// the usual case in such a run, are decoded only once.
+    ///
+    /// The move of a screening is not shown: screening a mail out of the
+    /// Inbox writes a `screen` line (the decision) then a `move` line
+    /// (`reason: "screen"`) in the same transaction, and the screen would
+    /// show the same mail twice, "Sorted" then "Moved" ("Filtré" then
+    /// "Déplacé" in French), for one action.
+    /// The `screen` line says everything the screen needs (where to, by
+    /// which rule); the `move` line stays in the log for `get_history`.
+    /// Such a line does not break a run either: without that, the
+    /// alternating `screen`, `move`, `screen`… lines of a batch of received
+    /// mail could never make one group.
     pub fn list_history_groups(
         &self,
         cursor: Option<&str>,
@@ -519,8 +535,11 @@ impl Store {
             values.push(Box::new(serde_json::to_string(&query.authors).unwrap_or_default()));
         }
         let where_clause = if clauses.is_empty() { String::new() } else { format!("WHERE {}", clauses.join(" AND ")) };
+        // The last column flags the move of a screening, skipped below. It is
+        // computed by SQLite, so that the loop decodes no JSON to find it.
         let sql = format!(
-            "SELECT id, date_created, created_by, entity, entity_id, action, detail, author
+            "SELECT id, date_created, created_by, entity, entity_id, action, detail, author,
+                    action = 'move' AND json_extract(detail, '$.reason') = 'screen'
                FROM audit_log {where_clause} ORDER BY date_created DESC, id DESC"
         );
         let mut folders: HashMap<i64, String> = HashMap::new();
@@ -549,6 +568,16 @@ impl Store {
             let action: String = r.get(5)?;
             let raw: Option<String> = r.get(6)?;
             let author: Option<String> = r.get(7)?;
+            // The move of a screening: hidden, but it extends the group of
+            // its `screen` line when it comes right below it, so the next
+            // screening can join that group.
+            let screen_move: bool = r.get::<_, Option<bool>>(8)?.unwrap_or(false);
+            if screen_move {
+                if let Some(g) = current.as_mut().filter(|g| g.reach == id + 1) {
+                    g.reach = id;
+                }
+                continue;
+            }
             let same = decoded.as_ref().is_some_and(|(a, d, ..)| *a == action && *d == raw);
             if !same {
                 let detail: Value = raw.as_deref().and_then(|d| serde_json::from_str(d).ok()).unwrap_or(Value::Null);
@@ -560,6 +589,7 @@ impl Store {
                 && let Some(g) = current.as_mut().filter(|g| g.continues(id, date, (&source, &author), &entity, kind, value))
             {
                 g.group.first_id = id;
+                g.reach = id;
                 g.group.count += 1;
                 g.oldest = date;
                 continue;
@@ -588,6 +618,7 @@ impl Store {
                 },
                 detail: detail.clone(),
                 oldest: date,
+                reach: id,
             };
             // Only report `has_more` once we actually see a subsequent group
             // that passes `keeps`; trailing filtered-out "read" rows must not

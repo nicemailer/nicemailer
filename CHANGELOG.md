@@ -43,6 +43,7 @@ How to write it:
 - **Accounts:** OAuth2 sign-in now binds strictly to loopback with a timeout and per-attempt cancellation, Keychain updates no longer lose credentials on error, and server changes are re-verified across IPv6/port formatting differences.
 - **Accounts:** Editing, deactivating, renaming or deleting an account named `perso` no longer interferes with the commented example in `accounts.toml`, and removing the last account keeps the template comments intact.
 - **Themes:** Deleting the active custom theme file now falls back cleanly to the default theme, and an edit that breaks a theme's inheritance chain no longer disrupts other themes that extend it.
+- **History:** A mail screened out of the Inbox shows once, "Sorted into …", instead of a second time as "Moved", and the mails screened together into one folder now share one row. In French, a screening now reads « Filtré » instead of « Trié ».
 - **Keys:** Multiple keys assigned to the same action in `keymap.toml` now keep their declared order, reserved menu navigation names (`next`, `previous`, `choose`, `choose_alt`) are rejected as custom menu names, and multi-line `[folder_order]` lists are edited cleanly by Settings > Folders.
 
 ## 0.3.5 — 2026-12-07

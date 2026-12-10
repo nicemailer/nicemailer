@@ -247,3 +247,78 @@ fn an_unknown_source_is_refused() {
     let s = Store::open_in_memory().unwrap();
     assert!(s.list_history_groups(None, 10, &of(&["someone"])).is_err());
 }
+
+/// What reception writes when it screens a mail out of the Inbox
+/// (`reception.rs`, `screen`): the decision, then the move it makes, in one
+/// transaction.
+fn screened(s: &Store, date: i64, id: i64, folder: &str) {
+    let decision = format!(r#"{{"folder":"{folder}","rule":"address","verdict":"pass","suspect":false}}"#);
+    line(s, date, "core", "message", id, "screen", &decision);
+    line(s, date, "core", "message", id, "move", r#"{"before":{"folder_id":1},"after":{"folder_id":2},"reason":"screen"}"#);
+}
+
+#[test]
+fn a_mail_screened_out_of_the_inbox_is_one_line() {
+    let s = Store::open_in_memory().unwrap();
+    screened(&s, 1_000, 7, "paperwork");
+    let list = groups(&s, &everything());
+    assert_eq!(shape(&list), [("screen".to_string(), 1)], "the move of the screening is not shown again");
+    assert_eq!(list[0].value.as_deref(), Some("paperwork"));
+}
+
+#[test]
+fn mails_screened_together_into_one_folder_make_one_group() {
+    let s = Store::open_in_memory().unwrap();
+    for id in 1..=10 {
+        screened(&s, 1_000, id, "paperwork");
+    }
+    // One screened into another folder, and one left in the Inbox (no move).
+    screened(&s, 1_000, 11, "feed");
+    line(&s, 1_000, "core", "message", 12, "screen", r#"{"folder":"inbox","rule":"none","verdict":"pass"}"#);
+    let list = groups(&s, &everything());
+    let expected = [("screen".to_string(), 1), ("screen".to_string(), 1), ("screen".to_string(), 10)];
+    assert_eq!(shape(&list), expected);
+    assert_eq!(list.iter().map(|g| g.value.as_deref().unwrap()).collect::<Vec<_>>(), ["inbox", "feed", "paperwork"]);
+
+    // Unfolded, the group gives its ten mails, once each.
+    let group = &list[2];
+    let query = HistoryGroupQuery { range: Some((group.first_id, group.last_id)), ..Default::default() };
+    let lines = groups(&s, &query);
+    assert_eq!(lines.iter().map(|g| g.entity_id).collect::<Vec<_>>(), (1..=10).rev().collect::<Vec<_>>());
+    assert!(lines.iter().all(|g| g.kind == "screen"));
+}
+
+#[test]
+fn a_move_by_someone_is_still_shown_after_a_screening() {
+    let s = Store::open_in_memory().unwrap();
+    screened(&s, 1_000, 7, "paperwork");
+    mail(&s, 1_000, 7, "move", r#"{"before":{"folder_id":2},"after":{"folder_id":1}}"#);
+    assert_eq!(shape(&groups(&s, &everything())), [("move".to_string(), 1), ("screen".to_string(), 1)]);
+}
+
+#[test]
+fn screenings_are_paged_without_a_hole_or_a_duplicate() {
+    let s = Store::open_in_memory().unwrap();
+    // Runs of screenings into two folders in turn, a few seconds apart.
+    let mut id = 0;
+    for n in 0..12_i64 {
+        let folder = if n % 2 == 0 { "paperwork" } else { "feed" };
+        for _ in 0..(n % 3 + 1) {
+            id += 1;
+            screened(&s, 1_000 + n * 10, id, folder);
+        }
+    }
+    let mut seen = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let (items, next) = s.list_history_groups(cursor.as_deref(), 5, &everything()).unwrap();
+        seen.extend(items);
+        match next {
+            Some(c) => cursor = Some(c),
+            None => break,
+        }
+    }
+    assert_eq!(seen.len(), 12);
+    assert!(seen.iter().all(|g| g.kind == "screen"));
+    assert_eq!(seen.iter().map(|g| g.count).sum::<i64>(), id);
+}
