@@ -66,12 +66,12 @@ The user chose to decide on the sender of the latest received mail (`dossiers.md
 - **Never twice, fully**: a crash between the SMTP server's acceptance and `send_accepted` sends again where the provider does not copy to Sent (`brouillons.md`, "Double envoi"). A test of the restart after `data_sent` against the test servers is missing too.
 - **`nicemailer reply`**: a CLI bench of the contract, for agents later.
 
-## MCP server: what phases 1 and 2 leave out
+## MCP server: what phases 1, 2 and 4 leave out
 
-`specifications/mcp.md` (section 10) has four phases; reading and drafts are done (`docs/mcp.md`). Left, each its own change:
+`specifications/mcp.md` (section 10) has four phases; reading, drafts and filing are done (`docs/mcp.md`). Left, each its own change:
 
 - **An event for the groups** (`groupes.md`, section 6, `GroupChanged`): the app sees a group changed by the agent or the CLI only at its next reload of the folders.
 - **A dedicated rate for the agent's group commands** (`mcp.md`, section 4: 60 a minute): today they count against the agent's general rate (`limits.rs`), with 100 members at most per call. To build with the hourly counters of phase 3.
+- **The audit line of a refused agent command** (`mcp.md`, section 4): the filing budgets write their refusals to `core.log` only; a line of `audit_log` needs a new entity, so a schema version (with phase 3).
 - **Phase 3, confirmed sending** (`mcp.md`, sections 5 and 6; its prerequisite, the signature check of clients, is done): the `send_request` table and the `awaiting_confirmation` state of a draft, `list_pending_confirmations`, `confirm_send` (app only), `get_send_request`, the event `SendConfirmationResolved`, the confirmation window in the app (with the original path of each attachment and the recipients never written to), the tools `send_draft` and `send_status`, the settings `mcp.confirm_timeout_minutes` and `mcp.send_wait_seconds`, and the rate limits with `RATE_LIMITED` (section 4).
-- **Phase 4, filing** (`mcp.md`, section 5, "Rangement"): the protected setting `mcp.allow_filing` exists and is switched in Settings > AI Agents, but nothing consults it yet; left: the tools `move_conversations`, `mark_conversations`, `tag_conversation` and `undo`, and the methods they call opened to `mcp` in `crates/nm-daemon/src/rights.rs`.
-- **Open questions** of `mcp.md`, section 13, still to decide: images of attachments returned as MCP image content, accepting a sender into the Inbox on the agent's request, direct screening decisions, reading Quarantine, Junk and Banned, notifying new mails, a `.mcpb` package for Claude Desktop, telling several agents apart.
+- **Open questions** of `mcp.md`, section 13, still to decide: images of attachments returned as MCP image content, reading Quarantine, Junk and Banned, notifying new mails, a `.mcpb` package for Claude Desktop, telling several agents apart.
