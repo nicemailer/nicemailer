@@ -525,3 +525,33 @@ fn an_agent_sending_expires_and_has_limits() {
         .unwrap();
     assert_eq!(logged, 1);
 }
+
+/// `mcp.md`, sections 6 and 12: a request survives a restart of the core,
+/// waiting in the database until its decision or its time; the limit of 3
+/// waiting is counted there too.
+#[test]
+fn an_agent_sending_survives_a_restart_of_the_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = prepared(dir.path());
+    let mut agent = Client::connect_as(dir.path(), "mcp");
+    let mut requests = Vec::new();
+    for m in ["m1@a.example", "m2@a.example", "r1@d.example"] {
+        let (id, revision, body) = agent_reply(dir.path(), &mut agent, m);
+        requests.push(agent.call("send_draft", json!({"id": id, "revision": revision, "body": body})).unwrap()["request_id"].clone());
+    }
+    drop(agent);
+    drop(core);
+    let _core = start_with(dir.path(), &[("NICEMAILER_FAKE_NETWORK", "1")]);
+    let mut app = Client::connect_until_served(dir.path(), "app");
+    let pending = app.call("list_pending_confirmations", json!({})).unwrap()["items"].clone();
+    let ids: Vec<Value> = pending.as_array().unwrap().iter().map(|p| p["request_id"].clone()).collect();
+    assert_eq!(ids, requests);
+    // Still 3 waiting: a fourth is refused, without waiting for the hour.
+    let mut agent = Client::connect_as(dir.path(), "mcp");
+    let (id, revision, body) = agent_reply(dir.path(), &mut agent, "f1@b.example");
+    let e = agent.call("send_draft", json!({"id": id, "revision": revision, "body": body})).unwrap_err();
+    assert_eq!((code(&e), e["data"]["reason"].as_str()), (RATE_LIMITED, Some("agent_sends_waiting")), "{e}");
+    // Decided after the restart.
+    assert_eq!(app.call("confirm_send", json!({"request_id": requests[0], "accept": false})).unwrap()["outcome"], "refused");
+    assert!(agent.call("send_draft", json!({"id": id, "revision": revision, "body": body})).is_ok());
+}

@@ -278,11 +278,13 @@ fn lasting(e: &RpcError) -> Option<String> {
 /// socket staying closed.
 /// Opens NiceMailer in the background (`open -g`: no window brought to the
 /// front, nothing if it runs already), so that the user sees an agent's
-/// request to send (`mcp.md`, section 6, step 2). The core never launches
+/// request to send (`mcp.md`, section 6, step 2). `--background` keeps the
+/// app from activating itself at launch: a key the user is typing in
+/// another app must not reach the confirmation. The core never launches
 /// the app itself (`architecture.md`, principle 8).
 pub async fn open_app() {
     let status = tokio::process::Command::new("/usr/bin/open")
-        .args(["-g", "-b", "eu.nicemailer.NiceMailer"])
+        .args(["-g", "-b", "eu.nicemailer.NiceMailer", "--args", "--background"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

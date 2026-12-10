@@ -1,0 +1,43 @@
+# The confirmation of a mail an AI agent asks to send (docs/mcp.md,
+# "Sending"). The agent is played by the scenario: a client `mcp` of the
+# scenario's core, which writes a reply and asks to send it, as
+# nicemailer-mcp does.
+expect confirmations = 0
+agentsend search:atelier-nord devis.pdf
+# A window of its own, announced; the mail as it would leave, the file
+# with the path the agent took it from, the recipients never written to
+# (fixtures/send-confirmation.mbox: a mail from strangers).
+expect confirmations = 1
+expect confirmation_windows = 1
+expect notifications !=
+expect confirmation_files ~ fixtures/files/devis.pdf
+expect confirmation_to ~ paul.durand@atelier-nord.example
+expect confirmation_strangers = paul.durand@atelier-nord.example,lina@atelier-nord.example
+appearance light
+snapconfirm send-confirmation-light
+appearance dark
+snapconfirm send-confirmation-dark
+appearance light
+# The keys of the main window decide nothing: Return, y, Space.
+key ret
+key y
+key space
+wait 300
+expect confirmations = 1
+agentstatus
+expect agent_outcome = pending
+# Refused: the window closes, the mail stays in Drafts, the agent is told.
+click confirm:refuse
+expect confirmations = 0
+expect confirmation_windows = 0
+expect flash ~ refused
+agentstatus
+expect agent_outcome = refused
+# A second request, sent: after the undo delay, which z still cancels.
+agentsend 1
+expect confirmations = 1
+click confirm:send
+expect confirmations = 0
+expect flash ~ sent
+agentstatus
+expect agent_outcome = sent
