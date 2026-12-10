@@ -1,0 +1,7 @@
+# A theme refused: a row far too low.
+version = 1
+extends = "clean"
+name = "Broken"
+
+[layout]
+row_height = 3

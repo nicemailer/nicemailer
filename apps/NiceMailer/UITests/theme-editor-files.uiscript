@@ -1,0 +1,40 @@
+# Themes of the user and their files in the editor of the themes
+# (specifications/themes.md, sections 12.3 and 12.4): a refused theme shows
+# why, and a theme that others extend cannot be deleted
+# (fixtures/theme-editor-files.themes/: night extends base; broken refused).
+
+preferences appearance
+expect prefs_theme_selected = night
+# A refused file has no name read: its file name stands.
+expect prefs_theme_names ~ Base,broken,Night
+expect prefs_theme_parent = base
+
+# The refused theme: its error instead of its values, nothing to change.
+click prefs:theme-broken
+expect prefs_theme_selected = broken
+expect prefs_theme_refused ~ row_height
+expect prefs_theme_editable = false
+expect prefs_theme_rows =
+snap theme-editor-files-refused
+
+# base cannot go: night extends it.
+click prefs:theme-base
+expect prefs_theme_children = night
+themeeditor delete
+expect prefs_theme_sheet = delete
+snap theme-editor-files-children
+# Delete is disabled: the question stays, Cancel closes it.
+click prefs:theme-delete-ok
+expect prefs_theme_sheet = delete
+click prefs:theme-delete-cancel
+expect prefs_theme_sheet =
+expect prefs_themes ~ base
+expect prefs_theme_selected = base
+
+# night, in effect, can go: its parent, base, takes its place.
+click prefs:theme-night
+themeeditor delete
+click prefs:theme-delete-ok
+expect prefs_themes !~ night
+expect prefs_theme_current = base
+expect theme = base

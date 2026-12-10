@@ -555,6 +555,28 @@ pub fn set_theme(text: &str, name: &str) -> Result<String, String> {
     set_config_value(text, "ui", "theme", name)
 }
 
+/// Writes `ui.theme = to` in the `config.toml` at `path` when it names
+/// `from`; returns whether it did. The rest of the file is kept. A theme
+/// renamed, deleted or migrated (`themes.md`, sections 12.3, 12.4, 12.11)
+/// stays the one in effect this way. A file the core refuses is left as
+/// it is.
+pub fn replace_theme(path: &Path, from: &str, to: &str) -> Result<bool, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let Ok(doc) = text.parse::<DocumentMut>() else {
+        return Ok(false);
+    };
+    let current = doc.get("ui").and_then(|ui| ui.get("theme")).and_then(Item::as_str);
+    if current != Some(from) {
+        return Ok(false);
+    }
+    update(path, |t| set_theme(t, to))?;
+    Ok(true)
+}
+
 /// `config.toml` with `compose.format` set to `format` (`text` or `html`),
 /// the rest of the file kept as it is: ⇧⌘T makes the mode it converts a
 /// draft to the mode of the next mails (`edition.md`, section 3).
@@ -886,7 +908,7 @@ pub fn update_pair(
 
 /// Writes `text` to `path` through a temporary file in the same directory
 /// and a `rename`, keeping the file's permissions.
-fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tmp = temp_path(dir, path);
@@ -943,17 +965,16 @@ pub fn create_missing(config_path: &Path) -> Result<Vec<PathBuf>, String> {
             created.push(path);
         }
     }
-    // The directory of the themes and the files of the four built-in
-    // ones, every key commented out (`themes.md`, section 3): they change
-    // nothing, and show what can be changed. A file deleted later stays
-    // deleted until the next start, and the built-in theme stays.
+    // The directory of the themes, empty (`themes.md`, section 3): the
+    // built-in themes are models, no file modifies them any more, and
+    // `nicemailer theme defaults` prints what each one sets. The
+    // directory is still created at every start: it is how
+    // [`keep_geek_for_earlier_install`] tells an install from before the
+    // themes.
     let themes = crate::theme::dir(config_path);
-    for name in crate::theme::catalog::BUILTINS {
-        let path = themes.join(format!("{name}.toml"));
-        let template = crate::theme::template(name).expect("a built-in theme has a template");
-        if create_if_missing(&path, &template)? {
-            created.push(path);
-        }
+    if std::fs::symlink_metadata(&themes).is_err() {
+        std::fs::create_dir_all(&themes).map_err(|e| format!("{}: {e}", themes.display()))?;
+        created.push(themes);
     }
     Ok(created)
 }
@@ -1009,7 +1030,7 @@ pub fn keep_geek_for_earlier_install(config_path: &Path) -> Result<bool, String>
 
 /// Creates `path` with `text` unless something is already there; returns
 /// whether it did.
-fn create_if_missing(path: &Path, text: &str) -> Result<bool, String> {
+pub(crate) fn create_if_missing(path: &Path, text: &str) -> Result<bool, String> {
     // `symlink_metadata` looks at the link itself, not at its target.
     match std::fs::symlink_metadata(path) {
         Ok(_) => return Ok(false),
@@ -1253,20 +1274,17 @@ port = 993\nsecurity = \"tls\"\n";
                 path.clone(),
                 dir.path().join("nicemailer/accounts.toml"),
                 dir.path().join("nicemailer/keymap.toml"),
-                themes.join("geek.toml"),
-                themes.join("clean.toml"),
-                themes.join("regular.toml"),
-                themes.join("minimal.toml"),
+                themes.clone(),
             ]
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), config::config_template());
         assert_eq!(std::fs::read_to_string(&created[1]).unwrap(), config::accounts_template());
         assert_eq!(std::fs::read_to_string(&created[2]).unwrap(), crate::keymap::template());
-        assert_eq!(std::fs::read_to_string(&created[4]).unwrap(), crate::theme::template("clean").unwrap());
         // No temporary file is left: three files and the directory of the
-        // themes, which holds the four themes.
+        // themes, empty: the built-in themes are models, no file of theirs
+        // (`themes.md`, section 3).
         assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 4);
-        assert_eq!(std::fs::read_dir(&themes).unwrap().count(), 4);
+        assert_eq!(std::fs::read_dir(&themes).unwrap().count(), 0);
         // The created files give the defaults and no account.
         let parsed = config::parse(&config::config_template(), &config::accounts_template()).unwrap();
         assert_eq!(parsed.config, config::Config::default());
@@ -1404,7 +1422,7 @@ port = 993\nsecurity = \"tls\"\n";
         std::os::unix::fs::symlink(dir.path().join("dotfiles/config.toml"), &path).unwrap();
         let created = create_missing(&path).unwrap();
         assert_eq!(created[..2], [dir.path().join("accounts.toml"), dir.path().join("keymap.toml")]);
-        assert_eq!(created.len(), 6, "and the four themes: {created:?}");
+        assert_eq!(created.len(), 3, "and the directory of the themes: {created:?}");
         assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
         assert!(!dir.path().join("dotfiles").exists());
     }

@@ -12,7 +12,9 @@ import SwiftUI
 
 @MainActor
 enum Look {
-    static var theme: ThemeView { ThemeStore.shared.current }
+    /// The theme the views draw: the app's, or the one a preview draws
+    /// with for a moment (`ThemeStore.drawing`).
+    static var theme: ThemeView { ThemeStore.drawingTheme ?? ThemeStore.shared.current }
 
     /// Height of a row of the lists (`layout.row_height`), at the current
     /// text size: 20 pt in geek for a 12 pt text.

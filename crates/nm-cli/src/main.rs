@@ -926,20 +926,81 @@ enum ThemeAction {
         builtins: bool,
     },
     /// Print the complete file of a built-in theme: every key commented
-    /// out at its value, with what it does.
+    /// out at its value, with what it does. A built-in theme cannot be
+    /// changed: create a theme from it with `theme new`.
     Defaults {
         /// geek, clean, regular or minimal.
         theme: String,
     },
-    /// Create the file of a new theme in the folder themes: it extends
-    /// another one, and lists every key commented out at that theme's
-    /// value.
+    /// Create a theme that extends another one. Its file, in the folder
+    /// themes, is named after it and lists every key commented out at the
+    /// value of the theme it extends. Prints the name of the theme.
     New {
-        /// Its name: lowercase letters, digits and hyphens.
-        name: String,
-        /// The theme it extends.
+        /// The name shown in the app, 1 to 40 characters: "Sepia evening".
+        display_name: String,
+        /// The theme it extends: built in, or one of yours.
         #[arg(long, default_value = nm_engine::theme::catalog::DEFAULT_THEME)]
         extends: String,
+    },
+    /// Copy a theme under another name. A copy of a built-in theme extends
+    /// it; a copy of one of yours has the same parent and the same values.
+    Duplicate {
+        /// The theme to copy, by the name of its file.
+        theme: String,
+        /// The name shown of the copy.
+        display_name: String,
+    },
+    /// Give a key of one of your themes a value, written in its file.
+    Set {
+        /// The theme, by the name of its file.
+        theme: String,
+        /// The key: layout.row_height, colors.text…
+        key: String,
+        /// The value, written as in the file: 24, true, '"#F6F0E4"',
+        /// '{ light = "#F6F0E4", dark = "#221E18" }', '["account", "help"]'.
+        /// A word that is not TOML is taken as a string: Charter.
+        value: String,
+    },
+    /// Bring keys of one of your themes back to the value of the theme it
+    /// extends: their lines are commented out again.
+    Unset {
+        /// The theme, by the name of its file.
+        theme: String,
+        /// The keys: layout.row_height…
+        #[arg(required = true)]
+        keys: Vec<String>,
+    },
+    /// Rename one of your themes: the name shown, and its file. The themes
+    /// that extend it, and ui.theme of config.toml, follow.
+    Rename {
+        /// The theme, by the name of its file.
+        theme: String,
+        /// Its new name shown.
+        display_name: String,
+    },
+    /// Put the file of one of your themes in the Trash. Refused while
+    /// another theme extends it; if it is the theme in effect, the theme it
+    /// extends takes its place.
+    Delete {
+        /// The theme, by the name of its file.
+        theme: String,
+    },
+    /// Print the file of a theme, to give it to someone.
+    Export {
+        /// The theme, by the name of its file.
+        theme: String,
+        /// For a theme that extends one of yours: a file that extends the
+        /// built-in theme instead, with every value of the themes between.
+        #[arg(long)]
+        flatten: bool,
+        /// Write the file there instead of printing it.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Add a theme from a file received. Prints the name it is given.
+    Import {
+        /// The .toml file.
+        file: PathBuf,
     },
 }
 
@@ -1128,7 +1189,7 @@ fn run() -> anyhow::Result<()> {
         Command::Core { action } => core_agent::run(&data_dir, action),
         Command::Config { action } => run_config(action),
         Command::Keymap { action } => run_keymap(action),
-        Command::Theme { action } => run_theme(action),
+        Command::Theme { action } => run_theme(&data_dir, action),
         Command::Ai { action } => ai::run(&data_dir, action),
         Command::Mailbox { action } => run_mailbox(&data_dir, action),
         Command::Account { action: AccountAction::Password { key, smtp } } => {
@@ -1979,9 +2040,73 @@ fn run_keymap(action: KeymapAction) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `nicemailer theme list | check | show | defaults | new`.
-fn run_theme(action: ThemeAction) -> anyhow::Result<()> {
+/// `nicemailer theme …`. `list`, `check`, `show` and `defaults` read the
+/// files themselves, without the core; the commands that change a theme
+/// ask the core, which writes the files (`themes.md`, section 12.10).
+fn run_theme(data_dir: &Path, action: ThemeAction) -> anyhow::Result<()> {
     use nm_engine::{config, theme};
+    let action = match action {
+        ThemeAction::New { display_name, extends } => {
+            let mut client = Client::connect(data_dir)?;
+            let r = client.call(method::THEME_CREATE, json!({ "display_name": display_name, "extends": extends }))?;
+            let name = r["name"].as_str().unwrap_or_default();
+            println!("{name}");
+            eprintln!("Choose it with theme = \"{name}\" in the [ui] table of config.toml, or in Settings > Appearance");
+            return Ok(());
+        }
+        ThemeAction::Duplicate { theme, display_name } => {
+            let mut client = Client::connect(data_dir)?;
+            let r = client.call(method::THEME_DUPLICATE, json!({ "name": theme, "display_name": display_name }))?;
+            println!("{}", r["name"].as_str().unwrap_or_default());
+            return Ok(());
+        }
+        ThemeAction::Set { theme, key, value } => {
+            // As in the file; a bare word (a font) is a string.
+            let value = theme::edit::toml_text_to_json(&value).unwrap_or(Value::String(value));
+            let mut client = Client::connect(data_dir)?;
+            client.call(method::THEME_SET, json!({ "name": theme, "values": [{ "key": key, "value": value }] }))?;
+            return Ok(());
+        }
+        ThemeAction::Unset { theme, keys } => {
+            let mut client = Client::connect(data_dir)?;
+            client.call(method::THEME_UNSET, json!({ "name": theme, "keys": keys }))?;
+            return Ok(());
+        }
+        ThemeAction::Rename { theme, display_name } => {
+            let mut client = Client::connect(data_dir)?;
+            let r = client.call(method::THEME_RENAME, json!({ "name": theme, "display_name": display_name }))?;
+            println!("{}", r["name"].as_str().unwrap_or_default());
+            return Ok(());
+        }
+        ThemeAction::Delete { theme } => {
+            let mut client = Client::connect(data_dir)?;
+            client.call(method::THEME_DELETE, json!({ "name": theme }))?;
+            println!("{theme}: put in the Trash");
+            return Ok(());
+        }
+        ThemeAction::Export { theme, flatten, output } => {
+            let mut client = Client::connect(data_dir)?;
+            let r = client.call(method::THEME_EXPORT, json!({ "name": theme, "flatten": flatten }))?;
+            let text = r["text"].as_str().unwrap_or_default();
+            match output {
+                Some(path) => {
+                    std::fs::write(&path, text).with_context(|| path.display().to_string())?;
+                    eprintln!("{}", path.display());
+                }
+                None => print!("{text}"),
+            }
+            return Ok(());
+        }
+        ThemeAction::Import { file } => {
+            let text = std::fs::read_to_string(&file).with_context(|| file.display().to_string())?;
+            let file_name = file.file_name().and_then(|n| n.to_str()).unwrap_or("theme.toml").to_string();
+            let mut client = Client::connect(data_dir)?;
+            let r = client.call(method::THEME_IMPORT, json!({ "text": text, "file_name": file_name }))?;
+            println!("{}", r["name"].as_str().unwrap_or_default());
+            return Ok(());
+        }
+        other => other,
+    };
     let config_path = config::default_path();
     let dir = theme::dir(&config_path);
     // The theme chosen: `ui.theme` of config.toml, the default when the file is
@@ -1999,11 +2124,10 @@ fn run_theme(action: ThemeAction) -> anyhow::Result<()> {
                 let mark = if t.name == selected { "*" } else { " " };
                 let what = match (t.origin.as_str(), &t.parent) {
                     ("builtin", _) => "built in".to_string(),
-                    ("builtin_modified", _) => format!("built in, modified by {}", theme::file_label(&t.name)),
                     (_, Some(parent)) => format!("extends {parent}"),
                     (_, None) => "refused".to_string(),
                 };
-                println!("{mark} {:16} {what}", t.name);
+                println!("{mark} {:16} {:24} {what}", t.name, t.display_name);
                 if let Some(e) = t.error {
                     println!("  {:16} refused: {}, line {}: {}", "", e.file, e.line.map_or("-".into(), |l| l.to_string()), e.message);
                 }
@@ -2049,7 +2173,7 @@ fn run_theme(action: ThemeAction) -> anyhow::Result<()> {
             let name = name.unwrap_or_else(|| selected.clone());
             let resolved = set.resolve(&name).map_err(|p| anyhow::anyhow!("{p}"))?;
             let warnings = theme::contrast_warnings(&name, &resolved.values);
-            let view = theme::view(&resolved, &dir, None, &warnings);
+            let view = set.view_of(&name).map_err(|p| anyhow::anyhow!("{p}"))?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&view)?);
             } else {
@@ -2071,23 +2195,14 @@ fn run_theme(action: ThemeAction) -> anyhow::Result<()> {
             Some(text) => print!("{text}"),
             None => bail!("{name} is not a built-in theme; they are {}", theme::catalog::BUILTINS.join(", ")),
         },
-        ThemeAction::New { name, extends } => {
-            if !theme::catalog::valid_name(&name) {
-                bail!("{name:?}: a theme is named by lowercase letters, digits and hyphens");
-            }
-            if theme::is_builtin(&name) {
-                bail!("{name} is a built-in theme: edit {} instead", dir.join(format!("{name}.toml")).display());
-            }
-            let path = dir.join(format!("{name}.toml"));
-            if path.exists() {
-                bail!("{} exists already", path.display());
-            }
-            let parent = set.resolve(&extends).map_err(|p| anyhow::anyhow!("--extends {extends}: {p}"))?;
-            std::fs::create_dir_all(&dir)?;
-            std::fs::write(&path, theme::new_theme_file(&name, &extends, &parent.values))?;
-            println!("{}", path.display());
-            println!("Choose it with theme = \"{name}\" in the [ui] table of {}", config_path.display());
-        }
+        ThemeAction::New { .. }
+        | ThemeAction::Duplicate { .. }
+        | ThemeAction::Set { .. }
+        | ThemeAction::Unset { .. }
+        | ThemeAction::Rename { .. }
+        | ThemeAction::Delete { .. }
+        | ThemeAction::Export { .. }
+        | ThemeAction::Import { .. } => unreachable!("asked of the core above"),
     }
     Ok(())
 }

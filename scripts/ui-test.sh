@@ -98,7 +98,7 @@ PYEOF
         cp "$APP/UITests/fixtures/$name.keymap.toml" "$dir/keymap.toml"
     fi
     # ... and themes of its own (fixtures/<scenario>.themes/, docs/themes.md),
-    # beside the three the core creates in themes/ at its start.
+    # in themes/, which the core creates empty at its start.
     if [ -d "$APP/UITests/fixtures/$name.themes" ]; then
         mkdir -p "$dir/themes"
         cp "$APP/UITests/fixtures/$name.themes/"*.toml "$dir/themes/"
@@ -120,8 +120,11 @@ PYEOF
     /usr/bin/security create-keychain -p test "$NICEMAILER_KEYCHAIN" >/dev/null
     /usr/bin/security unlock-keychain -p test "$NICEMAILER_KEYCHAIN" >/dev/null
     /usr/bin/security set-keychain-settings "$NICEMAILER_KEYCHAIN" >/dev/null
-    # No request leaves the machine (one-click unsubscribe).
-    NICEMAILER_DATA_DIR="$dir" NICEMAILER_CONFIG="$dir/config.toml" NICEMAILER_FAKE_NETWORK=1 "$CORE" 2>"$dir/core.log" &
+    # No request leaves the machine (one-click unsubscribe). A theme deleted
+    # or migrated goes to a Trash of the scenario's own, never the user's
+    # (`NICEMAILER_TRASH_DIR`, docs/themes.md).
+    NICEMAILER_DATA_DIR="$dir" NICEMAILER_CONFIG="$dir/config.toml" NICEMAILER_FAKE_NETWORK=1 \
+        NICEMAILER_TRASH_DIR="$dir/Trash" "$CORE" 2>"$dir/core.log" &
     # Mailboxes for "Change Mailbox…" (mailbox.uiscript): one of an earlier
     # data format, an early development one, one of a newer version, an
     # empty folder. The app checks and upgrades them with this CLI.

@@ -11,21 +11,25 @@ final class ThemeChooser {
     /// One theme of the list.
     struct Entry: Decodable, Equatable, Identifiable {
         let name: String
-        /// `builtin`, `builtin_modified` or `user`.
+        /// The name shown (`themes.md`, section 12.3); absent from an
+        /// older core.
+        let displayName: String?
+        /// `builtin` or `user`: a file no longer modifies a built-in theme
+        /// (`themes.md`, section 4).
         let origin: String
         let parent: String?
         /// Why it cannot be used: its file, or one it extends, is refused.
         let error: KeymapProblem?
         var id: String { name }
+        var shownName: String { displayName.flatMap { $0.isEmpty ? nil : $0 } ?? name }
+    }
 
-        /// What the list says under its name.
-        var detail: String {
-            switch origin {
-            case "builtin": L("Built in")
-            case "builtin_modified": L("Built in, modified by its file")
-            default: L("Extends %@", parent ?? ThemeStore.defaultName)
-            }
-        }
+    /// What the list says beside a theme's name: the parent by the name
+    /// the list shows for it ("Extends Clean", not the file name `clean`).
+    func detail(_ entry: Entry) -> String {
+        if entry.origin == "builtin" { return L("Built in") }
+        let parent = entry.parent ?? ThemeStore.defaultName
+        return L("Extends %@", themes.first { $0.name == parent }?.shownName ?? parent)
     }
 
     /// The result of `theme_list`.

@@ -1,0 +1,7 @@
+# A theme of the user extending another of the user's (base.toml).
+version = 1
+extends = "base"
+name = "Night"
+
+[colors]
+background = { light = "#E9ECF2", dark = "#141821" }

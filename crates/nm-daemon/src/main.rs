@@ -50,6 +50,7 @@ mod rights;
 mod setup;
 mod signing;
 mod sync;
+mod theme_edit;
 mod update;
 
 use std::fs::{self, File};
@@ -357,6 +358,10 @@ async fn run(args: Args, data_dir: &Path) -> anyhow::Result<()> {
         }
         Err(e) => eprintln!("config : création impossible ({e}) ; valeurs par défaut"),
     }
+    // The files of the built-in themes from before December 2026 become
+    // themes of the user, before config.toml and the themes are read
+    // (`themes.md`, section 12.11).
+    let theme_notices = theme_edit::migrate_at_start(&config_path);
     let accounts_path = nm_engine::config::accounts_path(&config_path);
     let mut engine = Engine::new(config_path.clone(), secrets);
     let startup_events = engine.reload(&mut store, true)?;
@@ -383,6 +388,7 @@ async fn run(args: Args, data_dir: &Path) -> anyhow::Result<()> {
     // `themes/`; a file refused at start gives `ConfigError` too.
     let themes_dir = nm_engine::theme::dir(&config_path);
     let mut themes = nm_engine::theme::ThemeSet::new(themes_dir.clone(), &engine.config().ui.theme);
+    themes.add_notices(theme_notices);
     let theme_events = themes.reload(true);
     log_themes(&themes);
     let mut events = EventLog::new(settings.replay_buffer as usize, settings.client_queue as usize);
@@ -985,6 +991,8 @@ fn runs_in_parallel(method: &str) -> bool {
             | method::KEYMAP_GET
             | method::THEME_GET
             | method::THEME_LIST
+            | method::THEME_CATALOG
+            | method::THEME_EXPORT
     )
 }
 
@@ -2607,8 +2615,17 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                 warnings: keymap.warnings().iter().map(nm_engine::problem_view).collect(),
             })
         }
-        method::THEME_GET => to_value(core.themes.lock().unwrap().view()),
+        method::THEME_GET => to_value(theme_edit::get(core, params(req.params)?)?),
         method::THEME_LIST => to_value(core.themes.lock().unwrap().list()),
+        method::THEME_CATALOG => to_value(nm_engine::theme::catalog::view()),
+        method::THEME_CREATE => to_value(theme_edit::create(core, params(req.params)?).await?),
+        method::THEME_DUPLICATE => to_value(theme_edit::duplicate(core, params(req.params)?).await?),
+        method::THEME_SET => to_value(theme_edit::set(core, params(req.params)?).await?),
+        method::THEME_UNSET => to_value(theme_edit::unset(core, params(req.params)?).await?),
+        method::THEME_RENAME => to_value(theme_edit::rename(core, params(req.params)?).await?),
+        method::THEME_DELETE => to_value(theme_edit::delete(core, params(req.params)?).await?),
+        method::THEME_EXPORT => to_value(theme_edit::export(core, params(req.params)?).await?),
+        method::THEME_IMPORT => to_value(theme_edit::import(core, params(req.params)?).await?),
         method::CONFIG_SET_THEME => {
             let p: nm_api::ConfigSetThemeParams = params(req.params)?;
             to_value(config_set_theme(core, p).await?)

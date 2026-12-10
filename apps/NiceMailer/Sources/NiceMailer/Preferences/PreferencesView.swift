@@ -5,6 +5,7 @@ enum PreferencesTab: Hashable {
     case accounts
     case ai
     case folders
+    case appearance
 }
 
 /// The Preferences window (the app menu's "Settings…", ⌘,): the accounts
@@ -46,6 +47,13 @@ struct PreferencesView: View {
                         .navigationTitle(L("Folders"))
                         .tabItem { Label(L("Folders"), systemImage: "folder") }
                         .tag(PreferencesTab.folders)
+                    // The themes and their editor (`themes.md`, section
+                    // 12), wider than the other tabs.
+                    AppearancePane(client: core) { [model] in model.theme.apply($0) }
+                        .preferencesPane(.appearance)
+                        .navigationTitle(L("Appearance"))
+                        .tabItem { Label(L("Appearance"), systemImage: "paintpalette") }
+                        .tag(PreferencesTab.appearance)
                 }
                 // A new connection (the core restarted) makes new panes:
                 // the old ones would keep calling a closed socket. The
@@ -59,11 +67,11 @@ struct PreferencesView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .preferencesPane()
+        .preferencesPane(model.preferencesTab)
         // SwiftUI makes the window of a `Settings` scene without a handle
         // to resize it, whatever its content allows: the window is given
-        // one here.
-        .background(PreferencesWindow())
+        // one here, at the width of the tab shown.
+        .background(PreferencesWindow(tab: model.preferencesTab))
     }
 }
 
@@ -75,9 +83,10 @@ extension View {
     /// tab shown, from its own content. Swift note: a `maxHeight` of
     /// `.infinity` lets the window grow (`windowResizability(.contentSize)`
     /// in `NiceMailerApp`).
-    func preferencesPane() -> some View {
-        frame(width: PreferencesWindow.width)
-            .frame(minHeight: PreferencesWindow.minHeight, idealHeight: PreferencesWindow.minHeight, maxHeight: .infinity)
+    func preferencesPane(_ tab: PreferencesTab = .accounts) -> some View {
+        frame(width: PreferencesWindow.width(for: tab))
+            .frame(minHeight: PreferencesWindow.minHeight(for: tab), idealHeight: PreferencesWindow.minHeight(for: tab),
+                   maxHeight: .infinity)
     }
 }
 
@@ -88,12 +97,22 @@ extension View {
 struct PreferencesWindow: NSViewRepresentable {
     static let width: CGFloat = 720
     static let minHeight: CGFloat = 540
+    /// The tab shown: the Appearance tab is wider and taller, for its three
+    /// columns (`themes.md`, section 12.2).
+    var tab: PreferencesTab = .accounts
+
+    static func width(for tab: PreferencesTab) -> CGFloat { tab == .appearance ? 1080 : width }
+    static func minHeight(for tab: PreferencesTab) -> CGFloat { tab == .appearance ? 640 : minHeight }
 
     func makeNSView(context: Context) -> ResizerView { ResizerView() }
-    func updateNSView(_ view: ResizerView, context: Context) { view.apply() }
+    func updateNSView(_ view: ResizerView, context: Context) {
+        view.tab = tab
+        view.apply()
+    }
 
     final class ResizerView: NSView {
         private var observers: [NSObjectProtocol] = []
+        var tab: PreferencesTab = .accounts
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -104,7 +123,7 @@ struct PreferencesWindow: NSViewRepresentable {
                 // the window coming back, may set its bounds anew.
                 for name in [NSWindow.didResizeNotification, NSWindow.didBecomeKeyNotification, NSWindow.didUpdateNotification] {
                     observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                        MainActor.assumeIsolated { Self.makeResizable(self?.window) }
+                        MainActor.assumeIsolated { self?.apply(now: true) }
                     })
                 }
             }
@@ -117,15 +136,20 @@ struct PreferencesWindow: NSViewRepresentable {
 
         /// Later too: SwiftUI sets the window's style after the view
         /// joined it, and would take the handle away again.
-        func apply() {
-            Self.makeResizable(window)
-            DispatchQueue.main.async { [weak self] in Self.makeResizable(self?.window) }
+        func apply(now: Bool = false) {
+            Self.makeResizable(window, tab: tab)
+            if now { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                Self.makeResizable(self.window, tab: self.tab)
+            }
         }
 
-        static func makeResizable(_ window: NSWindow?) {
+        static func makeResizable(_ window: NSWindow?, tab: PreferencesTab) {
             guard let window else { return }
-            let min = NSSize(width: PreferencesWindow.width, height: PreferencesWindow.minHeight)
-            let max = NSSize(width: PreferencesWindow.width, height: CGFloat.greatestFiniteMagnitude)
+            let width = PreferencesWindow.width(for: tab)
+            let min = NSSize(width: width, height: PreferencesWindow.minHeight(for: tab))
+            let max = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
             // Only what differs: setting the style or the bounds would
             // send the notifications above again.
             guard !window.styleMask.contains(.resizable) || window.contentMinSize != min || window.contentMaxSize != max else { return }

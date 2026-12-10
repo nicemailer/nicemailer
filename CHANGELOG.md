@@ -16,6 +16,8 @@ How to write it:
 
 ### Added
 
+- **Themes:** Settings > Appearance makes and changes your themes: a control for each value (sliders, switches, color swatches with light and dark, fonts, the blocks of the bar), the value of the parent back in one click, ⌘Z to undo, export and import, with a preview of the window and a menu drawn in the theme as you change it. `v` `t` ends with "Edit Themes…".
+- **Themes:** Your themes have a name of their own, shown in the app, and `nicemailer theme new`, `duplicate`, `set`, `unset`, `rename`, `delete`, `export` and `import` create and change them without opening their file.
 - **Accounts:** A mailbox used from several Macs can share its settings between them (`config_sync` and `config_sync_author`): screening decisions, folder roles, tags, contact groups and conversation titles sync through a `nicemailer-sync` folder on the server, managed from account setup, Settings, and `nicemailer config-sync status | refuse | accept | revert | push | verify`.
 - **History:** Changes received from other Macs show their author name in the "who" column, can be filtered by Mac (`f` then `o` or a digit), and a new Mac writing to a shared mailbox triggers a status-bar alert.
 - **Status bar:** Show menu (`v`) > Show keys / Hide keys (`v` `?`) shows or hides the key next to each block of the bar, whatever the theme. NiceMailer remembers the choice.
@@ -24,6 +26,7 @@ How to write it:
 ### Changed
 
 - **Conversations:** When two conversations that both have a private title become one, the title given most recently is kept, instead of the older conversation's.
+- **Themes:** The four built-in themes can no longer be changed: you make your own from them. A `clean.toml` (or `geek.toml`, `regular.toml`, `minimal.toml`) you had changed becomes a theme of yours, « Clean (perso) », chosen in its place so that nothing looks different; one you never changed goes to the Trash.
 
 ### Fixed
 

@@ -1578,6 +1578,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml_edit",
+ "unicode-normalization",
  "ureq",
 ]
 

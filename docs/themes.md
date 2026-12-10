@@ -1,8 +1,8 @@
 # Themes: `themes/`
 
-The look of the app comes from a theme: its colors, fonts, proportions and animations, and a few variants of the window (a status bar or a toolbar, the blocks it shows…). Four themes are built in, **geek**, **clean**, **regular** and **minimal**; each one is a file you can modify, and you can write your own. A theme only changes the presentation: the keys, the menus and every feature are the same in all of them. The specification is `specifications/themes.md`.
+The look of the app comes from a theme: its colors, fonts, proportions and animations, and a few variants of the window (a status bar or a toolbar, the blocks it shows…). Four themes are built in, **geek**, **clean**, **regular** and **minimal**. They are models: you do not change them, you make as many themes of your own as you like from them. A theme only changes the presentation: the keys, the menus and every feature are the same in all of them. The specification is `specifications/themes.md`.
 
-State (November 2026): the core reads, checks and serves the themes, and the app applies every key of them.
+State (December 2026): the core reads, checks and serves the themes, and the app applies every key of them. The themes of the user are made and changed in Settings > Appearance ("Editing themes" below) or from the command line, with a preview drawn in the theme.
 
 **minimal** (November 2026) is clean without anything that moves or waits, in the font of geek: iA Writer Mono V for the interface and the mails, a smaller status bar (`bar_size = "small"`, 30 pt high) that reminds the key of each block, a column of text up to 760 pt wide, no animation of the folder column or the menus, and mails shown as text until you choose HTML for a sender. Everything else (colors, the list on three lines, rounded rows and menus, the buttons in the bar) is clean's.
 
@@ -17,7 +17,7 @@ In `config.toml`:
 theme = "clean"
 ```
 
-`clean` is the default ("The default theme" below). The name is that of a built-in theme or of a file of `themes/`. From the keyboard, `v` `t` (Show, theme…) in the main window opens a picker of the themes the core lists (`theme_list`), on the one in effect; Return writes the one chosen in `config.toml` (`config_set_theme`, keeping the rest of the file), and a theme whose file is refused says why instead of being chosen. A name that names no theme is not an error of `config.toml` (the accounts stay on): clean is applied, with a warning. The change applies at once, without restarting.
+`clean` is the default ("The default theme" below). The name is that of a built-in theme or of a file of `themes/`. From the keyboard, `v` `t` (Show, theme…) in the main window opens a picker of the themes the core lists (`theme_list`), on the one in effect; Return writes the one chosen in `config.toml` (`config_set_theme`, keeping the rest of the file), and a theme whose file is refused says why instead of being chosen. The last row of the picker, "Edit Themes…", opens Settings > Appearance on the theme in effect. A name that names no theme is not an error of `config.toml` (the accounts stay on): clean is applied, with a warning. The change applies at once, without restarting.
 
 `ui.title_bar` is replaced by `title_bar` in the `[window]` table of the theme: `shown`, `hidden`, or `merged`, the red, yellow and green buttons over the left end of the status bar, which leaves them room. Written in `config.toml`, `ui.title_bar` is still applied, with a warning.
 
@@ -35,18 +35,27 @@ A user who wants clean afterwards chooses it with `v` `t`, or removes the line: 
 
 The app draws geek until the core answers `theme_get`, a moment at launch: its unit tests share one theme store and were written for geek.
 
+## Editing themes
+
+Settings > Appearance (`specifications/themes.md`, section 12) shows the themes on the left, the built-in ones then yours, the one in effect with a check mark and a refused one in red; the values of the theme selected in the middle; on the right, the choice between light, dark and the Mac's appearance for the preview, and the text size, which is the same for every theme.
+
+- **Making a theme.** The + button makes a theme from the one you choose, Duplicate a copy of the one selected with all its values, and the ⋯ menu renames, deletes (the file goes to the Trash; a theme others extend cannot be deleted), shows the file in the Finder, exports and imports. A `.toml` file dropped on the list is imported. A built-in theme is shown but not changed: "Create a Theme from …" makes yours from it. A new theme is selected, not applied: "Use This Theme" applies it.
+- **The values.** They are grouped as in the files: fonts, window and bar, list, reader, menus and panels, colors (by backgrounds, texts, accents, selection and lines). Each row shows a dot when the theme writes the value itself, its name and what it does (pointing at the name tells more), its control, and ↺ to take the parent's value back. The search finds a value by its name or its key (`row_height`), and "Only modified values" keeps those the theme writes.
+- **The controls.** A switch for on and off; a segmented control for a few choices; a slider with a field and arrows for a number, in points or milliseconds, and in percent for a ratio (a field brings a value outside the bounds to the nearest one); a switch more for the numbers where 0 means something ("Text height", "Full width", "No minimum"); a font menu with a search and the fonts of the system, a font not installed said; a color swatch with the theme's colors, the colors of macOS, a hexadecimal field and the system color picker, as one color, a color for light and one for dark, or a color of macOS; the blocks of the bar, dragged into order, added and removed; and the title line's controls, checked and ordered.
+- **Writing.** Each change is written at once in the theme's file, keeping its comments, and the app applies it when the theme is in effect. A slider writes when released, the color picker after a short pause. ⌘Z and ⇧⌘Z undo and redo the changes of the tab, until Settings close.
+- **The preview.** On the right, the main window of NiceMailer and its Move menu, drawn in the theme selected with invented mails, in light, in dark or in the Mac's appearance, at the text size of the app. It follows each change as it is made, a slider while it is dragged, before the value is written. It is the app's own window and menu drawn by a second model on a stand-in core (`ThemePreview.swift`): nothing it shows comes from your mail, and the theme in effect does not change while it draws.
+- **Warnings.** A text too pale on its background shows an orange triangle on both rows, with the contrast and the 4.5:1 recommended.
+
 ## The files
 
 The themes are in the folder `themes/`, next to `config.toml` (`~/.config/nicemailer/themes/`, or next to the file `NICEMAILER_CONFIG` names). `nicemailer config path` prints it.
 
-At its first start, the core creates `geek.toml`, `clean.toml`, `regular.toml` and `minimal.toml` there (`minimal.toml` at the first start after it came, in November 2026), with every key commented out at its value, after a line that says what it does. They change nothing until you remove the `# ` in front of a line. A key left commented keeps the value NiceMailer ships, even when a later version changes it. An existing file is never touched; a file you delete stays deleted, and the built-in theme stays.
-
-- **A file named like a built-in theme modifies it.** `regular.toml` is laid over the built-in regular; it cannot extend another theme.
-- **Any other file is a theme of yours** and says what it extends. It holds only what differs:
+The core creates the folder, empty. Every file there is a theme of yours: it says what it extends, its name shown in the app, and holds only what differs:
 
 ```toml
 version = 1
 extends = "clean"
+name = "Sepia"
 
 [window]
 key_hints = true
@@ -57,7 +66,17 @@ background = { light = "#F6F0E4", dark = "#221E18" }
 text = { light = "#3B3025", dark = "#E8DFD0" }
 ```
 
-Without `extends`, the parent is the default theme, clean, with a warning. A theme can extend a theme of yours that extends a built-in one, up to 8 levels. A parent is used as it is, your changes included: a theme that extends clean follows what you changed in `clean.toml`.
+Without `extends`, the parent is the default theme, clean, with a warning. A theme can extend a theme of yours that extends a built-in one, up to 8 levels; a parent is used as it is, so a theme follows what you change in the theme of yours it extends.
+
+- **`name`** is the name shown in the app, 1 to 40 characters on one line. Two themes cannot have the same name, case and accents aside, nor take the name of a built-in theme (Geek, Clean, Regular, Minimal): the second file, by the name of its file, is refused. Without `name`, the name shown is the name of the file.
+- **The name of the file** is that of the theme in `ui.theme` and in `extends`: lowercase letters, digits and hyphens. The core names the file of a theme it creates after its name shown, without accents (« Sépia du soir » gives `sepia-du-soir.toml`, `-2` when taken).
+- **A file named like a built-in theme is refused** (`clean.toml`): a built-in theme cannot be changed. Name the file otherwise and give it `extends = "clean"`.
+- A theme created by the core lists every key commented out at the value of its parent, after a line that says what it does: remove the `# ` in front of a line to change it. A key left commented follows the parent, even when the parent changes.
+
+**Before December 2026**, the core created `geek.toml`, `clean.toml`, `regular.toml` and `minimal.toml` in the folder, and a file named like a built-in theme modified it. At the first start of the version that made the built-in themes models, each such file is turned into a theme of yours (`theme_edit::migrate_at_start` in the core, `edit::migrate_builtin_files`):
+
+- a file that sets nothing (the one the core created, never touched) goes to the Trash;
+- a file that sets values becomes `clean-perso.toml`, shown as « Clean (perso) », which extends clean; the themes that extended clean extend it instead, and if `ui.theme` named clean it names the new theme. Nothing looks different, and the app says once what happened (`notices` of `theme_get`). A file that was refused stays refused under its new name.
 
 A theme holds data only: no code, no image, no font, no address to load. A theme someone sends you can be put in the folder without risk.
 
@@ -106,26 +125,42 @@ A theme file is read again as soon as it is saved. Like `keymap.toml`, an invali
 
 Warnings, which do not refuse the file: an unknown key (a theme written for a newer NiceMailer stays readable), a missing `extends`, and a text color below 4.5:1 of contrast on its background (WCAG AA), in either appearance. The colors of the system are not checked: macOS answers for them.
 
-A file whose name cannot name a theme (`My Theme.toml`) is ignored, with a warning.
+A file whose name cannot name a theme (`My Theme.toml`) is ignored, with a warning. A file named like a built-in theme (`clean.toml`) is refused, and so is a file whose `name` another theme has.
 
 ## The command line
 
-The commands read the files themselves, without the core:
+These commands read the files themselves, without the core:
 
 ```sh
-nicemailer theme list                      # the themes, * before the one chosen
+nicemailer theme list                      # the themes and their names shown, * before the one chosen
 nicemailer theme check sepia               # or a path: nicemailer theme check ./sepia.toml
 nicemailer theme show clean                # every key with its value, inheritance applied
 nicemailer theme show clean --json         # as the app receives it
-nicemailer theme defaults regular          # the complete file of a built-in theme
-nicemailer theme new sepia --extends clean # creates themes/sepia.toml
+nicemailer theme defaults regular          # the complete file of a built-in theme, to read
 ```
 
 `check` exits with status 1 when the core would refuse the file.
 
+These ask the core, which writes the files as the editor of the app does, keeping the rest of each file, comments included; the core must be running:
+
+```sh
+nicemailer theme new "Sepia" --extends clean          # creates themes/sepia.toml, prints sepia
+nicemailer theme duplicate sepia "Sepia night"        # a copy with the same parent
+nicemailer theme set sepia layout.row_height 22       # the value as in the file
+nicemailer theme set sepia colors.background '{ light = "#F6F0E4", dark = "#221E18" }'
+nicemailer theme set sepia fonts.reading Charter      # a bare word is a string
+nicemailer theme unset sepia layout.row_height        # back to the parent's value
+nicemailer theme rename sepia "Amber"                 # renames themes/sepia.toml to amber.toml
+nicemailer theme export amber -o ~/Desktop/amber.toml # --flatten for a theme that extends one of yours
+nicemailer theme import ~/Downloads/amber.toml        # prints the name given
+nicemailer theme delete amber                         # to the Trash
+```
+
+A value refused (out of its bounds, not among its choices, of the wrong type) changes nothing, and neither does a change to a built-in theme or to a file refused as it is: fix that one by hand first. `delete` refuses a theme that another extends; the theme in effect gives way to its parent. `rename` updates the themes that extend it and `ui.theme`.
+
 ## For developers
 
-- **The core** (`crates/nm-engine/src/theme/`): `catalog.rs` lists every key, its type, its bounds and its role; the built-in themes are `geek.toml`, `clean.toml`, `regular.toml` and `minimal.toml`, embedded with `include_str!`, each giving every key a value (a test checks it). `mod.rs` reads a file (`parse`, with `toml_edit` for the line of each problem), resolves the inheritance (`resolve`), checks the contrast, builds the view (`view`), writes the commented files (`template`, `new_theme_file`), and follows the folder (`ThemeSet`, which keeps the last valid version of each file). `config_write::set_theme` writes `ui.theme`, keeping the rest of `config.toml` (`set_compose_format` writes `compose.format` the same way). The app reads `reader.body_format` in `AppModel.bodyFormat` and `reader.title_actions` in `ReaderTitleAction` (Interface/ReaderTitleActions.swift).
-- **The daemon** reads the folder at start, watches it (`watch::watch_dir`), follows `ui.theme` after each change of `config.toml`, and answers `theme_get`, `theme_list` and `config_set_theme` ([contract.md](contract.md)). It emits `ThemeChanged` when the theme in effect changes, and `ConfigError` with `file` `themes/<name>.toml` for a refused file.
+- **The core** (`crates/nm-engine/src/theme/`): `catalog.rs` lists every key, its type, its bounds and its role; the built-in themes are `geek.toml`, `clean.toml`, `regular.toml` and `minimal.toml`, embedded with `include_str!`, each giving every key a value (a test checks it). `mod.rs` reads a file (`parse`, with `toml_edit` for the line of each problem), resolves the inheritance (`resolve`, which also says which theme of the chain sets each value, `origins`), checks the contrast, builds the view (`view`), writes the commented files (`template`, `new_theme_file`), and follows the folder (`ThemeSet`, which keeps the last valid version of each file, refuses a file named like a built-in theme or a name shown twice, and emits `ThemesChanged` for the themes whose file changed and those that extend them). `edit.rs` changes the files for the editor: line by line (`set_values`, `unset_values`, `set_top`), each change read back and redone through `toml_edit`'s document if it missed, and the operations of the editor on `ThemeSet` (`create`, `duplicate`, `set`, `unset`, `rename`, `delete`, `export`, `import`), then the migration of the files of the built-in themes (`migrate_builtin_files`). A theme deleted goes to `~/.Trash` (`NICEMAILER_TRASH_DIR` in the tests). The daemon's `theme_edit.rs` serves the methods. `config_write::set_theme` writes `ui.theme`, keeping the rest of `config.toml` (`set_compose_format` writes `compose.format` the same way). The app reads `reader.body_format` in `AppModel.bodyFormat` and `reader.title_actions` in `ReaderTitleAction` (Interface/ReaderTitleActions.swift).
+- **The daemon** migrates the files of the built-in themes at start, reads the folder, watches it (`watch::watch_dir`), follows `ui.theme` after each change of `config.toml`, and answers `theme_get`, `theme_list`, `theme_catalog`, `config_set_theme` and the methods of the editor ([contract.md](contract.md)). It emits `ThemeChanged` when the theme in effect changes, `ThemesChanged` when themes of the folder change, and `ConfigError` with `file` `themes/<name>.toml` for a refused file.
 - **The app** (`ThemeStyle.swift`) embeds the four built-in themes resolved (`Resources/themes-builtin.json`, from `nicemailer theme show --builtins --json`; a Rust test checks it is up to date), its theme until the core answers. `ThemeStore.shared` holds the theme in effect, read with `theme_get` at the start of a session and at each `ThemeChanged`. The colors of `Palette` are dynamic colors that read the theme's when AppKit draws, so the views kept their names; a new theme rebuilds the window (`ThemeStore.revision`, as a new text size does). `Fonts.interface` gives the theme's interface font, and `TextMeasure` measures text in it: the list (`RowLayout`), the key column of the menus, the help (`Help.columnCount`) and the attachment tiles are sized with it, in characters for a font of fixed pitch, as before, and on the measured texts for a proportional one. What a view draws differently from one theme to another is asked of `Look` (`ThemeLook.swift`): the rows (`rowFill`: inset, radius, alternate rows), the panels (`popupChrome`: radius, shadow), the scroll bars, the separators, the side of the keys in a menu (on the right, the unread count of a folder sits in a small pill tinted with the unread color, set apart from the key, in the menu `;` and in the folder column; with a rounded highlight, the text of the folder column keeps room inside it, `sidebarTextInset`), the title of a menu (in a theme of rounded panels, a small grey heading over a line, as a section of a macOS menu) and the room inside its highlighted row, the animations of the folder column and of the menus (none in geek, nor when System Settings reduce motion), the color of what is drawn on a selection of the accent (`Look.ink`: in regular, every text and icon of the selected mail, the current folder or group, the highlighted row of a menu, a picker or a screen (Contacts, History, Tags, Groups), the current word of text | html | images, and in a reply the addresses, the files, the suggestion highlighted, the Bcc button, the text selected and the choices of the AI turn white, as in a macOS list), the width of the reader, the size of its subject and the room around it (`readerTitleInsets`). The HTML reader and the editor take the theme's reading font (`Fonts.css`). The picker `v` `t` (`PickerKind.themes`) is `ThemeChooser` (`Preferences/ThemeChooser.swift`). Tests: `ThemeTests.swift` (with `ThemeChooserTests`), `TextMeasureTests.swift`, `themes.uiscript`, `themes-refused.uiscript`, `themes-clean.uiscript`, `themes-minimal.uiscript`.
 - **Tests**: `crates/nm-engine/src/theme/tests.rs` (reading, inheritance, contrast, view, templates, the folder), `crates/nm-engine/tests/watch.rs` (the folder watched), `crates/nm-daemon/tests/theme_rpc.rs` (end to end), `config_write` (writing `ui.theme`).

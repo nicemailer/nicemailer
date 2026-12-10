@@ -32,14 +32,15 @@ expect menu_rows ~ t Theme…
 key t
 expect overlay ~ themes
 expect picker_rows ~ sepia
-expect picker_rows ~ regular
-expect picker_rows ~ minimal
+expect picker_rows ~ Regular
+expect picker_rows ~ Minimal
+expect picker_rows ~ Edit Themes…
 # The cursor on the theme in effect, sepia, the fifth row (after the four
 # built-in themes).
 expect picker_index = 4
 snap themes-picker
 type regular
-expect picker_first = regular
+expect picker_first = Regular
 key ret
 expect overlay = none
 expect theme = regular

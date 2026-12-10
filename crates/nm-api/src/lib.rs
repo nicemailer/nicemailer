@@ -143,10 +143,40 @@ pub mod method {
     /// context and by menu, and why the file is refused (`KeymapView`,
     /// `raccourcis.md`).
     pub const KEYMAP_GET: &str = "keymap_get";
-    /// The theme in effect, resolved: `ui.theme` of `config.toml`, its
-    /// file of `themes/` and those it extends, every key with its value
-    /// (`ThemeView`, `themes.md`).
+    /// A theme resolved: by default the one in effect (`ui.theme` of
+    /// `config.toml`), or the one `name` gives (`ThemeGetParams`); its file
+    /// of `themes/` and those it extends, every key with its value and the
+    /// theme of the chain that sets it (`ThemeView`, `themes.md`).
     pub const THEME_GET: &str = "theme_get";
+    /// What a theme can set: every key of the catalog with its type and its
+    /// bounds or choices, from which the editor of the Preferences builds
+    /// its controls (`ThemeCatalogView`, `themes.md`, section 12.6).
+    pub const THEME_CATALOG: &str = "theme_catalog";
+    /// Creates a theme of the user that extends another one, its file
+    /// listing every key commented out (`ThemeCreateParams`, section 12.3).
+    pub const THEME_CREATE: &str = "theme_create";
+    /// Copies a theme under another name: a built-in one gives a theme that
+    /// extends it, one of the user a file with the same parent and values
+    /// (`ThemeDuplicateParams`, section 12.3).
+    pub const THEME_DUPLICATE: &str = "theme_duplicate";
+    /// Gives keys of a theme of the user a value, in its file, comments and
+    /// order kept (`ThemeSetParams`, section 12.9).
+    pub const THEME_SET: &str = "theme_set";
+    /// Brings keys of a theme of the user back to the value of its parent:
+    /// their lines are commented out again (`ThemeUnsetParams`).
+    pub const THEME_UNSET: &str = "theme_unset";
+    /// Renames a theme of the user: its displayed name and its file, with
+    /// the themes that extend it and `ui.theme` (`ThemeRenameParams`).
+    pub const THEME_RENAME: &str = "theme_rename";
+    /// Puts the file of a theme of the user in the Trash; refused while
+    /// another theme extends it (`ThemeDeleteParams`, section 12.4).
+    pub const THEME_DELETE: &str = "theme_delete";
+    /// The text of a theme's file, to save elsewhere; `flatten` makes it
+    /// extend a built-in theme (`ThemeExportParams`, section 12.8).
+    pub const THEME_EXPORT: &str = "theme_export";
+    /// Adds a theme from the text of a file received
+    /// (`ThemeImportParams`, section 12.8).
+    pub const THEME_IMPORT: &str = "theme_import";
     /// The themes that can be chosen: the built-in ones and the files of
     /// `themes/`, with their origin, their parent and why a file is refused
     /// (`ThemeListView`).
@@ -545,6 +575,25 @@ pub mod reason {
 
         /// `config_set_theme` with a name no theme has (`themes.md`).
         THEME_UNKNOWN = "theme_unknown": "no theme {theme}: neither built in nor a file of the folder themes";
+        /// A change to a built-in theme: they are models (`themes.md`,
+        /// section 12).
+        THEME_BUILTIN_READONLY = "theme_builtin_readonly": "the theme {theme} is built in: create a theme from it to change it";
+        /// A displayed name another theme has already, case and accents
+        /// aside.
+        THEME_NAME_TAKEN = "theme_name_taken": "a theme is already named {name}";
+        /// A displayed name empty or longer than 40 characters.
+        THEME_NAME_INVALID = "theme_name_invalid": "{name} cannot name a theme: 1 to 40 characters";
+        /// The file of the theme is refused as it is: fix it by hand first.
+        THEME_FILE_INVALID = "theme_file_invalid": "the file of the theme {theme} is refused: {detail}";
+        /// A value out of its bounds or its choices, or of the wrong type.
+        THEME_VALUE_INVALID = "theme_value_invalid": "{key}: {detail}";
+        /// `theme_delete` of a theme that others extend.
+        THEME_HAS_CHILDREN = "theme_has_children": "{themes} extend this theme: it cannot be deleted";
+        /// `theme_import` of a file the core would refuse.
+        THEME_IMPORT_INVALID = "theme_import_invalid": "the theme cannot be imported: {detail}";
+        /// The file of a theme cannot be written, renamed or put in the
+        /// Trash.
+        THEME_NOT_WRITTEN = "theme_not_written": "the theme was not changed: {detail}";
         /// `config_set_theme` could not write `config.toml`: the file is
         /// refused as it is, or cannot be written.
         CONFIG_NOT_WRITTEN = "config_not_written": "config.toml was not changed: {detail}";
@@ -1093,6 +1142,11 @@ pub enum Event {
     /// with `theme_get`. A refused theme file also gives `ConfigError` with
     /// `file` `themes/<name>.toml` (`themes.md`, section 3).
     ThemeChanged {},
+    /// Themes of the folder `themes/` were created, changed, renamed,
+    /// deleted, imported or refused, by the editor or by hand: `names`
+    /// lists them, with those that extend them. The editor of the
+    /// Preferences reads them again (`themes.md`, section 12.10).
+    ThemesChanged { names: Vec<String> },
     /// `config.toml` or `accounts.toml` is invalid and both were refused
     /// whole: the previous settings stay applied (`configuration.md`,
     /// section 4). `file` names the file at fault (`config.toml` or
@@ -3740,8 +3794,19 @@ pub struct KeymapView {
 /// a file nor walks the inheritance itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ThemeView {
-    /// The theme applied: `ui.theme`, or `geek` when it names no theme.
+    /// The theme resolved: the one asked for, or `ui.theme`, or the
+    /// default theme (clean) when it names no theme.
     pub name: String,
+    /// Its displayed name: `name` of its file, the name of a built-in theme
+    /// (`Clean`), or the name of the file (`themes.md`, section 12.3).
+    #[serde(default)]
+    pub display_name: String,
+    /// Path of its file; `None` for a built-in theme.
+    #[serde(default)]
+    pub file: Option<String>,
+    /// What it extends; `None` for a built-in theme.
+    #[serde(default)]
+    pub parent: Option<String>,
     /// The chain of inheritance, from the theme to the built-in one it
     /// rests on: `["sepia", "clean"]`.
     pub chain: Vec<String>,
@@ -3761,6 +3826,168 @@ pub struct ThemeView {
     /// Unknown keys, a missing `extends`, a `ui.theme` naming no theme,
     /// and the colors below the contrast of WCAG AA (section 6.5).
     pub warnings: Vec<ConfigProblem>,
+    /// For each dotted key (`layout.row_height`), the theme of the chain
+    /// that sets its value: the theme itself when its file writes it, else
+    /// a parent (`themes.md`, section 12.5).
+    #[serde(default)]
+    pub origins: BTreeMap<String, String>,
+    /// Each pair of colors below the contrast of WCAG AA, by appearance,
+    /// for the editor to mark both lines (section 6.5); also in `warnings`.
+    #[serde(default)]
+    pub contrast: Vec<ThemeContrast>,
+    /// What to say once: a file of a built-in theme turned into a theme of
+    /// the user at start (`themes.md`, section 12.11).
+    #[serde(default)]
+    pub notices: Vec<String>,
+}
+
+/// A pair of colors below the contrast of WCAG AA (`ThemeView`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeContrast {
+    /// The text color: `colors.muted`.
+    pub key: String,
+    /// The background it is read on: `colors.list`.
+    pub other_key: String,
+    /// `light` or `dark`.
+    pub appearance: String,
+    /// The contrast, from 1 to 21.
+    pub ratio: f64,
+}
+
+/// Parameters of `theme_get`: the theme to resolve, by default the one in
+/// effect.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ThemeGetParams {
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// Result of `theme_catalog` (`themes.md`, section 12.6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeCatalogView {
+    /// Every key, in the order of the files.
+    pub keys: Vec<ThemeCatalogKey>,
+    /// The colors of macOS a theme may name (`accent` for `system.accent`).
+    pub system_colors: Vec<String>,
+    /// The fonts of the system a theme may name instead of a family.
+    pub system_fonts: Vec<String>,
+    /// The blocks of the status bar or toolbar, without the separators.
+    pub blocks: Vec<String>,
+    /// The separators of the blocks: a wide gap (`|`), that may come back,
+    /// and all the room left (`->`).
+    pub block_gap: String,
+    pub block_spring: String,
+}
+
+/// One key of `ThemeCatalogView`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeCatalogKey {
+    /// `layout.row_height`.
+    pub key: String,
+    pub table: String,
+    pub name: String,
+    /// `choice`, `bool`, `int`, `int_or_zero`, `float`, `color`, `font`,
+    /// `blocks` or `names`.
+    pub kind: String,
+    /// The bounds of a number, both included (`int`, `int_or_zero`,
+    /// `float`); for `int_or_zero`, 0 is allowed too.
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    /// The values of a `choice`, the names of `names`.
+    #[serde(default)]
+    pub choices: Vec<String>,
+    /// What it does, in English, as the comment of the files says it.
+    pub role: String,
+}
+
+/// Parameters of `theme_create`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeCreateParams {
+    /// The name shown, 1 to 40 characters; the core derives the name of
+    /// the file from it.
+    pub display_name: String,
+    /// The theme it extends: built in, or one of the user.
+    pub extends: String,
+}
+
+/// Parameters of `theme_duplicate`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeDuplicateParams {
+    pub name: String,
+    pub display_name: String,
+}
+
+/// Parameters of `theme_set`: every value is written, or none.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeSetParams {
+    pub name: String,
+    pub values: Vec<ThemeKeyValue>,
+}
+
+/// One value of `ThemeSetParams`, in the form `theme_get` gives: a number,
+/// a boolean, a string (a choice, a font, `"#RRGGBB"`, `"system.accent"`),
+/// `{light, dark}`, `{system}`, or a list of names.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeKeyValue {
+    /// `layout.row_height`.
+    pub key: String,
+    pub value: serde_json::Value,
+}
+
+/// Parameters of `theme_unset`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeUnsetParams {
+    pub name: String,
+    /// Dotted keys.
+    pub keys: Vec<String>,
+}
+
+/// Parameters of `theme_rename`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeRenameParams {
+    pub name: String,
+    pub display_name: String,
+}
+
+/// Parameters of `theme_delete`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeDeleteParams {
+    pub name: String,
+}
+
+/// Parameters of `theme_export`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeExportParams {
+    pub name: String,
+    /// Write a file that extends the built-in theme at the end of the
+    /// chain, with every value the chain sets above it.
+    #[serde(default)]
+    pub flatten: bool,
+}
+
+/// Result of `theme_export`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeExportResult {
+    pub text: String,
+    /// `sepia.toml`.
+    pub file_name: String,
+}
+
+/// Parameters of `theme_import`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeImportParams {
+    pub text: String,
+    /// The name of the file received (`sepia.toml`): the displayed name of
+    /// a file without `name`, and the parent of a file of a built-in theme
+    /// without `extends`.
+    pub file_name: String,
+}
+
+/// Result of `theme_create`, `theme_duplicate`, `theme_rename` and
+/// `theme_import`: the name of the theme, that of its file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeNameResult {
+    pub name: String,
 }
 
 /// `[window]` of a theme (`themes.md`, section 6.1).
@@ -3885,9 +4112,15 @@ pub struct ThemeListView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemeEntry {
     pub name: String,
-    /// `builtin`, `builtin_modified` (a file of the same name modifies it)
-    /// or `user`.
+    /// The name shown (`themes.md`, section 12.3).
+    #[serde(default)]
+    pub display_name: String,
+    /// `builtin` or `user` (a file of the same name no longer modifies a
+    /// built-in theme, section 4).
     pub origin: String,
+    /// Path of its file; `None` for a built-in theme.
+    #[serde(default)]
+    pub file: Option<String>,
     /// What it extends; `None` for a built-in theme.
     pub parent: Option<String>,
     /// Why its file, or one it extends, is refused; `None` when it can be
