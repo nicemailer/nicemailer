@@ -37,3 +37,5 @@ Every UI feature of the Swift app is tested twice, in the same change as the fea
 - a scripted UI scenario in `apps/NiceMailer/UITests/*.uiscript` (`make ui-test`), which plays real keys and clicks in the app: add `.uiTarget(...)` to new clickable views and expose new state in `Runner.state()` (`UIScript.swift`).
 Run `make test` and `make ui-test` before saying a UI change works, and look at the snapshots of the scenarios when the change is visual. Never test the app by sending events to a window the user may be using: UI script mode keeps the app in the background, off screen and away from the keyboard.
 
+## Worktrees
+- Create every git worktree under `~/code/worktrees/niceMailer/` (`git worktree add ~/code/worktrees/niceMailer/<name> -b <branch>`), never inside the repository (not in `.claude/worktrees/`).
