@@ -33,6 +33,9 @@ expect prefs_theme_selected = base
 
 # night, in effect, can go: its parent, base, takes its place.
 click prefs:theme-night
+# The row is selected asynchronously: wait for it, or the question opens
+# on base, whose Delete is disabled.
+expect prefs_theme_selected = night
 themeeditor delete
 click prefs:theme-delete-ok
 expect prefs_themes !~ night
