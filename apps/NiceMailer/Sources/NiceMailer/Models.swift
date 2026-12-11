@@ -240,6 +240,16 @@ struct MessageView: Decodable, Identifiable, Hashable {
     /// received on, when it is not a main address. Shown with the
     /// recipients (`ThreadDisplay.recipients`). nil from an older core.
     var alias: String? = nil
+    /// The message this one answers, in this thread (`In-Reply-To`, else
+    /// the latest of its `References` the thread holds); nil for the first
+    /// mail (`docs/thread-display.md`, "Order and missing mails").
+    var parentId: Int? = nil
+    /// The mail it answers directly is not in NiceMailer: the reader says
+    /// so under its header.
+    /// Swift note: optional, not `Bool = false`: the synthesized decoder
+    /// still requires a non-optional field in the JSON, even with a
+    /// default, and a test's JSON (or an older core) may leave it out.
+    var parentMissing: Bool? = nil
 }
 
 /// Where a message is (`locate_message`), to open a deep link.
@@ -315,6 +325,15 @@ struct RelatedThread: Decodable, Equatable {
         case earlier, later
     }
 
+    /// Why it is linked (`nm_api::RelatedKind`): the same exchange in
+    /// another account, or, in the same account, the list's conversation
+    /// a private reply was taken out of (`list`), or such a private reply
+    /// (`private`) (`docs/thread-display.md`, "Private replies to a list").
+    /// Swift note: `private` is a keyword; the backquotes make it a name.
+    enum Kind: String, Decodable {
+        case account, list, `private`
+    }
+
     let threadId: Int
     let accountId: Int
     let accountName: String
@@ -324,6 +343,11 @@ struct RelatedThread: Decodable, Equatable {
     let dateFirst: Int
     let dateLast: Int
     let position: Position
+    /// nil from a core that does not send it: `account`.
+    var kind: Kind? = nil
+    /// For `list`, the list (its name, else its address); for `private`,
+    /// the person of that exchange.
+    var with: String? = nil
     /// The message to open, and the folder to show it in (its latest one
     /// where the conversation is filed, as a deep link chooses).
     let messageId: Int

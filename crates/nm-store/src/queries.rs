@@ -1024,7 +1024,10 @@ impl Store {
                     -- user's choice, the address's verdict, then the
                     -- message's own.
                     coalesce(a.sender_kind_user, a.sender_kind, m.sender_kind) IS 'person',
-                    m.delivered_to, acct.address
+                    m.delivered_to, acct.address,
+                    -- The tree of the thread (`tree.rs`).
+                    m.message_id_hdr, m.in_reply_to,
+                    min(coalesce(m.date_sent, m.date_received), m.date_received)
                FROM message m
                JOIN folder f ON f.id = m.folder_id
                JOIN account acct ON acct.id = m.account_id
@@ -1042,9 +1045,18 @@ impl Store {
         // Its delivery addresses and its archive account's address, beside
         // it too, for its alias once its recipients are read (`alias.rs`).
         let mut delivery: Vec<(Option<String>, Option<String>)> = Vec::new();
+        // What the tree of the thread needs of each message, beside it too.
+        let mut headers: Vec<crate::tree::Headers> = Vec::new();
         let mut messages = stmt
             .query_map([thread_id], |r| {
-                Ok((r.get::<_, Option<i64>>(24)?, r.get::<_, bool>(26)?, (r.get::<_, Option<String>>(27)?, r.get::<_, Option<String>>(28)?), MessageView {
+                let h = crate::tree::Headers {
+                    id: r.get(0)?,
+                    msgid: r.get(29)?,
+                    in_reply_to: r.get(30)?,
+                    references: Vec::new(),
+                    date: r.get(31)?,
+                };
+                Ok((h, r.get::<_, Option<i64>>(24)?, r.get::<_, bool>(26)?, (r.get::<_, Option<String>>(27)?, r.get::<_, Option<String>>(28)?), MessageView {
                     id: r.get(0)?,
                     folder_id: r.get(1)?,
                     folder_role: role_of(r.get(2)?),
@@ -1082,15 +1094,50 @@ impl Store {
                     from_kind: r.get::<_, Option<String>>(25)?.as_deref().and_then(SenderKind::parse),
                     // Filled below, once the recipients are read.
                     alias: None,
+                    // Filled below, from the tree of the thread.
+                    parent_id: None,
+                    parent_missing: false,
                 }))
             })?
-            .map(|row| row.map(|(sender, person, d, m)| {
+            .map(|row| row.map(|(h, sender, person, d, m)| {
+                headers.push(h);
                 senders.push(sender);
                 people.push(person);
                 delivery.push(d);
                 m
             }))
             .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        // The `References` of the whole thread in one query, in header
+        // order (the primary key of `message_reference`), then the tree:
+        // the reading order, each mail after the one it answers (`tree.rs`).
+        crate::tree::add_references(&self.conn, thread_id, &mut headers)?;
+        let tree = crate::tree::build(&headers);
+        for (i, m) in messages.iter_mut().enumerate() {
+            m.parent_id = tree.parent[i].map(|p| headers[p].id);
+            m.parent_missing = tree.parent_missing[i];
+        }
+        // Rust note: `Option::take` moves each value out and leaves `None`
+        // behind, so the rows are put in the tree's order without cloning
+        // them (a `MessageView` holds whole bodies).
+        // The values kept beside each message follow it.
+        type Row = (MessageView, Option<i64>, bool, (Option<String>, Option<String>));
+        let mut slots: Vec<Option<Row>> = messages
+            .into_iter()
+            .zip(senders)
+            .zip(people)
+            .zip(delivery)
+            .map(|(((m, s), p), d)| Some((m, s, p, d)))
+            .collect();
+        (messages, senders, people, delivery) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for &i in &tree.order {
+            if let Some((m, s, p, d)) = slots[i].take() {
+                messages.push(m);
+                senders.push(s);
+                people.push(p);
+                delivery.push(d);
+            }
+        }
 
         // Recipients of every message in the thread in a single query, in header
         // order (replaces an N+1 query per message).

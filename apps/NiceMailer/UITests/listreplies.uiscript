@@ -1,0 +1,40 @@
+# Private replies to a list (docs/thread-display.md, "Private replies to
+# a list"): the user writes to the list club@lists.example, Alice and Bob
+# answer the user alone, the user answers Alice, Alice and Bob write again,
+# Dave answers on the list (fixtures/listreplies.mbox). Three
+# conversations: the list's, Alice's, Bob's. The list's names each
+# exchange under its title; each exchange names the list's; a click opens
+# it, and the links panel `l` offers it too. Bob's second mail answers the
+# user's reply to him, which is not in the mailbox: the reader says so.
+key @
+type fixture
+key ret
+key ;
+key a
+# The list's conversation, the latest (Dave's mail on the list).
+expect selected_subject = [Club] Sortie du 12 a Quillon
+expect reader_related ~ Private exchange with Alice Martin · 3 mails
+expect reader_related ~ Private exchange with Bob Durand · 2 mails
+expect reader_text ~ Je viens aussi, pour la liste.
+expect reader_text !~ Je peux prendre deux personnes.
+snap listreplies-list
+# Alice's exchange, from its line.
+click reader-related:0
+expect selected_subject = Re: [Club] Sortie du 12 a Quillon
+expect reader_text ~ Bob a de la place
+expect reader_text !~ Je viens aussi
+expect reader_related ~ Private reply to a mail sent to Club · 2 mails
+snap listreplies-alice
+# Back to the list's through the links panel, found by the list's name.
+key l
+expect picker_rows ~ Private reply to a mail sent to Club
+type club
+expect picker_first = Private reply to a mail sent to Club
+key ret
+expect overlay = none
+expect selected_subject = [Club] Sortie du 12 a Quillon
+# Bob's exchange: his second mail answers a reply absent from the mailbox.
+click reader-related:1
+expect reader_text ~ rendez-vous a 8 h
+expect reader_text ~ in reply to a mail that is not in NiceMailer
+snap listreplies-bob

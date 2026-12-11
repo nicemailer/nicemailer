@@ -17,14 +17,27 @@ import SwiftUI
 /// A click on the line, or Return on its row in the links panel `l`, opens
 /// that conversation in its own account and folder, on its latest message.
 ///
+/// The same lines link, in one account, a list's conversation and the
+/// private replies taken out of it (`docs/thread-display.md`, "Private
+/// replies to a list"): the list's names each exchange, each exchange
+/// names the list's.
+///
+///     ↰ Private reply to a mail sent to Club · 3 mails · 10 Dec
+///     ↳ Private exchange with Alice Martin · 4 mails · 10 Dec – 11 Dec
+///
 /// The texts are pure functions, tested alone (`RelatedThreadsTests`).
 enum RelatedThreads {
     /// "Earlier in hey", "Continued in bertes": where the other part is, and
-    /// on which side of this one.
+    /// on which side of this one. For a list's conversation and its private
+    /// replies, who the other one is with.
     static func title(_ r: RelatedThread) -> String {
-        switch r.position {
-        case .earlier: L("Earlier in %@", r.accountName)
-        case .later: L("Continued in %@", r.accountName)
+        // The list or the person; the subject if the core named neither.
+        let with = r.with ?? r.customSubject ?? r.subject
+        switch (r.kind ?? .account, r.position) {
+        case (.list, _): return L("Private reply to a mail sent to %@", with)
+        case (.private, _): return L("Private exchange with %@", with)
+        case (.account, .earlier): return L("Earlier in %@", r.accountName)
+        case (.account, .later): return L("Continued in %@", r.accountName)
         }
     }
 
@@ -51,9 +64,12 @@ enum RelatedThreads {
     }
 
     /// The tooltip, which names the subject there: it may differ ("Re: …",
-    /// or a private title).
+    /// or a private title). The account only when it is another one.
     static func help(_ r: RelatedThread) -> String {
-        L("Open the conversation “%@” of the account %@", r.customSubject ?? r.subject, r.accountName)
+        let subject = r.customSubject ?? r.subject
+        return (r.kind ?? .account) == .account
+            ? L("Open the conversation “%@” of the account %@", subject, r.accountName)
+            : L("Open the conversation “%@”", subject)
     }
 }
 

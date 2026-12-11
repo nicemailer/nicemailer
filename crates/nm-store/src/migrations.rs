@@ -60,6 +60,7 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             27 => to_28(&tx)?,
             28 => to_29(&tx)?,
             29 => to_30(&tx)?,
+            30 => to_31(&tx)?,
             _ => unreachable!("no migration from schema version {version}"),
         }
         version += 1;
@@ -1106,6 +1107,30 @@ fn to_30(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "ALTER TABLE message ADD COLUMN delivered_to TEXT;
          ALTER TABLE own_address ADD COLUMN is_identity INTEGER NOT NULL DEFAULT 0 CHECK (is_identity IN (0,1));",
+    )?;
+    Ok(())
+}
+
+/// Version 31: the address of the list a mail came through
+/// (`message.list_addr`), so that private replies to a list leave its
+/// conversation (`list_split.rs`). The list mails already there are read
+/// again in the background (`list_split::backfill`), which splits their
+/// conversations: reading 10,000 raw files here would hold the start.
+///
+/// The column is added only if missing, as `to_29` checks its own: the
+/// tests build an older version from the latest one by changing its
+/// version number, the column already there.
+fn to_31(conn: &Connection) -> Result<()> {
+    let has_column: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('message') WHERE name = 'list_addr')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_column {
+        conn.execute_batch("ALTER TABLE message ADD COLUMN list_addr TEXT;")?;
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_message_list_pending ON message (id) WHERE list_addr IS NULL AND sender_signals & 256 <> 0;",
     )?;
     Ok(())
 }

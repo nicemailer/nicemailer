@@ -141,6 +141,12 @@ enum ThreadDisplay {
             out.append(.header(messageId: m.id, folded: false, title: "\(conversation ? "▾ " : "")\(who) · \(date)",
                                detail: recipients, address: address, alert: senderAlert(m), foldable: conversation,
                                icons: SenderIcon.icons(m, book: book[m.id], keys: keys)))
+            // The mail it answers is not in NiceMailer (deleted, never
+            // received, a reply whose sending was not recorded): said, so
+            // that the gap in the exchange is seen (`parent_missing`).
+            if m.parentMissing == true {
+                out.append(.note(messageId: m.id, text: L("in reply to a mail that is not in NiceMailer")))
+            }
             if m.onlyQuotes && !state.showAll {
                 out.append(.note(messageId: m.id, text: L("only quotes earlier messages")))
             } else if m.noText && !state.showAll {

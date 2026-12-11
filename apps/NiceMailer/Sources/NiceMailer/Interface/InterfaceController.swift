@@ -2263,12 +2263,14 @@ final class InterfaceController {
                     self?.copyMailLink(markdown: true)
                 }
             }
-            // Then the same exchange in another account (`RelatedThreads`):
-            // Return opens it, as a click on its line under the title. Its
-            // account's name finds the row.
+            // Then the same exchange in another account, and the list's
+            // conversation or its private replies (`RelatedThreads`): Return
+            // opens it, as a click on its line under the title. Its
+            // account's name, or the person or list, finds the row.
             let relatedRows = (model.openThread?.related ?? []).map { r in
                 Entry(key: "", label: RelatedThreads.title(r), detail: RelatedThreads.detail(r), detailStyle: .info,
-                      icon: RelatedThreads.symbol(r), keywords: [r.accountName, r.customSubject ?? r.subject]) { [weak self] in
+                      icon: RelatedThreads.symbol(r),
+                      keywords: [r.accountName, r.customSubject ?? r.subject, r.with ?? ""]) { [weak self] in
                     self?.openRelated(r)
                 }
             }

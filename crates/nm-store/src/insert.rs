@@ -33,7 +33,9 @@
 //! Every link is between two messages present, whichever came first: the
 //! threads depend on which messages are there, never on their order.
 //! When a message links several threads, they are merged into the oldest
-//! one. This is the linking part of the JWZ algorithm (`modele de
+//! one. At the end of the batch, a merged thread that holds private
+//! replies to a discussion list is split again (`list_split.rs`): each
+//! answer that leaves the list is an exchange of its own. This is the linking part of the JWZ algorithm (`modele de
 //! donnees.md`); messages without any reference are not grouped by subject,
 //! which would wrongly merge unrelated mails such as monthly invoices with
 //! the same subject.
@@ -162,11 +164,27 @@ pub struct Inserter {
     pending: HashMap<String, (i64, bool)>,
     /// Threads the transaction in progress touched.
     threads: BTreeSet<i64>,
+    /// The thread each message was in before the transaction merged it
+    /// into another one (`thread_for`), for the split of the batch's end
+    /// (`list_split.rs`, "Stable ids").
+    prior: HashMap<i64, i64>,
+    /// The threads merged into another one during the transaction. Their
+    /// rows stay until the end of the batch: the split may give one of
+    /// them its messages back, and keeps its id and its private title.
+    absorbed: BTreeSet<i64>,
 }
 
 impl Inserter {
     pub fn new(source: Source, imported_from: Option<&'static str>) -> Inserter {
-        Inserter { source, imported_from, addresses: HashMap::new(), pending: HashMap::new(), threads: BTreeSet::new() }
+        Inserter {
+            source,
+            imported_from,
+            addresses: HashMap::new(),
+            pending: HashMap::new(),
+            threads: BTreeSet::new(),
+            prior: HashMap::new(),
+            absorbed: BTreeSet::new(),
+        }
     }
 
     /// Changes the `imported_from` of the addresses created from now on:
@@ -202,9 +220,9 @@ impl Inserter {
             "INSERT INTO message (account_id, folder_id, uid, thread_id, message_id_hdr, in_reply_to, subject,
                 from_address_id, from_name, from_addr, date_sent, date_received, size, snippet,
                 is_seen, is_flagged, is_answered, is_draft, is_deleted, has_attachments, auth_result, modseq,
-                body_state, raw_hash, created_by, modified_by, auth_source, link_key, delivered_to)
+                body_state, raw_hash, created_by, modified_by, auth_source, link_key, delivered_to, list_addr)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                     ?15, ?16, ?17, ?18, ?19, ?20, ?25, ?21, ?22, ?23, ?24, ?24, ?26, ?27, ?28)",
+                     ?15, ?16, ?17, ?18, ?19, ?20, ?25, ?21, ?22, ?23, ?24, ?24, ?26, ?27, ?28, ?29)",
         )?
         .execute(params![
             m.account_id,
@@ -242,6 +260,8 @@ impl Inserter {
             // The delivery addresses (`alias.rs`): '' when the headers name
             // none, so that NULL keeps meaning "stored before version 28".
             crate::alias::join(&h.delivered_to),
+            // The list it came through (`list_split.rs`).
+            h.list_addr,
         ])?;
         let message_id = tx.last_insert_rowid();
 
@@ -370,12 +390,50 @@ impl Inserter {
     pub fn abandon(&mut self) {
         self.pending.clear();
         self.threads.clear();
+        self.prior.clear();
+        self.absorbed.clear();
     }
 
     fn finish(&mut self, tx: &Transaction, changes: &mut ChangeSet) -> Result<()> {
         // `std::mem::take` leaves an empty set in `self.threads` and gives
         // us the old one.
-        for t in std::mem::take(&mut self.threads) {
+        let mut touched = std::mem::take(&mut self.threads);
+        let prior = std::mem::take(&mut self.prior);
+        let absorbed = std::mem::take(&mut self.absorbed);
+        // Private replies to a list leave its conversation (`list_split.rs`).
+        // The user's addresses are read once per batch, and only if needed.
+        let mut own: Option<BTreeSet<String>> = None;
+        for t in touched.clone() {
+            if absorbed.contains(&t) || !tx.prepare_cached("SELECT 1 FROM thread WHERE id = ?1")?.exists([t])? {
+                continue;
+            }
+            if own.is_none() {
+                own = Some(crate::list_split::own_addresses(tx)?);
+            }
+            let own = own.as_ref().expect("read above");
+            touched.extend(crate::list_split::split(tx, t, &prior, own, changes)?);
+        }
+        // The threads merged into another one: given messages back by the
+        // split, they are touched; otherwise they are gone, their private
+        // title merged into the thread their messages are in now.
+        for &x in &absorbed {
+            let holds = tx.prepare_cached("SELECT 1 FROM message WHERE thread_id = ?1")?.exists([x])?;
+            if holds {
+                touched.insert(x);
+                continue;
+            }
+            let first = prior.iter().filter(|(_, t)| **t == x).map(|(m, _)| *m).min();
+            let into: Option<i64> = match first {
+                Some(m) => tx.prepare_cached("SELECT thread_id FROM message WHERE id = ?1")?.query_row([m], |r| r.get(0)).optional()?.flatten(),
+                None => None,
+            };
+            if let Some(into) = into {
+                merge_title(tx, into, x)?;
+            }
+            tx.prepare_cached("DELETE FROM thread WHERE id = ?1")?.execute([x])?;
+            touched.remove(&x);
+        }
+        for t in touched {
             // A thread may have been merged into another after a message
             // joined it: then it is gone, nothing to refresh.
             let exists = tx.prepare_cached("SELECT 1 FROM thread WHERE id = ?1")?.exists([t])?;
@@ -383,12 +441,7 @@ impl Inserter {
                 continue;
             }
             // The subject of a thread is the one of its first message.
-            tx.prepare_cached(
-                "UPDATE thread SET subject = coalesce(
-                    (SELECT subject FROM message WHERE thread_id = ?1 ORDER BY date_received, id LIMIT 1), '')
-                  WHERE id = ?1",
-            )?
-            .execute([t])?;
+            crate::list_split::refresh_subject(tx, t)?;
             for f in refresh_thread(tx, t)? {
                 changes.folders.insert(f);
             }
@@ -496,61 +549,78 @@ impl Inserter {
                 changes.messages.remove(&(id, Some(other)));
                 changes.messages.insert((id, Some(keep)));
             }
-            tx.prepare_cached("UPDATE message SET thread_id = ?1 WHERE thread_id = ?2")?.execute(params![keep, other])?;
-            // The private title (`thread_title.rs`): the most recent one
-            // wins, with its key and its date, removals included (a title
-            // removed after the other was given stays removed). Ties use the
-            // same canonical JSON order as `nm_sync::merge::newer`, so every
-            // Mac gets the same result whatever order mails arrived in
-            // (`synchronisation-configuration.md`, "Titres de conversation").
-            type TitleRow = (Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>);
-            let read_title = |tid: i64| -> Result<TitleRow> {
-                Ok(tx
-                    .prepare_cached(
-                        "SELECT custom_subject, custom_subject_norm, custom_subject_key, date_custom_subject_modified, custom_subject_by
-                           FROM thread WHERE id = ?1",
-                    )?
-                    .query_row([tid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?)
-            };
-            let (keep_subj, _, _, keep_at, _) = read_title(keep)?;
-            let (other_subj, other_norm, other_key, other_at, other_by) = read_title(other)?;
-            let keep_val = keep_subj.as_deref().map_or(serde_json::Value::Null, |t| serde_json::json!({"title": t}));
-            let other_val = other_subj.as_deref().map_or(serde_json::Value::Null, |t| serde_json::json!({"title": t}));
-            if let Some(at) = other_at
-                && nm_sync::merge::newer(at, &other_val, keep_at, &keep_val)
+            // Where its messages were, for the split at the end of the
+            // batch; a message merged twice keeps its first thread.
             {
-                // Merging two threads is not a new user edit: remember whether
-                // `other`'s key was already waiting in the outbox so the
-                // trigger does not spuriously republish an already-sent title.
-                let was_queued = match other_key.as_deref() {
-                    Some(k) => tx
-                        .prepare_cached(
-                            "SELECT EXISTS (SELECT 1 FROM config_sync_outbox
-                                             WHERE account_id = ?1 AND section = 'thread_titles' AND entry_key = ?2)",
-                        )?
-                        .query_row(params![account_id, k], |r| r.get::<_, bool>(0))?,
-                    None => false,
-                };
-                tx.prepare_cached(
-                    "UPDATE thread SET custom_subject = ?2, custom_subject_norm = ?3, custom_subject_key = ?4,
-                                       date_custom_subject_modified = ?5, custom_subject_by = ?6
-                      WHERE id = ?1",
-                )?
-                .execute(params![keep, other_subj, other_norm, other_key, other_at, other_by])?;
-                if !was_queued
-                    && let Some(k) = other_key.as_deref()
-                {
-                    tx.prepare_cached(
-                        "DELETE FROM config_sync_outbox WHERE account_id = ?1 AND section = 'thread_titles' AND entry_key = ?2",
-                    )?
-                    .execute(params![account_id, k])?;
+                let mut stmt = tx.prepare_cached("SELECT id FROM message WHERE thread_id = ?1")?;
+                for id in stmt.query_map([other], |r| r.get::<_, i64>(0))? {
+                    self.prior.entry(id?).or_insert(other);
                 }
             }
-            tx.prepare_cached("DELETE FROM thread WHERE id = ?1")?.execute([other])?;
+            tx.prepare_cached("UPDATE message SET thread_id = ?1 WHERE thread_id = ?2")?.execute(params![keep, other])?;
+            // The row of `other` stays until the end of the batch
+            // (`Inserter::absorbed`); its private title is merged then.
+            self.absorbed.insert(other);
             self.threads.remove(&other);
         }
         Ok(keep)
     }
+}
+
+/// Merges the private title of the thread `other`, about to be removed,
+/// into the thread `keep` (`thread_title.rs`).
+fn merge_title(tx: &Transaction, keep: i64, other: i64) -> Result<()> {
+    let account_id: i64 = tx.prepare_cached("SELECT account_id FROM thread WHERE id = ?1")?.query_row([keep], |r| r.get(0))?;
+    // The private title (`thread_title.rs`): the most recent one
+    // wins, with its key and its date, removals included (a title
+    // removed after the other was given stays removed). Ties use the
+    // same canonical JSON order as `nm_sync::merge::newer`, so every
+    // Mac gets the same result whatever order mails arrived in
+    // (`synchronisation-configuration.md`, "Titres de conversation").
+    type TitleRow = (Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>);
+    let read_title = |tid: i64| -> Result<TitleRow> {
+        Ok(tx
+            .prepare_cached(
+                "SELECT custom_subject, custom_subject_norm, custom_subject_key, date_custom_subject_modified, custom_subject_by
+                   FROM thread WHERE id = ?1",
+            )?
+            .query_row([tid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?)
+    };
+    let (keep_subj, _, _, keep_at, _) = read_title(keep)?;
+    let (other_subj, other_norm, other_key, other_at, other_by) = read_title(other)?;
+    let keep_val = keep_subj.as_deref().map_or(serde_json::Value::Null, |t| serde_json::json!({"title": t}));
+    let other_val = other_subj.as_deref().map_or(serde_json::Value::Null, |t| serde_json::json!({"title": t}));
+    if let Some(at) = other_at
+        && nm_sync::merge::newer(at, &other_val, keep_at, &keep_val)
+    {
+        // Merging two threads is not a new user edit: remember whether
+        // `other`'s key was already waiting in the outbox so the
+        // trigger does not spuriously republish an already-sent title.
+        let was_queued = match other_key.as_deref() {
+            Some(k) => tx
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM config_sync_outbox
+                                     WHERE account_id = ?1 AND section = 'thread_titles' AND entry_key = ?2)",
+                )?
+                .query_row(params![account_id, k], |r| r.get::<_, bool>(0))?,
+            None => false,
+        };
+        tx.prepare_cached(
+            "UPDATE thread SET custom_subject = ?2, custom_subject_norm = ?3, custom_subject_key = ?4,
+                               date_custom_subject_modified = ?5, custom_subject_by = ?6
+              WHERE id = ?1",
+        )?
+        .execute(params![keep, other_subj, other_norm, other_key, other_at, other_by])?;
+        if !was_queued
+            && let Some(k) = other_key.as_deref()
+        {
+            tx.prepare_cached(
+                "DELETE FROM config_sync_outbox WHERE account_id = ?1 AND section = 'thread_titles' AND entry_key = ?2",
+            )?
+            .execute(params![account_id, k])?;
+        }
+    }
+    Ok(())
 }
 
 /// The row of a raw file; already there if another message has the same

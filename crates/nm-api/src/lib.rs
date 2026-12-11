@@ -2373,6 +2373,20 @@ pub struct MessageView {
     /// it as an icon at the end of the sender's line (`ui.md`, "Expéditeur").
     #[serde(default)]
     pub from_kind: Option<SenderKind>,
+    /// The message this one answers, in this thread: its `In-Reply-To`,
+    /// else the latest of its `References` the thread holds (`tree.rs` in
+    /// nm-store, `docs/thread-display.md`, "Order and missing mails").
+    /// `None` for the first message, or when none of the mails it cites
+    /// is here.
+    #[serde(default)]
+    pub parent_id: Option<i64>,
+    /// The mail it answers directly (its `In-Reply-To`, else the last of
+    /// its `References`) is not in NiceMailer: deleted, never received, or
+    /// a reply of the user's that was not recorded. The reader says so.
+    /// `parent_id` then names the nearest mail of its chain the thread
+    /// holds, so the message stays in its branch.
+    #[serde(default)]
+    pub parent_missing: bool,
 }
 
 /// A link of a message (`MessageView.links`).
@@ -2728,7 +2742,8 @@ pub struct ThreadView {
     /// the reader shows it small above the subject, which stays the mail's.
     #[serde(default)]
     pub custom_subject: Option<String>,
-    /// Every message of the thread, across all folders, sorted by date.
+    /// Every message of the thread, across all folders, sorted by date,
+    /// a mail always after the one it answers (`tree.rs` in nm-store).
     pub messages: Vec<MessageView>,
     /// Names of the thread's tags, sorted: shown in the header (`ui.md`,
     /// "Tags et groupes dans l'en-tête").
@@ -2742,7 +2757,9 @@ pub struct ThreadView {
     pub correspondent_groups: Vec<String>,
     /// The conversations of the other accounts that this one continues, or
     /// that continue it (`RelatedThread`; `ui.md`, "Conversation suivie
-    /// dans un autre compte"), earlier ones first. Empty in the usual case.
+    /// dans un autre compte"), and, for a list's conversation and the
+    /// private replies taken out of it, each other (`RelatedKind`),
+    /// earlier ones first. Empty in the usual case.
     #[serde(default)]
     pub related: Vec<RelatedThread>,
     pub as_of: Position,
@@ -2761,6 +2778,23 @@ pub enum RelatedPosition {
     Later,
 }
 
+/// Why a conversation is linked to the open one (`RelatedThread::kind`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelatedKind {
+    /// The same exchange in another account (`ui.md`, "Conversation suivie
+    /// dans un autre compte").
+    #[default]
+    Account,
+    /// The open conversation is a private reply to a mail of a discussion
+    /// list; this is the list's conversation (`modele de donnees.md`,
+    /// `thread`, "Réponses privées à une liste").
+    List,
+    /// The open conversation is a list's; this is a private exchange that
+    /// answers one of its mails.
+    Private,
+}
+
 /// A conversation of another account linked to the open one by the same
 /// rules as the threading (`modele de donnees.md`, `thread`): one of its
 /// messages has the `Message-ID` of a message of the open conversation, or
@@ -2770,6 +2804,10 @@ pub enum RelatedPosition {
 /// archive) is two conversations: this entry lets the reader go from one
 /// to the other (`docs/thread-display.md`, "Conversation continued in
 /// another account").
+///
+/// The same entry links, in one account, a list's conversation and the
+/// private replies the threading took out of it (`kind`; `docs/thread-
+/// display.md`, "Private replies to a list").
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RelatedThread {
     pub thread_id: i64,
@@ -2786,6 +2824,16 @@ pub struct RelatedThread {
     pub date_first: i64,
     pub date_last: i64,
     pub position: RelatedPosition,
+    /// Why it is linked: the same exchange in another account (the
+    /// default, and what an older core sends), or a private exchange taken
+    /// out of a list's conversation (`RelatedKind`).
+    #[serde(default)]
+    pub kind: RelatedKind,
+    /// Who the other conversation is with: for `List`, the list's address
+    /// (its name when known); for `Private`, the person of that exchange.
+    /// `None` for `Account`.
+    #[serde(default)]
+    pub with: Option<String>,
     /// The message to open, and the folder to show the conversation in:
     /// its latest received message outside the bins, and outside Sent and
     /// Drafts when it has another, as a deep link chooses

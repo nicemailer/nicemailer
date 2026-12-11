@@ -62,6 +62,7 @@ pub mod ingest;
 pub mod library;
 pub mod link_key;
 pub mod links;
+pub mod list_split;
 pub mod mail_html;
 pub mod phones;
 pub mod codes;
@@ -91,6 +92,7 @@ pub mod spool;
 mod sql_log;
 pub mod sync;
 pub mod thread_title;
+pub mod tree;
 
 // `BTreeSet` is a sorted set without duplicates. It is used instead of
 // `HashSet` so that iteration order is deterministic (events are emitted in
@@ -176,7 +178,10 @@ pub use rusqlite;
 ///     recorded, and was sent again.
 /// 30: `message.delivered_to` and `own_address.is_identity`: the alias a
 ///     mail used (`ui.md`, "Alias"; `alias.rs`).
-pub const SCHEMA_VERSION: i64 = 30;
+/// 31: `message.list_addr`, the address of the list a mail came through,
+///     read again in the background for the mails already there: private
+///     replies to a list leave its conversation (`list_split.rs`).
+pub const SCHEMA_VERSION: i64 = 31;
 
 /// Full text of the schema, at the latest version. `include_str!` reads the
 /// file at compile time and embeds it in the binary as a `&'static str`; the

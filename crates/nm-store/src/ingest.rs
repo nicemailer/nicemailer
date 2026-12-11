@@ -137,6 +137,11 @@ pub struct ParsedMessage {
     /// (`sender_kind::signals`, `expediteurs.md`, section 4). Read from the
     /// headers, so known before the body is downloaded.
     pub sender_signals: i64,
+    /// The address of the discussion list the mail came through, when it
+    /// came through one (`sender_kind::DISCUSSION`) and its headers give it
+    /// (`sender_kind::list_address`); `Some("")` for a list mail that does
+    /// not; `None` for any other mail (`message.list_addr`).
+    pub list_addr: Option<String>,
     /// `false` when `mail-parser` could not make sense of the bytes at all.
     /// The raw file is kept anyway, and `reindex` can retry later
     /// (`stockage-brut.md`, section 5, "Échec de l'analyse MIME").
@@ -298,6 +303,9 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
         message_id.as_deref(),
         !references.is_empty(),
     );
+    let list_addr = (sender_signals & crate::sender_kind::DISCUSSION != 0).then(|| {
+        crate::sender_kind::list_address(header_fields.iter().map(|(n, v)| (n.as_str(), v.as_ref()))).unwrap_or_default()
+    });
 
     ParsedMessage {
         original_message_id,
@@ -305,6 +313,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
         delivered_to,
         from_count,
         sender_signals,
+        list_addr,
         message_id,
         in_reply_to,
         references,

@@ -258,6 +258,16 @@ Ajouté en novembre 2026. Une conversation n'est faite que des mails d'un compte
 - Rien n'est stocké : le noyau calcule ces liens à l'ouverture (`get_thread`, 0,05 ms en moyenne, 2,6 ms au pire sur cette boîte). La liste garde ses deux lignes, une par compte.
 - L'agent MCP les reçoit dans `get_conversation` (`related`).
 
+### Réponses privées à une liste
+
+Ajouté en décembre 2026. Un mail envoyé à une liste de diffusion reçoit souvent des réponses adressées à l'utilisateur seul, qui deviennent chacune un échange. Ces échanges sont des conversations à part (règle : `modele de donnees.md`, `thread`, « Réponses privées à une liste » ; détail technique : `docs/thread-display.md`).
+
+- La conversation de la liste nomme chaque échange privé sous son titre : « ↳ Échange privé avec Alice Martin · 3 mails · 10 déc. ». Chaque échange nomme celle de la liste : « ↰ Réponse privée à un mail envoyé à Club · 2 mails · 10 déc. ». Un clic l'ouvre ; le panneau des liens `l` propose les mêmes lignes, que l'on retrouve aussi en tapant le nom de la personne ou de la liste.
+- Deux échanges privés ne se nomment pas l'un l'autre : seule la conversation de la liste les nomme tous.
+- **Ordre** : dans une conversation, par date, un mail toujours après celui auquel il répond (`In-Reply-To`, sinon la dernière des `References` présente). La date d'un mail est la plus ancienne de son `Date:` et de sa réception : une copie dans Sent enregistrée en retard ne passe plus sous la réponse qu'on lui a faite.
+- **Mail absent** : quand le mail auquel un message répond n'est pas dans NiceMailer (supprimé, jamais reçu, réponse dont l'envoi n'a pas été enregistré), le lecteur l'écrit sous son en-tête : « en réponse à un mail absent de NiceMailer ». Pareil en HTML.
+- L'agent MCP reçoit le parent de chaque message et ces liens dans `get_conversation` (`related`, `kind`).
+
 ### Pièces jointes
 
 - Au pied de chaque mail déplié, une dalle par pièce jointe : l'icône de son type (SF Symbol, aux couleurs du thème : image, PDF, texte, tableur, présentation, archive, audio, vidéo, code, agenda, contact, mail, fichier), le nom coupé au milieu pour garder l'extension, la taille. 3 à 5 dalles par ligne selon la largeur du panneau. Un mail plié montre un trombone et le nombre de pièces jointes.

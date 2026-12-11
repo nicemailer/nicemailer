@@ -173,6 +173,56 @@ pub fn signals<'a>(
     c | nature(c)
 }
 
+/// The address of the discussion list a mail came through, lowercase, as
+/// its headers give it (`message.list_addr`; `list_split.rs`): the first
+/// `mailto:` of `List-Post` (RFC 2369), else `X-BeenThere` (Mailman), else
+/// the `List-Id` of a Google Group (`<club.googlegroups.com>` is
+/// `club@googlegroups.com`). `None` when none of them names one.
+///
+/// Only these: a `List-Id` in general names the list (RFC 2919), not an
+/// address one can write to, and `List-Unsubscribe` is the robot's.
+pub fn list_address<'a>(headers: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<String> {
+    let (mut post, mut been, mut google) = (None, None, None);
+    for (name, value) in headers {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "list-post" if post.is_none() => post = mailto(value),
+            "x-beenthere" if been.is_none() => been = plain_address(value),
+            "list-id" if google.is_none() => google = google_group(value),
+            _ => {}
+        }
+    }
+    post.or(been).or(google)
+}
+
+/// The address of the first `<mailto:…>` of a header value, without its
+/// query (`?subject=…`).
+fn mailto(value: &str) -> Option<String> {
+    let lower = value.to_ascii_lowercase();
+    let start = lower.find("mailto:")? + "mailto:".len();
+    let rest = &lower[start..];
+    let end = rest.find(['>', '?', ',', ' ']).unwrap_or(rest.len());
+    plain_address(&rest[..end])
+}
+
+/// A bare address, possibly between angle brackets, lowercase; `None`
+/// when it is not one.
+fn plain_address(value: &str) -> Option<String> {
+    let a = value.trim().trim_start_matches('<').trim_end_matches('>').trim().to_ascii_lowercase();
+    let at = a.find('@')?;
+    (at > 0 && at + 1 < a.len() && !a.contains(char::is_whitespace)).then_some(a)
+}
+
+/// `club@googlegroups.com` from a `List-Id` naming `club.googlegroups.com`.
+fn google_group(value: &str) -> Option<String> {
+    let lower = value.to_ascii_lowercase();
+    let id = match (lower.rfind('<'), lower.rfind('>')) {
+        (Some(a), Some(b)) if a < b => &lower[a + 1..b],
+        _ => lower.trim(),
+    };
+    let name = id.strip_suffix(".googlegroups.com")?;
+    (!name.is_empty() && !name.contains(char::is_whitespace)).then(|| format!("{name}@googlegroups.com"))
+}
+
 /// Software of sending platforms and servers, as `X-Mailer` names them
 /// (lowercase, matched anywhere). PHPMailer is not here: webmails of real
 /// people use it (816 mails of one correspondent in the measures).
@@ -422,6 +472,29 @@ pub fn is_role(local: &str) -> bool {
 /// Whether a domain is public (`domaines-publics.md`): the list now lives
 /// in `nm-core`, which the sync format reads too.
 pub use nm_core::public_domains::is_public_domain;
+
+#[cfg(test)]
+mod list_address_tests {
+    use super::list_address;
+
+    #[test]
+    fn the_lists_address_comes_from_list_post_then_x_beenthere_then_a_google_group() {
+        let post = [("List-Post", "<https://groups.example/post>, <mailto:Club@Lists.Example?subject=x>"), ("X-BeenThere", "other@lists.example")];
+        assert_eq!(list_address(post).as_deref(), Some("club@lists.example"));
+        let been = [("List-Id", "<club.lists.example>"), ("X-BeenThere", "<club@lists.example>")];
+        assert_eq!(list_address(been).as_deref(), Some("club@lists.example"));
+        let google = [("List-Id", "Le club <club.googlegroups.com>")];
+        assert_eq!(list_address(google).as_deref(), Some("club@googlegroups.com"));
+    }
+
+    #[test]
+    fn a_list_id_that_is_not_a_google_group_names_no_address() {
+        assert_eq!(list_address([("List-Id", "<club.lists.example>")]), None);
+        assert_eq!(list_address([("List-Post", "NO (posting not allowed)")]), None);
+        assert_eq!(list_address([("X-BeenThere", "not an address")]), None);
+        assert_eq!(list_address([("Subject", "mailto:x@y.example")]), None);
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -13,8 +13,14 @@ use nm_store::{SCHEMA_VERSION, Store, StoreError};
 
 const SCHEMA_V1: &str = include_str!("fixtures/schema_v1.sql");
 
-/// What version 30 adds, removed from a database at the latest version (the
-/// first thing taken away, before `UNDO_26` and the rest).
+/// What version 31 adds, removed from a database at the latest version (the
+/// first thing taken away, before `UNDO_30`). The index goes before the
+/// column it reads.
+const UNDO_31: &str = "DROP INDEX idx_message_list_pending; ALTER TABLE message DROP COLUMN list_addr;
+     PRAGMA user_version = 30;";
+
+/// What version 30 adds, removed after `UNDO_31` (before `UNDO_26` and the
+/// rest).
 const UNDO_30: &str = "ALTER TABLE message DROP COLUMN delivered_to; ALTER TABLE own_address DROP COLUMN is_identity;
      PRAGMA user_version = 29;";
 
@@ -420,6 +426,7 @@ fn version_21_computes_the_categories_again() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_31).unwrap();
         conn.execute_batch(UNDO_30).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
         // As version 20 left them.
@@ -463,6 +470,7 @@ fn version_18_folds_again_the_decomposed_names() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_31).unwrap();
         conn.execute_batch(UNDO_30).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
         // As version 17 left them: the decomposed name kept its combining
@@ -510,6 +518,7 @@ fn version_22_adds_correspondents_accepted_flag() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_31).unwrap();
         conn.execute_batch(UNDO_30).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
         conn.execute_batch(
@@ -539,6 +548,7 @@ fn version_25_keys_the_titles_and_dates_the_automatic_choices_0() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_31).unwrap();
         conn.execute_batch(UNDO_30).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
         conn.execute_batch(
@@ -594,6 +604,7 @@ fn version_23_deduplicates_case_differing_keywords() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_31).unwrap();
         conn.execute_batch(UNDO_30).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
         // Recreate v22's BINARY `message_keyword` with case-differing duplicates.
@@ -635,6 +646,7 @@ fn version_27_lets_the_log_hold_drafts_and_keeps_its_lines() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_31).unwrap();
         conn.execute_batch(UNDO_30).unwrap();
         // The table of version 26, with two lines (one synced, carrying an author).
         conn.execute_batch(
@@ -740,6 +752,7 @@ fn version_29_gives_send_request_its_action_and_final_states() {
         // The table as the first `to_28` created it, with an accepted
         // request (its draft sent by action 10, another draft's by action
         // 11), a refused one, and a counter above both (rows purged).
+        conn.execute_batch(UNDO_31).unwrap();
         conn.execute_batch(UNDO_30).unwrap();
         conn.execute_batch(
             "DROP TABLE send_request;
@@ -829,6 +842,7 @@ fn version_30_adds_the_delivery_addresses_and_the_identities() {
     {
         let conn = Connection::open(&path).unwrap();
         // The tables of version 29, with one own address.
+        conn.execute_batch(UNDO_31).unwrap();
         conn.execute_batch(UNDO_30).unwrap();
         conn.execute("INSERT INTO own_address (addr) VALUES ('billing@perso.example')", []).unwrap();
     }

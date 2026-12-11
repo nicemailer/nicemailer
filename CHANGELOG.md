@@ -25,6 +25,8 @@ How to write it:
 
 ### Changed
 
+- **Reading:** Private replies to a mailing list are now conversations of their own: when people answer your mail to a list directly to you, each exchange is filed and read apart from the list's conversation. The list's conversation names each private exchange under its title ("Private exchange with Alice"), each exchange names the list ("Private reply to a mail sent to Club"), and a click opens the other one. Existing conversations are split in the background after the update.
+- **Reading:** In a conversation, a mail always comes after the one it answers, even when your reply was copied to Sent late, and a mail answering one that is missing from NiceMailer says so.
 - **Writing:** When you paste formatted text in formatted mode, the space between its paragraphs is kept as an empty line, including spacing set by the page's own CSS. Before, the paragraphs ended up glued together.
 - **Writing:** Inserting or editing a link in formatted mode now uses `⌥⌘K` so `⌘K` opens the command palette everywhere.
 - **Replies:** A reply leaves from the alias the mail was delivered to, even when it reached it in Bcc or through a list, and a reminder of your own mail leaves from the address it was sent from.
