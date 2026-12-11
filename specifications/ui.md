@@ -172,11 +172,49 @@ Une action sur plusieurs mails (les mails marqués) part en **une seule** demand
 
 L'affichage est simplifié au maximum : chaque message montre ce qu'il apporte. Le noyau découpe chaque message et l'app n'affiche que le résultat (détail : `docs/thread-display.md`).
 
-- Masqués par défaut : la citation finale (historique cité, avec sa ligne « … a écrit : » ou le bloc d'en-têtes d'Outlook), le texte qui recopie un message précédent, les signatures (après `-- `, ou lignes finales répétées par un expéditeur), les mentions (« Envoyé de mon iPhone », avis de confidentialité, avec la courte formule de politesse écrite sous l'avis : Outlook place la signature et l'avis là où est le curseur, et certains tapent « Bien à vous, » dessous). Chaque partie masquée est remplacée par une ligne « ··· » cliquable.
+- Masqués par défaut : la citation finale (historique cité, avec sa ligne « … a écrit : » ou le bloc d'en-têtes d'Outlook), le texte qui recopie un message précédent, les signatures (après `-- `, lignes finales répétées par un expéditeur, ou bloc d'identité en fin de texte, ci-dessous), les mentions (« Envoyé de mon iPhone », avis de confidentialité, avec la courte formule de politesse écrite sous l'avis : Outlook place la signature et l'avis là où est le curseur, et certains tapent « Bien à vous, » dessous). Chaque partie masquée est remplacée par une ligne « ··· » cliquable.
 - Les citations intercalées entre les réponses restent visibles, atténuées, avec une barre par niveau. Un message transféré n'est jamais masqué.
 - Comme dans Gmail, le dernier message et les non-lus sont dépliés ; les autres tiennent sur une ligne (expéditeur, date, début du texte). Un message qui ne fait que citer l'indique. Un message sans texte ni citation (corps vide, lignes blanches, signature seule, fichiers sans un mot) ne « cite » rien : il dit « pas de texte » (novembre 2026 ; avant, il disait à tort ne faire que citer).
 - En-têtes allégés : expéditeur et date ; les destinataires seulement s'ils changent d'un message à l'autre, **toujours pour un mail seul dans sa conversation** (ajouté en novembre 2026 : sans message précédent, rien ne dit à qui il est parti, pas même quand c'est à soi seul), et **toujours pour un mail que l'on a écrit** (ajouté en novembre 2026) : son expéditeur, c'est soi, et l'information est à qui il est parti — sans quoi un mail envoyé à une seule personne n'affiche personne. Un mail est le nôtre quand son expéditeur est une des adresses de la boîte (celles de `accounts.toml`, que le noyau reçoit du démon, et celles des comptes d'archives) ou qu'il est dans Sent ou Drafts ; il le reste donc une fois rangé dans Waiting ou Todo (`reponse.md`, section 8).
 - `T` (comme dans mutt) affiche ou masque tout ce que la vue simplifiée cache, pour la conversation ouverte ; `S` va au texte qui suit la citation suivante ; `ctrl-k` remonte au message précédent de la conversation et `ctrl-j` redescend au suivant, un seul déplié à la fois : le message courant se replie, l'autre se déplie et la lecture va à son en-tête (au départ, le dernier message déplié, ou le dernier en-tête cliqué ; arrêt aux deux bouts, que la barre de statut signale ; avec `T`, rien ne se replie, on passe d'un en-tête à l'autre). Un clic sur un en-tête plie ou déplie le message, un clic sur « ··· » affiche cette partie.
+
+#### Bloc d'identité en fin de texte
+
+Proposé en décembre 2026, pas encore réalisé. Une signature n'est aujourd'hui repliée que si elle suit `-- `, porte un marqueur connu (`gmail_signature`, `moz-signature`, `nm-signature` : `signatures-html.md`, section 11), ou se répète d'un mail à l'autre du même expéditeur. Le premier mail d'un correspondant, ou une signature qui varie d'un mail à l'autre (images `cid:`, avis légal), la montre en entier. La plupart de ces signatures sont un **bloc d'identité** : le nom de l'expéditeur, puis sa fonction, sa société, ses téléphones, son adresse, ses réseaux, souvent un logo, en fin de texte.
+
+**Règle.** Le noyau la cherche dans le texte de l'expéditeur, c'est-à-dire ce qui reste au-dessus de la citation finale et des mentions, une fois celles-ci reconnues. Il lit le HTML du mail quand il en a un, pour ses liens et ses images, sinon la partie texte.
+
+1. **Ancre** : la dernière ligne, parmi les 20 dernières lignes du texte de l'expéditeur, qui est **son nom**. C'est une ligne de 1 à 6 mots, dont au moins deux mots du nom affiché du `From` (les mots de 3 lettres ou plus ; un seul si le nom n'en a qu'un), sans tenir compte de la casse ni des accents. « Alice MARTIN », « Martin Alice » et « ALICE MARTIN – Notaire » sont des ancres pour `Alice Martin <alice@example.org>`. Une phrase qui nomme l'expéditeur (« Alice Martin vous a partagé un fichier ») a trop de mots.
+2. **Logo** : jusqu'à deux lignes faites d'une seule image, juste au-dessus de l'ancre, font partie du bloc.
+3. **Le bloc** va de l'ancre (ou du logo) à la fin du texte de l'expéditeur. C'est une signature si :
+   - au moins 3 mots sont écrits au-dessus : un mail qui n'est qu'un bloc n'est jamais replié en entier ;
+   - il tient en 20 lignes et 800 caractères au plus, et a au moins deux lignes (le nom seul, sous « Cordialement, », reste visible) ;
+   - aucune de ses lignes n'est une formule de salutation (« Bonjour », « Hello », « Dear »…), ni ne dépasse 120 caractères, ni n'est une phrase : 4 mots ou plus terminés par `:`, `.`, `!` ou `?`, sauf si elle contient un téléphone ou une adresse. C'est ce qui écarte les réactions d'Outlook (« Alice Martin reacted to your message: »), les invitations d'agenda et le texte d'un devis ;
+   - il a **au moins un indice de carte de visite** : un téléphone (lien `tel:` ou numéro reconnu, `phones.rs`), un lien `mailto:`, l'adresse du `From`, un lien vers un réseau social, une image, ou une image servie par un générateur de signatures connu.
+4. **Seulement pour une personne** : le mail d'un robot (`sender_kind`, le choix de l'utilisateur d'abord) n'est jamais concerné. Sur les mêmes mails, la règle trouverait des milliers de blocs chez les robots, souvent leur contenu même. Les mails envoyés à une liste de diffusion ne sont pas exclus : un message de personne y garde sa signature.
+5. **En dernier** : la règle ne s'applique qu'au message dont aucune autre règle n'a trouvé la signature. Le contenant ne compte pas : `div`, paragraphes ou tableau.
+
+**Affichage.** Le bloc devient un segment `signature`, masqué comme les autres (« ··· », `T`). Dans la vue HTML, l'élément où il commence est marqué comme la fin d'un message (`data-nm-tail`, `docs/thread-display.md`, « HTML of the sender »), retrouvé par les premiers mots de l'ancre. Cela suffit puisque le bloc termine, par construction, le texte de l'expéditeur. Comme pour les autres signatures, rien de ce que l'expéditeur a écrit au-dessus n'est caché.
+
+**Avis de confidentialité.** Un long avis sous la signature fait aujourd'hui dépasser les limites. Reconnu comme mention, il n'est plus dans le texte de l'expéditeur, et le bloc qui reste au-dessus est jugé seul. Un avis que les règles des mentions ne reconnaissent pas laisse la signature visible : c'est la limite assumée.
+
+**Mesure** (décembre 2026, sur une vraie boîte, lecture seule) : les 60 000 mails reçus les plus récents, dont 10 876 de personnes.
+
+| | Mails |
+| --- | --- |
+| Ancre trouvée | 4 076 (3 321 hors tableau, 755 dans un tableau) |
+| Bloc retenu par la règle | 2 003 (1 593 hors tableau, 410 dans un tableau), 243 expéditeurs |
+| … déjà replié aujourd'hui (tirage de 550 cas) | 47 % |
+| … replié en plus par la règle | environ 1 050 mails (53 %) |
+| … cachant du contenu à tort | de l'ordre de 1 à 2 % des expéditeurs |
+
+Une première règle, fondée sur le **tableau** en fin de texte sans ancre sur le nom, ne repliait que 161 mails de plus, avec 9 % d'erreurs avant durcissement : réactions d'Outlook, invitations d'agenda, newsletters d'expéditeurs classés à tort comme des personnes. Le tableau n'est donc pas une condition : c'est un indice parmi d'autres, et quatre signatures sur cinq sont faites de `div` et de paragraphes. Les blocs écartés sont surtout de vraies signatures suivies d'un avis de confidentialité (paragraphe précédent), et des signatures qui ne reprennent pas le nom affiché (une société dans le `From`, une personne dans la signature) : la règle ne les voit pas.
+
+**Tests.** Les cas sont réécrits avec des données inventées et gardent ce qui déclenche la règle :
+- repliés : signature d'un premier mail en tableau de générateur (logo, icônes, `tel:`, `mailto:` vers le `From`) ; signature en `div` sous « Cordialement, » ; signature avec logo au-dessus du nom ; signature suivie d'un avis reconnu comme mention ; le même mail en vue texte et en vue HTML ;
+- non repliés : tableau de planning ou de devis en fin de texte ; réaction d'Outlook ; invitation d'agenda ; mail d'un robot ; mail qui n'est qu'une signature ; nom seul sous la formule de politesse ; phrase qui nomme l'expéditeur ; signature déjà trouvée par `-- ` (la règle ne passe pas après).
+
+Fichiers : `clean.rs`, `tests/thread_display.rs`, scénario `signature-identity.uiscript`. La documentation (`docs/thread-display.md`) suit la réalisation.
 
 ### Tags et groupes dans l'en-tête
 
