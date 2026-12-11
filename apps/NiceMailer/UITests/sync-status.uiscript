@@ -1,0 +1,50 @@
+# Synchronization status sheet on an account's Settings page (docs/accounts.md):
+# hidden for archive accounts, offered for active IMAP accounts, displays the
+# connection summary and server folder mapping returned by `sync_status`,
+# refreshes on demand, and closes cleanly.
+
+preferences
+
+# Archive account: no IMAP synchronization worker, so the section is hidden.
+click prefs:account-fixture
+expect prefs_selection = fixture
+expect sync_status_offered = false
+
+# Add an active IMAP account via UIScriptSetupCore (`…@look.test`).
+click prefs:plus
+click prefs:email
+type pierre@look.test
+click prefs:password
+type secret
+click prefs:add
+expect setup_sections = server
+click prefs:add
+expect prefs_accounts ~ look
+
+# Open the new account's page and verify the Synchronization section is offered.
+click prefs:account-look
+expect prefs_selection = look
+expect sync_status_offered = true
+expect sync_status_open = false
+
+# Open the synchronization status sheet.
+click prefs:sync-status
+expect sync_status_open = true
+expect sync_status_account = look
+expect sync_status_state = idle
+expect sync_status_mode = QRESYNC
+expect sync_status_passes = 1
+expect sync_status_folders = inbox=INBOX,todo=Todo,waiting=Waiting,archive=Archives,sent=Sent Items,drafts=Drafts,quarantine=Quarantine,junk=Old Junk
+expect sync_status_error =
+snap sync-status-sheet
+
+# Refresh calls `sync_status` again and updates the report.
+click prefs:sync-status-refresh
+expect sync_status_passes = 2
+
+# Close returns to the account page.
+click prefs:sync-status-close
+expect sync_status_open = false
+snap sync-status-account
+
+preferences close
