@@ -64,7 +64,7 @@ fn nothing_but_the_protocol_is_written_on_the_standard_output() {
     }
     let by_id = |id: Value| lines.iter().find(|l| l["id"] == id).unwrap_or_else(|| panic!("no answer to {id}: {stdout}"));
     assert_eq!(by_id(json!(1))["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(by_id(json!(2))["result"]["tools"].as_array().unwrap().len(), 18);
+    assert_eq!(by_id(json!(2))["result"]["tools"].as_array().unwrap().len(), 24);
     assert_eq!(by_id(json!(3))["result"]["isError"], true);
     assert_eq!(by_id(json!("s"))["error"]["code"], -32601);
     assert_eq!(by_id(json!(4))["result"], json!({}));

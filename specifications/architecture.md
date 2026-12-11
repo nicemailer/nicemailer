@@ -354,14 +354,14 @@ La sécurité du serveur web reste à spécifier. Les points connus sont :
 
 ### Confirmation des envois demandés par un agent
 
-Un mail entrant est un contenu hostile, lu par un LLM qui dispose d'outils. Sans confirmation, une instruction cachée dans un mail suffirait à exfiltrer des données par un envoi. Le noyau applique donc la règle suivante à toute commande `send_message` venant du client MCP :
+Un mail entrant est un contenu hostile, lu par un LLM qui dispose d'outils. Sans confirmation, une instruction cachée dans un mail suffirait à exfiltrer des données par un envoi. Le noyau applique donc la règle suivante à toute commande `send_draft` venant du client MCP (`send_message`, prévu pour le CLI, ne lui est pas ouvert ; `mcp.md`, section 5) :
 
 1. Le message est mis en attente de confirmation. Il n'entre pas dans la file d'envoi.
 2. Le noyau émet l'événement `SendConfirmationRequested`. Le noyau ne lance pas l'app (principe 8) : c'est le proxy MCP qui, recevant la demande de confirmation, ouvre l'app si elle est fermée (`open -g -b eu.nicemailer.NiceMailer`). À son ouverture, l'app récupère les demandes en attente par `list_pending_confirmations`.
 3. L'app affiche le message complet (destinataires, objet, corps, pièces jointes) avec « Envoyer » et « Refuser ».
 4. Seule l'app peut confirmer : la commande `confirm_send` est refusée à tout autre client, MCP compris.
-5. Sans réponse après un délai (paramètre à fixer), la demande expire et vaut refus.
-6. L'agent reçoit le résultat (`sent`, `refused` ou `expired`) en réponse à sa commande.
+5. Sans réponse après `mcp.confirm_timeout_minutes` (60 par défaut), la demande expire et vaut refus.
+6. L'agent reçoit le résultat (`sent`, `refused` ou `expired`) en réponse à sa commande, ou `pending` si l'utilisateur n'a pas décidé à temps, puis le résultat par `send_status` (`mcp.md`, section 6).
 
 **Limite assumée** : un agent qui dispose aussi d'un accès au terminal peut appeler `nicemailer send` et contourner cette confirmation, puisque le CLI a le droit d'envoyer. La confirmation protège le canal MCP, pas l'utilisateur contre un agent auquel il a confié son terminal.
 

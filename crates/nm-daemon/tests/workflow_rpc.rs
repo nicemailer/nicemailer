@@ -202,7 +202,7 @@ fn rename_thread_gives_a_private_title_and_undo_takes_it_back() {
     // An AI agent reads the title but cannot give one.
     let mut agent = Client::connect_as(dir.path(), "mcp");
     let err = agent.call("rename_thread", json!({"thread_id": first, "title": "x"})).unwrap_err();
-    assert_eq!((err["code"].as_i64(), err["data"]["reason"].as_str()), (Some(1007), Some("agent_cannot_file")));
+    assert_eq!((err["code"].as_i64(), err["data"]["reason"].as_str()), (Some(1007), Some("agent_not_allowed")));
 
     // `z`: the subject again.
     c.call("undo", json!({"token": token})).unwrap();

@@ -82,6 +82,23 @@ const RATE_PER_SEC: f64 = 20.0;
 const DESTRUCTIVE_BURST: f64 = 30.0;
 const DESTRUCTIVE_PER_SEC: f64 = 2.0;
 
+/// The filing of an AI agent (`mcp.md`, section 4, "Limites de débit"),
+/// on top of the budgets above, which every source has: conversations
+/// moved to Deleted, Junk or Banned, counted one by one since a batch
+/// moves up to [`AGENT_BATCH`] at once; and the other filing commands.
+/// Constants of the core, not keys of `config.toml`, which an agent that
+/// writes files could raise itself.
+const AGENT_BIN_PER_HOUR: f64 = 200.0;
+const AGENT_FILING_PER_MINUTE: f64 = 60.0;
+/// The send requests of the agents (`mcp.md`, section 4): 10 an hour. The
+/// requests waiting at once (3) are counted in the database
+/// (`send_requests.rs`), so that a restart does not reset them.
+const AGENT_SENDS_PER_HOUR: f64 = 10.0;
+
+/// The most conversations an agent's filing command may name
+/// (`mcp.md`, section 5, "Rangement").
+pub(crate) const AGENT_BATCH: usize = 100;
+
 /// What a connection other than the app's may send outside the methods of
 /// the contract: `ping`, `hello`, `subscribe`, anything before `hello`,
 /// and invalid JSON. They change nothing, but each costs a parse and an
@@ -115,6 +132,11 @@ pub(crate) struct Limits {
     pub destructive: (f64, f64),
     pub session: (f64, f64),
     pub unverified_connections: usize,
+    /// [`AGENT_BIN_PER_HOUR`] and [`AGENT_FILING_PER_MINUTE`].
+    pub agent_bin_per_hour: f64,
+    pub agent_filing_per_minute: f64,
+    /// [`AGENT_SENDS_PER_HOUR`].
+    pub agent_sends_per_hour: f64,
 }
 
 impl Limits {
@@ -123,7 +145,10 @@ impl Limits {
     /// `NICEMAILER_TEST_RATE_BURST` / `_PER_SEC`,
     /// `NICEMAILER_TEST_DESTRUCTIVE_BURST` / `_PER_SEC`,
     /// `NICEMAILER_TEST_SESSION_BURST` / `_PER_SEC`,
-    /// `NICEMAILER_TEST_MAX_CONNECTIONS` (the unverified connections).
+    /// `NICEMAILER_TEST_MAX_CONNECTIONS` (the unverified connections),
+    /// `NICEMAILER_TEST_AGENT_BIN_PER_HOUR`,
+    /// `NICEMAILER_TEST_AGENT_FILING_PER_MINUTE`,
+    /// `NICEMAILER_TEST_AGENT_SENDS_PER_HOUR`.
     pub fn from_env() -> Limits {
         // Rust note: a generic function; `T: FromStr` says it works for any
         // type that can be parsed from text (numbers here).
@@ -143,6 +168,12 @@ impl Limits {
                 var("NICEMAILER_TEST_SESSION_PER_SEC").unwrap_or(SESSION_PER_SEC),
             ),
             unverified_connections: var("NICEMAILER_TEST_MAX_CONNECTIONS").unwrap_or(UNVERIFIED_CONNECTIONS),
+            // `min`: a test may lower a budget, never raise it.
+            agent_bin_per_hour: var("NICEMAILER_TEST_AGENT_BIN_PER_HOUR").unwrap_or(AGENT_BIN_PER_HOUR).min(AGENT_BIN_PER_HOUR),
+            agent_filing_per_minute: var("NICEMAILER_TEST_AGENT_FILING_PER_MINUTE")
+                .unwrap_or(AGENT_FILING_PER_MINUTE)
+                .min(AGENT_FILING_PER_MINUTE),
+            agent_sends_per_hour: var("NICEMAILER_TEST_AGENT_SENDS_PER_HOUR").unwrap_or(AGENT_SENDS_PER_HOUR).min(AGENT_SENDS_PER_HOUR),
         }
     }
 
@@ -229,15 +260,94 @@ impl RateLimit {
 
     /// Whether a request may go at `now`, taking one token if so.
     pub fn allow(&mut self, now: Instant) -> bool {
+        self.take(1.0, now).is_ok()
+    }
+
+    /// Takes `n` tokens at `now`, or none and the wait until `n` are
+    /// there. More than the burst never fits: the wait is then the time
+    /// to refill the whole burst, which a caller bounding its requests
+    /// below the burst never meets.
+    pub fn take(&mut self, n: f64, now: Instant) -> Result<(), Duration> {
         let elapsed = now.saturating_duration_since(self.last);
         self.tokens = (self.tokens + elapsed.as_secs_f64() * self.per_sec).min(self.burst);
         self.last = now;
-        if self.tokens >= 1.0 {
-            self.tokens -= 1.0;
-            true
-        } else {
-            false
+        if self.tokens >= n {
+            self.tokens -= n;
+            return Ok(());
         }
+        let missing = n.min(self.burst) - self.tokens;
+        Err(if self.per_sec > 0.0 { Duration::from_secs_f64(missing / self.per_sec) } else { Duration::MAX })
+    }
+}
+
+/// What an agent's filing command costs (`mcp.md`, section 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FilingCost {
+    /// So many conversations moved to Deleted, Junk or Banned.
+    Bin(usize),
+    /// Any other filing command.
+    Command,
+    /// A send request (`send_draft` from an agent).
+    Send,
+}
+
+impl FilingCost {
+    /// The cost of `m` with its `params`, read before they are checked:
+    /// a request the method refuses later has cost its tokens, as a
+    /// request refused for its rate does. Malformed params count as one
+    /// command; the method then refuses them.
+    pub fn of(m: &str, params: &serde_json::Value) -> FilingCost {
+        let to_bin = |p: &serde_json::Value| matches!(p["target"].as_str(), Some("deleted" | "junk" | "banned"));
+        match m {
+            method::MOVE_THREAD if to_bin(params) => FilingCost::Bin(1),
+            method::MOVE_THREADS if to_bin(params) => {
+                FilingCost::Bin(params["threads"].as_array().map_or(1, |t| t.len().max(1)))
+            }
+            _ => FilingCost::Command,
+        }
+    }
+}
+
+/// The filing budgets of the agents, shared by all the connections of the
+/// source `mcp`: two agents (Claude Desktop and Claude Code) share them,
+/// as they share their rights (`mcp.md`, section 13, "Plusieurs agents").
+pub(crate) struct AgentFiling {
+    bin: Mutex<RateLimit>,
+    other: Mutex<RateLimit>,
+    send: Mutex<RateLimit>,
+}
+
+/// An agent's filing refused for its rate: which budget, and how long
+/// until the command would fit.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FilingRefused {
+    /// The budget, in words: `200 conversations moved to Deleted, Junk or
+    /// Banned per hour`.
+    pub limit: String,
+    pub retry_after: Duration,
+}
+
+impl AgentFiling {
+    pub fn new(limits: &Limits) -> AgentFiling {
+        AgentFiling {
+            bin: Mutex::new(RateLimit::new((limits.agent_bin_per_hour, limits.agent_bin_per_hour / 3600.0))),
+            other: Mutex::new(RateLimit::new((limits.agent_filing_per_minute, limits.agent_filing_per_minute / 60.0))),
+            send: Mutex::new(RateLimit::new((limits.agent_sends_per_hour, limits.agent_sends_per_hour / 3600.0))),
+        }
+    }
+
+    /// Takes the cost of a command at `now`, or refuses it.
+    pub fn take(&self, cost: FilingCost, now: Instant) -> Result<(), FilingRefused> {
+        let (bucket, n, limit) = match cost {
+            FilingCost::Bin(n) => (&self.bin, n, "conversations moved to Deleted, Junk or Banned per hour"),
+            FilingCost::Command => (&self.other, 1, "filing commands per minute"),
+            FilingCost::Send => (&self.send, 1, "requests to send per hour"),
+        };
+        let mut bucket = bucket.lock().unwrap();
+        bucket.take(n as f64, now).map_err(|wait| FilingRefused {
+            limit: format!("{} {limit}", bucket.burst as u64),
+            retry_after: wait,
+        })
     }
 }
 
@@ -326,7 +436,50 @@ mod tests {
             destructive: (DESTRUCTIVE_BURST, DESTRUCTIVE_PER_SEC),
             session: (SESSION_BURST, SESSION_PER_SEC),
             unverified_connections: UNVERIFIED_CONNECTIONS,
+            agent_bin_per_hour: AGENT_BIN_PER_HOUR,
+            agent_filing_per_minute: AGENT_FILING_PER_MINUTE,
+            agent_sends_per_hour: AGENT_SENDS_PER_HOUR,
         }
+    }
+
+    /// `mcp.md`, section 4: 200 conversations to the bin an hour, counted
+    /// one by one; 60 other filing commands a minute; each refusal says
+    /// how long to wait.
+    #[test]
+    fn an_agent_files_within_its_budgets() {
+        let filing = AgentFiling::new(&limits());
+        let now = Instant::now();
+        let batch = serde_json::json!({"target": "junk", "threads": vec![serde_json::json!({"thread_id": 1}); 100]});
+        assert_eq!(FilingCost::of(method::MOVE_THREADS, &batch), FilingCost::Bin(100));
+        assert!(filing.take(FilingCost::Bin(100), now).is_ok());
+        assert!(filing.take(FilingCost::Bin(100), now).is_ok());
+        let refused = filing.take(FilingCost::Bin(1), now).unwrap_err();
+        assert_eq!(refused.limit, "200 conversations moved to Deleted, Junk or Banned per hour");
+        // One conversation refills in 18 s at 200 an hour.
+        assert_eq!(refused.retry_after.as_secs(), 18);
+        assert!(filing.take(FilingCost::Bin(1), now + Duration::from_secs(18)).is_ok());
+        // The other commands have their own budget.
+        for _ in 0..60 {
+            assert!(filing.take(FilingCost::Command, now).is_ok());
+        }
+        let refused = filing.take(FilingCost::Command, now).unwrap_err();
+        assert_eq!((refused.limit.as_str(), refused.retry_after.as_secs()), ("60 filing commands per minute", 1));
+        // Archive, Todo, marks and tags are commands.
+        for (m, p) in [
+            (method::MOVE_THREAD, serde_json::json!({"target": "archive"})),
+            (method::MOVE_THREADS, serde_json::json!({"target": "inbox", "threads": []})),
+            (method::SET_THREAD_SEEN, serde_json::json!({"thread_ids": [1, 2]})),
+            (method::UNDO, serde_json::json!({})),
+        ] {
+            assert_eq!(FilingCost::of(m, &p), FilingCost::Command, "{m}");
+        }
+        assert_eq!(FilingCost::of(method::MOVE_THREAD, &serde_json::json!({"target": "deleted"})), FilingCost::Bin(1));
+        // Ten send requests an hour; the eleventh waits six minutes.
+        for _ in 0..10 {
+            assert!(filing.take(FilingCost::Send, now).is_ok());
+        }
+        let refused = filing.take(FilingCost::Send, now).unwrap_err();
+        assert_eq!((refused.limit.as_str(), refused.retry_after.as_secs()), ("10 requests to send per hour", 360));
     }
 
     /// The token bucket lets the burst through, refuses beyond it, and

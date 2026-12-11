@@ -182,7 +182,7 @@ Avec des pièces jointes, `multipart/mixed` dont la première partie est la pré
 - **Copie dans Drafts** (`append_draft`) : construite comme le mail final. Rouvrir ce brouillon (autre Mac) : une partie HTML le rouvre en mode mis en forme, chargée dans l'éditeur ; sinon en texte seul.
 - **Brouillon écrit sur le téléphone** : ils restent en lecture seule (`reponse.md`, section 5). L'éditeur saurait charger leur HTML : les rendre modifiables est une évolution de `brouillons.md`, hors de ce document.
 - **Contrat** : `update_draft` accepte `body_format` (`text` ou `html`) ; `prepare_draft`, `create_draft`, `open_draft` le renvoient. `send_message` accepte `body_format`. Le noyau refuse un `html` de plus de 2 Mo (une limite large, contre un contenu aberrant).
-- **CLI** et **agent MCP** : ils n'ont pas encore de commande d'envoi (`send_message`, `brouillons.md`, section 8) ; elle prendra `body_format`. `update_draft` et `send_draft` l'acceptent déjà par le socket.
+- **CLI** : il n'a pas encore de commande d'envoi (`send_message`, `brouillons.md`, section 8) ; elle prendra `body_format`. L'agent MCP envoie par `send_draft` (`mcp.md`, section 6). `update_draft` et `send_draft` l'acceptent déjà par le socket.
 - `compose_formats` (les listes, et `compose.format`) et `html_to_text` (le texte d'un HTML, et s'il a une mise en forme) sont deux méthodes de lecture du contrat.
 - `config_set_compose_format {format}` (`text` ou `html`) écrit `compose.format` dans `config.toml` et l'applique aussitôt ; il renvoie `compose_formats`. Il refuse un autre format et un `config.toml` refusé tel quel (`config_not_written`).
 - **Migration** : aucune. `body_format` accepte déjà `text` et `html` (`schema.sql`).

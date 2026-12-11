@@ -17,6 +17,8 @@ How to write it:
 ### Added
 
 - **Command palette:** Press `⌘K` while reading a mail or writing a draft to open a unified, hierarchical command palette listing every action on the current mail or draft (grouped by section, with right-aligned keyboard shortcut reminders and cross-level search across sub-menus and AI prompts).
+- **AI agents:** An agent connected by MCP can ask to send a draft it wrote. NiceMailer shows you the mail as it would leave, in a window of its own: the recipients you never wrote to are marked, and each attached file shows the path it came from. Nothing leaves until you click Send (no key decides it, and the window never takes your keyboard), the undo delay still applies, and a request you do not answer expires after an hour. An agent may ask at most 10 times an hour, 3 at once.
+- **AI agents:** Once you allow it in Settings > AI Agents, an agent connected by MCP can file your mail: move conversations (to the bin, Junk or Banned too), mark them read or unread, flag and tag them, and undo its own moves. It never lets a sender into your Inbox, never confirms a sender that may be forged, cannot undo what you did, and is limited to 200 conversations an hour to the bin, Junk or Banned.
 
 ### Changed
 

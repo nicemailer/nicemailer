@@ -259,6 +259,8 @@ Les paramètres sont définis dans les spécifications qui les utilisent. Ce tab
 | `ai.batch_size` | Conversations par appel pour un lot | 20 | `ia.md` |
 | `ai.max_folder_items` | Conversations au plus quand un prompt traite tout le dossier | 500 | `ia.md` |
 | `ai.history_days` | Durée avant la purge du contenu de l'historique | 30 | `ia.md` |
+| `mcp.confirm_timeout_minutes` | Délai avant l'expiration d'une demande d'envoi d'un agent (phase 3) | 60 | `mcp.md` |
+| `mcp.send_wait_seconds` | Attente de la décision dans l'outil `send_draft`, avant de répondre `pending` (phase 3) | 60 | `mcp.md` |
 | `mcp.message_chars` | Texte d'un message dans `get_conversation` (serveur MCP) | 8 000 | `mcp.md` |
 | `mcp.response_chars` | Texte total d'une réponse du serveur MCP | 40 000 | `mcp.md` |
 | `folder_names.<rôle>` | Nom affiché du dossier de ce rôle, ou d'un dossier virtuel (`work`, `all_mail`, `everything`) (1 à 24 caractères, unique) | le nom anglais | ci-dessous, « Noms des dossiers » |

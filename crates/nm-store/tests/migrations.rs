@@ -667,3 +667,46 @@ fn version_27_lets_the_log_hold_drafts_and_keeps_its_lines() {
     assert_eq!(version, SCHEMA_VERSION);
 }
 
+
+/// Version 28 (`mcp.md`, section 17): `draft` made again for the state
+/// `awaiting_confirmation`, its rows, attachments and id counter kept;
+/// `draft_attachment.origin_path`; the table `send_request`.
+#[test]
+fn version_28_lets_a_draft_await_a_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    version_1(&path);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO draft (id, account_id, from_addr, message_id_hdr, created_by, modified_by)
+                  VALUES (4, 1, 'me@example.org', 'd4@example.org', 'mcp', 'mcp');
+             INSERT INTO outgoing_blob (hash, size) VALUES (x'01', 4);
+             INSERT INTO draft_attachment (id, draft_id, hash, filename, mime_type, position)
+                  VALUES (2, 4, x'01', 'b.pdf', 'application/pdf', 0);",
+        )
+        .unwrap();
+    let store = Store::open(&path).unwrap();
+    let conn = store.conn();
+    let int = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(int("SELECT count(*) FROM draft_attachment WHERE draft_id = 4 AND origin_path IS NULL"), 1);
+    conn.execute("UPDATE draft SET state = 'awaiting_confirmation' WHERE id = 4", []).unwrap();
+    assert!(conn.execute("UPDATE draft SET state = 'gone' WHERE id = 4", []).is_err());
+    conn.execute("UPDATE draft_attachment SET origin_path = '/Users/someone/b.pdf' WHERE id = 2", []).unwrap();
+    conn.execute(
+        "INSERT INTO send_request (draft_id, revision, date_expires, created_by) VALUES (4, 1, 100, 'mcp')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(int("SELECT count(*) FROM send_request WHERE state = 'pending'"), 1);
+    // The counter is not set back: a new draft takes an id above 4.
+    conn.execute(
+        "INSERT INTO draft (account_id, from_addr, message_id_hdr, created_by, modified_by) VALUES (1, 'me@example.org', 'd5@example.org', 'app', 'app')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(conn.last_insert_rowid(), 5);
+    // The attachments still follow their draft.
+    conn.execute("DELETE FROM draft WHERE id = 4", []).unwrap();
+    assert_eq!(int("SELECT count(*) FROM draft_attachment"), 0);
+}

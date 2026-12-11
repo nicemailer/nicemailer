@@ -247,7 +247,7 @@ At start, the files are created if missing, then read before the core accepts cl
  "error": {"file": "config.toml", "line": 12, "key": "sync.poll_interval_secs", "message": "must be between 30 and 86400"},
  "warnings": [{"file": "config.toml", "line": 4, "key": "core.turbo", "message": "unknown key, ignored"}],
  "ui": {"title_bar": "shown", "auto_confirm_calls": false, "text_size": 16, "status_bar_text_size": 18, "export_directory": "~/Downloads"},
- "mcp": {"message_chars": 8000, "response_chars": 40000},
+ "mcp": {"message_chars": 8000, "response_chars": 40000, "confirm_timeout_minutes": 60, "send_wait_seconds": 60},
  "unsubscribe": {"in_banned": false},
  "protected": {"mcp": {"allow_filing": false}},
  "folder_names": {"inbox": "Inbox", "todo": "Todo", "waiting": "En attente", "…": "…"},
@@ -311,6 +311,8 @@ They are all in `config.toml`; `nicemailer config defaults` prints them all. Ran
 | `ai.history_days` | 30 | 1 to 3650 | yes: days before the texts of the run history are purged |
 | `mcp.message_chars` | 8000 | 1000 to 100000 | yes: characters of one message when an AI agent reads a conversation ([mcp.md](mcp.md)); read by `nicemailer-mcp` at each call |
 | `mcp.response_chars` | 40000 | 4000 to 200000 | yes: characters of the text of one answer to an AI agent ([mcp.md](mcp.md)) |
+| `mcp.confirm_timeout_minutes` | 60 | 1 to 1440 | yes, for the next requests: minutes a mail an AI agent asks to send waits for the user's decision before it is refused and left in Drafts ([mcp.md](mcp.md), "Sending") |
+| `mcp.send_wait_seconds` | 60 | 0 to 600 | yes: seconds the agent's `send_draft` tool waits for the decision before it answers `pending` (the agent then asks `send_status`) |
 | `unsubscribe.in_banned` | false | | yes, at once: the mails of Banned offer their unsubscribe button, and the core accepts it (`geek-ui.md`, "Unsubscribing"); Junk and Quarantine never do. Unsubscribing from a spammer confirms the address: for those who know the sender is a real list |
 | `oauth.microsoft_client_id` | the id compiled at build time (`NICEMAILER_MICROSOFT_CLIENT_ID`; a zero GUID in a development build without it) | a GUID, non-zero | yes: `oauth_begin` and the token renewals use it; an invalid value refuses the file ([accounts.md](accounts.md), "OAuth2 sign-in") |
 | `folder_names.<role>` | the English name | 1 to 24 characters, unique | yes: the app applies it at once; the name shown for the folder of that role, or for a virtual folder (`work`, `all_mail`, `everything`; see "Folder names") |

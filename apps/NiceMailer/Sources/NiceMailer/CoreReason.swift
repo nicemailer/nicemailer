@@ -30,7 +30,6 @@ enum CoreReason {
         "protocol_version",
         "reserved_to_people",
         "reserved_to_app",
-        "agent_cannot_send",
         "agent_cannot_file",
         "agent_cannot_unsubscribe",
         "agent_cannot_set_password",
@@ -40,6 +39,10 @@ enum CoreReason {
         "draft_by_user",
         "reply_started_by_user",
         "rate_limited",
+        // The budgets of the AI agents (`mcp.md`, section 4): filing, and
+        // the mails waiting for the user's confirmation.
+        "agent_rate_limited",
+        "agent_sends_waiting",
         // Only an AI agent sets a group's colour, or many members at once
         // (`mcp.md`, section 5, "Groupes"): the app does neither yet.
         "group_color_invalid",
@@ -169,6 +172,8 @@ enum CoreReason {
         case "formatted_text_too_big": L("The formatted text is too big")
         case "revision_conflict": L("This draft was changed elsewhere: reload it")
         case "draft_sending": L("This mail is being sent: cancel the sending first")
+        case "draft_awaiting_confirmation": L("An AI agent asked to send this mail: it cannot change until you send or refuse it")
+        case "send_request_closed": L("This request to send was already decided")
         case "send_started": L("Too late to cancel: the mail is leaving, or has left")
         case "draft_copying": L("This draft is being copied to the server: try again in a moment")
         case "body_pending": L("The text of this mail is still downloading: try again in a moment")

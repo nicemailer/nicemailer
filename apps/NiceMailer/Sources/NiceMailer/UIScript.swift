@@ -87,6 +87,10 @@ enum UIScript {
     /// (`CallConfirmation`): in UI script mode no notification is touched
     /// and no call is placed.
     static var confirmedCalls: [String] = []
+    /// The notifications the app would have posted for AI agents' requests
+    /// to send (`SendConfirmation`), by subject: none reaches the user's
+    /// Notification Center in a scenario.
+    static var notifications: [String] = []
     /// What the open panel of ⇧⌘A answers (`files`).
     static var chosenFiles: [URL] = []
     /// The maintenance the core of the scenario plays (`maintenance`), what
@@ -385,7 +389,8 @@ enum UIScript {
     static func record(_ id: String, _ globalFrame: CGRect, revision: Int? = nil, barType: String? = nil) {
         if let revision, revision != ThemeStore.shared.revision { return }
         if let barType, barType != ThemeStore.shared.current.window.barType { return }
-        let w = id.hasPrefix("prefs-") ? preferencesWindow : window
+        let w = id.hasPrefix("prefs-") ? preferencesWindow
+            : id.hasPrefix("confirm-") ? SendConfirmationWindows.shared.first : window
         guard let content = w?.contentView else { return }
         // SwiftUI's global space has its origin at the top-left of the
         // window content; AppKit events use the bottom-left corner.
@@ -554,7 +559,15 @@ private final class Runner {
 
     /// Where keys, clicks and snapshots go: the Preferences while they are
     /// open, else the main window.
-    var window: NSWindow? { UIScript.preferencesWindow ?? UIScript.testWindow }
+    var window: NSWindow? { forcedWindow ?? UIScript.preferencesWindow ?? UIScript.testWindow }
+    /// The window of the click being played, when it is not the current
+    /// one: a confirmation of an agent's sending (`confirm:send`).
+    var forcedWindow: NSWindow?
+    /// The AI agent a scenario plays (`agentsend`): a client `mcp` of the
+    /// scenario's core, as `nicemailer-mcp` is one, and its last request.
+    var agent: CoreClient?
+    var agentRequest: Int?
+    var agentOutcome = ""
 
     func run(path: String) async -> Int {
         try? FileManager.default.createDirectory(at: UIScript.outDir, withIntermediateDirectories: true)
@@ -762,6 +775,39 @@ private final class Runner {
             case "repair": await model.repairClaudeDesktop()
             default: fail(lineNumber, line, "unknown agents action")
             }
+        case "agentsend":
+            // `agentsend N [FILE]`, `agentsend search:WORD [FILE]`: an AI
+            // agent writes a reply to the latest mail of the N-th
+            // conversation of the list, or of the first one a search finds
+            // (with FILE of `UITests/fixtures/files` attached), and asks to
+            // send it, as `nicemailer-mcp` would: a client `mcp` of the
+            // scenario's core (a debug build takes the source from `hello`).
+            let words = arg.split(separator: " ", maxSplits: 1).map(String.init)
+            let which = words.first ?? ""
+            var thread: Int?
+            if which.hasPrefix("search:") {
+                let r: SearchResult? = try? await model.core?.call("search", ["query": String(which.dropFirst(7)), "limit": 1])
+                thread = r?.items.first?.threadId
+            } else if let n = Int(which), model.threads.indices.contains(n) {
+                thread = model.threads[n].id
+            }
+            guard let thread else {
+                fail(lineNumber, line, "no such conversation")
+                return
+            }
+            do {
+                agentRequest = try await playAgentSending(thread: thread, file: words.count > 1 ? words[1] : nil)
+            } catch {
+                fail(lineNumber, line, "the agent failed: \(error.localizedDescription)")
+            }
+        case "agentstatus":
+            // What the agent's `send_status` answers for its last request.
+            guard let agent, let agentRequest else {
+                fail(lineNumber, line, "no request of an agent")
+                return
+            }
+            let r: SendRequestOutcome? = try? await agent.call("get_send_request", ["request_id": agentRequest])
+            agentOutcome = r?.outcome ?? "error"
         case "url":
             // `url mailto:…`: a URL given by macOS (`onOpenURL`), as a link
             // clicked in another app when NiceMailer is the default mail
@@ -908,6 +954,10 @@ private final class Runner {
                 point.x = f.maxX - 10
                 point.y = f.maxY - min(f.height / 2, 11)
             }
+            // A button of the confirmation of an agent's sending: in its
+            // own window.
+            forcedWindow = target.hasPrefix("confirm:") ? SendConfirmationWindows.shared.first : nil
+            defer { forcedWindow = nil }
             click(at: point, modifiers: mods, count: 1)
             if command == "dblclick" {
                 try? await Task.sleep(for: .milliseconds(50))
@@ -949,6 +999,11 @@ private final class Runner {
             }
         case "snap":
             snap(arg)
+        case "snapconfirm":
+            // The window of the oldest request to send of an agent.
+            forcedWindow = SendConfirmationWindows.shared.first
+            snap(arg)
+            forcedWindow = nil
         case "snapeditor":
             // The editor's page, which a snapshot of the window cannot see
             // (WebKit draws it in another process): WebKit's own snapshot.
@@ -1292,6 +1347,11 @@ private final class Runner {
         case "folder":
             // A folder of the current view, by name.
             id = "folder-\(parts[1])"
+        case "confirm":
+            // `confirm:send`, `confirm:refuse`: a button of the window of
+            // the oldest request to send of an agent.
+            guard let first = model.sendConfirmations.map(\.id).min() else { return nil }
+            id = "confirm-\(parts[1])-\(first)"
         default:
             id = "\(parts[0])-\(parts[1])"
         }
@@ -1373,6 +1433,39 @@ private final class Runner {
     }
 
     // MARK: Checks
+
+    /// An agent's sending, as `nicemailer-mcp` makes it (`docs/mcp.md`,
+    /// "Sending"): its reply written, a file staged in `incoming.noindex`
+    /// and attached with its origin, then `send_draft`. Returns the id of
+    /// the request.
+    func playAgentSending(thread: Int, file: String?) async throws -> Int {
+        let c: CoreClient
+        if let agent { c = agent } else {
+            c = try CoreClient()
+            let _: HelloResult = try await c.call("hello", ["protocol_version": CoreClient.protocolVersion, "client": "mcp"])
+            agent = c
+        }
+        let t: ThreadView = try await c.call("get_thread", ["thread_id": thread])
+        guard let last = t.messages.last else { throw CocoaError(.featureUnsupported) }
+        let d: CreateDraftResult = try await c.call("create_draft", ["reply_to": last.id, "quote_header": "On a day, someone wrote:"])
+        let body = "Bonjour,\n\nVoici le devis demandé.\n\n" + d.draft.body
+        let u: UpdateDraftResult = try await c.call("update_draft", ["id": d.draft.id, "revision": d.draft.revision, "body": body])
+        var revision = u.revision
+        if let file {
+            let source = URL(fileURLWithPath: UIScript.path ?? "").deletingLastPathComponent()
+                .appendingPathComponent("fixtures/files").appendingPathComponent(file)
+            let incoming = DataDirectory.current.appendingPathComponent("incoming.noindex")
+            try FileManager.default.createDirectory(at: incoming, withIntermediateDirectories: true)
+            let staged = "agent-\(UUID().uuidString)"
+            try FileManager.default.copyItem(at: source, to: incoming.appendingPathComponent(staged))
+            let a: AddDraftAttachmentResult = try await c.call("add_draft_attachment", [
+                "id": d.draft.id, "revision": revision, "staged": staged, "filename": file, "origin": source.path,
+            ])
+            revision = a.revision
+        }
+        let r: AgentSendResult = try await c.call("send_draft", ["id": d.draft.id, "revision": revision, "body": body])
+        return r.requestId
+    }
 
     func expect(_ arg: String, line: String, lineNumber: Int) async {
         let parts = arg.split(separator: " ", maxSplits: 2).map(String.init)
@@ -1772,6 +1865,18 @@ private final class Runner {
             "opened_file": UIScript.openedFile,
             "default_mail_app": UIScript.defaultMailApp,
             "confirmed_calls": UIScript.confirmedCalls.joined(separator: ","),
+            // The confirmations of agents' sendings: the requests waiting,
+            // their windows, the oldest one's strangers and files, the
+            // notifications, what the agent was last told.
+            "confirmations": "\(m.sendConfirmations.count)",
+            "confirmation_windows": "\(SendConfirmationWindows.shared.count)",
+            "confirmation_subject": m.sendConfirmations.first.map { SendConfirmationText.title($0) } ?? "",
+            "confirmation_strangers": m.sendConfirmations.first?.neverWritten.joined(separator: ",") ?? "",
+            "confirmation_to": m.sendConfirmations.first.map { SendConfirmationText.recipients($0).map(\.text).joined(separator: ",") } ?? "",
+            "confirmation_files": m.sendConfirmations.first?.draft.attachments
+                .map { SendConfirmationText.attachment($0).origin ?? "" }.joined(separator: ",") ?? "",
+            "notifications": UIScript.notifications.joined(separator: ","),
+            "agent_outcome": agentOutcome,
             "auto_confirm_calls": "\(m.autoConfirmCalls)",
             "unsubscribe_in_banned": "\(m.unsubscribeInBanned)",
             "mailbox_switched": UIScript.mailboxesSwitched.joined(separator: ","),
@@ -2547,6 +2652,11 @@ private extension CGRect {
 /// keys, only in the key window, and the editor of a reply's text is a web
 /// view (`EditorWebView.swift`). Nothing reaches the user's keyboard: the
 /// app stays inactive, the window off screen and transparent.
+/// `send_draft`'s answer to an agent: its request.
+private struct AgentSendResult: Decodable {
+    let requestId: Int
+}
+
 final class ScriptWindow: NSWindow {
     override var isKeyWindow: Bool { true }
     override var canBecomeKey: Bool { true }

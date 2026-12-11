@@ -44,10 +44,10 @@ use nm_store::drafts::{DraftEdit, Identities, Sender, Sending};
 use crate::{Core, sync, with_reader, with_store};
 
 /// What the core knows of the account of a mail, from `accounts.toml`.
-struct Sendable {
-    identities: Identities,
+pub(crate) struct Sendable {
+    pub(crate) identities: Identities,
     /// A fake account of the UI tests (see the header of this file).
-    fake: bool,
+    pub(crate) fake: bool,
 }
 
 pub fn fake_network() -> bool {
@@ -56,7 +56,7 @@ pub fn fake_network() -> bool {
 
 /// The account of `account_id` as `accounts.toml` declares it, if it can
 /// send: an IMAP account of the file, with `[smtp]`, not read-only.
-async fn sendable(core: &Arc<Core>, account_id: i64) -> Result<Sendable, RpcError> {
+pub(crate) async fn sendable(core: &Arc<Core>, account_id: i64) -> Result<Sendable, RpcError> {
     if fake_network() {
         let declared = {
             let engine = core.engine.lock().unwrap();
@@ -225,7 +225,7 @@ fn author(source: Source) -> Result<(), RpcError> {
 ///
 /// Checked before the change, outside its transaction: `created_by` never
 /// changes once the row is written, so there is no window for a race.
-async fn writer(core: &Arc<Core>, source: Source, id: i64) -> Result<(), RpcError> {
+pub(crate) async fn writer(core: &Arc<Core>, source: Source, id: i64) -> Result<(), RpcError> {
     if source != Source::Mcp {
         return human(source);
     }
@@ -491,7 +491,15 @@ fn signature_change(body: &str, format: &str, old: Option<&str>, new: Option<&st
 pub async fn add_attachment(core: &Arc<Core>, p: AddDraftAttachmentParams, source: Source) -> Result<AddDraftAttachmentResult, RpcError> {
     writer(core, source, p.id).await?;
     let (revision, attachment, warning) = with_store(core, move |s| {
-        s.add_draft_attachment(p.id, p.revision, &p.staged, &p.filename, p.mime_type.as_deref(), source)
+        let (revision, mut attachment, warning) =
+            s.add_draft_attachment(p.id, p.revision, &p.staged, &p.filename, p.mime_type.as_deref(), source)?;
+        // Where the file came from, for the confirmation of an agent's
+        // sending (`mcp.md`, section 17): shown, never read.
+        if let Some(origin) = p.origin.as_deref().filter(|o| !o.is_empty()) {
+            s.set_attachment_origin(attachment.id, origin)?;
+            attachment.origin = Some(origin.to_string());
+        }
+        Ok((revision, attachment, warning))
     })
     .await?;
     Ok(AddDraftAttachmentResult { revision, attachment, warning })
@@ -593,7 +601,13 @@ pub const USER_AGENT: &str = concat!("NiceMailer/", env!("CARGO_PKG_VERSION"));
 
 /// `send_draft`: queued, due after `compose.undo_send_seconds`; the
 /// account's sender is woken to sleep until then.
+///
+/// An AI agent's `send_draft` queues nothing: it asks the user
+/// (`send_requests.rs`, `mcp.md`, section 6).
 pub async fn send(core: &Arc<Core>, p: SendDraftParams, source: Source) -> Result<SendDraftResult, RpcError> {
+    if source == Source::Mcp {
+        return crate::send_requests::request(core, p).await;
+    }
     human(source)?;
     let id = p.id;
     // The account that sends, which may not be the draft's own.
@@ -613,12 +627,12 @@ pub async fn send(core: &Arc<Core>, p: SendDraftParams, source: Source) -> Resul
     if s.fake {
         fake_delivery(core.clone(), account, s.identities.own(), send_at);
     }
-    Ok(SendDraftResult { send_at })
+    Ok(SendDraftResult { send_at: Some(send_at), request_id: None })
 }
 
 /// The UI tests: once due, the mails of a fake account are recorded as
 /// accepted by a server that does not exist, and copied to nowhere.
-fn fake_delivery(core: Arc<Core>, account_id: i64, own: Vec<String>, send_at: i64) {
+pub(crate) fn fake_delivery(core: Arc<Core>, account_id: i64, own: Vec<String>, send_at: i64) {
     tokio::spawn(async move {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         tokio::time::sleep(std::time::Duration::from_millis(((send_at - now).max(0) * 1000 + 300) as u64)).await;
