@@ -234,6 +234,79 @@ fn a_hey_reply_hides_its_history_in_text_and_in_html() {
     assert!(t[0].body_html.as_deref().is_none_or(|h| !h.contains("data-nm-tail")));
 }
 
+/// Mail on iOS answering an HTML mail sent to a group: its HTML part
+/// quotes that mail in a `<blockquote type="cite">`, but its text part
+/// copies it under the attribution line without any `>`, the group's `-- `
+/// footer included. The text view showed the whole earlier mail as the
+/// sender's text, and took the footer for their signature.
+const IOS_UNQUOTED: &str = "From a Fri Dec 11 10:12:00 2026
+From: Alice Martin <alice@x.org>
+To: club@x.org
+Subject: Programme de samedi
+Message-ID: <1@x>
+Content-Type: text/plain; charset=utf-8
+
+Bonjour a tous,
+
+Voici le programme de samedi : depart a 9 h devant la mairie, pique-nique au lac.
+
+Alice
+
+--\x20
+Vous recevez ce message car vous etes abonne au groupe Club.
+
+From b Fri Dec 11 10:20:00 2026
+From: Bruno Petit <bruno@x.org>
+To: alice@x.org
+Cc: me@x.org
+Subject: Re: Programme de samedi
+Message-ID: <2@x>
+In-Reply-To: <1@x>
+Content-Type: multipart/alternative; boundary=\"B\"
+
+--B
+Content-Type: text/plain; charset=utf-8
+
+Merci Alice !
+
+Je serai la.
+
+Amities
+Bruno Petit
+06 12 34 56 78
+
+
+
+Le 11 dec. 2026 a 10:12, Alice Martin <alice@x.org> a ecrit :
+
+Bonjour a tous,
+
+Voici le programme de samedi : depart a 9 h devant la mairie, pique-nique au lac.
+
+Alice
+
+--\x20
+Vous recevez ce message car vous etes abonne au groupe Club.
+--B
+Content-Type: text/html; charset=utf-8
+
+<div>Merci Alice !</div><div><br></div><div>Je serai la.</div><div><br></div><div>Amities<br>Bruno Petit<br>06 12 34 56 78</div><div><br><blockquote type=\"cite\"><div>Le 11 dec. 2026 a 10:12, Alice Martin &lt;alice@x.org&gt; a ecrit :</div><div>Bonjour a tous,</div><div>Voici le programme de samedi : depart a 9 h devant la mairie, pique-nique au lac.</div><div>Alice</div>-- <br>Vous recevez ce message car vous etes abonne au groupe Club.</blockquote></div>
+--B--
+";
+
+#[test]
+fn an_unquoted_history_in_the_text_part_is_hidden() {
+    let t = thread_of(IOS_UNQUOTED);
+    assert_eq!(t.len(), 2);
+    assert_eq!(kinds(&t[1]), vec![("text", false), ("quote_tail", true)]);
+    assert_eq!(t[1].segments[0].text, "Merci Alice !\n\nJe serai la.\n\nAmities\nBruno Petit\n06 12 34 56 78");
+    // The history is the first mail of the conversation.
+    assert!(t[1].segments[1].in_thread);
+    // The group's footer belongs to the history, not to Bruno.
+    assert!(t[1].segments[1].text.contains("abonne au groupe Club"));
+    assert!(!t[1].only_quotes);
+}
+
 /// nicemailer://m/58ad3199f83a: Outlook puts the signature (with its
 /// confidentiality notice, one paragraph) where the cursor is, and the
 /// sender typed "Bien à vous," under it, above the history. The signature

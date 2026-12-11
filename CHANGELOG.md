@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+### Fixed
+
+- **Reader:** A reply that copies the earlier mail under its "On … wrote:" line without quoting it, as Mail on iPhone and iPad does, now has that history folded away in the text view, instead of showing it as the sender's text.
+
 ## 0.4.0 — 2026-12-10
 
 NiceMailer now runs on Intel Macs, makes your own themes, keys and signatures from Settings, shares a mailbox's settings between your Macs, and gives AI agents your contact groups to keep. Nothing to do: a built-in theme you had changed becomes a theme of yours, « Clean (perso) », chosen in its place.

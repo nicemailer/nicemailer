@@ -150,14 +150,21 @@ fn ends_with_colon(l: &str) -> bool {
 /// quoted history (`split`), so a sentence of the user's ending with a
 /// colon, which rarely holds an address, is not mistaken for one.
 fn attribution_line(line: &str) -> bool {
+    worded_attribution(line) || {
+        let l = lower(line);
+        ends_with_colon(&l) && l.contains('@') && l.chars().any(|c| c.is_ascii_digit()) && (l.contains('>') || l.contains(')'))
+    }
+}
+
+/// An attribution line in one of the known wordings (`WORDINGS`), without
+/// the bare form of `attribution_line`.
+fn worded_attribution(line: &str) -> bool {
     let l = lower(line);
     if !ends_with_colon(&l) {
         return false;
     }
     let body = l.trim_end_matches([':', '：', ' ']);
-    let worded = WORDINGS.iter().any(|w| l.starts_with(w.start) && (body.ends_with(w.word.trim()) || body.contains(w.word)));
-    let bare = l.contains('@') && l.chars().any(|c| c.is_ascii_digit()) && (l.contains('>') || l.contains(')'));
-    worded || bare
+    WORDINGS.iter().any(|w| l.starts_with(w.start) && (body.ends_with(w.word.trim()) || body.contains(w.word)))
 }
 
 /// Attribution line(s) introducing a quote (`WORDINGS`). Some clients wrap
@@ -362,6 +369,66 @@ fn greeting(line: &str) -> bool {
     })
 }
 
+/// The start of a quoted history written without `>`, above `tail` (the
+/// history found so far, `lines.len()` if none): the first attribution line
+/// (`unquoted_attribution`, one or two lines) that holds an address,
+/// outside a quote and above any forwarded message, with text written above
+/// it, unquoted text under it, and no quoted line between it and `tail`.
+///
+/// - **The address** (`@`) is what makes it safe: "Le 3 nov. 2026 à 10:52,
+///   Alice <a@x.org> a écrit :" is written by a mail app, not by a person,
+///   who would write "Alice wrote:" at most. A wording without an address
+///   stays text.
+/// - **No quoted line before `tail`**: an attribution followed by quotes
+///   and answers is a point-by-point reply, whose answers must stay shown;
+///   the rule only takes an attribution whose text is not quoted at all.
+///
+/// The cost: a sender who pastes an app's attribution line in their own
+/// text, then writes under it, has that text hidden; a click or `T` shows
+/// it. Outlook's header block, also followed by unquoted history, is taken
+/// on the same terms (`header_block`).
+fn unquoted_history(lines: &[&str], tail: usize, first_forward: Option<usize>) -> Option<usize> {
+    let limit = first_forward.map_or(tail, |f| f.min(tail));
+    (0..limit).find(|&i| {
+        if quote_depth(lines[i]).0 > 0 {
+            return false;
+        }
+        let k = unquoted_attribution(lines[i], lines.get(i + 1).copied());
+        if k == 0 || i + k > tail {
+            return false;
+        }
+        let holds_address = lines[i..i + k].iter().any(|l| l.contains('@'));
+        // Something written above: a mail that starts with the attribution
+        // is the earlier mail passed on as it is, and that is its content.
+        let written_above = lines[..i].iter().any(|l| !l.trim().is_empty());
+        // Rust note: `[a..b]` is a slice, a view of part of the vector
+        // without copying it; `iter().all(...)` stops at the first `false`.
+        let below = &lines[i + k..tail];
+        holds_address
+            && written_above
+            && below.iter().all(|l| quote_depth(l).0 == 0)
+            && below.iter().any(|l| !l.trim().is_empty())
+    })
+}
+
+/// `attribution`, stricter for `unquoted_history`, where nothing quoted
+/// confirms the line. Only the known wordings count (`worded_attribution`):
+/// the bare form (an address, a figure and `>` or `)`) also matches
+/// notifications ("Alice (@alice94) replied to you:") and a line that only
+/// happens to hold them (a password with a `>`). And the two-line form
+/// counts only when the second line is not an attribution on its own:
+/// otherwise it takes a line of the sender's written right above the
+/// attribution ("merci" then "Le … a écrit :").
+fn unquoted_attribution(line: &str, next: Option<&str>) -> usize {
+    if worded_attribution(line) {
+        return 1;
+    }
+    match next {
+        Some(n) if attribution(line, next) == 2 && !attribution_line(n) && worded_attribution(&format!("{} {}", line.trim(), n.trim())) => 2,
+        _ => 0,
+    }
+}
+
 /// Cuts the text of a message into segments, in order. See the module
 /// documentation.
 pub fn split(text: &str) -> Vec<Segment> {
@@ -427,6 +494,16 @@ pub fn split(text: &str) -> Vec<Segment> {
         }) {
             tail = i;
         }
+    }
+    // An attribution that holds an address, followed by unquoted text: the
+    // earlier mail copied as it was, without `>`. Mail on iOS writes its
+    // text part this way when the mail it answers was HTML (the HTML part
+    // has the quote, in a `<blockquote type="cite">`). It is the history
+    // from the attribution down, even when quotes or an Outlook header
+    // block come further down (the history of that earlier mail): `tail`
+    // moves up to it.
+    if let Some(i) = unquoted_history(&lines, tail, first_forward) {
+        tail = i;
     }
 
     // 2. Signature, mentions and notices, before the history.
@@ -1012,6 +1089,91 @@ mod tests {
             assert_eq!(s.iter().map(|s| s.kind).collect::<Vec<_>>(), vec![SegmentKind::Text, SegmentKind::QuoteTail], "{line}");
             assert_eq!(s[0].text, "Merci.", "{line}");
         }
+    }
+
+    /// Mail on iOS, answering an HTML mail, writes the history in the text
+    /// part without `>`: the attribution, then the earlier mail as it was,
+    /// its own `-- ` footer included. All of it is the history, and the
+    /// footer is not taken for the sender's signature.
+    #[test]
+    fn an_attribution_followed_by_unquoted_text_starts_the_history() {
+        let text = "Merci Alice !\n\nAmitiés\nBruno Petit\n06 12 34 56 78\n\n\n\
+                    Le 11 déc. 2026 à 10:12, Alice Martin <alice@example.org> a écrit :\n\n\
+                    Bonjour à tous,\n\nVoici le programme de samedi.\n\nAlice\n\n\
+                    -- \nVous recevez ce message car vous êtes abonné au groupe Exemple.\n";
+        let s = split(text);
+        assert_eq!(s.iter().map(|s| s.kind).collect::<Vec<_>>(), vec![SegmentKind::Text, SegmentKind::QuoteTail]);
+        assert_eq!(s[0].text, "Merci Alice !\n\nAmitiés\nBruno Petit\n06 12 34 56 78");
+        assert!(s[1].text.starts_with("Le 11 déc. 2026"));
+        assert!(s[1].text.contains("Vous recevez ce message"));
+        assert_eq!(tail_attribution(&s[1].text).as_deref(), Some("Le 11 déc. 2026 à 10:12, Alice Martin <alice@example.org> a écrit :"));
+    }
+
+    /// The same, wrapped over two lines, in English, and with the earlier
+    /// mail's own quoted history under its unquoted text: the history
+    /// starts at the first attribution, not at the quotes further down.
+    #[test]
+    fn unquoted_history_with_quotes_further_down_starts_at_its_attribution() {
+        let text = "Sounds good.\n\nOn Tue, Nov 3, 2026 at 10:52 AM Alice Martin\n<alice@example.org> wrote:\n\n\
+                    Shall we meet on Thursday?\n\nOn Mon, Nov 2, 2026, Bruno <b@example.org> wrote:\n> Any news?\n";
+        let s = split(text);
+        assert_eq!(s.iter().map(|s| s.kind).collect::<Vec<_>>(), vec![SegmentKind::Text, SegmentKind::QuoteTail]);
+        assert_eq!(s[0].text, "Sounds good.");
+        assert!(s[1].text.starts_with("On Tue, Nov 3"));
+        assert!(s[1].text.contains("Any news?"));
+    }
+
+    /// An attribution above a point-by-point reply is followed by quotes:
+    /// the answers between them stay shown, as before.
+    #[test]
+    fn an_attribution_above_interleaved_answers_is_not_unquoted_history() {
+        let text = "Le 3 nov. 2026 à 10:52, Alice <a@x.org> a écrit :\n> Jeudi ?\nOui, jeudi.\n> Quelle heure ?\n10 h.\n";
+        let s = split(text);
+        assert!(s.iter().any(|s| s.kind == SegmentKind::Text && s.text.contains("Oui, jeudi.")), "{s:?}");
+        assert!(s.iter().any(|s| s.kind == SegmentKind::Text && s.text.contains("10 h.")), "{s:?}");
+    }
+
+    /// A word of the sender's written right above the attribution, with no
+    /// blank line between them, stays the sender's: the two lines are not
+    /// one attribution wrapped in two. Nor is a line that only happens to
+    /// hold a figure and a `>` (a password) above "<x@y.org> wrote:".
+    #[test]
+    fn a_line_right_above_an_unquoted_attribution_stays_text() {
+        let s = split("merci\nLe 6 sept. 2017 à 14:36, Support <support@example.org> a écrit :\n\nBonjour,\nC'est fait.\n");
+        assert_eq!(s.iter().map(|s| s.kind).collect::<Vec<_>>(), vec![SegmentKind::Text, SegmentKind::QuoteTail]);
+        assert_eq!(s[0].text, "merci");
+        let s = split("le mot de passe est : Wz>7B3\n\"example.org\" <noreply@example.org> wrote:\nBonjour,\nUn oubli.\n");
+        assert_eq!(s.iter().map(|s| s.kind).collect::<Vec<_>>(), vec![SegmentKind::Text]);
+    }
+
+    /// A notification whose first line holds an address and a figure is
+    /// not a reply, and a mail that starts with the attribution is the
+    /// earlier mail passed on: in both, the text stays shown.
+    #[test]
+    fn unquoted_text_under_a_notification_or_at_the_start_stays_text() {
+        let s = split("Merci.\n\nAlice Martin (@alice94) replied to you:\n\nBravo !\n");
+        assert_eq!(s.iter().map(|s| s.kind).collect::<Vec<_>>(), vec![SegmentKind::Text]);
+        let s = split("Le 16 oct. 2017 à 16:26, Alice <alice@example.org> a écrit :\n\nBonjour,\nPouvez-vous solder le compte ?\n");
+        assert_eq!(s.iter().map(|s| s.kind).collect::<Vec<_>>(), vec![SegmentKind::Text]);
+    }
+
+    /// Without an address, a line that reads like an attribution may be the
+    /// sender's own words: the text under it stays shown.
+    #[test]
+    fn an_attribution_without_address_over_unquoted_text_stays_text() {
+        let s = split("Pour mémoire :\n\nLe 3 nov., Alice a écrit :\n\nJe viendrai jeudi.\n");
+        assert_eq!(s.iter().map(|s| s.kind).collect::<Vec<_>>(), vec![SegmentKind::Text]);
+    }
+
+    /// A forwarded message keeps its header and text: an attribution inside
+    /// it is part of what is forwarded, never the history.
+    #[test]
+    fn an_attribution_inside_a_forward_is_not_unquoted_history() {
+        let text = "Pour info.\n\n---------- Forwarded message ---------\nFrom: Alice <a@x.org>\nDate: Tue, Nov 3, 2026\n\
+                    Subject: Jeudi\n\nOui.\n\nOn Mon, Nov 2, 2026, Bruno <b@x.org> wrote:\n\nJeudi ?\n";
+        let s = split(text);
+        assert!(s.iter().all(|s| s.kind != SegmentKind::QuoteTail), "{s:?}");
+        assert!(s.iter().any(|s| s.kind == SegmentKind::Forward && s.text.contains("Jeudi ?")), "{s:?}");
     }
 
     /// A sentence of the user's that ends with a colon, above a quote,

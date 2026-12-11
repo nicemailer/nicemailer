@@ -1,0 +1,20 @@
+# Mail on iOS, answering an HTML mail, writes the history in its text part
+# without any `>`: the attribution line, then the earlier mail as it was,
+# the group's `-- ` footer included. The core takes all of it as the
+# quoted history (clean.rs, `unquoted_history`), so the reader shows only
+# what the sender wrote (docs/thread-display.md, "Segments").
+# (fixtures/unquoted-history.mbox: one reply, in plain text.)
+key @
+type fixture
+key ret
+key ;
+key a
+expect selected_subject = Re: Programme de samedi
+expect reader_text ~ Je serai là.
+expect reader_text !~ pique-nique
+expect reader_text !~ abonné au groupe
+snap unquoted-history
+# T shows everything.
+key T
+expect reader_text ~ pique-nique
+expect reader_text ~ abonné au groupe
