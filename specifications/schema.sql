@@ -33,7 +33,7 @@ PRAGMA temp_store = MEMORY;
 -- Une base existante est mise à jour par les migrations du noyau
 -- (crates/nm-store/src/migrations.rs) ; ce fichier crée directement la
 -- dernière version.
-PRAGMA user_version = 28;   -- migrations : comparer à la version attendue au démarrage
+PRAGMA user_version = 29;   -- migrations : comparer à la version attendue au démarrage
 
 -- ------------------------------------------------------------
 -- Comptes : état seulement. Les paramètres (adresse, serveurs, identifiants,
@@ -810,7 +810,8 @@ CREATE TABLE draft_attachment (
 CREATE INDEX idx_draft_attachment_draft ON draft_attachment (draft_id, position);
 
 -- Demandes d'envoi d'un agent IA (source mcp), en attente de la décision
--- de l'utilisateur dans l'app (mcp.md, sections 6 et 17 ; version 28).
+-- de l'utilisateur dans l'app (mcp.md, sections 6 et 17 ; version 28,
+-- refaite en version 29 avec action_id, delivered et cancelled).
 -- Pas de clé étrangère vers draft : la ligne survit au brouillon envoyé,
 -- pour que l'agent connaisse l'issue (get_send_request).
 -- state : pending (en attente), accepted (envoi mis en file), delivered
