@@ -7,8 +7,8 @@ import { MailEditor } from '../src/mailEditor'
 
 /** Presses a key in the text, as ProseMirror's keymaps read it. `mod`:
  * the command key (Ctrl in jsdom, whose platform is not a Mac). */
-function press(editor: MailEditor, key: string, opts: { shift?: boolean; mod?: boolean } = {}): void {
-  const event = new KeyboardEvent('keydown', { key, shiftKey: !!opts.shift, ctrlKey: !!opts.mod, bubbles: true, cancelable: true })
+function press(editor: MailEditor, key: string, opts: { shift?: boolean; mod?: boolean; alt?: boolean } = {}): void {
+  const event = new KeyboardEvent('keydown', { key, shiftKey: !!opts.shift, ctrlKey: !!opts.mod, altKey: !!opts.alt, bubbles: true, cancelable: true })
   editor.current!.view.dom.dispatchEvent(event)
 }
 
@@ -171,10 +171,10 @@ describe('the keys', () => {
     expect(list.content()).toBe('<ul><li><p>one</p></li></ul>')
   })
 
-  it('⌘K opens the link dialog, which Escape belongs to while it is open', async () => {
+  it('⌥⌘K opens the link dialog, which Escape belongs to while it is open', async () => {
     const { host, editor } = open('html', '<p>see doc</p>')
     editor.current!.commands.setTextSelection({ from: 5, to: 8 })
-    press(editor, 'k', { mod: true })
+    press(editor, 'k', { mod: true, alt: true })
     await settle()
     expect(host.last('state')).toMatchObject({ modal: true })
     const url = document.querySelector<HTMLInputElement>('.nm-link-url')!
@@ -188,7 +188,7 @@ describe('the keys', () => {
   it('the link dialog refuses another scheme', async () => {
     const { editor } = open('html', '<p>doc</p>')
     editor.current!.commands.setTextSelection({ from: 1, to: 4 })
-    press(editor, 'k', { mod: true })
+    press(editor, 'k', { mod: true, alt: true })
     const url = document.querySelector<HTMLInputElement>('.nm-link-url')!
     url.value = 'javascript:alert(1)'
     url.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))

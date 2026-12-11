@@ -129,6 +129,9 @@ final class InterfaceController {
         /// `v` `t`: the themes, Return applies the one chosen, as the
         /// Appearance tab of the Preferences does (`themes.md`, section 9).
         case themes
+        /// `⌘K`: unified hierarchical command palette for the current mail
+        /// or draft (`CommandPalette.swift`).
+        case commands
     }
 
     /// What currently receives the keys, besides the normal mode.
@@ -189,6 +192,14 @@ final class InterfaceController {
         var disabled = false
         /// Starts a new block: the menu leaves a gap above the row.
         var gapBefore = false
+        /// Optional section header drawn above this row in grouped pickers
+        /// (`⌘K` command palette when the query is empty).
+        var section: String? = nil
+        /// Right-aligned keyboard shortcut reminder (e.g. `"r"`, `"⌘↩"`).
+        var shortcut: String? = nil
+        /// Whether choosing this row enters a sub-level or dedicated picker
+        /// (shows a subtle `›` chevron on the right).
+        var hasSubmenu = false
         /// Shown at the right end of the row (a folder's unread count).
         var detail: String? = nil
         /// How the detail is shown: a count stands out, an information
@@ -749,7 +760,7 @@ final class InterfaceController {
     }
 
     /// The message `ctrl-c` and `ctrl-C` act on (`ThreadDisplay.senderMessage`).
-    private var senderMessage: MessageView? {
+    var senderMessage: MessageView? {
         model.openThread.flatMap { ThreadDisplay.senderMessage($0, readerState) }
     }
 
@@ -1123,6 +1134,8 @@ final class InterfaceController {
             model.changeTextSize(.reset)
         case .appReload:
             Task { await model.reloadAll() }
+        case .pickerCommands:
+            openCommandPalette()
         // normal
         case .menuGoto:
             overlay = .menu(.goto)
@@ -1946,7 +1959,7 @@ final class InterfaceController {
 
     // MARK: - Pickers
 
-    private func openPicker(_ kind: PickerKind) {
+    func openPicker(_ kind: PickerKind) {
         // With a single account there is nothing to choose: `@` and a click
         // on the title of the folder column do nothing (`hasSeveralAccounts`).
         if kind == .accounts, !hasSeveralAccounts { return }
@@ -1987,7 +2000,7 @@ final class InterfaceController {
                     }
                 }
             }
-        case .accounts, .attributes, .ai, .rename, .retitle:
+        case .accounts, .attributes, .ai, .rename, .retitle, .commands:
             break
         case .attributeValue, .search:
             valueSuggestions = []
@@ -2177,6 +2190,7 @@ final class InterfaceController {
         case .attributeValue: L("a name, an address or @domain; -value to exclude")
         case .search: L("words: subject, sender, recipients or body")
         case .ai: L("type to filter, or a prompt's letters · %@ runs the first row", ok)
+        case .commands: commandPaletteHint()
         case .rename: L("the new name · %@ renames · esc cancels", ok)
         case .retitle: L("a title for your lists, never sent · empty: the subject again · %@ · esc cancels", ok)
         default: nil
@@ -2319,14 +2333,16 @@ final class InterfaceController {
             return retitleEntries(id, subject: subject, title: title)
         case .themes:
             all = themeEntries
+        case .commands:
+            all = commandPaletteEntries()
         }
         // Best matches first, so that Return takes the row the user meant
         // (`PickerMatch`); the "+ typed text" row always stays. Once
         // something is typed, the rows are ranked, no longer in their
-        // pairs: no line between them.
+        // pairs or sections: no line or heading between them.
         let ranked = PickerMatch.filter(all, query: pickerQuery, label: \.label,
                                         keywords: \.keywords, pinned: { $0.key == "+" })
-        return pickerQuery.isEmpty ? ranked : ranked.map { var e = $0; e.gapBefore = false; return e }
+        return pickerQuery.isEmpty ? ranked : ranked.map { var e = $0; e.gapBefore = false; e.section = nil; return e }
     }
 
     /// The rows of the picker of the themes (`v` `t`): the one in effect
@@ -2802,6 +2818,10 @@ final class InterfaceController {
             break
         }
         if event.keyCode == KeyCode.escape {
+            // In the command palette, Escape steps back one level before closing.
+            if kind == .commands, popCommandLevel() {
+                return
+            }
             // The languages of "Translate…": back to the list of prompts.
             if kind == .ai, aiVariantsOf != nil {
                 aiVariantsOf = nil
@@ -3004,7 +3024,7 @@ final class InterfaceController {
     /// files copied in the Finder are attached, not pasted as their names;
     /// otherwise the text alone at the style of the cursor, or, for ⌘V,
     /// the editor's own paste (`false`: the key goes to it).
-    private func pasteInBody(plain: Bool) -> Bool {
+    func pasteInBody(plain: Bool) -> Bool {
         let files = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
         if !files.isEmpty {
             Task { await model.attach(files) }
@@ -3664,6 +3684,11 @@ final class InterfaceController {
     /// chosen ("Translate…": the languages); `nil` for the list of prompts.
     var aiVariantsOf: AIPromptView?
 
+    /// Navigation stack of the unified command palette (`⌘K`, `CommandPalette.swift`).
+    var commandPalettePath: [CommandPaletteLevel] = [.root]
+    /// Counter to ignore stale async AI prompt responses after closing/reopening `⌘K`.
+    @ObservationIgnored var commandPaletteRequest = 0
+
     /// "Translate…" chosen: the palette shows its languages instead, the
     /// first highlighted, the text typed cleared. The palette was closed by
     /// the choice (`pickerChoose`, a click): it opens again.
@@ -3682,7 +3707,7 @@ final class InterfaceController {
     /// read, each with its mail: the rows of the prompts of an attachment.
     var aiAttachments: [(message: Int, file: AttachmentView)] = []
 
-    private func chooseAttachmentAI(_ p: AIPromptView, _ file: AttachmentView, message: Int) {
+    func chooseAttachmentAI(_ p: AIPromptView, _ file: AttachmentView, message: Int) {
         guard p.available else {
             model.flash = L("Not available yet: %@", p.label)
             return
@@ -3691,7 +3716,7 @@ final class InterfaceController {
         Task { await model.startMailAI(p, variant: nil, thread: thread, message: message, attachment: file) }
     }
 
-    private func chooseAI(_ p: AIPromptView, variant: AIVariantView?) {
+    func chooseAI(_ p: AIPromptView, variant: AIVariantView?) {
         guard p.available else {
             model.flash = L("Not available yet: %@", p.label)
             return

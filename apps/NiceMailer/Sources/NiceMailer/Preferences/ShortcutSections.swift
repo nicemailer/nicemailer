@@ -131,7 +131,7 @@ enum ShortcutSections {
         ("read", { L("Read") }, ["mail.open", "reader.open_or_page_down", "reader.page_down", "reader.page_up", "reader.toggle_all",
                                  "reader.skip_quoted", "view.toggle_html", "view.toggle_remote_images", "picker.links", "sender.card", "sender.copy"]),
         ("select", { L("Select") }, ["list.mark_down", "list.mark_up", "list.mark_all"]),
-        ("act", { L("Act on mails") }, ["mail.archive", "mail.delete", "mail.toggle_seen", "mail.mark_seen", "mail.toggle_flag",
+        ("act", { L("Act on mails") }, ["picker.commands", "mail.archive", "mail.delete", "mail.toggle_seen", "mail.mark_seen", "mail.toggle_flag",
                                         "picker.tag", "picker.group", "mail.rename", "undo.last", "mail.unsubscribe"]),
         ("write", { L("Write") }, ["compose.reply_all", "compose.reply_sender", "compose.forward", "compose.new"]),
         ("find", { L("Find and go") }, ["picker.search", "sender.mails"]),

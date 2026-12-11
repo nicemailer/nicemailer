@@ -1557,6 +1557,25 @@ private final class Runner {
             }(),
             // Every row of the open picker, in order, " | " between them.
             "picker_rows": pickerRows.joined(separator: " | "),
+            // Section titles of the open picker (command palette), " | " between them.
+            "picker_sections": {
+                if case .picker(let k) = c.overlay {
+                    return c.pickerEntries(k).compactMap(\.section).joined(separator: " | ")
+                }
+                return ""
+            }(),
+            // Title of the command palette breadcrumb ("Actions", "Actions › Save"…).
+            "picker_title": {
+                if case .picker(.commands) = c.overlay {
+                    return CommandPalette.title(for: c.commandPaletteLevel)
+                }
+                return ""
+            }(),
+            // Right-aligned shortcut reminder of the first row of the command palette.
+            "picker_first_shortcut": {
+                if case .picker(let k) = c.overlay { return c.pickerEntries(k).first?.shortcut ?? "" }
+                return ""
+            }(),
             // Detail of the first row ("dd mm yy" for six digits read two
             // ways, "domain"…).
             "picker_first_detail": {

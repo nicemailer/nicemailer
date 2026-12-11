@@ -545,7 +545,7 @@ struct ComposeControllerTests {
                              characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!
         }
         let left: [(String, UInt16, NSEvent.ModifierFlags)] = [
-            ("b", 11, .command), ("i", 34, .command), ("u", 32, .command), ("k", 40, .command), ("z", 6, .command),
+            ("b", 11, .command), ("i", 34, .command), ("u", 32, .command), ("k", 40, [.command, .option]), ("z", 6, .command),
             ("Z", 6, [.command, .shift]), ("a", 0, .command), ("c", 8, .command), ("x", 7, .command), ("v", 9, .command),
             ("\u{7f}", KeyCode.delete, .command), ("\u{7f}", KeyCode.delete, .option), ("\u{F702}", KeyCode.left, [.function, .option]),
             ("\u{F700}", KeyCode.up, [.function, .shift, .option]), ("\t", KeyCode.tab, []), ("\u{19}", KeyCode.tab, .shift),

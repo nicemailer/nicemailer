@@ -14,6 +14,14 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **Command palette:** Press `⌘K` while reading a mail or writing a draft to open a unified, hierarchical command palette listing every action on the current mail or draft (grouped by section, with right-aligned keyboard shortcut reminders and cross-level search across sub-menus and AI prompts).
+
+### Changed
+
+- **Writing:** Inserting or editing a link in formatted mode now uses `⌥⌘K` so `⌘K` opens the command palette everywhere.
+
 ## 0.4.0 — 2026-12-10
 
 NiceMailer now runs on Intel Macs, makes your own themes, keys and signatures from Settings, shares a mailbox's settings between your Macs, and gives AI agents your contact groups to keep. Nothing to do: a built-in theme you had changed becomes a theme of yours, « Clean (perso) », chosen in its place.

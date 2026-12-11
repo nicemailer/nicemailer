@@ -1,4 +1,4 @@
-// The link dialog (`⌘K`, `specifications/edition.md`, section 6): the
+// The link dialog (`⌥⌘K`, `specifications/edition.md`, section 6): the
 // address, and the text when nothing is selected. A scheme other than
 // http, https or mailto is refused; an address written without one gets
 // `https://` (`mailto:` when it is an email address).

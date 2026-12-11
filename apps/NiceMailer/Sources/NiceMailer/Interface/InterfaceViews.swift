@@ -4099,6 +4099,9 @@ struct PickerPopup: View {
         // The AI palette as wide as the search: its result takes its place,
         // and a text rewritten reads better on long lines.
         case .attributeValue, .search, .ai: wanted = 680 * scale
+        // The unified command palette (`⌘K`): room for section labels,
+        // cross-level search breadcrumbs and right-aligned shortcuts.
+        case .commands: wanted = 620 * scale
         default: wanted = 520 * scale
         }
         return min(wanted, available)
@@ -4119,6 +4122,7 @@ struct PickerPopup: View {
             (headerHeight + 1 + CGFloat(InterfaceController.attributeRowCount + (filesScreen ? InterfaceController.filesAttributeRowCount : 0)) * rowHeight
                 + CGFloat(InterfaceController.attributeGapCount + (filesScreen ? InterfaceController.filesAttributeGapCount : 0)) * gapHeight + 4) * scale
         case .attributeValue, .search, .links: 440 * scale
+        case .commands: 460 * scale
         default: 320 * scale
         }
     }
@@ -4131,11 +4135,17 @@ struct PickerPopup: View {
     static var headerTextSize: CGFloat { Look.roundedPanels ? 15 : 12 }
     /// Text size of the rows under it: bigger too, a step under the line.
     static var rowTextSize: CGFloat { Look.roundedPanels ? 14 : 12 }
+    /// Text size of a section title in the command palette (`⌘K`).
+    static var sectionTextSize: CGFloat { Look.roundedPanels ? 10.5 : 10 }
+    /// Text size of a right-aligned shortcut reminder in the command palette.
+    static var shortcutTextSize: CGFloat { Look.roundedPanels ? 11 : 10 }
     /// 20, or the theme's (`layout.menu_row_height`).
     static var rowHeight: CGFloat { Look.menuRowHeight ?? 20 }
     /// The line between two groups of rows (`Entry.gapBefore`: the pairs
     /// of the attribute selector), with its space above and below.
     static let gapHeight: CGFloat = 7
+    /// Approximate vertical height of a section header in the command palette.
+    static let sectionHeight: CGFloat = 24
 
     /// `height`, kept inside a window `available` points tall, with a
     /// margin above and below: in a short window, the rows scroll.
@@ -4169,9 +4179,27 @@ struct PickerPopup: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(entries.enumerated()), id: \.offset) { i, e in
-                            // A thin line, discreet, between two groups of
-                            // rows: the pairs of the attribute selector.
-                            if e.gapBefore {
+                            // Section heading in the unified command palette (`⌘K`):
+                            // a subtle divider between blocks (except the first) and a
+                            // discreet uppercase title so every group stands out at a glance.
+                            if let section = e.section {
+                                if i > 0 {
+                                    Palette.separator.opacity(0.45).frame(height: 1)
+                                        .padding(.horizontal, 8 + Look.popupExtra)
+                                        .padding(.top, scaled(6))
+                                }
+                                Text(section)
+                                    .font(.interface(Self.sectionTextSize, weight: .semibold))
+                                    .foregroundStyle(Palette.muted)
+                                    .textCase(.uppercase)
+                                    .tracking(0.4)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 8 + Look.popupExtra)
+                                    .padding(.top, i == 0 ? scaled(6) : scaled(5))
+                                    .padding(.bottom, scaled(2))
+                            } else if e.gapBefore {
+                                // A thin line, discreet, between two groups of
+                                // rows: the pairs of the attribute selector.
                                 Palette.separator.opacity(0.6).frame(height: 1)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, scaled((Self.gapHeight - 1) / 2))
@@ -4180,8 +4208,10 @@ struct PickerPopup: View {
                             // (regular): its texts white (`Look.ink`).
                             let on = i == current
                             HStack(spacing: 8) {
-                                Text(e.key).foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                                    .frame(width: scaled(22), alignment: .leading)
+                                if kind != .commands {
+                                    Text(e.key).foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
+                                        .frame(width: scaled(22), alignment: .leading)
+                                }
                                 if let icon = e.icon {
                                     Image(systemName: icon).foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
                                         .frame(width: scaled(16))
@@ -4200,8 +4230,10 @@ struct PickerPopup: View {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 } else {
                                     Text(e.label).lineLimit(1).truncationMode(.middle)
-                                        .foregroundStyle(Look.ink(Palette.text, selected: on))
-                                    Spacer()
+                                        .foregroundStyle(e.disabled
+                                            ? Look.ink(Palette.muted, selected: on, faint: true)
+                                            : Look.ink(Palette.text, selected: on))
+                                    Spacer(minLength: 8)
                                     // At the right end of the row: an unread count
                                     // stands out, an information stays muted.
                                     if let detail = e.detail {
@@ -4209,6 +4241,36 @@ struct PickerPopup: View {
                                             .foregroundStyle(e.detailStyle == .count
                                                 ? Look.ink(Palette.unread, selected: on)
                                                 : Look.ink(Palette.muted, selected: on, faint: true))
+                                    }
+                                    if kind == .commands {
+                                        if let shortcut = e.shortcut, !shortcut.isEmpty {
+                                            Text(shortcut)
+                                                .font(.interface(Self.shortcutTextSize))
+                                                .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
+                                                .lineLimit(1)
+                                                .padding(.horizontal, scaled(5))
+                                                .padding(.vertical, scaled(1))
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: Look.roundedPanels ? 4 : 0)
+                                                        .fill(on ? Color.white.opacity(Look.strongSelection ? 0.16 : 0.08) : Palette.text.opacity(0.06))
+                                                )
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: Look.roundedPanels ? 4 : 0)
+                                                        .stroke(on ? Color.white.opacity(Look.strongSelection ? 0.28 : 0.12) : Palette.separator.opacity(0.7), lineWidth: 1)
+                                                )
+                                        }
+                                        // Fixed trailing slot so shortcuts align on one vertical
+                                        // edge whether or not a row opens a sub-level.
+                                        Group {
+                                            if e.hasSubmenu {
+                                                Image(systemName: "chevron.right")
+                                                    .font(.system(size: scaled(9), weight: .semibold))
+                                                    .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
+                                            } else {
+                                                Color.clear
+                                            }
+                                        }
+                                        .frame(width: scaled(10), alignment: .trailing)
                                     }
                                 }
                             }
@@ -4250,8 +4312,10 @@ struct PickerPopup: View {
 
     /// Rows that fit below the input line without scrolling (UI scripts).
     private var visibleRows: Int {
-        let gaps = CGFloat(controller.pickerEntries(kind).filter(\.gapBefore).count) * scaled(Self.gapHeight)
-        return Int((panelHeight - scaled(Self.headerHeight) - 1 - gaps) / scaled(Self.rowHeight))
+        let rows = controller.pickerEntries(kind)
+        let gaps = CGFloat(rows.filter { $0.gapBefore && $0.section == nil }.count) * scaled(Self.gapHeight)
+        let sections = CGFloat(rows.filter { $0.section != nil }.count) * scaled(Self.sectionHeight)
+        return Int((panelHeight - scaled(Self.headerHeight) - 1 - gaps - sections) / scaled(Self.rowHeight))
     }
 
     /// Rows in two halves, text and address (the links of `l`).
@@ -4277,6 +4341,7 @@ struct PickerPopup: View {
         case .retitle(let id, _, _):
             controller.retitleSeenElsewhere(id) ? L("Private title, seen by the others who share this mailbox") : L("Private title")
         case .themes: L("Theme")
+        case .commands: CommandPalette.title(for: controller.commandPaletteLevel)
         }
     }
 
@@ -4288,6 +4353,7 @@ struct PickerPopup: View {
         case .attributes: L("No attribute")
         case .ai: L("No AI prompt matches")
         case .themes: L("No theme")
+        case .commands: L("No command matches")
         case .rename: controller.pickerQuery.trimmingCharacters(in: .whitespaces).isEmpty ? L("Type a name") : ""
         // Nothing to do: the text typed is the title in effect.
         case .retitle: L("Type a title")

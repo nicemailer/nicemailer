@@ -408,7 +408,7 @@ final class EditorBridge: NSObject, MailTextEditor, WKScriptMessageHandler, WKNa
             "toolbar.bold": L("Bold (⌘B)"), "toolbar.italic": L("Italic (⌘I)"), "toolbar.underline": L("Underline (⌘U)"),
             "toolbar.h1": L("Heading 1 (⌥⌘1)"), "toolbar.h2": L("Heading 2 (⌥⌘2)"), "toolbar.h3": L("Heading 3 (⌥⌘3)"),
             "toolbar.bulletList": L("Bulleted list (⇧⌘8)"), "toolbar.orderedList": L("Numbered list (⇧⌘7)"),
-            "toolbar.blockquote": L("Quotation (⇧⌘B)"), "toolbar.link": L("Link (⌘K)"),
+            "toolbar.blockquote": L("Quotation (⇧⌘B)"), "toolbar.link": L("Link (⌥⌘K)"),
             "link.url": L("Address of the link"), "link.text": L("Text of the link"),
             "link.invalid": L("Not a link: http, https or mailto only"),
         ]
