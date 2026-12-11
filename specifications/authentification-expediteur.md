@@ -37,9 +37,11 @@ Le serveur de réception vérifie SPF, DKIM et DMARC et écrit son verdict dans 
 **Choix de l'en-tête de confiance.** Un expéditeur malveillant peut inclure lui-même un faux `Authentication-Results: dmarc=pass`. Le noyau ne retient donc que :
 
 1. les en-têtes dont l'identifiant de serveur (`authserv-id`) est égal à l'`authserv_id` du compte : la clé `authserv_id` du compte dans `accounts.toml` si elle est présente, sinon `account.authserv_id` détecté ;
-2. parmi eux, le premier en partant du haut du message, c'est-à-dire le dernier ajouté.
+2. parmi eux, le premier en partant du haut du message, c'est-à-dire le dernier ajouté, **avec ceux du même identifiant qui le suivent directement**, sans autre en-tête entre eux (décembre 2026). Leurs méthodes sont lues ensemble.
 
 Un serveur conforme supprime à la réception les en-têtes qui portent déjà son identifiant (RFC 8601, section 5). Le premier en-tête retenu est donc le sien.
+
+Un serveur peut découper son verdict en plusieurs en-têtes écrits d'un coup : Infomaniak écrit `dmarc=none` dans l'un, `dkim=pass` dans le suivant. Lu seul, le premier ne disait rien de la signature, et un mail signé par son domaine sans enregistrement DMARC recevait `none`. Les en-têtes qui se suivent forment une *suite* (`ParsedMessage::auth_results`) ; seule la première suite qui contient l'identifiant du compte est lue. Un en-tête écrit par l'expéditeur se trouve sous les `Received` que les serveurs de réception ajoutent au-dessus du mail : il ne rejoint jamais la suite du serveur. Un en-tête du même identifiant plus bas (le SPF d'Infomaniak, écrit parmi les en-têtes anti-spam) n'est pas lu, comme avant. Le verdict des mails déjà reçus n'est pas recalculé (section 2).
 
 Si le compte n'a pas d'`authserv_id` (ni dans `accounts.toml`, ni détecté), aucun en-tête n'est retenu et le verdict est `unknown`.
 

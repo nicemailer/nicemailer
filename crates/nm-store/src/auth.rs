@@ -18,6 +18,17 @@
 //! removes the incoming headers that carry its own id (RFC 8601, section
 //! 5), so the first one with its id is its own.
 //!
+//! A server may split its verdict into several headers written at once:
+//! Infomaniak writes `dmarc=none` in one, `dkim=pass` in the next. Read
+//! alone, the first said nothing of the signature, and a mail signed by its
+//! domain was `none`. So the first header with the account's id is read
+//! with the headers of that id that follow it directly, with no other
+//! header between them (a *run*, `ParsedMessage::auth_results`). A header
+//! the sender wrote is below the `Received` lines the receiving servers add
+//! above the mail, so it never joins the server's run; a header of the
+//! account's id further down (Infomaniak's SPF, written among the spam
+//! headers) is not read, as before.
+//!
 //! # From results to a verdict
 //!
 //! 1. `dmarc=pass` → `pass`; `dmarc=fail` → `fail`;
@@ -295,19 +306,20 @@ pub fn parse_header(value: &str) -> Option<AuthHeader> {
 }
 
 /// The `authserv-id` of the first header (the top one, added last), for
-/// the detection of the account's id.
-pub fn first_authserv_id(headers: &[String]) -> Option<String> {
-    headers.first().and_then(|h| parse_header(h)).map(|h| h.authserv_id)
+/// the detection of the account's id. `runs`: as `verdict`'s.
+pub fn first_authserv_id(runs: &[Vec<String>]) -> Option<String> {
+    runs.first().and_then(|r| r.first()).and_then(|h| parse_header(h)).map(|h| h.authserv_id)
 }
 
 /// The verdict of a mail, and its source (`server`, or `None` without any
 /// trusted header).
 ///
-/// `headers`: the values of its `Authentication-Results` headers, top first;
+/// `runs`: the values of its `Authentication-Results` headers, top first,
+/// by runs of headers that follow each other (module documentation);
 /// `authserv_id`: the account's (the file's, else the detected one); `from`:
 /// the address of `From`, and `from_count` how many `From` holds. A mail
 /// without `From`, or with several, is `unknown`: no address rule can apply.
-pub fn verdict(headers: &[String], authserv_id: Option<&str>, from: Option<&str>, from_count: usize) -> (AuthResult, Option<&'static str>) {
+pub fn verdict(runs: &[Vec<String>], authserv_id: Option<&str>, from: Option<&str>, from_count: usize) -> (AuthResult, Option<&'static str>) {
     let (Some(id), Some(from)) = (authserv_id, from) else { return (AuthResult::Unknown, None) };
     if from_count != 1 {
         return (AuthResult::Unknown, None);
@@ -316,9 +328,15 @@ pub fn verdict(headers: &[String], authserv_id: Option<&str>, from: Option<&str>
         return (AuthResult::Unknown, None);
     };
     let id = id.to_ascii_lowercase();
-    let Some(h) = headers.iter().filter_map(|v| parse_header(v)).find(|h| h.authserv_id == id) else {
+    // The first run that holds a header of the account's id, and in it
+    // every header of that id: what the server wrote at once.
+    let ours = |run: &Vec<String>| -> Vec<AuthHeader> { run.iter().filter_map(|v| parse_header(v)).filter(|h| h.authserv_id == id).collect() };
+    let Some(headers) = runs.iter().map(ours).find(|hs| !hs.is_empty()) else {
         return (AuthResult::Unknown, None);
     };
+    // Rust note: `into_iter().flat_map(...)` takes the headers by value and
+    // chains their results into one list, without copying them.
+    let h = AuthHeader { authserv_id: id.clone(), results: headers.into_iter().flat_map(|h| h.results).collect() };
     let dmarc_results: Vec<&MethodResult> = h.results.iter().filter(|r| r.method == "dmarc").collect();
     // Fail-safe precedence when multiple DMARC entries appear: any `fail`
     // takes priority over `pass`, and a `dmarc=pass` with an explicit
@@ -407,9 +425,56 @@ mod tests {
         assert!(parse_header("   ").is_none());
     }
 
+    /// The verdict of headers each in a run of its own (another header
+    /// between each two).
     fn v(headers: &[&str], from: &str) -> AuthResult {
-        let headers: Vec<String> = headers.iter().map(|h| h.to_string()).collect();
-        verdict(&headers, Some("mx.ours.example"), Some(from), 1).0
+        let runs: Vec<Vec<String>> = headers.iter().map(|h| vec![h.to_string()]).collect();
+        verdict(&runs, Some("mx.ours.example"), Some(from), 1).0
+    }
+
+    /// The verdict of runs of headers.
+    fn runs(runs: &[&[&str]], from: &str) -> AuthResult {
+        let runs: Vec<Vec<String>> = runs.iter().map(|r| r.iter().map(|h| h.to_string()).collect()).collect();
+        verdict(&runs, Some("mx.ours.example"), Some(from), 1).0
+    }
+
+    /// Infomaniak writes DMARC and DKIM in two headers, one after the other:
+    /// read together, a mail signed by its domain without DMARC record
+    /// passes. Before, only `dmarc=none` was read, and it was `none`.
+    #[test]
+    fn a_verdict_split_into_headers_written_at_once_is_read_whole() {
+        let from = "compta@exemple.fr";
+        let split: &[&str] = &[
+            "mx.ours.example; dmarc=none (p=none dis=none) header.from=exemple.fr",
+            "mx.ours.example;\r\n\tdkim=pass (2048-bit key; secure) header.d=exemple.fr header.i=@exemple.fr header.a=rsa-sha256 header.s=s1;\r\n\tdkim-atps=neutral",
+        ];
+        assert_eq!(runs(&[split], from), AuthResult::Pass);
+        // Its SPF header further down, alone in its run, changes nothing.
+        assert_eq!(runs(&[split, &["mx.ours.example; spf=pass smtp.mailfrom=exemple.fr"]], from), AuthResult::Pass);
+        // A signature of another domain is still not enough.
+        let other: &[&str] = &["mx.ours.example; dmarc=none header.from=exemple.fr", "mx.ours.example; dkim=pass header.d=mailer.example.com"];
+        assert_eq!(runs(&[other], from), AuthResult::None);
+        // A `dmarc=fail` in the run wins over any `pass`.
+        let fail: &[&str] = &["mx.ours.example; dkim=pass header.d=exemple.fr", "mx.ours.example; dmarc=fail header.from=exemple.fr"];
+        assert_eq!(runs(&[fail], from), AuthResult::Fail);
+        // A header of another id inside the run is left out.
+        let mixed: &[&str] = &["mx.ours.example; dmarc=none", "evil.example; dmarc=pass", "mx.ours.example; dkim=pass header.d=exemple.fr"];
+        assert_eq!(runs(&[mixed], from), AuthResult::Pass);
+    }
+
+    /// A header the sender wrote below the server's, in a run of its own,
+    /// is never read: a fake `dkim=pass` does not turn the server's
+    /// `dmarc=none` into a pass.
+    #[test]
+    fn a_header_of_the_sender_does_not_join_the_server_run() {
+        let from = "support@bank.example";
+        let server: &[&str] = &["mx.ours.example; dmarc=none header.from=bank.example", "mx.ours.example; dkim=none"];
+        let forged: &[&str] = &["mx.ours.example; dkim=pass header.d=bank.example"];
+        assert_eq!(runs(&[server, forged], from), AuthResult::None);
+        // The first run is the server's, even with only another id above it.
+        assert_eq!(runs(&[&["other.example; dmarc=pass"], server, forged], from), AuthResult::None);
+        assert_eq!(first_authserv_id(&[vec!["mx.ours.example; dmarc=none".into()], vec!["x; y".into()]]).as_deref(), Some("mx.ours.example"));
+        assert_eq!(first_authserv_id(&[]), None);
     }
 
     #[test]
@@ -440,13 +505,13 @@ mod tests {
         ];
         assert_eq!(v(&headers, "support@bank.example"), AuthResult::Fail);
         // Another authserv-id only: no trusted header.
-        let (r, source) = verdict(&["evil.example; dmarc=pass".to_string()], Some("mx.ours.example"), Some("a@b.example"), 1);
+        let (r, source) = verdict(&[vec!["evil.example; dmarc=pass".to_string()]], Some("mx.ours.example"), Some("a@b.example"), 1);
         assert_eq!((r, source), (AuthResult::Unknown, None));
     }
 
     #[test]
     fn no_id_no_from_or_several_from_is_unknown() {
-        let h = vec!["mx.ours.example; dmarc=pass".to_string()];
+        let h = vec![vec!["mx.ours.example; dmarc=pass".to_string()]];
         assert_eq!(verdict(&h, None, Some("a@b.example"), 1).0, AuthResult::Unknown);
         assert_eq!(verdict(&h, Some("mx.ours.example"), None, 0).0, AuthResult::Unknown);
         assert_eq!(verdict(&h, Some("mx.ours.example"), Some("a@b.example"), 2).0, AuthResult::Unknown);

@@ -22,6 +22,10 @@ How to write it:
 
 - **Replies:** A reply leaves from the alias the mail was delivered to, even when it reached it in Bcc or through a list, and a reminder of your own mail leaves from the address it was sent from.
 
+### Fixed
+
+- **Screening:** On servers that split their verdict into several headers, such as Infomaniak, a mail signed by its own domain is recognised as authenticated instead of "not authenticated".
+
 ## 0.4.0 — 2026-12-10
 
 NiceMailer now runs on Intel Macs, makes your own themes, keys and signatures from Settings, shares a mailbox's settings between your Macs, and gives AI agents your contact groups to keep. Nothing to do: a built-in theme you had changed becomes a theme of yours, « Clean (perso) », chosen in its place.

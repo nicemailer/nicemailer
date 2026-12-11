@@ -107,10 +107,14 @@ pub struct ParsedMessage {
     pub attachments: Vec<ParsedAttachment>,
     /// How to unsubscribe from the list the message comes from, if it says.
     pub unsubscribe: Option<crate::unsubscribe::Unsubscribe>,
-    /// The values of the `Authentication-Results` headers, top first, for
-    /// the authentication verdict (`auth.rs`). Read from the headers, so
-    /// known before the body is downloaded.
-    pub auth_results: Vec<String>,
+    /// The values of the `Authentication-Results` headers, top first, by
+    /// runs: the headers that follow each other with no other header between
+    /// them make one run. A server may split its verdict into several
+    /// headers (Infomaniak: one for DMARC, one for DKIM, one for SPF);
+    /// those it writes at once stay together, and the verdict reads them
+    /// together (`auth.rs`). Read from the headers, so known before the
+    /// body is downloaded.
+    pub auth_results: Vec<Vec<String>>,
     /// The addresses the receiving server delivered the mail to: the top
     /// `X-Original-To` (the address before an alias is expanded, written by
     /// Postfix), then the top `Delivered-To` (the address or the mailbox,
@@ -253,12 +257,22 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
         text.as_deref(),
     );
 
-    let auth_results: Vec<String> = m
-        .headers()
-        .iter()
-        .filter(|h| h.name().as_str().eq_ignore_ascii_case("Authentication-Results"))
-        .map(|h| String::from_utf8_lossy(h.raw_value()).trim().to_string())
-        .collect();
+    // The runs of `Authentication-Results`: a header of another name ends
+    // the run in progress.
+    let mut auth_results: Vec<Vec<String>> = Vec::new();
+    let mut in_run = false;
+    for h in m.headers() {
+        if h.name().as_str().eq_ignore_ascii_case("Authentication-Results") {
+            let value = String::from_utf8_lossy(h.raw_value()).trim().to_string();
+            match auth_results.last_mut() {
+                Some(run) if in_run => run.push(value),
+                _ => auth_results.push(vec![value]),
+            }
+            in_run = true;
+        } else {
+            in_run = false;
+        }
+    }
     let from_count = m.from().map(|l| l.mailboxes().count()).unwrap_or(0);
     let from = m.from().and_then(|l| l.first()).and_then(|mb| address(mb.address(), mb.name()));
     // Rust note: `h.name()` returns a temporary value, so the name is copied
@@ -796,6 +810,26 @@ Delivered-To: forwarder@old.example\r\nFrom: a@a.example\r\nTo: list@l.example\r
         let raw = b"Delivered-To: not an address\r\nFrom: a@a.example\r\n\r\nHi\r\n";
         assert!(parse(raw).delivered_to.is_empty());
         assert!(parse(b"From: a@a.example\r\n\r\nHi\r\n").delivered_to.is_empty());
+    }
+
+    /// The headers as Infomaniak writes them: DMARC and DKIM one after the
+    /// other under the delivery, SPF far below among the spam headers. The
+    /// two first make one run, read together: a mail signed by its domain
+    /// passes (`auth.rs`).
+    #[test]
+    fn the_authentication_headers_are_grouped_by_runs() {
+        let raw = b"Return-Path: <billing@perso.example>\r\nDelivered-To: me@other.example\r\n\
+Received: from a by b with LMTP\r\n\
+Authentication-Results: mx.ours.example; dmarc=none (p=none dis=none) header.from=perso.example\r\n\
+Authentication-Results: mx.ours.example;\r\n\tdkim=pass (2048-bit key; secure) header.d=perso.example header.i=@perso.example;\r\n\tdkim-atps=neutral\r\n\
+Received: from c by d with ESMTPS\r\nFrom: Billing <billing@perso.example>\r\nTo: me@other.example\r\nSubject: s\r\n\
+X-Spam-Score: -10\r\nAuthentication-Results: mx.ours.example; spf=pass smtp.mailfrom=perso.example\r\nX-Spam-State: 0\r\n\r\nHi\r\n";
+        let p = parse(raw);
+        assert_eq!(p.auth_results.iter().map(Vec::len).collect::<Vec<_>>(), [2, 1]);
+        assert_eq!(parse_headers(&raw[..raw.len() - 4]).auth_results, p.auth_results);
+        let (verdict, source) = crate::auth::verdict(&p.auth_results, Some("mx.ours.example"), Some("billing@perso.example"), 1);
+        assert_eq!((verdict, source), (nm_core::AuthResult::Pass, Some("server")));
+        assert_eq!(crate::auth::first_authserv_id(&p.auth_results).as_deref(), Some("mx.ours.example"));
     }
 
     #[test]
