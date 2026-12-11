@@ -1,0 +1,31 @@
+# Camille writes for the first time, and signs with a table: logo, name,
+# title, address, phone link. No `-- `, no marker, no other mail to compare
+# with: the core finds the identity block that ends the text, anchored on
+# the sender's name (clean.rs, fold_identity_block; ui.md, "Bloc
+# d'identité en fin de texte"). Hidden in the HTML view from the core's
+# marker (html_tail.rs, data-nm-tail), and in the text view behind "···".
+# (fixtures/signature-identity.mbox and .config.toml: clean, in HTML.)
+expect theme = clean
+key @
+type fixture
+key ret
+key ;
+key a
+expect selected_subject = Plans de la cuisine
+expect body_format = html
+expect html_text ~ Je passe jeudi pour les valider avec vous.
+expect html_text ~ Bien cordialement,
+expect html_text !~ Architecte
+expect html_text !~ rue des Lilas
+snap signature-identity-html
+# The text view: the same, the signature behind "···".
+click format:text
+expect body_format = text
+expect reader_text ~ Je passe jeudi pour les valider avec vous.
+expect reader_text !~ Architecte
+expect reader_text !~ rue des Lilas
+snap signature-identity-text
+# T shows everything.
+key T
+expect reader_text ~ Architecte
+expect reader_text ~ rue des Lilas

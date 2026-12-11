@@ -20,7 +20,7 @@ Statut : validé pour la v1 (7 novembre 2026). Cette spécification décrit la p
 | Brouillon enregistré en local (table `draft`) | Copie dans Drafts sur le serveur, `append_draft`, conflits entre appareils (`brouillons.md`, sections 5 et 6) |
 | Destinataires calculés par le noyau, puis lignes À, Cc et Cci éditables, objet éditable (ajoutés en novembre 2026, section 6) | |
 | Rangement présélectionné par le noyau, affiché ; choix manuel à l'envoi par `⇧⌘↩` (ajouté en novembre 2026, section 8) | |
-| Envoi par le spool, délai d'annulation de 5 s ; pièces jointes (ajoutées en novembre 2026, `brouillons.md` section 7) | Signature mise en forme |
+| Envoi par le spool, délai d'annulation de 5 s ; pièces jointes (ajoutées en novembre 2026, `brouillons.md` section 7) | Signature HTML (`signatures-html.md`, proposé) |
 | Signature en texte brut par adresse d'expédition (ajoutée en décembre 2026, section 4, « Signature ») | |
 | Copie dans Sent | Commande CLI `nicemailer reply` |
 | Écrire à quelqu'un vaut décision Inbox | |
