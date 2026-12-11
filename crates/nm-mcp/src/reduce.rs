@@ -292,6 +292,12 @@ pub fn message_header(m: &MessageView, thread_subject: &str) -> Obj {
         // agent puts in a note, a task or an answer to point back at the
         // mail; a click opens it in NiceMailer, on any Mac that has it.
         .opt("link", (!m.link.is_empty()).then(|| m.link.clone()))
+        // The tree of the thread (`docs/thread-display.md`, "Order and
+        // missing mails"):
+        // which mail this one answers, and when that mail is not in
+        // NiceMailer. Left out for the first mail.
+        .val("in_reply_to", m.parent_id.map_or(Value::Null, |p| json!(p)))
+        .flag("in_reply_to_missing", m.parent_missing)
 }
 
 /// `get_conversation`: each message reduced (module documentation), its
@@ -361,12 +367,17 @@ pub fn conversation(t: &ThreadView, quoted: bool, message_chars: usize, response
         .done()
 }
 
-/// A conversation of another account linked to the one read.
+/// A conversation linked to the one read: the same exchange in another
+/// account, or, in the same account, the list's conversation a private
+/// reply was taken out of (`kind: "list"`) or such a private reply
+/// (`kind: "private"`), with whom (`with`).
 fn related(r: &nm_api::RelatedThread) -> Value {
     Obj::new()
         .num("thread_id", r.thread_id)
         .str("account", &r.account_name)
         .str("position", role_name(&r.position))
+        .opt("kind", (r.kind != nm_api::RelatedKind::Account).then(|| role_name(&r.kind).to_string()))
+        .opt("with", r.with.clone())
         .str("subject", &r.subject)
         .opt("private_title", r.custom_subject.clone())
         .num("messages", r.message_count)
@@ -505,6 +516,8 @@ mod tests {
             verification_code: None,
             link: String::new(),
             from_kind: None,
+            parent_id: None,
+            parent_missing: false,
         }
     }
 
@@ -532,6 +545,8 @@ mod tests {
             date_first: 1_773_140_203,
             date_last: 1_784_821_437,
             position: nm_api::RelatedPosition::Earlier,
+            kind: nm_api::RelatedKind::Account,
+            with: None,
             message_id: 40,
             folder_id: 5,
         }];
@@ -542,6 +557,28 @@ mod tests {
         assert_eq!(r["position"], "earlier");
         assert_eq!(r["messages"], 9);
         assert!(r["first"].as_str().unwrap().starts_with("2026-03-10"), "{r}");
+        // Another account: no kind, no `with`.
+        assert!(r.get("kind").is_none() && r.get("with").is_none(), "{r}");
+        t.related[0].kind = nm_api::RelatedKind::Private;
+        t.related[0].with = Some("Alice".into());
+        let c = conversation(&t, false, 8_000, 40_000);
+        assert_eq!(c["related"][0]["kind"], "private");
+        assert_eq!(c["related"][0]["with"], "Alice");
+    }
+
+    #[test]
+    fn a_message_says_which_one_it_answers_and_when_that_one_is_missing() {
+        let first = message(1, vec![seg("text", "Bonjour a tous.", 0, false)]);
+        let mut reply = message(2, vec![seg("text", "Merci.", 0, false)]);
+        reply.parent_id = Some(1);
+        let mut orphan = message(3, vec![seg("text", "Et ma question ?", 0, false)]);
+        orphan.parent_id = Some(2);
+        orphan.parent_missing = true;
+        let c = conversation(&thread(vec![first, reply, orphan]), false, 8_000, 40_000);
+        assert!(c["messages"][0].get("in_reply_to").is_none(), "{c}");
+        assert_eq!(c["messages"][1]["in_reply_to"], 1);
+        assert!(c["messages"][1].get("in_reply_to_missing").is_none());
+        assert_eq!(c["messages"][2]["in_reply_to_missing"], true);
     }
 
     #[test]

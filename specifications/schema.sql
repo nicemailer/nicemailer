@@ -33,7 +33,7 @@ PRAGMA temp_store = MEMORY;
 -- Une base existante est mise à jour par les migrations du noyau
 -- (crates/nm-store/src/migrations.rs) ; ce fichier crée directement la
 -- dernière version.
-PRAGMA user_version = 29;   -- migrations : comparer à la version attendue au démarrage
+PRAGMA user_version = 30;   -- migrations : comparer à la version attendue au démarrage
 
 -- ------------------------------------------------------------
 -- Comptes : état seulement. Les paramètres (adresse, serveurs, identifiants,
@@ -526,6 +526,15 @@ CREATE TABLE message (
     -- Ne dépend que du mail : la même sur un autre Mac.
     link_key         INTEGER,
 
+    -- Version 30. Adresse de la liste de diffusion par laquelle le mail est
+    -- arrivé (List-Post, sinon X-BeenThere, sinon List-Id d'un Google Group ;
+    -- sender_kind.rs, list_address), en minuscules : '' pour un mail de
+    -- liste qui ne la donne pas, NULL pour un autre mail, et pour un mail
+    -- de liste antérieur que le rattrapage n'a pas encore relu. Sert à
+    -- sortir de la conversation d'une liste les réponses privées
+    -- (modele de donnees.md, thread, « Réponses privées à une liste »).
+    list_addr        TEXT,
+
     UNIQUE (folder_id, uid)               -- synchro ; plusieurs NULL autorisés
 ) STRICT;
 
@@ -583,6 +592,10 @@ CREATE INDEX idx_message_thread_attachments
 -- l'index se vide à mesure, et ne coûte plus rien ensuite.
 CREATE INDEX idx_message_sender_pending
     ON message (id) WHERE sender_signals IS NULL;
+-- Version 30 : les mails de liste dont le rattrapage n'a pas encore lu
+-- l'adresse de la liste (list_split.rs, backfill) ; vide ensuite.
+CREATE INDEX idx_message_list_pending
+    ON message (id) WHERE list_addr IS NULL AND sender_signals & 256 <> 0;
 
 -- Mails d'un expéditeur, par dossier : rangement après une décision d'adresse
 -- ou de domaine, « adresse vue dans cette boîte » (synchronisation-configuration.md).

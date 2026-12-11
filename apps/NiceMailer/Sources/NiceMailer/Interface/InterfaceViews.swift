@@ -2988,6 +2988,11 @@ struct ReaderColumn: View {
             }
             // A single mail: its line does not fold it (`single`).
             html += "<details id=\"nm-message-\(m.id)\"\(unfolded ? " open" : "")\(conversation ? "" : " class=\"single\"")><summary>\(summary)</summary>"
+            // The mail it answers is not in NiceMailer, as in the text
+            // reader (`MessageView.parentMissing`).
+            if m.parentMissing == true {
+                html += "<div class=\"m\">\(esc(L("in reply to a mail that is not in NiceMailer")))</div>"
+            }
             if let body = m.bodyHtml {
                 let loading = RemoteImages.loads(m, mode: mode, unfolded: unfolded, once: once)
                 if loading { images.formUnion(RemoteImages.sources(in: body)) }

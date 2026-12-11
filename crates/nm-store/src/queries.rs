@@ -971,7 +971,10 @@ impl Store {
                     coalesce(b.tracking_pixels, 0), m.link_key, m.from_address_id,
                     -- The user's choice wins over the verdict, as on the
                     -- contacts screen (`list_contacts`).
-                    coalesce(a.sender_kind_user, a.sender_kind)
+                    coalesce(a.sender_kind_user, a.sender_kind),
+                    -- The tree of the thread (`tree.rs`).
+                    m.message_id_hdr, m.in_reply_to,
+                    min(coalesce(m.date_sent, m.date_received), m.date_received)
                FROM message m
                JOIN folder f ON f.id = m.folder_id
                LEFT JOIN message_body b ON b.message_id = m.id
@@ -983,9 +986,18 @@ impl Store {
         // The sender of each message (`address.id`), beside its view, to
         // read that sender's mails elsewhere (`signatures_elsewhere`).
         let mut senders: Vec<Option<i64>> = Vec::new();
+        // What the tree of the thread needs of each message, beside it too.
+        let mut headers: Vec<crate::tree::Headers> = Vec::new();
         let mut messages = stmt
             .query_map([thread_id], |r| {
-                Ok((r.get::<_, Option<i64>>(24)?, MessageView {
+                let h = crate::tree::Headers {
+                    id: r.get(0)?,
+                    msgid: r.get(26)?,
+                    in_reply_to: r.get(27)?,
+                    references: Vec::new(),
+                    date: r.get(28)?,
+                };
+                Ok((h, r.get::<_, Option<i64>>(24)?, MessageView {
                     id: r.get(0)?,
                     folder_id: r.get(1)?,
                     folder_role: role_of(r.get(2)?),
@@ -1021,13 +1033,33 @@ impl Store {
                     verification_code: None,
                     link: nm_api::deep_link::url(r.get(0)?, r.get(23)?),
                     from_kind: r.get::<_, Option<String>>(25)?.as_deref().and_then(SenderKind::parse),
+                    // Filled below, from the tree of the thread.
+                    parent_id: None,
+                    parent_missing: false,
                 }))
             })?
-            .map(|row| row.map(|(sender, m)| {
+            .map(|row| row.map(|(h, sender, m)| {
+                headers.push(h);
                 senders.push(sender);
                 m
             }))
             .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        // The `References` of the whole thread in one query, in header
+        // order (the primary key of `message_reference`), then the tree:
+        // the reading order, each mail after the one it answers (`tree.rs`).
+        crate::tree::add_references(&self.conn, thread_id, &mut headers)?;
+        let tree = crate::tree::build(&headers);
+        for (i, m) in messages.iter_mut().enumerate() {
+            m.parent_id = tree.parent[i].map(|p| headers[p].id);
+            m.parent_missing = tree.parent_missing[i];
+        }
+        // Rust note: `Option::take` moves each value out and leaves `None`
+        // behind, so the rows are put in the tree's order without cloning
+        // them (a `MessageView` holds whole bodies).
+        let mut slots: Vec<Option<(MessageView, Option<i64>)>> =
+            messages.into_iter().zip(senders).map(Some).collect();
+        (messages, senders) = tree.order.iter().filter_map(|&i| slots[i].take()).unzip();
 
         // Recipients of every message in the thread in a single query, in header
         // order (replaces an N+1 query per message).

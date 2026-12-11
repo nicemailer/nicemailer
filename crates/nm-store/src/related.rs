@@ -1,6 +1,8 @@
 //! The conversations of other accounts linked to a conversation
 //! (`specifications/ui.md`, "Conversation suivie dans un autre compte";
-//! `docs/thread-display.md`, "Conversation continued in another account").
+//! `docs/thread-display.md`, "Conversation continued in another account"),
+//! and, in one account, a list's conversation and the private replies
+//! taken out of it (below, "Private replies to a list").
 //!
 //! # Why
 //!
@@ -40,6 +42,22 @@
 //! And of linked conversations that are copies of each other, only the
 //! largest is named.
 //!
+//! # Private replies to a list
+//!
+//! In one account, the threading joins whatever cites what, but a private
+//! reply to a list's mail is taken out of the list's conversation
+//! (`list_split.rs`). Two conversations of one account linked by their
+//! references are then always such a pair, and each names the other:
+//!
+//! - a conversation holding a mail that this one cites is the list's
+//!   (`RelatedKind::List`, earlier);
+//! - a conversation with a mail citing a mail of this one is a private
+//!   exchange taken out of it (`RelatedKind::Private`, later).
+//!
+//! Two private exchanges cite the same list's mail but no mail of each
+//! other: they are not linked, only the list's conversation names them all.
+//! Two index lookups per message of the thread, through its references.
+//!
 //! # Cost
 //!
 //! Computed when a thread is opened (`get_thread`), never stored: nothing
@@ -51,7 +69,7 @@
 
 use std::collections::BTreeSet;
 
-use nm_api::{RelatedPosition, RelatedThread};
+use nm_api::{RelatedKind, RelatedPosition, RelatedThread};
 use rusqlite::OptionalExtension;
 
 use crate::{Result, Store};
@@ -67,7 +85,7 @@ const MAX_IDS: usize = 2_000;
 /// At most this many related conversations: more would push the messages
 /// down the reader for a case that does not happen (an exchange moved
 /// through more than a few accounts).
-const MAX_RELATED: usize = 10;
+const MAX_RELATED: usize = 20;
 
 /// The identifiers of the thread `?1`: the `Message-ID` of its messages,
 /// then those they cite, latest messages first (`date_received DESC, id DESC`).
@@ -97,6 +115,46 @@ pub(crate) const OTHERS_BY_MESSAGE_ID: &str = "SELECT DISTINCT thread_id FROM me
 pub(crate) const OTHERS_CITING: &str = "SELECT DISTINCT m.thread_id FROM message_reference r CROSS JOIN message m ON m.id = r.message_id
   WHERE r.ref_msgid = ?1 AND m.account_id <> ?2 AND m.thread_id IS NOT NULL";
 
+/// The conversations of account `?2` (other than `?1`) holding a mail that
+/// a message of the thread `?1` cites: the list's conversation a private
+/// reply was taken out of. From the references of the thread (primary key
+/// of `message_reference`) to the cited mails (`idx_message_msgid`).
+const LIST_ORIGIN: &str = "SELECT DISTINCT c.thread_id
+  FROM message m CROSS JOIN message_reference r ON r.message_id = m.id
+       CROSS JOIN message c ON c.account_id = ?2 AND c.message_id_hdr = r.ref_msgid
+ WHERE m.thread_id = ?1 AND c.thread_id <> ?1";
+
+/// The conversations of account `?2` (other than `?1`) with a mail citing a
+/// mail of the thread `?1`: the private replies taken out of a list's
+/// conversation. From the thread's mails to their citations
+/// (`idx_message_reference_ref`), then those by primary key.
+const PRIVATE_REPLIES: &str = "SELECT DISTINCT c.thread_id
+  FROM message m CROSS JOIN message_reference r ON r.ref_msgid = m.message_id_hdr
+       CROSS JOIN message c ON c.id = r.message_id
+ WHERE m.thread_id = ?1 AND m.message_id_hdr IS NOT NULL AND c.account_id = ?2 AND c.thread_id <> ?1";
+
+/// Who a private exchange is with: the sender of its first mail not the
+/// user's, else the first recipient of its first mail (the user answered
+/// first). The name when known, else the address.
+const PRIVATE_WITH: &str = "SELECT coalesce(nullif(name, ''), addr) FROM (
+  SELECT 0 AS grp, m.date_received AS dt, m.id AS mid, 0 AS pos, a.name, a.addr
+    FROM message m JOIN address a ON a.id = m.from_address_id
+   WHERE m.thread_id = ?1 AND lower(a.addr) NOT IN (SELECT addr FROM own_address)
+  UNION ALL
+  SELECT 1, m.date_received, m.id, ma.position, a.name, a.addr
+    FROM message m JOIN message_address ma ON ma.message_id = m.id AND ma.role = 'to'
+         JOIN address a ON a.id = ma.address_id
+   WHERE m.thread_id = ?1 AND lower(a.addr) NOT IN (SELECT addr FROM own_address)
+) ORDER BY grp, dt, mid, pos LIMIT 1";
+
+/// The address of the list of the thread `?1` (`message.list_addr`), as
+/// `tree::split_by_list` finds it, with its name when the address book has
+/// one (the unique index of `address.addr`).
+const LIST_WITH: &str = "SELECT coalesce(nullif(a.name, ''), m.list_addr)
+  FROM message m LEFT JOIN address a ON a.addr = m.list_addr
+ WHERE m.thread_id = ?1 AND m.list_addr <> ''
+ ORDER BY m.date_received, m.id LIMIT 1";
+
 /// The message to open in the thread `?1`, and its folder: the latest
 /// received outside the bins, then outside Sent and Drafts, as a deep link
 /// chooses (`Store::locate_link`), so that the conversation is shown where
@@ -120,11 +178,13 @@ impl Store {
         else {
             return Ok(vec![]);
         };
-        // With a single account, nothing to look for: the usual case of a
-        // mailbox of one account costs one query.
+        let (own_first, _) = self.thread_dates(thread_id)?;
+        let mut out = self.list_links(thread_id, account, own_first)?;
+        // With a single account, nothing more to look for: the usual case
+        // of a mailbox of one account costs one query more.
         let others: i64 = self.conn.query_row("SELECT count(*) FROM account WHERE id <> ?1", [account], |r| r.get(0))?;
         if others == 0 {
-            return Ok(vec![]);
+            return Ok(sorted(out));
         }
 
         // S, without duplicates (a message cited by every later one appears
@@ -158,16 +218,7 @@ impl Store {
                 threads.insert(t?);
             }
         }
-        if threads.is_empty() {
-            return Ok(vec![]);
-        }
 
-        let dates = |t: i64| -> Result<(i64, i64)> {
-            Ok(self.conn.prepare_cached("SELECT min(date_received), max(date_received) FROM message WHERE thread_id = ?1")?.query_row(
-                [t],
-                |r| Ok((r.get::<_, Option<i64>>(0)?.unwrap_or(0), r.get::<_, Option<i64>>(1)?.unwrap_or(0))),
-            )?)
-        };
         // The copies are left out (module documentation, "Copies"): a
         // conversation whose mails are all in this one brings nothing.
         // Then, of conversations that are copies of each other, one is
@@ -190,46 +241,86 @@ impl Store {
             }
         }
 
-        let (own_first, _) = dates(thread_id)?;
-        let mut out = Vec::with_capacity(kept.len());
         for (t, _) in kept {
-            let row = self
-                .conn
-                .prepare_cached(
-                    "SELECT t.account_id, a.config_key, t.subject, t.custom_subject, t.message_count
-                       FROM thread t JOIN account a ON a.id = t.account_id
-                      WHERE t.id = ?1",
-                )?
-                .query_row([t], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get(3)?, r.get(4)?)))
-                .optional()?;
-            let target = self.conn.prepare_cached(TARGET)?.query_row([t], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).optional()?;
-            // A thread without messages (emptied, about to be removed) has
-            // nothing to open.
-            let (Some((account_id, account_name, subject, custom_subject, message_count)), Some((message_id, folder_id))) = (row, target)
-            else {
-                continue;
-            };
-            let (date_first, date_last) = dates(t)?;
-            out.push(RelatedThread {
-                thread_id: t,
-                account_id,
-                account_name,
-                subject,
-                custom_subject,
-                message_count,
-                date_first,
-                date_last,
-                position: if date_first < own_first { RelatedPosition::Earlier } else { RelatedPosition::Later },
-                message_id,
-                folder_id,
-            });
+            out.extend(self.related_entry(t, own_first)?);
         }
-        // Rust note: `sort_by_key` takes a function giving the key of each
-        // element; a tuple compares field by field. `Earlier` first, then
-        // by date, then by id for a stable order.
-        out.sort_by_key(|r| (r.position == RelatedPosition::Later, r.date_first, r.thread_id));
-        out.truncate(MAX_RELATED);
+        Ok(sorted(out))
+    }
+
+    /// The list's conversation and the private exchanges linked to the
+    /// thread `thread_id` of `account` (module documentation, "Private
+    /// replies to a list").
+    fn list_links(&self, thread_id: i64, account: i64, own_first: i64) -> Result<Vec<RelatedThread>> {
+        let lookup = |sql: &str| -> Result<BTreeSet<i64>> {
+            let mut stmt = self.conn.prepare_cached(sql)?;
+            let set = stmt.query_map(rusqlite::params![thread_id, account], |r| r.get::<_, i64>(0))?.collect::<std::result::Result<_, _>>()?;
+            Ok(set)
+        };
+        let origin = lookup(LIST_ORIGIN)?;
+        let replies = lookup(PRIVATE_REPLIES)?;
+        let mut out = Vec::new();
+        for &t in &origin {
+            if let Some(mut r) = self.related_entry(t, own_first)? {
+                r.kind = RelatedKind::List;
+                r.position = RelatedPosition::Earlier;
+                r.with = self.conn.prepare_cached(LIST_WITH)?.query_row([t], |row| row.get(0)).optional()?;
+                out.push(r);
+            }
+        }
+        // A conversation both cited and citing is named once, as the list's.
+        for &t in replies.difference(&origin) {
+            if let Some(mut r) = self.related_entry(t, own_first)? {
+                r.kind = RelatedKind::Private;
+                r.position = RelatedPosition::Later;
+                r.with = self.conn.prepare_cached(PRIVATE_WITH)?.query_row([t], |row| row.get(0)).optional()?;
+                out.push(r);
+            }
+        }
         Ok(out)
+    }
+
+    /// Reception dates of the first and latest messages of `thread_id`.
+    fn thread_dates(&self, thread_id: i64) -> Result<(i64, i64)> {
+        Ok(self.conn.prepare_cached("SELECT min(date_received), max(date_received) FROM message WHERE thread_id = ?1")?.query_row(
+            [thread_id],
+            |r| Ok((r.get::<_, Option<i64>>(0)?.unwrap_or(0), r.get::<_, Option<i64>>(1)?.unwrap_or(0))),
+        )?)
+    }
+
+    /// The entry of the related thread `t`, of kind `Account` and placed
+    /// against `own_first` by its first date; `None` for a thread without
+    /// messages (emptied, about to be removed), which has nothing to open.
+    fn related_entry(&self, t: i64, own_first: i64) -> Result<Option<RelatedThread>> {
+        let row = self
+            .conn
+            .prepare_cached(
+                "SELECT t.account_id, a.config_key, t.subject, t.custom_subject, t.message_count
+                   FROM thread t JOIN account a ON a.id = t.account_id
+                  WHERE t.id = ?1",
+            )?
+            .query_row([t], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get(3)?, r.get(4)?)))
+            .optional()?;
+        let target = self.conn.prepare_cached(TARGET)?.query_row([t], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).optional()?;
+        let (Some((account_id, account_name, subject, custom_subject, message_count)), Some((message_id, folder_id))) = (row, target)
+        else {
+            return Ok(None);
+        };
+        let (date_first, date_last) = self.thread_dates(t)?;
+        Ok(Some(RelatedThread {
+            thread_id: t,
+            account_id,
+            account_name,
+            subject,
+            custom_subject,
+            message_count,
+            date_first,
+            date_last,
+            position: if date_first < own_first { RelatedPosition::Earlier } else { RelatedPosition::Later },
+            kind: RelatedKind::Account,
+            with: None,
+            message_id,
+            folder_id,
+        }))
     }
 
     /// The `Message-ID`s of the messages of the thread `thread_id`
@@ -239,6 +330,17 @@ impl Store {
         let ids = stmt.query_map([thread_id], |r| r.get::<_, String>(0))?.collect::<std::result::Result<_, _>>()?;
         Ok(ids)
     }
+}
+
+/// The related conversations in the order shown, at most `MAX_RELATED`.
+///
+/// Rust note: `sort_by_key` takes a function giving the key of each
+/// element; a tuple compares field by field. `Earlier` first, then by
+/// date, then by id for a stable order.
+fn sorted(mut out: Vec<RelatedThread>) -> Vec<RelatedThread> {
+    out.sort_by_key(|r| (r.position == RelatedPosition::Later, r.date_first, r.thread_id));
+    out.truncate(MAX_RELATED);
+    out
 }
 
 #[cfg(test)]
@@ -263,6 +365,20 @@ mod plan_tests {
         let p = plan(&store, OTHERS_CITING);
         assert!(p.contains("idx_message_reference_ref (ref_msgid=?)"), "{p}");
         assert!(p.contains("INTEGER PRIMARY KEY (rowid=?)"), "{p}");
+        // The links of a list's conversation: from the thread's messages
+        // (`idx_message_thread`), never a scan of a whole table.
+        for sql in [LIST_ORIGIN, PRIVATE_REPLIES, PRIVATE_WITH, LIST_WITH] {
+            let mut stmt = store.conn().prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let n = stmt.parameter_count();
+            let values: Vec<i64> = vec![1; n];
+            let p: Vec<String> = stmt
+                .query_map(rusqlite::params_from_iter(values), |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap();
+            let p = p.join("\n");
+            assert!(!p.lines().any(|l| l.starts_with("SCAN") && !l.contains("subquery")), "{sql}\n{p}");
+        }
         let mut stmt = store.conn().prepare(&format!("EXPLAIN QUERY PLAN {THREAD_IDS}")).unwrap();
         let p: Vec<String> = stmt.query_map([1], |r| r.get::<_, String>(3)).unwrap().collect::<std::result::Result<_, _>>().unwrap();
         let p = p.join("\n");

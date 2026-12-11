@@ -3081,7 +3081,8 @@ fn start_sender_backfill(core: &Arc<Core>) -> anyhow::Result<()> {
     std::thread::Builder::new().name("nicemailer-senders".into()).spawn(move || {
         // On a read connection too (see `start_reindex`).
         let pending = match core.readers.read(nm_store::senders::pending) {
-            Ok(0) => return,
+            // Nothing to classify: the lists may still be to read.
+            Ok(0) => return list_backfill(&core),
             Ok(n) => n,
             Err(e) => return eprintln!("personnes et robots : {e}"),
         };
@@ -3100,8 +3101,35 @@ fn start_sender_backfill(core: &Arc<Core>) -> anyhow::Result<()> {
             ),
             Err(e) => eprintln!("personnes et robots : échec : {e}"),
         }
+        // After the clues: a mail is a list mail once they are read.
+        list_backfill(&core);
     })?;
     Ok(())
+}
+
+/// Reads the list of the list mails stored before version 30 and splits
+/// their conversations (`list_split.rs`), on the thread of
+/// `start_sender_backfill`. Each batch announces what it moved, as an
+/// import does: the conversations of a folder shown change.
+fn list_backfill(core: &Arc<Core>) {
+    let pending = match core.readers.read(nm_store::list_split::pending) {
+        Ok(0) => return,
+        Ok(n) => n,
+        Err(e) => return eprintln!("listes de diffusion : {e}"),
+    };
+    eprintln!("listes de diffusion : {pending} mails à relire, en tâche de fond");
+    let header = |_: i64, hash: Option<&[u8]>| -> Option<Vec<u8>> {
+        let hash: nm_store::raw::Hash = hash?.try_into().ok()?;
+        core.raw.read_header(&hash).ok()
+    };
+    let mut on_batch = |_: &Store, changes: &ChangeSet| core.events.lock().unwrap().emit(changes);
+    match nm_store::list_split::backfill(&core.store, &header, nm_store::list_split::BATCH_SIZE, &mut on_batch) {
+        Ok(r) => eprintln!(
+            "listes de diffusion : {} mails relus, {} conversations séparées, en {:.1} s",
+            r.read, r.created, r.seconds
+        ),
+        Err(e) => eprintln!("listes de diffusion : échec : {e}"),
+    }
 }
 
 /// Body of the import thread.

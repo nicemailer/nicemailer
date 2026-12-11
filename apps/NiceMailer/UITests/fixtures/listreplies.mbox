@@ -1,0 +1,85 @@
+From x Thu Dec 10 09:00:00 2026
+From: Moi <me@example.com>
+To: Club <club@lists.example>
+Subject: [Club] Sortie du 12 a Quillon
+Date: Thu, 10 Dec 2026 09:00:00 +0000
+Message-ID: <sortie@example.com>
+List-Id: Le club <club.lists.example>
+List-Post: <mailto:club@lists.example>
+Content-Type: text/plain; charset=utf-8
+
+Bonjour a tous, qui vient samedi ?
+
+From x Thu Dec 10 10:00:00 2026
+From: Alice Martin <alice@a.example>
+To: me@example.com
+Subject: Re: [Club] Sortie du 12 a Quillon
+Date: Thu, 10 Dec 2026 10:00:00 +0000
+Message-ID: <alice-1@a.example>
+In-Reply-To: <sortie@example.com>
+References: <sortie@example.com>
+Content-Type: text/plain; charset=utf-8
+
+Je viens, mais je n'ai pas de voiture.
+
+From x Thu Dec 10 11:00:00 2026
+From: Bob Durand <bob@b.example>
+To: me@example.com
+Subject: Re: [Club] Sortie du 12 a Quillon
+Date: Thu, 10 Dec 2026 11:00:00 +0000
+Message-ID: <bob-1@b.example>
+In-Reply-To: <sortie@example.com>
+References: <sortie@example.com>
+Content-Type: text/plain; charset=utf-8
+
+Je peux prendre deux personnes.
+
+From x Thu Dec 10 12:00:00 2026
+From: Moi <me@example.com>
+To: Alice Martin <alice@a.example>
+Subject: Re: [Club] Sortie du 12 a Quillon
+Date: Thu, 10 Dec 2026 12:00:00 +0000
+Message-ID: <me-alice@example.com>
+In-Reply-To: <alice-1@a.example>
+References: <sortie@example.com> <alice-1@a.example>
+Content-Type: text/plain; charset=utf-8
+
+Bob a de la place, je lui demande.
+
+From x Thu Dec 10 13:00:00 2026
+From: Alice Martin <alice@a.example>
+To: me@example.com
+Subject: Re: [Club] Sortie du 12 a Quillon
+Date: Thu, 10 Dec 2026 13:00:00 +0000
+Message-ID: <alice-2@a.example>
+In-Reply-To: <me-alice@example.com>
+References: <sortie@example.com> <alice-1@a.example> <me-alice@example.com>
+Content-Type: text/plain; charset=utf-8
+
+Merci !
+
+From x Thu Dec 10 15:00:00 2026
+From: Bob Durand <bob@b.example>
+To: me@example.com
+Subject: Re: [Club] Sortie du 12 a Quillon
+Date: Thu, 10 Dec 2026 15:00:00 +0000
+Message-ID: <bob-2@b.example>
+In-Reply-To: <me-bob@example.com>
+References: <sortie@example.com> <bob-1@b.example> <me-bob@example.com>
+Content-Type: text/plain; charset=utf-8
+
+D'accord pour Alice, rendez-vous a 8 h.
+
+From x Thu Dec 10 16:00:00 2026
+From: Dave Petit <dave@d.example>
+To: Club <club@lists.example>
+Subject: Re: [Club] Sortie du 12 a Quillon
+Date: Thu, 10 Dec 2026 16:00:00 +0000
+Message-ID: <dave-1@d.example>
+In-Reply-To: <sortie@example.com>
+References: <sortie@example.com>
+List-Id: Le club <club.lists.example>
+List-Post: <mailto:club@lists.example>
+Content-Type: text/plain; charset=utf-8
+
+Je viens aussi, pour la liste.

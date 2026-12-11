@@ -233,6 +233,9 @@ Le journal `audit_log` inscrit la demande (`send_request`, source `mcp`), la dé
 | `attachments` | `id`, `filename`, `mime_type`, `size`, `readable` |
 | `verification_code` | Quand le noyau en a trouvé un |
 | `link` | Toujours : le lien vers le mail, `nicemailer://m/<clé>` (`modele de donnees.md`, `link_key`), que l'agent peut reprendre dans une note ou une réponse |
+| `in_reply_to`, `in_reply_to_missing` | `parent_id` (absent pour le premier mail), et `parent_missing` quand le mail auquel il répond n'est pas dans NiceMailer (`ui.md`, « Réponses privées à une liste ») |
+
+Dans `related`, une conversation du même compte porte `kind` : `list` (la conversation de la liste dont une réponse privée a été sortie) ou `private` (une réponse privée sortie de cette liste), et `with` (la liste, ou la personne).
 
 Ne sont jamais renvoyés : `body_html` (le texte suffit, et le HTML est l'endroit où se cachent les instructions invisibles), les liens de suivi, les images distantes, les positions d'événements (`as_of`). Un corps pas encore téléchargé est signalé (`text_pending`), et l'agent peut réessayer plus tard.
 
