@@ -80,6 +80,8 @@ describe('pasting', () => {
   it('from Obsidian keeps headings, lists, quotation and links, not the rest', () => {
     const out = pasted(fixture('obsidian.html'))
     expect(out).toContain('<h1>Plan de la semaine</h1>')
+    // The browser's margin between the paragraph and the list: an empty line.
+    expect(out).toContain(':</p><p></p><ul>')
     expect(out).toContain('<strong>le plan</strong>')
     expect(out).toContain('<em>quelques notes</em>')
     expect(out).toContain('<a rel="noopener noreferrer" href="https://exemple.fr/doc">le document</a>')

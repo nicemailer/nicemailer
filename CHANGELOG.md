@@ -22,6 +22,7 @@ How to write it:
 
 ### Changed
 
+- **Writing:** When you paste formatted text in formatted mode, the space between its paragraphs is kept as an empty line, including spacing set by the page's own CSS. Before, the paragraphs ended up glued together.
 - **Writing:** Inserting or editing a link in formatted mode now uses `⌥⌘K` so `⌘K` opens the command palette everywhere.
 
 ## 0.4.0 — 2026-12-10
