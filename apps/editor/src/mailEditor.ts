@@ -19,6 +19,7 @@ import { emptyFormats } from './formats'
 import { LinkDialog } from './linkDialog'
 import type { EditorState, HostMessage, LoadMessage, Mode, Strings, Theme } from './protocol'
 import { PROTOCOL_VERSION } from './protocol'
+import { spacePastedParagraphs } from './pasteSpacing'
 import { extensions } from './schema'
 import { plainDocToText, posToTextOffset, textOffsetToPos, textToParagraphs, textToPlainDoc, textToRichDoc } from './text'
 import { Toolbar } from './toolbar'
@@ -168,6 +169,11 @@ export class MailEditor {
           const nodes = textToParagraphs(text).map(p => view.state.schema.nodeFromJSON(p))
           return new Slice(Fragment.from(nodes), 1, 1)
         },
+        // In the formatted mode, the space a browser draws between pasted
+        // paragraphs (their margins, which the schema drops) becomes an
+        // empty paragraph (`pasteSpacing.ts`). In text only the HTML is
+        // read only when the pasteboard holds no text, line by line.
+        transformPastedHTML: html => (this.mode === 'html' ? spacePastedParagraphs(html) : html),
         // A copy gives a line per paragraph, as the text only draft is
         // written (`plainDocToText`). Tiptap's own copy puts an empty line
         // between blocks (`\n\n`), as for paragraphs with a margin: a
