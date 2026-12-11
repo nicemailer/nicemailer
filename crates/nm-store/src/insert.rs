@@ -258,7 +258,7 @@ impl Inserter {
             // or from the raw file when the mail has none.
             crate::link_key::key(h.message_id.as_deref(), raw_hash),
             // The delivery addresses (`alias.rs`): '' when the headers name
-            // none, so that NULL keeps meaning "stored before version 28".
+            // none, so that NULL keeps meaning "stored before version 30".
             crate::alias::join(&h.delivered_to),
             // The list it came through (`list_split.rs`).
             h.list_addr,

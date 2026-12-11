@@ -970,8 +970,27 @@ fn check_schema(conn: &Connection, version: i64) -> Result<()> {
     if version >= 22 {
         checks.push(("SELECT correspondents_accepted FROM account", "account.correspondents_accepted"));
     }
+    // From version 28 on, each version names what it added: two branches
+    // developed at once once took the same number (the aliases and the
+    // confirmed sending both took 28, the private replies to a list and the
+    // aliases both took 30), renumbered at their merge. A database a
+    // development build of such a branch migrated carries the right number
+    // over the wrong content; without these checks the next migrations
+    // would skip what it lacks, and the core would fail at its first
+    // write. It is refused instead, before anything is changed.
+    if version >= 28 {
+        checks.push(("SELECT draft_id, revision FROM send_request", "send_request"));
+        checks.push(("SELECT origin_path FROM draft_attachment", "draft_attachment.origin_path"));
+    }
     if version >= 29 {
         checks.push(("SELECT action_id FROM send_request", "send_request.action_id"));
+    }
+    if version >= 30 {
+        checks.push(("SELECT delivered_to FROM message", "message.delivered_to"));
+        checks.push(("SELECT is_identity FROM own_address", "own_address.is_identity"));
+    }
+    if version >= 31 {
+        checks.push(("SELECT list_addr FROM message", "message.list_addr"));
     }
     if version >= 13 {
         checks.push(("SELECT prompt_hash, billed FROM ai_run", "ai_run"));

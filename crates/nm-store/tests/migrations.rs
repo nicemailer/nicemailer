@@ -231,6 +231,54 @@ fn an_incomplete_version_1_is_refused_not_migrated() {
     assert_eq!(version, 1);
 }
 
+/// Two branches once took the same version number: on its branch, the
+/// private replies to a list were version 30, which master gave to the
+/// aliases. A database a development build of that branch migrated is at
+/// 30 with `list_addr` and without `delivered_to`. Migrated, it would reach
+/// the latest version without the aliases' columns, and every insertion of
+/// a mail would fail. It is refused, and left as it was; `check` says so.
+/// The same for a database at 31 without `list_addr`, and at 28 without
+/// `send_request` (the aliases' own 28).
+#[test]
+fn a_version_from_another_branch_is_refused_not_migrated() {
+    let dir = tempfile::tempdir().unwrap();
+    // A fresh database at the latest version, changed by `sql`.
+    // Rust note: the closure borrows `dir`, so the temporary folder lives
+    // as long as the closure is used.
+    let database = |name: &str, sql: &str| {
+        let path = dir.path().join(name);
+        drop(Store::open(&path).unwrap());
+        Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+        path
+    };
+    let cases = [
+        // The private replies' version 30: `list_addr` kept, the aliases' columns removed.
+        ("v30.db", format!("{UNDO_30} PRAGMA user_version = 30;"), "message.delivered_to", 30),
+        // A 31 without its column.
+        ("v31.db", UNDO_31.replace("PRAGMA user_version = 30;", "PRAGMA user_version = 31;"), "message.list_addr", 31),
+        // The aliases' version 28: their columns, no confirmed sending.
+        (
+            "v28.db",
+            format!("{UNDO_31} DROP TABLE send_request; PRAGMA user_version = 28;"),
+            "send_request",
+            28,
+        ),
+    ];
+    for (name, sql, missing, version) in cases {
+        let path = database(name, &sql);
+        match Store::open(&path) {
+            Err(StoreError::OutdatedSchema(what)) => assert_eq!(what, missing, "{name}"),
+            other => panic!("{name}: {:?}", other.map(|_| ())),
+        }
+        let found: i64 = Connection::open(&path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(found, version, "{name}");
+        assert!(
+            matches!(nm_store::inspect::inspect(&path), nm_store::inspect::DatabaseState::Outdated { .. }),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn a_newer_database_is_refused() {
     let dir = tempfile::tempdir().unwrap();

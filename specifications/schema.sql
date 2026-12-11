@@ -372,7 +372,7 @@ CREATE INDEX idx_thread_custom_subject_key ON thread (account_id, custom_subject
 -- identité ajoutée n'a pas encore de ligne address, et la marque manquerait
 -- au premier mail qui la crée.
 --
--- Version 28 : is_identity marque les identités d'un compte (accounts.toml,
+-- Version 30 : is_identity marque les identités d'un compte (accounts.toml,
 -- [[accounts.<clé>.identities]]), et non son adresse principale : les alias
 -- que la liste et le lecteur nomment (ui.md, « Alias » ; alias.rs).
 CREATE TABLE own_address (
@@ -531,7 +531,7 @@ CREATE TABLE message (
     -- Ne dépend que du mail : la même sur un autre Mac.
     link_key         INTEGER,
 
-    -- Version 28. Adresses auxquelles le serveur de réception a livré le
+    -- Version 30. Adresses auxquelles le serveur de réception a livré le
     -- mail : le X-Original-To du haut (l'alias avant sa résolution), puis le
     -- Delivered-To du haut, en minuscules, séparées par une espace ; '' quand
     -- les en-têtes n'en donnent pas ; NULL pour un mail enregistré avant la

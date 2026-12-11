@@ -1117,20 +1117,18 @@ fn to_30(conn: &Connection) -> Result<()> {
 /// again in the background (`list_split::backfill`), which splits their
 /// conversations: reading 10,000 raw files here would hold the start.
 ///
-/// The column is added only if missing, as `to_29` checks its own: the
-/// tests build an older version from the latest one by changing its
-/// version number, the column already there.
+/// The column is added without checking whether it is already there, as
+/// `to_30` does: a database at version 30 that already holds `list_addr`
+/// was migrated by a development build of the branch where this was
+/// version 30, without the aliases, and `check_schema` refuses it before
+/// any migration runs. Skipping the column here would have let it reach 31
+/// without `message.delivered_to`. Building the partial index reads every
+/// mail once; the whole upgrade from 29 to 31 took 8.2 s on a copy of a
+/// real mailbox of 400,000 mails, the backup made before it included.
 fn to_31(conn: &Connection) -> Result<()> {
-    let has_column: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('message') WHERE name = 'list_addr')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !has_column {
-        conn.execute_batch("ALTER TABLE message ADD COLUMN list_addr TEXT;")?;
-    }
     conn.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_message_list_pending ON message (id) WHERE list_addr IS NULL AND sender_signals & 256 <> 0;",
+        "ALTER TABLE message ADD COLUMN list_addr TEXT;
+         CREATE INDEX idx_message_list_pending ON message (id) WHERE list_addr IS NULL AND sender_signals & 256 <> 0;",
     )?;
     Ok(())
 }

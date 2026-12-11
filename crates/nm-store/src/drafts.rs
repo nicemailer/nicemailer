@@ -2190,7 +2190,7 @@ pub(crate) fn save_body(tx: &Connection, id: i64, rev: i64, body: &str, body_for
 
 /// The addresses a message was delivered to (`message.delivered_to`,
 /// `alias.rs`): what tells the alias it reached outside To and Cc, for the
-/// address the reply leaves from. Empty for a mail stored before version 28.
+/// address the reply leaves from. Empty for a mail stored before version 30.
 fn delivered_to(conn: &Connection, message_id: i64) -> Result<Vec<String>> {
     let stored: Option<String> =
         conn.prepare_cached("SELECT delivered_to FROM message WHERE id = ?1")?.query_row([message_id], |r| r.get(0)).optional()?.flatten();
