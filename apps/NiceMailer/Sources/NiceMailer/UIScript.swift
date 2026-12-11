@@ -349,6 +349,15 @@ enum UIScript {
         preferencesCorrespondents = c
     }
 
+    /// The synchronization status sheet currently open in Preferences, if any.
+    static private(set) weak var preferencesSyncStatus: AccountSyncStatusModel?
+
+    /// Called when the synchronization status sheet opens or closes.
+    static func preferencesSyncStatusShown(_ s: AccountSyncStatusModel?) {
+        guard isActive else { return }
+        preferencesSyncStatus = s
+    }
+
     /// Opens the Preferences as the app menu's "Settings…" would, on the
     /// script's model, with the creation methods answered by
     /// `UIScriptSetupCore`: no mail server, no DNS, nothing written.
@@ -2535,6 +2544,7 @@ private final class Runner {
         let pw = UIScript.preferencesPassword
         let corr = UIScript.preferencesCorrespondents
         let share = UIScript.preferencesSharing
+        let syncStatus = UIScript.preferencesSyncStatus
         // A plan as one line: `role=folder` for each role, `+` before a
         // folder to create.
         func roles(_ p: ServerPlan?) -> String {
@@ -2562,6 +2572,7 @@ private final class Runner {
             return nil
         }()
         let correspondentsOffered = selectedAccount.map { !$0.isReadOnly && $0.enabled && !$0.isCorrespondentsAccepted } ?? false
+        let syncStatusOffered = selectedAccount.map { $0.kind == "imap" && $0.isInConfig && $0.enabled } ?? false
         let accounts: [String: String] = [
             "prefs_accounts": list.items.map(\.key).joined(separator: ","),
             "prefs_account_states": accountStates,
@@ -2638,6 +2649,16 @@ private final class Runner {
             "share_confirming": share?.confirmingRevert ?? "",
             "share_saved": share?.saved ?? "",
             "share_error": share?.error ?? "",
+            "sync_status_offered": "\(syncStatusOffered)",
+            "sync_status_open": "\(syncStatus != nil)",
+            "sync_status_account": syncStatus?.key ?? "",
+            "sync_status_state": syncStatus?.status?.state ?? "",
+            "sync_status_mode": syncStatus?.status.map(SyncStatusDisplay.modeSummary) ?? "",
+            "sync_status_passes": syncStatus?.status.map { "\($0.passes)" } ?? "",
+            "sync_status_folders": syncStatus?.status.map {
+                SyncStatusDisplay.sortedFolders($0.folders).map { "\($0.role)=\($0.path)" }.joined(separator: ",")
+            } ?? "",
+            "sync_status_error": syncStatus?.error ?? "",
         ]
         return accounts
     }

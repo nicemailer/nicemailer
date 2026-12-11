@@ -46,6 +46,9 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
     /// The other Macs of the accounts added here that share their settings,
     /// by account id: each name, and whether its changes are refused.
     private var syncAuthors: [Int: [(name: String, refused: Bool)]] = [:]
+    /// Passes counted for `sync_status` of each account added here, so a UI
+    /// scenario sees Refresh ask the core again.
+    private var syncPasses: [Int: Int] = [:]
 
     /// The pages the app asked to open outside it (the OAuth2 sign-in):
     /// recorded, never opened, as the rest of the script mode keeps off the
@@ -81,6 +84,12 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
         case "config_sync_status":
             if let key = params["account"] as? String, let i = lock.withLock({ added.firstIndex { $0["key"] as? String == key } }) {
                 answer = ["accounts": sharingStatus(at: i).map { [$0] } ?? []]
+            } else {
+                return try await real.call(method, params)
+            }
+        case "sync_status":
+            if let key = params["account"] as? String, let i = lock.withLock({ added.firstIndex { $0["key"] as? String == key } }) {
+                answer = ["accounts": [syncStatus(at: i)]]
             } else {
                 return try await real.call(method, params)
             }
@@ -396,6 +405,51 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
 }
 
 extension UIScriptSetupCore {
+    /// The synchronization status of an account added here (`sync_status`):
+    /// realistic connection state and server-folder mapping, with `passes`
+    /// incremented on each call so Refresh is observable in UI scenarios.
+    fileprivate func syncStatus(at i: Int) -> [String: Any] {
+        lock.withLock {
+            let a = added[i]
+            let id = a["id"] as? Int ?? 9001
+            let key = a["key"] as? String ?? ""
+            let readOnly = a["read_only"] as? Bool ?? false
+            let passes = (syncPasses[id] ?? 0) + 1
+            syncPasses[id] = passes
+            let now = Int(Date().timeIntervalSince1970)
+            let folders: [[String: Any]] = [
+                ["folder_id": id * 100 + 1, "path": "INBOX", "role": "inbox", "messages": 42, "bodies_missing": 0, "last_sync": now - 15, "missing_on_server": false],
+                ["folder_id": id * 100 + 2, "path": "Todo", "role": "todo", "messages": 5, "bodies_missing": 0, "last_sync": now - 15, "missing_on_server": false],
+                ["folder_id": id * 100 + 3, "path": "Waiting", "role": "waiting", "messages": 3, "bodies_missing": 0, "last_sync": now - 15, "missing_on_server": false],
+                ["folder_id": id * 100 + 4, "path": "Archives", "role": "archive", "messages": 1240, "bodies_missing": 2, "last_sync": now - 120, "missing_on_server": false],
+                ["folder_id": id * 100 + 5, "path": "Sent Items", "role": "sent", "messages": 310, "bodies_missing": 0, "last_sync": now - 15, "missing_on_server": false],
+                ["folder_id": id * 100 + 6, "path": "Drafts", "role": "drafts", "messages": 1, "bodies_missing": 0, "last_sync": now - 15, "missing_on_server": false],
+                ["folder_id": id * 100 + 7, "path": "Quarantine", "role": "quarantine", "messages": 8, "bodies_missing": 0, "last_sync": now - 15, "missing_on_server": false],
+                ["folder_id": id * 100 + 8, "path": "Old Junk", "role": "junk", "messages": 14, "bodies_missing": 0, "last_sync": NSNull(), "missing_on_server": true],
+            ]
+            return [
+                "account_id": id,
+                "key": key,
+                "read_only": readOnly,
+                "state": "idle",
+                "error": NSNull(),
+                "mode": "qresync",
+                "hold": NSNull(),
+                "login_limit": NSNull(),
+                "last_pass": now - 15,
+                "passes": passes,
+                "next_retry": NSNull(),
+                "bodies_missing": 2,
+                "actions_pending": 0,
+                "initial_archive": NSNull(),
+                "initial_archive_error": NSNull(),
+                "authserv_id": "mx.look.test",
+                "bodies_size_differs": 0,
+                "folders": folders,
+            ]
+        }
+    }
+
     /// The state of an account added here, while it shares its settings.
     fileprivate func sharingStatus(at i: Int) -> [String: Any]? {
         lock.withLock {

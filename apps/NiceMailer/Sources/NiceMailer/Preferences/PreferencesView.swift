@@ -193,6 +193,9 @@ struct AccountsPane: View {
     /// The organizing of the account selected, once asked for; dropped
     /// when another account is selected.
     @State private var activation: AccountActivation?
+    /// The synchronization status sheet opened for an account, if any;
+    /// cleared when closed or when another account is selected.
+    @State private var syncStatus: AccountSyncStatusModel?
     private let client: any CoreCalling
 
     init(client: any CoreCalling) {
@@ -243,8 +246,33 @@ struct AccountsPane: View {
             }
         }
         .onChange(of: list.selection) { _, new in
-            if case .account(let id) = new, list.items.first(where: { $0.id == id })?.key == activation?.key { return }
+            if case .account(let id) = new, let selected = list.items.first(where: { $0.id == id }) {
+                if selected.key != activation?.key { activation = nil }
+                if selected.key != syncStatus?.key { closeSyncStatus() }
+                return
+            }
             activation = nil
+            closeSyncStatus()
+        }
+        .onChange(of: list.items) { _, items in
+            if let m = syncStatus, let updated = items.first(where: { $0.key == m.key }) {
+                m.sync(from: updated)
+            }
+        }
+        // A sheet of the window; in UI script mode the same view over the
+        // tab, in the window the script clicks in (a sheet is a window of
+        // its own, out of its reach).
+        .sheet(item: UIScript.isActive ? .constant(nil) : $syncStatus) { m in
+            AccountSyncStatusSheet(model: m) { closeSyncStatus() }
+        }
+        .overlay {
+            if UIScript.isActive, let m = syncStatus {
+                ZStack {
+                    Color.black.opacity(0.2)
+                    AccountSyncStatusSheet(model: m) { closeSyncStatus() }
+                        .background(RoundedRectangle(cornerRadius: 10).fill(.background))
+                }
+            }
         }
     }
 
@@ -270,6 +298,20 @@ struct AccountsPane: View {
         activation = act
         UIScript.preferencesActivationOpened(act)
         Task { await act.prepare() }
+    }
+
+    /// Opens the synchronization status sheet for an active IMAP account
+    /// (`sync_status`), showing its connection state and server folders.
+    private func showSyncStatus(_ a: AccountInfo) {
+        let m = AccountSyncStatusModel(client: client, account: a)
+        syncStatus = m
+        UIScript.preferencesSyncStatusShown(m)
+        Task { await m.refresh() }
+    }
+
+    private func closeSyncStatus() {
+        syncStatus = nil
+        UIScript.preferencesSyncStatusShown(nil)
     }
 
     private var sidebar: some View {
@@ -330,6 +372,7 @@ struct AccountsPane: View {
         case .account(let id):
             if let a = list.items.first(where: { $0.id == id }) {
                 AccountDetail(account: a, activation: activation?.key == a.key ? activation : nil, organize: { organize(a) },
+                              showSyncStatus: { showSyncStatus(a) },
                               client: client, reload: { [weak list] in await list?.load() })
                     // A new view for each account: its password field
                     // starts empty, never with what was typed for another.
@@ -483,19 +526,21 @@ private struct RadioButton: NSViewRepresentable {
     }
 }
 
-/// An account of the list, selected: organized into five blocks:
+/// An account of the list, selected: organized into six blocks:
 /// 1. Address (read-only) and any connection error;
 /// 2. Editable account settings in `accounts.toml` (From name, key, active/inactive),
 ///    then the addresses it sends from and their signatures;
 /// 3. Password (collapsed behind "Change password") or Microsoft sign-in;
 /// 4. Correspondents (or "Only looked at" / Organize plan for read-only accounts);
-/// 5. The settings shared with the other Macs.
+/// 5. The settings shared with the other Macs;
+/// 6. Synchronization status (`sync_status`, server folders per workflow role).
 private struct AccountDetail: View {
     @Environment(AppModel.self) private var model
     let account: AccountInfo
     /// The organizing asked for, if any.
     let activation: AccountActivation?
     let organize: () -> Void
+    let showSyncStatus: () -> Void
     /// Editable name, key and active state in `accounts.toml`.
     @State private var settingsEdit: AccountSettingsEdit
     /// A new password for the account, made once for this view.
@@ -510,10 +555,12 @@ private struct AccountDetail: View {
     @State private var addresses: AccountAddressesEdit
 
     init(account: AccountInfo, activation: AccountActivation?, organize: @escaping () -> Void,
+         showSyncStatus: @escaping () -> Void,
          client: any CoreCalling, reload: @escaping () async -> Void) {
         self.account = account
         self.activation = activation
         self.organize = organize
+        self.showSyncStatus = showSyncStatus
         let settings = AccountSettingsEdit(client: client, account: account)
         settings.onSaved = reload
         _settingsEdit = State(initialValue: settings)
@@ -546,6 +593,12 @@ private struct AccountDetail: View {
     /// one only looked at never shares).
     private static func canShare(_ a: AccountInfo) -> Bool {
         a.kind == "imap" && a.isInConfig && a.enabled && !a.isReadOnly
+    }
+
+    /// An account that has an active IMAP worker (`sync_status`): active IMAP
+    /// accounts declared in `accounts.toml`, including read-only ones.
+    private static func isSynchronized(_ a: AccountInfo) -> Bool {
+        a.kind == "imap" && a.isInConfig && a.enabled
     }
 
     /// An archive has no server, and an account no longer in accounts.toml
@@ -607,6 +660,10 @@ private struct AccountDetail: View {
                 // Block 5: the settings shared with the other Macs.
                 if Self.canShare(account) && activation == nil {
                     SharingSection(edit: sharing)
+                }
+                // Block 6: synchronization status and server folders per role.
+                if Self.isSynchronized(account) && activation == nil {
+                    AccountSyncStatusSection(action: showSyncStatus)
                 }
             }
             .formStyle(.grouped)
