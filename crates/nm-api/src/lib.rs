@@ -2242,6 +2242,12 @@ pub struct ThreadSummary {
     pub date_last_modified: i64,
     /// Names of the tags on the thread's messages, sorted.
     pub tags: Vec<String>,
+    /// The alias of the latest mail the row counts (`ui.md`, "Alias"): the
+    /// identity of `accounts.toml` it was sent from or received on, when it
+    /// is not a main address (`MessageView::alias`). The list shows it
+    /// after the subject, so that the mail of `billing@` stands apart.
+    #[serde(default)]
+    pub alias: Option<String>,
 }
 
 /// One page of a paginated list.
@@ -2323,6 +2329,14 @@ pub struct MessageView {
     /// Whether to show the recipients: only when they differ from the
     /// previous message's (the first message: when there are several).
     pub show_recipients: bool,
+    /// The alias the mail used (`ui.md`, "Alias"; `alias.rs` in nm-store):
+    /// the identity of `accounts.toml` it was sent from, for a mail of the
+    /// user, else the one it was received on (the address its server
+    /// delivered it to, `message.delivered_to`, then To and Cc). `None` for
+    /// a main address, and for the address of the mail's own archive
+    /// account. Lowercase. The reader shows it with the recipients.
+    #[serde(default)]
+    pub alias: Option<String>,
     /// Files attached to the message, in MIME order. Images embedded in the
     /// HTML body (`cid:`) are left out, unless no HTML shows them.
     #[serde(default)]

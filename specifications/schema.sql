@@ -33,7 +33,7 @@ PRAGMA temp_store = MEMORY;
 -- Une base existante est mise à jour par les migrations du noyau
 -- (crates/nm-store/src/migrations.rs) ; ce fichier crée directement la
 -- dernière version.
-PRAGMA user_version = 29;   -- migrations : comparer à la version attendue au démarrage
+PRAGMA user_version = 30;   -- migrations : comparer à la version attendue au démarrage
 
 -- ------------------------------------------------------------
 -- Comptes : état seulement. Les paramètres (adresse, serveurs, identifiants,
@@ -371,8 +371,13 @@ CREATE INDEX idx_thread_custom_subject_key ON thread (account_id, custom_subject
 -- thread.last_is_mine. Une table plutôt qu'une marque sur address : une
 -- identité ajoutée n'a pas encore de ligne address, et la marque manquerait
 -- au premier mail qui la crée.
+--
+-- Version 28 : is_identity marque les identités d'un compte (accounts.toml,
+-- [[accounts.<clé>.identities]]), et non son adresse principale : les alias
+-- que la liste et le lecteur nomment (ui.md, « Alias » ; alias.rs).
 CREATE TABLE own_address (
-    addr           TEXT PRIMARY KEY COLLATE NOCASE   -- en minuscules
+    addr           TEXT PRIMARY KEY COLLATE NOCASE,  -- en minuscules
+    is_identity    INTEGER NOT NULL DEFAULT 0 CHECK (is_identity IN (0,1))
 ) STRICT, WITHOUT ROWID;
 
 -- Chaque liste est un parcours d'index, du plus récent au plus ancien, qui
@@ -525,6 +530,16 @@ CREATE TABLE message (
     -- Message-ID, ou de raw_hash sans Message-ID ; NULL sans l'un ni l'autre.
     -- Ne dépend que du mail : la même sur un autre Mac.
     link_key         INTEGER,
+
+    -- Version 28. Adresses auxquelles le serveur de réception a livré le
+    -- mail : le X-Original-To du haut (l'alias avant sa résolution), puis le
+    -- Delivered-To du haut, en minuscules, séparées par une espace ; '' quand
+    -- les en-têtes n'en donnent pas ; NULL pour un mail enregistré avant la
+    -- version 30, jamais lu pour elles. Seule trace d'un alias atteint en Cci,
+    -- par une liste ou une redirection : il n'est alors ni dans To ni dans Cc.
+    -- Lues pour l'adresse d'expédition d'une réponse (reponse.md, section 4)
+    -- et l'alias affiché (ui.md, « Alias »).
+    delivered_to     TEXT,
 
     UNIQUE (folder_id, uid)               -- synchro ; plusieurs NULL autorisés
 ) STRICT;

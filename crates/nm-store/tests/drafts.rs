@@ -160,6 +160,34 @@ fn the_identity_the_mail_was_sent_to_answers() {
     assert_eq!(d.from.name.as_deref(), Some("Contact"));
 }
 
+/// An alias the mail reached in Bcc or through a list is in neither To
+/// nor Cc: the address the server delivered it to tells it, kept at
+/// insertion (`message.delivered_to`), and the reply leaves from it.
+/// A reminder of one's own mail leaves from the address the mail left
+/// from (`reponse.md`, section 4, "Adresse d'expédition").
+#[test]
+fn the_alias_the_mail_was_delivered_to_answers() {
+    let mut e = env();
+    let bcc = "Delivered-To: Contact@hey.example\r\nMessage-ID: <bcc@a>\r\nFrom: a@a.example\r\nTo: list@l.example\r\nSubject: x\r\n\r\nHi\r\n";
+    let m = e.deliver("inbox", bcc);
+    let stored: String = e.s.conn().query_row("SELECT delivered_to FROM message WHERE id = ?1", [m], |r| r.get(0)).unwrap();
+    assert_eq!(stored, "contact@hey.example");
+    let d = e.reply(m);
+    assert_eq!((d.from.addr.as_str(), d.from.name.as_deref()), ("contact@hey.example", Some("Contact")));
+    // The forward too.
+    let sending = e.sending();
+    let (f, _, _) = e.s.create_forward_draft(m, &sending, "x", None, &e.raw, Source::App).unwrap();
+    assert_eq!(f.from.addr, "contact@hey.example");
+    // Without delivery header: '' stored, the main address answers.
+    let plain = e.deliver("inbox", "Message-ID: <plain@a>\r\nFrom: a@a.example\r\nTo: list@l.example\r\nSubject: y\r\n\r\nHi\r\n");
+    let stored: String = e.s.conn().query_row("SELECT delivered_to FROM message WHERE id = ?1", [plain], |r| r.get(0)).unwrap();
+    assert_eq!(stored, "");
+    assert_eq!(e.reply(plain).from.addr, ME);
+    // A mail the user sent from the alias: the reminder leaves from it.
+    let sent = e.deliver("sent", "Message-ID: <sent@a>\r\nFrom: contact@hey.example\r\nTo: client@c.example\r\nSubject: z\r\n\r\nHi\r\n");
+    assert_eq!(e.reply(sent).from.addr, "contact@hey.example");
+}
+
 /// Each address its signature (`reponse.md`, section 4, "Signature"): the
 /// reply goes from the identity the mail was sent to, with its signature
 /// above the quotation; a forward too; a new mail from the main address
@@ -367,6 +395,45 @@ fn the_copy_in_sent_gives_the_uid_and_the_synchronization_attaches_without_doubl
     e.s.insert_arrivals(&mut e.ins, e.acc, sent_folder, &[a], &mut BTreeMap::new(), &rc).unwrap();
     assert_eq!(e.int(&format!("SELECT uid FROM message WHERE id = {row}")), 77);
     assert_eq!(e.int("SELECT count(*) FROM message m JOIN folder f ON f.id = m.folder_id WHERE f.role = 'sent'"), 2);
+}
+
+/// Exchange Online (Outlook.com, Microsoft 365) keeps its own copy of a
+/// mail sent in Sent, under a Message-ID of its own; the original is in
+/// `X-Microsoft-Original-Message-ID` (`reponse.md`, section 9). The pass of
+/// Sent attaches it to the row of the mail sent: no second row. The row
+/// takes the server's Message-ID, which the recipient got: the answer
+/// joins the conversation.
+#[test]
+fn the_copy_exchange_keeps_under_another_message_id_is_attached() {
+    let mut e = env();
+    let m = e.deliver("inbox", &alice("m1@a.example"));
+    let d = e.reply(m);
+    e.send_now(&d, None);
+    let j = e.int("SELECT id FROM pending_action WHERE kind = 'send'");
+    e.s.send_copied(j, None).unwrap();
+    let row: i64 = e.int("SELECT m.id FROM message m JOIN folder f ON f.id = m.folder_id WHERE f.role = 'sent'");
+    let ours: String = e.s.conn().query_row("SELECT message_id_hdr FROM message WHERE id = ?1", [row], |r| r.get(0)).unwrap();
+    let thread = e.int(&format!("SELECT thread_id FROM message WHERE id = {row}"));
+    let server = "AB1P192MB0001@AB1P192MB0001.EURP192.PROD.OUTLOOK.EXAMPLE";
+    let copy = format!(
+        "Message-ID:\r\n <{server}>\r\nFrom: {ME}\r\nTo: alice@a.example\r\nSubject: Re: Devis\r\nX-Microsoft-Original-Message-ID: <{ours}>\r\n\r\n"
+    );
+    let a = Arrival { uid: 78, flags: ServerFlags::default(), date_received: 1, size: None, modseq: None, headers: nm_store::ingest::parse_headers(copy.as_bytes()) };
+    assert_eq!(a.headers.original_message_id.as_deref(), Some(ours.as_str()));
+    let own = e.ids.own();
+    let rc = Reception { role: "sent", announce: true, keywords_local: false, authserv_id: None, own: &own, screen_from_uid: None, dry_run: false };
+    let sent_folder = folder(&e.s, "sent");
+    e.s.insert_arrivals(&mut e.ins, e.acc, sent_folder, &[a], &mut BTreeMap::new(), &rc).unwrap();
+    assert_eq!(e.int("SELECT count(*) FROM message m JOIN folder f ON f.id = m.folder_id WHERE f.role = 'sent'"), 1);
+    assert_eq!(e.int(&format!("SELECT uid FROM message WHERE id = {row}")), 78);
+    let (hdr, key): (String, i64) =
+        e.s.conn().query_row("SELECT message_id_hdr, link_key FROM message WHERE id = ?1", [row], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(hdr, server);
+    assert_eq!(Some(key), nm_store::link_key::key(Some(server), None));
+    // Alice answers the Message-ID she received: the same conversation.
+    let answer = format!("Message-ID: <a2@a.example>\r\nIn-Reply-To: <{server}>\r\nReferences: <{server}>\r\nFrom: alice@a.example\r\nTo: {ME}\r\nSubject: Re: Devis\r\n\r\nMerci\r\n");
+    let r = e.deliver("inbox", &answer);
+    assert_eq!(e.int(&format!("SELECT thread_id FROM message WHERE id = {r}")), thread);
 }
 
 #[test]

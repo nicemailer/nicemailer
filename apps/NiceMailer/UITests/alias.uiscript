@@ -1,0 +1,25 @@
+# The alias a mail used (`ui.md`, "Alias"). Alice writes to a list of her
+# own; the mail reached the alias billing@ of `perso` in Bcc, which only its
+# `Delivered-To` header says. The list shows "via billing" after the
+# subject, the reader "via billing@perso.example" at the end of the
+# recipients' line, in text and in HTML. The accounts come from
+# fixtures/alias.accounts.toml, the mail from fixtures/alias.mbox.
+# (The reply from the alias is checked by the core's tests: with the fake
+# network of the scenarios, an archive account answers from its own
+# address, `drafts.rs` in nm-daemon.)
+key @
+type fixture
+key ret
+key ;
+key m
+expect selected_subject = Facture de novembre
+expect selected_alias = via billing
+expect body_format = text
+expect reader_text ~ To: suppliers@client.example   via billing@perso.example
+snap alias-text
+click format:html
+expect body_format = html
+expect html_text ~ To: suppliers@client.example via billing@perso.example
+snap alias-html
+click format:text
+expect body_format = text

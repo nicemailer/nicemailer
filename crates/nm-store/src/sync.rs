@@ -573,6 +573,17 @@ impl Store {
                 if let Some((id, thread)) = attach_here(&tx, folder_id, a)? {
                     tx.prepare_cached("UPDATE message SET uid = ?2, modseq = ?3 WHERE id = ?1")?
                         .execute(params![id, a.uid, a.modseq.map(|m| m as i64)])?;
+                    // A copy Exchange Online made, found by the original
+                    // Message-ID: the row takes the server's, the one the
+                    // recipients got and will answer (their `In-Reply-To`),
+                    // and its link key with it, as on another Mac that only
+                    // sees the server's copy (`link_key.rs`).
+                    if let Some(server_id) = a.headers.message_id.as_deref() {
+                        tx.prepare_cached(
+                            "UPDATE message SET message_id_hdr = ?2, link_key = ?3 WHERE id = ?1 AND message_id_hdr IS NOT ?2",
+                        )?
+                        .execute(params![id, server_id, crate::link_key::key(Some(server_id), None)])?;
+                    }
                     if !pending_flags(&tx, id)? && write_flags(&tx, id, &a.flags, false, keywords_local)? {
                         threads.extend(thread);
                     }
@@ -1019,13 +1030,21 @@ fn moved_here(
 }
 
 /// A row of `folder_id` without UID with the `Message-ID` of `a`, the
-/// oldest first: `(id, thread)`.
+/// oldest first: `(id, thread)`. Else one with its original Message-ID
+/// (`X-Microsoft-Original-Message-ID`): the copy Exchange Online keeps in
+/// Sent of a mail NiceMailer sent has a Message-ID of its own
+/// (`reponse.md`, section 9).
 fn attach_here(tx: &Transaction, folder_id: i64, a: &Arrival) -> Result<Option<(i64, Option<i64>)>> {
-    let Some(msgid) = a.headers.message_id.as_deref() else { return Ok(None) };
-    Ok(tx
-        .prepare_cached("SELECT id, thread_id FROM message WHERE folder_id = ?1 AND uid IS NULL AND message_id_hdr = ?2 ORDER BY id LIMIT 1")?
-        .query_row(params![folder_id, msgid], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()?)
+    for msgid in [a.headers.message_id.as_deref(), a.headers.original_message_id.as_deref()].into_iter().flatten() {
+        let row = tx
+            .prepare_cached("SELECT id, thread_id FROM message WHERE folder_id = ?1 AND uid IS NULL AND message_id_hdr = ?2 ORDER BY id LIMIT 1")?
+            .query_row(params![folder_id, msgid], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        if row.is_some() {
+            return Ok(row);
+        }
+    }
+    Ok(None)
 }
 
 /// Whether a message has a flag change not sent yet.

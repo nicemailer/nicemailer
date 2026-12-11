@@ -202,9 +202,9 @@ impl Inserter {
             "INSERT INTO message (account_id, folder_id, uid, thread_id, message_id_hdr, in_reply_to, subject,
                 from_address_id, from_name, from_addr, date_sent, date_received, size, snippet,
                 is_seen, is_flagged, is_answered, is_draft, is_deleted, has_attachments, auth_result, modseq,
-                body_state, raw_hash, created_by, modified_by, auth_source, link_key)
+                body_state, raw_hash, created_by, modified_by, auth_source, link_key, delivered_to)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                     ?15, ?16, ?17, ?18, ?19, ?20, ?25, ?21, ?22, ?23, ?24, ?24, ?26, ?27)",
+                     ?15, ?16, ?17, ?18, ?19, ?20, ?25, ?21, ?22, ?23, ?24, ?24, ?26, ?27, ?28)",
         )?
         .execute(params![
             m.account_id,
@@ -239,6 +239,9 @@ impl Inserter {
             // The link key (`link_key.rs`): from the Message-ID, known now,
             // or from the raw file when the mail has none.
             crate::link_key::key(h.message_id.as_deref(), raw_hash),
+            // The delivery addresses (`alias.rs`): '' when the headers name
+            // none, so that NULL keeps meaning "stored before version 28".
+            crate::alias::join(&h.delivered_to),
         ])?;
         let message_id = tx.last_insert_rowid();
 

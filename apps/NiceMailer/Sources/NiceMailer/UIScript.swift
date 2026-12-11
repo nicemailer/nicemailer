@@ -1598,6 +1598,9 @@ private final class Runner {
             // The private title of the selected row (`ctrl-r`, `ui.md`,
             // "Titre privé d'une conversation"), empty without one.
             "selected_title": sel?.customSubject ?? "",
+            // The alias label of the selected row, as drawn: "via billing"
+            // (`ui.md`, "Alias"), empty without one.
+            "selected_alias": sel?.alias.map(AliasLabel.list) ?? "",
             // The sender column of the selected row, as drawn: "→ Alice"
             // when the user wrote the latest mail (`ui.md`, "Liste").
             "selected_sender": sel.map(SenderColumn.plain) ?? "",

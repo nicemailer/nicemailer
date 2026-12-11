@@ -1,0 +1,25 @@
+From alice@client.example Fri Dec 11 09:00:00 2026
+Delivered-To: billing@perso.example
+From: Alice Martin <alice@client.example>
+To: suppliers@client.example
+Subject: Facture de novembre
+Date: Fri, 11 Dec 2026 09:00:00 +0100
+Message-ID: <alias-invoice@client.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="a1"
+
+--a1
+Content-Type: text/plain; charset=utf-8
+
+Bonjour,
+
+Pouvez-vous nous renvoyer la facture de novembre ?
+
+Alice
+
+--a1
+Content-Type: text/html; charset=utf-8
+
+<p>Bonjour,</p><p>Pouvez-vous nous renvoyer la facture de novembre ?</p><p>Alice</p>
+
+--a1--

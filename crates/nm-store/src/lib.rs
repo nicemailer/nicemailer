@@ -15,6 +15,7 @@
 //! - `raw.rs`: immutable raw message files (`stockage-brut.md`),
 //! - `mbox.rs`: streaming reader of mbox files,
 //! - `ingest.rs`: interpretation of a raw message (headers, bodies, attachments),
+//! - `alias.rs`: the alias of `accounts.toml` a mail was sent from or received on,
 //! - `encoded_words.rs`: RFC 2047 encoded words that `mail-parser` leaves undecoded,
 //! - `attachments.rs`: attachments of a thread, extraction of their files,
 //! - `unsubscribe.rs`: how to unsubscribe from a mailing list,
@@ -39,6 +40,7 @@
 
 pub mod accounts;
 pub mod ai_runs;
+pub mod alias;
 pub mod auth;
 pub mod attachment_list;
 pub mod attachments;
@@ -172,7 +174,9 @@ pub use rusqlite;
 ///     `delivered` and `cancelled`, which the first `to_28` (installed by
 ///     development builds) lacked: every accepted mail then failed to be
 ///     recorded, and was sent again.
-pub const SCHEMA_VERSION: i64 = 29;
+/// 30: `message.delivered_to` and `own_address.is_identity`: the alias a
+///     mail used (`ui.md`, "Alias"; `alias.rs`).
+pub const SCHEMA_VERSION: i64 = 30;
 
 /// Full text of the schema, at the latest version. `include_str!` reads the
 /// file at compile time and embeds it in the binary as a `&'static str`; the
@@ -782,29 +786,41 @@ impl Store {
     /// identities), with the archive accounts' (`account.address`). Written
     /// to `own_address` when they changed, and then `thread.last_is_mine`
     /// of every thread computed again in one statement (`last_word_sql`):
-    /// an identity added makes its mails the user's. Returns whether they
-    /// changed. Called at the core's start and at each reading of
-    /// `accounts.toml`; nothing is written when the set is the same.
-    pub fn set_own_addresses(&mut self, declared: &[String]) -> Result<bool> {
+    /// an identity added makes its mails the user's.
+    ///
+    /// `identities`: those of `declared` that are identities of an account,
+    /// not its main address (`own_address.is_identity`): the aliases the
+    /// list and the reader name (`alias.rs`). A change of them alone writes
+    /// the rows without computing the last word again.
+    ///
+    /// Returns whether anything changed. Called at the core's start and at
+    /// each reading of `accounts.toml`; nothing is written when both are
+    /// the same.
+    pub fn set_own_addresses(&mut self, declared: &[String], identities: &[String]) -> Result<bool> {
         let wanted: BTreeSet<String> = self.own_addresses(declared)?;
-        let current: BTreeSet<String> = self
+        let wanted_ids: BTreeSet<String> =
+            identities.iter().map(|a| a.trim().to_lowercase()).filter(|a| wanted.contains(a)).collect();
+        let rows: Vec<(String, bool)> = self
             .conn
-            .prepare("SELECT addr FROM own_address")?
-            .query_map([], |r| r.get::<_, String>(0))?
-            .map(|a| a.map(|a| a.to_lowercase()))
+            .prepare("SELECT addr, is_identity FROM own_address")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?.to_lowercase(), r.get(1)?)))?
             .collect::<std::result::Result<_, _>>()?;
-        if wanted == current {
+        let current: BTreeSet<String> = rows.iter().map(|(a, _)| a.clone()).collect();
+        let current_ids: BTreeSet<String> = rows.into_iter().filter(|(_, id)| *id).map(|(a, _)| a).collect();
+        if wanted == current && wanted_ids == current_ids {
             return Ok(false);
         }
         let tx = self.transaction()?;
         tx.execute("DELETE FROM own_address", [])?;
         {
-            let mut insert = tx.prepare("INSERT OR IGNORE INTO own_address (addr) VALUES (?1)")?;
+            let mut insert = tx.prepare("INSERT OR IGNORE INTO own_address (addr, is_identity) VALUES (?1, ?2)")?;
             for a in &wanted {
-                insert.execute([a])?;
+                insert.execute(params![a, wanted_ids.contains(a)])?;
             }
         }
-        tx.execute_batch(&last_word_sql())?;
+        if wanted != current {
+            tx.execute_batch(&last_word_sql())?;
+        }
         tx.commit()?;
         Ok(true)
     }

@@ -151,6 +151,14 @@ pub(crate) fn declared_of(engine: &nm_engine::Engine) -> Vec<String> {
         .collect()
 }
 
+/// The identities `accounts.toml` declares, lowercase: the addresses of
+/// `[[accounts.<key>.identities]]`, without the accounts' main addresses.
+/// The aliases the list and the reader name (`Store::set_own_addresses`,
+/// `alias.rs` in nm-store).
+pub(crate) fn identities_of(engine: &nm_engine::Engine) -> Vec<String> {
+    engine.config().accounts.values().flat_map(|a| a.identities.iter().map(|i| i.email.to_lowercase())).collect()
+}
+
 /// The addresses of an account, lowercase: its address and identities in
 /// `accounts.toml`, else its address in the database (an archive account).
 /// Never recipients of a reply to one of its mails.
