@@ -34,7 +34,7 @@ A conversion by `⇧⌘T` also makes its mode the mode of the next mails: the ap
 | Headings 1 to 3 | ⌥⌘1 to ⌥⌘3 | `# `, `## `, `### ` at the start of a line |
 | Bulleted, numbered list | ⇧⌘8, ⇧⌘7; ⇥ ⇧⇥ indent and outdent an item; Return on an empty item ends the list | `- `, `1. ` |
 | Quotation | ⇧⌘B | `> ` |
-| Link | ⌘K: the address, and the text when nothing is selected; `http`, `https` and `mailto` only (`exemple.fr` becomes `https://exemple.fr`, an email address `mailto:`) | an address typed or pasted becomes a link |
+| Link | ⌥⌘K: the address, and the text when nothing is selected; `http`, `https` and `mailto` only (`exemple.fr` becomes `https://exemple.fr`, an email address `mailto:`) | an address typed or pasted becomes a link |
 | Font, size, colour | the bar's menus | |
 | Line break inside a paragraph | ⇧↩ | |
 
@@ -54,6 +54,7 @@ The app sees each key before the editor (`InterfaceController.handleComposeKey`,
 
 | Key | Effect |
 | --- | --- |
+| ⌘K | unified command palette for the draft ([geek-ui.md](geek-ui.md)) |
 | ⌘↩, ⇧⌘↩ | send, send then file ([sending.md](sending.md)) |
 | ⌥⌘F, ⌥⌘B, ⇧⌘A | sending address, Bcc line, attach files |
 | ⌃I | the AI menu; ⌘I is the italic |
@@ -103,7 +104,7 @@ In text only, a change of the AI the core applied goes to the editor as one rang
 
 ## Tests
 
-- **Editor** (`make editor-test`: `tsc` and Vitest with jsdom, in `make test`): the text of the blocks and its offsets, a passage replaced with its formatting, the whole HTML replaced in one step of undo; the schema and the values outside the lists, the HTML it gives back unchanged (a draft reopened), the pastes of the fixtures, plain text pasted line by line, the conversions of text only, the offsets of the text, every message of the protocol (`changed` once at the pause, `flush` at once, `setMode`, `replaceSelection` and `replaceRange` in one step of undo, `state`), the keys (⇥ ⇧⇥ in and out of a list, ⌘B ⌘I ⌘U, the typing shortcuts, ⌘K and its refusals), the bar (shown in the formatted mode only, the font menu and its recent fonts, the sizes).
+- **Editor** (`make editor-test`: `tsc` and Vitest with jsdom, in `make test`): the text of the blocks and its offsets, a passage replaced with its formatting, the whole HTML replaced in one step of undo; the schema and the values outside the lists, the HTML it gives back unchanged (a draft reopened), the pastes of the fixtures, plain text pasted line by line, the conversions of text only, the offsets of the text, every message of the protocol (`changed` once at the pause, `flush` at once, `setMode`, `replaceSelection` and `replaceRange` in one step of undo, `state`), the keys (⇥ ⇧⇥ in and out of a list, ⌘B ⌘I ⌘U, the typing shortcuts, ⌥⌘K and its refusals), the bar (shown in the formatted mode only, the font menu and its recent fonts, the sizes).
 - **Core**: `nm_core::formats` (the lists, the spellings recognized, any safe font name kept and the others refused, the contrast of the colours), `compose` (the alternative, inside the mixed part, the boundary), `mail_html` (the closed list, the links, the styles, the document, the text, the formatting detected), `tests/drafts.rs` (a draft switched to HTML, an unknown format and a huge HTML refused, a formatted draft sent as text and HTML, without formatting as text only, with files, an empty formatted mail dropped).
 - **App** (`MacFontsTests`: the stacks of the Mac's fonts, the names refused, the generic family, the recent fonts; `ComposeTests`, `AITests`, against `FakeCore` and `FakeEditor`): the keys left to the editor and those the app takes, Escape while the editor's dialog is open, ⌥⇧⌘V, a click in the text, ⌘↩ and Escape taking the last keys, no sending without an answer, ⇧⌘T both ways and its confirmation, the AI refused on a formatted draft, the minimal range of an AI change.
 - **UI scenarios** (`UITests/editor.uiscript`, and `aiformatted.uiscript` for the AI): real keys typed in the web view. The window of UI script mode says it is the key window (`ScriptWindow`) without the app being activated, since WebKit gives its page the keys only in the key window; the app stays in the background, off screen. ⌘V reads the Mac's own pasteboard, which a scenario must never touch: the pastes are checked by the editor's tests, and ⌥⇧⌘V (which reads the app's private pasteboard) by the scenarios.

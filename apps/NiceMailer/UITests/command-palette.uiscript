@@ -1,0 +1,107 @@
+# Unified hierarchical command palette (`⌘K`, `CommandPalette.swift`):
+# grouped level-1 actions in reading and composing modes, right-aligned
+# shortcut reminders, sub-level navigation with Escape back-stepping,
+# and cross-level search.
+expect folder = Inbox
+expect reader_is_selected = true
+
+# Open the reading command palette with ⌘K.
+key cmd-k
+expect overlay ~ commands
+expect picker_title = Actions
+expect picker_sections = Reply | Sort | Status & organization | Mail display | Content & sender
+expect picker_first = Reply to all
+expect picker_first_shortcut = r
+snap cmdk-reading
+
+# Drill down into Save, then step back with Escape.
+type save
+expect picker_first = Save
+key ret
+expect overlay ~ commands
+expect picker_title = Actions › Save
+expect picker_first_shortcut = s c
+snap cmdk-reading-save
+key esc
+expect overlay ~ commands
+expect picker_title = Actions
+
+# Cross-level search directly from level 1: typing "pdf" finds Save · As PDF.
+type pdf
+expect picker_sections =
+expect picker_first ~ As PDF
+snap cmdk-reading-search
+
+# Close with ⌘K toggle.
+key cmd-k
+expect overlay = none
+
+# Execute a reading action through ⌘K: add flag.
+key cmd-k
+type add flag
+expect picker_first = Add flag
+key ret
+expect overlay = none
+expect selected_flagged = true
+
+# A mail the core cannot read: the cursor moves on to it while the reader
+# still holds the previous one. Reply, the display rows, Links and Sender
+# act on the mail shown, so they wait; the rows on the selection stay.
+fail get_thread internal error: unreadable thread
+key j
+expect reader_failure = internal error: unreadable thread
+key cmd-k
+expect overlay ~ commands
+expect picker_sections !~ Reply
+expect picker_sections !~ Mail display
+expect picker_rows !~ Links & attachments
+expect picker_rows ~ Add flag
+expect picker_rows ~ Save
+key cmd-k
+expect overlay = none
+fail off
+key k
+expect reader_failure =
+key cmd-k
+expect picker_first = Reply to all
+key cmd-k
+expect overlay = none
+
+# In Quarantine, refused actions (Reply, Save, Tags, Archive) are omitted.
+key ;
+key q
+expect folder = Quarantine
+key cmd-k
+expect picker_sections !~ Reply
+expect picker_rows !~ Save
+expect picker_rows ~ Move
+key cmd-k
+expect overlay = none
+
+# Back to Inbox, open a reply and invoke the compose command palette.
+key ;
+key i
+expect folder = Inbox
+expect reader_is_selected = true
+key r
+expect composing = true
+key cmd-k
+expect overlay ~ commands
+expect picker_title = Actions
+expect picker_sections = Send & draft | Headers & attachments | Format & paste
+expect picker_first = Send the mail
+expect picker_first_shortcut = ⌘↩
+snap cmdk-compose
+
+# Step into Filing sub-level and back, then abandon draft via ⌘K.
+type filing
+expect picker_first = Filing
+key ret
+expect picker_title = Actions › Filing
+key esc
+expect picker_title = Actions
+type abandon
+expect picker_first = Abandon draft
+key ret
+expect overlay = none
+expect composing = false

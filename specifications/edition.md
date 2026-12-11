@@ -23,7 +23,7 @@ Ce document spécifie le composant qui édite le texte d'un mail, ses deux modes
 | --- | --- | --- |
 | Schéma de l'éditeur | Paragraphes et texte | Section 5 |
 | Barre de mise en forme | Absente | Toujours affichée (section 6) |
-| Raccourcis de frappe, ⌘B, ⌘I, ⌘U, ⌘K | Sans effet | Actifs |
+| Raccourcis de frappe, ⌘B, ⌘I, ⌘U, ⌥⌘K | Sans effet | Actifs |
 | `draft.body_format` | `text` | `html` |
 | `draft.body` | Le texte, lignes séparées par `\n` | Le HTML de Tiptap |
 | Mail envoyé | `text/plain` (`format=flowed`), comme aujourd'hui | Section 10 |
@@ -82,10 +82,10 @@ Ce document spécifie le composant qui édite le texte d'un mail, ses deux modes
 ## 6. Mise en forme
 
 - **Raccourcis de frappe** (gardés) : `# `, `## `, `### ` en tête de ligne font un titre ; `- ` ou `* ` une liste à puces ; `1. ` une liste numérotée ; `> ` une citation ; `**x**` du gras, `*x*` de l'italique. `⌘Z` juste après en annule l'effet et rend le texte tapé, comme dans Tiptap.
-- **Raccourcis clavier** : ceux de Tiptap, qui sont ceux du Mac : `⌘B`, `⌘I`, `⌘U`, `⌘K` (lien), `⌥⌘1` à `⌥⌘3` (titres), `⇧⌘7` (liste numérotée), `⇧⌘8` (liste à puces), `⇧⌘B` (citation).
+- **Raccourcis clavier** : ceux de Tiptap, qui sont ceux du Mac : `⌘B`, `⌘I`, `⌘U`, `⌥⌘K` (lien, `⌘K` ouvrant la palette de commandes de l'app), `⌥⌘1` à `⌥⌘3` (titres), `⇧⌘7` (liste numérotée), `⇧⌘8` (liste à puces), `⇧⌘B` (citation).
 - **Listes** : `↩` sur un élément vide termine la liste, `⇥` et `⇧⇥` indentent et désindentent un élément.
 - **Barre de mise en forme**, dans la vue web (donc commune à toutes les interfaces) : police, taille, couleur, gras, italique, souligné, titres, listes, citation, lien. Elle reflète la mise en forme sous le curseur. Elle est toujours affichée en mode mis en forme, et jamais en texte seul : `⇧⌘T` est la seule bascule (un bouton pour la masquer a été retiré : un texte mis en forme sans sa barre cache ce qu'il permet). Ses commandes s'atteignent aussi au clavier, par les raccourcis ci-dessus.
-- **Boîte de lien** (`⌘K`) : texte et adresse, dans l'éditeur ; refuse un schéma hors liste.
+- **Boîte de lien** (`⌥⌘K`) : texte et adresse, dans l'éditeur ; refuse un schéma hors liste.
 
 ## 7. Touches dans la zone de texte
 
@@ -93,6 +93,7 @@ L'app reçoit chaque touche avant l'éditeur (moniteur de touches de `InterfaceC
 
 | Touche | Effet | Changement |
 | --- | --- | --- |
+| `⌘K` | Palette de commandes du brouillon | Nouveau (`raccourcis.md`, `picker.commands`) |
 | `⌘↩` | Envoyer | Inchangé ; attend d'abord le dernier contenu (section 8) |
 | `⇧⌘↩` | Choisir le rangement, puis envoyer | Inchangé |
 | `⌥⌘F` | Adresse d'envoi | Inchangé |

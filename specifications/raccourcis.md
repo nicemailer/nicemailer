@@ -115,6 +115,7 @@ Ce tableau est l'inventaire des touches d'aujourd'hui. Il devient les valeurs pa
 | `cmd--` | `text.smaller` | texte plus petit |
 | `cmd-0` | `text.reset` | taille par défaut |
 | `cmd-r` | `app.reload` | recharger (menu Présentation) |
+| `cmd-k` | `picker.commands` | palette de commandes du mail affiché ou du brouillon en cours |
 
 **`normal`**
 
