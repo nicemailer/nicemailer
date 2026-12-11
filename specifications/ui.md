@@ -180,7 +180,7 @@ L'affichage est simplifié au maximum : chaque message montre ce qu'il apporte. 
 
 #### Bloc d'identité en fin de texte
 
-Proposé en décembre 2026, pas encore réalisé. Une signature n'est aujourd'hui repliée que si elle suit `-- `, porte un marqueur connu (`gmail_signature`, `moz-signature`, `nm-signature` : `signatures-html.md`, section 11), ou se répète d'un mail à l'autre du même expéditeur. Le premier mail d'un correspondant, ou une signature qui varie d'un mail à l'autre (images `cid:`, avis légal), la montre en entier. La plupart de ces signatures sont un **bloc d'identité** : le nom de l'expéditeur, puis sa fonction, sa société, ses téléphones, son adresse, ses réseaux, souvent un logo, en fin de texte.
+Proposé et réalisé en décembre 2026. Une signature n'est aujourd'hui repliée que si elle suit `-- `, porte un marqueur connu (`gmail_signature`, `moz-signature`, `nm-signature` : `signatures-html.md`, section 11), ou se répète d'un mail à l'autre du même expéditeur. Le premier mail d'un correspondant, ou une signature qui varie d'un mail à l'autre (images `cid:`, avis légal), la montre en entier. La plupart de ces signatures sont un **bloc d'identité** : le nom de l'expéditeur, puis sa fonction, sa société, ses téléphones, son adresse, ses réseaux, souvent un logo, en fin de texte.
 
 **Règle.** Le noyau la cherche dans le texte de l'expéditeur, c'est-à-dire ce qui reste au-dessus de la citation finale et des mentions, une fois celles-ci reconnues. Il lit le HTML du mail quand il en a un, pour ses liens et ses images, sinon la partie texte.
 

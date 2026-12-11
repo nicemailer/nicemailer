@@ -1012,12 +1012,19 @@ fn looks_like_link(inner: &str) -> bool {
 /// link or an image), at least `MIN` letters and digits: what the core
 /// looks for in the HTML to hide it there too (`html_tail.rs`). `None` when
 /// the signature says too little to be found surely ("Lucille").
+///
+/// A line that is an image (`image_line`: `[cid:image001.gif@…]`, an
+/// Outlook logo written `[signature_791598190]`) is no text of the HTML:
+/// starting the anchor with it, the signature was never found there.
 pub fn signature_anchor(signature: &str) -> Option<String> {
     const MIN: usize = 15;
     let mut lines: Vec<String> = Vec::new();
     let mut len = 0;
     for line in signature.lines() {
-        let text = strip_links(line);
+        if image_line(line) {
+            continue;
+        }
+        let text = card_text(line);
         let n = normalize(&text).chars().count();
         if n == 0 {
             continue;
@@ -1029,6 +1036,263 @@ pub fn signature_anchor(signature: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The sender of a message, for the identity block that may end their text
+/// ([`fold_identity_block`]).
+pub struct Identity<'a> {
+    /// The display name of the `From` ("Alice Martin").
+    pub name: &'a str,
+    /// The address of the `From`.
+    pub addr: Option<&'a str>,
+    /// The message's HTML, for the clues of a signature that are not text
+    /// (images, `tel:` and `mailto:` links).
+    pub html: Option<&'a str>,
+}
+
+/// The identity block is looked for in the last lines of the sender's
+/// text, counted without the blank ones (`ui.md`, "Bloc d'identité en fin
+/// de texte"): its anchor stands there, and the block holds that many
+/// lines at most.
+const IDENTITY_LINES: usize = 20;
+/// Most characters of an identity block: a longer end of text is a
+/// document (a quote, a schedule), or a signature with a notice the rules
+/// of mentions do not know.
+const IDENTITY_CHARS: usize = 800;
+/// Longest line of an identity block: a longer one is a paragraph.
+const IDENTITY_LINE_CHARS: usize = 120;
+/// Most words of the line that names the sender ("Alice MARTIN – Notaire"):
+/// a sentence that names them ("Alice Martin vous a partagé un fichier")
+/// has more.
+const IDENTITY_NAME_WORDS: usize = 6;
+/// Lines of a single image (a logo) taken with the block, above its name.
+const IDENTITY_LOGO_LINES: usize = 2;
+/// Words the sender must have written above the block: a mail that is
+/// only a signature is never folded whole.
+const IDENTITY_WORDS_ABOVE: usize = 3;
+
+/// Addresses of social networks, as a link of a business card holds them.
+/// `x.com` with its slashes: "dropbox.com" ends with "x.com" too.
+const SOCIAL_SITES: &[&str] = &[
+    "linkedin.com", "twitter.com", "://x.com", "://www.x.com", "facebook.com", "instagram.com", "youtube.com",
+    "tiktok.com", "xing.com", "viadeo.", "mastodon.", "bsky.app",
+];
+
+/// Services that make HTML signatures: their images and links are clues.
+const SIGNATURE_GENERATORS: &[&str] = &[
+    "wisestamp", "exclaimer", "newoldstamp", "mail-signatures", "mysignature", "email-signature", "si-sigs",
+    "letsignit", "codetwo", "bybrand", "signature.email", "htmlsig", "gimmio",
+];
+
+/// Folds the **identity block** that ends the sender's text into a hidden
+/// signature, when no other rule found one (`ui.md`, "Bloc d'identité en fin
+/// de texte"): the sender's name, then their title, company, phones,
+/// address, networks, often a logo. The first mail of a correspondent, or
+/// a signature that changes from one mail to the next (`cid:` images, a
+/// legal notice), escapes the other rules; most of them are such a block.
+///
+/// The block starts at the last line, among the last [`IDENTITY_LINES`],
+/// that is the sender's name (`name_line`), or at the logo just above it,
+/// and runs to the end of the sender's text. It is a signature when the
+/// sender wrote something above it, it is short, it neither greets nor
+/// holds a sentence, and it has a clue of a business card
+/// (`business_card`). The caller applies it to the mails of people only:
+/// on robots' mails, the same rule finds their content.
+///
+/// The rule was measured on a real mailbox (December 2026): 2,003 blocks
+/// in 10,876 mails of people, about 1,050 of them folded by no other rule.
+pub fn fold_identity_block(message: &mut CleanMessage, sender: &Identity<'_>) {
+    // Last of the rules: a signature already found stays as it is.
+    if message.segments.iter().any(|c| c.segment.kind == SegmentKind::Signature) {
+        return;
+    }
+    // The end of the sender's text: the last segment shown, if it is text
+    // (an answer under an interleaved quote is still text).
+    let Some(pos) = message.segments.iter().rposition(|c| !c.hidden) else { return };
+    if message.segments[pos].segment.kind != SegmentKind::Text {
+        return;
+    }
+    let name = name_words(sender.name);
+    if name.is_empty() {
+        return;
+    }
+    let text = &message.segments[pos].segment.text;
+    let lines: Vec<&str> = text.lines().collect();
+    // Indices of the lines that are not blank: limits count those.
+    let filled: Vec<usize> = (0..lines.len()).filter(|&n| !lines[n].trim().is_empty()).collect();
+    let Some(from_end) = filled.iter().rev().take(IDENTITY_LINES).position(|&n| name_line(lines[n], &name)) else {
+        return;
+    };
+    let anchor = filled.len() - 1 - from_end;
+    // A logo just above the name: lines with nothing but an image or a
+    // link (`[image: Logo]`, as Gmail writes it in the text part).
+    let mut first = anchor;
+    while first > 0 && anchor - first < IDENTITY_LOGO_LINES && image_line(lines[filled[first - 1]]) {
+        first -= 1;
+    }
+    let start = filled[first];
+    if !identity_block(&lines[..start], &lines[start..], sender) {
+        return;
+    }
+    let keep = lines[..start].join("\n").trim_end().to_string();
+    let sig = lines[start..].join("\n");
+    message.segments[pos].segment.text = keep;
+    message.segments.insert(
+        pos + 1,
+        CleanSegment { segment: Segment { kind: SegmentKind::Signature, text: sig, depth: 0 }, hidden: true, in_thread: false },
+    );
+}
+
+/// Whether `block`, under `above`, is an identity block (`fold_identity_block`).
+fn identity_block(above: &[&str], block: &[&str], sender: &Identity<'_>) -> bool {
+    let words_above: usize = above.iter().map(|l| l.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 2).count()).sum();
+    if words_above < IDENTITY_WORDS_ABOVE {
+        return false;
+    }
+    // Its lines of text, without the links and images a mail app writes in
+    // the text part: what the HTML shows as text.
+    let shown: Vec<String> = block
+        .iter()
+        .map(|l| card_text(l).trim().to_string())
+        .filter(|l| !normalize(l).is_empty())
+        .collect();
+    // The name alone, under "Cordialement,", stays where it is.
+    if shown.len() < 2 || shown.len() > IDENTITY_LINES {
+        return false;
+    }
+    let chars: usize = shown.iter().map(|l| l.chars().count() + 1).sum();
+    if chars > IDENTITY_CHARS || shown.iter().any(|l| l.chars().count() > IDENTITY_LINE_CHARS) {
+        return false;
+    }
+    if shown.iter().any(|l| greets(l)) {
+        return false;
+    }
+    // A sentence under the name: an Outlook reaction ("Alice Martin
+    // reacted to your message:"), a calendar invitation, a quote's text.
+    // An address line ends with a dot too ("12 rue des Lilas."): a line
+    // with a phone or an address is never one.
+    if shown.iter().any(|l| sentence(l) && !l.contains('@') && crate::phones::find(l).is_empty()) {
+        return false;
+    }
+    business_card(&block.join("\n"), &shown.join("\n"), sender)
+}
+
+/// A clue of a business card in the block: a phone, a `mailto:` link, the
+/// sender's address, a link to a social network, an image, an image or a
+/// link of a signature generator. Read in the text part (`raw`, links and
+/// `[image: …]` included), then in the HTML around the block (`shown`, its
+/// text, finds it there: `html_tail::around_block`).
+fn business_card(raw: &str, shown: &str, sender: &Identity<'_>) -> bool {
+    let lower = raw.to_lowercase();
+    let in_text = !crate::phones::find(raw).is_empty()
+        || lower.contains("mailto:")
+        || lower.contains("[image:")
+        || lower.contains("[cid:")
+        || raw.lines().any(|l| image_line(l) && !l.trim().is_empty())
+        || sender.addr.is_some_and(|a| a.contains('@') && lower.contains(&a.to_lowercase()))
+        || SOCIAL_SITES.iter().chain(SIGNATURE_GENERATORS).any(|s| lower.contains(s));
+    if in_text {
+        return true;
+    }
+    let Some(around) = sender.html.and_then(|h| crate::html_tail::around_block(h, shown)) else { return false };
+    let around = around.to_lowercase();
+    around.contains("<img")
+        || around.contains("href=\"tel:")
+        || around.contains("href=\"mailto:")
+        || SOCIAL_SITES.iter().any(|s| around.contains(s))
+}
+
+/// The words of a display name that identify the sender: 3 letters or
+/// more ("Le", "de" say nothing), lower case and without accents.
+fn name_words(name: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in folded_words(name) {
+        if w.chars().count() >= 3 && !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    out
+}
+
+/// Whether `line` is the sender's name: 1 to [`IDENTITY_NAME_WORDS`] words,
+/// two of them words of the name (one when the name has only one), in any
+/// order and case ("MARTIN Alice", "Alice Martin – Notaire").
+fn name_line(line: &str, name: &[String]) -> bool {
+    // An address or a link holds the name too ("Mail : alice.martin@…"):
+    // taking it for the name left the lines above it, the rest of the
+    // signature, in sight.
+    let text = card_text(line);
+    if text.contains('@') || text.contains("://") || text.to_lowercase().contains("www.") {
+        return false;
+    }
+    let words = folded_words(&text);
+    if words.is_empty() || words.len() > IDENTITY_NAME_WORDS {
+        return false;
+    }
+    let found = name.iter().filter(|n| words.contains(n)).count();
+    found >= name.len().min(2)
+}
+
+/// A line that is an image and nothing else: a link or a placeholder
+/// (`[image: Logo]`, `[cid:…]`), or a name in brackets alone, which is how
+/// Outlook writes an image in the text part (`[signature_791598190]`,
+/// `[Logo Atelier]`).
+fn image_line(line: &str) -> bool {
+    let text = card_text(line);
+    let t = text.trim();
+    normalize(t).is_empty() || (t.starts_with('[') && t.ends_with(']') && !t[1..t.len() - 1].contains([']', '[']))
+}
+
+/// A line of a signature as the HTML shows it: without the links in angle
+/// brackets and the `[image: …]` placeholders (`strip_links`), nor the
+/// `[cid:…]` ones Outlook writes for its images.
+fn card_text(line: &str) -> String {
+    let mut text = strip_links(line);
+    while let Some(at) = text.find("[cid:") {
+        let Some(len) = text[at..].find(']') else { break };
+        text.replace_range(at..at + len + 1, "");
+    }
+    text
+}
+
+/// The words of `text`, lower case and without accents.
+fn folded_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.chars().flat_map(char::to_lowercase).map(unaccent).collect())
+        .collect()
+}
+
+/// A lowercase letter without its accent, for the names compared here.
+fn unaccent(c: char) -> char {
+    match c {
+        'à' | 'â' | 'ä' | 'á' | 'ã' | 'å' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'î' | 'ï' | 'í' | 'ì' => 'i',
+        'ô' | 'ö' | 'ó' | 'ò' | 'õ' | 'ø' => 'o',
+        'ù' | 'û' | 'ü' | 'ú' => 'u',
+        'ç' => 'c',
+        'ñ' => 'n',
+        'ÿ' | 'ý' => 'y',
+        c => c,
+    }
+}
+
+/// Whether a line opens with a greeting ("Bonjour Alice,", "Hello team"):
+/// `greeting`, or a first word that is one. A signature never greets.
+fn greets(line: &str) -> bool {
+    greeting(line)
+        || line
+            .split(|c: char| !c.is_alphanumeric())
+            .find(|w| !w.is_empty())
+            .is_some_and(|w| GREETINGS.contains(&w.to_lowercase().as_str()))
+}
+
+/// Whether a line is a sentence: 4 words or more, ended by `:`, `.`, `!`
+/// or `?`.
+fn sentence(line: &str) -> bool {
+    let line = line.trim();
+    line.split_whitespace().count() >= 4 && line.ends_with([':', '.', '!', '?'])
 }
 
 #[cfg(test)]
@@ -1642,5 +1906,129 @@ Cet e-mail vous informe de modifications importantes de votre compte."
         let tail = &c[1].segments[0];
         assert_eq!(tail.segment.kind, SegmentKind::QuoteTail);
         assert!(tail.in_thread);
+    }
+
+    // The identity block at the end of a person's text (`fold_identity_block`,
+    // `ui.md`, "Bloc d'identité en fin de texte"). Every name, address and
+    // number is invented.
+
+    const ALICE: Identity<'static> = Identity { name: "Alice Martin", addr: Some("alice@example.org"), html: None };
+
+    /// The text shown and the folded signature of `text`, sent by `sender`
+    /// alone in its conversation.
+    fn identity(text: &str, sender: &Identity<'_>) -> (String, Option<String>) {
+        let mut c = clean_thread(&[(sender.addr, text)]).remove(0);
+        fold_identity_block(&mut c, sender);
+        let shown = c.segments.iter().filter(|s| !s.hidden).map(|s| s.segment.text.as_str()).collect::<Vec<_>>().join("\n");
+        let sig = c.segments.iter().find(|s| s.segment.kind == SegmentKind::Signature).map(|s| s.segment.text.clone());
+        (shown, sig)
+    }
+
+    #[test]
+    fn the_identity_block_of_a_first_mail_is_folded() {
+        // A signature generator's table, as Gmail writes it in the text
+        // part: a logo, the name, the title, links.
+        let text = "Bonjour,\n\nVoici le devis signé pour la cuisine.\n\nBien cordialement,\n\n[image: Logo Atelier]\nAlice MARTIN\nArchitecte d'intérieur\n+33 6 12 34 56 78 <tel:+33612345678>\nalice@example.org <mailto:alice@example.org>\n<https://www.linkedin.com/in/alice-martin-example>";
+        let (shown, sig) = identity(text, &ALICE);
+        assert_eq!(shown, "Bonjour,\n\nVoici le devis signé pour la cuisine.\n\nBien cordialement,");
+        assert!(sig.unwrap().starts_with("[image: Logo Atelier]\nAlice MARTIN"));
+    }
+
+    #[test]
+    fn a_signature_of_lines_under_a_closing_is_folded() {
+        // Paragraphs and `<div>`s, the name in another order and case, an
+        // accent the display name lacks.
+        let text = "Je confirme notre rendez-vous de jeudi.\n\nCordialement,\n\nMARTIN Alice – Notaire\nÉtude Martin & Associés\n12 rue des Lilas, 75011 Paris\n01 23 45 67 89";
+        let (shown, sig) = identity(text, &Identity { name: "Alice Martín", ..ALICE });
+        assert_eq!(shown, "Je confirme notre rendez-vous de jeudi.\n\nCordialement,");
+        assert_eq!(sig.unwrap().lines().next(), Some("MARTIN Alice – Notaire"));
+    }
+
+    #[test]
+    fn an_address_line_is_not_taken_for_the_name() {
+        // "Mail : alice.martin@…" holds both words of the name: the block
+        // starts higher, at the name itself.
+        let text = "Le dossier est complet.\n\nCordialement,\n\nAlice Martin\nChargée d'affaires\nTél : 01 23 45 67 89\nMail : alice.martin@example.org";
+        let (shown, sig) = identity(text, &ALICE);
+        assert_eq!(shown, "Le dossier est complet.\n\nCordialement,");
+        assert!(sig.unwrap().starts_with("Alice Martin\n"));
+    }
+
+    #[test]
+    fn an_outlook_logo_above_the_name_is_folded_with_it() {
+        let text = "Merci pour votre retour.\n\nBien à vous,\n\n[signature_1234567890]\nAlice Martin\nAtelier Martin\n[cid:image001.png@01DA0000.00000000]";
+        let (shown, sig) = identity(text, &ALICE);
+        assert_eq!(shown, "Merci pour votre retour.\n\nBien à vous,");
+        assert!(sig.unwrap().starts_with("[signature_1234567890]\nAlice Martin"));
+    }
+
+    #[test]
+    fn a_block_over_a_known_notice_is_judged_alone() {
+        // The notice is a mention, hidden on its own: the block above it
+        // is short again.
+        let text = "Voici le contrat.\n\nCordialement,\n\nAlice Martin\nJuriste\n01 23 45 67 89\n\nCe message et ses pièces jointes sont confidentiels et destinés exclusivement à leur destinataire.";
+        let (shown, sig) = identity(text, &ALICE);
+        assert_eq!(shown, "Voici le contrat.\n\nCordialement,");
+        assert_eq!(sig.as_deref(), Some("Alice Martin\nJuriste\n01 23 45 67 89"));
+    }
+
+    #[test]
+    fn a_clue_of_a_business_card_may_come_from_the_html() {
+        // Apple Mail's text part has no trace of the logo or the links.
+        let text = "Les plans sont en pièce jointe.\n\nAlice Martin\nArchitecte";
+        assert_eq!(identity(text, &ALICE).1, None);
+        let html = "<div>Les plans sont en pièce jointe.</div><div><br></div><table><tr><td><img src=\"cid:logo\"></td><td>Alice Martin<br>Architecte</td></tr></table>";
+        let (shown, sig) = identity(text, &Identity { html: Some(html), ..ALICE });
+        assert_eq!(shown, "Les plans sont en pièce jointe.");
+        assert_eq!(sig.as_deref(), Some("Alice Martin\nArchitecte"));
+        // An image of the quoted history, below the block, is no clue.
+        let html = "<div>Les plans sont en pièce jointe.</div><div>Alice Martin<br>Architecte</div><blockquote>Un mail plus ancien.<img src=\"cid:photo\"></blockquote>";
+        assert_eq!(identity(text, &Identity { html: Some(html), ..ALICE }).1, None);
+    }
+
+    #[test]
+    fn what_is_not_an_identity_block_stays_in_sight() {
+        let phone = "\n01 23 45 67 89";
+        // A schedule or a quote at the end: sentences under the name.
+        let quote = format!("Voici ma proposition.\n\nAlice Martin\nLa pose comprend la dépose de l'ancien parquet.\nLe chantier dure trois jours ouvrés.{phone}");
+        assert_eq!(identity(&quote, &ALICE).1, None);
+        // An Outlook reaction: the line that names the sender is a sentence.
+        let reaction = format!("Le compte rendu de la réunion est prêt.\n\nAlice Martin reacted to your message:\n👍{phone}");
+        assert_eq!(identity(&reaction, &ALICE).1, None);
+        // A calendar invitation: a sentence names the sender.
+        let invitation = format!("Réunion de chantier\nJeudi 10 h\nAlice Martin vous invite à un événement de son agenda\nRépondre{phone}");
+        assert_eq!(identity(&invitation, &ALICE).1, None);
+        // A mail that is only a signature.
+        assert_eq!(identity(&format!("Merci\nAlice Martin\nArchitecte{phone}"), &ALICE).1, None);
+        // The name alone under the closing.
+        assert_eq!(identity("Je passe demain matin.\n\nBien à vous,\nAlice Martin", &ALICE).1, None);
+        // No clue of a business card.
+        assert_eq!(identity("Je passe demain matin.\n\nAlice Martin\nArchitecte", &ALICE).1, None);
+        // A greeting in the block.
+        let greets = format!("Je passe demain matin avec les plans.\n\nAlice Martin\nBonjour à toute l'équipe{phone}");
+        assert_eq!(identity(&greets, &ALICE).1, None);
+        // Too long: a notice the rules of mentions do not know.
+        let long = format!("Je passe demain matin.\n\nAlice Martin{phone}\n{}", "Mention légale de la société, ".repeat(30));
+        assert_eq!(identity(&long, &ALICE).1, None);
+        // Another sender's name.
+        let other = Identity { name: "Bruno Petit", addr: Some("bruno@example.org"), html: None };
+        assert_eq!(identity(&format!("Je passe demain matin.\n\nAlice Martin\nArchitecte{phone}"), &other).1, None);
+    }
+
+    #[test]
+    fn a_signature_found_otherwise_is_left_as_it_is() {
+        let text = "Je passe demain matin.\n\n-- \nAlice Martin\nArchitecte\n01 23 45 67 89";
+        let (shown, sig) = identity(text, &ALICE);
+        assert_eq!(shown, "Je passe demain matin.");
+        // As the `-- ` rule cut it, delimiter included.
+        assert_eq!(sig.as_deref(), Some("-- \nAlice Martin\nArchitecte\n01 23 45 67 89"));
+    }
+
+    #[test]
+    fn the_html_anchor_of_a_signature_skips_its_images() {
+        assert_eq!(
+            signature_anchor("[cid:image001.gif@01D92CCB.968D82E0]\n[signature_1234567890]\nAlice Martin\nArchitecte").as_deref(),
+            Some("Alice Martin\nArchitecte")
+        );
     }
 }

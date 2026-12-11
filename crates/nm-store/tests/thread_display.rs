@@ -298,12 +298,15 @@ Content-Type: text/html; charset=utf-8
 fn an_unquoted_history_in_the_text_part_is_hidden() {
     let t = thread_of(IOS_UNQUOTED);
     assert_eq!(t.len(), 2);
-    assert_eq!(kinds(&t[1]), vec![("text", false), ("quote_tail", true)]);
-    assert_eq!(t[1].segments[0].text, "Merci Alice !\n\nJe serai la.\n\nAmities\nBruno Petit\n06 12 34 56 78");
+    // Bruno's name and phone, under his closing, are his identity block
+    // (`clean::fold_identity_block`).
+    assert_eq!(kinds(&t[1]), vec![("text", false), ("signature", true), ("quote_tail", true)]);
+    assert_eq!(t[1].segments[0].text, "Merci Alice !\n\nJe serai la.\n\nAmities");
+    assert_eq!(t[1].segments[1].text, "Bruno Petit\n06 12 34 56 78");
     // The history is the first mail of the conversation.
-    assert!(t[1].segments[1].in_thread);
+    assert!(t[1].segments[2].in_thread);
     // The group's footer belongs to the history, not to Bruno.
-    assert!(t[1].segments[1].text.contains("abonne au groupe Club"));
+    assert!(t[1].segments[2].text.contains("abonne au groupe Club"));
     assert!(!t[1].only_quotes);
 }
 
@@ -511,4 +514,59 @@ fn a_notice_sent_to_two_accounts_is_shown_whole_in_text_and_html() {
     assert!(t[0].segments[0].text.contains("Nous mettons a jour"), "{}", t[0].segments[0].text);
     let html = t[0].body_html.as_deref().unwrap();
     assert!(!html.contains("data-nm-tail"), "{html}");
+}
+
+/// The first mail of a correspondent, signed by an identity block that no
+/// other rule finds (`clean::fold_identity_block`, `ui.md`, "Bloc
+/// d'identité en fin de texte"): the text part, as Apple Mail writes it,
+/// has no trace of the logo nor of the phone link; the HTML has both, in a
+/// table. `{kind}`: headers that make the sender a person or a robot.
+const IDENTITY_BLOCK: &str = "From a Mon Nov  2 10:00:00 2026
+From: Alice Martin <alice@example.org>
+To: me@x.org
+Subject: Plans de la cuisine
+Message-ID: <id1@example.org>
+{kind}MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary=\"B\"
+
+--B
+Content-Type: text/plain; charset=utf-8
+
+Bonjour,
+
+Les plans de la cuisine sont en piece jointe.
+
+Bien cordialement,
+
+Alice Martin
+Architecte d'interieur
+Atelier Martin
+
+--B
+Content-Type: text/html; charset=utf-8
+
+<div>Bonjour,</div><div><br></div><div>Les plans de la cuisine sont en piece jointe.</div><div><br></div><div>Bien cordialement,</div><div><br></div><table><tr><td><img src=\"https://example.org/logo.png\" width=\"60\"></td><td><b>Alice Martin</b><br>Architecte d'interieur<br>Atelier Martin<br><a href=\"tel:+33612345678\">06 12 34 56 78</a></td></tr></table>
+--B--
+";
+
+#[test]
+fn the_identity_block_of_a_person_is_hidden_in_text_and_html() {
+    let t = thread_of(&IDENTITY_BLOCK.replace("{kind}", "X-Mailer: Apple Mail (2.3826.400.131.1.6)\n"));
+    let m = &t[0];
+    assert_eq!(kinds(m), vec![("text", false), ("signature", true)]);
+    assert_eq!(m.segments[0].text, "Bonjour,\n\nLes plans de la cuisine sont en piece jointe.\n\nBien cordialement,");
+    assert!(m.segments[1].text.starts_with("Alice Martin\nArchitecte"));
+    // In the HTML, the table that holds it is the tail of the mail: the
+    // reader hides it, logo included.
+    let html = m.body_html.as_deref().unwrap();
+    assert!(html.contains("<table data-nm-tail"), "{html}");
+    assert!(!m.only_quotes && !m.no_text);
+}
+
+#[test]
+fn the_identity_block_of_a_robot_stays_in_sight() {
+    // An automatic mail: on robots' mails, the rule finds their content.
+    let t = thread_of(&IDENTITY_BLOCK.replace("{kind}", "Auto-Submitted: auto-generated\nPrecedence: bulk\n"));
+    assert_eq!(kinds(&t[0]), vec![("text", false)]);
+    assert!(!t[0].body_html.as_deref().unwrap().contains("data-nm-tail"));
 }

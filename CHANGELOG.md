@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **Reader:** The signature at the end of a person's mail (their name, then title, company, phones, logo) is now folded away even in their first mail, or when it changes from one mail to the next, in the text and HTML views.
+
 ### Fixed
 
 - **Reader:** A reply that copies the earlier mail under its "On … wrote:" line without quoting it, as Mail on iPhone and iPad does, now has that history folded away in the text view, instead of showing it as the sender's text.
