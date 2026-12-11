@@ -198,15 +198,17 @@ Proposé et réalisé en décembre 2026. Une signature n'est aujourd'hui replié
 
 **Avis de confidentialité.** Un long avis sous la signature fait aujourd'hui dépasser les limites. Reconnu comme mention, il n'est plus dans le texte de l'expéditeur, et le bloc qui reste au-dessus est jugé seul. Un avis que les règles des mentions ne reconnaissent pas laisse la signature visible : c'est la limite assumée.
 
-**Mesure** (décembre 2026, sur une vraie boîte, lecture seule) : les 60 000 mails reçus les plus récents, dont 10 876 de personnes.
+**Mesure** (décembre 2026, sur une vraie boîte, lecture seule) : les 60 000 mails reçus les plus récents. Le prototype lisait le HTML des 10 876 mails de personnes ; la règle réalisée (`clean.rs`) lit la partie texte des 9 150 mails de personnes qui en ont une, puis le HTML autour du bloc pour les indices, chaque mail pris seul, sans sa conversation.
 
-| | Mails |
-| --- | --- |
-| Ancre trouvée | 4 076 (3 321 hors tableau, 755 dans un tableau) |
-| Bloc retenu par la règle | 2 003 (1 593 hors tableau, 410 dans un tableau), 243 expéditeurs |
-| … déjà replié aujourd'hui (tirage de 550 cas) | 47 % |
-| … replié en plus par la règle | environ 1 050 mails (53 %) |
-| … cachant du contenu à tort | de l'ordre de 1 à 2 % des expéditeurs |
+| | Prototype | Règle réalisée |
+| --- | --- | --- |
+| Signature déjà trouvée par une autre règle | 47 % des blocs (tirage de 550 cas) | 1 805 mails |
+| Bloc replié par la règle | 2 003 mails, 243 expéditeurs (1 593 hors tableau, 410 dans un tableau) | 1 849 mails |
+| … replié aussi dans la vue HTML | | 1 630 des 1 832 qui ont du HTML (89 %) |
+| … cachant du contenu à tort | de l'ordre de 1 à 2 % des expéditeurs | aucun sur environ 70 cas lus |
+| Blocs trouvés chez les robots, non repliés | | 1 665 |
+
+La règle réalisée diffère du prototype en trois points, tirés des cas lus : une ligne qui contient une adresse ou un lien n'est jamais le nom (« Mail : alice.martin@… » le contient aussi, et le prendre laissait le reste de la signature visible) ; les images qu'Outlook écrit dans la partie texte (`[cid:…]`, `[signature_1234567890]`) comptent comme des images ; aucune ligne du bloc, celle du nom comprise, n'est une phrase. Les 11 % repliés dans le texte mais pas dans le HTML ont le nom dans le même paragraphe que la formule de politesse : aucun élément ne commence par lui.
 
 Une première règle, fondée sur le **tableau** en fin de texte sans ancre sur le nom, ne repliait que 161 mails de plus, avec 9 % d'erreurs avant durcissement : réactions d'Outlook, invitations d'agenda, newsletters d'expéditeurs classés à tort comme des personnes. Le tableau n'est donc pas une condition : c'est un indice parmi d'autres, et quatre signatures sur cinq sont faites de `div` et de paragraphes. Les blocs écartés sont surtout de vraies signatures suivies d'un avis de confidentialité (paragraphe précédent), et des signatures qui ne reprennent pas le nom affiché (une société dans le `From`, une personne dans la signature) : la règle ne les voit pas.
 
