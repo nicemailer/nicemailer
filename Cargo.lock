@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "nm-ai"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "libc",
  "nm-api",
@@ -1495,7 +1495,7 @@ dependencies = [
 
 [[package]]
 name = "nm-api"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "libc",
  "nm-core",
@@ -1506,7 +1506,7 @@ dependencies = [
 
 [[package]]
 name = "nm-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1523,7 +1523,7 @@ dependencies = [
 
 [[package]]
 name = "nm-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1532,7 +1532,7 @@ dependencies = [
 
 [[package]]
 name = "nm-daemon"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1559,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "nm-engine"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "core-foundation 0.10.1",
  "libc",
@@ -1584,7 +1584,7 @@ dependencies = [
 
 [[package]]
 name = "nm-mcp"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1601,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "nm-proto"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hickory-resolver",
  "imap-codec",
@@ -1618,7 +1618,7 @@ dependencies = [
 
 [[package]]
 name = "nm-signing"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "core-foundation 0.10.1",
  "libc",
@@ -1627,7 +1627,7 @@ dependencies = [
 
 [[package]]
 name = "nm-store"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "ammonia",
  "cssparser",
@@ -1653,7 +1653,7 @@ dependencies = [
 
 [[package]]
 name = "nm-sync"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "idna",
  "mail-parser",
