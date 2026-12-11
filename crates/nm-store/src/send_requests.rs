@@ -9,18 +9,24 @@
 //!
 //! The row stays once the request is decided, and once the draft is sent
 //! and gone, so that the agent can ask what became of its mail
-//! (`get_send_request`).
+//! (`get_send_request`). When accepted, the row holds the `action_id` of the
+//! queued `pending_action` created in the same transaction, and the lifecycle
+//! transitions (`delivered`, `cancelled`, `failed`) are recorded on the row
+//! itself so purging `pending_action` or editing/discarding the draft later
+//! never changes the reported outcome.
 //!
 //! Every step writes its line of `audit_log`, on the draft (entity `draft`,
 //! version 27): `send_request` (the agent), `send_confirm` and
 //! `send_refuse` (the app), `send_expire` (the core).
+
+use std::collections::HashSet;
 
 use nm_api::{ConfirmationView, SendRequestView, Why, reason};
 use nm_core::{AfterSend, Source};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 
-use crate::drafts::{AWAITING_CONFIRMATION, draft_view, editable, save_body};
+use crate::drafts::{AWAITING_CONFIRMATION, draft_view, editable, queue_send_in_tx, save_body, validate_sendable};
 use crate::{ChangeSet, Result, Store, StoreError};
 
 /// A row of `send_request`.
@@ -30,8 +36,11 @@ pub struct SendRequest {
     pub draft_id: i64,
     pub revision: i64,
     pub after_send: Option<String>,
-    /// `pending`, `accepted`, `refused`, `expired` or `failed`.
+    /// `pending`, `accepted`, `delivered`, `refused`, `expired`, `failed` or
+    /// `cancelled`.
     pub state: String,
+    /// The `pending_action.id` queued when accepted, if any.
+    pub action_id: Option<i64>,
     /// Why it failed (`{"reason": …}` and the values of its sentence).
     pub reason: Option<Value>,
     pub date_created: i64,
@@ -39,16 +48,15 @@ pub struct SendRequest {
     pub date_decided: Option<i64>,
 }
 
-/// What `begin_accept` found: a request to send now, or one that expired
-/// before the user decided.
+/// Outcome of [`Store::accept_send_request`]: either queued for sending
+/// (after the undo delay), or closed (`expired` or `failed`) without sending.
 #[derive(Debug)]
-pub enum Accept {
-    /// Send the draft `draft_id` at `revision`, with `body`, as the user
-    /// read it.
-    Send { draft_id: i64, revision: i64, body: String, body_format: String, after_send: Option<AfterSend> },
-    /// Not sent: the request expired, or its draft is gone (deleted from
-    /// the server's Drafts, its account removed). Its events are in the
-    /// change set.
+pub enum AcceptOutcome {
+    /// Queued for sending, due at `send_at` (Unix seconds).
+    Sent { send_at: i64, changes: ChangeSet },
+    /// Not sent: the request expired, its draft disappeared, the account can
+    /// no longer send, or building the MIME message failed. Its events are in
+    /// the change set.
     Closed(ChangeSet),
 }
 
@@ -62,20 +70,21 @@ fn draft_exists(conn: &Connection, id: i64) -> Result<bool> {
     Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM draft WHERE id = ?1)", [id], |r| r.get(0))?)
 }
 
-const COLUMNS: &str = "id, draft_id, revision, after_send, state, reason, date_created, date_expires, date_decided";
+const COLUMNS: &str = "id, draft_id, revision, after_send, state, action_id, reason, date_created, date_expires, date_decided";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<SendRequest> {
-    let reason: Option<String> = r.get(5)?;
+    let reason: Option<String> = r.get(6)?;
     Ok(SendRequest {
         id: r.get(0)?,
         draft_id: r.get(1)?,
         revision: r.get(2)?,
         after_send: r.get(3)?,
         state: r.get(4)?,
+        action_id: r.get(5)?,
         reason: reason.and_then(|s| serde_json::from_str(&s).ok()),
-        date_created: r.get(6)?,
-        date_expires: r.get(7)?,
-        date_decided: r.get(8)?,
+        date_created: r.get(7)?,
+        date_expires: r.get(8)?,
+        date_decided: r.get(9)?,
     })
 }
 
@@ -136,14 +145,16 @@ fn close(tx: &Transaction, r: &SendRequest, state: &str, why: Option<(&Value, &s
 
 impl Store {
     /// An AI agent asks to send the draft `id` (`mcp.md`, section 6): the
-    /// body saved as for any sending, then the draft frozen and a request
+    /// draft is validated (at least one recipient, attachment blobs present)
+    /// so an unsendable draft never opens a confirmation window, the body is
+    /// saved as for any sending, then the draft is frozen and a request is
     /// opened, due to expire `timeout_secs` from now. Nothing is queued.
     ///
     /// Refused, changing nothing: a draft that cannot change
-    /// (`refuse_frozen`), a stale revision, and a request beyond
-    /// `max_pending` of the agents waiting at once (`mcp.md`, section 4;
-    /// counted here, in the transaction, so two requests at once cannot
-    /// both pass).
+    /// (`refuse_frozen`), a stale revision, an unsendable draft, and a
+    /// request beyond `max_pending` of the agents waiting at once (`mcp.md`,
+    /// section 4; counted here, in the transaction, so two requests at once
+    /// cannot both pass).
     #[allow(clippy::too_many_arguments)]
     pub fn request_send(
         &mut self,
@@ -163,6 +174,7 @@ impl Store {
             return Err(StoreError::RateLimited(reason::AGENT_SENDS_WAITING.with("count", pending)));
         }
         let rev = editable(&tx, id, revision)?;
+        validate_sendable(&tx, id, self.outgoing.as_ref())?;
         let rev = save_body(&tx, id, rev, body, body_format, source)?;
         if let Some(choice) = after_send {
             tx.execute("UPDATE draft SET after_send = ?2 WHERE id = ?1", params![id, choice.as_str()])?;
@@ -192,14 +204,16 @@ impl Store {
     }
 
     /// Where the request `id` stands, for the agent (`get_send_request`):
-    /// an accepted request follows its draft into the queue of sending.
+    /// terminal states (`delivered`, `cancelled`, `refused`, `expired`,
+    /// `failed`) live directly on `send_request`; while `accepted`, the exact
+    /// queued `pending_action` (`action_id`) is checked.
     pub fn send_request_view(&self, id: i64) -> Result<SendRequestView> {
         let r = request(&self.conn, id)?;
         let mut view = SendRequestView {
             request_id: r.id,
             draft_id: r.draft_id,
-            outcome: r.state.clone(),
-            delivered: false,
+            outcome: if r.state == "delivered" { "sent".into() } else { r.state.clone() },
+            delivered: r.state == "delivered",
             why: None,
             message: None,
             created: r.date_created,
@@ -217,21 +231,21 @@ impl Store {
         if r.state != "accepted" {
             return Ok(view);
         }
-        // The latest send of the draft queued since the decision. Its
-        // `append` phase (the copy in Sent) comes after the SMTP server
-        // accepted the mail (`drafts.rs`, `SendPhase`).
-        let action: Option<(String, Option<String>, bool)> = self
-            .conn
-            .query_row(
-                "SELECT state, last_error, coalesce(json_extract(payload, '$.phase'), '') = 'append' FROM pending_action
-                  WHERE kind = 'send' AND json_extract(payload, '$.draft_id') = ?1 AND date_created >= ?2
-                  ORDER BY id DESC LIMIT 1",
-                params![r.draft_id, r.date_decided.unwrap_or(r.date_created)],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
-        let draft_state: Option<String> =
-            self.conn.query_row("SELECT state FROM draft WHERE id = ?1", [r.draft_id], |row| row.get(0)).optional()?;
+        // Still in flight (`accepted`): look up the exact `pending_action`
+        // created when this request was confirmed, never another send of the
+        // same draft.
+        let action: Option<(String, Option<String>, bool)> = match r.action_id {
+            Some(aid) => self
+                .conn
+                .query_row(
+                    "SELECT state, last_error, coalesce(json_extract(payload, '$.phase'), '') = 'append'
+                       FROM pending_action WHERE id = ?1",
+                    [aid],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?,
+            None => None,
+        };
         match action {
             Some((state, _, accepted)) if state == "queued" || state == "running" => {
                 view.outcome = "sent".into();
@@ -246,21 +260,26 @@ impl Store {
                 view.outcome = "failed".into();
                 view.message = error;
             }
-            // No action: the draft back to editing means the send was
-            // cancelled (and its action purged); no draft, it left.
-            None if draft_state.is_some() => view.outcome = "cancelled".into(),
+            // No `pending_action` row found for an `accepted` request (e.g. a
+            // legacy row whose action was purged): infer from draft presence.
             None => {
-                view.outcome = "sent".into();
-                view.delivered = true;
+                let draft_present: bool = draft_exists(&self.conn, r.draft_id)?;
+                if draft_present {
+                    view.outcome = "cancelled".into();
+                } else {
+                    view.outcome = "sent".into();
+                    view.delivered = true;
+                }
             }
         }
         Ok(view)
     }
 
     /// The requests waiting for the user, oldest first, with the mail as
-    /// it would leave (`list_pending_confirmations`): the draft, the key
-    /// of the account that sends it, and the recipients the user never
-    /// wrote to (`address.written_to`).
+    /// it would leave (`list_pending_confirmations`): the draft, its plain
+    /// text when formatted (`mail_html::to_text`), the key of the account
+    /// that sends it, and the recipients the user never wrote to
+    /// (`address.written_to`).
     pub fn pending_confirmations(&self) -> Result<Vec<ConfirmationView>> {
         let rows: Vec<SendRequest> = self
             .conn
@@ -276,18 +295,30 @@ impl Store {
                 .query_row("SELECT config_key FROM account WHERE id = ?1", [draft.send_account_id], |row| row.get(0))
                 .optional()?
                 .unwrap_or_default();
+            // Plain text for a formatted draft, computed offline in the core
+            // so the app never hands untrusted HTML to WebKit.
+            let body_text = (draft.body_format == "html").then(|| crate::mail_html::to_text(&draft.body).0);
             let mut never_written = Vec::new();
+            let mut seen = HashSet::new();
             for a in draft.to.iter().chain(&draft.cc).chain(&draft.bcc) {
                 let written: bool = self
                     .conn
                     .query_row("SELECT written_to FROM address WHERE addr = ?1 COLLATE NOCASE", [&a.addr], |row| row.get(0))
                     .optional()?
                     .unwrap_or(false);
-                if !written && !never_written.contains(&a.addr) {
+                if !written && seen.insert(a.addr.to_lowercase()) {
                     never_written.push(a.addr.clone());
                 }
             }
-            out.push(ConfirmationView { request_id: r.id, created: r.date_created, expires: r.date_expires, account, draft, never_written });
+            out.push(ConfirmationView {
+                request_id: r.id,
+                created: r.date_created,
+                expires: r.date_expires,
+                account,
+                draft,
+                body_text,
+                never_written,
+            });
         }
         Ok(out)
     }
@@ -306,13 +337,27 @@ impl Store {
         Ok(changes)
     }
 
-    /// The user accepts the request `id`, at `now`: the request accepted,
-    /// the draft editable again for the sending that follows at once, in
-    /// the caller's hold of the store (`nm-daemon`, `confirm_send`), so
-    /// that nothing changes it in between. A request past its time
-    /// expires instead: the user decided too late.
-    pub fn begin_accept(&mut self, id: i64, now: i64, source: Source) -> Result<Accept> {
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    /// The user accepts the request `id`, at `now`: in a single transaction,
+    /// either closes it as `expired`/`failed` (past expiry, draft gone,
+    /// `can_send` refused, or MIME build failed), or queues the draft for
+    /// sending (with `delay_secs`) and records `accepted` + `action_id`
+    /// atomically so a crash can never leave an accepted request without its
+    /// queued send.
+    ///
+    /// `error_info` maps a [`StoreError`] from queuing the send into the
+    /// structured `(data, message)` pair stored in `send_request.reason`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn accept_send_request(
+        &mut self,
+        id: i64,
+        now: i64,
+        delay_secs: u64,
+        user_agent: &str,
+        can_send: std::result::Result<(), (&Value, &str)>,
+        error_info: impl FnOnce(StoreError) -> (Value, String),
+        source: Source,
+    ) -> Result<AcceptOutcome> {
+        let mut tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let r = request(&tx, id)?;
         if r.state != "pending" {
             return Err(StoreError::Invalid(reason::SEND_REQUEST_CLOSED.with("state", r.state)));
@@ -326,39 +371,68 @@ impl Store {
                 close(&tx, &r, "failed", Some((&data, &message)), Source::Core, &mut changes)?;
             }
             tx.commit()?;
-            return Ok(Accept::Closed(changes));
+            return Ok(AcceptOutcome::Closed(changes));
         }
-        tx.execute(
-            "UPDATE send_request SET state = 'accepted', date_decided = ?2, decided_by = ?3 WHERE id = ?1",
-            params![id, now, source.as_str()],
-        )?;
-        tx.execute(
-            "UPDATE draft SET state = 'editing', date_modified = unixepoch(), modified_by = ?2 WHERE id = ?1",
-            params![r.draft_id, source.as_str()],
-        )?;
+        if let Err((data, message)) = can_send {
+            let mut changes = ChangeSet::default();
+            close(&tx, &r, "failed", Some((data, message)), Source::Core, &mut changes)?;
+            tx.commit()?;
+            return Ok(AcceptOutcome::Closed(changes));
+        }
         let (body, body_format): (String, String) =
             tx.query_row("SELECT body, body_format FROM draft WHERE id = ?1", [r.draft_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        audit(&tx, source, r.draft_id, "send_confirm", json!({"request_id": id}))?;
-        tx.commit()?;
-        Ok(Accept::Send {
-            draft_id: r.draft_id,
-            revision: r.revision,
-            body,
-            body_format,
-            after_send: r.after_send.as_deref().and_then(AfterSend::parse),
-        })
-    }
-
-    /// An accepted request whose sending could not start: failed, the
-    /// draft left editable in Drafts. `data` and `message` are those of
-    /// the error that stopped it.
-    pub fn fail_send_request(&mut self, id: i64, data: &Value, message: &str) -> Result<ChangeSet> {
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let r = request(&tx, id)?;
-        let mut changes = ChangeSet::default();
-        close(&tx, &r, "failed", Some((data, message)), Source::Core, &mut changes)?;
-        tx.commit()?;
-        Ok(changes)
+        let after_send = r.after_send.as_deref().and_then(AfterSend::parse);
+        // Rust note: a SQLite savepoint lets us roll back just the queuing
+        // attempt if `queue_send_in_tx` fails, while keeping the outer
+        // transaction open to record the failure cleanly in one commit.
+        let queued = {
+            let sp = tx.savepoint()?;
+            sp.execute(
+                "UPDATE draft SET state = 'editing', date_modified = unixepoch(), modified_by = ?2 WHERE id = ?1",
+                params![r.draft_id, source.as_str()],
+            )?;
+            match queue_send_in_tx(
+                &sp,
+                self.outgoing.as_ref(),
+                r.draft_id,
+                r.revision,
+                &body,
+                Some(&body_format),
+                after_send,
+                delay_secs,
+                user_agent,
+                source,
+            ) {
+                Ok(ok) => {
+                    sp.commit()?;
+                    Ok(ok)
+                }
+                Err(e) => {
+                    // Dropping `sp` without commit rolls back the savepoint.
+                    drop(sp);
+                    Err(e)
+                }
+            }
+        };
+        match queued {
+            Ok((send_at, action_id, mut changes)) => {
+                tx.execute(
+                    "UPDATE send_request SET state = 'accepted', action_id = ?2, date_decided = ?3, decided_by = ?4 WHERE id = ?1",
+                    params![id, action_id, now, source.as_str()],
+                )?;
+                audit(&tx, source, r.draft_id, "send_confirm", json!({"request_id": id}))?;
+                changes.send_resolved.push((id, "sent".into()));
+                tx.commit()?;
+                Ok(AcceptOutcome::Sent { send_at, changes })
+            }
+            Err(e) => {
+                let (data, message) = error_info(e);
+                let mut changes = ChangeSet::default();
+                close(&tx, &r, "failed", Some((&data, &message)), Source::Core, &mut changes)?;
+                tx.commit()?;
+                Ok(AcceptOutcome::Closed(changes))
+            }
+        }
     }
 
     /// The pending requests due at `now` expire: refused, the drafts

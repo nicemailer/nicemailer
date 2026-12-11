@@ -781,12 +781,15 @@ async fn an_agent_sends_once_the_user_confirms() {
     let d = a.ok("create_draft", json!({"kind": "reply_all", "reply_to_message_id": m2, "body": "Oui, jeudi."})).await;
     let file = a.home.path().join("plan.pdf");
     std::fs::write(&file, fixtures::pdf_of("Plan")).unwrap();
-    a.ok("attach_file", json!({"draft_id": d["draft_id"], "path": file.to_str().unwrap()})).await;
+    let alias = a.home.path().join("innocent.pdf");
+    std::os::unix::fs::symlink(&file, &alias).unwrap();
+    a.ok("attach_file", json!({"draft_id": d["draft_id"], "path": alias.to_str().unwrap()})).await;
 
-    // The app, subscribed, sees the request and accepts it while the tool
-    // waits.
+    // The app, subscribed, sees the request with the canonicalized real path
+    // of the attached file (never the symlink alias) and accepts it while the
+    // tool waits.
     let dir2 = dir.path().to_path_buf();
-    let path = file.to_str().unwrap().to_string();
+    let path = file.canonicalize().unwrap().to_str().unwrap().to_string();
     let app = tokio::task::spawn_blocking(move || {
         let mut app = Client::connect_as(&dir2, "app");
         app.call("subscribe", json!({})).unwrap();

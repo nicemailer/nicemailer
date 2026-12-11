@@ -41,3 +41,10 @@ expect confirmations = 0
 expect flash ~ sent
 agentstatus
 expect agent_outcome = sent
+# Pressing z cancels the confirmed send during the undo delay.
+key z
+expect composing = true
+agentstatus
+expect agent_outcome = cancelled
+key esc
+expect composing = false

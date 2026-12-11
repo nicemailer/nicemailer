@@ -21,6 +21,9 @@ struct SendConfirmation: Decodable, Identifiable, Equatable {
     let expires: Int
     let account: String
     let draft: DraftView
+    /// Plain text of a formatted (`html`) draft, produced offline by the core
+    /// (`mail_html::to_text`): never handed to WebKit.
+    var bodyText: String? = nil
     let neverWritten: [String]
 
     /// Swift note: `Identifiable` asks for an `id`; SwiftUI's `ForEach` and
@@ -75,15 +78,72 @@ enum SendConfirmationText {
         return ("\(a.filename) · \(size)", a.origin)
     }
 
-    /// The text of a formatted draft is its HTML: shown as text, the tags
-    /// dropped, so that the user reads what the recipient reads.
+    /// The body shown in the confirmation window: prefers `bodyText` produced
+    /// offline by the core for formatted drafts, otherwise converts locally
+    /// without WebKit so no remote image or resource is ever fetched before
+    /// the user decides.
+    static func body(_ c: SendConfirmation) -> String {
+        if let text = c.bodyText { return text }
+        return body(c.draft)
+    }
+
+    /// Pure-Swift fallback for a formatted draft when `body_text` is absent
+    /// (older core or unit test): drops tags and scripts/styles offline,
+    /// never invoking WebKit (`NSAttributedString(.html)` would load remote
+    /// resources and block the main thread).
     static func body(_ d: DraftView) -> String {
         guard d.bodyFormat == "html" else { return d.body }
-        let data = Data(d.body.utf8)
-        let text = try? NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.html,
-                                                                 .characterEncoding: String.Encoding.utf8.rawValue],
-                                           documentAttributes: nil).string
-        return text ?? d.body
+        return stripHTML(d.body)
+    }
+
+    /// Minimal offline HTML-to-text stripper: removes `<script>`/`<style>`
+    /// blocks, turns block-closing tags and `<br>` into line breaks, strips
+    /// remaining tags, and decodes common HTML entities.
+    static func stripHTML(_ html: String) -> String {
+        var s = html
+        let patterns: [(String, String)] = [
+            (#"(?is)<(script|style)\b[^>]*>.*?</\1>"#, ""),
+            (#"(?i)<br\s*/?>"#, "\n"),
+            (#"(?i)</(p|div|li|tr|blockquote|h[1-6])>"#, "\n"),
+            (#"<[^>]+>"#, ""),
+        ]
+        for (pattern, replacement) in patterns {
+            s = s.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
+        }
+        return decodeEntities(s).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func decodeEntities(_ text: String) -> String {
+        guard text.contains("&") else { return text }
+        var out = text
+        let named: [(String, String)] = [
+            ("&nbsp;", " "),
+            ("&lt;", "<"),
+            ("&gt;", ">"),
+            ("&quot;", "\""),
+            ("&#39;", "'"),
+            ("&apos;", "'"),
+        ]
+        // Decode numeric entities (`&#123;`, `&#x1F;`) first, and `&amp;` last
+        // so `&amp;lt;` becomes `&lt;` rather than `<`.
+        if let rx = try? NSRegularExpression(pattern: #"&#(?:x([0-9a-fA-F]+)|([0-9]+));"#) {
+            let ns = out as NSString
+            let matches = rx.matches(in: out, range: NSRange(location: 0, length: ns.length))
+            for m in matches.reversed() {
+                let code: UInt32? = if m.range(at: 1).location != NSNotFound {
+                    UInt32(ns.substring(with: m.range(at: 1)), radix: 16)
+                } else {
+                    UInt32(ns.substring(with: m.range(at: 2)), radix: 10)
+                }
+                if let code, let scalar = UnicodeScalar(code), let range = Range(m.range, in: out) {
+                    out.replaceSubrange(range, with: String(scalar))
+                }
+            }
+        }
+        for (entity, value) in named {
+            out = out.replacingOccurrences(of: entity, with: value)
+        }
+        return out.replacingOccurrences(of: "&amp;", with: "&")
     }
 
     /// The title of the window: the subject, or "(no subject)".
@@ -134,6 +194,14 @@ extension AppModel {
         sendConfirmationErrors[c.id] = nil
         do {
             let r: SendRequestOutcome = try await core.call("confirm_send", ["request_id": c.requestId, "accept": accept])
+            if r.outcome == "sent" {
+                // Record the sending on `sending` and `undoStack` just like a
+                // send from the composer (`AppModel+Compose.swift`), so `z`
+                // cancels it during the undo delay and `DraftSent` /
+                // `SendFailed` clear it.
+                sending[c.draft.id] = c.draft.subject
+                pushUndo(UndoStep(tokens: [], label: L("sending of the reply"), cancelSend: c.draft.id))
+            }
             flash = SendConfirmationText.decided(r.outcome)
             sendConfirmations.removeAll { $0.id == c.id }
             showSendConfirmations(sendConfirmations)
@@ -190,6 +258,7 @@ final class SendConfirmationWindows {
     static let shared = SendConfirmationWindows()
 
     private var windows: [Int: NSWindow] = [:]
+    private var slots: [Int: Int] = [:]
 
     /// The window of the oldest request still open, for the UI scenarios.
     var first: NSWindow? { windows.keys.min().flatMap { windows[$0] } }
@@ -202,14 +271,18 @@ final class SendConfirmationWindows {
         for (id, w) in windows where !ids.contains(id) {
             w.close()
             windows[id] = nil
+            slots[id] = nil
         }
         for c in list where windows[c.id] == nil {
-            let w = Self.makeWindow(for: c, model: model)
+            let used = Set(slots.values)
+            let slot = (0...).first { !used.contains($0) } ?? 0
+            let w = Self.makeWindow(for: c, model: model, cascadeIndex: slot)
             windows[c.id] = w
+            slots[c.id] = slot
         }
     }
 
-    private static func makeWindow(for c: SendConfirmation, model: AppModel) -> NSWindow {
+    private static func makeWindow(for c: SendConfirmation, model: AppModel, cascadeIndex: Int) -> NSWindow {
         let host = NSHostingView(rootView: SendConfirmationView(confirmation: c).environment(model))
         if UIScript.isActive {
             // Out of sight and transparent, like the scenario's main window
@@ -236,6 +309,12 @@ final class SendConfirmationWindows {
         w.contentView = host
         w.isReleasedWhenClosed = false
         w.center()
+        // Cascade multiple concurrent requests (at most 3) so they do not
+        // hide directly behind one another.
+        if cascadeIndex > 0 {
+            let shift = CGFloat(cascadeIndex) * 24
+            w.setFrameOrigin(NSPoint(x: w.frame.origin.x + shift, y: w.frame.origin.y - shift))
+        }
         w.orderFrontRegardless()
         return w
     }
@@ -245,58 +324,71 @@ final class SendConfirmationWindows {
 /// not even Return: only a click decides.
 struct SendConfirmationView: View {
     let confirmation: SendConfirmation
+    /// Precomputed once at creation so SwiftUI re-renders never re-strip HTML.
+    private let bodyText: String
     @Environment(AppModel.self) private var model
     @State private var deciding = false
+
+    init(confirmation: SendConfirmation) {
+        self.confirmation = confirmation
+        self.bodyText = SendConfirmationText.body(confirmation)
+    }
 
     var body: some View {
         let c = confirmation
         VStack(alignment: .leading, spacing: 10) {
             Text(L("An AI agent asks to send this mail. Nothing leaves unless you click Send."))
                 .font(.headline)
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 4) {
-                GridRow {
-                    Text(L("From")).foregroundStyle(.secondary)
-                    Text(SendConfirmationText.from(c)).textSelection(.enabled)
-                }
-                ForEach(Array(SendConfirmationText.recipients(c).enumerated()), id: \.offset) { _, r in
-                    GridRow {
-                        Text(r.field).foregroundStyle(.secondary)
-                        HStack(spacing: 6) {
-                            Text(r.text).textSelection(.enabled)
-                            if r.stranger {
-                                Text(L("never written to"))
-                                    .font(.caption.bold())
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 5)
-                                    .background(Capsule().fill(Color.red))
+            // Keep the mail headers, body and attachments in one scrollable
+            // area so a long recipient or attachment list can never crush the
+            // body or push Refuse / Send out of sight.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 4) {
+                        GridRow {
+                            Text(L("From")).foregroundStyle(.secondary)
+                            Text(SendConfirmationText.from(c)).textSelection(.enabled)
+                        }
+                        ForEach(Array(SendConfirmationText.recipients(c).enumerated()), id: \.offset) { _, r in
+                            GridRow {
+                                Text(r.field).foregroundStyle(.secondary)
+                                HStack(spacing: 6) {
+                                    Text(r.text).textSelection(.enabled)
+                                    if r.stranger {
+                                        Text(L("never written to"))
+                                            .font(.caption.bold())
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 5)
+                                            .background(Capsule().fill(Color.red))
+                                    }
+                                }
+                            }
+                        }
+                        GridRow {
+                            Text(L("Subject")).foregroundStyle(.secondary)
+                            Text(SendConfirmationText.title(c)).bold().textSelection(.enabled)
+                        }
+                    }
+                    Text(bodyText)
+                        .font(.system(.body, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, minHeight: 120, alignment: .topLeading)
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+                    if !c.draft.attachments.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L("Attachments")).foregroundStyle(.secondary)
+                            ForEach(c.draft.attachments, id: \.id) { a in
+                                let shown = SendConfirmationText.attachment(a)
+                                Text(shown.name)
+                                if let origin = shown.origin {
+                                    Text(origin).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
                             }
                         }
                     }
                 }
-                GridRow {
-                    Text(L("Subject")).foregroundStyle(.secondary)
-                    Text(SendConfirmationText.title(c)).bold().textSelection(.enabled)
-                }
-            }
-            ScrollView {
-                Text(SendConfirmationText.body(c.draft))
-                    .font(.system(.body, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-            }
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-            if !c.draft.attachments.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L("Attachments")).foregroundStyle(.secondary)
-                    ForEach(c.draft.attachments, id: \.id) { a in
-                        let shown = SendConfirmationText.attachment(a)
-                        Text(shown.name)
-                        if let origin = shown.origin {
-                            Text(origin).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                        }
-                    }
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let error = model.sendConfirmationErrors[c.id] {
                 Text(error).foregroundStyle(.red)

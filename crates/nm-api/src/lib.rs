@@ -3238,6 +3238,11 @@ pub struct ConfirmationView {
     /// The draft: sender, recipients, subject, body, attachments with the
     /// path each was attached from (`origin`).
     pub draft: DraftView,
+    /// Plain text of a formatted (`html`) draft, produced by the core
+    /// (`mail_html::to_text`): the confirmation window displays it without
+    /// ever handing untrusted HTML to WebKit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_text: Option<String>,
     /// The recipients the user never wrote to (`address.written_to`): the
     /// most visible sign of a mail sent where it should not go.
     pub never_written: Vec<String>,

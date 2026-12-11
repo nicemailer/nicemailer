@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use nm_api::{ConfirmSendParams, ConfirmationView, Items, SendDraftParams, SendDraftResult, SendRequestParams, SendRequestView, RpcError, error_code, reason};
 use nm_core::Source;
-use nm_store::send_requests::Accept;
+use nm_store::send_requests::AcceptOutcome;
 use serde_json::json;
 
 use crate::drafts::{USER_AGENT, fake_delivery, sendable, writer};
@@ -111,31 +111,23 @@ pub async fn confirm(core: &Arc<Core>, p: ConfirmSendParams, source: Source) -> 
     let core2 = core.clone();
     let can_send = can.as_ref().map(|_| ()).map_err(|e| (e.data.clone().unwrap_or_else(|| json!({"reason": "internal"})), e.message.clone()));
     let sent_at = with_store(core, move |s| {
-        let (draft_id, revision, body, body_format, after_send) = match s.begin_accept(request_id, now(), source)? {
-            Accept::Closed(changes) => {
+        let can_ref = match &can_send {
+            Ok(()) => Ok(()),
+            Err((d, m)) => Err((d, m.as_str())),
+        };
+        let map_err = |e| {
+            let e = store_error(e);
+            (e.data.clone().unwrap_or_else(|| json!({"reason": "internal"})), e.message)
+        };
+        match s.accept_send_request(request_id, now(), delay, USER_AGENT, can_ref, map_err, source)? {
+            AcceptOutcome::Closed(changes) => {
                 core2.events.lock().unwrap().emit(&changes);
-                return Ok(None);
+                Ok(None)
             }
-            Accept::Send { draft_id, revision, body, body_format, after_send } => (draft_id, revision, body, body_format, after_send),
-        };
-        let failed = |s: &mut nm_store::Store, data: serde_json::Value, message: String| -> Result<Option<i64>, nm_store::StoreError> {
-            let changes = s.fail_send_request(request_id, &data, &message)?;
-            core2.events.lock().unwrap().emit(&changes);
-            Ok(None)
-        };
-        if let Err((data, message)) = can_send {
-            return failed(s, data, message);
-        }
-        match s.send_draft(draft_id, revision, &body, Some(&body_format), after_send, delay, USER_AGENT, source) {
-            Ok((at, mut changes)) => {
-                changes.send_resolved.push((request_id, "sent".into()));
+            AcceptOutcome::Sent { send_at, changes } => {
                 core2.events.lock().unwrap().emit(&changes);
                 sync::wake(&core2, &changes);
-                Ok(Some(at))
-            }
-            Err(e) => {
-                let e = store_error(e);
-                failed(s, e.data.clone().unwrap_or_else(|| json!({"reason": "internal"})), e.message)
+                Ok(Some(send_at))
             }
         }
     })

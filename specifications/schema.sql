@@ -813,15 +813,17 @@ CREATE INDEX idx_draft_attachment_draft ON draft_attachment (draft_id, position)
 -- de l'utilisateur dans l'app (mcp.md, sections 6 et 17 ; version 28).
 -- Pas de clé étrangère vers draft : la ligne survit au brouillon envoyé,
 -- pour que l'agent connaisse l'issue (get_send_request).
--- state : pending (en attente), accepted (envoi mis en file), refused,
--- expired, failed (accepté mais l'envoi n'a pas pu partir : reason).
+-- state : pending (en attente), accepted (envoi mis en file), delivered
+-- (accepté par le serveur SMTP), refused, expired, failed (accepté mais
+-- l'envoi n'a pas pu partir : reason), cancelled (annulé pendant le délai).
 CREATE TABLE send_request (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     draft_id        INTEGER NOT NULL,
     revision        INTEGER NOT NULL,       -- la révision figée, confirmée telle quelle
     after_send      TEXT CHECK (after_send IN ('archive','waiting','todo','stay')),
     state           TEXT NOT NULL DEFAULT 'pending'
-                    CHECK (state IN ('pending','accepted','refused','expired','failed')),
+                    CHECK (state IN ('pending','accepted','delivered','refused','expired','failed','cancelled')),
+    action_id       INTEGER,                -- ligne pending_action créée à l'acceptation (pas de FK : survit à la purge)
     reason          TEXT,                   -- JSON {reason, …} d'un échec
     date_created    INTEGER NOT NULL DEFAULT (unixepoch()),
     date_expires    INTEGER NOT NULL,
@@ -832,6 +834,7 @@ CREATE TABLE send_request (
 
 CREATE INDEX idx_send_request_pending ON send_request (date_expires) WHERE state = 'pending';
 CREATE INDEX idx_send_request_draft   ON send_request (draft_id);
+CREATE INDEX idx_send_request_action  ON send_request (action_id) WHERE action_id IS NOT NULL;
 CREATE INDEX idx_draft_attachment_hash  ON draft_attachment (hash);
 
 -- ------------------------------------------------------------

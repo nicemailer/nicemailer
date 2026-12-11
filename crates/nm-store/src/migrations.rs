@@ -897,19 +897,29 @@ fn to_28(conn: &Connection) -> Result<()> {
     if !has_origin {
         conn.execute_batch("ALTER TABLE draft_attachment ADD COLUMN origin_path TEXT;")?;
     }
-    // The attachments back, by their columns: the kept copy may lack
-    // `origin_path`.
+    // The attachments back, by their columns: keep `origin_path` when the
+    // table already carried it, otherwise leave it NULL.
+    if has_origin {
+        conn.execute_batch(
+            "INSERT INTO draft_attachment (id, draft_id, hash, filename, mime_type, position, content_id, is_inline, origin_path)
+                 SELECT id, draft_id, hash, filename, mime_type, position, content_id, is_inline, origin_path FROM temp.draft_attachment_kept;",
+        )?;
+    } else {
+        conn.execute_batch(
+            "INSERT INTO draft_attachment (id, draft_id, hash, filename, mime_type, position, content_id, is_inline)
+                 SELECT id, draft_id, hash, filename, mime_type, position, content_id, is_inline FROM temp.draft_attachment_kept;",
+        )?;
+    }
     conn.execute_batch(
-        "INSERT INTO draft_attachment (id, draft_id, hash, filename, mime_type, position, content_id, is_inline)
-             SELECT id, draft_id, hash, filename, mime_type, position, content_id, is_inline FROM temp.draft_attachment_kept;
-         DROP TABLE temp.draft_attachment_kept;
+        "DROP TABLE temp.draft_attachment_kept;
          CREATE TABLE IF NOT EXISTS send_request (
              id              INTEGER PRIMARY KEY AUTOINCREMENT,
              draft_id        INTEGER NOT NULL,
              revision        INTEGER NOT NULL,
              after_send      TEXT CHECK (after_send IN ('archive','waiting','todo','stay')),
              state           TEXT NOT NULL DEFAULT 'pending'
-                             CHECK (state IN ('pending','accepted','refused','expired','failed')),
+                             CHECK (state IN ('pending','accepted','delivered','refused','expired','failed','cancelled')),
+             action_id       INTEGER,
              reason          TEXT,
              date_created    INTEGER NOT NULL DEFAULT (unixepoch()),
              date_expires    INTEGER NOT NULL,
@@ -918,7 +928,8 @@ fn to_28(conn: &Connection) -> Result<()> {
              decided_by      TEXT CHECK (decided_by IN ('core','app','cli','tui','web','mcp','config_sync','imap'))
          ) STRICT;
          CREATE INDEX IF NOT EXISTS idx_send_request_pending ON send_request (date_expires) WHERE state = 'pending';
-         CREATE INDEX IF NOT EXISTS idx_send_request_draft   ON send_request (draft_id);",
+         CREATE INDEX IF NOT EXISTS idx_send_request_draft   ON send_request (draft_id);
+         CREATE INDEX IF NOT EXISTS idx_send_request_action  ON send_request (action_id) WHERE action_id IS NOT NULL;",
     )?;
     Ok(())
 }

@@ -2152,21 +2152,22 @@ fn agent_filing(core: &Core, m: &str, params: &Value) -> Result<(), RpcError> {
 async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, RpcError> {
     // What this source may ask, before anything runs (`rights.rs`).
     rights::check(source, &req.method)?;
-    // An agent's filing command: allowed by the protected setting, read
-    // now so that a change in the app applies at once (`rights.rs`).
-    if rights::is_filing(source, &req.method) {
-        let allowed = with_reader(core, |s| s.protected_settings()).await?.mcp.allow_filing;
-        rights::filing(allowed)?;
-        agent_filing(core, &req.method, &req.params)?;
-    }
     // In maintenance, nothing runs (`update.rs`): a request read just
     // before it began, and still queued, is refused like a new client.
+    // Checked before reading the store or consuming filing budgets.
     // Only the update's own methods go on: `prepare_update` again, and
     // `cancel_update` to leave it.
     if !matches!(req.method.as_str(), method::PREPARE_UPDATE | method::CANCEL_UPDATE)
         && let Some(e) = update::refusal(&core.maintenance)
     {
         return Err(e);
+    }
+    // An agent's filing command: allowed by the protected setting, read
+    // now so that a change in the app applies at once (`rights.rs`).
+    if rights::is_filing(source, &req.method) {
+        let allowed = with_reader(core, |s| s.protected_settings()).await?.mcp.allow_filing;
+        rights::filing(allowed)?;
+        agent_filing(core, &req.method, &req.params)?;
     }
     // Event position, read *before* running a query and returned as `as_of`.
     // Any event with a higher seq may not be reflected in the data, so the

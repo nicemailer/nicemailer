@@ -19,6 +19,7 @@ struct SendConfirmationTests {
     let state = State()
     let core: FakeCore
     let model = AppModel()
+    let editor: FakeEditor
     /// What the model asked to show and to announce, in order.
     final class Shown {
         var windows: [[Int]] = []
@@ -55,11 +56,14 @@ struct SendConfirmationTests {
                 state.pending.removeAll { $0["request_id"] as? Int == id }
                 return ["request_id": id, "draft_id": 901, "outcome": (params["accept"] as? Bool ?? false) ? "sent" : "refused",
                         "created": 1_800_000_000, "expires": 1_800_003_600]
+            case "cancel_send":
+                return Fixture.draft(replyTo: 10, body: "Bonjour,\n\nVoici le devis.")
             default:
                 return Fixture.answer(method, params)
             }
         }
         let shown = self.shown
+        editor = FakeEditor(model: model)
         model.presentSendConfirmations = { shown.windows.append($0.map(\.id)) }
         model.announceSendConfirmations = { shown.announced += $0.map(\.id) }
         model.openFile = { _ in }
@@ -88,14 +92,21 @@ struct SendConfirmationTests {
     @Test func aFormattedBodyIsShownAsItsText() throws {
         var r = Self.request(7)
         var d = r["draft"] as! [String: Any]
-        d["body"] = "<p>Bonjour <strong>Alice</strong></p>"
+        d["body"] = "<style>p{color:red}</style><p>Bonjour <strong>Alice</strong> &amp; Bob<img src=\"https://tracker.example/p.png\"></p><script>evil()</script>"
         d["body_format"] = "html"
         r["draft"] = d
         let c = try CoreClient.decoder.decode(SendConfirmation.self, from: JSONSerialization.data(withJSONObject: r))
-        let body = SendConfirmationText.body(c.draft)
-        #expect(body.contains("Bonjour Alice"))
+        let body = SendConfirmationText.body(c)
+        #expect(body == "Bonjour Alice & Bob")
         #expect(!body.contains("<"))
+        #expect(!body.contains("evil"))
+        #expect(!body.contains("color:red"))
         #expect(SendConfirmationText.title(c) == "Devis")
+
+        // When the core provides `body_text`, it is used directly.
+        r["body_text"] = "Texte du noyau"
+        let cWithText = try CoreClient.decoder.decode(SendConfirmation.self, from: JSONSerialization.data(withJSONObject: r))
+        #expect(SendConfirmationText.body(cWithText) == "Texte du noyau")
     }
 
     // MARK: The model
@@ -128,6 +139,13 @@ struct SendConfirmationTests {
         #expect(model.sendConfirmations.map(\.id) == [8])
         #expect(shown.windows.last == [8])
         #expect(model.flash?.contains("z") == true)
+        // Pressing `z` cancels the confirmed sending during the undo delay.
+        #expect(model.undoStack.last?.cancelSend == first.draft.id)
+        #expect(model.sending[first.draft.id] == first.draft.subject)
+        await model.undoLast()
+        let cancelled = core.calls("cancel_send")
+        #expect(cancelled.count == 1)
+        #expect(cancelled.first?["id"] as? Int == first.draft.id)
         let second = try #require(model.sendConfirmations.first)
         await model.decideSend(second, accept: false)
         #expect(core.calls("confirm_send").last?["accept"] as? Bool == false)

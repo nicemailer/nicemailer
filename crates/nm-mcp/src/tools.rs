@@ -1,6 +1,7 @@
 //! The tools of `nicemailer-mcp` (`specifications/mcp.md`, section 5):
 //! reading (phase 1), the agent's own drafts and the contact groups
-//! (phase 2), filing (phase 4, while the user allows it in the app).
+//! (phase 2), confirmed sending (phase 3), and filing (phase 4, while the
+//! user allows it in the app).
 //!
 //! A tool is an intention ("list the conversations", "read one"), not a
 //! method of the contract: each one picks the calls it needs, converts the
@@ -1382,12 +1383,14 @@ impl Tools {
         let d = self.draft_view(a.draft_id, progress).await?;
         let dir = self.core.data_dir(progress).await?;
         let filename = source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-        let staged = stage(&source, &dir, &self.home).await?;
-        // `origin`: the path the user sees in the confirmation of a sending
-        // (`mcp.md`, section 17); the core never reads it.
+        let (staged, real) = stage(&source, &dir, &self.home).await?;
+        // `origin`: the real canonical path the user sees in the confirmation
+        // of a sending (`mcp.md`, section 17), with symlinks and `..` resolved
+        // so the confirmation always names the actual file; the core never
+        // reads it.
         let params = json!({
             "id": d.id, "revision": d.revision, "staged": staged, "filename": filename, "mime_type": mime_type(&filename),
-            "origin": a.path,
+            "origin": real.to_string_lossy(),
         });
         let added: Result<nm_api::AddDraftAttachmentResult, ToolError> = self.change(method::ADD_DRAFT_ATTACHMENT, params, progress).await;
         let added = match added {
@@ -1738,8 +1741,8 @@ fn nm_api_incoming() -> &'static str {
 /// (`mcp.md`, section 5). Returns the staged name.
 ///
 /// On APFS the copy is a clone (`std::fs::copy` uses `fclonefileat`):
-/// instant, no space taken.
-async fn stage(source: &Path, dir: &Path, home: &Path) -> R<String> {
+/// instant, no space taken. Returns `(staged_name, canonical_real_path)`.
+async fn stage(source: &Path, dir: &Path, home: &Path) -> R<(String, PathBuf)> {
     // The real path, links resolved: the rule applies to the file read,
     // not to the name the agent gave.
     let real = tokio::fs::canonicalize(source).await.map_err(|e| ToolError::new(format!("{}: {e}", source.display())))?;
@@ -1758,7 +1761,7 @@ async fn stage(source: &Path, dir: &Path, home: &Path) -> R<String> {
         .await
         .map_err(|e| ToolError::new(e.to_string()))?
         .map_err(|e| ToolError::new(format!("{}: cannot be copied for the draft: {e}", source.display())))?;
-    Ok(staged)
+    Ok((staged, real))
 }
 
 /// Whether an agent may attach the file at `real` (its canonical path):
@@ -1980,7 +1983,13 @@ mod tests {
         let err = stage(&home.join("Documents/innocent.pdf"), &home.join("data"), &home).await.unwrap_err();
         assert!(err.text.contains("hidden"), "{}", err.text);
         std::fs::write(home.join("Documents/real.pdf"), "doc").unwrap();
-        assert!(stage(&home.join("Documents/real.pdf"), &home.join("data"), &home).await.is_ok());
+        let (_, real) = stage(&home.join("Documents/real.pdf"), &home.join("data"), &home).await.unwrap();
+        assert_eq!(real, home.join("Documents/real.pdf"));
+        // A symlink inside the home folder resolves to its real target so the
+        // confirmation shows the file actually read, not the alias.
+        std::os::unix::fs::symlink(home.join("Documents/real.pdf"), home.join("Documents/alias.pdf")).unwrap();
+        let (_, resolved) = stage(&home.join("Documents/alias.pdf"), &home.join("data"), &home).await.unwrap();
+        assert_eq!(resolved, home.join("Documents/real.pdf"));
         // The data directory itself is refused.
         std::fs::write(home.join("data/nicemailer.db"), "db").unwrap();
         assert!(stage(&home.join("data/nicemailer.db"), &home.join("data"), &home).await.is_err());
