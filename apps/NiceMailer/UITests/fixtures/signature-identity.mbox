@@ -1,0 +1,29 @@
+From camille Fri Dec 11 09:30:00 2026
+From: Camille Rousseau <camille@example.org>
+To: me@example.com
+Subject: Plans de la cuisine
+Date: Fri, 11 Dec 2026 09:30:00 +0100
+Message-ID: <identity1@example.org>
+X-Mailer: Apple Mail (2.3826.400.131.1.6)
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="I"
+
+--I
+Content-Type: text/plain; charset=utf-8
+
+Bonjour,
+
+Les plans de la cuisine sont en pièce jointe. Je passe jeudi pour les valider avec vous.
+
+Bien cordialement,
+
+Camille ROUSSEAU
+Architecte d'intérieur
+Atelier Rousseau
+12 rue des Lilas, 75011 Paris
+
+--I
+Content-Type: text/html; charset=utf-8
+
+<div>Bonjour,</div><div><br></div><div>Les plans de la cuisine sont en pièce jointe. Je passe jeudi pour les valider avec vous.</div><div><br></div><div>Bien cordialement,</div><div><br></div><table cellpadding="4"><tr><td><img src="https://example.org/logo-atelier.png" width="64" height="64" alt="Atelier Rousseau"></td><td><b>Camille ROUSSEAU</b><br>Architecte d'intérieur<br>Atelier Rousseau<br>12 rue des Lilas, 75011 Paris<br><a href="tel:+33612345678">06 12 34 56 78</a></td></tr></table>
+--I--

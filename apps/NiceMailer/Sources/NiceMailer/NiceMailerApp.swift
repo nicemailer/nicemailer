@@ -178,7 +178,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // declared a regular app to get a Dock icon and a menu bar, and
         // activated to take the keyboard focus.
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        // Opened by `nicemailer-mcp` for an AI agent's request to send
+        // (`open -g … --args --background`, `docs/mcp.md`, "Sending"): the
+        // app stays behind, so that a key the user is typing elsewhere
+        // never reaches the confirmation.
+        if !CommandLine.arguments.contains("--background") {
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     /// Quit when the window is closed (macOS apps otherwise keep running).

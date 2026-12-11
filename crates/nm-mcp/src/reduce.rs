@@ -383,12 +383,53 @@ fn related(r: &nm_api::RelatedThread) -> Value {
 // ---------------------------------------------------------------------------
 
 pub fn history_entry(e: &HistoryEntry) -> Value {
+    // A move or a decision of the agent can be undone by itself: its token
+    // is the range of this one row of `audit_log` (`screening.rs`,
+    // `undo`). The core undoes only the agent's own rows, and this history
+    // lists only those.
+    let undo = matches!(e.action.as_str(), "move" | "screening").then(|| format!("{}:{}", e.id, e.id));
     Obj::new()
         .str("date", iso(e.date))
         .str("action", &e.action)
         .str("entity", &e.entity)
         .num("entity_id", e.entity_id)
         .str("summary", &e.summary)
+        .opt("undo", undo)
+        .done()
+}
+
+/// Where a request to send stands (`SendRequestView`, `mcp.md`, section 6),
+/// with a sentence that tells the agent what to do next: its answer must
+/// leave no doubt about whether the mail left.
+pub fn send_request(v: &nm_api::SendRequestView) -> Value {
+    let note = match v.outcome.as_str() {
+        "pending" => "The user has not decided yet; the draft cannot change meanwhile. Call send_status with request_id later.",
+        "sent" if v.delivered => "The user confirmed, and the mail server accepted the mail.",
+        "sent" => "The user confirmed: the mail leaves after NiceMailer's undo delay. send_status tells when the server accepted it.",
+        "refused" => "The user refused: the mail was not sent. The draft is back in Drafts, unchanged; do not ask again unless the user tells you to.",
+        "expired" => "The user did not decide in time: the mail was not sent. The draft is back in Drafts.",
+        "cancelled" => "The user cancelled the sending during the undo delay: the mail was not sent. The draft is back in Drafts.",
+        _ => "The mail could not be sent; the draft is in Drafts.",
+    };
+    let mut o = Obj::new().num("request_id", v.request_id).num("draft_id", v.draft_id).str("outcome", &v.outcome).flag("delivered", v.delivered);
+    if let Some(reason) = v.why.as_ref().and_then(|w| w["reason"].as_str()) {
+        o = o.str("reason", reason);
+    }
+    o = o.opt("message", v.message.clone());
+    if v.outcome == "pending" {
+        o = o.str("expires", iso(v.expires));
+    }
+    o.str("note", note).done()
+}
+
+/// A screening decision a move took (`DecisionView`): on an address or a
+/// domain, from `before` to `after` (a role; absent: no decision).
+pub fn decision(d: &nm_api::DecisionView) -> Value {
+    Obj::new()
+        .str("kind", &d.kind)
+        .str("name", &d.name)
+        .opt("before", d.before.as_ref().map(role_name))
+        .opt("after", d.after.as_ref().map(role_name))
         .done()
 }
 

@@ -204,6 +204,15 @@ The button shows its key first, in the accent colour (`⌘U unsubscribe`), as ev
 - In a filtered list (unread, flagged…), the selected mail that stops matching (read after one second, `u`, `U`, `I`) stays under the cursor, shown with its new state, until you leave it; it then leaves the list. As in Gmail's unread view: without this, a list of unread mails would empty itself, one mail per second.
 - A mail of **Quarantine** is never marked read by viewing it, by any of the rules above, wherever it is listed (Everything too): you are judging an unknown sender, not reading its mail, and the unread dot keeps saying which mails still wait for a decision. See "Quarantine" below.
 
+## Command palette (`⌘K`)
+
+Press `⌘K` (`picker.commands`, configurable in `keymap.toml` and Settings > Shortcuts) to open the unified command palette for the mail currently shown or the draft currently being written. Pressing `⌘K` again closes it. The palette only lists actions on that mail or draft — never account navigation, folder navigation, list filters or window-level display settings.
+
+- **Reading a mail**: grouped into **Reply** (or **Draft** in Drafts), **Sort**, **Status & organization**, **Mail display** (text / HTML, images, full conversation), **Content & sender**, and **AI** (when enabled). Actions not allowed in the current folder (such as replying, tagging or saving in Quarantine) are omitted automatically. The rows that act on the mail shown (Reply, Forward, Mail display, Links & attachments, Sender) wait until the mail under the cursor is shown: right after `j`, while it loads, or when it cannot be read, only the rows that act on the selection (sort, status, save…) are listed, so a reply never goes to the previous mail.
+- **AI rows arriving late**: the AI prompts are asked for when the palette opens and join it when the core answers. If you have already typed, the row you have highlighted stays highlighted, so Return runs the row you saw.
+- **Composing a new mail, reply or forward**: grouped into **Send & draft**, **Headers & attachments**, **Format & paste**, and **AI** (when enabled). Formatting controls stay in the editor bar and its Mac shortcuts.
+- **Hierarchy & search**: multi-choice families (`Move`, `Save`, `Sender`, `AI`, and compose filing/sender/attachment options) open a refreshed sub-level (`⎋` steps back one level); specialized pickers (`Tags`, `Groups`, `Private title`, `Links & attachments`) hand off to their dedicated panel. As soon as you type, search also matches inside deeper levels (e.g. typing `pdf` finds `Save · As PDF`, and `⌘↩` saves and opens it; typing a language finds `AI · Translate · …`). Each row reminds its live keyboard shortcut on the right.
+
 ## Keys
 
 The keys below are the defaults: each can be changed in `keymap.toml` ([keymap.md](keymap.md)), and the help, the status bar and the menus then show the keys in effect.

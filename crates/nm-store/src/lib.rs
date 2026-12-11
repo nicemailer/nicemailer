@@ -83,6 +83,7 @@ pub mod screening;
 pub mod unsubscribe;
 pub mod upgrade;
 pub mod seed;
+pub mod send_requests;
 pub mod senders;
 pub mod sender_kind;
 pub mod setup;
@@ -166,9 +167,16 @@ pub use rusqlite;
 ///     `config_sync_*` triggers for sharing mailbox settings between Macs.
 /// 27: `audit_log.entity` accepts `draft`: the drafts of an AI agent are
 ///     journaled (`tracabilite.md`, section 5; `mcp.md`, section 12).
-/// 28: `message.delivered_to` and `own_address.is_identity`: the alias a
+/// 28: `draft.state` accepts `awaiting_confirmation`,
+///     `draft_attachment.origin_path`, and the table `send_request` for the
+///     confirmed sending of an AI agent (`mcp.md`, section 17).
+/// 29: `send_request` made again with `action_id` and the states
+///     `delivered` and `cancelled`, which the first `to_28` (installed by
+///     development builds) lacked: every accepted mail then failed to be
+///     recorded, and was sent again.
+/// 30: `message.delivered_to` and `own_address.is_identity`: the alias a
 ///     mail used (`ui.md`, "Alias"; `alias.rs`).
-pub const SCHEMA_VERSION: i64 = 28;
+pub const SCHEMA_VERSION: i64 = 30;
 
 /// Full text of the schema, at the latest version. `include_str!` reads the
 /// file at compile time and embeds it in the binary as a `&'static str`; the
@@ -319,6 +327,13 @@ pub enum StoreError {
     /// `cancel_send` too late.
     #[error("too late to cancel: the mail is leaving, or has left")]
     SendStarted,
+    /// An AI agent asked to send this draft: frozen until the user decides
+    /// (`mcp.md`, section 17).
+    #[error("an AI agent asked to send this draft: it cannot change until the user decides")]
+    AwaitingConfirmation,
+    /// A limit of the sends of AI agents (`mcp.md`, section 4).
+    #[error("{0}")]
+    RateLimited(nm_api::Why),
 }
 
 /// Shorthand used throughout the crate: `Result<T>` means
@@ -377,6 +392,11 @@ pub struct ChangeSet {
     /// Drafts sent to some recipients only, with the others and the
     /// server's answer for each (`SendPartial`).
     pub send_partial: Vec<(i64, Vec<String>)>,
+    /// Send requests of AI agents opened (`SendConfirmationRequested`).
+    pub send_requested: Vec<i64>,
+    /// Send requests decided or expired, with their outcome
+    /// (`SendConfirmationResolved`).
+    pub send_resolved: Vec<(i64, String)>,
 }
 
 impl ChangeSet {
@@ -944,6 +964,9 @@ fn check_schema(conn: &Connection, version: i64) -> Result<()> {
     }
     if version >= 22 {
         checks.push(("SELECT correspondents_accepted FROM account", "account.correspondents_accepted"));
+    }
+    if version >= 29 {
+        checks.push(("SELECT action_id FROM send_request", "send_request.action_id"));
     }
     if version >= 13 {
         checks.push(("SELECT prompt_hash, billed FROM ai_run", "ai_run"));

@@ -37,6 +37,17 @@ const MIN_ATTRIBUTION: usize = 15;
 /// How much of the end of the visible text must come before the cut.
 const VISIBLE_CHECK: usize = 30;
 
+/// A run of text between two tags: where it is in the HTML, and which
+/// part of the normalized text it gives.
+struct Run {
+    /// Byte offsets of the run in the HTML.
+    from: usize,
+    to: usize,
+    /// Byte offsets, in the normalized text, of what it gives.
+    text_from: usize,
+    text_to: usize,
+}
+
 /// An element open at some point of the scan.
 struct Open {
     /// Its name, lower case.
@@ -63,7 +74,7 @@ pub fn mark_tail(html: &str, attribution: &str, visible: &str) -> Option<String>
     if target.chars().count() < MIN_ATTRIBUTION {
         return None;
     }
-    let text = scan(html, None).0;
+    let text = scan(html, None, None).0;
     // Rust note: `find` on a `String` returns a byte offset; the scan
     // counts bytes of the normalized text the same way, so both agree.
     let at = text.find(&target)?;
@@ -75,7 +86,7 @@ pub fn mark_tail(html: &str, attribution: &str, visible: &str) -> Option<String>
     if !text[..at].contains(&check) {
         return None;
     }
-    let (_, open) = scan(html, Some(at));
+    let (_, open) = scan(html, Some(at), None);
     // The outermost open element whose text begins at the attribution:
     // the attribution's own `<div>`, or a `<blockquote>` that starts with
     // it, not a wrapper that holds the sender's words too.
@@ -88,10 +99,37 @@ pub fn mark_tail(html: &str, attribution: &str, visible: &str) -> Option<String>
     Some(out)
 }
 
+/// The HTML around a block of the sender's text, for the clues of a
+/// signature that are not text (`clean::fold_identity_block`): its images,
+/// the addresses of its links. From the end of the text above `block` to
+/// the start of the text below it, so that a logo just above the name
+/// counts, and an image of the quoted history further down does not.
+/// `None` when the block is not found in the HTML (a text part that
+/// differs from it), or is too short to be found surely.
+pub fn around_block<'a>(html: &'a str, block: &str) -> Option<&'a str> {
+    let target = crate::clean::normalize(block);
+    if target.chars().count() < MIN_ATTRIBUTION {
+        return None;
+    }
+    let mut runs = Vec::new();
+    let text = scan(html, None, Some(&mut runs)).0;
+    let at = text.find(&target)?;
+    let end = at + target.len();
+    // The run that holds the byte `p` of the normalized text.
+    let run_of = |p: usize| runs.iter().find(|r| r.text_from <= p && p < r.text_to);
+    // After the run of the last character above the block: no tag stands
+    // inside a run, so nothing of the block's markup is left out.
+    let start = if at == 0 { 0 } else { run_of(at - 1).map_or(0, |r| r.to) };
+    // Up to the run of the first character below it, or the end.
+    let stop = if end >= text.len() { html.len() } else { run_of(end).map_or(html.len(), |r| r.from) };
+    Some(&html[start.min(stop)..stop])
+}
+
 /// The normalized text of `html`, and, when `stop` is given, the elements
 /// open when that text reaches `stop` bytes, outermost first (`None` if it
-/// never does).
-fn scan(html: &str, stop: Option<usize>) -> (String, Option<Vec<Open>>) {
+/// never does). `runs`, when given, receives the runs of text that give
+/// some of it (`around_block`).
+fn scan(html: &str, stop: Option<usize>, mut runs: Option<&mut Vec<Run>>) -> (String, Option<Vec<Open>>) {
     let bytes = html.as_bytes();
     let mut text = String::new();
     let mut stack: Vec<Open> = Vec::new();
@@ -131,6 +169,7 @@ fn scan(html: &str, stop: Option<usize>) -> (String, Option<Vec<Open>>) {
         }
         // Text up to the next tag.
         let next = html[i..].find('<').map_or(bytes.len(), |p| i + p);
+        let text_from = text.len();
         for c in decode(&html[i..next]).chars() {
             if !c.is_alphanumeric() {
                 continue;
@@ -139,6 +178,14 @@ fn scan(html: &str, stop: Option<usize>) -> (String, Option<Vec<Open>>) {
                 return (text, Some(stack));
             }
             text.extend(c.to_lowercase());
+        }
+        // Rust note: `as_deref_mut` borrows the `&mut Vec` inside the
+        // `Option` again for this use, without moving it out: the loop
+        // needs it at every run.
+        if let Some(runs) = runs.as_deref_mut()
+            && text.len() > text_from
+        {
+            runs.push(Run { from: i, to: next, text_from, text_to: text.len() });
         }
         i = next;
     }
@@ -292,5 +339,20 @@ mod tests {
     #[test]
     fn unclosed_tag_ending_in_multibyte_utf8_does_not_panic() {
         assert_eq!(mark_tail("<div>Bonjour</div><é", ATTRIBUTION, "Bonjour"), None);
+    }
+
+    #[test]
+    fn around_a_block_from_the_text_above_to_the_text_below() {
+        let html = "<p>Merci.</p><table><tr><td><img src=\"cid:logo\"></td><td>Alice Martin<br>Architecte</td></tr></table><blockquote>Plus ancien<img src=\"cid:x\"></blockquote>";
+        let around = around_block(html, "Alice Martin\nArchitecte").unwrap();
+        // The logo above the name is in it; the history below is not.
+        assert!(around.contains("cid:logo"));
+        assert!(!around.contains("cid:x"));
+        assert!(!around.contains("Merci"));
+        // Not in the HTML, or too short to be found surely.
+        assert_eq!(around_block(html, "Bruno Petit, Architecte"), None);
+        assert_eq!(around_block(html, "Alice"), None);
+        // At the very end of the HTML: up to its end.
+        assert!(around_block("<p>Merci.</p><p>Alice Martin<br>Architecte<img src=\"cid:end\"></p>", "Alice Martin Architecte").unwrap().contains("cid:end"));
     }
 }

@@ -41,6 +41,12 @@ extension AppModel {
                 flash = L("This reply is being sent · z to cancel")
                 return
             }
+            if r.draft.state == "awaiting_confirmation" {
+                // An AI agent asked to send it: the user decides in its
+                // window, which shows it as it would leave.
+                flash = L("An AI agent asked to send this reply: send or refuse it in its window")
+                return
+            }
             let opened = await openComposer(r.draft, kind: kind, quoteHeader: header)
             if let w = r.warning {
                 sayOpening(w, for: opened, since: mark)
@@ -805,6 +811,7 @@ extension AppModel {
         switch e.code {
         case ComposeError.bodyPending: return L("This mail is still downloading: try again in a moment")
         case ComposeError.revisionConflict: return L("This reply was changed elsewhere: close it and reopen it")
+        case ComposeError.draftSending where e.reason == "draft_awaiting_confirmation": return CoreReason.text(e)
         case ComposeError.draftSending: return L("This reply is being sent · z to cancel")
         default: return e.localizedDescription
         }

@@ -30,7 +30,8 @@ struct DraftView: Decodable, Equatable {
     var bodyFormat: String?
     let attachments: [DraftAttachmentView]
     let revision: Int
-    /// `editing` or `sending`.
+    /// `editing`, `sending`, or `awaiting_confirmation` (an AI agent asked
+    /// to send it: frozen until the user decides, `SendConfirmation`).
     let state: String
     /// `reply`, `forward` or `new`.
     let kind: String
@@ -110,6 +111,9 @@ struct DraftAttachmentView: Decodable, Equatable, Hashable {
     let filename: String
     let mimeType: String
     let size: Int
+    /// The path an AI agent attached the file from, shown by the
+    /// confirmation of its sending (`SendConfirmation`); absent otherwise.
+    var origin: String? = nil
 }
 
 struct AddDraftAttachmentResult: Decodable {

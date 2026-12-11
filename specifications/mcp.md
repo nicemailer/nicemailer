@@ -1,6 +1,6 @@
 # NiceMailer : serveur MCP
 
-Statut : phases 1 (lecture) et 2 (brouillons) réalisées en novembre 2026, ainsi que la vérification de la signature des clients, préalable de la phase 3 (section 4) ; outils de groupes (section 5, « Groupes »), journal des brouillons de l'agent, réglage protégé `mcp.allow_filing` et section « Agents IA » des réglages (section 9) réalisés en décembre 2026 ; restent les phases 3 et 4 (pour la 4, les outils de rangement : le réglage protégé existe). Les écarts décidés en codant sont à la section 14, les décisions préalables aux outils de groupes à la section 15. Documentation : `docs/mcp.md`. Complète `architecture.md` (sections 4, 5 et 9), `brouillons.md`, `configuration.md` (section 7, réglages protégés), `evenements.md`, `groupes.md`, `tracabilite.md` et `mise-a-jour.md`.
+Statut : phases 1 (lecture) et 2 (brouillons) réalisées en novembre 2026, ainsi que la vérification de la signature des clients, préalable de la phase 3 (section 4) ; outils de groupes (section 5, « Groupes »), journal des brouillons de l'agent, réglage protégé `mcp.allow_filing` et section « Agents IA » des réglages (section 9) réalisés en décembre 2026, ainsi que la phase 4 (rangement, section 16) et la phase 3 (envoi confirmé, section 17) : les quatre phases sont réalisées. Les écarts décidés en codant sont à la section 14, les décisions préalables aux outils de groupes à la section 15, celles préalables au rangement à la section 16, celles de l'envoi confirmé (préalables et prises en codant) à la section 17. Documentation : `docs/mcp.md`. Complète `architecture.md` (sections 4, 5 et 9), `brouillons.md`, `configuration.md` (section 7, réglages protégés), `evenements.md`, `groupes.md`, `tracabilite.md` et `mise-a-jour.md`.
 
 ## 1. Objet
 
@@ -85,8 +85,9 @@ Ce tableau précise la ligne « MCP » d'`architecture.md`, section 9.
 | Rangement (déplacer, lu/non lu, drapeau, étiquettes, annuler) | Désactivé par défaut. Réglage protégé « Autoriser l'agent à ranger les mails », modifiable dans l'app seulement (`configuration.md`, section 7) |
 | Groupes de contacts (`groupes.md`) | Créer un groupe, le renommer, changer sa couleur et sa place, ajouter et retirer des membres : oui, sans réglage protégé. Supprimer un groupe : non, l'utilisateur le fait dans l'app |
 | Confirmer un expéditeur suspect d'usurpation (`confirm_suspect`) | Jamais, même avec le rangement autorisé |
-| Décisions de screening par un déplacement (vers Newsletter, Paperwork, Banned, ou Inbox depuis Quarantine ou Banned) | Comme le rangement, avec les règles de `dossiers.md` |
-| Décisions de screening directes, sans mail (`set_address_screening`, `set_domain_screening`, `set_sender_kind`) | Non (question ouverte) |
+| Décisions de screening par un déplacement (vers Newsletter, Paperwork ou Banned) | Comme le rangement, avec les règles de `dossiers.md` |
+| Accepter un expéditeur en Inbox (déplacement vers Inbox depuis Quarantine ou Banned) | Non : le mail est déplacé, l'expéditeur reste sans décision (section 16) |
+| Décisions de screening directes, sans mail (`set_address_screening`, `set_domain_screening`, `set_sender_kind`) | Non (section 16) |
 | Désabonnement, images distantes | Non : ce sont des requêtes vers des adresses choisies par l'expéditeur, qui confirment la lecture |
 | `mark_viewed` | Non (`tracabilite.md`, section 6) : un agent n'est pas un humain qui consulte |
 | Comptes, mots de passe, réglages, import, synchronisation, stockage brut | Non |
@@ -116,7 +117,7 @@ Les noms sont en anglais, comme le CLI. Chaque outil porte les annotations MCP q
 | Outil | Paramètres | Appels du contrat | Réponse |
 | --- | --- | --- | --- |
 | `mailbox_overview` | — | `list_accounts`, `list_folders`, `list_tags`, `list_groups` | Comptes (clé, adresse, état), dossiers par compte (identifiant, rôle, nom, non lus), étiquettes, groupes (identifiant, nom, couleur, nombre de membres) |
-| `list_group_members` | `group` (nom ou identifiant), `cursor?`, `limit?` | `list_group_members` (nouveau) | Les adresses du groupe, avec leur nom affiché, par ordre alphabétique |
+| `list_group_members` | `group` (nom ou identifiant), `cursor?`, `limit?` | `list_group_members` (nouveau) | Les adresses du groupe, avec leur nom affiché, par ordre alphabétique. Livré avec les outils de groupes (phase 2) |
 | `list_conversations` | `folder` (rôle ou identifiant), `account?`, `filter?`, `sort?`, `cursor?`, `limit?` | `list_threads` | Une page de conversations (section 7) |
 | `search_messages` | `query`, `limit?` | `search` | Messages trouvés, avec l'extrait qui correspond |
 | `get_conversation` | `thread_id`, `include_quoted?` | `get_thread` | Les messages de la conversation, texte réduit (section 7) |
@@ -138,7 +139,8 @@ Précisions :
 
 | Outil | Paramètres | Appels du contrat |
 | --- | --- | --- |
-| `create_draft` | `kind` (`reply_all`, `reply_sender`, `forward`, `new`), `reply_to_message_id?`, `account?`, `to?`, `cc?`, `bcc?`, `subject?`, `body` | `create_draft`, `update_draft`, `close_draft` |
+| `get_draft` | `draft_id` | `open_draft` (ajouté en codant, section 14) |
+| `create_draft` | `kind` (`reply_all`, `reply_sender`, `forward`, `new`), `reply_to_message_id?`, `account?`, `to?`, `cc?`, `bcc?`, `subject?`, `quote_header?`, `body` | `parse_addresses`, `create_draft`, `update_draft`, `close_draft` |
 | `update_draft` | `draft_id`, champs à changer | `open_draft`, `update_draft`, `close_draft` |
 | `attach_file` | `draft_id`, `path` | `add_draft_attachment`, `close_draft` |
 | `discard_draft` | `draft_id` | `discard_draft` |
@@ -147,7 +149,7 @@ Précisions :
 - **Révision.** Le proxy lit la révision courante par `open_draft` juste avant `update_draft`. Si l'utilisateur modifie le même brouillon entre-temps, la commande échoue (`REVISION_CONFLICT`) au lieu d'écraser son texte, et l'agent doit relire le brouillon.
 - **Adresses.** `to`, `cc` et `bcc` sont des chaînes libres, passées par `parse_addresses` ; une adresse refusée fait échouer l'outil avec l'adresse en cause.
 - **`attach_file`** copie un fichier que l'utilisateur peut lire. Le brouillon part aussitôt dans Drafts sur le serveur et revient par la synchronisation sous forme d'un message que l'agent peut lire (`read_attachment`) : une instruction cachée dans un mail suffirait à lui faire lire `~/.ssh/id_ed25519`. L'agent ne joint donc que des documents : un fichier du dossier personnel ou d'un autre volume (`/Volumes`), jamais un fichier caché ni un fichier d'un dossier caché, rien sous `~/Library`, rien du dossier de données de NiceMailer ; la règle porte sur le chemin réel, liens résolus. L'utilisateur joint ce qu'il veut depuis l'app ou le CLI. La confirmation affiche toujours le chemin d'origine de chaque pièce jointe.
-- **Ligne de citation** (`quote_header`) : le contrat attend du client qu'il l'écrive dans sa langue. Le proxy n'a pas de traductions ; voir les questions ouvertes.
+- **Ligne de citation** (`quote_header`) : le contrat attend du client qu'il l'écrive dans sa langue. L'agent l'écrit dans la langue de sa réponse ; sans elle, le proxy en écrit une en anglais (section 14).
 
 ### Groupes (phase 2)
 
@@ -174,7 +176,7 @@ Précisions :
 | `send_draft` | `draft_id`, `after_send?` (`archive`, `waiting`, `todo`, `stay`) | `send_draft` (mis en attente de confirmation) |
 | `send_status` | `request_id` | `get_send_request` (nouveau) |
 
-Le déroulement est à la section 6. Il n'y a pas d'outil `send_message` distinct : `create_draft` suivi de `send_draft` fait la même chose et laisse un brouillon visible si l'utilisateur refuse. La règle de confirmation s'applique quand même à `send_message` si un client `mcp` l'appelle directement.
+Le déroulement est à la section 6. Il n'y a pas d'outil d'envoi direct : `create_draft` suivi de `send_draft` fait la même chose et laisse un brouillon visible si l'utilisateur refuse. La méthode `send_message` (création et envoi en une commande, prévue pour le CLI, `brouillons.md`, section 8) n'existe pas encore au contrat ; quand elle y entrera, elle restera hors de la liste de `mcp`, donc refusée à l'agent : la confirmation ne porte que sur `send_draft`.
 
 ### Rangement (phase 4, si le réglage protégé l'autorise)
 
@@ -182,14 +184,14 @@ Le déroulement est à la section 6. Il n'y a pas d'outil `send_message` distinc
 | --- | --- | --- |
 | `move_conversations` | `items` (`thread_id`, `folder_id` de la liste), `target` | `move_threads` |
 | `mark_conversations` | `thread_ids`, `read?`, `flagged?` | `set_thread_seen`, `set_thread_flagged` |
-| `tag_conversation` | `thread_id`, `tag`, `add` | `tag_thread` |
+| `tag_conversation` | `thread_ids`, `tag`, `remove?` | `tag_thread` |
 | `undo` | `token` | `undo` |
 
-- **Cibles de `move_conversations`** : celles de l'app (`dossiers.md`, « Cibles proposées ») : `inbox`, `todo`, `waiting`, `archive`, `newsletter`, `paperwork`, `junk`, `banned`, `deleted`. Trier le spam et bannir un expéditeur sont parmi les demandes les plus naturelles à un agent (« nettoie ma Quarantine »). Les règles du noyau s'appliquent comme pour tout client : `junk` ne range que ce mail, sans décision sur l'expéditeur ; `banned`, `newsletter` et `paperwork` prennent une décision sur l'adresse et rangent ses autres mails ; `inbox` depuis Quarantine ou Banned prend la décision `inbox`. Au plus 100 conversations par appel.
-- **Risque accepté de `banned`.** Une injection peut amener l'agent à bannir un expéditeur légitime (la banque, un client) : ses mails suivants partent dans Banned sans que l'utilisateur les voie. Ce n'est pas une fuite de données, et c'est rattrapable : limite de débit (section 4), journal, `agent_history` et annulation. Le risque inverse, accepter en Inbox l'expéditeur d'un hameçonnage, est plus grave ; il est traité dans les questions ouvertes.
+- **Cibles de `move_conversations`** : celles de l'app (`dossiers.md`, « Cibles proposées ») : `inbox`, `todo`, `waiting`, `archive`, `newsletter`, `paperwork`, `junk`, `banned`, `deleted`. Trier le spam et bannir un expéditeur sont parmi les demandes les plus naturelles à un agent (« nettoie ma Quarantine »). Les règles du noyau s'appliquent comme pour tout client : `junk` ne range que ce mail, sans décision sur l'expéditeur ; `banned`, `newsletter` et `paperwork` prennent une décision sur l'adresse et rangent ses autres mails ; `inbox` depuis Quarantine ou Banned déplace le mail sans décision pour l'agent (section 16), alors qu'il accepte l'expéditeur pour l'app. Au plus 100 conversations par appel.
+- **Risque accepté de `banned`.** Une injection peut amener l'agent à bannir un expéditeur légitime (la banque, un client) : ses mails suivants partent dans Banned sans que l'utilisateur les voie. Ce n'est pas une fuite de données, et c'est rattrapable : limite de débit (section 4), journal, `agent_history` et annulation. Le risque inverse, accepter en Inbox l'expéditeur d'un hameçonnage, est plus grave : l'agent ne le peut pas (section 16).
 - **Effets de bord du noyau.** Un déplacement peut entraîner une décision de screening (`WorkflowResult`, `dossiers.md`). Ces règles s'appliquent comme pour tout client ; la réponse de l'outil dit ce qui a été décidé, pour que l'agent le rapporte à l'utilisateur.
 - **`confirm_suspect`** est toujours faux pour l'agent : une conversation dont l'expéditeur est suspect d'usurpation reste en place, et l'outil renvoie l'erreur `CONFIRMATION_REQUIRED` avec une explication à transmettre à l'utilisateur.
-- **Annulation.** Chaque commande renvoie son jeton d'annulation. `agent_history` permet à l'utilisateur de demander « qu'as-tu rangé ce matin ? », puis d'annuler.
+- **Annulation.** Chaque commande renvoie son jeton d'annulation. `agent_history` permet à l'utilisateur de demander « qu'as-tu rangé ce matin ? », puis d'annuler. L'agent n'annule que ses propres commandes (section 16).
 
 ## 6. Confirmation des envois
 
@@ -272,13 +274,14 @@ Comme pour l'assistance intégrée, cette consigne réduit le risque sans le sup
 | `create_group {name, color?}`, `update_group {group_id, name?, color?, position?}`, `list_group_members {group_id, cursor?, limit?}` | 2 | Section 5, « Groupes » ; prévus par `groupes.md` (section 6), utiles aussi à l'app et au CLI. Nom déjà pris : la raison existante `group_exists`, complétée de l'identifiant du groupe existant (`group_id`). `update_group` change nom, couleur et position en une transaction ; `rename_group` reste pour l'app et passe par la même fonction du noyau (section 15) |
 | `list_groups` ouvert à `mcp` | 2 | Pour `mailbox_overview` et pour trouver un groupe par son nom |
 | `set_group_member` : plusieurs adresses (`addrs`) en une transaction, et refus de créer le groupe sur demande (`create: false`) | 2 | Section 5, « Groupes » ; `create` vaut vrai par défaut, l'app garde son comportement |
-| Ligne de citation par défaut | 2 | Voir les questions ouvertes |
+| Ligne de citation par défaut | 2 | Abandonné : le proxy l'écrit (section 14) |
 | Vérification de la signature des clients | avant 3 | `architecture.md`, section 9 ; réalisée en novembre 2026 |
 | `send_request`, état `awaiting_confirmation` du brouillon | 3 | Section 6 |
 | `list_pending_confirmations`, `confirm_send` (app seulement), `get_send_request` | 3 | Section 6 |
 | Événement `SendConfirmationResolved {request_id, outcome}` | 3 | Séquencé ; à ajouter au catalogue d'`evenements.md` |
 | Erreur `RATE_LIMITED` et compteurs par source | 3 | Section 4 |
-| Réglage protégé `mcp.allow_filing` | 4 | `configuration.md`, section 7 ; lu par tous, modifié par l'app seulement |
+| Réglage protégé `mcp.allow_filing` | 4 | `configuration.md`, section 7 ; lu par tous, modifié par l'app seulement. Fait en décembre 2026, avant les outils |
+| Rangement de `mcp` vérifié par le noyau : `allow_filing`, pas de décision `inbox`, `confirm_suspect` ignoré, `undo` limité aux commandes de l'agent, limites de débit du rangement | 4 | Section 16 |
 
 ## 9. Dans l'app
 
@@ -345,10 +348,7 @@ App :
 
 ## 13. Questions ouvertes
 
-- **Ligne de citation.** Le contrat laisse au client le soin d'écrire « Le 7 nov. 2026 à 10:12, Alice a écrit : » dans sa langue. Proposition : le noyau en calcule une par défaut quand `quote_header` est vide, dans la langue du système (anglais ou français), ce qui sert aussi au CLI. L'app garde la sienne.
 - **Images.** Renvoyer les images jointes comme contenu image MCP (Claude les lit) ? Utile pour une facture photographiée ; coûteux en contexte. À décider après la phase 1, avec une borne de taille.
-- **Acceptation en Inbox par l'agent.** Un déplacement vers Inbox depuis Quarantine ou Banned accepte l'expéditeur pour la suite. Une injection pourrait ainsi faire accepter l'expéditeur d'un hameçonnage, dont les mails suivants arriveraient directement dans l'Inbox. Faut-il refuser cette décision à l'agent quand l'authentification du mail n'est pas `pass`, ou la lui refuser toujours (le mail est déplacé, l'expéditeur reste sans décision) ?
-- **Décisions de screening directes.** `set_address_screening` et `set_domain_screening` décident sans mail à l'appui ; une décision sur un domaine touche toutes ses adresses. Les ouvrir à l'agent sous le réglage de rangement, ou les garder à l'utilisateur ?
 - **Lecture de Quarantine, Junk et Banned.** Ces dossiers concentrent les mails les plus hostiles. Les laisser lisibles sur demande explicite (comme maintenant), ou les exclure des vues `everything` pour l'agent ?
 - **Nouveaux mails.** Prévenir l'agent de l'arrivée d'un mail (ressources MCP et abonnement) : peu de clients le gèrent aujourd'hui, et un agent ne tourne pas en permanence. Pas en v1.
 - **Paquet `.mcpb`.** Une extension Claude Desktop installable par double-clic éviterait d'écrire dans la configuration d'une autre app. Mais elle embarquerait une copie du binaire, hors du bundle signé et non mise à jour avec lui. À comparer quand la phase 1 sera faite.
@@ -362,10 +362,10 @@ App :
 - **Ligne de citation** (question ouverte de la section 13) : un paramètre `quote_header` de `create_draft`, que l'agent écrit dans la langue de sa réponse ; sans lui, le proxy écrit une ligne en anglais à partir de la date et de l'expéditeur du mail. Rien n'est ajouté au noyau.
 - **Installation par le helper.** L'écriture de la configuration de Claude Desktop est faite par `nicemailer-mcp claude-desktop install|status|remove` (`nm-mcp/src/install.rs`), que l'app lance : les règles du fichier sont en Rust, testées une fois. Les clés du fichier sont réécrites triées (sans conséquence pour Claude Desktop).
 - **Un menu, puis les réglages.** Les trois gestes de la section 3 sont d'abord allés dans le menu de l'app, « Agents IA », faute de fenêtre de réglages. La section « Agents IA » des réglages existe depuis décembre 2026 (section 9) ; le menu reste, comme raccourci.
-- **Section « Agents IA » des réglages** (décembre 2026) : l'état de l'entrée de Claude Desktop, lu par le binaire d'aide (`claude-desktop status --json`) : non connecté, connecté, connecté à une autre copie de NiceMailer (à réparer : « Connecter à nouveau »), fichier illisible ; « Déconnecter » retire l'entrée ; les deux copies ; l'interrupteur « Autoriser les agents à ranger les mails », réglage protégé `mcp.allow_filing` (`configuration.md`, section 7), **sans effet tant que la phase 4 n'existe pas** ; « Voir ce qu'ont fait les agents », qui ouvre l'historique filtré sur l'agent. L'onglet dit lui-même le résultat d'un geste : la barre d'état de la fenêtre principale n'y est pas visible.
+- **Section « Agents IA » des réglages** (décembre 2026) : l'état de l'entrée de Claude Desktop, lu par le binaire d'aide (`claude-desktop status --json`) : non connecté, connecté, connecté à une autre copie de NiceMailer (à réparer : « Connecter à nouveau »), fichier illisible ; « Déconnecter » retire l'entrée ; les deux copies ; l'interrupteur « Autoriser les agents à ranger les mails », réglage protégé `mcp.allow_filing` (`configuration.md`, section 7), lu par le noyau à chaque commande de rangement de l'agent depuis la phase 4 ; « Voir ce qu'ont fait les agents », qui ouvre l'historique filtré sur l'agent. L'onglet dit lui-même le résultat d'un geste : la barre d'état de la fenêtre principale n'y est pas visible.
 - **`set_protected_setting` dans un build de développement** : la règle « l'app seulement » s'y appuie sur la source déclarée dans `hello`, qu'un client peut mentir ; elle ne tient que dans un build signé (section 4).
 - **Brouillons de l'agent journalisés** (fait après les groupes, décembre 2026) : chaque création, modification, pièce jointe ajoutée ou retirée et abandon d'un brouillon par `mcp` écrit une ligne d'`audit_log` (entité `draft`, version 27 du schéma), avec ce qui a changé, l'objet et les destinataires, jamais le corps (`tracabilite.md`, section 5). Ceux d'une personne ne le sont pas. `create_draft` avec un corps donne deux lignes, `create` puis `update` : deux commandes du noyau, et le journal dit ce que chacune a fait. Avec les groupes, `agent_history` montre donc tout ce que l'agent a changé.
-- **Liste des méthodes de `mcp`** : les lectures dont les outils ont besoin, `config_status` (les bornes de `[mcp]`), et les méthodes de brouillon ; `prepare_draft` n'y est pas (l'écran de l'app ; l'agent écrit tout de suite), ni `export_message`, `message_record`, `list_contacts`. `list_groups` n'y est pas encore : il y entre avec les outils de groupes, dont `mailbox_overview` et la recherche d'un groupe par son nom ont besoin. Une ouverture de plus est un changement de `rights.rs`.
+- **Liste des méthodes de `mcp`** : les lectures dont les outils ont besoin, `config_status` (les bornes de `[mcp]`), `parse_addresses` (les destinataires et les membres de groupe), `list_senders` (lecture des adresses d'envoi, ouverte sans outil qui l'appelle pour l'instant), et les méthodes de brouillon ; `prepare_draft` n'y est pas (l'écran de l'app ; l'agent écrit tout de suite), ni `export_message`, `message_record`, `list_contacts`. `list_groups` n'y est pas encore : il y entre avec les outils de groupes, dont `mailbox_overview` et la recherche d'un groupe par son nom ont besoin. Une ouverture de plus est un changement de `rights.rs`.
 - **Filtre par source de `list_history`** sans index sur `created_by` : il parcourt l'index des dates ; un index exigerait une nouvelle version du schéma, donc la mise à niveau de chaque boîte, pour une liste rarement lue. `since` borne la lecture.
 - **`attachment_text`** garde en mémoire les quatre derniers textes lus : un agent qui lit un PDF page après page ne relance pas le lecteur à chaque page.
 - **Vérification de la signature des clients** (préalable de la phase 3, faite après les phases 1 et 2) : le noyau tient la source d'un client de sa signature (`nm-daemon/src/signing.rs`), et les clients vérifient le noyau à leur tour (`nm-mcp/src/core.rs`). Seuls les builds de développement, décidés à la compilation, prennent la source déclarée dans `hello` (section 4).
@@ -386,3 +386,51 @@ Décisions prises en codant (décembre 2026) :
 - **Limite de débit** : pas de compteur propre aux commandes de groupes (60 par minute, section 4). Elles comptent dans le débit général de la source `mcp` (`limits.rs`), et 100 membres au plus par commande bornent chacune. Le compteur dédié viendra avec les compteurs horaires de la phase 3.
 - **Pas d'événement `GroupChanged`** (`groupes.md`, section 6) : l'app voit un groupe changé par l'agent quand elle recharge les dossiers, ce qu'elle fait à chaque changement de la boîte.
 - **Position** : un rang dans la liste affichée, borné à la dernière place ; tous les groupes actifs sont renumérotés 0, 1, 2… quand un groupe change de place, ce qui répare les trous et doublons qu'aurait laissés une version plus ancienne.
+
+## 16. Décisions préalables au rangement (décembre 2026)
+
+Elles tranchent deux questions ouvertes de la section 13 et ajoutent ce que le codage du rangement a fait apparaître.
+
+- **Pas d'acceptation en Inbox par l'agent.** Un déplacement de l'agent vers Inbox depuis Quarantine ou Banned déplace le mail, mais ne prend aucune décision : l'expéditeur reste sans décision (ou banni), et son mail suivant repasse par Quarantine (ou Banned). Raison : une injection qui ferait accepter l'expéditeur d'un hameçonnage ouvrirait l'Inbox à tous ses mails suivants. Se limiter aux mails dont l'authentification est `pass` ne suffit pas : un hameçonnage envoyé depuis un domaine que l'attaquant possède passe DKIM et SPF. La règle est appliquée par le noyau (`nm-store`, `prepare_move`), pas par le proxy ; la réponse de l'outil le dit, pour que l'agent invite l'utilisateur à accepter l'expéditeur dans l'app s'il le souhaite. Les décisions vers Newsletter, Paperwork et Banned restent permises : elles éloignent un expéditeur de l'Inbox, elles ne l'y font pas entrer.
+- **Pas de décision de screening directe.** `set_address_screening`, `set_domain_screening` et `set_sender_kind` restent hors de la liste de `mcp`, même avec le rangement autorisé : elles décident sans mail à l'appui, et une décision de domaine touche toutes ses adresses. L'agent décide par un déplacement, dont l'effet est visible et annulable.
+- **`undo` limité aux commandes de l'agent.** Un jeton d'annulation est un intervalle de lignes d'`audit_log` que le client renvoie ; rien n'empêche d'en forger un. Pour la source `mcp`, le noyau n'annule que les lignes écrites par `mcp` : une injection ne peut pas défaire un bannissement ou un rangement de l'utilisateur.
+- **`confirm_suspect` et `auth_policy` ignorés pour `mcp`.** Le noyau les remet à faux et à rien, quoi que le client envoie. Une conversation dont l'expéditeur est suspect d'usurpation et que le déplacement accepterait (vers Newsletter ou Paperwork) reste en place ; l'outil la rapporte, avec une explication à transmettre à l'utilisateur.
+- **Méthodes ouvertes sous le réglage** : `move_thread`, `move_threads`, `set_thread_seen`, `set_thread_flagged`, `tag_thread`, `undo`. `rename_thread` (titre privé d'une conversation) n'en fait pas partie : il n'a pas d'outil, et reste refusé (`agent_not_allowed`). Le noyau lit le réglage à chaque commande de rangement, si bien qu'un changement dans l'app vaut tout de suite, sans redémarrer le proxy.
+- **Limites de débit du rangement** (section 4) : des compteurs propres à la source `mcp` dans le noyau (`limits.rs`), comptés en conversations pour les déplacements vers Deleted, Junk et Banned (200 par heure), en commandes pour le reste (60 par minute). Le refus dit le délai avant la prochaine tentative (raison `agent_rate_limited`). L'inscription du refus dans `audit_log` demande une entité nouvelle, donc une version du schéma : elle est faite avec la phase 3, qui en ajoute une pour `send_request` ; d'ici là, le refus est écrit dans `core.log`.
+
+Décisions prises en codant le rangement (décembre 2026) :
+
+- **Outils toujours listés.** Les quatre outils de rangement figurent dans `tools/list` même quand le réglage est coupé : le proxy ne connaît pas le réglage à `initialize` (il répond sans noyau, section 3), et un outil refusé dont l'erreur dit où l'autoriser vaut mieux qu'un outil absent dont l'agent ne peut rien dire à l'utilisateur. La règle de la section 2 tient : c'est le noyau qui refuse.
+- **`tag_conversation`** prend `thread_ids` (plusieurs conversations, comme `mark_conversations`) et `remove` plutôt que `add`, le sens de `tag_thread`.
+- **`mark_conversations` avec `read` et `flagged`** fait deux commandes du noyau, comptées deux fois dans le budget de 60 par minute.
+- **Jetons dans `agent_history`.** Chaque déplacement et chaque décision de l'agent y porte son jeton d'annulation (l'intervalle de sa seule ligne), pour « annule ce que tu as rangé ce matin ». Sûr, puisque le noyau n'annule pour `mcp` que ses propres lignes.
+- **`move_conversations` vers Inbox** ajoute à sa réponse une note qui dit qu'aucun expéditeur n'a été accepté : le noyau ne renvoie pas la décision qu'il n'a pas prise, et l'agent doit pouvoir l'expliquer.
+- **Budgets** : seaux à jetons (200 conversations, rechargés sur une heure ; 60 commandes, rechargés sur une minute), partagés par tous les agents connectés. Le seuil de 100 conversations par commande est vérifié par le noyau comme par le proxy.
+
+## 17. Décisions préalables à l'envoi confirmé (décembre 2026)
+
+- **Délai d'annulation** (décidé par l'utilisateur) : après « Envoyer », le brouillon suit l'envoi normal, avec le délai `compose.undo_send_seconds` pendant lequel l'utilisateur peut encore l'annuler (`z` dans l'app, `cancel_send`). L'annulation reste réservée aux clients humains : l'agent ne peut pas annuler un envoi, ni en provoquer un. `send_status` rapporte `cancelled` quand l'utilisateur a annulé pendant ce délai.
+- **Méthode.** L'agent appelle `send_draft`, avec les mêmes paramètres que l'app (`id`, `revision`, `body`, `after_send`). Pour la source `mcp`, le noyau ne met rien en file : il crée une demande et répond `request_id` (sans `send_at`). `send_draft` sort donc de la liste des méthodes réservées aux personnes pour `mcp` seulement ; le serveur web reste refusé.
+- **État `awaiting_confirmation`** de `draft.state`, à côté d'`editing` et `sending` (version 28 du schéma : la contrainte `CHECK` change, la table est refaite comme en version 24). Toute modification, pièce jointe ou abandon d'un brouillon dans cet état est refusé (code `DRAFT_SENDING`, raison `draft_awaiting_confirmation`), à l'agent comme à l'utilisateur : celui-ci décide dans la fenêtre de confirmation, et « Refuser » lui rend le brouillon.
+- **Table `send_request`** (version 28, refaite en version 29 : la première version de la migration 28, installée par des builds de développement, n'avait ni `action_id` ni les états `delivered` et `cancelled`) : identifiant, brouillon, révision figée, `after_send`, état (`pending`, `accepted`, `delivered`, `refused`, `expired`, `failed`, `cancelled`), action `send` créée à l'acceptation (`action_id`), dates de création, d'échéance et de décision, source de la décision. La ligne reste après l'envoi (le brouillon disparaît alors) pour que `send_status` réponde ; elle est purgée avec `audit_log`.
+- **Résultat d'une demande acceptée**, lu par `get_send_request` dans la file d'envoi (`pending_action` de type `send` du brouillon) : en file ou en cours, `sent` ; remis au serveur, `sent` avec `delivered` ; échec définitif, `failed` avec la raison ; annulé pendant le délai, `cancelled`.
+- **Échec à l'acceptation.** Si l'envoi ne peut pas partir quand l'utilisateur accepte (compte devenu incapable d'envoyer, brouillon sans destinataire), la demande passe à `failed` avec la raison, et le brouillon revient à `editing`.
+- **Expiration** : une tâche du noyau, au démarrage puis toutes les 30 secondes, fait expirer les demandes échues ; `confirm_send` sur une demande échue répond `expired` sans rien envoyer.
+- **Journal** : entité `draft` (version 27), actions `send_request` (source `mcp`), `send_confirm` et `send_refuse` (source `app`), `send_expire` (source `core`), avec l'identifiant de la demande, l'objet et les destinataires ; l'envoi garde sa ligne `send`. Un refus pour débit est inscrit sur le brouillon (`send_rate_limited`).
+- **Limites** (section 4) : 10 demandes par heure (seau à jetons, constante du noyau) et 3 en attente au plus (comptées en base, donc après un redémarrage aussi) ; au-delà, `RATE_LIMITED` avec la raison `agent_rate_limited` et le délai.
+- **Chemin d'origine des pièces jointes** : `add_draft_attachment` accepte `origin`, le chemin du fichier que le client a copié dans `incoming.noindex` ; le noyau le garde dans `draft_attachment.origin_path` (version 28) pour la fenêtre de confirmation. C'est une donnée affichée, jamais lue : le noyau ne lit que le fichier copié.
+- **Destinataires jamais écrits** : ceux dont l'adresse n'a pas `address.written_to` (`senders.md`) ; la fenêtre les signale.
+- **Attente dans le proxy** : il interroge `get_send_request` chaque seconde pendant `mcp.send_wait_seconds`, avec une notification d'avancement à chaque fois si le client en a demandé, plutôt que de s'abonner aux événements : la connexion du proxy reste une suite de requêtes, et une reconnexion au noyau en cours d'attente ne perd rien.
+- **Ouverture de l'app** : après une demande, le proxy lance `open -g -b eu.nicemailer.NiceMailer` (sans effet visible si l'app tourne déjà) ; l'app lit `list_pending_confirmations` à son lancement et à chaque `SendConfirmationRequested`.
+- **Fenêtre de confirmation** : une fenêtre par demande, qui s'ouvre sans prendre le focus clavier (`orderFront`, pas `makeKey`) ; boutons « Envoyer » et « Refuser » sans raccourci clavier par défaut, pour qu'une frappe destinée à une autre fenêtre ne décide rien. Une notification macOS l'annonce quand l'app n'est pas au premier plan.
+
+Décisions prises en codant la phase 3 :
+
+- **Outil `send_draft`** : il envoie le brouillon tel que `open_draft` le donne (révision, corps, format), sans le modifier ; `send_status` est un outil de lecture. Seul `send_draft` porte l'annotation `openWorldHint` : le mail part vers d'autres personnes si l'utilisateur confirme.
+- **Trois en attente** : le refus a sa raison propre, `agent_sends_waiting` (avec `count`), distincte d'`agent_rate_limited` : il ne dit pas un délai mais d'attendre la décision de l'utilisateur.
+- **Décision sur une demande close** : `confirm_send` répond l'erreur `send_request_closed` (avec l'état) ; une demande échue au moment de l'acceptation passe à `expired` sans rien envoyer.
+- **Brouillon disparu** pendant l'attente (copie supprimée du Drafts du serveur, compte retiré) : la demande passe à `failed` (raison `not_found`) à l'acceptation ou au passage suivant de la tâche d'expiration, pour ne plus compter parmi les trois en attente.
+- **Chemin d'origine** : `add_draft_attachment` accepte `origin`, rendu dans `DraftAttachmentView.origin` ; l'outil `attach_file` le donne.
+- **Lancement de l'app** : le proxy lance `open -g -b eu.nicemailer.NiceMailer --args --background`, et l'app ne s'active pas elle-même quand elle reçoit `--background` : sinon son lancement prendrait le clavier à l'utilisateur. Il ne l'ouvre que pour la boîte choisie dans l'app, jamais pour un dossier donné en ligne de commande (les tests).
+- **Fenêtre** : un `NSPanel` qui ne devient fenêtre clé que si une vue le demande (`becomesKeyOnlyIfNeeded`, aucune n'en a), ordonné devant sans être rendu clé. L'app relit les demandes après un trou dans les événements, pas seulement à `SendConfirmationRequested`.
+- **Purge** : `audit_log` n'a pas encore de purge ; les lignes de `send_request` restent donc aussi (`docs/todo.md`).

@@ -36,7 +36,7 @@ import type { Mode } from './protocol'
 
 /** What the keys of the editor ask of its controller (`editor.ts`). */
 export interface KeyHandlers {
-  /** `⌘K`: the link dialog. */
+  /** `⌥⌘K`: the link dialog (`⌘K` opens the app's command palette). */
   openLink: () => void
   /** `⇧⇥` outside a list: back to the subject. */
   leave: () => void
@@ -70,7 +70,8 @@ function keys(mode: Mode, handlers: KeyHandlers): AnyExtension {
           handlers.leave()
           return true
         },
-        'Mod-k': () => {
+        // `⌥⌘K`: `⌘K` opens the app's unified command palette.
+        'Mod-Alt-k': () => {
           if (mode === 'text') return false
           handlers.openLink()
           return true

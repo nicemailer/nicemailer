@@ -23,7 +23,7 @@ Ce document spécifie le composant qui édite le texte d'un mail, ses deux modes
 | --- | --- | --- |
 | Schéma de l'éditeur | Paragraphes et texte | Section 5 |
 | Barre de mise en forme | Absente | Toujours affichée (section 6) |
-| Raccourcis de frappe, ⌘B, ⌘I, ⌘U, ⌘K | Sans effet | Actifs |
+| Raccourcis de frappe, ⌘B, ⌘I, ⌘U, ⌥⌘K | Sans effet | Actifs |
 | `draft.body_format` | `text` | `html` |
 | `draft.body` | Le texte, lignes séparées par `\n` | Le HTML de Tiptap |
 | Mail envoyé | `text/plain` (`format=flowed`), comme aujourd'hui | Section 10 |
@@ -82,10 +82,10 @@ Ce document spécifie le composant qui édite le texte d'un mail, ses deux modes
 ## 6. Mise en forme
 
 - **Raccourcis de frappe** (gardés) : `# `, `## `, `### ` en tête de ligne font un titre ; `- ` ou `* ` une liste à puces ; `1. ` une liste numérotée ; `> ` une citation ; `**x**` du gras, `*x*` de l'italique. `⌘Z` juste après en annule l'effet et rend le texte tapé, comme dans Tiptap.
-- **Raccourcis clavier** : ceux de Tiptap, qui sont ceux du Mac : `⌘B`, `⌘I`, `⌘U`, `⌘K` (lien), `⌥⌘1` à `⌥⌘3` (titres), `⇧⌘7` (liste numérotée), `⇧⌘8` (liste à puces), `⇧⌘B` (citation).
+- **Raccourcis clavier** : ceux de Tiptap, qui sont ceux du Mac : `⌘B`, `⌘I`, `⌘U`, `⌥⌘K` (lien, `⌘K` ouvrant la palette de commandes de l'app), `⌥⌘1` à `⌥⌘3` (titres), `⇧⌘7` (liste numérotée), `⇧⌘8` (liste à puces), `⇧⌘B` (citation).
 - **Listes** : `↩` sur un élément vide termine la liste, `⇥` et `⇧⇥` indentent et désindentent un élément.
 - **Barre de mise en forme**, dans la vue web (donc commune à toutes les interfaces) : police, taille, couleur, gras, italique, souligné, titres, listes, citation, lien. Elle reflète la mise en forme sous le curseur. Elle est toujours affichée en mode mis en forme, et jamais en texte seul : `⇧⌘T` est la seule bascule (un bouton pour la masquer a été retiré : un texte mis en forme sans sa barre cache ce qu'il permet). Ses commandes s'atteignent aussi au clavier, par les raccourcis ci-dessus.
-- **Boîte de lien** (`⌘K`) : texte et adresse, dans l'éditeur ; refuse un schéma hors liste.
+- **Boîte de lien** (`⌥⌘K`) : texte et adresse, dans l'éditeur ; refuse un schéma hors liste.
 
 ## 7. Touches dans la zone de texte
 
@@ -93,6 +93,7 @@ L'app reçoit chaque touche avant l'éditeur (moniteur de touches de `InterfaceC
 
 | Touche | Effet | Changement |
 | --- | --- | --- |
+| `⌘K` | Palette de commandes du brouillon | Nouveau (`raccourcis.md`, `picker.commands`) |
 | `⌘↩` | Envoyer | Inchangé ; attend d'abord le dernier contenu (section 8) |
 | `⇧⌘↩` | Choisir le rangement, puis envoyer | Inchangé |
 | `⌥⌘F` | Adresse d'envoi | Inchangé |
@@ -145,6 +146,7 @@ Un seul canal de messages JSON, dans les deux sens, versionné (`v` dans `ready`
 | `⌘V` | **Mode mis en forme** : colle avec la mise en forme. Le HTML du presse-papiers est lu par l'éditeur selon son schéma : ce qui n'y figure pas (tableaux, images, styles, polices hors liste) est retiré, le texte est gardé. **Mode texte seul** : colle le texte |
 | `⌥⇧⌘V` | Colle le texte seul, au style de l'endroit du curseur (« Coller et adapter le style » du Mac). L'hôte lit le texte du presse-papiers et l'envoie par `replaceSelection` |
 
+- **Espacement des paragraphes** : un paragraphe de l'éditeur n'a pas de marge (une ligne par paragraphe, une ligne vide pour un espace). Un HTML venu d'ailleurs en a : 1em par défaut dans un navigateur, ou ce que fixe son CSS (`p { margin-top: 2em }` dans un bloc `<style>`). Au collage, en mode mis en forme, une ligne vide est insérée entre deux blocs (`p`, `div`, `ul`, `ol`, `blockquote`, `pre`) dont l'un est un paragraphe, quand leurs marges les séparent. Les marges sont lues dans les valeurs par défaut du navigateur, les blocs `<style>` (règles `@media` ignorées) et les attributs `style` ; de deux marges voisines, la plus grande compte. Une seule ligne vide, quelle que soit la taille de la marge : lire la taille exacte ne ferait que choisir entre une et deux lignes. Rien n'est ajouté à côté d'un titre (l'éditeur lui donne sa propre marge) ni d'un paragraphe vide, ni dans une copie venue de l'éditeur lui-même. Le HTML de Pages et de TextEdit (`p.p1 { margin: 0 }`) et celui de Notes (un `div` par ligne) collent donc comme avant.
 - **Depuis Obsidian** : sa copie en HTML se colle par `⌘V`. À vérifier au prototype : Obsidian doit déposer du HTML (type `public.html`) dans le presse-papiers, et non le code HTML sous forme de texte.
 - Les cas de collage réels (Obsidian, Safari, Pages, Gmail, Mail, Notes) sont gardés comme fichiers de test (section 12), avec le résultat attendu.
 - **Word** : plus tard. Son HTML (balises et styles `mso-`) passe déjà par le même schéma ; une règle de nettoyage propre à Word pourra être ajoutée.
@@ -181,7 +183,7 @@ Avec des pièces jointes, `multipart/mixed` dont la première partie est la pré
 - **Copie dans Drafts** (`append_draft`) : construite comme le mail final. Rouvrir ce brouillon (autre Mac) : une partie HTML le rouvre en mode mis en forme, chargée dans l'éditeur ; sinon en texte seul.
 - **Brouillon écrit sur le téléphone** : ils restent en lecture seule (`reponse.md`, section 5). L'éditeur saurait charger leur HTML : les rendre modifiables est une évolution de `brouillons.md`, hors de ce document.
 - **Contrat** : `update_draft` accepte `body_format` (`text` ou `html`) ; `prepare_draft`, `create_draft`, `open_draft` le renvoient. `send_message` accepte `body_format`. Le noyau refuse un `html` de plus de 2 Mo (une limite large, contre un contenu aberrant).
-- **CLI** et **agent MCP** : ils n'ont pas encore de commande d'envoi (`send_message`, `brouillons.md`, section 8) ; elle prendra `body_format`. `update_draft` et `send_draft` l'acceptent déjà par le socket.
+- **CLI** : il n'a pas encore de commande d'envoi (`send_message`, `brouillons.md`, section 8) ; elle prendra `body_format`. L'agent MCP envoie par `send_draft` (`mcp.md`, section 6). `update_draft` et `send_draft` l'acceptent déjà par le socket.
 - `compose_formats` (les listes, et `compose.format`) et `html_to_text` (le texte d'un HTML, et s'il a une mise en forme) sont deux méthodes de lecture du contrat.
 - `config_set_compose_format {format}` (`text` ou `html`) écrit `compose.format` dans `config.toml` et l'applique aussitôt ; il renvoie `compose_formats`. Il refuse un autre format et un `config.toml` refusé tel quel (`config_not_written`).
 - **Migration** : aucune. `body_format` accepte déjà `text` et `html` (`schema.sql`).
@@ -217,5 +219,5 @@ Avec des pièces jointes, `multipart/mixed` dont la première partie est la pré
 - **`⌃I`** : vérifier qu'aucune commande de texte de WebKit ne l'utilise (en ASCII, `⌃I` est la tabulation) ; l'app la prend de toute façon avant l'éditeur.
 - **IA et mise en forme** : réalisé (novembre 2026, d'abord refusée sur un brouillon mis en forme). Sur tout le texte, l'IA reçoit et rend les blocs de l'utilisateur en HTML ; le noyau nettoie sa réponse et la remet à la place des blocs ; l'éditeur prend le HTML entier en une étape d'annulation (`replaceContent`). Sur un passage sélectionné, elle travaille sur du texte, et l'éditeur remet sa réponse à la place du passage avec sa mise en forme (`replaceRange`). Détail dans `ia.md`, section 5.
 - **Les deux teintes de couleur restantes**, et les valeurs exactes de la palette : avec le design, vérifiées en contraste sur fond blanc et sur fond sombre.
-- **Signature** : en texte brut depuis décembre 2026 (`reponse.md`, section 4, « Signature ») ; une signature mise en forme utilisera ce schéma.
+- **Signature** : en texte brut depuis décembre 2026 (`reponse.md`, section 4, « Signature ») ; une signature HTML complète (tableaux, images), hors de ce schéma, est proposée dans `signatures-html.md`.
 - **Images dans le texte** : exclues en v1 ; le schéma de la base les prévoit (`content_id`, `is_inline`).

@@ -113,6 +113,7 @@ enum Help {
                 line([.listMarkAll], L("mark every mail of the list")),
             ]),
             (L("Act on mails"), [
+                line([.pickerCommands], L("command palette of this mail or draft")),
                 line([.mailArchive], L("done (archive)")),
                 quarantine.isEmpty ? nil
                     : HelpEntry(key: quarantine, label: move.isEmpty ? L("in Quarantine: move")

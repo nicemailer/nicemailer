@@ -60,6 +60,7 @@ enum KeyAction: String, CaseIterable {
     case textSmaller = "text.smaller"
     case textReset = "text.reset"
     case appReload = "app.reload"
+    case pickerCommands = "picker.commands"
     case menuGoto = "menu.goto"
     case helpShow = "help.show"
     case undoLast = "undo.last"
@@ -335,6 +336,7 @@ enum KeyAction: String, CaseIterable {
         case .textSmaller: return L("smaller text")
         case .textReset: return L("default text size")
         case .appReload: return L("reload")
+        case .pickerCommands: return L("command palette of this mail or draft")
         case .menuGoto: return L("go to a folder or a screen")
         case .helpShow: return L("this list of keys")
         case .undoLast: return L("undo the last move or decision")

@@ -338,6 +338,16 @@ pub mod method {
     pub const SEND_DRAFT: &str = "send_draft";
     /// Cancels a send during the undo delay: the draft is editable again.
     pub const CANCEL_SEND: &str = "cancel_send";
+    /// Where a send request of an AI agent stands (`mcp.md`, sections 6
+    /// and 17): pending, sent, refused, expired, failed or cancelled.
+    pub const GET_SEND_REQUEST: &str = "get_send_request";
+    /// The send requests of AI agents waiting for the user's decision,
+    /// each with the mail as it would leave: the app's confirmation
+    /// window.
+    pub const LIST_PENDING_CONFIRMATIONS: &str = "list_pending_confirmations";
+    /// The user's decision on a send request: sent (after the undo delay)
+    /// or refused. The app only.
+    pub const CONFIRM_SEND: &str = "confirm_send";
     /// The AI assistance (`ia.md`, section 10): on or off, the provider and
     /// whether it is ready, the problems of the prompt files.
     pub const AI_STATUS: &str = "ai_status";
@@ -559,10 +569,8 @@ pub mod reason {
         PROTECTED_SETTING_UNKNOWN = "protected_setting_unknown": "{key} is not a protected setting (they are: {keys})";
         /// A protected setting given a value of the wrong kind.
         PROTECTED_SETTING_VALUE = "protected_setting_value": "{key} takes true or false";
-        /// An AI agent may not send mail yet.
-        AGENT_CANNOT_SEND = "agent_cannot_send": "AI agents cannot send mail yet: the draft is in Drafts, where the user can review and send it from NiceMailer";
-        /// An AI agent may not file mail yet.
-        AGENT_CANNOT_FILE = "agent_cannot_file": "AI agents cannot file mail yet (move, mark, flag, tag, give a private title): ask the user to do it in NiceMailer";
+        /// An AI agent files mail only while `mcp.allow_filing` is on.
+        AGENT_CANNOT_FILE = "agent_cannot_file": "filing by AI agents (move, mark, flag, tag, undo) is off: the user can allow it in NiceMailer, Settings > AI Agents";
         /// An AI agent may not unsubscribe: it confirms the mail was read.
         AGENT_CANNOT_UNSUBSCRIBE = "agent_cannot_unsubscribe": "unsubscribing sends a request to an address the sender chose, which confirms the mail was read: only the user can do it, in NiceMailer";
         /// An AI agent may not give a password.
@@ -780,6 +788,11 @@ pub mod reason {
         REVISION_CONFLICT = "revision_conflict": "this draft was changed elsewhere (revision {revision}): reload it";
         /// The draft is being sent.
         DRAFT_SENDING = "draft_sending": "this draft is being sent: cancel the sending first";
+        /// An AI agent asked to send this draft: it cannot change until the
+        /// user decides, in the confirmation window (`mcp.md`, section 17).
+        DRAFT_AWAITING_CONFIRMATION = "draft_awaiting_confirmation": "an AI agent asked to send this draft: it cannot change until the user sends or refuses it in NiceMailer";
+        /// `confirm_send` on a request already decided or expired.
+        SEND_REQUEST_CLOSED = "send_request_closed": "this request to send was already decided ({state})";
         /// `cancel_send` too late.
         SEND_STARTED = "send_started": "too late to cancel: the mail is leaving, or has left";
         /// The draft is being copied to the server.
@@ -941,6 +954,12 @@ pub mod reason {
         /// The connection sends requests faster than the core accepts: it
         /// is refused until it slows down.
         RATE_LIMITED = "rate_limited": "too many requests: slow down";
+        /// An AI agent files faster than its budget (`mcp.md`, section 4,
+        /// "Limites de débit"): `retry_after` in seconds.
+        AGENT_RATE_LIMITED = "agent_rate_limited": "AI agents may make at most {limit}: try again in {retry_after} seconds";
+        /// Too many sends of AI agents wait for the user at once (`mcp.md`,
+        /// section 4).
+        AGENT_SENDS_WAITING = "agent_sends_waiting": "{count} mails of AI agents already wait for the user's confirmation: wait for the user's decision";
     }
 }
 
@@ -1296,6 +1315,12 @@ pub enum Event {
     /// changes (`synchronisation-configuration.md`, section 8, "Nouvel
     /// auteur"). Followed by `ConfigSyncChanged`.
     ConfigSyncNewAuthor { account_id: i64, author: String },
+    /// An AI agent asks to send a draft (`mcp.md`, section 6): the app
+    /// reads `list_pending_confirmations` and asks the user.
+    SendConfirmationRequested { request_id: i64 },
+    /// A send request was decided or expired: `outcome` is `sent`,
+    /// `refused`, `expired` or `failed` (`get_send_request` says why).
+    SendConfirmationResolved { request_id: i64, outcome: String },
 }
 
 // ---------------------------------------------------------------------------
@@ -2929,6 +2954,11 @@ pub struct DraftAttachmentView {
     pub mime_type: String,
     /// Bytes of the file (base64 makes it a third bigger in the mail).
     pub size: i64,
+    /// The path the file was attached from, as the client gave it
+    /// (`add_draft_attachment`'s `origin`): shown by the confirmation of an
+    /// agent's sending (`mcp.md`, section 17), never read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 /// Params of `add_draft_attachment`.
@@ -2943,6 +2973,10 @@ pub struct AddDraftAttachmentParams {
     /// `type/subtype`; absent or unknown: `application/octet-stream`.
     #[serde(default)]
     pub mime_type: Option<String>,
+    /// The path of the file the client copied to `incoming.noindex`, kept
+    /// to be shown by the confirmation of an agent's sending; never read.
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 /// Result of `add_draft_attachment`.
@@ -3164,7 +3198,78 @@ pub struct TextChangeView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendDraftResult {
     /// When the mail leaves, Unix seconds; until then `cancel_send` stops it.
-    pub send_at: i64,
+    /// Absent for an AI agent: nothing is queued before the user confirms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_at: Option<i64>,
+    /// For an AI agent (`mcp.md`, section 6): the request the user decides
+    /// on; `get_send_request` follows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<i64>,
+}
+
+/// Params of `get_send_request`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SendRequestParams {
+    pub request_id: i64,
+}
+
+/// Where a send request of an AI agent stands (`get_send_request`,
+/// `confirm_send`; `mcp.md`, sections 6 and 17).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SendRequestView {
+    pub request_id: i64,
+    pub draft_id: i64,
+    /// `pending` (the user has not decided), `sent` (accepted: queued, or
+    /// given to the server with `delivered`), `refused`, `expired`,
+    /// `failed` (`why` says why), `cancelled` (the user cancelled it during
+    /// the undo delay).
+    pub outcome: String,
+    /// The server accepted the mail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delivered: bool,
+    /// Why it failed: the reason and its values, and `message`, in English.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Unix seconds: asked, expiring, decided.
+    pub created: i64,
+    pub expires: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided: Option<i64>,
+}
+
+/// A send request waiting for the user, with the mail as it would leave
+/// (`list_pending_confirmations`): what the confirmation window shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfirmationView {
+    pub request_id: i64,
+    pub created: i64,
+    pub expires: i64,
+    /// The key of the account that sends it (`accounts.toml`).
+    pub account: String,
+    /// The draft: sender, recipients, subject, body, attachments with the
+    /// path each was attached from (`origin`).
+    pub draft: DraftView,
+    /// Plain text of a formatted (`html`) draft, produced by the core
+    /// (`mail_html::to_text`): the confirmation window displays it without
+    /// ever handing untrusted HTML to WebKit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_text: Option<String>,
+    /// The recipients the user never wrote to (`address.written_to`): the
+    /// most visible sign of a mail sent where it should not go.
+    pub never_written: Vec<String>,
+}
+
+/// Params of `confirm_send`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmSendParams {
+    pub request_id: i64,
+    /// `true`: send (after the undo delay); `false`: refuse, the draft is
+    /// editable again in Drafts.
+    pub accept: bool,
 }
 
 /// File locations shared by the core and its clients (`stockage-brut.md`).
@@ -4547,6 +4652,23 @@ pub struct McpConfig {
     pub message_chars: u64,
     /// Characters of the text of a whole answer.
     pub response_chars: u64,
+    /// Minutes before a send request of an agent expires, refused
+    /// (`mcp.md`, section 6).
+    #[serde(default = "McpConfig::default_confirm_timeout")]
+    pub confirm_timeout_minutes: u64,
+    /// Seconds the tool `send_draft` waits for the user's decision before
+    /// answering `pending`.
+    #[serde(default = "McpConfig::default_send_wait")]
+    pub send_wait_seconds: u64,
+}
+
+impl McpConfig {
+    fn default_confirm_timeout() -> u64 {
+        60
+    }
+    fn default_send_wait() -> u64 {
+        60
+    }
 }
 
 /// The protected settings (`configuration.md`, section 7): the rights of AI
@@ -4581,7 +4703,12 @@ pub struct SetProtectedSettingParams {
 
 impl Default for McpConfig {
     fn default() -> Self {
-        McpConfig { message_chars: 8_000, response_chars: 40_000 }
+        McpConfig {
+            message_chars: 8_000,
+            response_chars: 40_000,
+            confirm_timeout_minutes: Self::default_confirm_timeout(),
+            send_wait_seconds: Self::default_send_wait(),
+        }
     }
 }
 

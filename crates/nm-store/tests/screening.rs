@@ -532,3 +532,63 @@ fn several_threads_are_marked_read_flagged_and_tagged_in_one_transaction() {
     let tags: i64 = b.store.conn().query_row("SELECT count(*) FROM tag WHERE name = 'Clients'", [], |r| r.get(0)).unwrap();
     assert_eq!(tags, 1);
 }
+
+/// An AI agent moves a mail out of Quarantine or Banned to the Inbox, but
+/// never accepts its sender (`mcp.md`, section 16): the next mail of a
+/// phisher would land in the Inbox otherwise. Its other decisions stand.
+#[test]
+fn an_agent_moves_to_the_inbox_without_accepting_the_sender() {
+    let mut b = mailbox();
+    let (first, thread) = b.mail(FolderRole::Quarantine, "lea@shop.example", OK);
+    let (second, _) = b.mail(FolderRole::Quarantine, "lea@shop.example", OK);
+    let quarantine = b.folder(b.account, FolderRole::Quarantine);
+    let out = b.store.move_thread(thread, FolderRole::Inbox, Some(quarantine), MoveOptions::default(), Source::Mcp).unwrap();
+    assert_eq!((out.moved, out.filed), (1, 0));
+    assert!(out.decision.is_none());
+    assert_eq!(b.decision("lea@shop.example"), None);
+    assert_eq!(b.role_of(first), FolderRole::Inbox);
+    assert_eq!(b.role_of(second), FolderRole::Quarantine, "the sender's other mails stay where they are");
+
+    // From Banned too: the address stays banned.
+    let (banned, bthread) = b.mail(FolderRole::Banned, "promo@ads.example", OK);
+    b.store.set_address_screening("promo@ads.example", Some(ScreeningTarget::Banned), Source::App).unwrap();
+    let from = b.folder(b.account, FolderRole::Banned);
+    let out = b.store.move_threads(&[(bthread, Some(from))], FolderRole::Inbox, MoveOptions::default(), Source::Mcp).unwrap();
+    assert_eq!((out.moved_threads.as_slice(), out.decisions.len()), (&[bthread][..], 0));
+    assert_eq!(b.role_of(banned), FolderRole::Inbox);
+    assert_eq!(b.decision("promo@ads.example").as_deref(), Some("banned"));
+
+    // Moves that keep a sender away from the Inbox still decide.
+    let (news, nthread) = b.mail(FolderRole::Quarantine, "news@letters.example", OK);
+    let out = b.store.move_thread(nthread, FolderRole::Newsletter, Some(quarantine), MoveOptions::default(), Source::Mcp).unwrap();
+    assert_eq!(out.decision.unwrap().after, Some(ScreeningTarget::Newsletter));
+    assert_eq!(b.role_of(news), FolderRole::Newsletter);
+}
+
+/// An undo token is a range of `audit_log` ids anyone could forge: an AI
+/// agent only undoes the rows it wrote itself (`mcp.md`, section 16).
+#[test]
+fn an_agent_undoes_its_own_commands_only() {
+    let mut b = mailbox();
+    let (mine, my_thread) = b.mail(FolderRole::Inbox, "ann@team.example", OK);
+    let (agents, agent_thread) = b.mail(FolderRole::Inbox, "bob@team.example", OK);
+    let user = b.mv(my_thread, FolderRole::Inbox, FolderRole::Banned).undo.unwrap();
+    let inbox = b.folder(b.account, FolderRole::Inbox);
+    let agent = b.store.move_thread(agent_thread, FolderRole::Archive, Some(inbox), MoveOptions::default(), Source::Mcp).unwrap();
+    let agent = agent.undo.unwrap();
+
+    // The user's command, by its own token or by a range around both.
+    assert!(matches!(b.store.undo(&user, Source::Mcp), Err(StoreError::NotFound(_))));
+    let (first, _) = user.split_once(':').unwrap();
+    let (_, last) = agent.split_once(':').unwrap();
+    let wide = format!("{first}:{last}");
+    let out = b.store.undo(&wide, Source::Mcp).unwrap();
+    assert_eq!(out.moved, 1);
+    assert_eq!(b.role_of(agents), FolderRole::Inbox, "the agent's own move is undone");
+    assert_eq!(b.role_of(mine), FolderRole::Banned, "the user's ban stands");
+    assert_eq!(b.decision("ann@team.example").as_deref(), Some("banned"));
+
+    // The user may undo anything, the agent's commands included.
+    b.store.undo(&user, Source::App).unwrap();
+    assert_eq!(b.role_of(mine), FolderRole::Inbox);
+}

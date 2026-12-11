@@ -58,6 +58,8 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             25 => to_26(&tx)?,
             26 => to_27(&tx)?,
             27 => to_28(&tx)?,
+            28 => to_29(&tx)?,
+            29 => to_30(&tx)?,
             _ => unreachable!("no migration from schema version {version}"),
         }
         version += 1;
@@ -832,6 +834,183 @@ fn to_27(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Version 28: the confirmed sending of an AI agent (`mcp.md`, sections 6
+/// and 17):
+///
+/// - `draft.state` accepts `awaiting_confirmation`. The `CHECK` cannot
+///   change in place: `draft` is made again as in `to_24`, its attachments
+///   kept aside, and its `AUTOINCREMENT` counter kept as it was (it may be
+///   above every id left: a draft that left is still named by the spool);
+/// - `draft_attachment.origin_path`, the path a file was attached from,
+///   shown by the confirmation;
+/// - the table `send_request` and its two indexes.
+///
+/// Written so that it also runs on a database whose tables already have
+/// these (the migration tests build an older version from the latest
+/// schema): `IF NOT EXISTS`, and the column added only when missing.
+///
+/// This step was changed after development builds had run it (`action_id`,
+/// and the states `delivered` and `cancelled` of `send_request`): a
+/// database that went through its first version lacks them, and `to_29`
+/// repairs it.
+fn to_28(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TEMP TABLE draft_seq_kept AS SELECT seq FROM sqlite_sequence WHERE name = 'draft';
+         CREATE TABLE draft_new (
+             id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+             account_id          INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+             from_addr           TEXT NOT NULL,
+             from_name           TEXT,
+             recipients          TEXT NOT NULL DEFAULT '[]',
+             subject             TEXT NOT NULL DEFAULT '',
+             body                TEXT NOT NULL DEFAULT '',
+             body_format         TEXT NOT NULL DEFAULT 'text' CHECK (body_format IN ('text','html')),
+             reply_to_message_id INTEGER REFERENCES message(id) ON DELETE SET NULL,
+             after_send          TEXT CHECK (after_send IN ('archive','waiting','todo','stay')),
+             message_id_hdr      TEXT NOT NULL,
+             message_id          INTEGER REFERENCES message(id) ON DELETE SET NULL,
+             revision            INTEGER NOT NULL DEFAULT 1,
+             server_revision     INTEGER,
+             state               TEXT NOT NULL DEFAULT 'editing' CHECK (state IN ('editing','sending','awaiting_confirmation')),
+             date_created        INTEGER NOT NULL DEFAULT (unixepoch()),
+             date_modified       INTEGER NOT NULL DEFAULT (unixepoch()),
+             created_by          TEXT NOT NULL CHECK (created_by  IN ('core','app','cli','tui','web','mcp','config_sync','imap')),
+             modified_by         TEXT NOT NULL CHECK (modified_by IN ('core','app','cli','tui','web','mcp','config_sync','imap')),
+             forward_of_message_id INTEGER REFERENCES message(id) ON DELETE SET NULL,
+             send_account_id     INTEGER REFERENCES account(id) ON DELETE SET NULL,
+             UNIQUE (message_id_hdr)
+         ) STRICT;
+         INSERT INTO draft_new (id, account_id, from_addr, from_name, recipients, subject, body, body_format,
+                                reply_to_message_id, after_send, message_id_hdr, message_id, revision, server_revision,
+                                state, date_created, date_modified, created_by, modified_by, forward_of_message_id,
+                                send_account_id)
+             SELECT id, account_id, from_addr, from_name, recipients, subject, body, body_format,
+                    reply_to_message_id, after_send, message_id_hdr, message_id, revision, server_revision,
+                    state, date_created, date_modified, created_by, modified_by, forward_of_message_id,
+                    send_account_id
+               FROM draft;
+         CREATE TEMP TABLE draft_attachment_kept AS SELECT * FROM draft_attachment;
+         DROP TABLE draft;
+         ALTER TABLE draft_new RENAME TO draft;
+         CREATE INDEX idx_draft_message ON draft (message_id) WHERE message_id IS NOT NULL;
+         DELETE FROM sqlite_sequence WHERE name = 'draft';
+         INSERT INTO sqlite_sequence (name, seq)
+             SELECT 'draft', max(coalesce((SELECT max(id) FROM draft), 0),
+                                 coalesce((SELECT max(seq) FROM temp.draft_seq_kept), 0));
+         DROP TABLE temp.draft_seq_kept;",
+    )?;
+    let has_origin: bool =
+        conn.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('draft_attachment') WHERE name = 'origin_path')", [], |r| r.get(0))?;
+    if !has_origin {
+        conn.execute_batch("ALTER TABLE draft_attachment ADD COLUMN origin_path TEXT;")?;
+    }
+    // The attachments back, by their columns: keep `origin_path` when the
+    // table already carried it, otherwise leave it NULL.
+    if has_origin {
+        conn.execute_batch(
+            "INSERT INTO draft_attachment (id, draft_id, hash, filename, mime_type, position, content_id, is_inline, origin_path)
+                 SELECT id, draft_id, hash, filename, mime_type, position, content_id, is_inline, origin_path FROM temp.draft_attachment_kept;",
+        )?;
+    } else {
+        conn.execute_batch(
+            "INSERT INTO draft_attachment (id, draft_id, hash, filename, mime_type, position, content_id, is_inline)
+                 SELECT id, draft_id, hash, filename, mime_type, position, content_id, is_inline FROM temp.draft_attachment_kept;",
+        )?;
+    }
+    conn.execute_batch(
+        "DROP TABLE temp.draft_attachment_kept;
+         CREATE TABLE IF NOT EXISTS send_request (
+             id              INTEGER PRIMARY KEY AUTOINCREMENT,
+             draft_id        INTEGER NOT NULL,
+             revision        INTEGER NOT NULL,
+             after_send      TEXT CHECK (after_send IN ('archive','waiting','todo','stay')),
+             state           TEXT NOT NULL DEFAULT 'pending'
+                             CHECK (state IN ('pending','accepted','delivered','refused','expired','failed','cancelled')),
+             action_id       INTEGER,
+             reason          TEXT,
+             date_created    INTEGER NOT NULL DEFAULT (unixepoch()),
+             date_expires    INTEGER NOT NULL,
+             date_decided    INTEGER,
+             created_by      TEXT NOT NULL CHECK (created_by IN ('core','app','cli','tui','web','mcp','config_sync','imap')),
+             decided_by      TEXT CHECK (decided_by IN ('core','app','cli','tui','web','mcp','config_sync','imap'))
+         ) STRICT;
+         CREATE INDEX IF NOT EXISTS idx_send_request_pending ON send_request (date_expires) WHERE state = 'pending';
+         CREATE INDEX IF NOT EXISTS idx_send_request_draft   ON send_request (draft_id);
+         CREATE INDEX IF NOT EXISTS idx_send_request_action  ON send_request (action_id) WHERE action_id IS NOT NULL;",
+    )?;
+    Ok(())
+}
+
+/// Version 29: `send_request` as the code reads it, on every database.
+///
+/// `to_28` was changed after development builds had run it (commit
+/// `54358bb`, never in a tagged release): its first version created
+/// `send_request` without `action_id` and without the states `delivered`
+/// and `cancelled`. A database migrated by that version stayed at 28 with
+/// the old table, and the `CREATE TABLE IF NOT EXISTS` of the new `to_28`
+/// never ran on it. Every accepted mail then failed to be recorded
+/// (`send_accepted` marks the agent's request `delivered` by its
+/// `action_id`): the SMTP server had the mail, the draft stayed `sending`,
+/// and the action was tried again.
+///
+/// The table is made again in its final form, whatever shape it has (the
+/// `CHECK` cannot change in place), rows and `AUTOINCREMENT` counter kept,
+/// as `to_28` does for `draft`: an agent may still ask about a request by
+/// its id, and a new request must never take it. An `accepted` row without
+/// `action_id` gets the latest `send` action of its draft (draft ids are
+/// never given twice, version 24); one whose action is gone stays NULL,
+/// and `send_request_view` then reads the draft's presence.
+///
+/// Rust note: `query_row(..)?` returns early with the error (`?`) when the
+/// query fails; `r.get(0)` reads the first column, typed by the binding.
+fn to_29(conn: &Connection) -> Result<()> {
+    let has_action: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('send_request') WHERE name = 'action_id')",
+        [],
+        |r| r.get(0),
+    )?;
+    // The old table has no `action_id`: the copy writes NULL in its place.
+    let action = if has_action { "action_id" } else { "NULL" };
+    conn.execute_batch(&format!(
+        "CREATE TEMP TABLE send_request_seq_kept AS SELECT seq FROM sqlite_sequence WHERE name = 'send_request';
+         CREATE TABLE send_request_new (
+             id              INTEGER PRIMARY KEY AUTOINCREMENT,
+             draft_id        INTEGER NOT NULL,
+             revision        INTEGER NOT NULL,
+             after_send      TEXT CHECK (after_send IN ('archive','waiting','todo','stay')),
+             state           TEXT NOT NULL DEFAULT 'pending'
+                             CHECK (state IN ('pending','accepted','delivered','refused','expired','failed','cancelled')),
+             action_id       INTEGER,
+             reason          TEXT,
+             date_created    INTEGER NOT NULL DEFAULT (unixepoch()),
+             date_expires    INTEGER NOT NULL,
+             date_decided    INTEGER,
+             created_by      TEXT NOT NULL CHECK (created_by IN ('core','app','cli','tui','web','mcp','config_sync','imap')),
+             decided_by      TEXT CHECK (decided_by IN ('core','app','cli','tui','web','mcp','config_sync','imap'))
+         ) STRICT;
+         INSERT INTO send_request_new (id, draft_id, revision, after_send, state, action_id, reason,
+                                       date_created, date_expires, date_decided, created_by, decided_by)
+             SELECT id, draft_id, revision, after_send, state, {action}, reason,
+                    date_created, date_expires, date_decided, created_by, decided_by
+               FROM send_request;
+         DROP TABLE send_request;
+         ALTER TABLE send_request_new RENAME TO send_request;
+         CREATE INDEX idx_send_request_pending ON send_request (date_expires) WHERE state = 'pending';
+         CREATE INDEX idx_send_request_draft   ON send_request (draft_id);
+         CREATE INDEX idx_send_request_action  ON send_request (action_id) WHERE action_id IS NOT NULL;
+         DELETE FROM sqlite_sequence WHERE name = 'send_request';
+         INSERT INTO sqlite_sequence (name, seq)
+             SELECT 'send_request', max(coalesce((SELECT max(id) FROM send_request), 0),
+                                        coalesce((SELECT max(seq) FROM temp.send_request_seq_kept), 0));
+         DROP TABLE temp.send_request_seq_kept;
+         UPDATE send_request
+            SET action_id = (SELECT max(a.id) FROM pending_action a
+                              WHERE a.kind = 'send' AND json_extract(a.payload, '$.draft_id') = send_request.draft_id)
+          WHERE state = 'accepted' AND action_id IS NULL;"
+    ))?;
+    Ok(())
+}
+
 /// The `CREATE TRIGGER config_sync_…` statements of `schema.sql`, taken
 /// from its text rather than copied here: the triggers are long, and two
 /// copies would drift apart. A later version that changes them drops them
@@ -917,13 +1096,13 @@ fn fill_empty_address_names(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Version 28: the aliases (`ui.md`, "Alias"; `alias.rs`). The addresses a
+/// Version 30: the aliases (`ui.md`, "Alias"; `alias.rs`). The addresses a
 /// mail was delivered to (`message.delivered_to`), NULL for the mails
 /// stored before, which keep the rule of To and Cc; and which addresses of
 /// `own_address` are identities, written by the core at its start
 /// (`Store::set_own_addresses`). Two columns added: instant, whatever the
 /// size of the mailbox.
-fn to_28(conn: &Connection) -> Result<()> {
+fn to_30(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "ALTER TABLE message ADD COLUMN delivered_to TEXT;
          ALTER TABLE own_address ADD COLUMN is_identity INTEGER NOT NULL DEFAULT 0 CHECK (is_identity IN (0,1));",

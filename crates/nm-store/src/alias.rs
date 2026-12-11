@@ -24,7 +24,7 @@ use crate::Result;
 /// `message.delivered_to` as stored: the addresses separated by one space
 /// (an address never holds one once normalized, `ingest.rs`), the empty
 /// string when the headers named none. NULL is left to the mails stored
-/// before version 28, which were never read for it.
+/// before version 30, which were never read for it.
 pub(crate) fn join(addresses: &[String]) -> String {
     addresses.join(" ")
 }

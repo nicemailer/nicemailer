@@ -32,7 +32,7 @@ Une ligne par brouillon en cours.
 | `message_id` | La ligne `message` qui représente la copie du brouillon sur le serveur ; NULL tant qu'aucune copie n'existe |
 | `revision` | Incrémentée à chaque modification locale |
 | `server_revision` | Révision de la dernière copie envoyée au serveur ; NULL si aucune |
-| `state` | `editing` : modifiable ; `sending` : figé, en cours d'envoi |
+| `state` | `editing` : modifiable ; `sending` : figé, en cours d'envoi ; `awaiting_confirmation` : figé, envoi demandé par un agent en attente de la décision de l'utilisateur (`mcp.md`, sections 6 et 17) |
 | traçabilité | `date_created`, `date_modified`, `created_by`, `modified_by` (`tracabilite.md`) |
 
 Le brouillon est **modifié localement** quand `revision` diffère de `server_revision`.
@@ -140,7 +140,7 @@ Attacher un fichier (`add_draft_attachment`) le **copie aussitôt** dans la zone
 | `discard_draft(id)` | Abandonne le brouillon |
 | `send_draft(id, after_send?)` | Envoie le brouillon (section 9) |
 
-`send_message` reste disponible pour le CLI et l'agent MCP : il crée un brouillon et l'envoie dans la même commande, sans passer par Drafts.
+`send_message` (pas encore au contrat) servira au CLI : il crée un brouillon et l'envoie dans la même commande, sans passer par Drafts. Il ne sera pas ouvert à l'agent MCP, qui envoie par `send_draft` après confirmation (`mcp.md`, section 6).
 
 L'événement `DraftChanged {id}` signale une adoption ou un conflit, pour que le client mette à jour son affichage.
 

@@ -1019,6 +1019,11 @@ impl Store {
                     -- The user's choice wins over the verdict, as on the
                     -- contacts screen (`list_contacts`).
                     coalesce(a.sender_kind_user, a.sender_kind),
+                    -- A person wrote it, for the identity block that may
+                    -- end their text (`clean::fold_identity_block`): the
+                    -- user's choice, the address's verdict, then the
+                    -- message's own.
+                    coalesce(a.sender_kind_user, a.sender_kind, m.sender_kind) IS 'person',
                     m.delivered_to, acct.address
                FROM message m
                JOIN folder f ON f.id = m.folder_id
@@ -1032,12 +1037,14 @@ impl Store {
         // The sender of each message (`address.id`), beside its view, to
         // read that sender's mails elsewhere (`signatures_elsewhere`).
         let mut senders: Vec<Option<i64>> = Vec::new();
+        // Whether a person wrote each message, beside it too.
+        let mut people: Vec<bool> = Vec::new();
         // Its delivery addresses and its archive account's address, beside
         // it too, for its alias once its recipients are read (`alias.rs`).
         let mut delivery: Vec<(Option<String>, Option<String>)> = Vec::new();
         let mut messages = stmt
             .query_map([thread_id], |r| {
-                Ok((r.get::<_, Option<i64>>(24)?, (r.get::<_, Option<String>>(26)?, r.get::<_, Option<String>>(27)?), MessageView {
+                Ok((r.get::<_, Option<i64>>(24)?, r.get::<_, bool>(26)?, (r.get::<_, Option<String>>(27)?, r.get::<_, Option<String>>(28)?), MessageView {
                     id: r.get(0)?,
                     folder_id: r.get(1)?,
                     folder_role: role_of(r.get(2)?),
@@ -1077,8 +1084,9 @@ impl Store {
                     alias: None,
                 }))
             })?
-            .map(|row| row.map(|(sender, d, m)| {
+            .map(|row| row.map(|(sender, person, d, m)| {
                 senders.push(sender);
+                people.push(person);
                 delivery.push(d);
                 m
             }))
@@ -1171,7 +1179,7 @@ impl Store {
         }
         let elsewhere = self.signatures_elsewhere(thread_id, &senders)?;
         let elsewhere: Vec<(&str, &str)> = elsewhere.iter().map(|(a, t)| (a.as_str(), t.as_str())).collect();
-        present_thread(&mut messages, &own_set, &elsewhere);
+        present_thread(&mut messages, &people, &own_set, &elsewhere);
         Ok((subject, messages))
     }
 
@@ -1603,8 +1611,15 @@ fn correspondent(mails: &[&ListMail], own: &BTreeSet<String>) -> Correspondent {
 /// are the whole point (`own`, the addresses of the mailbox).
 ///
 /// `elsewhere`: recent mails of the same senders outside the conversation
-/// (`signatures_elsewhere`), for their signatures.
-fn present_thread(messages: &mut [MessageView], own: &BTreeSet<String>, elsewhere: &[(&str, &str)]) {
+/// (`signatures_elsewhere`), for their signatures. `people`: whether a
+/// person wrote each message, for the identity block at the end of their
+/// text (`clean::fold_identity_block`).
+fn present_thread(
+    messages: &mut [MessageView],
+    people: &[bool],
+    own: &BTreeSet<String>,
+    elsewhere: &[(&str, &str)],
+) {
     let inputs: Vec<(Option<&str>, &str)> =
         messages.iter().map(|m| (m.from_addr.as_deref(), m.body_text.as_deref().unwrap_or(""))).collect();
     // Folding works on the whole conversation at once: when it fails,
@@ -1617,7 +1632,17 @@ fn present_thread(messages: &mut [MessageView], own: &BTreeSet<String>, elsewher
     // with: its recipients are always shown (`ui.md`, "En-têtes allégés").
     let single = messages.len() == 1;
     let mut previous: Option<Vec<String>> = None;
-    for (i, (m, c)) in messages.iter_mut().zip(cleaned).enumerate() {
+    for (i, (m, mut c)) in messages.iter_mut().zip(cleaned).enumerate() {
+        // The identity block that ends a person's text, last of the rules
+        // of signatures (`ui.md`, "Bloc d'identité en fin de texte"). Never
+        // on a robot's mail: there the same rule finds the content itself.
+        if people.get(i).copied().unwrap_or(false)
+            && let Some(name) = m.from_name.as_deref()
+        {
+            let sender =
+                crate::clean::Identity { name, addr: m.from_addr.as_deref(), html: m.body_html.as_deref() };
+            guarded("identity block", m.id, || crate::clean::fold_identity_block(&mut c, &sender));
+        }
         if m.body_text.is_some() {
             m.segments = c
                 .segments

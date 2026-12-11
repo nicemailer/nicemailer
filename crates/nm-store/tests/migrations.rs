@@ -13,10 +13,10 @@ use nm_store::{SCHEMA_VERSION, Store, StoreError};
 
 const SCHEMA_V1: &str = include_str!("fixtures/schema_v1.sql");
 
-/// What version 28 adds, removed from a database at the latest version (the
+/// What version 30 adds, removed from a database at the latest version (the
 /// first thing taken away, before `UNDO_26` and the rest).
-const UNDO_28: &str = "ALTER TABLE message DROP COLUMN delivered_to; ALTER TABLE own_address DROP COLUMN is_identity;
-     PRAGMA user_version = 27;";
+const UNDO_30: &str = "ALTER TABLE message DROP COLUMN delivered_to; ALTER TABLE own_address DROP COLUMN is_identity;
+     PRAGMA user_version = 29;";
 
 /// What version 26 adds, removed from a database at the latest version:
 /// the tests below build an older version by taking things away, newest
@@ -420,7 +420,7 @@ fn version_21_computes_the_categories_again() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(UNDO_28).unwrap();
+        conn.execute_batch(UNDO_30).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
         // As version 20 left them.
         conn.execute_batch(
@@ -463,7 +463,7 @@ fn version_18_folds_again_the_decomposed_names() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(UNDO_28).unwrap();
+        conn.execute_batch(UNDO_30).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
         // As version 17 left them: the decomposed name kept its combining
         // accent once folded; a precomposed one was right already.
@@ -510,7 +510,7 @@ fn version_22_adds_correspondents_accepted_flag() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(UNDO_28).unwrap();
+        conn.execute_batch(UNDO_30).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
         conn.execute_batch(
             "ALTER TABLE thread DROP COLUMN custom_subject_key; ALTER TABLE thread DROP COLUMN date_custom_subject_modified;
@@ -539,7 +539,7 @@ fn version_25_keys_the_titles_and_dates_the_automatic_choices_0() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(UNDO_28).unwrap();
+        conn.execute_batch(UNDO_30).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
         conn.execute_batch(
             "ALTER TABLE thread DROP COLUMN custom_subject_key; ALTER TABLE thread DROP COLUMN date_custom_subject_modified;
@@ -594,7 +594,7 @@ fn version_23_deduplicates_case_differing_keywords() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(UNDO_28).unwrap();
+        conn.execute_batch(UNDO_30).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
         // Recreate v22's BINARY `message_keyword` with case-differing duplicates.
         conn.execute_batch(
@@ -635,7 +635,7 @@ fn version_27_lets_the_log_hold_drafts_and_keeps_its_lines() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(UNDO_28).unwrap();
+        conn.execute_batch(UNDO_30).unwrap();
         // The table of version 26, with two lines (one synced, carrying an author).
         conn.execute_batch(
             "DROP TABLE audit_log;
@@ -679,20 +679,157 @@ fn version_27_lets_the_log_hold_drafts_and_keeps_its_lines() {
 }
 
 
-/// Version 28 adds the delivery addresses of a mail and the mark of the
-/// identities: the rows kept, the mails stored before without delivery
-/// addresses (NULL: never read for them), the addresses not marked until
-/// the core writes them again.
+/// Version 28 (`mcp.md`, section 17): `draft` made again for the state
+/// `awaiting_confirmation`, its rows, attachments and id counter kept;
+/// `draft_attachment.origin_path`; the table `send_request`.
 #[test]
-fn version_28_adds_the_delivery_addresses_and_the_identities() {
+fn version_28_lets_a_draft_await_a_confirmation() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("v27.db");
+    let path = dir.path().join("old.db");
+    version_1(&path);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO draft (id, account_id, from_addr, message_id_hdr, created_by, modified_by)
+                  VALUES (4, 1, 'me@example.org', 'd4@example.org', 'mcp', 'mcp');
+             INSERT INTO outgoing_blob (hash, size) VALUES (x'01', 4);
+             INSERT INTO draft_attachment (id, draft_id, hash, filename, mime_type, position)
+                  VALUES (2, 4, x'01', 'b.pdf', 'application/pdf', 0);",
+        )
+        .unwrap();
+    let store = Store::open(&path).unwrap();
+    let conn = store.conn();
+    let int = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(int("SELECT count(*) FROM draft_attachment WHERE draft_id = 4 AND origin_path IS NULL"), 1);
+    conn.execute("UPDATE draft SET state = 'awaiting_confirmation' WHERE id = 4", []).unwrap();
+    assert!(conn.execute("UPDATE draft SET state = 'gone' WHERE id = 4", []).is_err());
+    conn.execute("UPDATE draft_attachment SET origin_path = '/Users/someone/b.pdf' WHERE id = 2", []).unwrap();
+    conn.execute(
+        "INSERT INTO send_request (draft_id, revision, date_expires, created_by) VALUES (4, 1, 100, 'mcp')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(int("SELECT count(*) FROM send_request WHERE state = 'pending'"), 1);
+    // The counter is not set back: a new draft takes an id above 4.
+    conn.execute(
+        "INSERT INTO draft (account_id, from_addr, message_id_hdr, created_by, modified_by) VALUES (1, 'me@example.org', 'd5@example.org', 'app', 'app')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(conn.last_insert_rowid(), 5);
+    // The attachments still follow their draft.
+    conn.execute("DELETE FROM draft WHERE id = 4", []).unwrap();
+    assert_eq!(int("SELECT count(*) FROM draft_attachment"), 0);
+}
+
+/// Version 29: a database that went through the first `to_28` (development
+/// builds) has `send_request` without `action_id` and without the states
+/// `delivered` and `cancelled`. Every mail accepted by the SMTP server then
+/// failed to be recorded (`send_accepted` updates the request by its
+/// `action_id`), the draft stayed `sending`, and the core sent it again.
+/// The table is made again: rows and id counter kept, the `send` action of
+/// an accepted request found again, the schema that of a fresh database.
+#[test]
+fn version_29_gives_send_request_its_action_and_final_states() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v28.db");
     version_1(&path);
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
-        // The tables of version 27, with one own address.
-        conn.execute_batch(UNDO_28).unwrap();
+        // The table as the first `to_28` created it, with an accepted
+        // request (its draft sent by action 10, another draft's by action
+        // 11), a refused one, and a counter above both (rows purged).
+        conn.execute_batch(UNDO_30).unwrap();
+        conn.execute_batch(
+            "DROP TABLE send_request;
+             CREATE TABLE send_request (
+                 id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                 draft_id        INTEGER NOT NULL,
+                 revision        INTEGER NOT NULL,
+                 after_send      TEXT CHECK (after_send IN ('archive','waiting','todo','stay')),
+                 state           TEXT NOT NULL DEFAULT 'pending'
+                                 CHECK (state IN ('pending','accepted','refused','expired','failed')),
+                 reason          TEXT,
+                 date_created    INTEGER NOT NULL DEFAULT (unixepoch()),
+                 date_expires    INTEGER NOT NULL,
+                 date_decided    INTEGER,
+                 created_by      TEXT NOT NULL CHECK (created_by IN ('core','app','cli','tui','web','mcp','config_sync','imap')),
+                 decided_by      TEXT CHECK (decided_by IN ('core','app','cli','tui','web','mcp','config_sync','imap'))
+             ) STRICT;
+             CREATE INDEX idx_send_request_pending ON send_request (date_expires) WHERE state = 'pending';
+             CREATE INDEX idx_send_request_draft   ON send_request (draft_id);
+             INSERT INTO send_request (id, draft_id, revision, after_send, state, reason, date_created, date_expires,
+                                       date_decided, created_by, decided_by) VALUES
+                 (3, 27, 2, 'archive', 'accepted', NULL, 100, 200, 150, 'mcp', 'app'),
+                 (5, 28, 1, NULL, 'refused', '{\"reason\":\"refused\"}', 300, 400, 350, 'mcp', 'app');
+             UPDATE sqlite_sequence SET seq = 9 WHERE name = 'send_request';
+             INSERT INTO pending_action (id, account_id, kind, payload, state, created_by) VALUES
+                 (10, 1, 'send', '{\"draft_id\":27}', 'queued', 'app'),
+                 (11, 1, 'send', '{\"draft_id\":30}', 'queued', 'app');
+             PRAGMA user_version = 28;",
+        )
+        .unwrap();
+        // The statement of `send_accepted` that failed on this table.
+        assert!(conn.execute("UPDATE send_request SET state = 'delivered' WHERE action_id = 10", []).is_err());
+    }
+    let store = Store::open(&path).unwrap();
+    let conn = store.conn();
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    // Rust note: a tuple type of 12 values is long; an alias keeps the
+    // `Vec<…>` below readable.
+    type Row = (i64, i64, i64, Option<String>, String, Option<i64>, Option<String>, i64, i64, Option<i64>, String, Option<String>);
+    let rows: Vec<Row> = conn
+        .prepare(
+            "SELECT id, draft_id, revision, after_send, state, action_id, reason, date_created, date_expires,
+                    date_decided, created_by, decided_by FROM send_request ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (3, 27, 2, Some("archive".into()), "accepted".into(), Some(10), None, 100, 200, Some(150), "mcp".into(), Some("app".into())),
+            (5, 28, 1, None, "refused".into(), None, Some("{\"reason\":\"refused\"}".into()), 300, 400, Some(350), "mcp".into(), Some("app".into())),
+        ]
+    );
+    // What `send_accepted` and `cancel_send` write now passes.
+    assert_eq!(conn.execute("UPDATE send_request SET state = 'delivered' WHERE action_id = 10 AND state = 'accepted'", []).unwrap(), 1);
+    conn.execute("UPDATE send_request SET state = 'cancelled' WHERE id = 5", []).unwrap();
+    // The counter is not set back: a new request takes an id above 9.
+    conn.execute("INSERT INTO send_request (draft_id, revision, date_expires, created_by) VALUES (31, 1, 500, 'mcp')", []).unwrap();
+    assert_eq!(conn.last_insert_rowid(), 10);
+    drop(store);
+    // The same tables and indexes as a fresh database.
+    let fresh = dir.path().join("fresh.db");
+    drop(Store::open(&fresh).unwrap());
+    let (migrated, created) = (schema_of(&path), schema_of(&fresh));
+    for (name, def) in &created {
+        assert_eq!(migrated.get(name), Some(def), "{name}");
+    }
+    assert_eq!(migrated.keys().collect::<Vec<_>>(), created.keys().collect::<Vec<_>>());
+}
+
+/// Version 30 adds the delivery addresses of a mail and the mark of the
+/// identities: the rows kept, the mails stored before without delivery
+/// addresses (NULL: never read for them), the addresses not marked until
+/// the core writes them again.
+#[test]
+fn version_30_adds_the_delivery_addresses_and_the_identities() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v29.db");
+    version_1(&path);
+    drop(Store::open(&path).unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        // The tables of version 29, with one own address.
+        conn.execute_batch(UNDO_30).unwrap();
         conn.execute("INSERT INTO own_address (addr) VALUES ('billing@perso.example')", []).unwrap();
     }
     let mut store = Store::open(&path).unwrap();

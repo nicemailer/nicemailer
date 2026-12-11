@@ -88,12 +88,12 @@ What moves is **the mail written**: its copy leaves Sent for the folder chosen, 
 **The address a reply starts from** (`compose::choose_sender`, `reponse.md`, section 4, "Adresse d'expédition"), the first rule that finds one:
 
 1. a mail of the user (its From is one of the account's addresses): that address, so a reminder leaves from the alias the mail left from;
-2. a mail delivered to an alias: the first address the receiving server delivered it to (`message.delivered_to`, the top `X-Original-To` then the top `Delivered-To`, kept since schema version 28) that is an identity, not a main address. The only trace of an alias reached in Bcc, through a list or a redirection;
+2. a mail delivered to an alias: the first address the receiving server delivered it to (`message.delivered_to`, the top `X-Original-To` then the top `Delivered-To`, kept since schema version 30) that is an identity, not a main address. The only trace of an alias reached in Bcc, through a list or a redirection;
 3. an identity among the recipients, To then Cc, the main address first;
 4. a mail delivered to a main address: that account (for a mail of an archive account, below);
 5. the main address.
 
-Rule 2 trusts an alias only: Gmail's `Delivered-To` is always the main address, and must not hide an alias written in To. A mail stored before version 28 has no delivery address and follows rules 1, 3 and 5.
+Rule 2 trusts an alias only: Gmail's `Delivered-To` is always the main address, and must not hide an alias written in To. A mail stored before version 30 has no delivery address and follows rules 1, 3 and 5.
 
 Any mail can be sent from any account that can send: an account of `accounts.toml` with `[smtp]`, not read-only (with `NICEMAILER_FAKE_NETWORK`, the accounts the file does not declare too). `⌥⌘F`, or a click on the line "From", opens "Send from": every address of those accounts, each account's main address then its identities, in the order of the accounts, keyed `1` to `9` then by letter, the current one marked. A key (or a click) chooses; Escape goes back to the text. The panel takes **the place of the line "From"**, at the top of the mail, rather than the bottom-right corner the other questions use: as for "Send, then file…", the answer is read where the line it changes is. The status bar says "Sending from Sales <sales@work.fr> · work". With a single address there is nothing to choose, and the status bar says which it is.
 

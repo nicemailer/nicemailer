@@ -172,12 +172,19 @@ impl CoreLink {
         Ok(conn)
     }
 
+    /// The mailbox chosen in the app, not one given on the command line or
+    /// by `NICEMAILER_DATA_DIR` (the tests'): only then is the core started
+    /// by launchd, and the app opened for a sending.
+    pub fn is_users_mailbox(&self) -> bool {
+        self.dir.is_none() && std::env::var_os("NICEMAILER_DATA_DIR").is_none()
+    }
+
     /// Opens a connection to the core of the data directory and makes the
     /// handshake (module documentation).
     async fn open(&self, progress: &Progress) -> Result<Conn, CoreError> {
         let (dir, chosen_in_app) = match &self.dir {
             Some(d) => (d.clone(), false),
-            None => (paths::data_dir(), std::env::var_os("NICEMAILER_DATA_DIR").is_none()),
+            None => (paths::data_dir(), self.is_users_mailbox()),
         };
         let socket = dir.join(paths::SOCKET);
         let first_try = Instant::now();
@@ -269,6 +276,23 @@ fn lasting(e: &RpcError) -> Option<String> {
 /// the launch agent that NiceMailer.app registered. A failure (no agent:
 /// the app never opened, or turned off in System Settings) shows as the
 /// socket staying closed.
+/// Opens NiceMailer in the background (`open -g`: no window brought to the
+/// front, nothing if it runs already), so that the user sees an agent's
+/// request to send (`mcp.md`, section 6, step 2). `--background` keeps the
+/// app from activating itself at launch: a key the user is typing in
+/// another app must not reach the confirmation. The core never launches
+/// the app itself (`architecture.md`, principle 8).
+pub async fn open_app() {
+    let status = tokio::process::Command::new("/usr/bin/open")
+        .args(["-g", "-b", "eu.nicemailer.NiceMailer", "--args", "--background"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await;
+    eprintln!("nicemailer-mcp: open -g -b eu.nicemailer.NiceMailer: {status:?}");
+}
+
 async fn kickstart() {
     let target = format!("gui/{}/eu.nicemailer.core", unsafe { libc::getuid() });
     let status = tokio::process::Command::new("/bin/launchctl")

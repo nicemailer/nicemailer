@@ -9,13 +9,15 @@ extension AppModel {
     /// bar then says how to turn it on) or the core cannot be asked.
     ///
     /// `screen`: `compose`, `reading`, `list`; `folder`: the role of the
-    /// folder shown.
-    func aiPrompts(screen: String, folder: String?) async -> [AIPromptView]? {
+    /// folder shown. `silent`: when true (the unified command palette `⌘K`),
+    /// an inactive AI simply yields `nil` without flashing a notice in the
+    /// status bar.
+    func aiPrompts(screen: String, folder: String?, silent: Bool = false) async -> [AIPromptView]? {
         guard let client = core else { return nil }
         do {
             let status: AIStatusResult = try await client.call("ai_status")
             guard status.enabled else {
-                flash = L("The AI is off: turn it on in Settings > AI")
+                if !silent { flash = L("The AI is off: turn it on in Settings > AI") }
                 return nil
             }
             var params: [String: Any] = ["screen": screen, "lang": AI.language]
@@ -28,7 +30,7 @@ extension AppModel {
             }
             return try await client.call("ai_list_prompts", params)
         } catch {
-            flash = AI.errorFlash(error)
+            if !silent { flash = AI.errorFlash(error) }
             return nil
         }
     }
