@@ -57,6 +57,7 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             24 => to_25(&tx)?,
             25 => to_26(&tx)?,
             26 => to_27(&tx)?,
+            27 => to_28(&tx)?,
             _ => unreachable!("no migration from schema version {version}"),
         }
         version += 1;
@@ -912,6 +913,20 @@ fn fill_empty_address_names(conn: &Connection) -> Result<()> {
           WHERE coalesce(name, '') = ''
             AND EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = address.id AND m.from_name <> '')",
         [],
+    )?;
+    Ok(())
+}
+
+/// Version 28: the aliases (`ui.md`, "Alias"; `alias.rs`). The addresses a
+/// mail was delivered to (`message.delivered_to`), NULL for the mails
+/// stored before, which keep the rule of To and Cc; and which addresses of
+/// `own_address` are identities, written by the core at its start
+/// (`Store::set_own_addresses`). Two columns added: instant, whatever the
+/// size of the mailbox.
+fn to_28(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE message ADD COLUMN delivered_to TEXT;
+         ALTER TABLE own_address ADD COLUMN is_identity INTEGER NOT NULL DEFAULT 0 CHECK (is_identity IN (0,1));",
     )?;
     Ok(())
 }

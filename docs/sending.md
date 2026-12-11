@@ -85,11 +85,21 @@ What moves is **the mail written**: its copy leaves Sent for the folder chosen, 
 
 ## Choosing the sender
 
+**The address a reply starts from** (`compose::choose_sender`, `reponse.md`, section 4, "Adresse d'expédition"), the first rule that finds one:
+
+1. a mail of the user (its From is one of the account's addresses): that address, so a reminder leaves from the alias the mail left from;
+2. a mail delivered to an alias: the first address the receiving server delivered it to (`message.delivered_to`, the top `X-Original-To` then the top `Delivered-To`, kept since schema version 28) that is an identity, not a main address. The only trace of an alias reached in Bcc, through a list or a redirection;
+3. an identity among the recipients, To then Cc, the main address first;
+4. a mail delivered to a main address: that account (for a mail of an archive account, below);
+5. the main address.
+
+Rule 2 trusts an alias only: Gmail's `Delivered-To` is always the main address, and must not hide an alias written in To. A mail stored before version 28 has no delivery address and follows rules 1, 3 and 5.
+
 Any mail can be sent from any account that can send: an account of `accounts.toml` with `[smtp]`, not read-only (with `NICEMAILER_FAKE_NETWORK`, the accounts the file does not declare too). `⌥⌘F`, or a click on the line "From", opens "Send from": every address of those accounts, each account's main address then its identities, in the order of the accounts, keyed `1` to `9` then by letter, the current one marked. A key (or a click) chooses; Escape goes back to the text. The panel takes **the place of the line "From"**, at the top of the mail, rather than the bottom-right corner the other questions use: as for "Send, then file…", the answer is read where the line it changes is. The status bar says "Sending from Sales <sales@work.fr> · work". With a single address there is nothing to choose, and the status bar says which it is.
 
 The choice is saved with the draft at the next pause, like the other headers (`update_draft` with `from: {account_id, addr}`): the core checks that the account can send and that the address is one of its own, and takes the name `accounts.toml` gives it. Escape then `r` gives the reply back from the address chosen.
 
-**A mail of an account that cannot send.** `r`, `R` and `F` on a mail of an archive account (an mbox import), of an IMAP account without `[smtp]`, or of a read-only one, no longer refuse: the core starts the reply from another account (`compose::choose_sender`), the first, in the order of the accounts, with an address among the To and Cc of the mail (that address), else the first account that can send, from its main address. The status bar says "This account cannot send: from me@work.fr · work · ⌥⌘F to change". Only when no account at all can send is the reply refused, with the reason. `c` in the view of such an account writes from the first account that can send.
+**A mail of an account that cannot send.** `r`, `R` and `F` on a mail of an archive account (an mbox import), of an IMAP account without `[smtp]`, or of a read-only one, no longer refuse: the core starts the reply from another account (`compose::choose_sender`), by the rules above across every account that can send: the account of the address the mail was sent from, delivered to or written to (that address), else the first account that can send, from its main address. The status bar says "This account cannot send: from me@work.fr · work · ⌥⌘F to change". Only when no account at all can send is the reply refused, with the reason. `c` in the view of such an account writes from the first account that can send.
 
 **Where everything goes.** The draft stays in the account of the mail answered: its conversation, its row of Drafts and, for an IMAP account, its copy in the Drafts of that server. The account that sends is recorded in `draft.send_account_id` (schema version 7; NULL when it is the draft's own) and shown as `send_account_id` in `DraftView`. At sending, the `send` action is queued on the account that sends: its sender takes it, its SMTP server sends it, the mail becomes a row of its Sent folder and is copied to its Sent folder on the server. The conversation answered is filed in its own account, by the usual rules (an archive account's mail is in Archive: it stays there). The recipients are cleaned of the addresses of both accounts. The `Message-ID` of the draft, made from the address it started from, stays the same when the sender changes: its copies in Drafts are found by it.
 

@@ -230,6 +230,7 @@ Le journal `audit_log` inscrit la demande (`send_request`, source `mcp`), la dé
 | `text` | Les segments non cachés (`segments`, `hidden = false`) mis bout à bout : ce que le message apporte, sans l'historique cité qu'il répète. Avec `include_quoted`, tous les segments |
 | `attachments` | `id`, `filename`, `mime_type`, `size`, `readable` |
 | `verification_code` | Quand le noyau en a trouvé un |
+| `alias` | Quand le mail a été envoyé depuis un alias de l'utilisateur ou reçu sur l'un d'eux (`ui.md`, « Alias ») : l'adresse dont l'agent tient compte pour rédiger la réponse |
 | `link` | Toujours : le lien vers le mail, `nicemailer://m/<clé>` (`modele de donnees.md`, `link_key`), que l'agent peut reprendre dans une note ou une réponse |
 
 Ne sont jamais renvoyés : `body_html` (le texte suffit, et le HTML est l'endroit où se cachent les instructions invisibles), les liens de suivi, les images distantes, les positions d'événements (`as_of`). Un corps pas encore téléchargé est signalé (`text_pending`), et l'agent peut réessayer plus tard.

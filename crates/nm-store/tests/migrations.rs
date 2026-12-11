@@ -13,6 +13,11 @@ use nm_store::{SCHEMA_VERSION, Store, StoreError};
 
 const SCHEMA_V1: &str = include_str!("fixtures/schema_v1.sql");
 
+/// What version 28 adds, removed from a database at the latest version (the
+/// first thing taken away, before `UNDO_26` and the rest).
+const UNDO_28: &str = "ALTER TABLE message DROP COLUMN delivered_to; ALTER TABLE own_address DROP COLUMN is_identity;
+     PRAGMA user_version = 27;";
+
 /// What version 26 adds, removed from a database at the latest version:
 /// the tests below build an older version by taking things away, newest
 /// first. The triggers go before the columns they read.
@@ -415,6 +420,7 @@ fn version_21_computes_the_categories_again() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_28).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
         // As version 20 left them.
         conn.execute_batch(
@@ -457,6 +463,7 @@ fn version_18_folds_again_the_decomposed_names() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_28).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
         // As version 17 left them: the decomposed name kept its combining
         // accent once folded; a precomposed one was right already.
@@ -503,6 +510,7 @@ fn version_22_adds_correspondents_accepted_flag() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_28).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
         conn.execute_batch(
             "ALTER TABLE thread DROP COLUMN custom_subject_key; ALTER TABLE thread DROP COLUMN date_custom_subject_modified;
@@ -531,6 +539,7 @@ fn version_25_keys_the_titles_and_dates_the_automatic_choices_0() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_28).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
         conn.execute_batch(
             "ALTER TABLE thread DROP COLUMN custom_subject_key; ALTER TABLE thread DROP COLUMN date_custom_subject_modified;
@@ -585,6 +594,7 @@ fn version_23_deduplicates_case_differing_keywords() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_28).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
         // Recreate v22's BINARY `message_keyword` with case-differing duplicates.
         conn.execute_batch(
@@ -625,6 +635,7 @@ fn version_27_lets_the_log_hold_drafts_and_keeps_its_lines() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_28).unwrap();
         // The table of version 26, with two lines (one synced, carrying an author).
         conn.execute_batch(
             "DROP TABLE audit_log;
@@ -667,3 +678,42 @@ fn version_27_lets_the_log_hold_drafts_and_keeps_its_lines() {
     assert_eq!(version, SCHEMA_VERSION);
 }
 
+
+/// Version 28 adds the delivery addresses of a mail and the mark of the
+/// identities: the rows kept, the mails stored before without delivery
+/// addresses (NULL: never read for them), the addresses not marked until
+/// the core writes them again.
+#[test]
+fn version_28_adds_the_delivery_addresses_and_the_identities() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v27.db");
+    version_1(&path);
+    drop(Store::open(&path).unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        // The tables of version 27, with one own address.
+        conn.execute_batch(UNDO_28).unwrap();
+        conn.execute("INSERT INTO own_address (addr) VALUES ('billing@perso.example')", []).unwrap();
+    }
+    let mut store = Store::open(&path).unwrap();
+    let rows: Vec<(String, bool)> = store
+        .conn()
+        .prepare("SELECT addr, is_identity FROM own_address")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(rows.contains(&("billing@perso.example".to_string(), false)), "{rows:?}");
+    assert!(rows.iter().all(|(_, identity)| !identity), "{rows:?}");
+    // The core marks it at its start.
+    assert!(store.set_own_addresses(&["me@perso.example".into(), "billing@perso.example".into()], &["billing@perso.example".into()]).unwrap());
+    let ids: Vec<String> =
+        store.conn().prepare("SELECT addr FROM own_address WHERE is_identity = 1").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(ids, ["billing@perso.example"]);
+    let column: i64 =
+        store.conn().query_row("SELECT count(*) FROM pragma_table_info('message') WHERE name = 'delivered_to'", [], |r| r.get(0)).unwrap();
+    assert_eq!(column, 1);
+    let version: i64 = store.conn().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+}

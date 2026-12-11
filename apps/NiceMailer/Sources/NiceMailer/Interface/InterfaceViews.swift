@@ -2309,6 +2309,17 @@ private struct ThreadRow: View {
             // cut first.
             HStack(spacing: layout.char) {
                 ThreadSubjectText(thread: thread, on: on).layoutPriority(1)
+                // The alias the latest mail used ("via billing", `ui.md`,
+                // "Alias"), muted like the other details of the row: cut
+                // with the tags, before the subject. The whole address in
+                // its tooltip and for VoiceOver.
+                if let alias = thread.alias {
+                    Text(AliasLabel.list(alias))
+                        .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
+                        .lineLimit(1)
+                        .help(alias)
+                        .accessibilityLabel(AliasLabel.full(alias))
+                }
                 ForEach(thread.tags, id: \.self) { Text("#\($0)").foregroundStyle(Look.ink(Palette.accentText, selected: on)) }
                 Spacer(minLength: 0)
             }

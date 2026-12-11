@@ -111,6 +111,15 @@ pub struct ParsedMessage {
     /// the authentication verdict (`auth.rs`). Read from the headers, so
     /// known before the body is downloaded.
     pub auth_results: Vec<String>,
+    /// The addresses the receiving server delivered the mail to: the top
+    /// `X-Original-To` (the address before an alias is expanded, written by
+    /// Postfix), then the top `Delivered-To` (the address or the mailbox,
+    /// depending on the server: Infomaniak and Dovecot write the alias,
+    /// Gmail the main address), lowercase, each once. Only the top one of
+    /// each: it is the last server's, the user's own; those below it were
+    /// written on the way, or by the sender. Read from the headers, so
+    /// known before the body is downloaded (`message.delivered_to`).
+    pub delivered_to: Vec<String>,
     /// How many mailboxes `From` holds: a mail with several has no sender
     /// a rule can apply to (`authentification-expediteur.md`, section 4).
     pub from_count: usize,
@@ -256,6 +265,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
     // (`to_string`) to outlive it; the values borrow the raw bytes.
     let header_fields: Vec<(String, Cow<str>)> =
         m.headers().iter().map(|h| (h.name().as_str().to_string(), String::from_utf8_lossy(h.raw_value()))).collect();
+    let delivered_to = delivered_to(header_fields.iter().map(|(n, v)| (n.as_str(), v.as_bytes())));
     let sender_signals = crate::sender_kind::signals(
         header_fields.iter().map(|(n, v)| (n.as_str(), v.as_ref())),
         from.as_ref().map(|f| f.addr.as_str()),
@@ -265,6 +275,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
 
     ParsedMessage {
         auth_results,
+        delivered_to,
         from_count,
         sender_signals,
         message_id,
@@ -323,6 +334,49 @@ pub fn parse_headers(header: &[u8]) -> ParsedMessage {
         unsubscribe: None,
         ..full
     }
+}
+
+/// The delivery addresses of a mail (`ParsedMessage::delivered_to`), from
+/// its header fields, top first: the first `X-Original-To`, then the first
+/// `Delivered-To`, each read as one address (`<a@b>` or `a@b`), lowercase,
+/// once. A value that is not an address is skipped.
+///
+/// Rust note: `impl Iterator<Item = (&str, &[u8])>` accepts any iterator of
+/// pairs, without naming its type: the caller passes mail-parser's headers,
+/// a test a plain array.
+fn delivered_to<'a>(fields: impl Iterator<Item = (&'a str, &'a [u8])>) -> Vec<String> {
+    let (mut original, mut delivered) = (None, None);
+    for (name, value) in fields {
+        let slot = if name.eq_ignore_ascii_case("X-Original-To") {
+            &mut original
+        } else if name.eq_ignore_ascii_case("Delivered-To") {
+            &mut delivered
+        } else {
+            continue;
+        };
+        if slot.is_none() {
+            *slot = Some(value);
+        }
+        if original.is_some() && delivered.is_some() {
+            break;
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for value in [original, delivered].into_iter().flatten() {
+        let text = String::from_utf8_lossy(value);
+        // The address alone: brackets and folding removed. A value with
+        // several words is not a delivery address.
+        let trimmed = text.trim().trim_start_matches('<').trim_end_matches('>').trim();
+        if trimmed.split_whitespace().count() != 1 {
+            continue;
+        }
+        if let Some(a) = address(Some(trimmed), None)
+            && !out.contains(&a.addr)
+        {
+            out.push(a.addr);
+        }
+    }
+    out
 }
 
 /// Removes the angle brackets and spaces around a message id.
@@ -718,6 +772,30 @@ Content-Type: application/pdf; name=a.pdf\r\nContent-Disposition: attachment\r\n
         }
         assert_eq!(f.attachments.len(), 1);
         assert!(f.unsubscribe.is_some());
+    }
+
+    /// The delivery addresses come from the top headers only, the alias of
+    /// `X-Original-To` first; a mail without them has none.
+    #[test]
+    fn the_delivery_addresses_are_read_from_the_top_headers() {
+        // As Infomaniak delivers a mail sent to an alias: `Delivered-To` is
+        // the alias. A `Delivered-To` lower down was written on the way.
+        let raw = b"Return-Path: <a@a.example>\r\nDelivered-To: Billing@Perso.example\r\nReceived: from x by y\r\n\
+Delivered-To: forwarder@old.example\r\nFrom: a@a.example\r\nTo: list@l.example\r\nSubject: s\r\n\r\nHello\r\n";
+        let p = parse(raw);
+        assert_eq!(p.delivered_to, ["billing@perso.example"]);
+        assert_eq!(parse_headers(&raw[..raw.len() - 7]).delivered_to, p.delivered_to);
+        // As Postfix and Dovecot deliver it: the alias in `X-Original-To`,
+        // the mailbox in `Delivered-To`, the alias first whatever the order.
+        let raw = b"Delivered-To: me@perso.example\r\nX-Original-To: <billing@perso.example>\r\nFrom: a@a.example\r\n\r\nHi\r\n";
+        assert_eq!(parse(raw).delivered_to, ["billing@perso.example", "me@perso.example"]);
+        // The same address twice is kept once; a value that is not one
+        // address is skipped; no header, nothing.
+        let raw = b"X-Original-To: me@perso.example\r\nDelivered-To: ME@perso.example\r\nFrom: a@a.example\r\n\r\nHi\r\n";
+        assert_eq!(parse(raw).delivered_to, ["me@perso.example"]);
+        let raw = b"Delivered-To: not an address\r\nFrom: a@a.example\r\n\r\nHi\r\n";
+        assert!(parse(raw).delivered_to.is_empty());
+        assert!(parse(b"From: a@a.example\r\n\r\nHi\r\n").delivered_to.is_empty());
     }
 
     #[test]

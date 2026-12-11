@@ -109,6 +109,12 @@ struct ThreadSummary: Decodable, Identifiable, Hashable {
     /// initializer takes it as an optional last argument: the tests that
     /// build a row without it still compile.
     var customSubject: String? = nil
+    /// The alias of the conversation's latest mail (`ui.md`, "Alias";
+    /// `ThreadSummary::alias` in nm-api): the identity of the user it was
+    /// sent from or received on, when it is not a main address; nil
+    /// otherwise, and from an older core. Shown after the subject
+    /// (`AliasLabel`).
+    var alias: String? = nil
 }
 
 extension ThreadSummary {
@@ -137,7 +143,7 @@ extension ThreadSummary {
             dateLastReceived: dateLastReceived, messageCount: messageCount, unreadCount: unreadCount,
             isFlagged: isFlagged, hasAttachments: hasAttachments, returnedFrom: returnedFrom,
             replyTarget: replyTarget, folderId: folderId, dateLastModified: dateLastModified, tags: tags,
-            customSubject: customSubject)
+            customSubject: customSubject, alias: alias)
     }
 }
 
@@ -229,6 +235,11 @@ struct MessageView: Decodable, Identifiable, Hashable {
     /// of the address. The last icon of the sender's line in the reader
     /// (`SenderIcon`).
     var fromKind: String? = nil
+    /// The alias of the user the mail used (`ui.md`, "Alias";
+    /// `MessageView::alias` in nm-api): the identity it was sent from or
+    /// received on, when it is not a main address. Shown with the
+    /// recipients (`ThreadDisplay.recipients`). nil from an older core.
+    var alias: String? = nil
 }
 
 /// Where a message is (`locate_message`), to open a deep link.

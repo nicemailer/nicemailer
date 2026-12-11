@@ -160,6 +160,34 @@ fn the_identity_the_mail_was_sent_to_answers() {
     assert_eq!(d.from.name.as_deref(), Some("Contact"));
 }
 
+/// An alias the mail reached in Bcc or through a list is in neither To
+/// nor Cc: the address the server delivered it to tells it, kept at
+/// insertion (`message.delivered_to`), and the reply leaves from it.
+/// A reminder of one's own mail leaves from the address the mail left
+/// from (`reponse.md`, section 4, "Adresse d'expédition").
+#[test]
+fn the_alias_the_mail_was_delivered_to_answers() {
+    let mut e = env();
+    let bcc = "Delivered-To: Contact@hey.example\r\nMessage-ID: <bcc@a>\r\nFrom: a@a.example\r\nTo: list@l.example\r\nSubject: x\r\n\r\nHi\r\n";
+    let m = e.deliver("inbox", bcc);
+    let stored: String = e.s.conn().query_row("SELECT delivered_to FROM message WHERE id = ?1", [m], |r| r.get(0)).unwrap();
+    assert_eq!(stored, "contact@hey.example");
+    let d = e.reply(m);
+    assert_eq!((d.from.addr.as_str(), d.from.name.as_deref()), ("contact@hey.example", Some("Contact")));
+    // The forward too.
+    let sending = e.sending();
+    let (f, _, _) = e.s.create_forward_draft(m, &sending, "x", None, &e.raw, Source::App).unwrap();
+    assert_eq!(f.from.addr, "contact@hey.example");
+    // Without delivery header: '' stored, the main address answers.
+    let plain = e.deliver("inbox", "Message-ID: <plain@a>\r\nFrom: a@a.example\r\nTo: list@l.example\r\nSubject: y\r\n\r\nHi\r\n");
+    let stored: String = e.s.conn().query_row("SELECT delivered_to FROM message WHERE id = ?1", [plain], |r| r.get(0)).unwrap();
+    assert_eq!(stored, "");
+    assert_eq!(e.reply(plain).from.addr, ME);
+    // A mail the user sent from the alias: the reminder leaves from it.
+    let sent = e.deliver("sent", "Message-ID: <sent@a>\r\nFrom: contact@hey.example\r\nTo: client@c.example\r\nSubject: z\r\n\r\nHi\r\n");
+    assert_eq!(e.reply(sent).from.addr, "contact@hey.example");
+}
+
 /// Each address its signature (`reponse.md`, section 4, "Signature"): the
 /// reply goes from the identity the mail was sent to, with its signature
 /// above the quotation; a forward too; a new mail from the main address

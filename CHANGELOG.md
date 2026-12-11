@@ -14,6 +14,14 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **Reading:** A mail sent from one of your aliases or received on one says so: "via billing" after its subject in the list, "via billing@…" with its recipients in the reader, even when it reached the alias in Bcc.
+
+### Changed
+
+- **Replies:** A reply leaves from the alias the mail was delivered to, even when it reached it in Bcc or through a list, and a reminder of your own mail leaves from the address it was sent from.
+
 ## 0.4.0 — 2026-12-10
 
 NiceMailer now runs on Intel Macs, makes your own themes, keys and signatures from Settings, shares a mailbox's settings between your Macs, and gives AI agents your contact groups to keep. Nothing to do: a built-in theme you had changed becomes a theme of yours, « Clean (perso) », chosen in its place.

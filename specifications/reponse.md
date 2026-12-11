@@ -45,7 +45,15 @@ Tout est calculé par le noyau (`create_draft(account, reply_to)`), conformémen
 
 ### Adresse d'expédition
 
-La première des identités du compte (adresse principale, puis identités d'`accounts.toml`, `configuration.md`, section 6) qui figure parmi les destinataires du mail (To, puis Cc ; `Delivered-To` n'est pas conservé en base). À défaut, l'adresse principale du compte. Le nom affiché est celui de l'identité, ou à défaut celui du compte.
+Les identités du compte sont son adresse principale puis celles d'`accounts.toml` (`configuration.md`, section 6). La première règle qui trouve une adresse l'emporte (`compose::choose_sender`, révisé en décembre 2026) :
+
+1. **Un mail de l'utilisateur** (son From est une de ses identités) : cette adresse. Une relance part de l'alias d'où le mail est parti, et non de l'adresse principale.
+2. **Un mail livré à un alias** : la première adresse de livraison (`message.delivered_to` : le `X-Original-To` du haut, puis le `Delivered-To` du haut, écrits par le serveur de réception, version 28 de la base) qui est une identité autre que l'adresse principale. C'est la seule trace d'un alias atteint en Cci, par une liste ou une redirection : il n'est alors ni dans To ni dans Cc.
+3. **Une identité parmi les destinataires** (To, puis Cc), adresse principale d'abord.
+4. **Un mail livré à une adresse principale** : ce compte (utile pour un compte d'archives, section 4 ter).
+5. À défaut, l'adresse principale du compte.
+
+La règle 2 ne fait confiance qu'à un alias : un serveur qui écrit la boîte plutôt que l'adresse visée (le `Delivered-To` de Gmail est toujours l'adresse principale) ne doit pas masquer un alias de la ligne To, que la règle 3 trouve. Seuls les en-têtes du haut comptent, écrits par le dernier serveur ; ceux du dessous ont été écrits en route, ou par l'expéditeur. Un mail enregistré avant la version 28 n'a pas d'adresse de livraison (`NULL`) et suit les règles 1, 3 et 5. Le nom affiché est celui de l'identité, ou à défaut celui du compte.
 
 ### Signature
 
