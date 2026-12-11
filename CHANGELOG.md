@@ -24,6 +24,7 @@ How to write it:
 
 ### Fixed
 
+- **Sending:** A mail sent from an Outlook.com or Microsoft 365 account is kept once in Sent, not twice, and the answers to it join its conversation.
 - **Screening:** On servers that split their verdict into several headers, such as Infomaniak, a mail signed by its own domain is recognised as authenticated instead of "not authenticated".
 
 ## 0.4.0 — 2026-12-10

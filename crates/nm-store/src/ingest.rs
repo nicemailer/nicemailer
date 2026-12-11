@@ -81,6 +81,12 @@ pub struct ParsedAttachment {
 pub struct ParsedMessage {
     /// `Message-ID`, without angle brackets.
     pub message_id: Option<String>,
+    /// `X-Microsoft-Original-Message-ID`, without angle brackets: the
+    /// Message-ID a mail had before Exchange Online gave it its own, which
+    /// it does to every mail it sends and to the copy it keeps in Sent. Lets
+    /// the synchronization of Sent find the row of the mail NiceMailer sent
+    /// (`sync.rs`, `attach_here`).
+    pub original_message_id: Option<String>,
     pub in_reply_to: Option<String>,
     /// `References`, oldest first, then `In-Reply-To` if it was missing from
     /// them. Used for threading.
@@ -250,6 +256,12 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
     // in them itself (mail-parser's address reading would drop `mailto:`
     // parameters such as `?subject=`).
     let header = |name: &str| m.headers().get(name).map(|h| String::from_utf8_lossy(h.raw_value()).into_owned());
+    let original_message_id = m
+        .headers()
+        .iter()
+        .find(|h| h.name().as_str().eq_ignore_ascii_case("X-Microsoft-Original-Message-ID"))
+        .map(|h| clean_id(&String::from_utf8_lossy(h.raw_value())))
+        .filter(|s| !s.is_empty());
     let unsubscribe = crate::unsubscribe::find(
         header("List-Unsubscribe").as_deref(),
         header("List-Unsubscribe-Post").as_deref(),
@@ -288,6 +300,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
     );
 
     ParsedMessage {
+        original_message_id,
         auth_results,
         delivered_to,
         from_count,

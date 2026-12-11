@@ -1193,8 +1193,9 @@ pub enum SaveSent {
 
 /// Whether NiceMailer must copy a sent mail to Sent itself
 /// (`reponse.md`, section 9): not when the provider does it (Gmail, which
-/// says so by its IMAP capability `X-GM-EXT-1`, and Fastmail), which would
-/// give two copies.
+/// says so by its IMAP capability `X-GM-EXT-1`, Fastmail, and Microsoft's
+/// Exchange Online behind Outlook.com and Microsoft 365), which would give
+/// two copies.
 pub fn must_copy_to_sent(save: SaveSent, smtp_host: &str, gmail_capability: bool) -> bool {
     match save {
         SaveSent::Always => true,
@@ -1205,6 +1206,11 @@ pub fn must_copy_to_sent(save: SaveSent, smtp_host: &str, gmail_capability: bool
 
 /// Whether the provider of this SMTP server copies the mail it sends to
 /// the Sent folder itself.
+///
+/// Microsoft (`smtp.office365.com`, `smtp-mail.outlook.com`) does, and
+/// gives its copy a Message-ID of its own: the original is kept in
+/// `X-Microsoft-Original-Message-ID`, by which the synchronization of Sent
+/// finds the row of the mail sent (`sync.rs` in nm-store, `attach_here`).
 pub fn provider_copies_sent(smtp_host: &str, gmail_capability: bool) -> bool {
     let h = smtp_host.trim_end_matches('.').to_lowercase();
     let under = |d: &str| h == d || h.ends_with(&format!(".{d}"));
@@ -1213,6 +1219,8 @@ pub fn provider_copies_sent(smtp_host: &str, gmail_capability: bool) -> bool {
         || h == "smtp.googlemail.com"
         || under("fastmail.com")
         || under("messagingengine.com")
+        || h == "smtp.office365.com"
+        || h == "smtp-mail.outlook.com"
 }
 
 #[cfg(test)]
@@ -1791,6 +1799,10 @@ mod tests {
         assert!(provider_copies_sent("smtp.example.com", true));
         assert!(!provider_copies_sent("mail.infomaniak.com", false));
         assert!(!provider_copies_sent("notfastmail.com", false));
+        // Microsoft: Microsoft 365 and Outlook.com, not its IMAP host.
+        assert!(provider_copies_sent("smtp.office365.com", false));
+        assert!(provider_copies_sent("SMTP-Mail.Outlook.com", false));
+        assert!(!provider_copies_sent("outlook.office365.com.example", false));
         assert!(must_copy_to_sent(
             SaveSent::Auto,
             "mail.infomaniak.com",

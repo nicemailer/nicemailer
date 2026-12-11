@@ -397,6 +397,45 @@ fn the_copy_in_sent_gives_the_uid_and_the_synchronization_attaches_without_doubl
     assert_eq!(e.int("SELECT count(*) FROM message m JOIN folder f ON f.id = m.folder_id WHERE f.role = 'sent'"), 2);
 }
 
+/// Exchange Online (Outlook.com, Microsoft 365) keeps its own copy of a
+/// mail sent in Sent, under a Message-ID of its own; the original is in
+/// `X-Microsoft-Original-Message-ID` (`reponse.md`, section 9). The pass of
+/// Sent attaches it to the row of the mail sent: no second row. The row
+/// takes the server's Message-ID, which the recipient got: the answer
+/// joins the conversation.
+#[test]
+fn the_copy_exchange_keeps_under_another_message_id_is_attached() {
+    let mut e = env();
+    let m = e.deliver("inbox", &alice("m1@a.example"));
+    let d = e.reply(m);
+    e.send_now(&d, None);
+    let j = e.int("SELECT id FROM pending_action WHERE kind = 'send'");
+    e.s.send_copied(j, None).unwrap();
+    let row: i64 = e.int("SELECT m.id FROM message m JOIN folder f ON f.id = m.folder_id WHERE f.role = 'sent'");
+    let ours: String = e.s.conn().query_row("SELECT message_id_hdr FROM message WHERE id = ?1", [row], |r| r.get(0)).unwrap();
+    let thread = e.int(&format!("SELECT thread_id FROM message WHERE id = {row}"));
+    let server = "AB1P192MB0001@AB1P192MB0001.EURP192.PROD.OUTLOOK.EXAMPLE";
+    let copy = format!(
+        "Message-ID:\r\n <{server}>\r\nFrom: {ME}\r\nTo: alice@a.example\r\nSubject: Re: Devis\r\nX-Microsoft-Original-Message-ID: <{ours}>\r\n\r\n"
+    );
+    let a = Arrival { uid: 78, flags: ServerFlags::default(), date_received: 1, size: None, modseq: None, headers: nm_store::ingest::parse_headers(copy.as_bytes()) };
+    assert_eq!(a.headers.original_message_id.as_deref(), Some(ours.as_str()));
+    let own = e.ids.own();
+    let rc = Reception { role: "sent", announce: true, keywords_local: false, authserv_id: None, own: &own, screen_from_uid: None, dry_run: false };
+    let sent_folder = folder(&e.s, "sent");
+    e.s.insert_arrivals(&mut e.ins, e.acc, sent_folder, &[a], &mut BTreeMap::new(), &rc).unwrap();
+    assert_eq!(e.int("SELECT count(*) FROM message m JOIN folder f ON f.id = m.folder_id WHERE f.role = 'sent'"), 1);
+    assert_eq!(e.int(&format!("SELECT uid FROM message WHERE id = {row}")), 78);
+    let (hdr, key): (String, i64) =
+        e.s.conn().query_row("SELECT message_id_hdr, link_key FROM message WHERE id = ?1", [row], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(hdr, server);
+    assert_eq!(Some(key), nm_store::link_key::key(Some(server), None));
+    // Alice answers the Message-ID she received: the same conversation.
+    let answer = format!("Message-ID: <a2@a.example>\r\nIn-Reply-To: <{server}>\r\nReferences: <{server}>\r\nFrom: alice@a.example\r\nTo: {ME}\r\nSubject: Re: Devis\r\n\r\nMerci\r\n");
+    let r = e.deliver("inbox", &answer);
+    assert_eq!(e.int(&format!("SELECT thread_id FROM message WHERE id = {r}")), thread);
+}
+
 #[test]
 fn a_fresh_sent_row_without_uid_survives_the_end_of_a_pass() {
     let mut e = env();

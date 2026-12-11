@@ -283,6 +283,9 @@ Le mail envoyé est copié dans le dossier de rôle Sent du compte qui envoie pa
 | --- | --- |
 | Gmail, Google Workspace | Capacité IMAP `X-GM-EXT-1`, ou hôte SMTP `smtp.gmail.com` / `smtp.googlemail.com` |
 | Fastmail | Hôte SMTP en `*.fastmail.com` ou `*.messagingengine.com` |
+| Microsoft 365, Outlook.com (Exchange Online) | Hôte SMTP `smtp.office365.com` ou `smtp-mail.outlook.com` (décembre 2026) |
+
+Exchange Online donne en outre au mail envoyé un Message-ID à lui, dans le mail que reçoivent les destinataires comme dans sa copie de Sent, et garde l'original dans `X-Microsoft-Original-Message-ID`. La synchronisation de Sent rattache donc sa copie à la ligne du mail envoyé par ce Message-ID d'origine quand le sien ne correspond pas, et la ligne prend le Message-ID du serveur (et la clé de lien qui en dérive) : c'est celui que citent les réponses (`In-Reply-To`), qui rejoignent ainsi la conversation. Avant, NiceMailer copiait aussi le mail : deux copies dans Sent, sous deux Message-ID.
 
 Le réglage du compte `save_sent` (`auto` par défaut, `always`, `never`) force le choix si la détection se trompe (`configuration.md`).
 
