@@ -165,7 +165,14 @@ pub use rusqlite;
 ///     `config_sync_*` triggers for sharing mailbox settings between Macs.
 /// 27: `audit_log.entity` accepts `draft`: the drafts of an AI agent are
 ///     journaled (`tracabilite.md`, section 5; `mcp.md`, section 12).
-pub const SCHEMA_VERSION: i64 = 28;
+/// 28: `draft.state` accepts `awaiting_confirmation`,
+///     `draft_attachment.origin_path`, and the table `send_request` for the
+///     confirmed sending of an AI agent (`mcp.md`, section 17).
+/// 29: `send_request` made again with `action_id` and the states
+///     `delivered` and `cancelled`, which the first `to_28` (installed by
+///     development builds) lacked: every accepted mail then failed to be
+///     recorded, and was sent again.
+pub const SCHEMA_VERSION: i64 = 29;
 
 /// Full text of the schema, at the latest version. `include_str!` reads the
 /// file at compile time and embeds it in the binary as a `&'static str`; the
@@ -941,6 +948,9 @@ fn check_schema(conn: &Connection, version: i64) -> Result<()> {
     }
     if version >= 22 {
         checks.push(("SELECT correspondents_accepted FROM account", "account.correspondents_accepted"));
+    }
+    if version >= 29 {
+        checks.push(("SELECT action_id FROM send_request", "send_request.action_id"));
     }
     if version >= 13 {
         checks.push(("SELECT prompt_hash, billed FROM ai_run", "ai_run"));

@@ -710,3 +710,96 @@ fn version_28_lets_a_draft_await_a_confirmation() {
     conn.execute("DELETE FROM draft WHERE id = 4", []).unwrap();
     assert_eq!(int("SELECT count(*) FROM draft_attachment"), 0);
 }
+
+/// Version 29: a database that went through the first `to_28` (development
+/// builds) has `send_request` without `action_id` and without the states
+/// `delivered` and `cancelled`. Every mail accepted by the SMTP server then
+/// failed to be recorded (`send_accepted` updates the request by its
+/// `action_id`), the draft stayed `sending`, and the core sent it again.
+/// The table is made again: rows and id counter kept, the `send` action of
+/// an accepted request found again, the schema that of a fresh database.
+#[test]
+fn version_29_gives_send_request_its_action_and_final_states() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v28.db");
+    version_1(&path);
+    drop(Store::open(&path).unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        // The table as the first `to_28` created it, with an accepted
+        // request (its draft sent by action 10, another draft's by action
+        // 11), a refused one, and a counter above both (rows purged).
+        conn.execute_batch(
+            "DROP TABLE send_request;
+             CREATE TABLE send_request (
+                 id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                 draft_id        INTEGER NOT NULL,
+                 revision        INTEGER NOT NULL,
+                 after_send      TEXT CHECK (after_send IN ('archive','waiting','todo','stay')),
+                 state           TEXT NOT NULL DEFAULT 'pending'
+                                 CHECK (state IN ('pending','accepted','refused','expired','failed')),
+                 reason          TEXT,
+                 date_created    INTEGER NOT NULL DEFAULT (unixepoch()),
+                 date_expires    INTEGER NOT NULL,
+                 date_decided    INTEGER,
+                 created_by      TEXT NOT NULL CHECK (created_by IN ('core','app','cli','tui','web','mcp','config_sync','imap')),
+                 decided_by      TEXT CHECK (decided_by IN ('core','app','cli','tui','web','mcp','config_sync','imap'))
+             ) STRICT;
+             CREATE INDEX idx_send_request_pending ON send_request (date_expires) WHERE state = 'pending';
+             CREATE INDEX idx_send_request_draft   ON send_request (draft_id);
+             INSERT INTO send_request (id, draft_id, revision, after_send, state, reason, date_created, date_expires,
+                                       date_decided, created_by, decided_by) VALUES
+                 (3, 27, 2, 'archive', 'accepted', NULL, 100, 200, 150, 'mcp', 'app'),
+                 (5, 28, 1, NULL, 'refused', '{\"reason\":\"refused\"}', 300, 400, 350, 'mcp', 'app');
+             UPDATE sqlite_sequence SET seq = 9 WHERE name = 'send_request';
+             INSERT INTO pending_action (id, account_id, kind, payload, state, created_by) VALUES
+                 (10, 1, 'send', '{\"draft_id\":27}', 'queued', 'app'),
+                 (11, 1, 'send', '{\"draft_id\":30}', 'queued', 'app');
+             PRAGMA user_version = 28;",
+        )
+        .unwrap();
+        // The statement of `send_accepted` that failed on this table.
+        assert!(conn.execute("UPDATE send_request SET state = 'delivered' WHERE action_id = 10", []).is_err());
+    }
+    let store = Store::open(&path).unwrap();
+    let conn = store.conn();
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    // Rust note: a tuple type of 12 values is long; an alias keeps the
+    // `Vec<…>` below readable.
+    type Row = (i64, i64, i64, Option<String>, String, Option<i64>, Option<String>, i64, i64, Option<i64>, String, Option<String>);
+    let rows: Vec<Row> = conn
+        .prepare(
+            "SELECT id, draft_id, revision, after_send, state, action_id, reason, date_created, date_expires,
+                    date_decided, created_by, decided_by FROM send_request ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (3, 27, 2, Some("archive".into()), "accepted".into(), Some(10), None, 100, 200, Some(150), "mcp".into(), Some("app".into())),
+            (5, 28, 1, None, "refused".into(), None, Some("{\"reason\":\"refused\"}".into()), 300, 400, Some(350), "mcp".into(), Some("app".into())),
+        ]
+    );
+    // What `send_accepted` and `cancel_send` write now passes.
+    assert_eq!(conn.execute("UPDATE send_request SET state = 'delivered' WHERE action_id = 10 AND state = 'accepted'", []).unwrap(), 1);
+    conn.execute("UPDATE send_request SET state = 'cancelled' WHERE id = 5", []).unwrap();
+    // The counter is not set back: a new request takes an id above 9.
+    conn.execute("INSERT INTO send_request (draft_id, revision, date_expires, created_by) VALUES (31, 1, 500, 'mcp')", []).unwrap();
+    assert_eq!(conn.last_insert_rowid(), 10);
+    drop(store);
+    // The same tables and indexes as a fresh database.
+    let fresh = dir.path().join("fresh.db");
+    drop(Store::open(&fresh).unwrap());
+    let (migrated, created) = (schema_of(&path), schema_of(&fresh));
+    for (name, def) in &created {
+        assert_eq!(migrated.get(name), Some(def), "{name}");
+    }
+    assert_eq!(migrated.keys().collect::<Vec<_>>(), created.keys().collect::<Vec<_>>());
+}

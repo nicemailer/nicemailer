@@ -58,6 +58,7 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             25 => to_26(&tx)?,
             26 => to_27(&tx)?,
             27 => to_28(&tx)?,
+            28 => to_29(&tx)?,
             _ => unreachable!("no migration from schema version {version}"),
         }
         version += 1;
@@ -846,6 +847,11 @@ fn to_27(conn: &Connection) -> Result<()> {
 /// Written so that it also runs on a database whose tables already have
 /// these (the migration tests build an older version from the latest
 /// schema): `IF NOT EXISTS`, and the column added only when missing.
+///
+/// This step was changed after development builds had run it (`action_id`,
+/// and the states `delivered` and `cancelled` of `send_request`): a
+/// database that went through its first version lacks them, and `to_29`
+/// repairs it.
 fn to_28(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TEMP TABLE draft_seq_kept AS SELECT seq FROM sqlite_sequence WHERE name = 'draft';
@@ -931,6 +937,76 @@ fn to_28(conn: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS idx_send_request_draft   ON send_request (draft_id);
          CREATE INDEX IF NOT EXISTS idx_send_request_action  ON send_request (action_id) WHERE action_id IS NOT NULL;",
     )?;
+    Ok(())
+}
+
+/// Version 29: `send_request` as the code reads it, on every database.
+///
+/// `to_28` was changed after development builds had run it (commit
+/// `54358bb`, never in a tagged release): its first version created
+/// `send_request` without `action_id` and without the states `delivered`
+/// and `cancelled`. A database migrated by that version stayed at 28 with
+/// the old table, and the `CREATE TABLE IF NOT EXISTS` of the new `to_28`
+/// never ran on it. Every accepted mail then failed to be recorded
+/// (`send_accepted` marks the agent's request `delivered` by its
+/// `action_id`): the SMTP server had the mail, the draft stayed `sending`,
+/// and the action was tried again.
+///
+/// The table is made again in its final form, whatever shape it has (the
+/// `CHECK` cannot change in place), rows and `AUTOINCREMENT` counter kept,
+/// as `to_28` does for `draft`: an agent may still ask about a request by
+/// its id, and a new request must never take it. An `accepted` row without
+/// `action_id` gets the latest `send` action of its draft (draft ids are
+/// never given twice, version 24); one whose action is gone stays NULL,
+/// and `send_request_view` then reads the draft's presence.
+///
+/// Rust note: `query_row(..)?` returns early with the error (`?`) when the
+/// query fails; `r.get(0)` reads the first column, typed by the binding.
+fn to_29(conn: &Connection) -> Result<()> {
+    let has_action: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('send_request') WHERE name = 'action_id')",
+        [],
+        |r| r.get(0),
+    )?;
+    // The old table has no `action_id`: the copy writes NULL in its place.
+    let action = if has_action { "action_id" } else { "NULL" };
+    conn.execute_batch(&format!(
+        "CREATE TEMP TABLE send_request_seq_kept AS SELECT seq FROM sqlite_sequence WHERE name = 'send_request';
+         CREATE TABLE send_request_new (
+             id              INTEGER PRIMARY KEY AUTOINCREMENT,
+             draft_id        INTEGER NOT NULL,
+             revision        INTEGER NOT NULL,
+             after_send      TEXT CHECK (after_send IN ('archive','waiting','todo','stay')),
+             state           TEXT NOT NULL DEFAULT 'pending'
+                             CHECK (state IN ('pending','accepted','delivered','refused','expired','failed','cancelled')),
+             action_id       INTEGER,
+             reason          TEXT,
+             date_created    INTEGER NOT NULL DEFAULT (unixepoch()),
+             date_expires    INTEGER NOT NULL,
+             date_decided    INTEGER,
+             created_by      TEXT NOT NULL CHECK (created_by IN ('core','app','cli','tui','web','mcp','config_sync','imap')),
+             decided_by      TEXT CHECK (decided_by IN ('core','app','cli','tui','web','mcp','config_sync','imap'))
+         ) STRICT;
+         INSERT INTO send_request_new (id, draft_id, revision, after_send, state, action_id, reason,
+                                       date_created, date_expires, date_decided, created_by, decided_by)
+             SELECT id, draft_id, revision, after_send, state, {action}, reason,
+                    date_created, date_expires, date_decided, created_by, decided_by
+               FROM send_request;
+         DROP TABLE send_request;
+         ALTER TABLE send_request_new RENAME TO send_request;
+         CREATE INDEX idx_send_request_pending ON send_request (date_expires) WHERE state = 'pending';
+         CREATE INDEX idx_send_request_draft   ON send_request (draft_id);
+         CREATE INDEX idx_send_request_action  ON send_request (action_id) WHERE action_id IS NOT NULL;
+         DELETE FROM sqlite_sequence WHERE name = 'send_request';
+         INSERT INTO sqlite_sequence (name, seq)
+             SELECT 'send_request', max(coalesce((SELECT max(id) FROM send_request), 0),
+                                        coalesce((SELECT max(seq) FROM temp.send_request_seq_kept), 0));
+         DROP TABLE temp.send_request_seq_kept;
+         UPDATE send_request
+            SET action_id = (SELECT max(a.id) FROM pending_action a
+                              WHERE a.kind = 'send' AND json_extract(a.payload, '$.draft_id') = send_request.draft_id)
+          WHERE state = 'accepted' AND action_id IS NULL;"
+    ))?;
     Ok(())
 }
 
