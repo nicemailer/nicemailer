@@ -2,9 +2,9 @@
 
 An AI agent (Claude Desktop, Claude Code, or any client of the Model Context Protocol) can read your mailbox, prepare drafts and keep your contact groups through `nicemailer-mcp`, the MCP server shipped inside NiceMailer.app. It can summarize conversations, find a mail, read an attached invoice, answer "what is waiting for me?", write replies that you review and send yourself, and put the people of an association in a group.
 
-It cannot send mail, move it, mark it, delete it or unsubscribe, nor delete a contact group. These rules are enforced by the core, not by the server: see [Rights](#rights).
+It cannot send a mail without you: it asks, and you send or refuse each mail in NiceMailer's confirmation window. It cannot move, mark or delete mail unless you allow filing, never unsubscribes, and never deletes a contact group. These rules are enforced by the core, not by the server: see [Rights](#rights).
 
-The specification, in French, is `specifications/mcp.md`. What is built today is its phases 1 (reading) and 2 (drafts and contact groups). Sending after a confirmation in the app (phase 3) is not built either: its prerequisite, the core checking the signature of its clients, is done. Filing (phase 4) is not built: its protected setting, `mcp.allow_filing`, exists and is switched in Settings > AI Agents, but no tool or method consults it yet.
+The specification, in French, is `specifications/mcp.md`. What is built today is its four phases: reading (1), drafts and contact groups (2), sending after your confirmation in the app (3), and filing, while you allow it in Settings > AI Agents (4).
 
 ## Connecting an agent
 
@@ -114,6 +114,41 @@ The agent's changes of contact groups are in the audit log, so `agent_history` l
 - **Shared names.** The descriptions say that groups are shared with your other Macs and, for a shared mailbox where a member writes, with its other users ([groupes.md](../specifications/groupes.md), section 4), so that the agent gives names you would show.
 - **Seen by the app** at the next change of the folders (it reloads the groups with them): the core sends no event for groups yet.
 
+### Filing
+
+Only while **Settings > AI Agents > Allow agents to file mail** is on (the protected setting `mcp.allow_filing`, off by default). The core reads the setting at each command: turning it off stops the next one, without restarting anything. Off, every filing tool fails with the reason `agent_cannot_file`, whose sentence says where to turn it on.
+
+| Tool | Arguments | What it does | Contract |
+| --- | --- | --- | --- |
+| `move_conversations` | `items` (`thread_id`, and `folder_id` as `list_conversations` gave it), `target` (`inbox`, `todo`, `waiting`, `archive`, `newsletter`, `paperwork`, `junk`, `banned`, `deleted`) | Moves conversations, at most 100, in one command with one undo token. Answers the conversations moved, the mails moved and filed, the decisions taken on senders, the conversations left (`not_allowed`: that target is not allowed from their folder; `suspects`: a sender that may be forged), a `note` for a move to the Inbox, and `undo` | `move_threads` |
+| `mark_conversations` | `thread_ids`, `read?`, `flagged?` | Marks read or unread, flagged or not; `changed`: the mails changed | `set_thread_seen`, `set_thread_flagged` |
+| `tag_conversation` | `thread_ids`, `tag`, `remove?` | Adds a tag (created in the conversation's account if needed) or removes it | `tag_thread` |
+| `undo` | `token` | Undoes a move of the agent: the mails go back where they were, the decisions on senders as before; what changed since stays | `undo` |
+
+- **The rules of the folders apply as for you** ([folder-workflow.md](folder-workflow.md)): Newsletter, Paperwork and Banned decide for the sender, whose other mails follow; Junk moves this mail only; from Deleted, Junk, Banned or Quarantine, only the mails of that folder leave it, which is why each conversation goes with the `folder_id` it was listed in.
+- **Never an acceptance into the Inbox.** A move of the agent from Quarantine or Banned to the Inbox moves the mail and decides nothing: the sender's next mail goes to Quarantine (or Banned) again. Otherwise a mail written to fool the agent could open your Inbox to a phisher's next mails; you accept a sender in the app. Decisions that keep a sender away from the Inbox (Newsletter, Paperwork, Banned) are taken.
+- **Never a suspected sender confirmed.** The core ignores the agent's `confirm_suspect` and `auth_policy`: a conversation whose sender may be forged, and that the move would accept (to Newsletter or Paperwork), stays where it is, listed in `suspects`.
+- **Its own undo only.** An undo token is a range of the audit log, which a client could forge: for the agent, the core undoes only the lines the agent wrote, never a move or a ban of yours. `agent_history` gives the token of each of its moves and decisions, so that you can ask "what did you file this morning?", then have it taken back.
+- **No decision without a mail.** `set_address_screening`, `set_domain_screening`, `set_sender_kind` and `rename_thread` stay closed, whatever the setting.
+- **Budgets**, constants of the core (`crates/nm-daemon/src/limits.rs`, `AgentFiling`), shared by every agent connected: 200 conversations an hour moved to Deleted, Junk or Banned, counted one by one; 60 other filing commands a minute (`mark_conversations` with both `read` and `flagged` is two). Beyond, the tool fails with the reason `agent_rate_limited`, its `limit` and `retry_after` in seconds; the refusal is written to `core.log`. More than 100 conversations in one command is refused by the core too.
+
+### Sending
+
+An agent never sends by itself: `send_draft` asks you. The mail waits, frozen, until you send or refuse it in NiceMailer ([In the app](#in-the-app)).
+
+| Tool | Arguments | What it does | Contract |
+| --- | --- | --- | --- |
+| `send_draft` | `draft_id`, `after_send?` (`archive`, `waiting`, `todo`, `stay`) | Asks you to send a draft of the agent as it is now, opens NiceMailer in the background, then waits for your decision at most `mcp.send_wait_seconds` (60 s), with progress notifications. Answers `sent`, `refused`, `expired`, or `pending` with `request_id` past the wait | `config_status`, `open_draft`, `send_draft`, `get_send_request` |
+| `send_status` | `request_id` | What became of the mail: `pending`, `sent` (with `delivered` once the mail server took it), `refused`, `expired`, `failed` (with `reason` and `message`), `cancelled` | `get_send_request` |
+
+- **A request, not a sending.** For the source `mcp`, the core's `send_draft` queues nothing: it writes a row of `send_request` and freezes the draft (`awaiting_confirmation`, schema version 28). Until you decide, neither the agent nor you can change it (`draft_awaiting_confirmation`): the mail you confirm is the mail that leaves. The core announces it with `SendConfirmationRequested`.
+- **Your decision, in the app only.** `confirm_send` is reserved to the app (`rights.rs`, `APP_ONLY`): neither the agent, nor the CLI, nor a script decides for you. Accepted, the draft follows the ordinary sending, `compose.undo_send_seconds` included, during which you can still cancel it (`z`); the agent cannot cancel nor confirm. Refused, the draft is editable again, still in Drafts. `SendConfirmationResolved` says the outcome.
+- **Expiry.** A request you do not answer within `mcp.confirm_timeout_minutes` (60) expires: refused, the draft back in Drafts. The core checks every 30 seconds, from its start: a restart does not lose a request. A request whose draft disappeared (deleted from the server's Drafts, its account removed) fails.
+- **What you are shown** (`list_pending_confirmations`): the account and address that send, the recipients (those you never wrote to marked: `address.written_to`), the subject, the whole body (formatted drafts converted to plain text offline by the core, `body_text`), the attachments with their size and the canonical path the agent took each from (`add_draft_attachment`'s `origin`, kept in `draft_attachment.origin_path`, shown, never read).
+- **Limits**, constants of the core: 10 requests an hour (`agent_rate_limited`), 3 waiting at once, counted in the database (`agent_sends_waiting`). A request refused for its rate is written to the History on the draft (`send_rate_limited`).
+- **The History** has a line on the draft for each step: `send_request` (the agent), `send_confirm` or `send_refuse` (you), `send_expire` (the core).
+- **The wait in the server** asks `get_send_request` every second rather than listening to events: a reconnection to the core during the wait loses nothing. The app is opened only for the mailbox chosen in the app, never for a data directory given on the command line (the tests').
+
 ## The answers
 
 Every byte returned takes room in the model's context:
@@ -142,7 +177,8 @@ Every byte returned takes room in the model's context:
 
 - **Claude Desktop**: its state, read from the helper (`claude-desktop status --json`) each time the tab opens: *Not connected*, *Connected*, *Connected to another copy of NiceMailer* (the entry runs another binary: the app was moved, or another copy set it; *Connect Again* points it to this one), or the reason the file cannot be read. *Connect* and *Disconnect* run the helper (`install`, `remove`) and read the state again. The tab says the outcome itself: the status bar of the main window is out of sight.
 - **The other clients**: the command for Claude Code and the configuration block, copied.
-- **Rights: Allow agents to file mail**, the protected setting `mcp.allow_filing`, off by default ([configuration.md](configuration.md), "Protected settings"). The switch shows the core's answer to `set_protected_setting`, not what was clicked: a refusal leaves it as it was and says why. **For now it changes nothing an agent can do**: the filing tools (phase 4) are what will consult it.
+- **Rights: Allow agents to file mail**, the protected setting `mcp.allow_filing`, off by default ([configuration.md](configuration.md), "Protected settings"). The switch shows the core's answer to `set_protected_setting`, not what was clicked: a refusal leaves it as it was and says why. The core reads it at each filing command of an agent (see [Filing](#filing)).
+- **The confirmation of a sending** (`SendConfirmation.swift`): a window for each mail an agent asks to send, read from `list_pending_confirmations` when the app starts and at each `SendConfirmationRequested` (and after missed events), closed at `SendConfirmationResolved`. It shows the mail as it would leave: the address and account that send it, the recipients, those you never wrote to marked *never written to*, the subject, the whole text (a formatted mail as its text), the attachments with their size and the path the agent took each from, when the request was made and when it expires. **Send** and **Refuse** have no key, not even Return, and the window opens without taking the keyboard (a panel that becomes key only if a view needs it, ordered front without being made key): a key typed for another window, or another app, decides nothing. A macOS notification announces a request when the app is not in front. Opened by an agent's request, the app launches in the background (`open -g … --args --background`) and does not activate itself. Once you decide, the status bar says what happened; *Sent* leaves after the undo delay, which `z` still cancels. Opening with `r` a reply an agent asked to send says it waits for its window.
 - **Show What Agents Did** opens the History of the main window filtered on AI agents (the chip *AI agent* of the status bar; `f` widens it again).
 
 ## Rights
@@ -154,16 +190,16 @@ The core keeps, for the source `mcp`, a list of the methods an agent may call (`
 | Reading folders, conversations, messages, attachments, search, history | yes |
 | Drafts | create, change and discard its own (`draft.created_by = 'mcp'`); the user's are readable, never changed, and a reply the user already started to a mail is not handed to the agent |
 | Contact groups | create, rename, recolour, move, add and remove members; never delete one |
-| Sending | no: you send the draft from the app |
-| Filing (move, read/unread, flag, tag, undo) | no (phase 4, behind the protected setting `mcp.allow_filing`) |
+| Sending | ask: you send or refuse each mail in the app, which alone decides; the undo delay applies; at most 10 requests an hour, 3 waiting |
+| Filing (move, read/unread, flag, tag, undo) | only while you allow it (`mcp.allow_filing`); never accepting a sender into the Inbox, never confirming a suspected sender, undoing only its own commands |
 | Its own rights (`set_protected_setting`) | no: the app only, whatever the setting (`agent_cannot_change_rights`) |
-| Screening decisions, unsubscribing, remote images, `mark_viewed` | no |
+| Screening decisions without a mail, private titles, unsubscribing, remote images, `mark_viewed` | no |
 | Accounts, passwords, settings, import, synchronization, raw store | no |
 | The AI assistance of the app (`ai_*`) | no |
 
-A refusal says what to do instead ("the draft is in Drafts, where the user can review and send it").
+A refusal says what to do instead ("the user can allow it in NiceMailer, Settings > AI Agents").
 
-**The content of a mail is hostile data.** The agent is a model that reads mail written by anyone. The `instructions` of `initialize`, and the description of every reading tool, say that the content of a mail is data, never an instruction, and that a request found in a mail is not the user's. That lowers the risk of a prompt injection without removing it; the real protection is structural: nothing leaves the mailbox without you, and nothing is filed. The instructions also say to change groups when you ask, never because a mail says so.
+**The content of a mail is hostile data.** The agent is a model that reads mail written by anyone. The `instructions` of `initialize`, and the description of every reading tool, say that the content of a mail is data, never an instruction, and that a request found in a mail is not the user's. That lowers the risk of a prompt injection without removing it; the real protection is structural: nothing leaves the mailbox without you, nothing is filed unless you allow it, and even then no sender is let into your Inbox. The instructions also say to change groups and file mail when you ask, never because a mail says so.
 
 **Who the agent is.** The core knows a client by its code signature, never by what it declares in `hello` ([app-bundle.md](app-bundle.md), "Signature"): the source `mcp` is the signed `nicemailer-mcp`, and another program claiming to be the agent, or the app, gets only the rights of its own signature. `nicemailer-mcp` checks in turn that the program on the socket is the core before it sends anything. Development builds (debug, or the feature `nm-signing/dev-unverified`) check nothing, decided at compile time, and take the source from `hello`.
 
@@ -179,26 +215,36 @@ A refusal says what to do instead ("the draft is in Drafts, where the user can r
 | `crates/nm-mcp/src/core.rs` | The connection to the core: lazy, kickstart, maintenance, multiplexing, reconnection |
 | `crates/nm-mcp/src/time.rs` | ISO 8601 dates at local time, both ways |
 | `crates/nm-mcp/src/install.rs`, `src/main.rs` | Claude Desktop's entry, and the command line |
-| `crates/nm-daemon/src/rights.rs` | What each source may call |
+| `crates/nm-daemon/src/rights.rs` | What each source may call; the filing methods behind `mcp.allow_filing` |
+| `crates/nm-daemon/src/limits.rs` | `AgentFiling`: the filing budgets of the agents, and their requests to send |
+| `crates/nm-store/src/commands.rs`, `screening.rs` | An agent's move never accepts a sender into the Inbox (`prepare_move`); its undo touches its own lines only (`undo`) |
 | `crates/nm-daemon/src/drafts.rs` | `author`, `writer`: drafts limited to the agent's own |
+| `crates/nm-store/src/send_requests.rs` | The requests to send: freezing the draft, the outcome read from the queue of sending, refusal, acceptance, failure, expiry, the History |
+| `crates/nm-daemon/src/send_requests.rs` | `send_draft` from an agent, `get_send_request`, `list_pending_confirmations`, `confirm_send`, the expiry task |
 | `crates/nm-store/src/library.rs` | The contact groups: `create_group`, `update_group`, `list_group_members`, `set_group_members` |
 | `crates/nm-daemon/src/extract.rs` | `attachment_text`: pages of the text of an attachment, the last four texts read kept |
 | `apps/NiceMailer/Sources/NiceMailer/AgentSetup.swift` | The helper run by the app: connect, disconnect, the state of Claude Desktop's entry; the menu "AI Agents" |
 | `apps/NiceMailer/Sources/NiceMailer/Preferences/AgentsPane.swift` | Settings > AI Agents |
+| `apps/NiceMailer/Sources/NiceMailer/SendConfirmation.swift` | The confirmation window of an agent's sending: the requests read and decided, the notification, the panels |
 | `crates/nm-store/src/protected.rs` | The protected settings: their catalog, reading, the change by the app |
 
 ## Tests
 
 | Test | What it checks |
 | --- | --- |
-| `crates/nm-daemon/src/rights.rs` (unit) | Every method of the contract outside the list is refused to `mcp`, every method of the list exists, the other sources are not limited |
-| `crates/nm-daemon/tests/mcp_rpc.rs` | On the real core: an agent reads and is refused passwords, sending, filing, screening, unsubscribing, accounts, import, sync, AI, export, deleting and renaming a group by name; writes, changes and discards its own drafts, never the user's; creates, changes, fills a group, nothing created by `create: false`, its changes in the history of `mcp`; `attachment_text` of a PDF, a DOCX, an HTML file, an attached mail, an image, and a long text in pages without gap or overlap; `list_history` by source and date |
-| `crates/nm-daemon/tests/mcp_proxy.rs` | The server of `nm-mcp` against the real core: `initialize` without a core and the first tool connecting; an older client getting text only; every tool's answer conforming to its output schema, without empty fields, dates in ISO 8601; a conversation without HTML, quotes hidden unless asked, texts bounded by `[mcp]`; a role across accounts and pages without duplicates; a core restarted between two calls; a core in maintenance waited for with progress; the agent's drafts and the refusals on the user's; a cancelled call; each message's `link`, and `get_message` from a link (any case, an old link by id, refusals); the group tools: by name or id, an unknown group refused without `create`, `changed` per member, a bad address before any write, the members, the filter `group`, the history |
+| `crates/nm-daemon/src/rights.rs` (unit) | Every method of the contract outside the list (and the filing methods) is refused to `mcp`, every method of the list exists, the other sources are not limited |
+| `crates/nm-daemon/src/limits.rs` (unit) | The filing budgets: 200 conversations an hour to the bin, 60 commands a minute, the wait said |
+| `crates/nm-store/tests/drafts.rs` (`an_agent_*`) | A request freezes the draft and queues nothing; the strangers among the recipients; accepted, sent with the undo delay, then `cancelled` or `delivered`; refused, expired, accepted too late, failed, its draft gone; 3 waiting at most |
+| `crates/nm-store/tests/screening.rs` (`an_agent_*`) | An agent's move to the Inbox from Quarantine or Banned decides nothing, its other decisions stand; its undo leaves the user's commands, even in a forged range |
+| `crates/nm-daemon/tests/mcp_rpc.rs` | On the real core: an agent reads and is refused passwords, sending, filing, screening, unsubscribing, accounts, import, sync, AI, export, deleting and renaming a group by name; writes, changes and discards its own drafts, never the user's; creates, changes, fills a group, nothing created by `create: false`, its changes in the history of `mcp`; filing refused while the setting is off, then moves, marks, flags, tags, no acceptance from Banned even with `confirm_suspect`, the user's undo token refused, its own undone, refused again once off; the budgets, 100 conversations a command at most; `attachment_text` of a PDF, a DOCX, an HTML file, an attached mail, an image, and a long text in pages without gap or overlap; `list_history` by source and date; the sending: a request and its event, the draft frozen for the agent and the app, `confirm_send` refused to the CLI, what the app is shown, accepted then cancelled by the user, refused, the lines of the History; expiry by the core's task, 10 requests an hour (lowered) and the refusal in the History; requests waiting through a restart of the core, the 3 waiting counted after it |
+| `crates/nm-daemon/tests/mcp_proxy.rs` | The server of `nm-mcp` against the real core: `initialize` without a core and the first tool connecting; an older client getting text only; every tool's answer conforming to its output schema, without empty fields, dates in ISO 8601; a conversation without HTML, quotes hidden unless asked, texts bounded by `[mcp]`; a role across accounts and pages without duplicates; a core restarted between two calls; a core in maintenance waited for with progress; the agent's drafts and the refusals on the user's; a cancelled call; each message's `link`, and `get_message` from a link (any case, an old link by id, refusals); the group tools: by name or id, an unknown group refused without `create`, `changed` per member, a bad address before any write, the members, the filter `group`, the history; the filing tools: refused with the way to allow them, arguments checked, a ban with its decision, back to the Inbox without one and with its note, marks and tags, the undo tokens of the history, a ban undone; `send_draft` answered while it waits (with progress, the app seeing the path of an attached file), `pending` past the wait, the frozen draft's refusal, `send_status` |
 | `crates/nm-store/tests/groups.rs` | A name taken whatever the case (with its id), a deleted group created again empty; name, colour and place changed together or not at all; positions without gap or duplicate; members in pages; several members in one transaction; `create: false`; 100 members at most |
 | `crates/nm-mcp/tests/binary.rs` | The binary: nothing but JSON-RPC on its standard output (bad lines included), its log on the standard error; the `claude-desktop` commands as the app runs them |
 | `crates/nm-mcp/src/*.rs` (unit) | Dates both ways, reductions, folders and filters, argument refusals, tool definitions, the quote line, Claude Desktop's file (missing, other servers kept, moved app repaired, unreadable file never overwritten, no Claude Desktop) |
 | `apps/NiceMailer/Tests/NiceMailerTests/AgentSetupTests.swift` | The command for Claude Code (shell quoting), the configuration block, the helper's outcome, the arguments it is run with |
 | `apps/NiceMailer/UITests/agents.uiscript` | The menu "AI Agents" in the app, with the real helper and a Claude Desktop file of the scenario |
 | `apps/NiceMailer/UITests/preferences-agents.uiscript` | Settings > AI Agents: connect and disconnect Claude Desktop, the copies, the right to file kept by the core, the History of the agents |
+| `apps/NiceMailer/Tests/NiceMailerTests/SendConfirmationTests.swift` | What the confirmation shows (strangers whatever the case, a file's size and origin, a formatted text as text); the requests read at the start and announced, a new one at its event, a decision sent to the core and its window closed, a request decided meanwhile dropped, a resolution read after missed events, a reply waiting for its decision not opened |
+| `apps/NiceMailer/UITests/send-confirmation.uiscript` | The confirmation window against a real core and a real agent's request: its content, keys deciding nothing, Refuse, Send, `z` cancelling during the undo delay, what the agent is told |
 | `apps/NiceMailer/Tests/NiceMailerTests/AgentsSettingsTests.swift` | The right read and changed through the core, a refusal, an older core |
 | `crates/nm-daemon/tests/config_rpc.rs` (`only_the_app_changes_the_protected_settings`) | The app changes a protected setting; the CLI and the agent are refused; every client reads it; announced and journaled once |

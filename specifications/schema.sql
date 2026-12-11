@@ -33,7 +33,7 @@ PRAGMA temp_store = MEMORY;
 -- Une base existante est mise à jour par les migrations du noyau
 -- (crates/nm-store/src/migrations.rs) ; ce fichier crée directement la
 -- dernière version.
-PRAGMA user_version = 27;   -- migrations : comparer à la version attendue au démarrage
+PRAGMA user_version = 28;   -- migrations : comparer à la version attendue au démarrage
 
 -- ------------------------------------------------------------
 -- Comptes : état seulement. Les paramètres (adresse, serveurs, identifiants,
@@ -764,7 +764,9 @@ CREATE TABLE draft (
     message_id          INTEGER REFERENCES message(id) ON DELETE SET NULL,
     revision            INTEGER NOT NULL DEFAULT 1,
     server_revision     INTEGER,          -- révision de la dernière copie sur le serveur
-    state               TEXT NOT NULL DEFAULT 'editing' CHECK (state IN ('editing','sending')),
+    -- 'awaiting_confirmation' (version 28) : envoi demandé par un agent IA,
+    -- figé jusqu'à la décision de l'utilisateur (mcp.md, sections 6 et 17).
+    state               TEXT NOT NULL DEFAULT 'editing' CHECK (state IN ('editing','sending','awaiting_confirmation')),
     date_created        INTEGER NOT NULL DEFAULT (unixepoch()),
     date_modified       INTEGER NOT NULL DEFAULT (unixepoch()),
     created_by          TEXT NOT NULL CHECK (created_by  IN ('core','app','cli','tui','web','mcp','config_sync','imap')),
@@ -798,10 +800,41 @@ CREATE TABLE draft_attachment (
     mime_type   TEXT NOT NULL,
     position    INTEGER NOT NULL,         -- ordre d'affichage et d'envoi
     content_id  TEXT,                     -- image insérée dans le corps HTML (cid:)
-    is_inline   INTEGER NOT NULL DEFAULT 0 CHECK (is_inline IN (0,1))
+    is_inline   INTEGER NOT NULL DEFAULT 0 CHECK (is_inline IN (0,1)),
+    -- Version 28 : le chemin du fichier d'origine, tel que le client l'a
+    -- donné, affiché par la confirmation d'un envoi d'agent (mcp.md,
+    -- section 17). Jamais lu : le noyau n'envoie que la copie (hash).
+    origin_path TEXT
 ) STRICT;
 
 CREATE INDEX idx_draft_attachment_draft ON draft_attachment (draft_id, position);
+
+-- Demandes d'envoi d'un agent IA (source mcp), en attente de la décision
+-- de l'utilisateur dans l'app (mcp.md, sections 6 et 17 ; version 28).
+-- Pas de clé étrangère vers draft : la ligne survit au brouillon envoyé,
+-- pour que l'agent connaisse l'issue (get_send_request).
+-- state : pending (en attente), accepted (envoi mis en file), delivered
+-- (accepté par le serveur SMTP), refused, expired, failed (accepté mais
+-- l'envoi n'a pas pu partir : reason), cancelled (annulé pendant le délai).
+CREATE TABLE send_request (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    draft_id        INTEGER NOT NULL,
+    revision        INTEGER NOT NULL,       -- la révision figée, confirmée telle quelle
+    after_send      TEXT CHECK (after_send IN ('archive','waiting','todo','stay')),
+    state           TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (state IN ('pending','accepted','delivered','refused','expired','failed','cancelled')),
+    action_id       INTEGER,                -- ligne pending_action créée à l'acceptation (pas de FK : survit à la purge)
+    reason          TEXT,                   -- JSON {reason, …} d'un échec
+    date_created    INTEGER NOT NULL DEFAULT (unixepoch()),
+    date_expires    INTEGER NOT NULL,
+    date_decided    INTEGER,
+    created_by      TEXT NOT NULL CHECK (created_by IN ('core','app','cli','tui','web','mcp','config_sync','imap')),
+    decided_by      TEXT CHECK (decided_by IN ('core','app','cli','tui','web','mcp','config_sync','imap'))
+) STRICT;
+
+CREATE INDEX idx_send_request_pending ON send_request (date_expires) WHERE state = 'pending';
+CREATE INDEX idx_send_request_draft   ON send_request (draft_id);
+CREATE INDEX idx_send_request_action  ON send_request (action_id) WHERE action_id IS NOT NULL;
 CREATE INDEX idx_draft_attachment_hash  ON draft_attachment (hash);
 
 -- ------------------------------------------------------------

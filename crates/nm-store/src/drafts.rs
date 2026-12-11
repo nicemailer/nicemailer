@@ -358,18 +358,20 @@ pub(crate) fn draft_view(conn: &Connection, id: i64) -> Result<DraftView> {
 
 /// The attachments of a draft, in order, with the hash of their file.
 fn draft_attachments(conn: &Connection, id: i64) -> Result<Vec<(DraftAttachmentView, crate::raw::Hash)>> {
-    let rows: Vec<(i64, String, String, i64, Vec<u8>)> = conn
+    // Rust note: a type alias names a long tuple once.
+    type Row = (i64, String, String, i64, Vec<u8>, Option<String>);
+    let rows: Vec<Row> = conn
         .prepare_cached(
-            "SELECT a.id, a.filename, a.mime_type, b.size, a.hash FROM draft_attachment a JOIN outgoing_blob b ON b.hash = a.hash
+            "SELECT a.id, a.filename, a.mime_type, b.size, a.hash, a.origin_path FROM draft_attachment a JOIN outgoing_blob b ON b.hash = a.hash
               WHERE a.draft_id = ?1 ORDER BY a.position, a.id",
         )?
-        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
         .collect::<std::result::Result<_, _>>()?;
     Ok(rows
         .into_iter()
-        .filter_map(|(id, filename, mime_type, size, hash)| {
+        .filter_map(|(id, filename, mime_type, size, hash, origin)| {
             let hash = <crate::raw::Hash>::try_from(hash.as_slice()).ok()?;
-            Some((DraftAttachmentView { id, filename, mime_type, size }, hash))
+            Some((DraftAttachmentView { id, filename, mime_type, size, origin }, hash))
         })
         .collect())
 }
@@ -474,7 +476,7 @@ impl Store {
                 compose::ATTACHMENTS_WARN >> 20
             )
         });
-        Ok((rev + 1, DraftAttachmentView { id: attachment_id, filename, mime_type, size: size as i64 }, warning))
+        Ok((rev + 1, DraftAttachmentView { id: attachment_id, filename, mime_type, size: size as i64, origin: None }, warning))
     }
 
     /// Removes an attachment from a draft: a new revision. Its file stays
@@ -634,6 +636,7 @@ impl Store {
                 filename: compose::clean_filename(&f.name),
                 mime_type: compose::clean_mime_type(&f.mime_type),
                 size: size as i64,
+                origin: None,
             });
         }
         Ok((plan.view(&self.conn, shown)?, false, missing))
@@ -1015,9 +1018,7 @@ impl Store {
     pub fn discard_draft(&mut self, id: i64, source: Source) -> Result<(DraftView, ChangeSet)> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let view = draft_view(&tx, id)?;
-        if view.state == "sending" {
-            return Err(StoreError::DraftSending);
-        }
+        refuse_frozen(&view.state)?;
         // Its row of Drafts goes, and its copy on the server.
         let mut changes = ChangeSet::default();
         crate::draft_copies::forget_copies(&tx, id, source, &mut changes)?;
@@ -1051,60 +1052,9 @@ impl Store {
         source: Source,
     ) -> Result<(i64, ChangeSet)> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let rev = editable(&tx, id, revision)?;
-        save_body(&tx, id, rev, body, body_format, source)?;
-        if let Some(choice) = after_send {
-            tx.execute("UPDATE draft SET after_send = ?2 WHERE id = ?1", params![id, choice.as_str()])?;
-        }
-        let after_send: Option<String> = tx.query_row("SELECT after_send FROM draft WHERE id = ?1", [id], |r| r.get(0))?;
-        let Built { account_id, from_addr, rcpt, mime, copy, msgid, date: t, attached } =
-            build_draft(&tx, id, user_agent, None, true, self.outgoing.as_ref())?;
-        let send_at = t + delay_secs as i64;
-        let mut payload = json!({
-            "draft_id": id,
-            "phase": "smtp",
-            "from": from_addr,
-            "rcpt": rcpt,
-            "message_id_hdr": msgid,
-            "after_send": after_send,
-            "data_sent": false,
-        });
-        if attached {
-            // With files, the message can weigh megabytes: kept as files of
-            // `outgoing.noindex`, named in the payload, so that the queries
-            // reading the payloads of `pending_action` stay light. When there
-            // are no `Bcc` recipients (`copy.is_none()`), write only one blob.
-            let o = self.outgoing.as_ref().ok_or_else(|| StoreError::Io("no store for the files to send".into()))?;
-            let keep = |bytes: &[u8]| -> Result<String> {
-                let h = o.write(bytes).map_err(|e| StoreError::Io(e.to_string()))?;
-                tx.execute("INSERT OR IGNORE INTO outgoing_blob (hash, size) VALUES (?1, ?2)", params![&h[..], bytes.len() as i64])?;
-                Ok(crate::raw::hex(&h))
-            };
-            let mime_hash = keep(&mime)?;
-            let copy_hash = match &copy {
-                Some(c) => keep(c)?,
-                None => mime_hash.clone(),
-            };
-            payload["mime_blob"] = json!(mime_hash);
-            payload["copy_blob"] = json!(copy_hash);
-        } else {
-            // The MIME message is ASCII (`build_message` encodes the rest).
-            payload["mime"] = json!(String::from_utf8_lossy(&mime));
-            // The copy kept by the user (raw store, Sent), with `Bcc`; only
-            // when it differs from the mail sent.
-            if let Some(c) = &copy {
-                payload["mime_copy"] = json!(String::from_utf8_lossy(c));
-            }
-        }
-        tx.execute(
-            "INSERT INTO pending_action (account_id, kind, message_id, payload, created_by, date_run_after)
-             VALUES (?1, 'send', NULL, ?2, ?3, ?4)",
-            params![account_id, payload.to_string(), source.as_str(), send_at],
-        )?;
-        tx.execute("UPDATE draft SET state = 'sending', date_modified = unixepoch(), modified_by = ?2 WHERE id = ?1", params![id, source.as_str()])?;
+        let (send_at, _action_id, changes) =
+            queue_send_in_tx(&tx, self.outgoing.as_ref(), id, revision, body, body_format, after_send, delay_secs, user_agent, source)?;
         tx.commit()?;
-        let mut changes = ChangeSet::default();
-        changes.sending.insert(account_id);
         Ok((send_at, changes))
     }
 
@@ -1124,6 +1074,14 @@ impl Store {
                       WHERE id = ?1",
                     [action],
                 )?;
+                // If this sending came from an AI agent's send request, record
+                // the final outcome on the request itself so later purging of
+                // `pending_action` or editing/discarding of the draft never
+                // turns a cancelled request into `sent`.
+                tx.execute(
+                    "UPDATE send_request SET state = 'cancelled' WHERE action_id = ?1 AND state = 'accepted'",
+                    [action],
+                )?;
             }
             // No action at all: a draft left `sending` by a bug; editable.
             None => {}
@@ -1137,14 +1095,17 @@ impl Store {
         Ok((view, changes))
     }
 
-    /// At start: a draft `sending` whose action is gone (cancelled, purged)
-    /// would stay frozen for ever: it is editable again.
+    /// At start: a draft `sending` whose action is gone (cancelled, purged),
+    /// or `awaiting_confirmation` without a pending `send_request`, would stay
+    /// frozen for ever: it is editable again.
     pub fn repair_drafts(&mut self) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE draft SET state = 'editing', date_modified = unixepoch(), modified_by = 'core'
-              WHERE state = 'sending' AND NOT EXISTS (
+              WHERE (state = 'sending' AND NOT EXISTS (
                     SELECT 1 FROM pending_action a WHERE a.kind = 'send' AND a.state IN ('queued', 'running')
-                       AND json_extract(a.payload, '$.draft_id') = draft.id)",
+                       AND json_extract(a.payload, '$.draft_id') = draft.id))
+                 OR (state = 'awaiting_confirmation' AND NOT EXISTS (
+                    SELECT 1 FROM send_request sr WHERE sr.draft_id = draft.id AND sr.state = 'pending'))",
             [],
         )?)
     }
@@ -1417,6 +1378,12 @@ impl Store {
         if let Some(r) = reply_to {
             mark_answered_and_seen(&tx, r, source, &mut changes, &mut threads)?;
         }
+        // The SMTP server accepted the mail: if this send came from an AI
+        // agent's request, record `delivered` on it so it survives purging.
+        tx.execute(
+            "UPDATE send_request SET state = 'delivered' WHERE action_id = ?1 AND state = 'accepted'",
+            [action_id],
+        )?;
         // Its row of Drafts goes, and its copy on the server.
         crate::draft_copies::forget_copies(&tx, draft_id, source, &mut changes)?;
         tx.execute("DELETE FROM draft WHERE id = ?1", [draft_id])?;
@@ -1496,6 +1463,14 @@ impl Store {
         tx.execute(
             "UPDATE pending_action SET state = 'reverted', last_error = ?2, date_modified = unixepoch() WHERE id = ?1",
             params![action_id, stored_error],
+        )?;
+        // If this send came from an AI agent's request, record the failure
+        // and its structured reason on the request itself.
+        let mut fail_detail = why.data();
+        fail_detail["message"] = json!(stored_error);
+        tx.execute(
+            "UPDATE send_request SET state = 'failed', reason = ?2 WHERE action_id = ?1 AND state = 'accepted'",
+            params![action_id, fail_detail.to_string()],
         )?;
         if let Some(draft_id) = p["draft_id"].as_i64() {
             tx.execute("UPDATE draft SET state = 'editing', date_modified = unixepoch(), modified_by = 'core' WHERE id = ?1", [draft_id])?;
@@ -1626,6 +1601,104 @@ fn copy_bytes(p: &Value, outgoing: Option<&OutgoingStore>) -> Option<Vec<u8>> {
         return o.read(&parse_hex(c)?).ok();
     }
     p["mime_copy"].as_str().or_else(|| p["mime"].as_str()).map(|s| s.as_bytes().to_vec())
+}
+
+/// Validates that a draft can be sent right now: at least one recipient and
+/// every attachment blob present on disk. Used by `request_send` so that an
+/// unsendable draft never opens a confirmation window.
+pub(crate) fn validate_sendable(conn: &Connection, id: i64, outgoing: Option<&OutgoingStore>) -> Result<()> {
+    let recipients: String = conn
+        .query_row("SELECT recipients FROM draft WHERE id = ?1", [id], |r| r.get(0))
+        .optional()?
+        .ok_or_else(|| StoreError::NotFound(format!("draft {id}")))?;
+    let (to, cc, bcc) = recipients_of(&recipients);
+    if to.is_empty() && cc.is_empty() && bcc.is_empty() {
+        return Err(StoreError::CannotSend(nm_api::reason::DRAFT_NO_RECIPIENT.into()));
+    }
+    let listed = draft_attachments(conn, id)?;
+    if !listed.is_empty() {
+        let o = outgoing.ok_or_else(|| StoreError::Io("no store for the files to send".into()))?;
+        for (a, hash) in &listed {
+            if !o.path(hash).is_file() {
+                return Err(StoreError::Io(format!("{}: attachment file missing", a.filename)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Queues a draft for sending inside the caller's transaction, shared by
+/// [`Store::send_draft`] and [`Store::accept_send_request`] so accepting an
+/// agent's request and queuing its send are one atomic commit. Returns
+/// `(send_at, action_id, changes)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn queue_send_in_tx(
+    tx: &Connection,
+    outgoing: Option<&OutgoingStore>,
+    id: i64,
+    revision: i64,
+    body: &str,
+    body_format: Option<&str>,
+    after_send: Option<AfterSend>,
+    delay_secs: u64,
+    user_agent: &str,
+    source: Source,
+) -> Result<(i64, i64, ChangeSet)> {
+    let rev = editable(tx, id, revision)?;
+    save_body(tx, id, rev, body, body_format, source)?;
+    if let Some(choice) = after_send {
+        tx.execute("UPDATE draft SET after_send = ?2 WHERE id = ?1", params![id, choice.as_str()])?;
+    }
+    let after_send: Option<String> = tx.query_row("SELECT after_send FROM draft WHERE id = ?1", [id], |r| r.get(0))?;
+    let Built { account_id, from_addr, rcpt, mime, copy, msgid, date: t, attached } =
+        build_draft(tx, id, user_agent, None, true, outgoing)?;
+    let send_at = t + delay_secs as i64;
+    let mut payload = json!({
+        "draft_id": id,
+        "phase": "smtp",
+        "from": from_addr,
+        "rcpt": rcpt,
+        "message_id_hdr": msgid,
+        "after_send": after_send,
+        "data_sent": false,
+    });
+    if attached {
+        // With files, the message can weigh megabytes: kept as files of
+        // `outgoing.noindex`, named in the payload, so that the queries
+        // reading the payloads of `pending_action` stay light. When there
+        // are no `Bcc` recipients (`copy.is_none()`), write only one blob.
+        let o = outgoing.ok_or_else(|| StoreError::Io("no store for the files to send".into()))?;
+        let keep = |bytes: &[u8]| -> Result<String> {
+            let h = o.write(bytes).map_err(|e| StoreError::Io(e.to_string()))?;
+            tx.execute("INSERT OR IGNORE INTO outgoing_blob (hash, size) VALUES (?1, ?2)", params![&h[..], bytes.len() as i64])?;
+            Ok(crate::raw::hex(&h))
+        };
+        let mime_hash = keep(&mime)?;
+        let copy_hash = match &copy {
+            Some(c) => keep(c)?,
+            None => mime_hash.clone(),
+        };
+        payload["mime_blob"] = json!(mime_hash);
+        payload["copy_blob"] = json!(copy_hash);
+    } else {
+        // The MIME message is ASCII (`build_message` encodes the rest).
+        payload["mime"] = json!(String::from_utf8_lossy(&mime));
+        // The copy kept by the user (raw store, Sent), with `Bcc`; only
+        // when it differs from the mail sent.
+        if let Some(c) = &copy {
+            payload["mime_copy"] = json!(String::from_utf8_lossy(c));
+        }
+    }
+    tx.execute(
+        "INSERT INTO pending_action (account_id, kind, message_id, payload, created_by, date_run_after)
+         VALUES (?1, 'send', NULL, ?2, ?3, ?4)",
+        params![account_id, payload.to_string(), source.as_str(), send_at],
+    )?;
+    let action_id = tx.last_insert_rowid();
+    tx.execute("UPDATE draft SET state = 'sending', date_modified = unixepoch(), modified_by = ?2 WHERE id = ?1", params![id, source.as_str()])?;
+    let mut changes = ChangeSet::default();
+    changes.sending.insert(account_id);
+    Ok((send_at, action_id, changes))
 }
 
 /// The MIME message of a draft as it is now, its conversation headers from
@@ -2072,22 +2145,36 @@ fn pick_sender(tx: &Connection, sending: &Sending, original: &Original, fake: bo
 }
 
 /// The revision of an editable draft, checked against the client's.
-fn editable(tx: &Transaction, id: i64, revision: i64) -> Result<i64> {
+pub(crate) fn editable(tx: &Connection, id: i64, revision: i64) -> Result<i64> {
     let row: Option<(i64, String)> =
         tx.query_row("SELECT revision, state FROM draft WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
     let Some((current, state)) = row else { return Err(StoreError::NotFound(format!("draft {id}"))) };
-    if state == "sending" {
-        return Err(StoreError::DraftSending);
-    }
+    refuse_frozen(&state)?;
     if current != revision {
         return Err(StoreError::RevisionConflict { current });
     }
     Ok(current)
 }
 
+/// The state of a draft an AI agent asked to send, until the user decides
+/// (`mcp.md`, sections 6 and 17).
+pub const AWAITING_CONFIRMATION: &str = "awaiting_confirmation";
+
+/// Refuses a change to a draft that cannot change: being sent
+/// (`DraftSending`), or waiting for the user's confirmation of an agent's
+/// sending (`AwaitingConfirmation`). The one check of every path that
+/// writes a draft.
+pub(crate) fn refuse_frozen(state: &str) -> Result<()> {
+    match state {
+        "sending" => Err(StoreError::DraftSending),
+        AWAITING_CONFIRMATION => Err(StoreError::AwaitingConfirmation),
+        _ => Ok(()),
+    }
+}
+
 /// Writes the body, and its format when given, a new revision if either
 /// changed; returns the revision.
-fn save_body(tx: &Transaction, id: i64, rev: i64, body: &str, body_format: Option<&str>, source: Source) -> Result<i64> {
+pub(crate) fn save_body(tx: &Connection, id: i64, rev: i64, body: &str, body_format: Option<&str>, source: Source) -> Result<i64> {
     let current: String = tx.query_row("SELECT body_format FROM draft WHERE id = ?1", [id], |r| r.get(0))?;
     let format = body_format.unwrap_or(&current);
     check_body(format, body)?;

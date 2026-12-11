@@ -126,9 +126,7 @@ pub(crate) fn release_for_deletion(tx: &Transaction, message_id: i64) -> Result<
     let row: Option<(i64, String)> =
         tx.query_row("SELECT id, state FROM draft WHERE message_id = ?1", [message_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
     let Some((id, state)) = row else { return Ok(()) };
-    if state == "sending" {
-        return Err(StoreError::DraftSending);
-    }
+    crate::drafts::refuse_frozen(&state)?;
     if !draft_actions(tx, id)?.is_empty() {
         return Err(StoreError::InvalidMove(nm_api::reason::DRAFT_COPYING.into()));
     }
@@ -242,9 +240,7 @@ impl Store {
         let Some((account_id, revision, previous, msgid, state)) = row else {
             return Err(StoreError::NotFound(format!("draft {id}")));
         };
-        if state == "sending" {
-            return Err(StoreError::DraftSending);
-        }
+        crate::drafts::refuse_frozen(&state)?;
         let Some((folder, _)) = drafts_folder(&tx, account_id)? else {
             // No Drafts folder: the draft stays in `draft`, as in v1.
             return Ok(changes);

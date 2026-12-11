@@ -14,6 +14,11 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **AI agents:** An agent connected by MCP can ask to send a draft it wrote. NiceMailer shows you the mail as it would leave, in a window of its own: the recipients you never wrote to are marked, and each attached file shows the path it came from. Nothing leaves until you click Send (no key decides it, and the window never takes your keyboard), the undo delay still applies, and a request you do not answer expires after an hour. An agent may ask at most 10 times an hour, 3 at once.
+- **AI agents:** Once you allow it in Settings > AI Agents, an agent connected by MCP can file your mail: move conversations (to the bin, Junk or Banned too), mark them read or unread, flag and tag them, and undo its own moves. It never lets a sender into your Inbox, never confirms a sender that may be forged, cannot undo what you did, and is limited to 200 conversations an hour to the bin, Junk or Banned.
+
 ## 0.4.0 — 2026-12-10
 
 NiceMailer now runs on Intel Macs, makes your own themes, keys and signatures from Settings, shares a mailbox's settings between your Macs, and gives AI agents your contact groups to keep. Nothing to do: a built-in theme you had changed becomes a theme of yours, « Clean (perso) », chosen in its place.

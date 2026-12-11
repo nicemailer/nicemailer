@@ -80,7 +80,7 @@ impl Store {
         source: Source,
     ) -> Result<Outcome> {
         // The checks first, before any write: a refusal changes nothing.
-        let prepared = self.prepare_move(thread_id, target, from_folder_id, opts)?;
+        let prepared = self.prepare_move(thread_id, target, from_folder_id, opts, source)?;
         // From here on every statement goes through `tx`. If the function
         // returns early with an error (`?`), `tx` is dropped without commit
         // and SQLite rolls everything back automatically.
@@ -126,7 +126,7 @@ impl Store {
             if !seen.insert(thread_id) {
                 continue;
             }
-            match self.prepare_move(thread_id, target, from_folder_id, opts) {
+            match self.prepare_move(thread_id, target, from_folder_id, opts, source) {
                 Ok(p) => prepared.push(p),
                 Err(StoreError::NotFound(_)) => {}
                 Err(StoreError::InvalidMove(_)) => batch.refused.push(thread_id),
@@ -163,12 +163,18 @@ impl Store {
     /// written, the target is allowed from the folder it is shown in, and
     /// the decision the move implies (`dossiers.md`, "Déplacement et
     /// décision sur l'expéditeur") is allowed for its sender.
+    ///
+    /// An AI agent (`Source::Mcp`) never accepts a sender into the Inbox
+    /// (`mcp.md`, section 16): its move from Quarantine or Banned to Inbox
+    /// moves the mail and decides nothing, so that a mail written to fool
+    /// the agent cannot open the Inbox to the phisher's next mails.
     fn prepare_move(
         &self,
         thread_id: i64,
         target: FolderRole,
         from_folder_id: Option<i64>,
         opts: MoveOptions,
+        source: Source,
     ) -> Result<PreparedMove> {
         let account_id = self.thread_account(thread_id)?;
 
@@ -218,6 +224,7 @@ impl Store {
         // - gets a favorable decision only with `opts.confirm_suspect`, else
         //   `ConfirmationRequired`.
         let decision = match ScreeningTarget::for_move(from_role, target) {
+            Some(ScreeningTarget::Inbox) if source == Source::Mcp => None,
             Some(d) => match thread_sender(&self.conn, thread_id)? {
                 Some((_, _, _, true)) if d == ScreeningTarget::Banned => None,
                 Some((id, addr, _, true)) if !opts.confirm_suspect => {

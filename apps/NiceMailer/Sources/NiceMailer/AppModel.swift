@@ -309,6 +309,17 @@ final class AppModel {
     /// The accounts that share their settings with other Macs, as
     /// `config_sync_status` last gave them (`AppModel+ConfigSync.swift`).
     var configSyncAccounts: [AccountConfigSync] = []
+    /// The mails AI agents ask to send, waiting for the user's decision,
+    /// each in a window of its own (`SendConfirmation.swift`).
+    var sendConfirmations: [SendConfirmation] = []
+    /// A decision the core refused, by request: shown in its window.
+    var sendConfirmationErrors: [Int: String] = [:]
+    @ObservationIgnored var sendConfirmationsGeneration = 0
+    /// Shows the windows of the requests, and announces new ones; replaced
+    /// by the unit tests, which must open no window and post no
+    /// notification on the Mac running them. Nil: the real ones.
+    @ObservationIgnored var presentSendConfirmations: (([SendConfirmation]) -> Void)?
+    @ObservationIgnored var announceSendConfirmations: (([SendConfirmation]) -> Void)?
     /// Monotonic counter guarding `loadConfigSync()` against out-of-order
     /// responses when several events overlap.
     @ObservationIgnored var configSyncGeneration = 0
@@ -1440,6 +1451,8 @@ final class AppModel {
                 await loadTheme()
                 await loadAccountAlerts()
                 await loadConfigSync()
+                // An agent's request announced meanwhile, or decided.
+                await loadSendConfirmations()
             }
             return
         }
@@ -1529,6 +1542,10 @@ final class AppModel {
             return
         case "DraftSent", "SendFailed", "SendPartial":
             draftEvent(e.method, e.params)
+            return
+        case "SendConfirmationRequested", "SendConfirmationResolved":
+            // The confirmation of an AI agent's sending (`SendConfirmation`).
+            sendConfirmationEvent(e.params)
             return
         case "AiDone", "AiFailed", "AiSuggestions":
             return
@@ -2451,6 +2468,9 @@ final class AppModel {
         // announced before this connection is in `list_accounts` only.
         async let alerts: Void = loadAccountAlerts()
         async let sharing: Void = loadConfigSync()
+        // The mails AI agents asked to send while the app was closed: the
+        // core keeps them waiting until their decision or their time.
+        async let confirmations: Void = loadSendConfirmations()
         await reloadAll()
         await settings
         await keys
@@ -2459,6 +2479,7 @@ final class AppModel {
         // Waited for last: a slow answer must not hold the deep link back.
         await alerts
         await sharing
+        await confirmations
     }
 
     /// Reloads the open thread (after a change of display preference).

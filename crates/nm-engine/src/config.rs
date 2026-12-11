@@ -373,12 +373,22 @@ pub struct McpSettings {
     pub message_chars: u64,
     /// Characters of the text of a whole answer.
     pub response_chars: u64,
+    /// Minutes before an agent's send request expires (`mcp.md`, section 6):
+    /// a delay, not a right; the user still decides each mail.
+    pub confirm_timeout_minutes: u64,
+    /// Seconds the tool `send_draft` waits for the decision.
+    pub send_wait_seconds: u64,
 }
 
 impl Default for McpSettings {
     fn default() -> Self {
         let d = nm_api::McpConfig::default();
-        McpSettings { message_chars: d.message_chars, response_chars: d.response_chars }
+        McpSettings {
+            message_chars: d.message_chars,
+            response_chars: d.response_chars,
+            confirm_timeout_minutes: d.confirm_timeout_minutes,
+            send_wait_seconds: d.send_wait_seconds,
+        }
     }
 }
 
@@ -2000,6 +2010,8 @@ impl<'t> Reader<'t> {
                 let m = McpSettings {
                     message_chars: self.int(&mut t, "message_chars", d.mcp.message_chars, 1_000..=100_000)?,
                     response_chars: self.int(&mut t, "response_chars", d.mcp.response_chars, 4_000..=200_000)?,
+                    confirm_timeout_minutes: self.int(&mut t, "confirm_timeout_minutes", d.mcp.confirm_timeout_minutes, 1..=1_440)?,
+                    send_wait_seconds: self.int(&mut t, "send_wait_seconds", d.mcp.send_wait_seconds, 0..=600)?,
                 };
                 self.finish(t);
                 m
@@ -2876,6 +2888,12 @@ context = {ai_ollama_context}
 message_chars = {mcp_message_chars}
 # Characters of the text of one answer. 4000 to 200000.
 response_chars = {mcp_response_chars}
+# Minutes NiceMailer keeps a mail an agent asks to send waiting for your
+# decision; then it is refused, and stays in Drafts. 1 to 1440.
+confirm_timeout_minutes = {mcp_confirm_timeout_minutes}
+# Seconds the agent waits for your decision before it is told to ask
+# again later. 0 to 600.
+send_wait_seconds = {mcp_send_wait_seconds}
 
 [unsubscribe]
 # Show the unsubscribe button on the mails of Banned, and let it work.
@@ -2950,6 +2968,8 @@ in_banned = {unsubscribe_in_banned}
         ai_history_days = d.ai.history_days,
         mcp_message_chars = d.mcp.message_chars,
         mcp_response_chars = d.mcp.response_chars,
+        mcp_confirm_timeout_minutes = d.mcp.confirm_timeout_minutes,
+        mcp_send_wait_seconds = d.mcp.send_wait_seconds,
         unsubscribe_in_banned = d.unsubscribe.in_banned,
         // On two lines, to keep the comments of the file narrow.
         english_names_1 = FolderRole::ALL[..6].iter().map(|r| r.display_name()).collect::<Vec<_>>().join(", "),

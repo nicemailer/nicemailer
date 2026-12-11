@@ -47,6 +47,7 @@ mod extract;
 mod config_sync;
 mod limits;
 mod rights;
+mod send_requests;
 mod setup;
 mod signing;
 mod sync;
@@ -194,6 +195,8 @@ struct Core {
     slots: limits::Slots,
     /// The rate limits of each source, shared by its connections.
     rates: limits::SourceRates,
+    /// The filing budgets of the AI agents (`limits.rs`, `AgentFiling`).
+    agent_filing: limits::AgentFiling,
     /// The log of the refused connections, at most a line a second.
     refusals: limits::LogThrottle,
     /// Immutable raw message files (`stockage-brut.md`).
@@ -416,6 +419,7 @@ async fn run(args: Args, data_dir: &Path) -> anyhow::Result<()> {
         limits: limits.clone(),
         slots: limits::Slots::new(&limits),
         rates: limits::SourceRates::new(&limits),
+        agent_filing: limits::AgentFiling::new(&limits),
         refusals: limits::LogThrottle::new(),
         raw,
         attachments,
@@ -495,6 +499,9 @@ async fn run(args: Args, data_dir: &Path) -> anyhow::Result<()> {
     // identity added, the first start after the migration to version 19).
     // Lock order: store, then engine, as `reload_config`.
     sync_own_addresses(&core);
+    // The send requests of AI agents past their time expire, now and every
+    // 30 seconds (`mcp.md`, section 17).
+    send_requests::spawn_expiry(core.clone());
     // Kept alive until the end of `main`: dropping it stops the watch. A
     // watch that cannot start is not fatal: the file is then read at the
     // next start only.
@@ -1351,6 +1358,8 @@ pub(crate) fn store_error(e: StoreError) -> RpcError {
         StoreError::BodyPending => RpcError::new(error_code::BODY_PENDING, reason::BODY_PENDING),
         StoreError::DraftSending => RpcError::new(error_code::DRAFT_SENDING, reason::DRAFT_SENDING),
         StoreError::SendStarted => RpcError::new(error_code::SEND_ALREADY_STARTED, reason::SEND_STARTED),
+        StoreError::AwaitingConfirmation => RpcError::new(error_code::DRAFT_SENDING, reason::DRAFT_AWAITING_CONFIRMATION),
+        StoreError::RateLimited(why) => RpcError::new(error_code::RATE_LIMITED, why),
         StoreError::RevisionConflict { current } => {
             RpcError::new(error_code::REVISION_CONFLICT, reason::REVISION_CONFLICT.with("revision", current))
         }
@@ -2112,6 +2121,31 @@ fn session_call(core: &Arc<Core>, session: &mut Session, req: &Request) -> Optio
     })
 }
 
+/// The options of a move. An AI agent never confirms a sender suspected
+/// of spoofing, nor chooses its authentication policy (`mcp.md`, sections 4
+/// and 16): whatever it sends, the core takes neither, and the thread is
+/// left for the user, in the result's `suspects`.
+fn move_options(source: Source, confirm_suspect: bool, auth_policy: Option<nm_core::AuthPolicy>) -> MoveOptions {
+    if source == Source::Mcp { MoveOptions::default() } else { MoveOptions { confirm_suspect, auth_policy } }
+}
+
+/// The limits of an agent's filing command, once the user allows it
+/// (`mcp.md`, sections 4 and 5): at most [`limits::AGENT_BATCH`]
+/// conversations a command, and the budgets of `limits::AgentFiling`.
+/// A refusal says how long to wait, and is written to `core.log`; its line
+/// of `audit_log` comes with the schema of phase 3 (`mcp.md`, section 16).
+fn agent_filing(core: &Core, m: &str, params: &Value) -> Result<(), RpcError> {
+    let many = ["threads", "thread_ids"].iter().filter_map(|k| params[*k].as_array()).map(Vec::len).max().unwrap_or(0);
+    if many > limits::AGENT_BATCH {
+        return Err(RpcError::invalid(format!("an AI agent files at most {} conversations a command", limits::AGENT_BATCH)));
+    }
+    core.agent_filing.take(limits::FilingCost::of(m, params), Instant::now()).map_err(|r| {
+        let secs = r.retry_after.as_secs_f64().ceil().max(1.0) as u64;
+        eprintln!("{} refused to an AI agent: {m}, beyond {} (again in {secs} s)", local_time(), r.limit);
+        RpcError::new(error_code::RATE_LIMITED, reason::AGENT_RATE_LIMITED.with("limit", r.limit).with("retry_after", secs))
+    })
+}
+
 /// Routes a request to the code of its method. Runs in a task of its own
 /// or in the ordered task of the connection (see [`serve`]): it gets the
 /// session's source, never the session.
@@ -2120,12 +2154,20 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
     rights::check(source, &req.method)?;
     // In maintenance, nothing runs (`update.rs`): a request read just
     // before it began, and still queued, is refused like a new client.
+    // Checked before reading the store or consuming filing budgets.
     // Only the update's own methods go on: `prepare_update` again, and
     // `cancel_update` to leave it.
     if !matches!(req.method.as_str(), method::PREPARE_UPDATE | method::CANCEL_UPDATE)
         && let Some(e) = update::refusal(&core.maintenance)
     {
         return Err(e);
+    }
+    // An agent's filing command: allowed by the protected setting, read
+    // now so that a change in the app applies at once (`rights.rs`).
+    if rights::is_filing(source, &req.method) {
+        let allowed = with_reader(core, |s| s.protected_settings()).await?.mcp.allow_filing;
+        rights::filing(allowed)?;
+        agent_filing(core, &req.method, &req.params)?;
     }
     // Event position, read *before* running a query and returned as `as_of`.
     // Any event with a higher seq may not be reflected in the data, so the
@@ -2286,7 +2328,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             if p.threads.is_empty() {
                 return Err(RpcError::invalid("threads is empty"));
             }
-            let opts = MoveOptions { confirm_suspect: p.confirm_suspect, auth_policy: p.auth_policy };
+            let opts = move_options(source, p.confirm_suspect, p.auth_policy);
             let threads: Vec<(i64, Option<i64>)> = p.threads.iter().map(|t| (t.thread_id, t.from_folder_id)).collect();
             let core2 = core.clone();
             let result = with_store(core, move |store| {
@@ -2314,7 +2356,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
         }
         method::MOVE_THREAD => {
             let p: MoveThreadParams = params(req.params)?;
-            let opts = MoveOptions { confirm_suspect: p.confirm_suspect, auth_policy: p.auth_policy };
+            let opts = move_options(source, p.confirm_suspect, p.auth_policy);
             workflow(core, move |s| {
                 let out = s.move_thread(p.thread_id, p.target, p.from_folder_id, opts, source)?;
                 if out.moved > 0 {
@@ -2691,6 +2733,9 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
         method::DISCARD_DRAFT => to_value(drafts::discard(core, params(req.params)?, source).await?),
         method::SEND_DRAFT => to_value(drafts::send(core, params(req.params)?, source).await?),
         method::CANCEL_SEND => to_value(drafts::cancel(core, params(req.params)?, source).await?),
+        method::GET_SEND_REQUEST => to_value(send_requests::get(core, params(req.params)?).await?),
+        method::LIST_PENDING_CONFIRMATIONS => to_value(send_requests::pending(core).await?),
+        method::CONFIRM_SEND => to_value(send_requests::confirm(core, params(req.params)?, source).await?),
         method::AI_STATUS => to_value(ai::status(core, params(req.params)?).await?),
         method::CONFIG_SET_AI => to_value(ai::config_set_ai(core, params(req.params)?, source).await?),
         method::SET_AI_KEY => to_value(ai::set_ai_key(core, params(req.params)?, source).await?),
@@ -2806,6 +2851,8 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                 mcp: nm_api::McpConfig {
                     message_chars: engine.config().mcp.message_chars,
                     response_chars: engine.config().mcp.response_chars,
+                    confirm_timeout_minutes: engine.config().mcp.confirm_timeout_minutes,
+                    send_wait_seconds: engine.config().mcp.send_wait_seconds,
                 },
                 unsubscribe: nm_api::UnsubscribeConfig { in_banned: engine.config().unsubscribe.in_banned },
                 protected,
@@ -3110,6 +3157,17 @@ fn run_import(core: Arc<Core>, job_id: u64, opts: ImportOptions) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An agent never confirms a suspect sender nor sets a policy
+    /// (`mcp.md`, section 16), whatever it sends; the others keep theirs.
+    #[test]
+    fn an_agent_moves_without_confirming_a_suspect() {
+        let policy = Some(nm_core::AuthPolicy::NotRequired);
+        let o = move_options(Source::Mcp, true, policy);
+        assert!(!o.confirm_suspect && o.auth_policy.is_none());
+        let o = move_options(Source::App, true, policy);
+        assert!(o.confirm_suspect && o.auth_policy == policy);
+    }
 
     /// `bind` removes a socket file left by a crash, but refuses to touch
     /// anything that is not a socket: a regular file is left alone, and a
