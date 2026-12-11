@@ -20,11 +20,20 @@ How to write it:
 - **Command palette:** Press `⌘K` while reading a mail or writing a draft to open a unified, hierarchical command palette listing every action on the current mail or draft (grouped by section, with right-aligned keyboard shortcut reminders and cross-level search across sub-menus and AI prompts).
 - **AI agents:** An agent connected by MCP can ask to send a draft it wrote. NiceMailer shows you the mail as it would leave, in a window of its own: the recipients you never wrote to are marked, and each attached file shows the path it came from. Nothing leaves until you click Send (no key decides it, and the window never takes your keyboard), the undo delay still applies, and a request you do not answer expires after an hour. An agent may ask at most 10 times an hour, 3 at once.
 - **AI agents:** Once you allow it in Settings > AI Agents, an agent connected by MCP can file your mail: move conversations (to the bin, Junk or Banned too), mark them read or unread, flag and tag them, and undo its own moves. It never lets a sender into your Inbox, never confirms a sender that may be forged, cannot undo what you did, and is limited to 200 conversations an hour to the bin, Junk or Banned.
+- **Reader:** The signature at the end of a person's mail (their name, then title, company, phones, logo) is now folded away even in their first mail, or when it changes from one mail to the next, in the text and HTML views.
+- **Reader:** A mail sent from one of your aliases or received on one says so: "via billing" after its subject in the list, "via billing@…" with its recipients in the reader, even when it reached the alias in Bcc.
 
 ### Changed
 
 - **Writing:** When you paste formatted text in formatted mode, the space between its paragraphs is kept as an empty line, including spacing set by the page's own CSS. Before, the paragraphs ended up glued together.
 - **Writing:** Inserting or editing a link in formatted mode now uses `⌥⌘K` so `⌘K` opens the command palette everywhere.
+- **Replies:** A reply leaves from the alias the mail was delivered to, even when it reached it in Bcc or through a list, and a reminder of your own mail leaves from the address it was sent from.
+
+### Fixed
+
+- **Reader:** A reply that copies the earlier mail under its "On … wrote:" line without quoting it, as Mail on iPhone and iPad does, now has that history folded away in the text view, instead of showing it as the sender's text.
+- **Sending:** A mail sent from an Outlook.com or Microsoft 365 account is kept once in Sent, not twice, and the answers to it join its conversation.
+- **Screening:** On servers that split their verdict into several headers, such as Infomaniak, a mail signed by its own domain is recognised as authenticated instead of "not authenticated".
 
 ## 0.4.0 — 2026-12-10
 

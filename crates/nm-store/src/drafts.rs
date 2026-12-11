@@ -2010,7 +2010,8 @@ fn reply_plan(
 ) -> Result<Plan> {
     let (account_id, subject, from, _) = source_message(conn, reply_to, body, nm_api::reason::DRAFT_CANNOT_BE_ANSWERED)?;
     let (to, cc, rt) = message_addresses(conn, reply_to)?;
-    let original = Original { from: from.as_ref(), reply_to: &rt, to: &to, cc: &cc };
+    let delivered = delivered_to(conn, reply_to)?;
+    let original = Original { from: from.as_ref(), reply_to: &rt, to: &to, cc: &cc, delivered_to: &delivered };
     let (send_account, sender, own, signature) = pick_sender(conn, sending, &original, fake)?;
     let (r_to, r_cc) = if sender_only { (compose::reply_sender(&original, &own), Vec::new()) } else { compose::reply_all(&original, &own) };
     let body = match body {
@@ -2048,7 +2049,8 @@ fn forward_plan(
 ) -> Result<(Plan, Option<crate::raw::Hash>)> {
     let (account_id, subject, from, raw_hash) = source_message(conn, message, body, nm_api::reason::DRAFT_CANNOT_BE_FORWARDED)?;
     let (to, cc, rt) = message_addresses(conn, message)?;
-    let original = Original { from: from.as_ref(), reply_to: &rt, to: &to, cc: &cc };
+    let delivered = delivered_to(conn, message)?;
+    let original = Original { from: from.as_ref(), reply_to: &rt, to: &to, cc: &cc, delivered_to: &delivered };
     let (send_account, sender, _, signature) = pick_sender(conn, sending, &original, fake)?;
     let body = match body {
         Some(b) => b.to_string(),
@@ -2184,6 +2186,15 @@ pub(crate) fn save_body(tx: &Connection, id: i64, rev: i64, body: &str, body_for
         params![id, body, source.as_str(), format],
     )?;
     Ok(if n > 0 { rev + 1 } else { rev })
+}
+
+/// The addresses a message was delivered to (`message.delivered_to`,
+/// `alias.rs`): what tells the alias it reached outside To and Cc, for the
+/// address the reply leaves from. Empty for a mail stored before version 28.
+fn delivered_to(conn: &Connection, message_id: i64) -> Result<Vec<String>> {
+    let stored: Option<String> =
+        conn.prepare_cached("SELECT delivered_to FROM message WHERE id = ?1")?.query_row([message_id], |r| r.get(0)).optional()?.flatten();
+    Ok(crate::alias::split(stored.as_deref()))
 }
 
 /// The recipients of a message, `(to, cc, reply_to)`.

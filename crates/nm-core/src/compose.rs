@@ -227,12 +227,20 @@ pub fn clean_subject(subject: &str) -> String {
 /// Rust note: the fields are *borrowed* slices (`&'a [Mailbox]`): the
 /// struct only points at lists owned by the caller, nothing is copied. The
 /// lifetime `'a` says the struct cannot outlive those lists.
-#[derive(Debug, Clone, Copy)]
+///
+/// Rust note: `Default` gives every field its empty value (`None`, `&[]`),
+/// so a test can write `Original { to: &to, ..Default::default() }`.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Original<'a> {
     pub from: Option<&'a Mailbox>,
     pub reply_to: &'a [Mailbox],
     pub to: &'a [Mailbox],
     pub cc: &'a [Mailbox],
+    /// The addresses the mail was delivered to, as the receiving server
+    /// wrote them (`X-Original-To`, then `Delivered-To`; `message.delivered_to`),
+    /// lowercase. The only trace of an alias the mail reached in Bcc, through
+    /// a mailing list or a redirection: it is then in neither To nor Cc.
+    pub delivered_to: &'a [String],
 }
 
 /// The recipients of a reply to all, `(to, cc)` (`reponse.md`, section 4,
@@ -340,49 +348,53 @@ pub fn forward_body(header: &str, text: &str) -> String {
 }
 
 /// The address the reply is sent from (`reponse.md`, section 4, "Adresse
-/// d'expédition"): the first identity of the account (main address first)
-/// among the recipients of the mail answered, else the main address.
-/// `identities` is never empty: it starts with the account's address.
+/// d'expédition"), for an account that can send: [`choose_sender`] with
+/// that account alone. `identities` starts with the account's address;
+/// empty, the result is an empty mailbox.
 pub fn sender_identity(identities: &[Mailbox], original: &Original) -> Mailbox {
-    let addressed = |i: &&Mailbox| {
-        original
-            .to
-            .iter()
-            .chain(original.cc)
-            .any(|r| r.addr.trim().eq_ignore_ascii_case(&i.addr))
-    };
-    identities
-        .iter()
-        .find(addressed)
-        .or(identities.first())
-        .cloned()
-        .unwrap_or_default()
+    choose_sender(&[identities], original).map(|(_, m)| m).unwrap_or_default()
 }
 
-/// The account that sends a reply or a forward of a mail whose own account
-/// cannot (an archive account, an account without `[smtp]`; `reponse.md`,
-/// section 4 ter): among `accounts` (each its identities, main address
-/// first), the first one with an identity among the recipients of the mail,
-/// with that identity; else the first account, from its main address.
-/// Returns its index in `accounts`; `None` when no account has an address.
+/// The account and the address a reply or a forward is sent from
+/// (`reponse.md`, section 4, "Adresse d'expédition", and section 4 ter).
+/// `accounts` are those that may send it, each with its identities, main
+/// address first: the mail's own account alone when it can send, else every
+/// account that can. The first rule that finds an address wins:
+///
+/// 1. the mail is the user's (its From is one of the addresses): that
+///    address, so that a reminder leaves from the alias the mail left from;
+/// 2. the mail was delivered to an identity that is not a main address
+///    (`delivered_to`): that alias, even when the mail reached it in Bcc;
+/// 3. an identity among the recipients (To then Cc), each account in turn,
+///    main address first (the rule before the delivery address was kept);
+/// 4. the mail was delivered to a main address: that account;
+/// 5. the first account, from its main address.
+///
+/// Rule 2 only trusts an alias: a server that writes the mailbox, not the
+/// address the mail was sent to (Gmail, whose `Delivered-To` is always the
+/// main address), must not hide an alias of the To line, which rule 3
+/// finds. Returns the index in `accounts`; `None` when no account has an
+/// address.
 pub fn choose_sender(accounts: &[&[Mailbox]], original: &Original) -> Option<(usize, Mailbox)> {
-    let addressed = |i: &Mailbox| {
-        original
-            .to
-            .iter()
-            .chain(original.cc)
-            .any(|r| r.addr.trim().eq_ignore_ascii_case(&i.addr))
-    };
-    accounts
-        .iter()
-        .enumerate()
-        .find_map(|(n, ids)| ids.iter().find(|i| addressed(i)).map(|m| (n, m.clone())))
-        .or_else(|| {
-            accounts
-                .first()
-                .and_then(|ids| ids.first())
-                .map(|m| (0, m.clone()))
+    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    // The account and identity of an address; `alias_only` skips main
+    // addresses (the first of each list).
+    let identity_of = |addr: &str, alias_only: bool| {
+        accounts.iter().enumerate().find_map(|(n, ids)| {
+            ids.iter()
+                .enumerate()
+                .find(|(k, i)| !(alias_only && *k == 0) && same(&i.addr, addr))
+                .map(|(_, m)| (n, m.clone()))
         })
+    };
+    let addressed = |i: &Mailbox| original.to.iter().chain(original.cc).any(|r| same(&r.addr, &i.addr));
+    original
+        .from
+        .and_then(|f| identity_of(&f.addr, false))
+        .or_else(|| original.delivered_to.iter().find_map(|d| identity_of(d, true)))
+        .or_else(|| accounts.iter().enumerate().find_map(|(n, ids)| ids.iter().find(|i| addressed(i)).map(|m| (n, m.clone()))))
+        .or_else(|| original.delivered_to.iter().find_map(|d| identity_of(d, false)))
+        .or_else(|| accounts.first().and_then(|ids| ids.first()).map(|m| (0, m.clone())))
         .filter(|(_, m)| !m.addr.is_empty())
 }
 
@@ -1181,8 +1193,9 @@ pub enum SaveSent {
 
 /// Whether NiceMailer must copy a sent mail to Sent itself
 /// (`reponse.md`, section 9): not when the provider does it (Gmail, which
-/// says so by its IMAP capability `X-GM-EXT-1`, and Fastmail), which would
-/// give two copies.
+/// says so by its IMAP capability `X-GM-EXT-1`, Fastmail, and Microsoft's
+/// Exchange Online behind Outlook.com and Microsoft 365), which would give
+/// two copies.
 pub fn must_copy_to_sent(save: SaveSent, smtp_host: &str, gmail_capability: bool) -> bool {
     match save {
         SaveSent::Always => true,
@@ -1193,6 +1206,11 @@ pub fn must_copy_to_sent(save: SaveSent, smtp_host: &str, gmail_capability: bool
 
 /// Whether the provider of this SMTP server copies the mail it sends to
 /// the Sent folder itself.
+///
+/// Microsoft (`smtp.office365.com`, `smtp-mail.outlook.com`) does, and
+/// gives its copy a Message-ID of its own: the original is kept in
+/// `X-Microsoft-Original-Message-ID`, by which the synchronization of Sent
+/// finds the row of the mail sent (`sync.rs` in nm-store, `attach_here`).
 pub fn provider_copies_sent(smtp_host: &str, gmail_capability: bool) -> bool {
     let h = smtp_host.trim_end_matches('.').to_lowercase();
     let under = |d: &str| h == d || h.ends_with(&format!(".{d}"));
@@ -1201,6 +1219,8 @@ pub fn provider_copies_sent(smtp_host: &str, gmail_capability: bool) -> bool {
         || h == "smtp.googlemail.com"
         || under("fastmail.com")
         || under("messagingengine.com")
+        || h == "smtp.office365.com"
+        || h == "smtp-mail.outlook.com"
 }
 
 #[cfg(test)]
@@ -1249,6 +1269,7 @@ mod tests {
             reply_to: &[],
             to: &to,
             cc: &cc,
+            ..Default::default()
         };
         let (t, c) = reply_all(&o, &["me@x.fr".into()]);
         assert_eq!(addrs(&t), ["alice@a.fr"]);
@@ -1266,6 +1287,7 @@ mod tests {
             reply_to: &rt,
             to: &to,
             cc: &[],
+            ..Default::default()
         };
         let (t, c) = reply_all(&o, &["me@x.fr".into()]);
         assert_eq!(addrs(&t), ["list@a.fr"]);
@@ -1287,6 +1309,7 @@ mod tests {
             reply_to: &[],
             to: &to,
             cc: &cc,
+            ..Default::default()
         };
         let (t, c) = reply_all(&o, &["me@x.fr".into(), "other@me.fr".into()]);
         assert_eq!(addrs(&t), ["alice@a.fr"]);
@@ -1303,6 +1326,7 @@ mod tests {
             reply_to: &[],
             to: &to,
             cc: &cc,
+            ..Default::default()
         };
         let (t, c) = reply_all(&o, &["me@x.fr".into()]);
         assert_eq!(addrs(&t), ["bob@b.fr"]);
@@ -1320,6 +1344,7 @@ mod tests {
             reply_to: &[],
             to: &to,
             cc: &cc,
+            ..Default::default()
         };
         let (t, c) = reply_all(&o, &["me@x.fr".into()]);
         assert_eq!(addrs(&t), ["carol@c.fr"]);
@@ -1330,6 +1355,7 @@ mod tests {
             reply_to: &[],
             to: &to,
             cc: &[],
+            ..Default::default()
         };
         let (t, c) = reply_all(&o, &["me@x.fr".into()]);
         assert_eq!(addrs(&t), ["me@x.fr"]);
@@ -1340,6 +1366,7 @@ mod tests {
             reply_to: &[],
             to: &[],
             cc: &[],
+            ..Default::default()
         };
         assert_eq!(reply_all(&o, &[]), (vec![], vec![]));
     }
@@ -1357,6 +1384,7 @@ mod tests {
             reply_to: &[],
             to: &to,
             cc: &[],
+            ..Default::default()
         };
         assert_eq!(sender_identity(&ids, &o).addr, "contact@x.fr");
         let to = [mb("list@l.fr")];
@@ -1365,6 +1393,7 @@ mod tests {
             reply_to: &[],
             to: &to,
             cc: &[],
+            ..Default::default()
         };
         assert_eq!(sender_identity(&ids, &o).addr, "me@x.fr");
         assert_eq!(sender_identity(&[], &o), Mailbox::default());
@@ -1386,6 +1415,7 @@ mod tests {
             reply_to: &[],
             to: &to,
             cc: &cc,
+            ..Default::default()
         };
         let (i, m) = choose_sender(&[&perso, &work], &o).unwrap();
         assert_eq!(
@@ -1398,6 +1428,7 @@ mod tests {
             reply_to: &[],
             to: &to,
             cc: &[],
+            ..Default::default()
         };
         assert_eq!(
             choose_sender(&[&perso, &work], &o).map(|(i, m)| (i, m.addr)),
@@ -1406,6 +1437,86 @@ mod tests {
         // No account, or one without address: nobody.
         assert_eq!(choose_sender(&[], &o), None);
         assert_eq!(choose_sender(&[&[]], &o), None);
+    }
+
+    /// An alias the mail reached outside To and Cc (Bcc, a list, a
+    /// redirection) is only known from the delivery headers: the reply
+    /// leaves from it (`reponse.md`, section 4, "Adresse d'expédition").
+    #[test]
+    fn the_alias_the_mail_was_delivered_to_sends_the_reply() {
+        let ids = [Mailbox::new("me@x.fr", Some("Me")), Mailbox::new("billing@x.fr", Some("Billing"))];
+        let from = mb("a@a.fr");
+        let to = [mb("list@l.fr")];
+        let delivered = ["billing@x.fr".to_string()];
+        let o = Original { from: Some(&from), to: &to, delivered_to: &delivered, ..Default::default() };
+        let m = sender_identity(&ids, &o);
+        assert_eq!((m.addr.as_str(), m.name.as_deref()), ("billing@x.fr", Some("Billing")));
+        // Compared without case, as every address.
+        let delivered = ["Billing@X.fr".to_string()];
+        let o = Original { from: Some(&from), to: &to, delivered_to: &delivered, ..Default::default() };
+        assert_eq!(sender_identity(&ids, &o).addr, "billing@x.fr");
+        // An address that is none of the account's: the main address.
+        let delivered = ["other@y.fr".to_string()];
+        let o = Original { from: Some(&from), to: &to, delivered_to: &delivered, ..Default::default() };
+        assert_eq!(sender_identity(&ids, &o).addr, "me@x.fr");
+    }
+
+    /// A server that writes the mailbox rather than the address the mail
+    /// was sent to (Gmail's `Delivered-To` is always the main address) does
+    /// not hide the alias of the To line.
+    #[test]
+    fn a_delivery_to_the_main_address_does_not_hide_an_alias_in_to() {
+        let ids = [Mailbox::new("me@x.fr", None), Mailbox::new("billing@x.fr", None)];
+        let from = mb("a@a.fr");
+        let to = [mb("billing@x.fr")];
+        let delivered = ["me@x.fr".to_string()];
+        let o = Original { from: Some(&from), to: &to, delivered_to: &delivered, ..Default::default() };
+        assert_eq!(sender_identity(&ids, &o).addr, "billing@x.fr");
+        // `X-Original-To` first: the alias before the mailbox it leads to.
+        let delivered = ["billing@x.fr".to_string(), "me@x.fr".to_string()];
+        let to = [mb("list@l.fr")];
+        let o = Original { from: Some(&from), to: &to, delivered_to: &delivered, ..Default::default() };
+        assert_eq!(sender_identity(&ids, &o).addr, "billing@x.fr");
+    }
+
+    /// A reply to one's own mail is a reminder: it leaves from the address
+    /// the mail left from, not from the main address.
+    #[test]
+    fn a_reminder_leaves_from_the_address_of_the_mail() {
+        let ids = [Mailbox::new("me@x.fr", None), Mailbox::new("billing@x.fr", Some("Billing"))];
+        let from = mb("Billing@x.fr");
+        let to = [mb("client@c.fr")];
+        let o = Original { from: Some(&from), to: &to, ..Default::default() };
+        let m = sender_identity(&ids, &o);
+        assert_eq!((m.addr.as_str(), m.name.as_deref()), ("billing@x.fr", Some("Billing")));
+        // Even when the mail was also sent to the main address.
+        let to = [mb("me@x.fr")];
+        let o = Original { from: Some(&from), to: &to, ..Default::default() };
+        assert_eq!(sender_identity(&ids, &o).addr, "billing@x.fr");
+    }
+
+    /// For a mail of an archive account: the account an alias or a main
+    /// address received it on, when no recipient says it.
+    #[test]
+    fn the_delivery_address_chooses_the_account_that_sends() {
+        let perso = [Mailbox::new("me@perso.fr", None)];
+        let work = [Mailbox::new("me@work.fr", None), Mailbox::new("sales@work.fr", None)];
+        let from = mb("a@a.fr");
+        let to = [mb("list@l.fr")];
+        // The main address of the second account.
+        let delivered = ["me@work.fr".to_string()];
+        let o = Original { from: Some(&from), to: &to, delivered_to: &delivered, ..Default::default() };
+        assert_eq!(choose_sender(&[&perso, &work], &o).map(|(i, m)| (i, m.addr)), Some((1, "me@work.fr".to_string())));
+        // An alias of the second account wins over a recipient of the first.
+        let to = [mb("me@perso.fr")];
+        let delivered = ["sales@work.fr".to_string()];
+        let o = Original { from: Some(&from), to: &to, delivered_to: &delivered, ..Default::default() };
+        assert_eq!(choose_sender(&[&perso, &work], &o).map(|(i, m)| (i, m.addr)), Some((1, "sales@work.fr".to_string())));
+        // A main address delivered to loses to a recipient: the rule of the
+        // To line comes first, as for one account.
+        let delivered = ["me@work.fr".to_string()];
+        let o = Original { from: Some(&from), to: &to, delivered_to: &delivered, ..Default::default() };
+        assert_eq!(choose_sender(&[&perso, &work], &o).map(|(i, m)| (i, m.addr)), Some((0, "me@perso.fr".to_string())));
     }
 
     #[test]
@@ -1688,6 +1799,10 @@ mod tests {
         assert!(provider_copies_sent("smtp.example.com", true));
         assert!(!provider_copies_sent("mail.infomaniak.com", false));
         assert!(!provider_copies_sent("notfastmail.com", false));
+        // Microsoft: Microsoft 365 and Outlook.com, not its IMAP host.
+        assert!(provider_copies_sent("smtp.office365.com", false));
+        assert!(provider_copies_sent("SMTP-Mail.Outlook.com", false));
+        assert!(!provider_copies_sent("outlook.office365.com.example", false));
         assert!(must_copy_to_sent(
             SaveSent::Auto,
             "mail.infomaniak.com",
@@ -1993,6 +2108,7 @@ mod tests {
             reply_to: &[],
             to: &to,
             cc: &cc,
+            ..Default::default()
         };
         assert_eq!(addrs(&reply_sender(&o, &own)), ["alice@a.fr"]);
         // Reply-To wins.
@@ -2010,7 +2126,8 @@ mod tests {
                     from: Some(&me),
                     reply_to: &[],
                     to: &to,
-                    cc: &cc
+                    cc: &cc,
+                    ..Default::default()
                 },
                 &own
             )),
@@ -2023,7 +2140,8 @@ mod tests {
                     from: Some(&me),
                     reply_to: &[],
                     to: &[],
-                    cc: &[]
+                    cc: &[],
+                    ..Default::default()
                 },
                 &own
             )),

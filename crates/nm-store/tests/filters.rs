@@ -343,13 +343,13 @@ fn an_identity_added_makes_its_mails_the_users() {
         store.list_threads_in(&folders, None, 100, ThreadSort::Received, &filter, &[]).unwrap().0.len()
     };
     assert_eq!(mine(&store), 0, "not one of the mailbox's addresses yet");
-    assert!(store.set_own_addresses(&["Alias@hey.example".into()]).unwrap());
+    assert!(store.set_own_addresses(&["Alias@hey.example".into()], &[]).unwrap());
     assert_eq!(mine(&store), 1);
-    assert!(!store.set_own_addresses(&["alias@hey.example".into()]).unwrap(), "the same set: nothing written");
+    assert!(!store.set_own_addresses(&["alias@hey.example".into()], &[]).unwrap(), "the same set: nothing written");
     // The archive account's own address stays among them.
     let n: i64 = store.conn().query_row("SELECT count(*) FROM own_address WHERE addr = ?1", [ME], |r| r.get(0)).unwrap();
     assert_eq!(n, 1);
     // Removed from the file: the mail is someone else's again.
-    assert!(store.set_own_addresses(&[]).unwrap());
+    assert!(store.set_own_addresses(&[], &[]).unwrap());
     assert_eq!(mine(&store), 0);
 }

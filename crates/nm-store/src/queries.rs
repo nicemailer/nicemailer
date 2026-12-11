@@ -24,8 +24,10 @@ type ListRow = (i64, String, i64, i64, i64, i64, Option<String>, i64, Option<Str
 /// The mails of a thread, oldest first, with the role of their folder: the
 /// details of a list row (`thread_summary`). Found through
 /// `idx_message_thread (thread_id, …)`; the sort is of a handful of rows.
-const THREAD_MESSAGES: &str = "SELECT m.from_name, m.from_addr, m.snippet, m.has_attachments, f.role, m.id, m.sender_kind
+const THREAD_MESSAGES: &str = "SELECT m.from_name, m.from_addr, m.snippet, m.has_attachments, f.role, m.id, m.sender_kind,
+            m.delivered_to, acct.address
        FROM message m JOIN folder f ON f.id = m.folder_id
+       JOIN account acct ON acct.id = m.account_id
       WHERE m.thread_id = ?1
       ORDER BY m.date_received, m.id";
 
@@ -38,6 +40,13 @@ const FIRST_RECIPIENT: &str = "SELECT a.name, a.addr FROM message_address ma
       WHERE ma.message_id = ?1 AND ma.role IN ('to', 'cc', 'bcc')
       ORDER BY ma.role = 'to' DESC, ma.role = 'cc' DESC, ma.position
       LIMIT 1";
+
+/// The To and Cc of a mail, To first, in header order: the alias it was
+/// received on (`alias.rs`). Through the primary key of `message_address`.
+const TO_AND_CC: &str = "SELECT a.addr FROM message_address ma
+       JOIN address a ON a.id = ma.address_id
+      WHERE ma.message_id = ?1 AND ma.role IN ('to', 'cc')
+      ORDER BY ma.role = 'to' DESC, ma.position";
 
 /// Whether a thread has a flagged message, in any folder (read from the
 /// partial index `idx_message_thread_flagged`).
@@ -543,8 +552,10 @@ impl Store {
         // between integer types implicitly.
         let has_more = rows.len() as i64 > i64::from(limit);
         let role_folders = self.role_folders()?;
-        // Read once per page: a handful of rows (`own_addresses`).
+        // Read once per page: a handful of rows (`own_addresses`), and the
+        // identities among them (`alias.rs`).
         let own = self.own_addresses(own)?;
+        let identities = crate::alias::identities(&self.conn)?;
         let mut items = Vec::with_capacity(rows.len().min(limit as usize));
         // `into_iter` consumes `rows`; `take(limit)` drops the extra row.
         for (scope, row) in rows.into_iter().take(limit as usize) {
@@ -553,7 +564,8 @@ impl Store {
                 None => self.own_folder(&row, &role_folders)?,
             };
             let (thread_id, subject, received, modified, count, unread, _, _, custom) = row;
-            let mut summary = self.thread_summary(thread_id, folder_id, role, subject, (received, modified), count, unread, &own)?;
+            let mut summary =
+                self.thread_summary(thread_id, folder_id, role, subject, (received, modified), count, unread, &own, &identities)?;
             summary.custom_subject = custom;
             items.push(summary);
         }
@@ -734,6 +746,7 @@ impl Store {
         message_count: i64,
         unread_count: i64,
         own: &BTreeSet<String>,
+        identities: &BTreeSet<String>,
     ) -> Result<ThreadSummary> {
         // The thread's messages, oldest first, with their folder's role.
         let mails: Vec<ListMail> = self
@@ -750,6 +763,8 @@ impl Store {
                     // A value the schema does not know (it has a CHECK)
                     // reads as no verdict rather than failing the list.
                     kind: r.get::<_, Option<String>>(6)?.as_deref().and_then(SenderKind::parse),
+                    delivered_to: r.get(7)?,
+                    account_address: r.get(8)?,
                 })
             })?
             .collect::<std::result::Result<_, _>>()?;
@@ -832,6 +847,14 @@ impl Store {
 
         let tags = thread_tag_names(&self.conn, thread_id)?;
 
+        // The alias of the latest mail counted (`alias.rs`): its To and Cc
+        // read only when neither its sender nor its delivery address
+        // decides, and never in a mailbox without alias.
+        let alias = match counted.last() {
+            Some(last) if !identities.is_empty() => self.alias_of_mail(last, own, identities)?,
+            _ => None,
+        };
+
         // Rust note: `subject` alone is shorthand for `subject: subject`.
         Ok(ThreadSummary {
             id: thread_id,
@@ -853,7 +876,31 @@ impl Store {
             has_attachments,
             returned_from,
             reply_target: role.and_then(|r| r.reply_target(returned_from)),
+            alias,
         })
+    }
+
+    /// The alias of one mail of a list row (`alias.rs`).
+    fn alias_of_mail(&self, m: &ListMail, own: &BTreeSet<String>, identities: &BTreeSet<String>) -> Result<Option<String>> {
+        let delivered = crate::alias::split(m.delivered_to.as_deref());
+        let from = m.addr.as_deref().map(str::to_lowercase);
+        let mine = from.as_ref().is_some_and(|f| own.contains(f));
+        let to_alias = delivered.iter().any(|d| identities.contains(&d.to_lowercase()));
+        // Rust note: a `Vec<String>` read only when needed; the inputs then
+        // borrow it as `&str` slices.
+        let recipients: Vec<String> = if mine || to_alias {
+            Vec::new()
+        } else {
+            self.conn.prepare_cached(TO_AND_CC)?.query_map([m.id], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?
+        };
+        let refs: Vec<&str> = recipients.iter().map(String::as_str).collect();
+        let inputs = crate::alias::AliasInputs {
+            from: from.as_deref(),
+            delivered_to: &delivered,
+            recipients: &refs,
+            account_address: m.account_address.as_deref(),
+        };
+        Ok(crate::alias::alias_of(&inputs, own, identities))
     }
 
     /// Where the message `message_id` is: its thread, folder and account
@@ -971,9 +1018,16 @@ impl Store {
                     coalesce(b.tracking_pixels, 0), m.link_key, m.from_address_id,
                     -- The user's choice wins over the verdict, as on the
                     -- contacts screen (`list_contacts`).
-                    coalesce(a.sender_kind_user, a.sender_kind)
+                    coalesce(a.sender_kind_user, a.sender_kind),
+                    -- A person wrote it, for the identity block that may
+                    -- end their text (`clean::fold_identity_block`): the
+                    -- user's choice, the address's verdict, then the
+                    -- message's own.
+                    coalesce(a.sender_kind_user, a.sender_kind, m.sender_kind) IS 'person',
+                    m.delivered_to, acct.address
                FROM message m
                JOIN folder f ON f.id = m.folder_id
+               JOIN account acct ON acct.id = m.account_id
                LEFT JOIN message_body b ON b.message_id = m.id
                LEFT JOIN address a ON a.id = m.from_address_id
                LEFT JOIN message_unsubscribe u ON u.message_id = m.id
@@ -983,9 +1037,14 @@ impl Store {
         // The sender of each message (`address.id`), beside its view, to
         // read that sender's mails elsewhere (`signatures_elsewhere`).
         let mut senders: Vec<Option<i64>> = Vec::new();
+        // Whether a person wrote each message, beside it too.
+        let mut people: Vec<bool> = Vec::new();
+        // Its delivery addresses and its archive account's address, beside
+        // it too, for its alias once its recipients are read (`alias.rs`).
+        let mut delivery: Vec<(Option<String>, Option<String>)> = Vec::new();
         let mut messages = stmt
             .query_map([thread_id], |r| {
-                Ok((r.get::<_, Option<i64>>(24)?, MessageView {
+                Ok((r.get::<_, Option<i64>>(24)?, r.get::<_, bool>(26)?, (r.get::<_, Option<String>>(27)?, r.get::<_, Option<String>>(28)?), MessageView {
                     id: r.get(0)?,
                     folder_id: r.get(1)?,
                     folder_role: role_of(r.get(2)?),
@@ -1021,10 +1080,14 @@ impl Store {
                     verification_code: None,
                     link: nm_api::deep_link::url(r.get(0)?, r.get(23)?),
                     from_kind: r.get::<_, Option<String>>(25)?.as_deref().and_then(SenderKind::parse),
+                    // Filled below, once the recipients are read.
+                    alias: None,
                 }))
             })?
-            .map(|row| row.map(|(sender, m)| {
+            .map(|row| row.map(|(sender, person, d, m)| {
                 senders.push(sender);
+                people.push(person);
+                delivery.push(d);
                 m
             }))
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1050,6 +1113,23 @@ impl Store {
                 "to" => messages[idx].to.push(view),
                 "cc" => messages[idx].cc.push(view),
                 _ => messages[idx].reply_to.push(view),
+            }
+        }
+        // The alias of each mail (`alias.rs`), from what is read already.
+        let own_set = self.own_addresses(own)?;
+        let identities = crate::alias::identities(&self.conn)?;
+        if !identities.is_empty() {
+            for (m, (delivered, account_address)) in messages.iter_mut().zip(&delivery) {
+                let delivered = crate::alias::split(delivered.as_deref());
+                let from = m.from_addr.as_deref().map(str::to_lowercase);
+                let recipients: Vec<&str> = m.to.iter().chain(&m.cc).map(|a| a.addr.as_str()).collect();
+                let inputs = crate::alias::AliasInputs {
+                    from: from.as_deref(),
+                    delivered_to: &delivered,
+                    recipients: &recipients,
+                    account_address: account_address.as_deref(),
+                };
+                m.alias = crate::alias::alias_of(&inputs, &own_set, &identities);
             }
         }
         // Attachments of the whole thread in one query, reusing the sanitized
@@ -1099,7 +1179,7 @@ impl Store {
         }
         let elsewhere = self.signatures_elsewhere(thread_id, &senders)?;
         let elsewhere: Vec<(&str, &str)> = elsewhere.iter().map(|(a, t)| (a.as_str(), t.as_str())).collect();
-        present_thread(&mut messages, &self.own_addresses(own)?, &elsewhere);
+        present_thread(&mut messages, &people, &own_set, &elsewhere);
         Ok((subject, messages))
     }
 
@@ -1464,6 +1544,10 @@ struct ListMail {
     /// (`expediteurs.md`, section 6); `None` without a readable sender or
     /// before the catch-up has read the mail.
     kind: Option<SenderKind>,
+    /// `message.delivered_to` (`alias.rs`).
+    delivered_to: Option<String>,
+    /// The address of the mail's account, for an archive account.
+    account_address: Option<String>,
 }
 
 /// What a list shows of a person: their name, else their address; a
@@ -1527,8 +1611,15 @@ fn correspondent(mails: &[&ListMail], own: &BTreeSet<String>) -> Correspondent {
 /// are the whole point (`own`, the addresses of the mailbox).
 ///
 /// `elsewhere`: recent mails of the same senders outside the conversation
-/// (`signatures_elsewhere`), for their signatures.
-fn present_thread(messages: &mut [MessageView], own: &BTreeSet<String>, elsewhere: &[(&str, &str)]) {
+/// (`signatures_elsewhere`), for their signatures. `people`: whether a
+/// person wrote each message, for the identity block at the end of their
+/// text (`clean::fold_identity_block`).
+fn present_thread(
+    messages: &mut [MessageView],
+    people: &[bool],
+    own: &BTreeSet<String>,
+    elsewhere: &[(&str, &str)],
+) {
     let inputs: Vec<(Option<&str>, &str)> =
         messages.iter().map(|m| (m.from_addr.as_deref(), m.body_text.as_deref().unwrap_or(""))).collect();
     // Folding works on the whole conversation at once: when it fails,
@@ -1541,7 +1632,17 @@ fn present_thread(messages: &mut [MessageView], own: &BTreeSet<String>, elsewher
     // with: its recipients are always shown (`ui.md`, "En-têtes allégés").
     let single = messages.len() == 1;
     let mut previous: Option<Vec<String>> = None;
-    for (i, (m, c)) in messages.iter_mut().zip(cleaned).enumerate() {
+    for (i, (m, mut c)) in messages.iter_mut().zip(cleaned).enumerate() {
+        // The identity block that ends a person's text, last of the rules
+        // of signatures (`ui.md`, "Bloc d'identité en fin de texte"). Never
+        // on a robot's mail: there the same rule finds the content itself.
+        if people.get(i).copied().unwrap_or(false)
+            && let Some(name) = m.from_name.as_deref()
+        {
+            let sender =
+                crate::clean::Identity { name, addr: m.from_addr.as_deref(), html: m.body_html.as_deref() };
+            guarded("identity block", m.id, || crate::clean::fold_identity_block(&mut c, &sender));
+        }
         if m.body_text.is_some() {
             m.segments = c
                 .segments
@@ -2221,6 +2322,8 @@ mod correspondent_tests {
             has_attachments: false,
             role,
             kind: None,
+            delivered_to: None,
+            account_address: None,
         }
     }
 

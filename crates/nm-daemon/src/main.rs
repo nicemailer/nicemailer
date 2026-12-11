@@ -1671,9 +1671,12 @@ async fn probe_account(core: &Arc<Core>, p: ProbeAccountParams) -> Result<ProbeR
 /// file (`reload_config`).
 fn sync_own_addresses(core: &Arc<Core>) {
     let mut store = core.lock_store("own addresses");
-    let declared = drafts::declared_of(&core.engine.lock().unwrap());
+    let (declared, identities) = {
+        let engine = core.engine.lock().unwrap();
+        (drafts::declared_of(&engine), drafts::identities_of(&engine))
+    };
     let start = std::time::Instant::now();
-    match store.set_own_addresses(&declared) {
+    match store.set_own_addresses(&declared, &identities) {
         Ok(true) => eprintln!("own addresses: {} declared, last word computed again in {} ms", declared.len(), start.elapsed().as_millis()),
         Ok(false) => {}
         Err(e) => eprintln!("own addresses: {e}"),
@@ -1722,8 +1725,11 @@ pub(crate) fn reload_config(core: &Arc<Core>) {
     // An identity added or removed changes which mails are the user's
     // (`sync_own_addresses`), the store's lock still held.
     if changed {
-        let declared = drafts::declared_of(&core.engine.lock().unwrap());
-        if let Err(e) = store.set_own_addresses(&declared) {
+        let (declared, identities) = {
+            let engine = core.engine.lock().unwrap();
+            (drafts::declared_of(&engine), drafts::identities_of(&engine))
+        };
+        if let Err(e) = store.set_own_addresses(&declared, &identities) {
             eprintln!("own addresses: {e}");
         }
     }

@@ -20,7 +20,7 @@ Statut : validé pour la v1 (7 novembre 2026). Cette spécification décrit la p
 | Brouillon enregistré en local (table `draft`) | Copie dans Drafts sur le serveur, `append_draft`, conflits entre appareils (`brouillons.md`, sections 5 et 6) |
 | Destinataires calculés par le noyau, puis lignes À, Cc et Cci éditables, objet éditable (ajoutés en novembre 2026, section 6) | |
 | Rangement présélectionné par le noyau, affiché ; choix manuel à l'envoi par `⇧⌘↩` (ajouté en novembre 2026, section 8) | |
-| Envoi par le spool, délai d'annulation de 5 s ; pièces jointes (ajoutées en novembre 2026, `brouillons.md` section 7) | Signature mise en forme |
+| Envoi par le spool, délai d'annulation de 5 s ; pièces jointes (ajoutées en novembre 2026, `brouillons.md` section 7) | Signature HTML (`signatures-html.md`, proposé) |
 | Signature en texte brut par adresse d'expédition (ajoutée en décembre 2026, section 4, « Signature ») | |
 | Copie dans Sent | Commande CLI `nicemailer reply` |
 | Écrire à quelqu'un vaut décision Inbox | |
@@ -45,7 +45,15 @@ Tout est calculé par le noyau (`create_draft(account, reply_to)`), conformémen
 
 ### Adresse d'expédition
 
-La première des identités du compte (adresse principale, puis identités d'`accounts.toml`, `configuration.md`, section 6) qui figure parmi les destinataires du mail (To, puis Cc ; `Delivered-To` n'est pas conservé en base). À défaut, l'adresse principale du compte. Le nom affiché est celui de l'identité, ou à défaut celui du compte.
+Les identités du compte sont son adresse principale puis celles d'`accounts.toml` (`configuration.md`, section 6). La première règle qui trouve une adresse l'emporte (`compose::choose_sender`, révisé en décembre 2026) :
+
+1. **Un mail de l'utilisateur** (son From est une de ses identités) : cette adresse. Une relance part de l'alias d'où le mail est parti, et non de l'adresse principale.
+2. **Un mail livré à un alias** : la première adresse de livraison (`message.delivered_to` : le `X-Original-To` du haut, puis le `Delivered-To` du haut, écrits par le serveur de réception, version 30 de la base) qui est une identité autre que l'adresse principale. C'est la seule trace d'un alias atteint en Cci, par une liste ou une redirection : il n'est alors ni dans To ni dans Cc.
+3. **Une identité parmi les destinataires** (To, puis Cc), adresse principale d'abord.
+4. **Un mail livré à une adresse principale** : ce compte (utile pour un compte d'archives, section 4 ter).
+5. À défaut, l'adresse principale du compte.
+
+La règle 2 ne fait confiance qu'à un alias : un serveur qui écrit la boîte plutôt que l'adresse visée (le `Delivered-To` de Gmail est toujours l'adresse principale) ne doit pas masquer un alias de la ligne To, que la règle 3 trouve. Seuls les en-têtes du haut comptent, écrits par le dernier serveur ; ceux du dessous ont été écrits en route, ou par l'expéditeur. Un mail enregistré avant la version 30 n'a pas d'adresse de livraison (`NULL`) et suit les règles 1, 3 et 5. Le nom affiché est celui de l'identité, ou à défaut celui du compte.
 
 ### Signature
 
@@ -275,6 +283,9 @@ Le mail envoyé est copié dans le dossier de rôle Sent du compte qui envoie pa
 | --- | --- |
 | Gmail, Google Workspace | Capacité IMAP `X-GM-EXT-1`, ou hôte SMTP `smtp.gmail.com` / `smtp.googlemail.com` |
 | Fastmail | Hôte SMTP en `*.fastmail.com` ou `*.messagingengine.com` |
+| Microsoft 365, Outlook.com (Exchange Online) | Hôte SMTP `smtp.office365.com` ou `smtp-mail.outlook.com` (décembre 2026) |
+
+Exchange Online donne en outre au mail envoyé un Message-ID à lui, dans le mail que reçoivent les destinataires comme dans sa copie de Sent, et garde l'original dans `X-Microsoft-Original-Message-ID`. La synchronisation de Sent rattache donc sa copie à la ligne du mail envoyé par ce Message-ID d'origine quand le sien ne correspond pas, et la ligne prend le Message-ID du serveur (et la clé de lien qui en dérive) : c'est celui que citent les réponses (`In-Reply-To`), qui rejoignent ainsi la conversation. Avant, NiceMailer copiait aussi le mail : deux copies dans Sent, sous deux Message-ID.
 
 Le réglage du compte `save_sent` (`auto` par défaut, `always`, `never`) force le choix si la détection se trompe (`configuration.md`).
 

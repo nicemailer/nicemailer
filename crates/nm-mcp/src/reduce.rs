@@ -288,6 +288,9 @@ pub fn message_header(m: &MessageView, thread_subject: &str) -> Obj {
         .flag("answered", m.is_answered)
         .val("attachments", Value::Array(attachments))
         .opt("verification_code", m.verification_code.clone())
+        // The alias of the user the mail used (`ui.md`, "Alias"): an agent
+        // that drafts the answer knows which address the mail is about.
+        .opt("alias", m.alias.clone())
         // The deep link of the message (`docs/deep-links.md`): what an
         // agent puts in a note, a task or an answer to point back at the
         // mail; a click opens it in NiceMailer, on any Mac that has it.
@@ -505,6 +508,7 @@ mod tests {
             verification_code: None,
             link: String::new(),
             from_kind: None,
+            alias: None,
         }
     }
 

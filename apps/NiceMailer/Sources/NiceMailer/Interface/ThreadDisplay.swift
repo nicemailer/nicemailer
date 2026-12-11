@@ -175,11 +175,18 @@ enum ThreadDisplay {
     /// user wrote the mail), `T` shows them always. Shared by the text and
     /// the HTML readers, so both show the same header (`ui.md`,
     /// "Expéditeur": "En texte comme en HTML").
+    ///
+    /// The alias the mail used ends the line, "via billing@perso.example"
+    /// (`ui.md`, "Alias"), and shows it even when the recipients are not
+    /// worth showing: a mail received on an alias in Bcc names nobody of
+    /// the user's in To and Cc, and nothing else would tell it.
     static func recipients(_ m: MessageView, _ state: State) -> String? {
-        guard state.showAll || m.showRecipients else { return nil }
         var parts: [String] = []
-        if !m.to.isEmpty { parts.append(L("To: %@", m.to.map(\.display).joined(separator: ", "))) }
-        if !m.cc.isEmpty { parts.append(L("Cc: %@", m.cc.map(\.display).joined(separator: ", "))) }
+        if state.showAll || m.showRecipients {
+            if !m.to.isEmpty { parts.append(L("To: %@", m.to.map(\.display).joined(separator: ", "))) }
+            if !m.cc.isEmpty { parts.append(L("Cc: %@", m.cc.map(\.display).joined(separator: ", "))) }
+        }
+        if let alias = m.alias { parts.append(AliasLabel.full(alias)) }
         return parts.isEmpty ? nil : parts.joined(separator: "   ")
     }
 
