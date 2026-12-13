@@ -14,11 +14,15 @@ How to write it:
 
 ## Unreleased
 
+## 0.4.2 — 2026-12-13
+
+Themes now support reusable Light and Dark color palettes with instant live preview from `v` `p`, accounts can be distinguished by color in the list and picker, and folder icons can be enabled per theme. Nothing to do: existing themes and accounts keep working as before.
+
 ### Added
 
 - **Themes:** Reusable color palettes (`palettes/`, 13 built-in palettes including GitHub, Catppuccin, Nord, Tokyo Night, Solarized, Gruvbox, One, Rosé Pine, Dracula, and Sepia) with separate Light and Dark choices. Pick a palette visually in Settings > Appearance (while still allowing per-theme color tweaks, reset when switching palettes), switch quickly with instant live preview from the Show menu (`v` `p`, with `⌘↩` for the current appearance only), or add custom/shared palettes by dropping `.toml` files into `palettes/`.
-- **Accounts:** Assign an optional color (with opacity) to each account in Settings > Accounts (`color = "#RRGGBB"` or `"#RRGGBBAA"` in `accounts.toml`, or `nicemailer account set --color`). Configured colors appear in the Settings account list, the `@` account picker, and the message list.
 - **Themes:** Configure how account colors appear in the message list (`layout.account_colors`: off, unified views, or always; `layout.account_color_style`: left bar, background, or text), independently show or hide the account name on unified rows (`layout.show_account_name`), and show folder icons in the folder column (beside folder names) and in Everything (in place of folder names) (`layout.folder_icons`).
+- **Accounts:** Assign an optional color (with opacity) to each account in Settings > Accounts (`color = "#RRGGBB"` or `"#RRGGBBAA"` in `accounts.toml`, or `nicemailer account set --color`). Configured colors appear in the Settings account list, the `@` account picker, and the message list.
 - **Accounts:** For Infomaniak accounts (including custom domains hosted there), Settings now says an app password is needed and links to the guide, as for Gmail, iCloud and Fastmail.
 
 ## 0.4.1 — 2026-12-11
