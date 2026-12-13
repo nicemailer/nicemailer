@@ -17,6 +17,8 @@ import Foundation
 /// | `…@nosmtp.test` | no SMTP server answers: the SMTP server is asked, or "without sending" |
 /// | `…@look.test` | servers found by the domain, the SMTP server takes the IMAP password; a small Inbox: nothing asked but "On the server" |
 /// | `…@gmail.com` | as `look.test`, its provider Google's (`googlemail.com`): the app-password hint |
+/// | `…@ik.me` | as `look.test`, its provider Infomaniak (`infomaniak`): the app-password hint |
+/// | `…@ik-hosted.test` | a custom domain hosted at Infomaniak (`by_mx` id `infomaniak`): the app-password hint after discovery |
 /// | `…@shared.test` | as `look.test`, and its mailbox shares its settings already, with `alice` and `bob`: the sharing is on and locked; once added, its page shows them (`config_sync_status`, answered here for the accounts added here) |
 /// | `…@outlook.test` | OAuth2: no password field but the "Sign in with Microsoft" button; `oauth_begin` is answered here, the `OAuthFinished` event is pushed by the script (`event OAuthFinished {…}`) |
 ///
@@ -273,7 +275,8 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
             "domain_account": NSNull(), "domain": d, "by_domain": NSNull(), "mx": [String](), "mx_looked_up": false,
             "mx_error": NSNull(), "by_mx": NSNull(), "imap": NSNull(), "smtp": [Any](),
         ]
-        let provider: [String: Any] = ["id": d == "gmail.com" ? "googlemail.com" : d, "name": "Provider of \(d)", "source": "local", "matched": d, "mx_host": NSNull(), "imap_unsupported": false]
+        let providerId = d == "gmail.com" ? "googlemail.com" : d == "ik.me" ? "infomaniak" : d
+        let provider: [String: Any] = ["id": providerId, "name": "Provider of \(d)", "source": "local", "matched": d, "mx_host": NSNull(), "imap_unsupported": false]
         switch d {
         case "outlook.test":
             // An OAuth2 account: the password field is replaced by the
@@ -283,7 +286,15 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
             r["oauth_provider"] = "microsoft"
             r["imap"] = ["server": server("outlook.office365.com", 993), "origin": "provider"]
             r["smtp"] = [["server": server("smtp.office365.com", 587, "starttls"), "origin": "provider"]]
-        case "known.test", "other.test", "nosmtp.test", "look.test", "gmail.com", "shared.test":
+        case "ik-hosted.test":
+            // A custom domain hosted at Infomaniak, found by its MX: the
+            // app-password hint appears as soon as discovery answers.
+            r["mx_looked_up"] = true
+            r["mx"] = ["mta-gw.infomaniak.ch"]
+            r["by_mx"] = ["id": "infomaniak", "name": "Infomaniak", "source": "local", "matched": "infomaniak.ch", "mx_host": "mta-gw.infomaniak.ch", "imap_unsupported": false]
+            r["imap"] = ["server": server("mail.infomaniak.com", 993), "origin": "provider"]
+            r["smtp"] = [["server": server("mail.infomaniak.com", 587, "starttls"), "origin": "provider"]]
+        case "known.test", "other.test", "nosmtp.test", "look.test", "gmail.com", "ik.me", "shared.test":
             r["by_domain"] = provider
             r["imap"] = ["server": server("imap.\(d)", 993), "origin": "provider"]
             let smtpHost = d == "other.test" ? "smtp.elsewhere.example" : "smtp.\(d)"

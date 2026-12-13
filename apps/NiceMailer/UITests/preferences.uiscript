@@ -339,6 +339,24 @@ click prefs:reconnect
 expect setup_calls ~ oauth_begin
 expect setup_opened = http://127.0.0.1:1/authorize?fake=1 | http://127.0.0.1:1/authorize?fake=1
 snap preferences-oauth2-account
+# Infomaniak asks for an app password too: a custom domain hosted there
+# shows the hint as soon as discovery answers on Tab, and again on refusal.
+click prefs:plus
+expect prefs_selection = add
+click prefs:email
+type pierre@ik-hosted.test
+expect setup_app_password =
+key tab
+expect setup_calls ~ discover_account email=pierre@ik-hosted.test
+expect setup_app_password = infomaniak
+expect setup_app_password_guide ~ https://nicemailer.org/docs/app-passwords/
+click prefs:password
+type wrong
+click prefs:add
+expect setup_error ~ refused the password
+expect setup_error ~ Infomaniak asks for an app password
+expect prefs_focus = prefs-password
+snap preferences-app-password-infomaniak
 preferences close
 
 # An account that cannot connect: said in the window's bar until it

@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **Accounts:** For Infomaniak accounts (including custom domains hosted there), Settings now says an app password is needed and links to the guide, as for Gmail, iCloud and Fastmail.
+
 ## 0.4.1 — 2026-12-11
 
 An AI agent can now file your mail and ask to send a draft, which leaves only once you confirm it. ⌘K opens a command palette, the reader shows the alias a mail used, and private replies to a list become conversations of their own. Nothing to do: the first start upgrades the database in a few seconds, then splits the existing list conversations in the background.
