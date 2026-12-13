@@ -45,11 +45,9 @@ final class ThemePreviewCore: CoreCalling, @unchecked Sendable {
         switch method {
         case "list_folders": ["items": folders, "as_of": position]
         case "list_threads":
-            if (params["folder_ids"] as? [Int])?.first ?? params["folder_id"] as? Int ?? 1 == 1 {
-                ["items": (1...4).map(thread), "next_cursor": NSNull(), "as_of": position]
-            } else {
-                ["items": [[String: Any]](), "next_cursor": NSNull(), "as_of": position]
-            }
+            ((params["folder_ids"] as? [Int]) ?? (params["folder_id"] as? Int).map { [$0] } ?? [1]).contains { $0 == 1 || $0 == 6 }
+                ? ["items": (1...4).map(thread), "next_cursor": NSNull(), "as_of": position]
+                : ["items": [[String: Any]](), "next_cursor": NSNull(), "as_of": position]
         case "get_thread": threadView(params["thread_id"] as? Int ?? 1)
         case "list_groups": ["items": [[String: Any]](), "as_of": position]
         // A mail shown is marked read after a moment: nothing to do here.
@@ -58,20 +56,22 @@ final class ThemePreviewCore: CoreCalling, @unchecked Sendable {
         }
     }
 
-    private static func folder(_ id: Int, _ role: String, _ name: String, unread: Int) -> [String: Any] {
+    private static func folder(_ id: Int, _ role: String, _ name: String, unread: Int,
+                               accountId: Int = 1, accountName: String = L("Personal"), color: String = "#3B82F6") -> [String: Any] {
         [
             "id": id, "role": role, "name": name, "letter": String(name.prefix(1)), "category": "work",
-            "total_count": id == 1 ? 4 : 0, "unread_count": unread, "move_targets": ["todo", "waiting", "archive", "deleted"],
-            "account_id": 1, "account_name": L("Personal"), "account_kind": "imap",
+            "total_count": id == 1 || id == 6 ? 2 : 0, "unread_count": unread, "move_targets": ["todo", "waiting", "archive", "deleted"],
+            "account_id": accountId, "account_name": accountName, "account_color": color, "account_kind": "imap",
         ]
     }
 
     private static let folders: [[String: Any]] = [
-        folder(1, "inbox", "INBOX", unread: 1),
-        folder(2, "todo", "Todo", unread: 0),
-        folder(3, "waiting", "Waiting", unread: 0),
-        folder(4, "archive", "Archive", unread: 0),
-        folder(5, "deleted", "Deleted", unread: 0),
+        folder(1, "inbox", "INBOX", unread: 1, accountId: 1, accountName: L("Personal"), color: "#3B82F6"),
+        folder(2, "todo", "Todo", unread: 0, accountId: 1, accountName: L("Personal"), color: "#3B82F6"),
+        folder(3, "waiting", "Waiting", unread: 0, accountId: 1, accountName: L("Personal"), color: "#3B82F6"),
+        folder(4, "archive", "Archive", unread: 0, accountId: 1, accountName: L("Personal"), color: "#3B82F6"),
+        folder(5, "deleted", "Deleted", unread: 0, accountId: 1, accountName: L("Personal"), color: "#3B82F6"),
+        folder(6, "inbox", "INBOX", unread: 1, accountId: 2, accountName: L("Work"), color: "#10B981"),
     ]
 
     /// The senders: invented names.
@@ -110,7 +110,7 @@ final class ThemePreviewCore: CoreCalling, @unchecked Sendable {
             "snippet": id == 1 ? body.split(separator: "\n").dropFirst().first.map(String.init) ?? "" : "",
             "date_last_received": now - id * 2_400, "message_count": 1, "unread_count": id == 2 ? 1 : 0,
             "is_flagged": id == 4, "has_attachments": id == 1, "returned_from": NSNull(), "reply_target": NSNull(),
-            "folder_id": 1, "date_last_modified": now, "tags": [String](),
+            "folder_id": id.isMultiple(of: 2) ? 6 : 1, "date_last_modified": now, "tags": [String](),
         ]
     }
 

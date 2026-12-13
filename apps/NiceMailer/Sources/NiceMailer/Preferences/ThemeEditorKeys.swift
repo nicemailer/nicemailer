@@ -94,9 +94,10 @@ enum ThemeSection: String, CaseIterable, Identifiable {
         case .window:
             ["window.bar_type", "window.title_bar", "window.bar_size", "window.bar_height", "window.block_style",
              "window.block_labels", "window.key_hints", "window.bar_line", "window.blocks", "window.default_columns",
-             "layout.separators", "layout.scrollers", "motion.sidebar_ms"]
+             "layout.separators", "layout.scrollers", "motion.sidebar_ms", "layout.folder_icons"]
         case .list:
-            ["window.list_layout", "layout.row_height", "layout.row_radius", "layout.row_inset", "layout.zebra"]
+            ["window.list_layout", "layout.row_height", "layout.row_radius", "layout.row_inset", "layout.zebra",
+             "layout.account_colors", "layout.account_color_style", "layout.show_account_name"]
         case .reader:
             ["reader.body_format", "layout.reader_max_width", "layout.reader_title_padding", "layout.message_cards",
              "layout.avatars", "layout.attachments", "reader.html_min_font_size", "reader.title_actions"]
@@ -225,10 +226,14 @@ enum ThemeKeyText {
         case "layout.separators": L("Areas set apart by")
         case "layout.scrollers": L("Scroll bars")
         case "motion.sidebar_ms": L("Folder column slide")
+        case "layout.folder_icons": L("Folder icons")
         case "layout.row_height": L("Row height")
         case "layout.row_radius": L("Corner radius of the selection")
         case "layout.row_inset": L("Margin of the selection")
         case "layout.zebra": L("Alternate row backgrounds")
+        case "layout.account_colors": L("Account colors")
+        case "layout.account_color_style": L("Account color style")
+        case "layout.show_account_name": L("Show account name")
         case "reader.body_format": L("Show the mails as")
         case "layout.reader_max_width": L("Widest column of the reader")
         case "layout.reader_title_padding": L("Room around the subject")
@@ -289,10 +294,14 @@ enum ThemeKeyText {
         case "layout.separators": L("The areas of the window are set apart by lines, or mostly by white space.")
         case "layout.scrollers": L("The scroll bars of the lists and of the reader.")
         case "motion.sidebar_ms": L("How long the folder column takes to slide in.")
+        case "layout.folder_icons": L("Show icons beside folder names in the folder column, and replace folder names with icons in the list of Everything.")
         case "layout.row_height": L("The height of a row of the list of mails.")
         case "layout.row_radius": L("The corner radius of the selected row. The buttons of the reader's title line are rounded in proportion.")
         case "layout.row_inset": L("The margin of the selected row from the edges of the list.")
         case "layout.zebra": L("Every other row of the list is drawn on a slightly different background.")
+        case "layout.account_colors": L("When to apply each account's color in the list: off, only when several accounts are mixed, or always.")
+        case "layout.account_color_style": L("How each account's color is drawn in the list: a vertical bar on the left, the row's background, or the text.")
+        case "layout.show_account_name": L("Show the account's name on each row in unified views, independent of account colors.")
         case "reader.body_format": L("How a mail is shown when nothing is remembered for its sender. v h remembers a choice for a sender, which wins.")
         case "layout.reader_max_width": L("The widest column of the reader, centered, in text and in HTML. The title lines up with it.")
         case "layout.reader_title_padding": L("The room above and below the subject of the reader.")
@@ -396,6 +405,12 @@ enum ThemeKeyText {
         case ("layout.scrollers", "standard"): L("Standard")
         case ("layout.separators", "lines"): L("Lines")
         case ("layout.separators", "space"): L("Space")
+        case ("layout.account_colors", "off"): L("Off")
+        case ("layout.account_colors", "unified"): L("Unified views")
+        case ("layout.account_colors", "always"): L("Always")
+        case ("layout.account_color_style", "bar"): L("Left bar")
+        case ("layout.account_color_style", "background"): L("Background")
+        case ("layout.account_color_style", "text"): L("Text")
         case ("reader.body_format", "text"): L("Text")
         case ("reader.body_format", "html"): "HTML"
         default: value

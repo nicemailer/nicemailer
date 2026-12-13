@@ -215,7 +215,7 @@ struct AccountPickerTests {
 
     @Test func everythingOfAnAccountShowsTheFolderOnly() async {
         press(";"); press("e")
-        #expect(model.everythingFolderLabels?[2] == .init(folder: "Todo", account: nil))
+        #expect(model.everythingFolderLabels?[2] == .init(folder: "Todo", account: nil, role: "todo"))
         #expect(await eventually { model.selectedThread != nil })
         #expect(model.selectedThreadFolderLabel == "Inbox")
         // Leaving "Everything" hides the labels again.

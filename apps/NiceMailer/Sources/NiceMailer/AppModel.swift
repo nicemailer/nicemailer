@@ -616,12 +616,14 @@ final class AppModel {
         return folders.first { $0.id == t.folderId }.map { Self.folderLabel($0, withAccount: e == .all, names: folderNames).text }
     }
 
-    /// Folder of a mail in "Everything": its name, and its account in the
-    /// unified view (each account has its own Inbox, Archive…). Kept apart
-    /// so that a narrow list can show the folder alone.
+    /// Folder of a mail in "Everything": its name, its workflow role (for
+    /// `layout.folder_icons`), and its account in the unified view (each
+    /// account has its own Inbox, Archive…). Kept apart so that a narrow list
+    /// can show the folder alone.
     struct FolderLabel: Equatable {
         let folder: String
         let account: String?
+        var role: String? = nil
         /// "Todo", or "Todo · perso".
         var text: String { account.map { "\(folder) · \($0)" } ?? folder }
     }
@@ -629,7 +631,7 @@ final class AppModel {
     /// Label of `f`, with its account when `withAccount` ("all"), its name
     /// taken from `names`.
     static func folderLabel(_ f: FolderView, withAccount: Bool, names: FolderNames = .english) -> FolderLabel {
-        FolderLabel(folder: names.name(of: f), account: withAccount ? f.accountName : nil)
+        FolderLabel(folder: names.name(of: f), account: withAccount ? f.accountName : nil, role: f.role)
     }
 
     /// `folderLabel` of every folder, by folder id.
@@ -639,6 +641,38 @@ final class AppModel {
         // it would crash on a duplicate key).
         Dictionary(folders.map { ($0.id, folderLabel($0, withAccount: withAccount, names: names)) },
                    uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Whether the current list mixes threads from several accounts (any
+    /// unified view or cross-account filter when multiple accounts exist).
+    var isUnifiedList: Bool { hasSeveralAccounts && (scopeAccountId == nil || listFilter != nil) }
+
+    /// Optional hex color configured for `accountId` in `accounts.toml`.
+    /// Prefers `alertAccounts` (refreshed live on `ConfigChanged`) over
+    /// `folders`, falling back to `folders` in previews and unit tests that
+    /// only serve `list_folders`.
+    func accountColor(id accountId: Int) -> String? {
+        if let account = alertAccounts.first(where: { $0.id == accountId }) {
+            return account.color
+        }
+        return folders.first(where: { $0.accountId == accountId })?.accountColor
+    }
+
+    /// Account hex color by folder id, built once per list redraw.
+    var folderAccountColors: [Int: String] {
+        var out: [Int: String] = [:]
+        out.reserveCapacity(folders.count)
+        for f in folders {
+            if let hex = accountColor(id: f.accountId) {
+                out[f.id] = hex
+            }
+        }
+        return out
+    }
+
+    /// Account name (`config_key`) by folder id, built once per list redraw.
+    var folderAccountNames: [Int: String] {
+        Dictionary(folders.map { ($0.id, $0.accountName) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// Name of the folder shown.

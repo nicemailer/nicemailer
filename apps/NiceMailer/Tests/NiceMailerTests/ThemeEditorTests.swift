@@ -25,7 +25,7 @@ struct ThemeEditorKeysTests {
 
     @Test func everyKeyOfTheCatalogHasOneSectionALabelAndAHelp() throws {
         let keys = try Self.coreKeys()
-        #expect(keys.count == 55)
+        #expect(keys.count == 59)
         for (key, _, _) in keys {
             let sections = ThemeSection.allCases.filter { $0.keys.contains(key) }
             #expect(sections.count == 1, "\(key) is in \(sections.count) sections")

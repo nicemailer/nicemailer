@@ -199,4 +199,26 @@ fn update_account_edits_identities_and_signatures() {
     c.call(method::UPDATE_ACCOUNT, json!({ "account": "pro", "signature": "", "identities": [] })).unwrap();
     let text = std::fs::read_to_string(&accounts_toml).unwrap();
     assert!(!text.contains("signature") && !text.contains("identities"), "{text}");
+
+    // Account color (with optional opacity): stored in accounts.toml and exposed
+    // by `list_accounts`.
+    c.call(method::UPDATE_ACCOUNT, json!({ "account": "pro", "color": "#3b82f680" })).unwrap();
+    let accounts = c.call(method::LIST_ACCOUNTS, json!({})).unwrap();
+    let pro = accounts["items"].as_array().unwrap().iter().find(|a| a["key"] == "pro").unwrap();
+    assert_eq!(pro["color"], "#3B82F680");
+    let before_invalid = std::fs::read_to_string(&accounts_toml).unwrap();
+    assert!(before_invalid.contains("color = \"#3B82F680\""), "{before_invalid}");
+
+    // Invalid hex color is refused with `account_color_invalid` and writes nothing.
+    let err = c.call(method::UPDATE_ACCOUNT, json!({ "account": "pro", "color": "not-a-color" })).unwrap_err();
+    assert_eq!(err["code"], error_code::INVALID_PARAMS);
+    assert_eq!(err["data"]["reason"], "account_color_invalid");
+    assert_eq!(std::fs::read_to_string(&accounts_toml).unwrap(), before_invalid);
+
+    // Empty string clears `color`.
+    c.call(method::UPDATE_ACCOUNT, json!({ "account": "pro", "color": "" })).unwrap();
+    let accounts = c.call(method::LIST_ACCOUNTS, json!({})).unwrap();
+    let pro = accounts["items"].as_array().unwrap().iter().find(|a| a["key"] == "pro").unwrap();
+    assert!(pro.get("color").is_none() || pro["color"].is_null());
+    assert!(!std::fs::read_to_string(&accounts_toml).unwrap().contains("color ="));
 }

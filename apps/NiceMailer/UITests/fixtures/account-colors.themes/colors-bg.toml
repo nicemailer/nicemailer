@@ -1,0 +1,12 @@
+version = 1
+extends = "clean"
+name = "Colors Background"
+
+[window]
+default_columns = 3
+
+[layout]
+account_colors = "unified"
+account_color_style = "background"
+show_account_name = false
+folder_icons = true

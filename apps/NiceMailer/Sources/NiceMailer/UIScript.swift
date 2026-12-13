@@ -1568,6 +1568,12 @@ private final class Runner {
             // last sent it: a change made in Settings > Appearance to the
             // theme in effect shows here.
             "theme_row_height": "\(Int(m.theme.current.layout.rowHeight))",
+            "theme_account_colors": m.theme.current.layout.accountColors,
+            "theme_account_color_style": m.theme.current.layout.accountColorStyle,
+            "theme_show_account_name": "\(m.theme.current.layout.showAccountName)",
+            "theme_folder_icons": "\(m.theme.current.layout.folderIcons)",
+            "folder_icons_visible": "\(UIScript.frames.keys.contains { $0.hasPrefix("folder-icon-") })",
+            "row_accounts_visible": "\(UIScript.frames.keys.contains { $0.hasPrefix("row-account-") })",
             "theme_problem": m.themeProblem?.text ?? "",
             // The blocks of the status bar or the toolbar, from left to
             // right (`window.blocks`), by their names: `account,folder,m`.
@@ -2624,6 +2630,8 @@ private final class Runner {
             "account_edit_name": settings?.displayName ?? "",
             "account_edit_key": settings?.key ?? "",
             "account_edit_active": "\(settings?.isActive == true)",
+            "account_edit_color": settings?.color ?? "",
+            "prefs_account_colors": list.items.compactMap { a in a.color.map { "\(a.key)=\($0)" } }.joined(separator: ","),
             "account_edit_saved": settings?.saved ?? "",
             "account_edit_error": settings?.error ?? "",
             // The addresses of the page: each identity `address(name)`,

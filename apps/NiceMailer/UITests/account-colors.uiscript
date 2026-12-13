@@ -1,0 +1,61 @@
+# Account colors and folder icons (docs/accounts.md, docs/themes.md):
+# - perso has color `#3B82F6CC` in accounts.toml;
+# - unified Inbox shows the left vertical bar and account names (`colors-bar`);
+# - `@` account picker shows the colored bar next to perso;
+# - Settings > Accounts shows the color in the left sidebar and edits/clears it;
+# - switching to `colors-bg` applies row background tint, hides account names
+#   independently, and replaces folder names with icons in the folder column
+#   and in Everything (`;e`).
+
+expect theme = colors-bar
+expect theme_account_colors = unified
+expect theme_account_color_style = bar
+expect theme_show_account_name = true
+expect theme_folder_icons = false
+expect folder_icons_visible = false
+expect row_accounts_visible = true
+expect columns = 3
+snap account-colors-bar
+
+# Account picker (`@`): shows perso with its colored bar.
+key @
+expect overlay ~ accounts
+snap account-colors-picker
+key esc
+expect overlay = none
+
+# Switch to `colors-bg`: background tint, account names hidden, folder icons on.
+key v
+key t
+type colors background
+key ret
+expect overlay = none
+expect theme = colors-bg
+expect theme_account_color_style = background
+expect theme_show_account_name = false
+expect theme_folder_icons = true
+expect folder_icons_visible = true
+expect row_accounts_visible = false
+snap account-colors-background
+
+# Everything (`;e`): folder column of the list also shows icons instead of names.
+key ;
+key e
+expect folder = Everything
+snap account-colors-everything
+
+# Settings > Accounts: perso shows its color in the left sidebar and in Block 2;
+# edit to a new translucent hex color, save, then clear. (`#` starts a comment
+# in `.uiscript`, so hex values are matched without their leading `#`.)
+preferences
+expect prefs_selection = perso
+expect prefs_account_colors ~ perso=
+expect prefs_account_colors ~ 3B82F6CC
+expect account_edit_color ~ 3B82F6CC
+snap account-colors-prefs
+click prefs:edit-color
+click prefs:color-pick-1
+expect account_edit_color ~ 10B981CC
+click prefs:edit-color-clear
+expect account_edit_color =
+preferences close

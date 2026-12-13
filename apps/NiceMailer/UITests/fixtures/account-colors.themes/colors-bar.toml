@@ -1,0 +1,12 @@
+version = 1
+extends = "clean"
+name = "Colors Bar"
+
+[window]
+default_columns = 3
+
+[layout]
+account_colors = "unified"
+account_color_style = "bar"
+show_account_name = true
+folder_icons = false

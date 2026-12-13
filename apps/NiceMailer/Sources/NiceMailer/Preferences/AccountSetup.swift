@@ -230,6 +230,9 @@ struct AccountInfo: Decodable, Identifiable, Equatable {
     /// The other addresses the account sends from, with their names and
     /// signatures (`AccountAddressesEdit`).
     var identities: [IdentityInfo]? = nil
+    /// Optional hex color assigned to the account in `accounts.toml`
+    /// (`#RRGGBB` or `#RRGGBBAA`).
+    var color: String? = nil
 
     /// The account's error in the user's language (`CoreReason`).
     var shownError: String? { CoreReason.text(why: why?.values, message: error) }
@@ -1221,6 +1224,7 @@ final class AccountSettingsEdit {
     private(set) var originalKey: String
     private(set) var originalDisplayName: String
     private(set) var originalActive: Bool
+    private(set) var originalColor: String
 
     var displayName: String {
         didSet { if displayName != oldValue { saved = nil; error = nil } }
@@ -1230,6 +1234,10 @@ final class AccountSettingsEdit {
     }
     var isActive: Bool {
         didSet { if isActive != oldValue { saved = nil; error = nil } }
+    }
+    /// Hex color (`#RRGGBB` or `#RRGGBBAA`), or empty string when unset.
+    var color: String {
+        didSet { if color != oldValue { saved = nil; error = nil } }
     }
     private(set) var busy: String?
     private(set) var error: String?
@@ -1243,9 +1251,11 @@ final class AccountSettingsEdit {
         self.originalKey = account.key
         self.originalDisplayName = account.displayName ?? ""
         self.originalActive = account.enabled
+        self.originalColor = account.color ?? ""
         self.displayName = account.displayName ?? ""
         self.key = account.key
         self.isActive = account.enabled
+        self.color = account.color ?? ""
     }
 
     /// True when at least one editable field differs from what `accounts.toml` holds.
@@ -1253,6 +1263,7 @@ final class AccountSettingsEdit {
         displayName.trimmingCharacters(in: .whitespaces) != originalDisplayName
             || key.trimmingCharacters(in: .whitespaces) != originalKey
             || isActive != originalActive
+            || normalizedColor(color) != originalColor
     }
 
     /// Refreshes the baseline when the account reloads from the core, unless
@@ -1262,23 +1273,37 @@ final class AccountSettingsEdit {
         originalKey = account.key
         originalDisplayName = account.displayName ?? ""
         originalActive = account.enabled
+        originalColor = account.color ?? ""
         key = account.key
         displayName = account.displayName ?? ""
         isActive = account.enabled
+        color = account.color ?? ""
+    }
+
+    private func normalizedColor(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { return "" }
+        return ThemeHex.normalized(trimmed) ?? trimmed
     }
 
     func save() async {
         guard busy == nil, hasChanges else { return }
         let trimmedName = displayName.trimmingCharacters(in: .whitespaces)
         let trimmedKey = key.trimmingCharacters(in: .whitespaces)
+        let trimmedColor = normalizedColor(color)
         guard !trimmedKey.isEmpty else {
             error = L("Enter a key for the account.")
+            return
+        }
+        if !trimmedColor.isEmpty, ThemeHex.normalized(trimmedColor) == nil {
+            error = L("%@ is not a valid hex color (#RRGGBB or #RRGGBBAA)", trimmedColor)
             return
         }
         var params: [String: Any] = ["account": originalKey]
         if trimmedName != originalDisplayName { params["display_name"] = trimmedName }
         if trimmedKey != originalKey { params["new_key"] = trimmedKey }
         if isActive != originalActive { params["active"] = isActive }
+        if trimmedColor != originalColor { params["color"] = trimmedColor }
         error = nil
         saved = nil
         busy = L("Saving account settings…")
@@ -1288,9 +1313,11 @@ final class AccountSettingsEdit {
             originalKey = r.key
             originalDisplayName = trimmedName
             originalActive = r.active
+            originalColor = trimmedColor
             key = r.key
             displayName = trimmedName
             isActive = r.active
+            color = trimmedColor
             saved = L("Account settings saved.")
             await onSaved?()
         } catch {

@@ -52,6 +52,10 @@ struct FolderView: Decodable, Identifiable, Hashable {
     /// send it (an older one, the fake core of the tests) still decodes:
     /// missing reads as not pending.
     let firstSyncPending: Bool?
+    /// Optional hex color assigned to the account in `accounts.toml`
+    /// (`#RRGGBB` or `#RRGGBBAA`). Default `nil` so callers that build test
+    /// folders without colors keep working unchanged.
+    var accountColor: String? = nil
 }
 
 struct FolderList: Decodable {

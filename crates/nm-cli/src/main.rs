@@ -631,6 +631,12 @@ enum AccountAction {
         /// accounts.toml, else the short name of the macOS user.
         #[arg(long, value_name = "NAME", requires = "share")]
         author: Option<String>,
+        /// Color distinguishing this account (#RRGGBB or #RRGGBBAA).
+        #[arg(long, value_name = "HEX", conflicts_with = "no_color")]
+        color: Option<String>,
+        /// Clear the color of the account.
+        #[arg(long, conflicts_with = "color")]
+        no_color: bool,
     },
     /// Delete an account: its mail in NiceMailer, its password, its table
     /// of accounts.toml. The mail on the server is not touched.
@@ -1569,7 +1575,7 @@ fn run() -> anyhow::Result<()> {
             println!("Account {from} is now {to}.");
             Ok(())
         }
-        Command::Account { action: AccountAction::Set { key, name, rename, active, inactive, share, no_share, author } } => {
+        Command::Account { action: AccountAction::Set { key, name, rename, active, inactive, share, no_share, author, color, no_color } } => {
             let state = if active {
                 Some(true)
             } else if inactive {
@@ -1584,8 +1590,9 @@ fn run() -> anyhow::Result<()> {
             } else {
                 None
             };
-            if name.is_none() && rename.is_none() && state.is_none() && sharing.is_none() {
-                bail!("nothing to change: pass --name, --rename, --active, --inactive, --share or --no-share");
+            let color_param = if no_color { Some(String::new()) } else { color };
+            if name.is_none() && rename.is_none() && state.is_none() && sharing.is_none() && color_param.is_none() {
+                bail!("nothing to change: pass --name, --rename, --active, --inactive, --share, --no-share, --color or --no-color");
             }
             let mut client = Client::connect(&data_dir)?;
             // The name of the file first; the macOS user's only if it has none.
@@ -1606,6 +1613,7 @@ fn run() -> anyhow::Result<()> {
                     "active": state,
                     "config_sync": sharing,
                     "config_sync_author": author,
+                    "color": color_param,
                 }),
             )?)?;
             let shared = if res.config_sync { ", settings shared" } else { "" };

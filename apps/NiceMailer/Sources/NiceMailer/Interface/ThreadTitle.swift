@@ -76,6 +76,9 @@ struct ThreadSubjectText: View {
     let thread: ThreadSummary
     /// The row is selected: the colors of a selected row.
     let on: Bool
+    /// Text color when not overridden by a strong selection (e.g. account
+    /// color in `text` style).
+    var textColor: Color = Palette.text
 
     var body: some View {
         HStack(spacing: scaled(3)) {
@@ -86,7 +89,7 @@ struct ThreadSubjectText: View {
                     .accessibilityLabel(L("private title"))
             }
             Text(thread.shownSubject.isEmpty ? L("(no subject)") : thread.shownSubject)
-                .foregroundStyle(Look.ink(Palette.text, selected: on))
+                .foregroundStyle(Look.ink(textColor, selected: on))
         }
         .help(thread.customSubject == nil ? "" : L("Subject of the mail: %@", thread.subject))
         .uiTarget("subject-\(thread.id)")

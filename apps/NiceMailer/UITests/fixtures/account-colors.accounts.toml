@@ -1,0 +1,18 @@
+# The seeded account `perso`, declared with an account color (with alpha)
+# for account-colors.uiscript. Servers are on a closed loopback port.
+version = 1
+
+[accounts.perso]
+email = "me@perso.example"
+display_name = "Robin Martin"
+color = "#3B82F6CC"
+
+[accounts.perso.imap]
+host = "127.0.0.1"
+port = 9
+security = "none"
+
+[accounts.perso.smtp]
+host = "127.0.0.1"
+port = 9
+security = "none"

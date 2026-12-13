@@ -2184,7 +2184,13 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
         method::CANCEL_UPDATE => to_value(update::cancel(core).await?),
         method::LIST_FOLDERS => {
             let as_of = as_of();
-            let items = with_reader(core, |s| s.list_folders()).await?;
+            let mut items = with_reader(core, |s| s.list_folders()).await?;
+            {
+                let engine = core.engine.lock().unwrap();
+                for f in &mut items {
+                    f.account_color = engine.account_color(&f.account_name);
+                }
+            }
             to_value(FolderList { items, as_of })
         }
         method::LIST_THREADS => {

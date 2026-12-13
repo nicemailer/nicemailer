@@ -147,17 +147,33 @@ struct StackedThreadRow: View {
     var suggestion: AISuggestion? = nil
     /// The names of the folders, for the suggestion (`FolderNames`).
     var names: FolderNames = .english
+    /// Account name shown on unified rows when `layout.show_account_name` is on.
+    var accountName: String? = nil
+    /// Resolved account color for this row when `layout.account_colors` applies.
+    var accountColor: Color? = nil
+    /// How `accountColor` is drawn (`bar`, `background`, `text`).
+    var accountColorStyle: AccountColorStyle = .bar
+    /// Replace the folder name in Everything with its SF Symbol icon.
+    var folderIcons: Bool = false
 
     var body: some View {
         // The row under the cursor on a fill of the accent (regular): every
         // text and icon in the selection's text color (`Look.ink`).
         let on = cursor
+        let rowTextColor = (accountColorStyle == .text ? accountColor : nil) ?? Palette.text
         // The unread dot has the column it has in columns (`RowLayout.dot`);
         // the two other lines start under the name, as in Apple Mail.
         let dot = layout.dot
         let gap = layout.char
         HStack(spacing: 0) {
             (marked ? Palette.markedBar : Color.clear).frame(width: 2)
+            if accountColorStyle == .bar, let accountColor {
+                RoundedRectangle(cornerRadius: Look.theme.layout.rowRadius > 0 ? 1.5 : 0, style: .continuous)
+                    .fill(accountColor)
+                    .frame(width: 3)
+                    .padding(.vertical, scaled(3))
+                    .padding(.leading, marked ? 1 : 0)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 // 1. Who, and when.
                 HStack(spacing: gap) {
@@ -175,7 +191,7 @@ struct StackedThreadRow: View {
                     // says unread (`ui.md`, "Deux présentations").
                     Text(SenderColumn.text(thread))
                         .fontWeight(ListLayout.senderIsBold(.stacked, unread: thread.unreadCount > 0) ? .bold : .regular)
-                        .foregroundStyle(Look.ink(Palette.text, selected: on))
+                        .foregroundStyle(Look.ink(rowTextColor, selected: on))
                         .accessibilityLabel(SenderColumn.spoken(thread, showsKind: showsKind))
                     Spacer(minLength: gap)
                     if thread.hasAttachments {
@@ -197,12 +213,35 @@ struct StackedThreadRow: View {
                 }
                 // 2. What about.
                 HStack(spacing: gap) {
-                    ThreadSubjectText(thread: thread, on: on).layoutPriority(1)
+                    ThreadSubjectText(thread: thread, on: on, textColor: rowTextColor).layoutPriority(1)
                     ForEach(thread.tags, id: \.self) { Text("#\($0)").foregroundStyle(Look.ink(Palette.accentText, selected: on)) }
                     Spacer(minLength: 0)
                     if let folder {
-                        Text(folder.folder).foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
+                        if folderIcons {
+                            HStack(spacing: scaled(4)) {
+                                Image(systemName: FolderIcon.symbol(forRole: folder.role))
+                                    .font(.system(size: scaled(11), weight: .medium))
+                                    .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
+                                    .help(folder.folder)
+                                    .accessibilityLabel(folder.folder)
+                                if let accountName {
+                                    Text(accountName)
+                                        .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
+                                        .uiTarget("row-account-\(thread.id)")
+                                }
+                            }
                             .fixedSize()
+                        } else {
+                            let label = accountName.map { "\(folder.folder) · \($0)" } ?? folder.folder
+                            Text(label)
+                                .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
+                                .fixedSize()
+                        }
+                    } else if let accountName {
+                        Text(accountName)
+                            .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
+                            .fixedSize()
+                            .uiTarget("row-account-\(thread.id)")
                     }
                     if let s = suggestion {
                         Text(AI.suggestionTag(names.name(s.target), narrow: true))
@@ -232,6 +271,6 @@ struct StackedThreadRow: View {
         .font(.interface(RowLayout.fontSize, weight: .regular))
         .lineLimit(1)
         .frame(height: ListLayout.rowHeight(.stacked), alignment: .top)
-        .rowFill(cursor ? Palette.cursor : marked ? Palette.marked : nil, index: index)
+        .rowFill(cursor ? Palette.cursor : marked ? Palette.marked : (accountColorStyle == .background ? accountColor : nil), index: index)
     }
 }

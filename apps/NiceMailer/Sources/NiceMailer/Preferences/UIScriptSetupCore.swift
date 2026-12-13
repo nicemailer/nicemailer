@@ -190,6 +190,10 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
                 added[i]["config_sync"] = on
                 if let author = p["config_sync_author"] as? String { added[i]["config_sync_author"] = author }
             }
+            if let rawColor = p["color"] as? String {
+                let trimmed = rawColor.trimmingCharacters(in: .whitespaces)
+                added[i]["color"] = trimmed.isEmpty ? NSNull() : (ThemeHex.normalized(trimmed) ?? trimmed)
+            }
             let active = added[i]["enabled"] as? Bool ?? true
             return ["key": newKey, "active": active, "config_sync": added[i]["config_sync"] as? Bool ?? false]
         }
@@ -600,6 +604,7 @@ private struct AccountInfoListJSON: Decodable {
                     "correspondents_accepted": a.isCorrespondentsAccepted,
                     "config_sync": a.isConfigSync, "config_sync_author": a.configSyncAuthor ?? NSNull(),
                     "signature": a.signature ?? NSNull(),
+                    "color": a.color ?? NSNull(),
                     "identities": (a.identities ?? []).map { i in
                         ["email": i.email, "name": i.name ?? NSNull(), "signature": i.signature ?? NSNull()] as [String: Any]
                     }]

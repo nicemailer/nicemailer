@@ -94,6 +94,14 @@ struct ThemeView: Decodable, Equatable {
         let readerTitlePadding: Double
         let scrollers: String
         let separators: String
+        /// When to apply account colors in the list: `off`, `unified` or `always`.
+        let accountColors: String
+        /// How to draw account colors in the list: `bar`, `background` or `text`.
+        let accountColorStyle: String
+        /// Whether to show the account's name on rows of unified views.
+        let showAccountName: Bool
+        /// Replace folder names with icons in the folder column and in Everything.
+        let folderIcons: Bool
     }
 
     /// `[reader]` (section 6.6).
@@ -271,7 +279,15 @@ final class ThemeStore {
     func apply(_ theme: ThemeView) {
         guard theme != current else { return }
         current = theme
-        if drivesPalette { ThemeStore.active = theme }
+        if drivesPalette {
+            ThemeStore.active = theme
+            // The window rebuilds in the new theme: drop stale main-window
+            // targets for UI scripts regardless of whether the change came from
+            // `loadTheme()`, the `v t` picker, or Settings > Appearance.
+            if UIScript.isActive {
+                UIScript.frames = UIScript.frames.filter { $0.key.hasPrefix("prefs-") }
+            }
+        }
         revision += 1
     }
 

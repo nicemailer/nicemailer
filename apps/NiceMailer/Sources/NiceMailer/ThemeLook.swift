@@ -154,6 +154,23 @@ enum Look {
     /// their background and their margins.
     static var separator: Color { theme.layout.separators == "space" ? .clear : Palette.separator }
 
+    /// When to apply each account's color in the message list (`layout.account_colors`).
+    static var accountColorMode: AccountColorMode {
+        AccountColorMode(rawValue: theme.layout.accountColors) ?? .unified
+    }
+
+    /// How to apply each account's color in the message list (`layout.account_color_style`).
+    static var accountColorStyle: AccountColorStyle {
+        AccountColorStyle(rawValue: theme.layout.accountColorStyle) ?? .bar
+    }
+
+    /// Whether to show the account's name on rows in unified views (`layout.show_account_name`).
+    static var showAccountName: Bool { theme.layout.showAccountName }
+
+    /// Whether to replace folder names with SF Symbol icons in the folder
+    /// column and in the list of Everything (`layout.folder_icons`).
+    static var folderIcons: Bool { theme.layout.folderIcons }
+
     /// Whether macOS asks for less motion (System Settings, Accessibility):
     /// every animation of the theme is then off.
     static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
@@ -346,5 +363,123 @@ extension View {
             .clipShape(shape)
             .overlay(shape.stroke(Palette.separator, lineWidth: 1))
             .shadow(color: .black.opacity(layout.popupShadow ? 0.18 : 0), radius: layout.popupShadow ? scaled(14) : 0, y: layout.popupShadow ? scaled(6) : 0)
+    }
+}
+
+// MARK: - Account colors and folder icons
+
+/// When the message list applies each account's configured color
+/// (`layout.account_colors`, `docs/themes.md`).
+enum AccountColorMode: String, CaseIterable {
+    /// Never apply account colors in the message list.
+    case off
+    /// Apply account colors only when several accounts are mixed (unified views).
+    case unified
+    /// Apply account colors in every folder, even for a single account.
+    case always
+}
+
+/// How the message list renders an account's configured color
+/// (`layout.account_color_style`, `docs/themes.md`).
+enum AccountColorStyle: String, CaseIterable {
+    /// A thin vertical color bar on the leading edge of the row.
+    case bar
+    /// Tints the row's background.
+    case background
+    /// Colors the row's text (sender and subject).
+    case text
+}
+
+/// Pure helpers for account colors (`#RRGGBB` / `#RRGGBBAA` in `accounts.toml`):
+/// resolving whether a color applies to a list row and adjusting opacity cleanly
+/// in Settings > Accounts. Tested on their own (`AccountColorTests`).
+enum AccountColorDisplay {
+    /// Preset swatches offered in Settings > Accounts: distinct, readable in
+    /// light and dark appearances alike.
+    static let presets: [String] = [
+        "#3B82F6", "#10B981", "#F59E0B", "#EF4444", "#8B5CF6",
+        "#EC4899", "#06B6D4", "#84CC16", "#F97316", "#64748B",
+    ]
+
+    /// Whether an account color should apply to a list row given `mode` and
+    /// whether the list mixes several accounts (`isUnified`).
+    static func applies(mode: AccountColorMode, isUnified: Bool) -> Bool {
+        switch mode {
+        case .off: false
+        case .unified: isUnified
+        case .always: true
+        }
+    }
+
+    /// Resolves `hex` (`#RRGGBB` or `#RRGGBBAA`) into a SwiftUI `Color` when
+    /// `mode` allows it for the current view (`isUnified`). Returns `nil` when
+    /// disabled, unset or invalid.
+    static func resolvedColor(hex: String?, mode: AccountColorMode, isUnified: Bool) -> Color? {
+        guard applies(mode: mode, isUnified: isUnified),
+              let hex,
+              let ns = NSColor(hex: hex)
+        else { return nil }
+        return Color(nsColor: ns)
+    }
+
+    /// Alpha component (`0...1`) of a `#RRGGBB` or `#RRGGBBAA` color (`1` when
+    /// opaque or unparseable).
+    static func opacity(of hex: String) -> Double {
+        guard let ns = NSColor(hex: hex)?.usingColorSpace(.sRGB) else { return 1 }
+        return Double(ns.alphaComponent)
+    }
+
+    /// Returns `hex` with its alpha channel set to `opacity` (`0...1`), omitting
+    /// the alpha suffix when fully opaque (`#RRGGBB`), else `#RRGGBBAA`.
+    static func settingOpacity(_ opacity: Double, on hex: String) -> String? {
+        guard let ns = NSColor(hex: hex)?.usingColorSpace(.sRGB) else { return nil }
+        let clamped = min(max(opacity, 0), 1)
+        let r = Int((ns.redComponent * 255).rounded())
+        let g = Int((ns.greenComponent * 255).rounded())
+        let b = Int((ns.blueComponent * 255).rounded())
+        let a = Int((clamped * 255).rounded())
+        return a >= 255
+            ? String(format: "#%02X%02X%02X", r, g, b)
+            : String(format: "#%02X%02X%02X%02X", r, g, b, a)
+    }
+}
+
+/// SF Symbol for every workflow role and virtual folder, shared by the
+/// Quarantine screening bar (`ToolbarLayout`), the folder column
+/// (`FolderColumn`), and the message list in Everything (`layout.folder_icons`).
+enum FolderIcon {
+    /// SF Symbol for a workflow folder role (`inbox`, `todo`, `newsletter`…).
+    /// The six Quarantine targets keep the exact symbols of the screening bar.
+    static func symbol(forRole role: String?) -> String {
+        switch role {
+        case "inbox": "tray"
+        case "todo": "checklist"
+        case "waiting": "clock"
+        case "archive": "archivebox"
+        case "sent": "paperplane"
+        case "drafts": "square.and.pencil"
+        case "newsletter": "newspaper"
+        case "paperwork": "doc.text"
+        case "quarantine": "shield"
+        case "deleted": "trash"
+        case "junk": "xmark.bin"
+        case "banned": "hand.raised"
+        default: "folder"
+        }
+    }
+
+    /// SF Symbol for a virtual folder (`work`, `all_mail`, `everything`).
+    static func symbol(forVirtual virtual: AppModel.Virtual) -> String {
+        switch virtual {
+        case .work: "briefcase"
+        case .allMail: "tray.2"
+        case .everything: "tray.full"
+        }
+    }
+
+    /// SF Symbol for a row of the folder column (`role` or `virtual`).
+    static func symbol(role: String?, virtual: AppModel.Virtual?) -> String {
+        if let virtual { return symbol(forVirtual: virtual) }
+        return symbol(forRole: role)
     }
 }

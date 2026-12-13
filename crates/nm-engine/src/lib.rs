@@ -365,6 +365,16 @@ impl Engine {
         self.account_errors.get(&id).or_else(|| self.worker_errors.get(&id).map(|e| &e.why))
     }
 
+    /// Optional hex color configured for `config_key` in `accounts.toml`
+    /// (active or inactive). Used to enrich `list_folders` with account colors.
+    pub fn account_color(&self, config_key: &str) -> Option<String> {
+        self.config
+            .accounts
+            .get(config_key)
+            .and_then(|a| a.color.clone())
+            .or_else(|| self.config.inactive_accounts.get(config_key).and_then(|a| a.color.clone()))
+    }
+
     /// The `list_accounts` view of the rows of the database: their address
     /// and name come from the file (active or inactive), their error from the engine.
     pub fn account_views(&self, rows: Vec<AccountRow>) -> Vec<AccountView> {
@@ -414,6 +424,7 @@ impl Engine {
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    color: active.and_then(|a| a.color.clone()).or_else(|| inactive.and_then(|a| a.color.clone())),
                     key: row.config_key,
                     kind: row.kind,
                 }

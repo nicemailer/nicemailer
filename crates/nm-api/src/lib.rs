@@ -613,6 +613,8 @@ pub mod reason {
         IDENTITY_DUPLICATE = "identity_duplicate": "{address} is already an address of the account {account}";
         /// A signature beyond `config::SIGNATURE_MAX_CHARS`.
         SIGNATURE_TOO_LONG = "signature_too_long": "a signature holds {max} characters at most";
+        /// An account color that is not `#RRGGBB` or `#RRGGBBAA`.
+        ACCOUNT_COLOR_INVALID = "account_color_invalid": "{color} is not a valid hex color (#RRGGBB or #RRGGBBAA)";
 
         // --- Themes ---
 
@@ -2155,6 +2157,10 @@ pub struct FolderView {
     pub account_id: i64,
     /// Account name (`account.config_key`).
     pub account_name: String,
+    /// Optional color assigned to the account in `accounts.toml` (`#RRGGBB`
+    /// or `#RRGGBBAA`), used to distinguish accounts in the list and picker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_color: Option<String>,
     /// `"imap"`, or `"archive"` for an account created by an mbox import,
     /// which never has a server.
     pub account_kind: String,
@@ -4019,6 +4025,10 @@ pub struct AccountView {
     /// (`[[accounts.<key>.identities]]`), in the order of the file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub identities: Vec<IdentityView>,
+    /// Optional color assigned to the account in `accounts.toml` (`#RRGGBB`
+    /// or `#RRGGBBAA`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// An address of an account other than its main one (an alias, another
@@ -4432,6 +4442,14 @@ pub struct ThemeLayout {
     pub scrollers: String,
     /// `lines` or `space`.
     pub separators: String,
+    /// When to apply each account's color in the list: `off`, `unified` or `always`.
+    pub account_colors: String,
+    /// How to draw each account's color in the list: `bar`, `background` or `text`.
+    pub account_color_style: String,
+    /// Whether to show the account's name on rows in unified views.
+    pub show_account_name: bool,
+    /// Whether to replace folder names with icons in the folder column and in Everything.
+    pub folder_icons: bool,
 }
 
 /// `[reader]` of a theme (section 6.6).
@@ -5636,6 +5654,10 @@ pub struct UpdateAccountParams {
     /// account (`identity_invalid`, `identity_duplicate`).
     #[serde(default)]
     pub identities: Option<Vec<IdentityView>>,
+    /// Color of the account in `accounts.toml` (`#RRGGBB` or `#RRGGBBAA`):
+    /// `Some("")` removes `color`, `None` leaves it unchanged.
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 /// What `update_account` left in place.

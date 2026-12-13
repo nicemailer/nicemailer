@@ -431,13 +431,20 @@ private struct ConfigErrorBanner: View {
     }
 }
 
-/// One account of the list: a status indicator (active, error or inactive),
-/// its address and its key or state.
+/// One account of the list: optional vertical color bar when configured,
+/// status indicator (active, error or inactive), address and key or state.
 private struct AccountRow: View {
     let account: AccountInfo
 
     var body: some View {
         HStack(spacing: 8) {
+            if let hex = account.color, let ns = NSColor(hex: hex) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(Color(nsColor: ns))
+                    .overlay(RoundedRectangle(cornerRadius: 2, style: .continuous).strokeBorder(.secondary.opacity(0.25), lineWidth: 0.5))
+                    .frame(width: 4, height: 24)
+                    .uiTarget("prefs-account-color-\(account.key)")
+            }
             AccountStatusDot(account: account)
             VStack(alignment: .leading, spacing: 1) {
                 Text(account.email ?? account.key)
@@ -804,6 +811,7 @@ private struct AccountSettingsSection: View {
                             .uiTarget("prefs-state-inactive")
                     }
                 }
+                AccountColorField(color: $edit.color)
                 HStack(spacing: 10) {
                     Button(L("Save")) { Task { await edit.save() } }
                         .disabled(!edit.hasChanges || edit.busy != nil)
@@ -822,6 +830,14 @@ private struct AccountSettingsSection: View {
                 LabeledContent(L("Name shown in “From”"), value: account.displayName ?? "—")
                 LabeledContent(L("Account name in the accounts list"), value: account.key)
                 LabeledContent(L("State"), value: AccountRow.state(account) ?? L("Active"))
+                if let hex = account.color, let ns = NSColor(hex: hex) {
+                    LabeledContent(L("Color")) {
+                        HStack(spacing: 6) {
+                            AccountColorSwatch(color: Color(nsColor: ns))
+                            Text(hex).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
         } footer: {
             if account.isInConfig {
@@ -832,6 +848,189 @@ private struct AccountSettingsSection: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+}
+
+/// Swatch preview for an account color, drawing a subtle checkerboard behind
+/// translucent colors so opacity is legible at a glance.
+private struct AccountColorSwatch: View {
+    let color: Color?
+
+    var body: some View {
+        ZStack {
+            // Subtle light/dark neutral base so alpha transparency shows clearly.
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    Color.white.opacity(0.85)
+                    Color.gray.opacity(0.35)
+                }
+                VStack(spacing: 0) {
+                    Color.gray.opacity(0.35)
+                    Color.white.opacity(0.85)
+                }
+            }
+            if let color {
+                color
+            } else {
+                Color(nsColor: .controlBackgroundColor)
+                // Diagonal slash when no color is assigned.
+                Rectangle()
+                    .fill(Color.red.opacity(0.6))
+                    .frame(width: 24, height: 1.5)
+                    .rotationEffect(.degrees(-45))
+            }
+        }
+        .frame(width: 20, height: 20)
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(.secondary.opacity(0.45)))
+    }
+}
+
+/// Color picker row in Block 2 of Settings > Accounts: preset swatches,
+/// opacity slider, `#RRGGBB` / `#RRGGBBAA` hex field, macOS `NSColorPanel`
+/// with alpha, and a clear button. Opens inline in UI script mode so scripts
+/// can interact with it without bringing an AppKit panel on screen.
+private struct AccountColorField: View {
+    @Binding var color: String
+    @State private var open = false
+    @State private var hexDraft = ""
+
+    private var currentNSColor: NSColor? {
+        guard !color.isEmpty else { return nil }
+        return NSColor(hex: ThemeHex.normalized(color) ?? color)
+    }
+
+    private var opacity: Double {
+        color.isEmpty ? 1 : AccountColorDisplay.opacity(of: ThemeHex.normalized(color) ?? color)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            LabeledContent(L("Color")) {
+                HStack(spacing: 8) {
+                    Button {
+                        hexDraft = color
+                        open.toggle()
+                    } label: {
+                        HStack(spacing: 6) {
+                            AccountColorSwatch(color: currentNSColor.map { Color(nsColor: $0) })
+                            Text(color.isEmpty ? L("None") : color)
+                                .font(color.isEmpty ? .body : .body.monospaced())
+                                .foregroundStyle(color.isEmpty ? .secondary : .primary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .uiTarget("prefs-edit-color")
+                    .popover(isPresented: Binding(get: { open && !UIScript.isActive }, set: { open = $0 })) {
+                        popoverBody
+                    }
+                    if !color.isEmpty {
+                        Button(L("Clear")) {
+                            color = ""
+                            hexDraft = ""
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                        .uiTarget("prefs-edit-color-clear")
+                    }
+                }
+            }
+            if open && UIScript.isActive {
+                popoverBody
+                    .background(RoundedRectangle(cornerRadius: 8).fill(.background))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator))
+            }
+        }
+    }
+
+    private var popoverBody: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(22), spacing: 6), count: 10), alignment: .leading, spacing: 6) {
+                ForEach(Array(AccountColorDisplay.presets.enumerated()), id: \.offset) { index, hex in
+                    Button {
+                        // Keep the current opacity when switching presets.
+                        let next = AccountColorDisplay.settingOpacity(opacity, on: hex) ?? hex
+                        color = next
+                        hexDraft = next
+                    } label: {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(Color(nsColor: NSColor(hex: hex) ?? .black))
+                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.secondary.opacity(0.4)))
+                            .frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(.plain)
+                    .help(hex)
+                    .uiTarget("prefs-color-pick-\(index)")
+                }
+            }
+            // Opacity slider so transparency can be adjusted directly without
+            // needing the system color panel.
+            HStack(spacing: 8) {
+                Text(L("Opacity")).font(.caption).foregroundStyle(.secondary)
+                Slider(
+                    value: Binding(
+                        get: { opacity },
+                        set: { newOpacity in
+                            let base = color.isEmpty ? AccountColorDisplay.presets[0] : (ThemeHex.normalized(color) ?? color)
+                            if let updated = AccountColorDisplay.settingOpacity(newOpacity, on: base) {
+                                color = updated
+                                hexDraft = updated
+                            }
+                        }
+                    ),
+                    in: 0.1...1.0
+                )
+                .uiTarget("prefs-edit-color-opacity")
+                Text(verbatim: "\(Int((opacity * 100).rounded()))%")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, alignment: .trailing)
+            }
+            HStack(spacing: 8) {
+                TextField(L("#RRGGBB or #RRGGBBAA"), text: $hexDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.body.monospaced())
+                    .frame(width: 130)
+                    .onSubmit {
+                        let trimmed = hexDraft.trimmingCharacters(in: .whitespaces)
+                        if trimmed.isEmpty {
+                            color = ""
+                        } else if let normalized = ThemeHex.normalized(trimmed) {
+                            color = normalized
+                            hexDraft = normalized
+                        }
+                    }
+                    .onChange(of: hexDraft) { _, raw in
+                        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+                        if let normalized = ThemeHex.normalized(trimmed) {
+                            color = normalized
+                        }
+                    }
+                    .uiTarget("prefs-edit-color-hex")
+                Spacer()
+                Button(L("Other Colors…")) { openPanel() }
+                    .uiTarget("prefs-edit-color-panel")
+            }
+        }
+        .padding(12)
+        .frame(width: 300)
+        .onAppear { hexDraft = color }
+    }
+
+    private func openPanel() {
+        guard !UIScript.isActive else { return }
+        let panel = NSColorPanel.shared
+        panel.showsAlpha = true
+        panel.color = currentNSColor ?? NSColor(hex: AccountColorDisplay.presets[0]) ?? .systemBlue
+        ColorPanelTarget.shared.onChange = { c in
+            let hex = ThemeHex.of(c)
+            color = hex
+            hexDraft = hex
+        }
+        panel.setTarget(ColorPanelTarget.shared)
+        panel.setAction(#selector(ColorPanelTarget.changed(_:)))
+        panel.orderFront(nil)
+        open = false
     }
 }
 

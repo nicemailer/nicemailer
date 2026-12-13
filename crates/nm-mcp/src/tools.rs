@@ -2007,6 +2007,7 @@ mod tests {
             move_targets: vec![],
             account_id,
             account_name: format!("a{account_id}"),
+            account_color: None,
             account_kind: "imap".into(),
             first_sync_pending: false,
         }

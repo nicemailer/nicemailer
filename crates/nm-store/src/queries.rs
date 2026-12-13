@@ -201,6 +201,7 @@ impl Store {
                     move_targets: role.map(|r| r.move_targets()).unwrap_or_default(),
                     account_id: r.get(5)?,
                     account_name: r.get(6)?,
+                    account_color: None,
                     account_kind: r.get(7)?,
                     // Only the role folders of an IMAP account are
                     // synchronized: an archive (mbox import) and a folder

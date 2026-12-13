@@ -922,6 +922,20 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
             .collect()
     });
     let signature = p.signature.clone();
+    let color: Option<String> = match p.color.as_deref() {
+        None => None,
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Some(String::new())
+            } else {
+                match nm_engine::theme::hex_color(trimmed) {
+                    Some(c) => Some(c),
+                    None => return Err(refused(reason::ACCOUNT_COLOR_INVALID.with("color", trimmed))),
+                }
+            }
+        }
+    };
 
     // Validate the file edit before touching the database or Keychain so a
     // failure (for example activating an account with no commented IMAP
@@ -935,6 +949,7 @@ pub async fn update_account(core: &Arc<Core>, p: UpdateAccountParams, source: So
             active,
             signature: signature.as_deref(),
             identities: identities.as_deref(),
+            color: color.as_deref(),
         };
         let t = config_write::update_account_with(t, key, &e)?;
         match write_sync {

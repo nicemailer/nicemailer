@@ -207,6 +207,8 @@ final class InterfaceController {
         var detailStyle: DetailStyle = .count
         /// SF Symbol drawn before the label (pickers: link, file type).
         var icon: String? = nil
+        /// Optional hex color bar drawn before the label (account picker `@`).
+        var colorHex: String? = nil
         /// What ⌘-Return does, when it differs from Return (a file of `l`:
         /// save, then open).
         var commandAction: (@MainActor () -> Void)? = nil
@@ -2215,7 +2217,8 @@ final class InterfaceController {
             let current = model.scopeAccountId
             entries += accounts.map { a in
                 Entry(key: !unified && a.id == current ? "•" : " ", label: a.name,
-                      detail: a.unread > 0 ? "\(a.unread)" : nil) { [weak self] in
+                      detail: a.unread > 0 ? "\(a.unread)" : nil,
+                      colorHex: model.accountColor(id: a.id)) { [weak self] in
                     self?.goToAccount(a.id)
                 }
             }

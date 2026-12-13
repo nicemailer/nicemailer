@@ -205,6 +205,33 @@ pub fn set_display_name(text: &str, key: &str, display_name: Option<&str>) -> Re
     finish(doc)
 }
 
+/// Sets (`Some("#RRGGBB")` / `Some("#RRGGBBAA")`) or removes (`None`, or
+/// blank) `color` on `[accounts.<key>]`. Preserves inline comments when
+/// replacing an existing color.
+pub fn set_color(text: &str, key: &str, color: Option<&str>) -> Result<String, String> {
+    let mut doc = doc(text)?;
+    let accounts = accounts(&mut doc)?;
+    let account = accounts
+        .get_mut(key)
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| format!("{FILE} has no account {key}"))?;
+    let trimmed = color.map(str::trim).filter(|s| !s.is_empty());
+    match trimmed {
+        Some(raw) => {
+            let normalized = crate::theme::hex_color(raw).ok_or_else(|| format!("expected \"#RRGGBB\" or \"#RRGGBBAA\", got {raw:?}"))?;
+            let mut new = toml_edit::Value::from(normalized);
+            if let Some(old) = account.get("color").and_then(Item::as_value) {
+                *new.decor_mut() = old.decor().clone();
+            }
+            account.insert("color", Item::Value(new));
+        }
+        None => {
+            account.remove("color");
+        }
+    }
+    finish(doc)
+}
+
 /// Toggles an account between active and inactive in `accounts.toml` by
 /// commenting out (`active == false`) or uncommenting (`active == true`) its
 /// `[accounts.<key>.imap]` and `[accounts.<key>.smtp]` sections.
@@ -384,6 +411,8 @@ pub struct AccountEdit<'a> {
     pub signature: Option<&'a str>,
     /// The whole list of identities, in order; `Some(&[])` removes them.
     pub identities: Option<&'a [IdentityEdit]>,
+    /// Optional hex color (`#RRGGBB` or `#RRGGBBAA`); `Some("")` removes it.
+    pub color: Option<&'a str>,
 }
 
 /// [`update_account`] with the addresses too: the signature of the main
@@ -401,6 +430,9 @@ pub fn update_account_with(text: &str, key: &str, e: &AccountEdit) -> Result<Str
     }
     if let Some(name) = display_name {
         current = set_display_name(&current, &cur_key, Some(name))?;
+    }
+    if let Some(color) = e.color {
+        current = set_color(&current, &cur_key, Some(color))?;
     }
     if let Some(to) = new_key
         && to != cur_key
@@ -1920,5 +1952,27 @@ port = 993\nsecurity = \"tls\"\n";
         assert_eq!(a.signature.as_deref(), Some("Me"));
         assert_eq!(a.identities[0].signature.as_deref(), Some("Sales"));
         assert!(out.contains("[[accounts.main.identities]]"), "{out}");
+    }
+
+    #[test]
+    fn account_color_is_set_normalized_validated_and_removed() {
+        let with_hex = set_color(TEXT, "perso", Some("#3b82f680")).unwrap();
+        let parsed = config::parse("", &with_hex).unwrap().config;
+        assert_eq!(parsed.accounts["perso"].color.as_deref(), Some("#3B82F680"), "{with_hex}");
+        assert!(with_hex.contains("color = \"#3B82F680\""), "{with_hex}");
+
+        // Invalid color is refused without mutating.
+        assert!(set_color(TEXT, "perso", Some("blue")).is_err());
+        assert!(set_color(TEXT, "perso", Some("#123")).is_err());
+
+        // Blank string removes `color`, returning the file to its original state.
+        let cleared = set_color(&with_hex, "perso", Some("   ")).unwrap();
+        assert_eq!(cleared, TEXT);
+
+        // Combined with rename in `update_account_with`.
+        let e = AccountEdit { new_key: Some("home"), color: Some("#10b981"), ..AccountEdit::default() };
+        let renamed = update_account_with(TEXT, "perso", &e).unwrap();
+        let parsed = config::parse("", &renamed).unwrap().config;
+        assert_eq!(parsed.accounts["home"].color.as_deref(), Some("#10B981"));
     }
 }

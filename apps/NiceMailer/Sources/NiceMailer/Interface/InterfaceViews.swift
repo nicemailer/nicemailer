@@ -1060,17 +1060,10 @@ enum ToolbarLayout {
         return Split(left: left, right: right, help: help)
     }
 
-    /// SF Symbol for a Quarantine move target button in the Regular toolbar.
+    /// SF Symbol for a Quarantine move target button in the Regular toolbar,
+    /// shared with the folder column and list (`FolderIcon`).
     static func targetIcon(for role: String) -> String {
-        switch role {
-        case "inbox": "tray"
-        case "newsletter": "newspaper"
-        case "paperwork": "doc.text"
-        case "junk": "xmark.bin"
-        case "banned": "hand.raised"
-        case "deleted": "trash"
-        default: "folder"
-        }
+        FolderIcon.symbol(forRole: role)
     }
 
     /// All standard titles reachable from the `;` menu (workflow folders,
@@ -1840,15 +1833,28 @@ private struct FolderColumn: View {
                                 .foregroundStyle(onSelection ? Palette.selectionText : Palette.muted)
                                 .fixedSize()
                         }
-                        Group {
-                            if f.virtual != nil {
-                                VirtualFolderLabel(name: f.name, color: onSelection ? Palette.selectionText : Palette.accentText)
-                            } else {
-                                Text(f.name).foregroundStyle(onSelection ? Palette.selectionText : Palette.text)
+                        if Look.folderIcons {
+                            Image(systemName: FolderIcon.symbol(role: f.role, virtual: f.virtual))
+                                .font(.system(size: scaled(12), weight: .medium))
+                                .foregroundStyle(onSelection ? Palette.selectionText : (f.virtual != nil ? Palette.accentText : Palette.muted))
+                                .frame(width: scaled(16), alignment: .center)
+                                .accessibilityHidden(true)
+                                .uiTarget("folder-icon-\(id)")
+                            Text(f.name)
+                                .foregroundStyle(onSelection ? Palette.selectionText : (f.virtual != nil ? Palette.accentText : Palette.text))
+                                .lineLimit(1)
+                                .uiTarget("folder-name-\(id)")
+                        } else {
+                            Group {
+                                if f.virtual != nil {
+                                    VirtualFolderLabel(name: f.name, color: onSelection ? Palette.selectionText : Palette.accentText)
+                                } else {
+                                    Text(f.name).foregroundStyle(onSelection ? Palette.selectionText : Palette.text)
+                                }
                             }
+                            .lineLimit(1)
+                            .uiTarget("folder-name-\(id)")
                         }
-                        .lineLimit(1)
-                        .uiTarget("folder-name-\(id)")
                         Spacer(minLength: scaled(8))
                         if f.unread > 0 {
                             // As in the menu `;`: a pill beside a key on
@@ -1989,6 +1995,13 @@ private struct ThreadRows: View {
         let showsKind = model.listShowsSenderKind
         let stacked = controller.listLayout == .stacked
         let rowHeight = ListLayout.rowHeight(controller.listLayout)
+        let isUnified = model.isUnifiedList
+        let accountColors = model.folderAccountColors
+        let accountNames = model.folderAccountNames
+        let colorMode = Look.accountColorMode
+        let colorStyle = Look.accountColorStyle
+        let showAccountName = Look.showAccountName && isUnified
+        let folderIcons = Look.folderIcons
         // The column widths depend on the list width only, never on a row's
         // content: every row gets the same layout and the columns line up.
         GeometryReader { geo in
@@ -2001,18 +2014,24 @@ private struct ThreadRows: View {
                         // (`layout.zebra`); the id stays the thread's.
                         ForEach(Array(model.threads.enumerated()), id: \.element.id) { index, t in
                             // One line in columns, or three (`ListLayout`, `v` `l`).
+                            let rowColor = AccountColorDisplay.resolvedColor(hex: accountColors[t.folderId], mode: colorMode, isUnified: isUnified)
+                            let rowAccount = showAccountName ? accountNames[t.folderId] : nil
                             Group {
                                 if stacked {
                                     StackedThreadRow(
                                         thread: t, cursor: t.id == cursor, marked: marked.contains(t.id), layout: layout,
                                         index: index,
                                         folder: folderLabels.map { $0[t.folderId] ?? .init(folder: "", account: nil) },
-                                        showsKind: showsKind, suggestion: model.aiSuggestions[t.id], names: model.folderNames)
+                                        showsKind: showsKind, suggestion: model.aiSuggestions[t.id], names: model.folderNames,
+                                        accountName: rowAccount, accountColor: rowColor, accountColorStyle: colorStyle,
+                                        folderIcons: folderIcons)
                                 } else {
                                     ThreadRow(
                                         thread: t, cursor: t.id == cursor, marked: marked.contains(t.id), layout: layout, index: index,
                                         folder: folderLabels.map { $0[t.folderId] ?? .init(folder: "", account: nil) },
-                                        showsKind: showsKind, suggestion: model.aiSuggestions[t.id], names: model.folderNames)
+                                        showsKind: showsKind, suggestion: model.aiSuggestions[t.id], names: model.folderNames,
+                                        accountName: rowAccount, accountColor: rowColor, accountColorStyle: colorStyle,
+                                        folderIcons: folderIcons)
                                 }
                             }
                                 .contentShape(Rectangle())
@@ -2106,9 +2125,16 @@ struct RowLayout: Equatable {
     /// Width of the list, to know what room the subject has.
     let width: CGFloat
 
+    /// Account column in unified views outside Everything: 8 characters.
+    var account: CGFloat { 8 * char }
+
     /// Folder column of "Everything": 10 characters, the longest folder
-    /// names ("Newsletter", "Quarantine"); 18 with the account.
-    func folder(withAccount: Bool) -> CGFloat { (withAccount ? 18 : 10) * char }
+    /// names ("Newsletter", "Quarantine"); 18 with the account. Shrinks when
+    /// `icons` replaces the folder name with its SF Symbol.
+    func folder(withAccount: Bool, icons: Bool = false) -> CGFloat {
+        if icons { return withAccount ? icon + char + account : icon }
+        return (withAccount ? 18 : 10) * char
+    }
 
     /// Paperclip and flag: one icon each, a character and a half.
     var icon: CGFloat { (char * 1.5).rounded(.up) }
@@ -2248,13 +2274,30 @@ private struct ThreadRow: View {
     var suggestion: AISuggestion? = nil
     /// The names of the folders, for the suggestion (`FolderNames`).
     var names: FolderNames = .english
+    /// Account name shown on unified rows when `layout.show_account_name` is on.
+    var accountName: String? = nil
+    /// Resolved account color for this row when `layout.account_colors` applies.
+    var accountColor: Color? = nil
+    /// How `accountColor` is drawn (`bar`, `background`, `text`).
+    var accountColorStyle: AccountColorStyle = .bar
+    /// Replace the folder name in Everything with its SF Symbol icon.
+    var folderIcons: Bool = false
 
     var body: some View {
         // The row under the cursor on a fill of the accent (regular): every
         // text and icon in the selection's text color (`Look.ink`).
         let on = cursor
+        let rowTextColor = (accountColorStyle == .text ? accountColor : nil) ?? Palette.text
         HStack(spacing: layout.char) {
-            (marked ? Palette.markedBar : Color.clear).frame(width: 2)
+            HStack(spacing: marked && accountColorStyle == .bar && accountColor != nil ? 1 : 0) {
+                (marked ? Palette.markedBar : Color.clear).frame(width: 2)
+                if accountColorStyle == .bar, let accountColor {
+                    RoundedRectangle(cornerRadius: Look.theme.layout.rowRadius > 0 ? 1.5 : 0, style: .continuous)
+                        .fill(accountColor)
+                        .frame(width: 3)
+                        .padding(.vertical, scaled(2))
+                }
+            }
             Text(thread.unreadCount > 0 ? RowLayout.unreadDot : " ").foregroundStyle(Look.ink(Palette.unread, selected: on)).frame(width: layout.dot)
             Text(Format.geekListDate(thread.dateLastReceived)).foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
                 .frame(width: layout.date, alignment: .leading)
@@ -2287,7 +2330,7 @@ private struct ThreadRow: View {
                 }
                 Text(SenderColumn.text(thread))
                     .fontWeight(ListLayout.senderIsBold(.columns, unread: thread.unreadCount > 0) ? .bold : .regular)
-                    .foregroundStyle(Look.ink(Palette.text, selected: on))
+                    .foregroundStyle(Look.ink(rowTextColor, selected: on))
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
@@ -2308,7 +2351,7 @@ private struct ThreadRow: View {
             // The subject takes the remaining width; tags follow it and are
             // cut first.
             HStack(spacing: layout.char) {
-                ThreadSubjectText(thread: thread, on: on).layoutPriority(1)
+                ThreadSubjectText(thread: thread, on: on, textColor: rowTextColor).layoutPriority(1)
                 // The alias the latest mail used ("via billing", `ui.md`,
                 // "Alias"), muted like the other details of the row: cut
                 // with the tags, before the subject. The whole address in
@@ -2325,12 +2368,36 @@ private struct ThreadRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             // Muted, fixed width. The account follows only when the
-            // subject keeps enough room (`RowLayout.showsAccount`); the
-            // reader always shows it.
+            // subject keeps enough room (`RowLayout.showsAccount`) and
+            // `layout.show_account_name` is on; the reader always shows it.
             if let folder {
-                let withAccount = folder.account != nil && layout.showsAccount
-                Text(withAccount ? folder.text : folder.folder).foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                    .frame(width: layout.folder(withAccount: withAccount), alignment: .leading)
+                let withAccount = accountName != nil && layout.showsAccount
+                if folderIcons {
+                    HStack(spacing: layout.char) {
+                        Image(systemName: FolderIcon.symbol(forRole: folder.role))
+                            .font(.system(size: scaled(11), weight: .medium))
+                            .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
+                            .frame(width: layout.icon)
+                            .help(folder.folder)
+                            .accessibilityLabel(folder.folder)
+                        if withAccount, let accountName {
+                            Text(accountName)
+                                .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
+                                .frame(width: layout.account, alignment: .leading)
+                                .uiTarget("row-account-\(thread.id)")
+                        }
+                    }
+                    .frame(width: layout.folder(withAccount: withAccount, icons: true), alignment: .leading)
+                } else {
+                    let label = withAccount ? (accountName.map { "\(folder.folder) · \($0)" } ?? folder.folder) : folder.folder
+                    Text(label).foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
+                        .frame(width: layout.folder(withAccount: withAccount), alignment: .leading)
+                }
+            } else if let accountName, layout.showsAccount {
+                Text(accountName)
+                    .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
+                    .frame(width: layout.account, alignment: .leading)
+                    .uiTarget("row-account-\(thread.id)")
             }
             // The AI's suggestion, before the count: the target's name in
             // the accent colour, after an arrow, as the move it proposes.
@@ -2362,7 +2429,7 @@ private struct ThreadRow: View {
         // Inside the fill of the selected row (`RowLayout.trailingPadding`).
         .padding(.trailing, RowLayout.trailingPadding)
         .frame(height: Look.rowHeight)
-        .rowFill(cursor ? Palette.cursor : marked ? Palette.marked : nil, index: index)
+        .rowFill(cursor ? Palette.cursor : marked ? Palette.marked : (accountColorStyle == .background ? accountColor : nil), index: index)
     }
 }
 
@@ -4231,6 +4298,12 @@ struct PickerPopup: View {
                                 if let icon = e.icon {
                                     Image(systemName: icon).foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
                                         .frame(width: scaled(16))
+                                }
+                                if let hex = e.colorHex, let ns = NSColor(hex: hex) {
+                                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                        .fill(Color(nsColor: ns))
+                                        .overlay(RoundedRectangle(cornerRadius: 2, style: .continuous).strokeBorder(on && Look.strongSelection ? Color.white.opacity(0.45) : Palette.separator, lineWidth: 0.5))
+                                        .frame(width: 4, height: scaled(14))
                                 }
                                 if halves {
                                     // Links: what the mail calls the link on the

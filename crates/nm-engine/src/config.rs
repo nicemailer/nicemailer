@@ -1182,6 +1182,9 @@ pub struct AccountConfig {
     /// written under `-- ` in a new draft (`configuration.md`, section 6,
     /// "Signatures"). None: no signature.
     pub signature: Option<String>,
+    /// Optional hex color (`#RRGGBB` or `#RRGGBBAA`) distinguishing this
+    /// account in Settings, the account picker and the message list.
+    pub color: Option<String>,
     /// General `[sync]` settings, overridden by `[accounts.<key>.sync]`.
     pub sync: SyncSettings,
     /// General `[import]` settings, overridden by `[accounts.<key>.import]`.
@@ -1204,6 +1207,9 @@ pub struct InactiveAccountConfig {
     /// The signature of the main address, kept while the account is off so
     /// that Settings can still show and edit it.
     pub signature: Option<String>,
+    /// Optional hex color (`#RRGGBB` or `#RRGGBBAA`), kept while the account
+    /// is inactive so Settings can still display and edit it.
+    pub color: Option<String>,
 }
 
 enum ParsedAccount {
@@ -2273,6 +2279,7 @@ impl<'t> Reader<'t> {
         };
         let identities = self.identities(&mut s)?;
         let signature = self.signature(&mut s)?;
+        let color = self.account_color(&mut s)?;
         let save_sent = match self.choice(&mut s, "save_sent", &["auto", "always", "never"])? {
             Some("always") => SaveSent::Always,
             Some("never") => SaveSent::Never,
@@ -2301,6 +2308,7 @@ impl<'t> Reader<'t> {
                 save_sent,
                 identities,
                 signature,
+                color,
                 sync,
                 import,
             })),
@@ -2313,6 +2321,7 @@ impl<'t> Reader<'t> {
                 read_only,
                 identities,
                 signature,
+                color,
             })),
         }
     }
@@ -2359,6 +2368,20 @@ impl<'t> Reader<'t> {
         }
         self.finish(s);
         Ok(ServerConfig { host, port, security, username, ca_file })
+    }
+
+    /// `color` of an account: optional `#RRGGBB` or `#RRGGBBAA` hex color
+    /// (normalized to uppercase, same format as themes).
+    fn account_color(&mut self, s: &mut Section) -> R<Option<String>> {
+        let item = s.table.get("color");
+        let Some(raw) = self.string(s, "color")? else { return Ok(None) };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        crate::theme::hex_color(trimmed)
+            .map(Some)
+            .ok_or_else(|| self.problem(item, s.key("color"), "expected \"#RRGGBB\" or \"#RRGGBBAA\""))
     }
 
     /// `signature` of an account or an identity: a string, cleaned
@@ -2591,7 +2614,7 @@ pub fn config_template() -> String {
 /// commented out. A test checks that the example, uncommented, is valid.
 pub fn accounts_template() -> String {
     format!(
-        r#"# NiceMailer accounts (docs/accounts.md). The general settings are in
+        r##"# NiceMailer accounts (docs/accounts.md). The general settings are in
 # {CONFIG_FILE}, next to this file.
 #
 # An account is best added from the app, or with `nicemailer account add`,
@@ -2612,6 +2635,9 @@ version = {FORMAT_VERSION}
 # # below.
 # email = "me@example.com"
 # display_name = "My Name"
+# # Optional color distinguishing this account in Settings, the account
+# # picker and the message list (#RRGGBB or #RRGGBBAA with opacity).
+# color = "#2B7DE9"
 # # Written under "-- " in each new mail, reply and forward sent from the
 # # main address, above the quoted mail; plain text, several lines
 # # between triple quotes. Each identity has its own, below.
@@ -2671,7 +2697,7 @@ version = {FORMAT_VERSION}
 # # only.
 # [accounts.perso.sync]
 # poll_interval_secs = 600
-"#
+"##
     )
 }
 

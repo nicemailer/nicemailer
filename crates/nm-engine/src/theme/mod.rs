@@ -325,7 +325,9 @@ fn read_color(item: &Item) -> Result<Color, String> {
 }
 
 /// `#rrggbb` or `#rrggbbaa`, in capitals; `None` for anything else.
-fn hex_color(s: &str) -> Option<String> {
+/// Validates a `#RRGGBB` or `#RRGGBBAA` hex color and returns it uppercased.
+/// Shared by theme parsing and `accounts.toml` account colors.
+pub fn hex_color(s: &str) -> Option<String> {
     let digits = s.strip_prefix('#')?;
     if (digits.len() == 6 || digits.len() == 8) && digits.bytes().all(|b| b.is_ascii_hexdigit()) {
         Some(format!("#{}", digits.to_ascii_uppercase()))
@@ -668,6 +670,10 @@ pub fn view(resolved: &Resolved, dir: &Path, error: Option<&Problem>, warnings: 
             reader_title_padding: int(v, "layout.reader_title_padding") as u32,
             scrollers: text(v, "layout.scrollers"),
             separators: text(v, "layout.separators"),
+            account_colors: text(v, "layout.account_colors"),
+            account_color_style: text(v, "layout.account_color_style"),
+            show_account_name: boolean(v, "layout.show_account_name"),
+            folder_icons: boolean(v, "layout.folder_icons"),
         },
         motion: nm_api::ThemeMotion {
             sidebar_ms: int(v, "motion.sidebar_ms") as u32,

@@ -16,6 +16,8 @@ How to write it:
 
 ### Added
 
+- **Accounts:** Assign an optional color (with opacity) to each account in Settings > Accounts (`color = "#RRGGBB"` or `"#RRGGBBAA"` in `accounts.toml`, or `nicemailer account set --color`). Configured colors appear in the Settings account list, the `@` account picker, and the message list.
+- **Themes:** Configure how account colors appear in the message list (`layout.account_colors`: off, unified views, or always; `layout.account_color_style`: left bar, background, or text), independently show or hide the account name on unified rows (`layout.show_account_name`), and show folder icons in the folder column (beside folder names) and in Everything (in place of folder names) (`layout.folder_icons`).
 - **Accounts:** For Infomaniak accounts (including custom domains hosted there), Settings now says an app password is needed and links to the guide, as for Gmail, iCloud and Fastmail.
 
 ## 0.4.1 — 2026-12-11
