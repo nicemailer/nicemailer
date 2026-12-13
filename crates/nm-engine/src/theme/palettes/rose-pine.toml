@@ -1,0 +1,23 @@
+# Built-in palette: Rosé Pine
+version = 1
+name = "Rosé Pine"
+
+[colors]
+background = { light = "#FAF4ED", dark = "#191724" }
+sidebar = { light = "#F2E9E1", dark = "#1F1D2E" }
+list = { light = "#FAF4ED", dark = "#191724" }
+bar = { light = "#F2E9E1", dark = "#1F1D2E" }
+text = { light = "#575279", dark = "#E0DEF4" }
+muted = { light = "#6E6A86", dark = "#9A96B5" }
+accent = { light = "#286983", dark = "#9CCFD8" }
+accent_text = { light = "#286983", dark = "#9CCFD8" }
+selection = { light = "#EAE0D5", dark = "#26233A" }
+selection_text = { light = "#575279", dark = "#E0DEF4" }
+marked = { light = "#F2E1E8", dark = "#352236" }
+marked_bar = { light = "#907AA9", dark = "#C4A7E7" }
+separator = { light = "#DFDAD9", dark = "#26233A" }
+popup = { light = "#FFFAF3", dark = "#1F1D2E" }
+unread = { light = "#EA9D34", dark = "#F6C177" }
+flag = { light = "#D7827E", dark = "#EBBCBA" }
+error = { light = "#B4637A", dark = "#EB6F92" }
+virtual_folder = { light = "#286983", dark = "#9CCFD8" }

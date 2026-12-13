@@ -1,0 +1,23 @@
+# Built-in palette: Nord
+version = 1
+name = "Nord"
+
+[colors]
+background = { light = "#ECEFF4", dark = "#2E3440" }
+sidebar = { light = "#E5E9F0", dark = "#272C36" }
+list = { light = "#ECEFF4", dark = "#2E3440" }
+bar = { light = "#E5E9F0", dark = "#272C36" }
+text = { light = "#2E3440", dark = "#ECEFF4" }
+muted = { light = "#4C566A", dark = "#B8C2D1" }
+accent = { light = "#5E81AC", dark = "#88C0D0" }
+accent_text = { light = "#3B5E8C", dark = "#88C0D0" }
+selection = { light = "#D8DEE9", dark = "#3B4252" }
+selection_text = { light = "#2E3440", dark = "#ECEFF4" }
+marked = { light = "#E8DEEB", dark = "#43384C" }
+marked_bar = { light = "#935E8D", dark = "#B48EAD" }
+separator = { light = "#D8DEE9", dark = "#3B4252" }
+popup = { light = "#F4F6F9", dark = "#3B4252" }
+unread = { light = "#C0862E", dark = "#EBCB8B" }
+flag = { light = "#B85D3B", dark = "#D08770" }
+error = { light = "#BF616A", dark = "#E07A82" }
+virtual_folder = { light = "#3B5E8C", dark = "#88C0D0" }

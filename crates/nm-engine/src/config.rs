@@ -254,6 +254,11 @@ pub struct UiSettings {
     /// names no theme is a warning of the theme, not an error of this
     /// file, which would turn off the accounts.
     pub theme: String,
+    /// Optional color palette override applied on top of a built-in theme
+    /// (chosen via the Show menu `v` `p` or `nicemailer palette set`).
+    /// `None` lets the active theme define its own colors and palette.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub palette: Option<crate::theme::palette::PaletteRef>,
     /// The app presses the green button of the confirmation macOS shows
     /// before it calls a number (`docs/geek-ui.md`, "Calling a number").
     /// Off by default: it needs the Accessibility permission, which lets
@@ -308,6 +313,7 @@ impl Default for UiSettings {
             view_threshold_ms: 2_000,
             title_bar: None,
             theme: crate::theme::catalog::DEFAULT_THEME.to_string(),
+            palette: None,
             auto_confirm_calls: false,
             text_size: 16,
             status_bar_text_size: 18,
@@ -1958,6 +1964,15 @@ impl<'t> Reader<'t> {
                             ));
                         }
                     },
+                    palette: match t.get("palette") {
+                        None => None,
+                        Some(item) => match crate::theme::palette::parse_ref(item) {
+                            Ok(pref) => Some(pref),
+                            Err(msg) => {
+                                return Err(self.problem(Some(item), t.key("palette"), msg));
+                            }
+                        },
+                    },
                     auto_confirm_calls: self.bool(&mut t, "auto_confirm_calls", d.ui.auto_confirm_calls)?,
                     text_size: self.int(&mut t, "text_size", d.ui.text_size, TEXT_SIZE_RANGE)?,
                     status_bar_text_size: self.int(&mut t, "status_bar_text_size", d.ui.status_bar_text_size, TEXT_SIZE_RANGE)?,
@@ -2778,6 +2793,10 @@ view_threshold_ms = {view_threshold_ms}
 # which also holds the four built-in themes, to modify (docs/themes.md).
 # Applied at once.
 theme = "{theme}"
+# Optional color palette override when using a built-in theme: a palette name
+# or separate light and dark palettes (docs/themes.md). Built-in palettes and
+# custom files dropped in palettes/ are available.
+# palette = "catppuccin"
 # Confirm the calls of the app for you: when it calls a number (Return on a
 # number of the links, a tel: link), the app presses the green button of
 # the notification macOS shows first. Needs the Accessibility permission

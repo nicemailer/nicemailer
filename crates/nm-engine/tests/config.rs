@@ -443,8 +443,9 @@ fn the_created_config_lists_every_setting_commented_out() {
     // else is its default.
     let c = &parsed.config;
     assert!(c.unsubscribe.in_banned && c.ui.auto_confirm_calls && c.ai.enabled);
+    assert!(c.ui.palette.is_some(), "uncommenting the palette example sets ui.palette");
     let defaults = Config::default();
-    let ui = config::UiSettings { auto_confirm_calls: false, ..c.ui.clone() };
+    let ui = config::UiSettings { auto_confirm_calls: false, palette: None, ..c.ui.clone() };
     // The AI's examples (Ollama's models, a compatible server) are valid
     // but not defaults: the default is to leave them out.
     let mut ai = config::AiSettings { enabled: false, ..c.ai.clone() };

@@ -1,0 +1,23 @@
+# Built-in palette: macOS
+version = 1
+name = "macOS"
+
+[colors]
+background = "system.text_background"
+sidebar = "system.window_background"
+list = "system.text_background"
+bar = "system.window_background"
+text = "system.label"
+muted = "system.secondary_label"
+accent = "system.accent"
+accent_text = "system.accent"
+selection = "system.selected_content_background"
+selection_text = "#FFFFFF"
+marked = { light = "#F3E3EE", dark = "#3A2E45" }
+marked_bar = { light = "#C2408F", dark = "#E08AC0" }
+separator = "system.separator"
+popup = "system.control_background"
+unread = "system.accent"
+flag = "system.orange"
+error = "system.red"
+virtual_folder = "system.accent"

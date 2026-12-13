@@ -641,12 +641,17 @@ enum ThemeColorValue: Equatable {
     }
 
     /// The hexadecimal value in one appearance: a color of macOS resolved
-    /// in it, as macOS draws it now (accent, increased contrast).
+    /// in it, as macOS draws it now (accent, increased contrast). Also
+    /// resolves `"system.<name>"` halves inside a `.pair` (mixed palettes).
     func hex(dark: Bool) -> String {
         switch self {
-        case .same(let h): ThemeHex.normalized(h) ?? h
-        case .pair(let l, let d): ThemeHex.normalized(dark ? d : l) ?? (dark ? d : l)
-        case .system(let n): ThemeHex.normalized(ThemeColor.system(n).hex(dark: dark)) ?? "#000000"
+        case .same(let h):
+            return ThemeHex.normalized(ThemeColor.hexOfSpec(h, dark: dark)) ?? h
+        case .pair(let l, let d):
+            let raw = dark ? d : l
+            return ThemeHex.normalized(ThemeColor.hexOfSpec(raw, dark: dark)) ?? raw
+        case .system(let n):
+            return ThemeHex.normalized(ThemeColor.system(n).hex(dark: dark)) ?? "#000000"
         }
     }
 

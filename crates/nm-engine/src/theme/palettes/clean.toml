@@ -1,0 +1,23 @@
+# Built-in palette: Clean
+version = 1
+name = "Clean"
+
+[colors]
+background = { light = "#FFFFFF", dark = "#1B1D1F" }
+sidebar = { light = "#F6F6F3", dark = "#1E2022" }
+list = { light = "#FFFFFF", dark = "#18191B" }
+bar = { light = "#FFFFFF", dark = "#18191B" }
+text = { light = "#1C1E1B", dark = "#E6E7E3" }
+muted = { light = "#676C65", dark = "#92978F" }
+accent = "#8AA581"
+accent_text = { light = "#4E6A46", dark = "#9DBB93" }
+selection = { light = "#EEF2EC", dark = "#272D26" }
+selection_text = { light = "#1C1E1B", dark = "#E6E7E3" }
+marked = { light = "#F3E3EE", dark = "#3A2E45" }
+marked_bar = { light = "#C2408F", dark = "#E08AC0" }
+separator = { light = "#ECECE8", dark = "#2A2C2F" }
+popup = { light = "#FFFFFF", dark = "#222427" }
+unread = { light = "#B07D16", dark = "#E6C07B" }
+flag = { light = "#D9661C", dark = "#F0883E" }
+error = { light = "#C0392B", dark = "#E06C75" }
+virtual_folder = { light = "#4E6A46", dark = "#9DBB93" }

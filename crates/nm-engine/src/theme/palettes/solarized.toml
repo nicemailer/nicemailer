@@ -1,0 +1,23 @@
+# Built-in palette: Solarized
+version = 1
+name = "Solarized"
+
+[colors]
+background = { light = "#FDF6E3", dark = "#002B36" }
+sidebar = { light = "#EEE8D5", dark = "#073642" }
+list = { light = "#FDF6E3", dark = "#002B36" }
+bar = { light = "#EEE8D5", dark = "#073642" }
+text = { light = "#3B4C52", dark = "#B5C2C2" }
+muted = { light = "#586E75", dark = "#839496" }
+accent = "#268BD2"
+accent_text = { light = "#1B6CA8", dark = "#4CA6E8" }
+selection = { light = "#EEE8D5", dark = "#073642" }
+selection_text = { light = "#3B4C52", dark = "#D0DBDB" }
+marked = { light = "#F4E2EA", dark = "#2A2438" }
+marked_bar = { light = "#D33682", dark = "#E368A4" }
+separator = { light = "#DDD6C1", dark = "#094452" }
+popup = { light = "#FDF6E3", dark = "#073642" }
+unread = { light = "#B58900", dark = "#D4A517" }
+flag = { light = "#CB4B16", dark = "#E06D3B" }
+error = { light = "#DC322F", dark = "#E65B58" }
+virtual_folder = { light = "#1B6CA8", dark = "#4CA6E8" }

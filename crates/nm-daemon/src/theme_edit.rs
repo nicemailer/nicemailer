@@ -25,6 +25,7 @@ use crate::{Core, RpcError, reload_config};
 fn rpc_error(e: EditError) -> RpcError {
     match e {
         EditError::Unknown(t) => RpcError::new(error_code::NOT_FOUND, reason::THEME_UNKNOWN.with("theme", t)),
+        EditError::PaletteUnknown(p) => RpcError::new(error_code::NOT_FOUND, reason::PALETTE_UNKNOWN.with("palette", p)),
         EditError::BuiltinReadonly(t) => RpcError::new(error_code::INVALID_PARAMS, reason::THEME_BUILTIN_READONLY.with("theme", t)),
         EditError::NameTaken(n) => RpcError::new(error_code::INVALID_PARAMS, reason::THEME_NAME_TAKEN.with("name", n)),
         EditError::NameInvalid(n) => RpcError::new(error_code::INVALID_PARAMS, reason::THEME_NAME_INVALID.with("name", n)),
@@ -110,6 +111,84 @@ pub(crate) async fn unset(core: &Arc<Core>, p: nm_api::ThemeUnsetParams) -> Resu
     let name = p.name.clone();
     with_set(core, move |set, _| set.unset(&p.name, &p.keys).map(|e| ((), e))).await?;
     view_of(core, &name)
+}
+
+/// Converts optional `(light, dark)` palette names from RPC params into an
+/// `Option<PaletteRef>`: both `None` clears the palette, one `Some` applies
+/// that palette to both appearances, and both `Some` sets light and dark
+/// independently.
+fn palette_ref_from_params(light: Option<String>, dark: Option<String>) -> Option<nm_engine::theme::palette::PaletteRef> {
+    match (light, dark) {
+        (None, None) => None,
+        (Some(l), Some(d)) => Some(nm_engine::theme::palette::PaletteRef { light: l, dark: d }),
+        (Some(l), None) => Some(nm_engine::theme::palette::PaletteRef { light: l.clone(), dark: l }),
+        (None, Some(d)) => Some(nm_engine::theme::palette::PaletteRef { light: d.clone(), dark: d }),
+    }
+}
+
+/// `theme_set_palette`: assigns (or clears) a palette on a user theme and
+/// resets any manual `[colors]` overrides on that theme. Answers the theme as
+/// it now is.
+pub(crate) async fn set_palette(core: &Arc<Core>, p: nm_api::ThemeSetPaletteParams) -> Result<nm_api::ThemeView, RpcError> {
+    let name = p.name.clone();
+    let pref = palette_ref_from_params(p.light, p.dark);
+    with_set(core, move |set, _| set.set_palette(&p.name, pref).map(|e| ((), e))).await?;
+    view_of(core, &name)
+}
+
+/// `config_set_palette`: applies a color palette to the active theme from the
+/// Show menu (`v` `p`) or CLI (`nicemailer palette set`).
+///
+/// - When the active theme is a **user theme**, writes `palette` directly in
+///   its file (resetting its manual `[colors]` overrides) and clears any
+///   leftover `ui.palette` override in `config.toml`.
+/// - When the active theme is **built in** (read-only), stores the choice in
+///   `ui.palette` of `config.toml` (or removes `ui.palette` when both `light`
+///   and `dark` are omitted).
+pub(crate) async fn config_set_palette(core: &Arc<Core>, p: nm_api::ConfigSetPaletteParams) -> Result<nm_api::ThemeView, RpcError> {
+    let pref = palette_ref_from_params(p.light, p.dark);
+    let (selected, has_ui_palette) = {
+        let themes = core.themes.lock().unwrap();
+        if let Some(ref pr) = pref {
+            if !themes.palettes().is_valid(&pr.light) {
+                return Err(rpc_error(EditError::PaletteUnknown(pr.light.clone())));
+            }
+            if !themes.palettes().is_valid(&pr.dark) {
+                return Err(rpc_error(EditError::PaletteUnknown(pr.dark.clone())));
+            }
+        }
+        (themes.selected().to_string(), themes.ui_palette().is_some())
+    };
+
+    if !nm_engine::theme::is_builtin(&selected) {
+        let theme_name = selected.clone();
+        with_set(core, move |set, _| set.set_palette(&theme_name, pref).map(|e| ((), e))).await?;
+        if has_ui_palette {
+            let path = core.engine.lock().unwrap().path().to_path_buf();
+            let core2 = core.clone();
+            tokio::task::spawn_blocking(move || -> Result<(), String> {
+                nm_engine::config_write::update(&path, |text| nm_engine::config_write::set_palette(text, None))?;
+                reload_config(&core2);
+                Ok(())
+            })
+            .await
+            .map_err(RpcError::internal)?
+            .map_err(|e| RpcError::new(error_code::INVALID_PARAMS, reason::CONFIG_NOT_WRITTEN.with("detail", e)))?;
+        }
+        return Ok(core.themes.lock().unwrap().view());
+    }
+
+    let path = core.engine.lock().unwrap().path().to_path_buf();
+    let core2 = core.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        nm_engine::config_write::update(&path, |text| nm_engine::config_write::set_palette(text, pref.as_ref()))?;
+        reload_config(&core2);
+        Ok(())
+    })
+    .await
+    .map_err(RpcError::internal)?
+    .map_err(|e| RpcError::new(error_code::INVALID_PARAMS, reason::CONFIG_NOT_WRITTEN.with("detail", e)))?;
+    Ok(core.themes.lock().unwrap().view())
 }
 
 pub(crate) async fn rename(core: &Arc<Core>, p: nm_api::ThemeRenameParams) -> Result<nm_api::ThemeNameResult, RpcError> {

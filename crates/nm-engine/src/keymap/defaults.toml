@@ -222,6 +222,7 @@ i = "view.toggle_remote_images"               # remote images
 2 = "view.two_columns"                        # two columns
 3 = "view.three_columns"                      # three columns
 t = "view.choose_theme"                       # theme…
+p = "view.choose_palette"                     # palette…
 l = "view.toggle_list_layout"                 # list: one line or three per mail
 r = "view.reset_columns_width"                # reset the list column to its standard width
 "?" = "view.toggle_key_hints"                 # show or hide the keys in the bar

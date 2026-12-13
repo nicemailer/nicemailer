@@ -56,6 +56,9 @@ struct AppearancePane: View {
         .onChange(of: model.theme.revision) { _, _ in
             Task { await editor.themeChanged() }
         }
+        .onChange(of: model.palettesRevision) { _, _ in
+            Task { await editor.palettesChanged() }
+        }
         .onDisappear { editor.forgetHistory() }
         // A sheet of the window; in UI script mode the same view over the
         // tab, in the window the script clicks in (a sheet is a window of
@@ -68,6 +71,7 @@ struct AppearancePane: View {
                 ZStack {
                     Color.black.opacity(0.2)
                     ThemeSheet(editor: editor, naming: n) { editor.sheet = nil }
+                        .id(n.id)
                         .background(RoundedRectangle(cornerRadius: 10).fill(.background))
                 }
             }
@@ -260,8 +264,8 @@ struct AppearancePane: View {
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(ThemeSection.allCases) { section in
                     let keys = editor.rows(section)
-                    if !keys.isEmpty {
-                        ThemeSectionView(editor: editor, section: section, keys: keys)
+                    if !keys.isEmpty || (section == .colors && editor.showPaletteSection) {
+                        ThemeSectionView(editor: editor, section: section, keys: keys, client: client)
                     }
                 }
             }
@@ -371,9 +375,18 @@ struct ThemeSectionView: View {
     let editor: ThemeEditor
     let section: ThemeSection
     let keys: [String]
+    let client: any CoreCalling
     @State private var expanded = true
+    /// Individual color rows under Colors start folded so most users pick a
+    /// palette without wading through 18 color pickers; search or "Only
+    /// modified values" expands them automatically.
+    @State private var colorsExpanded = false
 
     private var defaultsKey: String { "themeEditor.folded.\(section.rawValue)" }
+
+    private var showIndividualColors: Bool {
+        colorsExpanded || !editor.search.isEmpty || editor.onlyModified
+    }
 
     var body: some View {
         DisclosureGroup(isExpanded: Binding(
@@ -382,13 +395,37 @@ struct ThemeSectionView: View {
         )) {
             VStack(alignment: .leading, spacing: 8) {
                 if section == .colors {
-                    ForEach(ThemeColorGroup.allCases, id: \.self) { group in
-                        let rows = keys.filter(group.keys.contains)
-                        if !rows.isEmpty {
-                            Text(group.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                                .padding(.top, 4)
-                            ForEach(rows, id: \.self) { ThemeKeyRow(editor: editor, key: $0) }
+                    if editor.showPaletteSection {
+                        ThemePalettePicker(editor: editor, client: client)
+                    }
+                    if !keys.isEmpty {
+                        DisclosureGroup(isExpanded: Binding(
+                            get: { showIndividualColors },
+                            set: { colorsExpanded = $0 }
+                        )) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if editor.editable {
+                                    Text(L("Editing a color below only changes this theme. Choosing another palette resets custom colors."))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                ForEach(ThemeColorGroup.allCases, id: \.self) { group in
+                                    let rows = keys.filter(group.keys.contains)
+                                    if !rows.isEmpty {
+                                        Text(group.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                            .padding(.top, 4)
+                                        ForEach(rows, id: \.self) { ThemeKeyRow(editor: editor, key: $0) }
+                                    }
+                                }
+                            }
+                            .padding(.top, 6)
+                        } label: {
+                            let n = editor.ownCount(.colors)
+                            Text(n == 0 ? L("Customize individual colors") : L("Customize individual colors · %lld modified", n))
+                                .font(.subheadline.weight(.medium))
+                                .uiTarget("prefs-theme-colors-disclosure")
                         }
+                        .padding(.top, 4)
                     }
                 } else {
                     ForEach(keys, id: \.self) { ThemeKeyRow(editor: editor, key: $0) }
@@ -406,6 +443,209 @@ struct ThemeSectionView: View {
     private var title: String {
         let n = editor.ownCount(section)
         return n == 0 ? section.title : L("%1$@ · %2$lld modified", section.title, n)
+    }
+}
+
+/// Visual color palette selector shown at the top of the Colors section in
+/// Settings > Appearance: lets users pick one palette for both Light & Dark,
+/// or separate palettes for Light and Dark, with live color swatch previews.
+struct ThemePalettePicker: View {
+    let editor: ThemeEditor
+    let client: any CoreCalling
+
+    private var mode: ThemeEditor.PaletteMode { editor.paletteMode }
+
+    private var previewIsDark: Bool {
+        switch mode {
+        case .light: false
+        case .dark: true
+        case .both: editor.previewDark
+        }
+    }
+
+    private var swatchAppearance: NSAppearance {
+        NSAppearance(named: previewIsDark ? .darkAqua : .aqua) ?? NSApplication.shared.effectiveAppearance
+    }
+
+    private var validPalettes: [PaletteEntry] { editor.palettes.filter { $0.error == nil } }
+    private var refusedPalettes: [PaletteEntry] { editor.palettes.filter { $0.error != nil } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(L("Color palette"))
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Picker("", selection: Binding(
+                    get: { editor.paletteMode },
+                    set: { newMode in
+                        editor.paletteMode = newMode
+                        if newMode == .light { editor.previewAppearance = .light }
+                        else if newMode == .dark { editor.previewAppearance = .dark }
+                    }
+                )) {
+                    Text(L("Light & Dark")).tag(ThemeEditor.PaletteMode.both)
+                    Text(L("Light")).tag(ThemeEditor.PaletteMode.light)
+                    Text(L("Dark")).tag(ThemeEditor.PaletteMode.dark)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .fixedSize()
+                .uiPicker("prefs-palette-mode", titles: [L("Light & Dark"), L("Light"), L("Dark")]) { i in
+                    let m = ThemeEditor.PaletteMode.allCases[i]
+                    editor.paletteMode = m
+                    if m == .light { editor.previewAppearance = .light }
+                    else if m == .dark { editor.previewAppearance = .dark }
+                }
+                if editor.hasOwnPalette {
+                    Button {
+                        Task { await editor.setPalette(light: nil, dark: nil) }
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(!editor.editable)
+                    .help(L("Reset palette to parent theme"))
+                    .uiTarget("prefs-palette-reset")
+                }
+            }
+
+            if let active = editor.theme?.palette {
+                HStack(spacing: 4) {
+                    if active.light == active.dark {
+                        Text(L("Active palette: %@", editor.paletteDisplayName(active.light)))
+                    } else {
+                        Text(L("Light: %1$@ · Dark: %2$@", editor.paletteDisplayName(active.light), editor.paletteDisplayName(active.dark)))
+                    }
+                    if let origin = editor.theme?.paletteOrigin, origin != editor.theme?.name, origin != "config" {
+                        Text(L("(from %@)", editor.displayName(origin)))
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+
+            let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
+            LazyVGrid(columns: columns, spacing: 6) {
+                ForEach(validPalettes) { p in
+                    paletteCard(p)
+                }
+            }
+
+            ForEach(refusedPalettes) { p in
+                if let err = p.error {
+                    Label("\(p.shownName): \(err.text)", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            }
+
+            HStack(spacing: 6) {
+                Text(L("Drop .toml palette files in palettes/ to add more."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if !editor.palettesPath.isEmpty {
+                    Button(L("Open Folder")) { openPalettesFolder() }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                        .uiTarget("prefs-palette-open-folder")
+                }
+            }
+        }
+        .padding(.bottom, 4)
+    }
+
+    private func isActive(_ p: PaletteEntry) -> Bool {
+        guard let active = editor.theme?.palette else { return false }
+        switch mode {
+        case .both: return active.light == p.name && active.dark == p.name
+        case .light: return active.light == p.name
+        case .dark: return active.dark == p.name
+        }
+    }
+
+    private func paletteCard(_ p: PaletteEntry) -> some View {
+        let active = isActive(p)
+        let swatches = p.preview(dark: previewIsDark)
+        let appearance = swatchAppearance
+        return Button {
+            selectPalette(p)
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 4) {
+                    Text(p.shownName)
+                        .font(.callout.weight(active ? .semibold : .regular))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if !p.builtin {
+                        Text(L("User"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 2)
+                    if active {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                HStack(spacing: 3) {
+                    ForEach(Array(swatches.enumerated()), id: \.offset) { _, spec in
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(Color(nsColor: ThemeColor.resolveSpec(spec, for: appearance)))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
+                            )
+                            .frame(height: 13)
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(active ? Color.accentColor.opacity(0.10) : Color.secondary.opacity(0.06))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(active ? Color.accentColor : Color.secondary.opacity(0.22), lineWidth: active ? 1.5 : 0.75)
+            )
+            .opacity(editor.editable ? 1 : 0.65)
+        }
+        .buttonStyle(.plain)
+        .disabled(!editor.editable)
+        .uiTarget("prefs-palette-\(p.name)")
+    }
+
+    private func selectPalette(_ p: PaletteEntry) {
+        let current = editor.theme?.palette
+        let fallback = editor.previewTheme.map(PaletteChooser.defaultPalette(for:)) ?? "clean"
+        let light: String
+        let dark: String
+        switch mode {
+        case .both:
+            light = p.name
+            dark = p.name
+        case .light:
+            light = p.name
+            dark = current?.dark ?? fallback
+        case .dark:
+            light = current?.light ?? fallback
+            dark = p.name
+        }
+        Task { await editor.setPalette(light: light, dark: dark) }
+    }
+
+    private func openPalettesFolder() {
+        let url = URL(fileURLWithPath: editor.palettesPath)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        if UIScript.isActive {
+            client.openExternally(url)
+        } else {
+            NSWorkspace.shared.open(url)
+        }
     }
 }
 

@@ -107,6 +107,7 @@ enum CoreReason {
         case "signature_too_long": L("A signature holds %@ characters at most", v("max"))
         case "account_color_invalid": L("%@ is not a valid hex color (#RRGGBB or #RRGGBBAA)", v("color"))
         case "theme_unknown": L("No theme %@: neither built in nor a file of the folder themes", v("theme"))
+        case "palette_unknown": L("No palette %@: neither built in nor a file of the folder palettes", v("palette"))
         case "theme_builtin_readonly": L("The theme %@ is built in: create a theme from it to change it", v("theme"))
         case "theme_name_taken": L("A theme is already named %@", v("name"))
         case "theme_name_invalid": L("%@ cannot name a theme: 1 to 40 characters", v("name"))

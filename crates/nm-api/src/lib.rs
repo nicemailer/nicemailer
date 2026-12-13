@@ -198,6 +198,16 @@ pub mod method {
     /// Writes `ui.theme` in `config.toml`, the rest of the file kept as it
     /// is (`ConfigSetThemeParams`).
     pub const CONFIG_SET_THEME: &str = "config_set_theme";
+    /// Lists the color palettes: the built-in ones and the files of `palettes/`
+    /// next to `config.toml`, with their preview swatches (`PaletteListView`).
+    pub const PALETTE_LIST: &str = "palette_list";
+    /// Sets (or clears) the color palette of a user theme (`ThemeSetPaletteParams`),
+    /// resetting its manual `[colors]` overrides.
+    pub const THEME_SET_PALETTE: &str = "theme_set_palette";
+    /// Changes the active palette from the Show menu or CLI (`ConfigSetPaletteParams`):
+    /// updates the active user theme's palette (resetting manual `[colors]`), or
+    /// writes `ui.palette` in `config.toml` when the active theme is built in.
+    pub const CONFIG_SET_PALETTE: &str = "config_set_palette";
     /// Writes `compose.format` in `config.toml`, the rest of the file kept
     /// as it is: the mode ⇧⌘T converted a draft to becomes the mode of the
     /// next mails (`ConfigSetComposeFormatParams`, `edition.md`, section 3).
@@ -620,6 +630,8 @@ pub mod reason {
 
         /// `config_set_theme` with a name no theme has (`themes.md`).
         THEME_UNKNOWN = "theme_unknown": "no theme {theme}: neither built in nor a file of the folder themes";
+        /// `theme_set_palette` or `config_set_palette` with a name no palette has.
+        PALETTE_UNKNOWN = "palette_unknown": "no palette {palette}: neither built in nor a file of the folder palettes";
         /// A change to a built-in theme: they are models (`themes.md`,
         /// section 12).
         THEME_BUILTIN_READONLY = "theme_builtin_readonly": "the theme {theme} is built in: create a theme from it to change it";
@@ -1232,6 +1244,9 @@ pub enum Event {
     /// lists them, with those that extend them. The editor of the
     /// Preferences reads them again (`themes.md`, section 12.10).
     ThemesChanged { names: Vec<String> },
+    /// Palettes of the folder `palettes/` were added, changed, removed or
+    /// refused: the Settings Appearance tab and palette picker reload them.
+    PalettesChanged {},
     /// `config.toml` or `accounts.toml` is invalid and both were refused
     /// whole: the previous settings stay applied (`configuration.md`,
     /// section 4). `file` names the file at fault (`config.toml` or
@@ -4223,6 +4238,79 @@ pub struct ThemeView {
     /// the user at start (`themes.md`, section 12.11).
     #[serde(default)]
     pub notices: Vec<String>,
+    /// Active light and dark color palettes referenced by this theme (or by
+    /// `ui.palette` on a built-in theme), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette: Option<ThemePaletteRef>,
+    /// Which theme of the chain (or `"config"` for `ui.palette`) set `palette`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette_origin: Option<String>,
+}
+
+/// Pair of light and dark palette names referenced by a theme or `ui.palette`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemePaletteRef {
+    pub light: String,
+    pub dark: String,
+}
+
+/// One color palette returned by `palette_list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaletteEntry {
+    /// File / catalog id (`catppuccin`, `nord`…).
+    pub name: String,
+    /// Displayed name (`Catppuccin`, `Nord`…).
+    pub display_name: String,
+    /// `"builtin"` or `"user"`.
+    pub origin: String,
+    /// Path of the file on disk; `None` for a built-in palette.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// Six representative colors for Light mode preview swatches:
+    /// `[background, sidebar, text, accent, selection, unread]` (`#RRGGBB` or `system.<name>`).
+    #[serde(default)]
+    pub preview_light: Vec<String>,
+    /// Same six representative colors for Dark mode preview swatches.
+    #[serde(default)]
+    pub preview_dark: Vec<String>,
+    /// Complete `[colors]` table of this palette (`None` for a refused file),
+    /// enabling instant client-side live preview while browsing palettes in `v` `p`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colors: Option<BTreeMap<String, ThemeColor>>,
+    /// Refusal reason when a user palette file is invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ConfigProblem>,
+}
+
+/// Result of `palette_list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaletteListView {
+    /// Path of the user `palettes/` directory next to `config.toml`.
+    pub path: String,
+    pub palettes: Vec<PaletteEntry>,
+}
+
+/// Parameters of `theme_set_palette`: sets (or clears when both `light` and
+/// `dark` are `None`) the palette of a user theme and resets its manual
+/// `[colors]` overrides.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ThemeSetPaletteParams {
+    pub name: String,
+    #[serde(default)]
+    pub light: Option<String>,
+    #[serde(default)]
+    pub dark: Option<String>,
+}
+
+/// Parameters of `config_set_palette`: changes the active palette from the
+/// Show menu or CLI. Both `None` clears the palette override / resets to the
+/// theme's default.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConfigSetPaletteParams {
+    #[serde(default)]
+    pub light: Option<String>,
+    #[serde(default)]
+    pub dark: Option<String>,
 }
 
 /// A pair of colors below the contrast of WCAG AA (`ThemeView`).

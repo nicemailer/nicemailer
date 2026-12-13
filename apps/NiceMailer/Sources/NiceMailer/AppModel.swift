@@ -285,6 +285,9 @@ final class AppModel {
     /// Appearance tab reads the list again, and the theme it shows when
     /// it is among `themesChangedNames`.
     private(set) var themesRevision = 0
+    /// Bumped when `PalettesChanged` or a `palettes/` `ConfigError` arrives so
+    /// Settings > Appearance reloads the available color palettes live.
+    private(set) var palettesRevision = 0
     @ObservationIgnored private(set) var themesChangedNames: [String] = []
     /// Opens the window of the `Settings` scene: SwiftUI gives the action
     /// to views only (`openSettings`), so the main window hands it here
@@ -1519,6 +1522,12 @@ final class AppModel {
         case "ThemesChanged":
             themesChangedNames = e.params["names"]?.strings ?? []
             themesRevision += 1
+            return
+        case "PalettesChanged":
+            palettesRevision += 1
+            return
+        case "ConfigError" where e.params["file"]?.string?.hasPrefix("palettes/") == true:
+            palettesRevision += 1
             return
         case "ConfigError" where e.params["file"]?.string?.hasPrefix("themes/") == true:
             // The theme stays the one in effect; `theme_get` says whether

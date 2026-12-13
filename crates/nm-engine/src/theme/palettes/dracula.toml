@@ -1,0 +1,23 @@
+# Built-in palette: Dracula
+version = 1
+name = "Dracula"
+
+[colors]
+background = { light = "#FFFBEB", dark = "#282A36" }
+sidebar = { light = "#F5EFE0", dark = "#21222C" }
+list = { light = "#FFFBEB", dark = "#282A36" }
+bar = { light = "#F5EFE0", dark = "#21222C" }
+text = { light = "#1F1F1F", dark = "#F8F8F2" }
+muted = { light = "#5C5A66", dark = "#9DA9D0" }
+accent = { light = "#644AC9", dark = "#BD93F9" }
+accent_text = { light = "#573DB8", dark = "#BD93F9" }
+selection = { light = "#E6E0F4", dark = "#44475A" }
+selection_text = { light = "#1F1F1F", dark = "#F8F8F2" }
+marked = { light = "#F6E0EE", dark = "#4B2E47" }
+marked_bar = { light = "#A3144D", dark = "#FF79C6" }
+separator = { light = "#DDD7C8", dark = "#3A3D4D" }
+popup = { light = "#FFFFFF", dark = "#21222C" }
+unread = { light = "#846E15", dark = "#F1FA8C" }
+flag = { light = "#A34D14", dark = "#FFB86C" }
+error = { light = "#CB3A2A", dark = "#FF5555" }
+virtual_folder = { light = "#573DB8", dark = "#BD93F9" }

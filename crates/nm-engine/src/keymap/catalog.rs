@@ -291,6 +291,7 @@ pub const ACTIONS: &[Action] = &[
     a("view.toggle_key_hints", Mail),
     a("view.toggle_list_layout", Mail),
     a("view.choose_theme", Mail),
+    a("view.choose_palette", Mail),
     // screens
     a("screen.down", Screen),
     a("screen.up", Screen),

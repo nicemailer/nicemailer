@@ -1,0 +1,23 @@
+# Built-in palette: Catppuccin
+version = 1
+name = "Catppuccin"
+
+[colors]
+background = { light = "#EFF1F5", dark = "#1E1E2E" }
+sidebar = { light = "#E6E9EF", dark = "#181825" }
+list = { light = "#EFF1F5", dark = "#1E1E2E" }
+bar = { light = "#E6E9EF", dark = "#181825" }
+text = { light = "#4C4F69", dark = "#CDD6F4" }
+muted = { light = "#5C5F77", dark = "#A6ADC8" }
+accent = { light = "#1E66F5", dark = "#89B4FA" }
+accent_text = { light = "#1856D6", dark = "#89B4FA" }
+selection = { light = "#DCE0E8", dark = "#313244" }
+selection_text = { light = "#4C4F69", dark = "#CDD6F4" }
+marked = { light = "#EBDFF2", dark = "#3B2D4A" }
+marked_bar = { light = "#8839EF", dark = "#CBA6F7" }
+separator = { light = "#CCD0DA", dark = "#313244" }
+popup = { light = "#EFF1F5", dark = "#1E1E2E" }
+unread = { light = "#DF8E1D", dark = "#F9E2AF" }
+flag = { light = "#FE640B", dark = "#FAB387" }
+error = { light = "#D20F39", dark = "#F38BA8" }
+virtual_folder = { light = "#1856D6", dark = "#89B4FA" }

@@ -101,6 +101,7 @@
     "view.toggle_key_hints",
     "view.toggle_list_layout",
     "view.choose_theme",
+    "view.choose_palette",
     "screen.down",
     "screen.up",
     "screen.open",
@@ -1000,6 +1001,10 @@
         {
           "action": "view.choose_theme",
           "key": "t"
+        },
+        {
+          "action": "view.choose_palette",
+          "key": "p"
         },
         {
           "action": "view.toggle_list_layout",

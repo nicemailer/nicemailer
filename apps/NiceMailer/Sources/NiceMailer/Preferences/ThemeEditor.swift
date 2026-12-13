@@ -70,6 +70,10 @@ final class ThemeEditor {
         let origins: [String: String]
         let contrast: [Contrast]
         let notices: [String]
+        /// Dynamic light/dark palette active on this theme (if any).
+        let palette: ThemePaletteRef?
+        /// Where `palette` comes from: a theme name in the chain or `"config"`.
+        let paletteOrigin: String?
         /// Every key of the catalog the core gave a value for.
         let values: [String: ThemeValue]
         /// The whole answer of `theme_get`, from which the preview's theme
@@ -100,6 +104,12 @@ final class ThemeEditor {
                 contrast = []
             }
             if case .array(let a) = json["notices"] { notices = a.compactMap(\.string) } else { notices = [] }
+            if let p = json["palette"], let l = p["light"]?.string, let d = p["dark"]?.string {
+                palette = ThemePaletteRef(light: l, dark: d)
+            } else {
+                palette = nil
+            }
+            paletteOrigin = json["palette_origin"]?.string
             var v: [String: ThemeValue] = [:]
             for k in catalog.keys {
                 if let j = json[k.table]?[k.name], let value = ThemeValue(json: j, kind: k.kind) { v[k.key] = value }
@@ -129,6 +139,10 @@ final class ThemeEditor {
 
     private(set) var catalog: ThemeCatalog?
     private(set) var entries: [Entry] = []
+    /// Available color palettes (built-in + user files from `palettes/`).
+    private(set) var palettes: [PaletteEntry] = []
+    /// Path to the user `palettes/` directory next to `config.toml`.
+    private(set) var palettesPath = ""
     /// `ui.theme` of `config.toml`: the theme in effect.
     private(set) var current = ""
     /// The theme selected in the list: shown, not applied (section 12.2).
@@ -174,6 +188,10 @@ final class ThemeEditor {
     /// default. A light-and-dark color made one keeps the half it shows.
     enum PreviewAppearance: Hashable { case light, dark, system }
     var previewAppearance = PreviewAppearance.system
+    /// Which appearance(s) clicking a palette card updates in Settings >
+    /// Appearance (`ThemePalettePicker`).
+    enum PaletteMode: String, CaseIterable { case both, light, dark }
+    var paletteMode: PaletteMode = .both
     /// How many times the preview was drawn: the UI scripts wait for a
     /// drawing after a change (`prefs_theme_preview`).
     var previewDrawn = 0
@@ -196,15 +214,17 @@ final class ThemeEditor {
     /// Pending writes of the color panel (`colorPanelChanged`).
     @ObservationIgnored private var panelWrites: [String: Task<Void, Never>] = [:]
 
-    /// One write of a value, and what undoes it.
-    struct Change: Equatable {
-        let theme: String
-        let key: String
-        /// The theme's own value before; nil when it was inherited (undoing
-        /// it is a `theme_unset`).
-        let before: ThemeValue?
-        /// nil: the key was unset.
-        let after: ThemeValue?
+    /// One edit in the editor's undo stack: either a single key write or a
+    /// palette assignment (which resets manual `[colors]` overrides and stores
+    /// them so ⌘Z restores both the previous palette and every custom color).
+    enum Change: Equatable {
+        case key(theme: String, key: String, before: ThemeValue?, after: ThemeValue?)
+        case palette(
+            theme: String,
+            beforePalette: ThemePaletteRef?,
+            beforeColors: [String: ThemeValue],
+            afterPalette: ThemePaletteRef?
+        )
     }
 
     /// ⌘Z and ⇧⌘Z (section 12.7): the writes of values since the tab
@@ -228,11 +248,29 @@ final class ThemeEditor {
         do {
             if catalog == nil { catalog = try await client.call("theme_catalog", [:]) }
             try await loadList()
+            await loadPalettes()
             loaded = true
             await select(name ?? current)
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    func loadPalettes() async {
+        do {
+            let list: PaletteListView = try await client.call("palette_list", [:])
+            palettes = list.palettes
+            palettesPath = list.path
+        } catch {
+            // Keep existing palette list if an older core lacks `palette_list`.
+        }
+    }
+
+    /// `PalettesChanged` arrived (e.g. user dropped a `.toml` file in `palettes/`).
+    func palettesChanged() async {
+        guard loaded else { return }
+        await loadPalettes()
+        if let s = selected { await select(s) }
     }
 
     private func loadList() async throws {
@@ -363,6 +401,43 @@ final class ThemeEditor {
     /// The displayed name of a theme of the list.
     func displayName(_ name: String) -> String { entry(name)?.displayName ?? name }
 
+    /// Displayed name of a palette id (`"tokyo-night"` → `"Tokyo Night"`).
+    func paletteDisplayName(_ id: String) -> String {
+        palettes.first { $0.name == id }?.shownName ?? id
+    }
+
+    /// Human-readable origin label for `origin(key)`, turning `"palette:…"`
+    /// into `"Palette …"` while delegating theme names to `displayName`.
+    func originDisplayName(_ origin: String) -> String {
+        guard origin.hasPrefix("palette:") else { return displayName(origin) }
+        let spec = String(origin.dropFirst("palette:".count))
+        if let slash = spec.firstIndex(of: "/") {
+            let l = String(spec[..<slash])
+            let d = String(spec[spec.index(after: slash)...])
+            return L("Palette %1$@ / %2$@", paletteDisplayName(l), paletteDisplayName(d))
+        }
+        return L("Palette %@", paletteDisplayName(spec))
+    }
+
+    /// Whether the selected user theme explicitly writes its own `palette`.
+    var hasOwnPalette: Bool {
+        guard editable, let t = theme else { return false }
+        return t.palette != nil && t.paletteOrigin == t.name
+    }
+
+    /// Whether the palette selector card grid should be shown inside the Colors
+    /// section under the current search / "Only modified values" filters.
+    var showPaletteSection: Bool {
+        guard theme != nil else { return false }
+        if onlyModified && !hasOwnPalette { return false }
+        let words = ThemeEditor.fold(search).split(separator: " ").map(String.init)
+        if words.isEmpty { return true }
+        let haystack = ThemeEditor.fold(
+            ([L("Color palette"), "palette"] + palettes.map(\.shownName) + palettes.map(\.name)).joined(separator: " ")
+        )
+        return words.allSatisfy(haystack.contains)
+    }
+
     /// Shows `value` for `key` without writing it: a step of a slider.
     func preview(_ key: String, _ value: ThemeValue) {
         guard editable else { return }
@@ -390,7 +465,7 @@ final class ThemeEditor {
         }
         let before = isOwn(key) ? t.values[key] : nil
         if await write(t.name, key, value) {
-            undoStack.append(Change(theme: t.name, key: key, before: before, after: value))
+            undoStack.append(.key(theme: t.name, key: key, before: before, after: value))
             redoStack = []
         }
         preview[key] = nil
@@ -401,9 +476,36 @@ final class ThemeEditor {
         guard editable, let t = theme, isOwn(key) else { return }
         let before = t.values[key]
         if await write(t.name, key, nil) {
-            undoStack.append(Change(theme: t.name, key: key, before: before, after: nil))
+            undoStack.append(.key(theme: t.name, key: key, before: before, after: nil))
             redoStack = []
         }
+    }
+
+    /// Assigns (or clears when both `light` and `dark` are `nil`) a color
+    /// palette on the selected user theme, resetting any manually customized
+    /// `[colors]` overrides. Undone by ⌘Z (restoring both the previous palette
+    /// and every previously customized color).
+    func setPalette(light: String?, dark: String?) async {
+        guard editable, let t = theme else { return }
+        let next: ThemePaletteRef? = {
+            switch (light, dark) {
+            case (nil, nil): nil
+            case (let l?, let d?): ThemePaletteRef(light: l, dark: d)
+            case (let l?, nil): ThemePaletteRef(light: l, dark: l)
+            case (nil, let d?): ThemePaletteRef(light: d, dark: d)
+            }
+        }()
+        let beforePalette: ThemePaletteRef? = (t.paletteOrigin == t.name) ? t.palette : nil
+        var beforeColors: [String: ThemeValue] = [:]
+        for key in ThemeSection.colors.keys where isOwn(key) {
+            if let v = t.values[key] { beforeColors[key] = v }
+        }
+        if beforePalette == next && beforeColors.isEmpty { return }
+        if await writePalette(t.name, next, restoreColors: [:]) {
+            undoStack.append(.palette(theme: t.name, beforePalette: beforePalette, beforeColors: beforeColors, afterPalette: next))
+            redoStack = []
+        }
+        for key in ThemeSection.colors.keys { preview[key] = nil }
     }
 
     /// A color of the macOS color panel, shown at once and written
@@ -422,12 +524,55 @@ final class ThemeEditor {
 
     func undo() async {
         guard let c = undoStack.popLast() else { return }
-        if await write(c.theme, c.key, c.before) { redoStack.append(c) } else { undoStack.append(c) }
+        let ok: Bool
+        switch c {
+        case .key(let theme, let key, let before, _):
+            ok = await write(theme, key, before)
+        case .palette(let theme, let beforePalette, let beforeColors, _):
+            ok = await writePalette(theme, beforePalette, restoreColors: beforeColors)
+        }
+        if ok { redoStack.append(c) } else { undoStack.append(c) }
     }
 
     func redo() async {
         guard let c = redoStack.popLast() else { return }
-        if await write(c.theme, c.key, c.after) { undoStack.append(c) } else { redoStack.append(c) }
+        let ok: Bool
+        switch c {
+        case .key(let theme, let key, _, let after):
+            ok = await write(theme, key, after)
+        case .palette(let theme, _, _, let afterPalette):
+            ok = await writePalette(theme, afterPalette, restoreColors: [:])
+        }
+        if ok { undoStack.append(c) } else { redoStack.append(c) }
+    }
+
+    /// Calls `theme_set_palette` and optionally re-applies saved color
+    /// overrides (for undoing a palette change).
+    private func writePalette(_ name: String, _ palette: ThemePaletteRef?, restoreColors: [String: ThemeValue]) async -> Bool {
+        guard let catalog else { return false }
+        var params: [String: Any] = ["name": name]
+        if let palette {
+            params["light"] = palette.light
+            params["dark"] = palette.dark
+        }
+        do {
+            var json: ThemeJSON = try await client.call("theme_set_palette", params)
+            if !restoreColors.isEmpty {
+                let batch: [[String: Any]] = restoreColors.compactMap { key, val in
+                    guard let k = catalog.key(key) else { return nil }
+                    return ["key": key, "value": val.json(kind: k.kind)]
+                }
+                if !batch.isEmpty {
+                    json = try await client.call("theme_set", ["name": name, "values": batch])
+                }
+            }
+            if selected == name { theme = Theme(json: json, catalog: catalog) }
+            error = nil
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
     }
 
     /// The history goes when the Preferences close (section 12.7).

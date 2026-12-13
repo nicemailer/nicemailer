@@ -140,6 +140,12 @@ enum Command {
         #[command(subcommand)]
         action: ThemeAction,
     },
+    /// Color palettes for themes, built in or dropped in the folder palettes
+    /// next to config.toml (docs/themes.md).
+    Palette {
+        #[command(subcommand)]
+        action: PaletteAction,
+    },
     /// A mailbox folder (a data directory): what its database is, and
     /// upgrading it to this version. Works on the folder directly, without
     /// the core.
@@ -1016,6 +1022,24 @@ enum ThemeAction {
         #[arg(required = true)]
         keys: Vec<String>,
     },
+    /// Set (or reset) the color palette of one of your themes. Changing the
+    /// palette resets any manually customized colors on that theme.
+    SetPalette {
+        /// The theme, by the name of its file.
+        theme: String,
+        /// Palette name applied to both Light and Dark appearances.
+        #[arg(conflicts_with_all = ["light", "dark", "reset"])]
+        palette: Option<String>,
+        /// Palette for Light appearance.
+        #[arg(long, conflicts_with = "reset")]
+        light: Option<String>,
+        /// Palette for Dark appearance.
+        #[arg(long, conflicts_with = "reset")]
+        dark: Option<String>,
+        /// Remove the palette reference so the theme inherits its parent's colors.
+        #[arg(long)]
+        reset: bool,
+    },
     /// Rename one of your themes: the name shown, and its file. The themes
     /// that extend it, and ui.theme of config.toml, follow.
     Rename {
@@ -1047,6 +1071,44 @@ enum ThemeAction {
     Import {
         /// The .toml file.
         file: PathBuf,
+    },
+}
+
+/// `nicemailer palette …`: list, check, inspect and apply color palettes.
+#[derive(Subcommand)]
+enum PaletteAction {
+    /// List the available color palettes: built-in palettes and user files
+    /// found in the folder palettes next to config.toml.
+    List,
+    /// Check a palette file without applying it: prints errors and contrast
+    /// warnings, and exits with status 1 if refused.
+    Check {
+        /// Palette name in the folder palettes, or path to a .toml file.
+        palette: String,
+    },
+    /// Print the colors of a palette (built-in or user file).
+    Show {
+        /// Palette name, e.g. catppuccin, nord, dracula.
+        palette: String,
+        /// Print as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Apply a color palette to the active theme (writes the user theme file,
+    /// or ui.palette in config.toml for a built-in theme).
+    Set {
+        /// Palette name applied to both Light and Dark appearances.
+        #[arg(conflicts_with_all = ["light", "dark", "reset"])]
+        palette: Option<String>,
+        /// Palette for Light appearance.
+        #[arg(long, conflicts_with = "reset")]
+        light: Option<String>,
+        /// Palette for Dark appearance.
+        #[arg(long, conflicts_with = "reset")]
+        dark: Option<String>,
+        /// Reset to the active theme's default colors.
+        #[arg(long)]
+        reset: bool,
     },
 }
 
@@ -1249,6 +1311,7 @@ fn run() -> anyhow::Result<()> {
         Command::Config { action } => run_config(action),
         Command::Keymap { action } => run_keymap(&data_dir, action),
         Command::Theme { action } => run_theme(&data_dir, action),
+        Command::Palette { action } => run_palette(&data_dir, action),
         Command::Ai { action } => ai::run(&data_dir, action),
         Command::Mailbox { action } => run_mailbox(&data_dir, action),
         Command::Account { action: AccountAction::Password { key, smtp } } => {
@@ -2007,6 +2070,7 @@ fn run_config(action: ConfigAction) -> anyhow::Result<()> {
             println!("{}", config::accounts_path(&path).display());
             println!("{}", nm_engine::keymap::path(&path).display());
             println!("{}", nm_engine::theme::dir(&path).display());
+            println!("{}", nm_engine::theme::palette::dir(&path).display());
         }
         ConfigAction::Protected { .. } => unreachable!("answered by the core, in main"),
         ConfigAction::Defaults { accounts: false } => print!("{}", config::defaults_file()),
@@ -2172,6 +2236,20 @@ fn run_theme(data_dir: &Path, action: ThemeAction) -> anyhow::Result<()> {
             client.call(method::THEME_UNSET, json!({ "name": theme, "keys": keys }))?;
             return Ok(());
         }
+        ThemeAction::SetPalette { theme, palette, light, dark, reset } => {
+            let params = if reset {
+                json!({ "name": theme })
+            } else if let Some(p) = palette {
+                json!({ "name": theme, "light": p, "dark": p })
+            } else if light.is_some() || dark.is_some() {
+                json!({ "name": theme, "light": light, "dark": dark })
+            } else {
+                bail!("pass a palette name, --light/--dark, or --reset");
+            };
+            let mut client = Client::connect(data_dir)?;
+            client.call(method::THEME_SET_PALETTE, params)?;
+            return Ok(());
+        }
         ThemeAction::Rename { theme, display_name } => {
             let mut client = Client::connect(data_dir)?;
             let r = client.call(method::THEME_RENAME, json!({ "name": theme, "display_name": display_name }))?;
@@ -2299,10 +2377,127 @@ fn run_theme(data_dir: &Path, action: ThemeAction) -> anyhow::Result<()> {
         | ThemeAction::Duplicate { .. }
         | ThemeAction::Set { .. }
         | ThemeAction::Unset { .. }
+        | ThemeAction::SetPalette { .. }
         | ThemeAction::Rename { .. }
         | ThemeAction::Delete { .. }
         | ThemeAction::Export { .. }
         | ThemeAction::Import { .. } => unreachable!("asked of the core above"),
+    }
+    Ok(())
+}
+
+/// `nicemailer palette …`: list, check, inspect and apply color palettes.
+fn run_palette(data_dir: &Path, action: PaletteAction) -> anyhow::Result<()> {
+    use nm_engine::{config, theme};
+    match action {
+        PaletteAction::List => {
+            let mut client = Client::connect(data_dir)?;
+            let r = client.call(method::PALETTE_LIST, json!({}))?;
+            let list: nm_api::PaletteListView = serde_json::from_value(r)?;
+            for p in list.palettes {
+                let what = if p.error.is_some() {
+                    "refused"
+                } else if p.origin == "builtin" {
+                    "built in"
+                } else {
+                    "user"
+                };
+                println!("  {:16} {:24} {what}", p.name, p.display_name);
+                if let Some(e) = p.error {
+                    println!("  {:16} refused: {}, line {}: {}", "", e.file, e.line.map_or("-".into(), |l| l.to_string()), e.message);
+                }
+            }
+        }
+        PaletteAction::Set { palette, light, dark, reset } => {
+            let params = if reset {
+                json!({})
+            } else if let Some(p) = palette {
+                json!({ "light": p, "dark": p })
+            } else if light.is_some() || dark.is_some() {
+                json!({ "light": light, "dark": dark })
+            } else {
+                bail!("pass a palette name, --light/--dark, or --reset");
+            };
+            let mut client = Client::connect(data_dir)?;
+            let r = client.call(method::CONFIG_SET_PALETTE, params)?;
+            let view: nm_api::ThemeView = serde_json::from_value(r)?;
+            match view.palette {
+                Some(p) if p.light == p.dark => println!("{}: palette {}", view.name, p.light),
+                Some(p) => println!("{}: palette light={} dark={}", view.name, p.light, p.dark),
+                None => println!("{}: theme default colors", view.name),
+            }
+        }
+        PaletteAction::Check { palette: arg } => {
+            let config_path = config::default_path();
+            let dir = theme::palette::dir(&config_path);
+            let (name, path) = if arg.ends_with(".toml") || arg.contains('/') {
+                let path = PathBuf::from(&arg);
+                let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+                (name, path)
+            } else {
+                (arg.clone(), dir.join(format!("{arg}.toml")))
+            };
+            if !theme::catalog::valid_name(&name) {
+                println!("{}: refused: a palette file is named by lowercase letters, digits and hyphens", path.display());
+                std::process::exit(1);
+            }
+            let text = std::fs::read_to_string(&path).with_context(|| path.display().to_string())?;
+            let set = theme::palette::PaletteSet::new(dir);
+            match set.check(&name, &text) {
+                Ok((p, warnings)) => {
+                    for w in &warnings {
+                        println!("{}: warning: {w}", path.display());
+                    }
+                    println!("{}: valid ({})", path.display(), p.display_name);
+                }
+                Err(p) => {
+                    println!("{}: refused: {p}", path.display());
+                    std::process::exit(1);
+                }
+            }
+        }
+        PaletteAction::Show { palette: name, json } => {
+            let config_path = config::default_path();
+            let mut set = theme::palette::PaletteSet::new(theme::palette::dir(&config_path));
+            set.reload(true);
+            let Some(p) = set.get(&name) else {
+                bail!("no palette named {name}");
+            };
+            if json {
+                let map: serde_json::Map<String, Value> = p
+                    .colors
+                    .iter()
+                    .map(|(k, c)| {
+                        let v = match c {
+                            theme::Color::System(s) => json!({ "system": s }),
+                            theme::Color::Pair { light, dark } => json!({ "light": light, "dark": dark }),
+                        };
+                        (k.clone(), v)
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "name": p.name,
+                        "display_name": p.display_name,
+                        "colors": map,
+                    }))?
+                );
+            } else {
+                println!("# {} ({})", p.display_name, p.name);
+                println!("\n[colors]");
+                for (k, c) in &p.colors {
+                    let key_name = k.strip_prefix("colors.").unwrap_or(k);
+                    match c {
+                        theme::Color::System(s) => println!("{key_name} = \"system.{s}\""),
+                        theme::Color::Pair { light, dark } if light == dark => println!("{key_name} = \"{light}\""),
+                        theme::Color::Pair { light, dark } => {
+                            println!("{key_name} = {{ light = \"{light}\", dark = \"{dark}\" }}")
+                        }
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

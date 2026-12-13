@@ -1,0 +1,23 @@
+# Built-in palette: Sepia
+version = 1
+name = "Sepia"
+
+[colors]
+background = { light = "#F6F0E4", dark = "#221E18" }
+sidebar = { light = "#EFE6D5", dark = "#1C1914" }
+list = { light = "#F6F0E4", dark = "#221E18" }
+bar = { light = "#EBE1CE", dark = "#1C1914" }
+text = { light = "#3B3025", dark = "#E8DFD0" }
+muted = { light = "#6D5C4A", dark = "#A89984" }
+accent = { light = "#8C5E35", dark = "#D4A373" }
+accent_text = { light = "#754A24", dark = "#D4A373" }
+selection = { light = "#E6D9C3", dark = "#362E24" }
+selection_text = { light = "#3B3025", dark = "#F2E9DC" }
+marked = { light = "#EEDCE2", dark = "#3D2B33" }
+marked_bar = { light = "#A33B63", dark = "#D97B9C" }
+separator = { light = "#DDD0BA", dark = "#362E24" }
+popup = { light = "#FAF5EC", dark = "#2A251E" }
+unread = { light = "#A66D14", dark = "#E6B86A" }
+flag = { light = "#BD4B1A", dark = "#E8834F" }
+error = { light = "#A82E26", dark = "#E06C65" }
+virtual_folder = { light = "#754A24", dark = "#D4A373" }

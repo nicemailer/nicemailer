@@ -4185,6 +4185,8 @@ struct PickerPopup: View {
         // The unified command palette (`⌘K`): room for section labels,
         // cross-level search breadcrumbs and right-aligned shortcuts.
         case .commands: wanted = 620 * scale
+        // Color palette picker (`v` `p`): extra width for 6 color swatches + status detail.
+        case .palettes: wanted = 560 * scale
         default: wanted = 520 * scale
         }
         return min(wanted, available)
@@ -4206,6 +4208,7 @@ struct PickerPopup: View {
                 + CGFloat(InterfaceController.attributeGapCount + (filesScreen ? InterfaceController.filesAttributeGapCount : 0)) * gapHeight + 4) * scale
         case .attributeValue, .search, .links: 440 * scale
         case .commands: 460 * scale
+        case .palettes: 420 * scale
         default: 320 * scale
         }
     }
@@ -4323,6 +4326,20 @@ struct PickerPopup: View {
                                             ? Look.ink(Palette.muted, selected: on, faint: true)
                                             : Look.ink(Palette.text, selected: on))
                                     Spacer(minLength: 8)
+                                    if let swatches = e.swatches, !swatches.isEmpty {
+                                        let appearance = NSApplication.shared.effectiveAppearance
+                                        HStack(spacing: 2) {
+                                            ForEach(Array(swatches.enumerated()), id: \.offset) { _, spec in
+                                                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                                    .fill(Color(nsColor: ThemeColor.resolveSpec(spec, for: appearance)))
+                                                    .overlay(
+                                                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                                            .strokeBorder(on && Look.strongSelection ? Color.white.opacity(0.4) : Palette.separator.opacity(0.75), lineWidth: 0.5)
+                                                    )
+                                                    .frame(width: scaled(11), height: scaled(11))
+                                            }
+                                        }
+                                    }
                                     // At the right end of the row: an unread count
                                     // stands out, an information stays muted.
                                     if let detail = e.detail {
@@ -4375,6 +4392,7 @@ struct PickerPopup: View {
                     }
                 }
                 .scrollIndicators(Look.scrollIndicators)
+                .onAppear { proxy.scrollTo(controller.pickerIndex) }
                 .onChange(of: controller.pickerIndex) { _, i in proxy.scrollTo(i) }
             }
             .overlay {
@@ -4430,6 +4448,7 @@ struct PickerPopup: View {
         case .retitle(let id, _, _):
             controller.retitleSeenElsewhere(id) ? L("Private title, seen by the others who share this mailbox") : L("Private title")
         case .themes: L("Theme")
+        case .palettes: L("Color Palette")
         case .commands: CommandPalette.title(for: controller.commandPaletteLevel)
         }
     }
@@ -4442,6 +4461,7 @@ struct PickerPopup: View {
         case .attributes: L("No attribute")
         case .ai: L("No AI prompt matches")
         case .themes: L("No theme")
+        case .palettes: L("No palette")
         case .commands: L("No command matches")
         case .rename: controller.pickerQuery.trimmingCharacters(in: .whitespaces).isEmpty ? L("Type a name") : ""
         // Nothing to do: the text typed is the title in effect.

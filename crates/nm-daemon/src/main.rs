@@ -388,9 +388,11 @@ async fn run(args: Args, data_dir: &Path) -> anyhow::Result<()> {
     let keymap_events = keymap.reload(true);
     log_keymap(&keymap);
     // The themes: the one `ui.theme` names, resolved with the files of
-    // `themes/`; a file refused at start gives `ConfigError` too.
+    // `themes/` and `palettes/`; a file refused at start gives `ConfigError` too.
     let themes_dir = nm_engine::theme::dir(&config_path);
+    let palettes_dir = nm_engine::theme::palette::dir(&config_path);
     let mut themes = nm_engine::theme::ThemeSet::new(themes_dir.clone(), &engine.config().ui.theme);
+    let _ = themes.set_ui_palette(engine.config().ui.palette.clone());
     themes.add_notices(theme_notices);
     let theme_events = themes.reload(true);
     log_themes(&themes);
@@ -528,6 +530,18 @@ async fn run(args: Args, data_dir: &Path) -> anyhow::Result<()> {
             Ok(w) => Some(w),
             Err(e) => {
                 eprintln!("thèmes : surveillance impossible ({e}) ; les thèmes seront relus au prochain démarrage");
+                None
+            }
+        }
+    };
+    // The directory of user color palettes (`palettes/`), watched live so
+    // dropping or editing a `.toml` palette applies immediately.
+    let _palettes_watch = {
+        let core = core.clone();
+        match nm_engine::watch::watch_dir(&palettes_dir, move || reload_palettes(&core)) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                eprintln!("palettes : surveillance impossible ({e}) ; les palettes seront relues au prochain démarrage");
                 None
             }
         }
@@ -1001,6 +1015,7 @@ fn runs_in_parallel(method: &str) -> bool {
             | method::THEME_LIST
             | method::THEME_CATALOG
             | method::THEME_EXPORT
+            | method::PALETTE_LIST
     )
 }
 
@@ -1699,9 +1714,14 @@ pub(crate) fn reload_config(core: &Arc<Core>) {
                 log_config(&engine);
                 core.oauth.set_client_id(nm_engine::oauth2::client_id_of(&engine.config().oauth));
             }
-            // `ui.theme` may have changed: the theme in effect follows.
+            // `ui.theme` and/or `ui.palette` may have changed: the theme in effect follows.
             // Lock order: store, engine, themes, events.
-            let theme_events = core.themes.lock().unwrap().set_selected(&engine.config().ui.theme);
+            let theme_events = {
+                let mut themes = core.themes.lock().unwrap();
+                let a = !themes.set_selected(&engine.config().ui.theme).is_empty();
+                let b = !themes.set_ui_palette(engine.config().ui.palette.clone()).is_empty();
+                if a || b { vec![Event::ThemeChanged {}] } else { Vec::new() }
+            };
             // An AI setting changed: the Preferences read `ai_status` again
             // (`ia.md`, section 10).
             let ai_changed = events
@@ -1957,6 +1977,18 @@ fn reload_themes(core: &Arc<Core>) {
     if !events.is_empty() {
         log_themes(&themes);
     }
+    let mut log = core.events.lock().unwrap();
+    for e in events {
+        log.push(e);
+    }
+}
+
+/// Reads the directory of user color palettes (`palettes/`) again after a
+/// change seen by its watch, emitting `PalettesChanged`, `ThemeChanged`, or
+/// `ConfigError`.
+fn reload_palettes(core: &Arc<Core>) {
+    let mut themes = core.themes.lock().unwrap();
+    let events = themes.reload_palettes(false);
     let mut log = core.events.lock().unwrap();
     for e in events {
         log.push(e);
@@ -2810,9 +2842,15 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
         method::THEME_DELETE => to_value(theme_edit::delete(core, params(req.params)?).await?),
         method::THEME_EXPORT => to_value(theme_edit::export(core, params(req.params)?).await?),
         method::THEME_IMPORT => to_value(theme_edit::import(core, params(req.params)?).await?),
+        method::THEME_SET_PALETTE => to_value(theme_edit::set_palette(core, params(req.params)?).await?),
+        method::PALETTE_LIST => to_value(core.themes.lock().unwrap().palettes().list()),
         method::CONFIG_SET_THEME => {
             let p: nm_api::ConfigSetThemeParams = params(req.params)?;
             to_value(config_set_theme(core, p).await?)
+        }
+        method::CONFIG_SET_PALETTE => {
+            let p: nm_api::ConfigSetPaletteParams = params(req.params)?;
+            to_value(theme_edit::config_set_palette(core, p).await?)
         }
         method::CONFIG_SET_COMPOSE_FORMAT => {
             let p: nm_api::ConfigSetComposeFormatParams = params(req.params)?;

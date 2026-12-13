@@ -787,3 +787,126 @@ fn non_regular_theme_entries_are_refused() {
     let entry = set.list().themes.into_iter().find(|t| t.name == "folder").unwrap();
     assert!(entry.error.unwrap().message.contains("not a regular file"));
 }
+
+#[test]
+fn all_builtin_palettes_load_and_meet_wcag_aa() {
+    let builtins = palette::builtins();
+    assert_eq!(builtins.len(), palette::BUILTIN_PALETTES.len());
+    for id in palette::BUILTIN_PALETTES {
+        let p = builtins.get(*id).unwrap_or_else(|| panic!("missing builtin palette {id}"));
+        assert!(!p.display_name.is_empty(), "empty display_name for {id}");
+        for k in catalog::KEYS.iter().filter(|k| k.table == "colors") {
+            assert!(p.colors.contains_key(k.name), "palette {id} missing colors.{}", k.name);
+        }
+        let values: Values = p.colors.iter().map(|(k, c)| (format!("colors.{k}"), Value::Color(c.clone()))).collect();
+        let warnings = contrast_warnings(id, &values);
+        assert!(warnings.is_empty(), "palette {id} failed WCAG AA contrast: {warnings:?}");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let set = palette::PaletteSet::new(tmp.path().join("palettes"));
+    let list = set.list();
+    assert_eq!(list.palettes.len(), palette::BUILTIN_PALETTES.len());
+    for entry in &list.palettes {
+        assert_eq!(entry.origin, "builtin");
+        assert_eq!(entry.preview_light.len(), 6, "light preview for {}", entry.name);
+        assert_eq!(entry.preview_dark.len(), 6, "dark preview for {}", entry.name);
+        assert!(entry.error.is_none());
+    }
+}
+
+#[test]
+fn theme_palette_resolution_mixed_and_overrides() {
+    let tmp = tempfile::tempdir().unwrap();
+    let themes_dir = tmp.path().join("themes");
+    write(
+        &themes_dir,
+        "mixed",
+        "extends = \"clean\"\npalette = { light = \"macos\", dark = \"dracula\" }\n[colors]\naccent = \"#112233\"\n",
+    );
+    let mut set = ThemeSet::new(themes_dir, "mixed");
+    set.reload(true);
+    let r = set.applied();
+    assert_eq!(
+        r.palette,
+        Some(palette::PaletteRef { light: "macos".into(), dark: "dracula".into() })
+    );
+    assert_eq!(r.palette_origin.as_deref(), Some("mixed"));
+    assert_eq!(
+        r.values["colors.background"],
+        Value::Color(Color::Pair { light: "system.text_background".into(), dark: "#282A36".into() })
+    );
+    assert_eq!(r.origins["colors.background"], "palette:macos/dracula");
+    // Explicit per-theme color override wins over the palette and keeps theme origin.
+    assert_eq!(
+        r.values["colors.accent"],
+        Value::Color(Color::Pair { light: "#112233".into(), dark: "#112233".into() })
+    );
+    assert_eq!(r.origins["colors.accent"], "mixed");
+    assert!(contrast_warnings("mixed", &r.values).iter().all(|w| w.message.contains("dark appearance")));
+}
+
+#[test]
+fn set_palette_resets_manual_colors_and_keeps_other_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let themes_dir = tmp.path().join("themes");
+    let mut set = ThemeSet::new(themes_dir, "clean");
+    set.reload(true);
+    let (name, _) = set.create("Studio", "clean").unwrap();
+    set.set(
+        &name,
+        &[
+            ("layout.row_height".into(), serde_json::json!(24)),
+            ("colors.accent".into(), serde_json::json!("#112233")),
+        ],
+    )
+    .unwrap();
+    assert_eq!(set.resolve(&name).unwrap().origins["colors.accent"], name);
+
+    // Changing the palette resets manual [colors] overrides while preserving layout.row_height.
+    set.set_palette(&name, Some(palette::PaletteRef { light: "github".into(), dark: "dracula".into() })).unwrap();
+    let r = set.resolve(&name).unwrap();
+    assert_eq!(r.values["layout.row_height"], Value::Int(24));
+    assert_eq!(r.origins["colors.accent"], "palette:github/dracula");
+    assert_eq!(r.palette, Some(palette::PaletteRef { light: "github".into(), dark: "dracula".into() }));
+
+    // Unknown palette and built-in theme are refused.
+    assert!(matches!(
+        set.set_palette(&name, Some(palette::PaletteRef { light: "nope".into(), dark: "nope".into() })),
+        Err(edit::EditError::PaletteUnknown(ref p)) if p == "nope"
+    ));
+    assert!(matches!(
+        set.set_palette("clean", Some(palette::PaletteRef { light: "nord".into(), dark: "nord".into() })),
+        Err(edit::EditError::BuiltinReadonly(_))
+    ));
+}
+
+#[test]
+fn user_palette_file_derives_secondary_colors_and_flattens_on_export() {
+    let tmp = tempfile::tempdir().unwrap();
+    let themes_dir = tmp.path().join("themes");
+    let palettes_dir = tmp.path().join("palettes");
+    std::fs::create_dir_all(&palettes_dir).unwrap();
+    // Minimal user palette with only the 6 core keys.
+    std::fs::write(
+        palettes_dir.join("ocean.toml"),
+        "version = 1\nname = \"Ocean Breeze\"\n[colors]\n\
+         background = { light = \"#F4F8FB\", dark = \"#101923\" }\n\
+         text = { light = \"#14202E\", dark = \"#E6F0FA\" }\n\
+         muted = { light = \"#4B6175\", dark = \"#8CA3B8\" }\n\
+         accent = { light = \"#005A9C\", dark = \"#58A6FF\" }\n\
+         accent_text = { light = \"#FFFFFF\", dark = \"#0A121A\" }\n\
+         selection = { light = \"#D4E7F7\", dark = \"#1E3A54\" }\n",
+    )
+    .unwrap();
+    let mut set = ThemeSet::new(themes_dir, "clean");
+    set.reload(true);
+    let p = set.palettes().get("ocean").expect("user palette loaded");
+    assert_eq!(p.display_name, "Ocean Breeze");
+    assert_eq!(p.colors["unread"], p.colors["accent"]);
+
+    let (name, _) = set.create("My Ocean", "clean").unwrap();
+    set.set_palette(&name, Some(palette::PaletteRef { light: "ocean".into(), dark: "ocean".into() })).unwrap();
+    let exported = set.export(&name, true).unwrap();
+    assert!(!exported.text.contains("palette ="), "flattened export must inline user palette colors: {}", exported.text);
+    assert!(exported.text.contains("#F4F8FB"), "flattened export must include resolved palette background");
+}

@@ -708,13 +708,47 @@ pub fn clear_read_only(text: &str, key: &str) -> Result<String, String> {
 
 /// `config.toml` with `ui.theme` set to `name`, the rest of the file kept
 /// as it is, comments and order included (`themes.md`, section 8): the
-/// Preferences and `v` `t` choose a theme with it. That the theme exists
-/// is the caller's to check.
+/// Preferences and `v` `t` choose a theme with it. Switching themes also
+/// clears any `[ui] palette` override so the newly selected theme opens with
+/// its own colors. That the theme exists is the caller's to check.
 pub fn set_theme(text: &str, name: &str) -> Result<String, String> {
     if !crate::theme::catalog::valid_name(name) {
         return Err(format!("{name:?} cannot name a theme"));
     }
-    set_config_value(text, "ui", "theme", name)
+    let with_theme = set_config_value(text, "ui", "theme", name)?;
+    set_palette(&with_theme, None)
+}
+
+/// `config.toml` with `ui.palette` set to `palette` (a string when light and
+/// dark match, or `{ light = "…", dark = "…" }` when they differ), or removed
+/// when `None`. Preserves comments and formatting.
+pub fn set_palette(text: &str, palette: Option<&crate::theme::palette::PaletteRef>) -> Result<String, String> {
+    const FILE: &str = config::CONFIG_FILE;
+    if let Err(p) = config::parse(text, "") {
+        return Err(format!("{FILE} is refused, fix it first: {p}"));
+    }
+    let mut doc = text.parse::<DocumentMut>().map_err(|e| format!("{FILE} cannot be read: {e}"))?;
+    match palette {
+        None => {
+            if let Some(ui) = doc.get_mut("ui").and_then(Item::as_table_like_mut) {
+                ui.remove("palette");
+            }
+        }
+        Some(pref) => {
+            if !doc.contains_key("ui") {
+                doc.insert("ui", Item::Table(Table::new()));
+            }
+            let t = doc["ui"].as_table_like_mut().ok_or_else(|| format!("{FILE}: ui is not a table"))?;
+            let mut new = pref.to_toml_value();
+            if let Some(old) = t.get("palette").and_then(Item::as_value) {
+                *new.decor_mut() = old.decor().clone();
+            }
+            t.insert("palette", Item::Value(new));
+        }
+    }
+    let out = doc.to_string();
+    config::parse(&out, "").map_err(|p| format!("the change would make {FILE} invalid: {p}"))?;
+    Ok(out)
 }
 
 /// Writes `ui.theme = to` in the `config.toml` at `path` when it names
@@ -1138,6 +1172,11 @@ pub fn create_missing(config_path: &Path) -> Result<Vec<PathBuf>, String> {
         std::fs::create_dir_all(&themes).map_err(|e| format!("{}: {e}", themes.display()))?;
         created.push(themes);
     }
+    let palettes = crate::theme::palette::dir(config_path);
+    if std::fs::symlink_metadata(&palettes).is_err() {
+        std::fs::create_dir_all(&palettes).map_err(|e| format!("{}: {e}", palettes.display()))?;
+        created.push(palettes);
+    }
     Ok(created)
 }
 
@@ -1430,6 +1469,7 @@ port = 993\nsecurity = \"tls\"\n";
         let path = dir.path().join("nicemailer/config.toml");
         let created = create_missing(&path).unwrap();
         let themes = dir.path().join("nicemailer/themes");
+        let palettes = dir.path().join("nicemailer/palettes");
         assert_eq!(
             created,
             vec![
@@ -1437,16 +1477,17 @@ port = 993\nsecurity = \"tls\"\n";
                 dir.path().join("nicemailer/accounts.toml"),
                 dir.path().join("nicemailer/keymap.toml"),
                 themes.clone(),
+                palettes.clone(),
             ]
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), config::config_template());
         assert_eq!(std::fs::read_to_string(&created[1]).unwrap(), config::accounts_template());
         assert_eq!(std::fs::read_to_string(&created[2]).unwrap(), crate::keymap::template());
-        // No temporary file is left: three files and the directory of the
-        // themes, empty: the built-in themes are models, no file of theirs
-        // (`themes.md`, section 3).
-        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 4);
+        // No temporary file is left: three files and the directories of themes
+        // and palettes, both empty (`themes.md`, section 3).
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 5);
         assert_eq!(std::fs::read_dir(&themes).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(&palettes).unwrap().count(), 0);
         // The created files give the defaults and no account.
         let parsed = config::parse(&config::config_template(), &config::accounts_template()).unwrap();
         assert_eq!(parsed.config, config::Config::default());
@@ -1475,6 +1516,7 @@ port = 993\nsecurity = \"tls\"\n";
         std::fs::write(dir.path().join("accounts.toml"), "not toml [").unwrap();
         std::fs::write(dir.path().join("keymap.toml"), "").unwrap();
         std::fs::create_dir(dir.path().join("themes")).unwrap();
+        std::fs::create_dir(dir.path().join("palettes")).unwrap();
         for name in ["geek", "clean", "regular", "minimal"] {
             std::fs::write(dir.path().join(format!("themes/{name}.toml")), "").unwrap();
         }
@@ -1584,7 +1626,7 @@ port = 993\nsecurity = \"tls\"\n";
         std::os::unix::fs::symlink(dir.path().join("dotfiles/config.toml"), &path).unwrap();
         let created = create_missing(&path).unwrap();
         assert_eq!(created[..2], [dir.path().join("accounts.toml"), dir.path().join("keymap.toml")]);
-        assert_eq!(created.len(), 3, "and the directory of the themes: {created:?}");
+        assert_eq!(created.len(), 4, "and the directories of themes and palettes: {created:?}");
         assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
         assert!(!dir.path().join("dotfiles").exists());
     }

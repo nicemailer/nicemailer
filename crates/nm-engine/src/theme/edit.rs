@@ -208,6 +208,56 @@ pub fn set_top(text: &str, key: &str, value: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// `text` with the root key `palette` set to `palette` (a string when light
+/// and dark match, or `{ light = "…", dark = "…" }` when they differ), or
+/// removed when `palette` is `None`.
+///
+/// Placed right after `name` / `extends` / `version` (before the first table)
+/// so the header of a theme file stays compact and easy to read.
+pub fn set_palette_top(text: &str, palette: Option<&super::palette::PaletteRef>) -> Result<String, String> {
+    let mut doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| e.message().lines().next().unwrap_or("invalid TOML").to_string())?;
+    match palette {
+        None => {
+            doc.as_table_mut().remove("palette");
+            let out = doc.to_string();
+            let parsed = parse(CHECKING, &out).map_err(|p| p.to_string())?;
+            if parsed.palette.is_some() {
+                return Err("palette could not be removed from the file".into());
+            }
+            Ok(out)
+        }
+        Some(pref) => {
+            let rendered = pref.to_toml_value().to_string();
+            let parsed_doc = toml_edit::Document::parse(text)
+                .map_err(|e| e.message().lines().next().unwrap_or("invalid TOML").to_string())?;
+            let root = parsed_doc.as_table();
+            let out = if let Some(span) = root.get("palette").and_then(Item::as_value).and_then(|v| v.span()) {
+                splice(text, span, &rendered)
+            } else {
+                let after = ["name", "extends", "version"]
+                    .iter()
+                    .find_map(|k| root.get(k).and_then(Item::as_value).and_then(|v| v.span()));
+                let at = match after {
+                    Some(span) => end_of_line(text, span.end),
+                    None => first_header(text).unwrap_or(text.len()),
+                };
+                let mut line = format!("palette = {rendered}\n");
+                if at > 0 && !text[..at].ends_with('\n') {
+                    line.insert(0, '\n');
+                }
+                insert(text, at, &line)
+            };
+            let parsed = parse(CHECKING, &out).map_err(|p| p.to_string())?;
+            if parsed.palette.map(|p| p.0).as_ref() != Some(pref) {
+                return Err("palette could not be written in the file".into());
+            }
+            Ok(out)
+        }
+    }
+}
+
 /// `text` with each key of `changes` given its value (section 12.9). The
 /// other values, `extends` and `name` are checked unchanged.
 pub fn set_values(text: &str, changes: &[(&Key, Value)]) -> Result<String, String> {
@@ -262,9 +312,10 @@ pub fn unset_values(text: &str, keys: &[&Key], parent: &Values) -> Result<String
 fn same(before: &Layer, out: &str, expected: &Values) -> bool {
     match parse(CHECKING, out) {
         Ok(after) => {
-            after.values == *expected && after.extends.map(|e| e.0) == before.extends.clone().map(|e| e.0) && {
-                after.display_name.map(|n| n.0) == before.display_name.clone().map(|n| n.0)
-            }
+            after.values == *expected
+                && after.extends.map(|e| e.0) == before.extends.clone().map(|e| e.0)
+                && after.display_name.map(|n| n.0) == before.display_name.clone().map(|n| n.0)
+                && after.palette.map(|p| p.0) == before.palette.clone().map(|p| p.0)
         }
         Err(_) => false,
     }
@@ -456,6 +507,8 @@ fn insert(text: &str, at: usize, with: &str) -> String {
 pub enum EditError {
     /// No theme of that name.
     Unknown(String),
+    /// No palette of that name.
+    PaletteUnknown(String),
     /// A built-in theme: never written.
     BuiltinReadonly(String),
     /// The displayed name of another theme.
@@ -478,6 +531,7 @@ impl std::fmt::Display for EditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             EditError::Unknown(t) => write!(f, "no theme {t}"),
+            EditError::PaletteUnknown(p) => write!(f, "no palette {p}"),
             EditError::BuiltinReadonly(t) => write!(f, "the theme {t} is built in: create a theme from it to change it"),
             EditError::NameTaken(n) => write!(f, "a theme is already named {n}"),
             EditError::NameInvalid(n) => write!(f, "{n:?} cannot name a theme: 1 to {MAX_DISPLAY_NAME} characters"),
@@ -600,14 +654,56 @@ impl ThemeSet {
         Ok(self.reload(false))
     }
 
-    /// `theme_unset`: brings each key back to the value of the parent.
+    /// `theme_unset`: brings each key back to the value of the parent (or
+    /// the theme's active palette for `[colors]` keys).
     pub fn unset(&mut self, name: &str, keys: &[String]) -> Result<Events, EditError> {
         self.writable(name)?;
         let keys = keys.iter().map(|k| key_of(k)).collect::<Result<Vec<_>, _>>()?;
         let parent = self.parent(name).unwrap_or_else(|| DEFAULT_THEME.to_string());
-        let values = self.resolve(&parent).map_err(|p| EditError::FileInvalid { theme: parent.clone(), detail: p.to_string() })?.values;
+        let mut values = self.resolve(&parent).map_err(|p| EditError::FileInvalid { theme: parent.clone(), detail: p.to_string() })?.values;
+        // If this theme references a palette, commented-out color lines take
+        // the palette's colors rather than the parent's.
+        if let Some((ref pref, _)) = self.files.get(name).and_then(|f| f.layer.as_ref()).and_then(|l| l.palette.clone())
+            && let (Some(lp), Some(dp)) = (self.palettes.get(&pref.light), self.palettes.get(&pref.dark))
+        {
+            for (k, c) in super::palette::combine(lp, dp) {
+                values.insert(k, Value::Color(c));
+            }
+        }
         let text =
             unset_values(&self.read(name)?, &keys, &values).map_err(|detail| EditError::FileInvalid { theme: name.into(), detail })?;
+        self.write_checked(name, &text)?;
+        Ok(self.reload(false))
+    }
+
+    /// `theme_set_palette`: sets (or clears when `None`) the light/dark palette
+    /// of a user theme, resetting any manually customized `[colors]` keys so
+    /// the newly chosen palette applies cleanly.
+    pub fn set_palette(&mut self, name: &str, palette: Option<super::palette::PaletteRef>) -> Result<Events, EditError> {
+        self.writable(name)?;
+        if let Some(ref pref) = palette {
+            if !self.palettes.is_valid(&pref.light) {
+                return Err(EditError::PaletteUnknown(pref.light.clone()));
+            }
+            if !self.palettes.is_valid(&pref.dark) {
+                return Err(EditError::PaletteUnknown(pref.dark.clone()));
+            }
+        }
+        let parent = self.parent(name).unwrap_or_else(|| DEFAULT_THEME.to_string());
+        let mut base = self.resolve(&parent).map_err(|p| EditError::FileInvalid { theme: parent.clone(), detail: p.to_string() })?.values;
+        if let Some(ref pref) = palette
+            && let (Some(lp), Some(dp)) = (self.palettes.get(&pref.light), self.palettes.get(&pref.dark))
+        {
+            for (k, c) in super::palette::combine(lp, dp) {
+                base.insert(k, Value::Color(c));
+            }
+        }
+        let original = self.read(name)?;
+        let color_keys: Vec<&Key> = catalog::KEYS.iter().filter(|k| k.table == "colors").collect();
+        let cleared = unset_values(&original, &color_keys, &base)
+            .map_err(|detail| EditError::FileInvalid { theme: name.into(), detail })?;
+        let text = set_palette_top(&cleared, palette.as_ref())
+            .map_err(|detail| EditError::FileInvalid { theme: name.into(), detail })?;
         self.write_checked(name, &text)?;
         Ok(self.reload(false))
     }
@@ -689,16 +785,35 @@ impl ThemeSet {
             return Err(EditError::Unknown(name.into()));
         }
         let parent_builtin = self.parent(name).is_some_and(|p| is_builtin(&p));
-        if !flatten || parent_builtin {
+        let resolved_for_check = self.resolve(name).ok();
+        let uses_user_palette = resolved_for_check.as_ref().and_then(|r| r.palette.as_ref()).is_some_and(|p| {
+            !super::palette::is_builtin(&p.light) || !super::palette::is_builtin(&p.dark)
+        });
+        if !flatten || (parent_builtin && !uses_user_palette) {
             return Ok(nm_api::ThemeExportResult { text: self.read(name)?, file_name });
         }
         let resolved = self.resolve(name).map_err(|p| EditError::FileInvalid { theme: name.into(), detail: p.to_string() })?;
         let root = resolved.chain.last().expect("a chain has its root").clone();
         let base = builtin(&root).expect("a chain rests on a built-in theme");
         let mut text = new_theme_file(name, &self.display_name(name), &root, base);
+        let keep_builtin_palette = resolved.palette.as_ref().filter(|p| {
+            super::palette::is_builtin(&p.light) && super::palette::is_builtin(&p.dark)
+        });
+        if let Some(pref) = keep_builtin_palette {
+            text = set_palette_top(&text, Some(pref)).map_err(|detail| EditError::FileInvalid { theme: name.into(), detail })?;
+        }
         let own: Vec<(&Key, Value)> = catalog::KEYS
             .iter()
-            .filter(|k| resolved.origins.get(&k.dotted()) != Some(&root))
+            .filter(|k| {
+                let origin = resolved.origins.get(&k.dotted()).map(String::as_str);
+                if origin == Some(root.as_str()) {
+                    return false;
+                }
+                if keep_builtin_palette.is_some() && origin.is_some_and(|o| o.starts_with("palette:")) {
+                    return false;
+                }
+                true
+            })
             .map(|k| (k, resolved.values[&k.dotted()].clone()))
             .collect();
         if !own.is_empty() {

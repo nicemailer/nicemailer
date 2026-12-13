@@ -1,0 +1,23 @@
+# Built-in palette: Gruvbox
+version = 1
+name = "Gruvbox"
+
+[colors]
+background = { light = "#FBF1C7", dark = "#282828" }
+sidebar = { light = "#F2E5BC", dark = "#1D2021" }
+list = { light = "#FBF1C7", dark = "#282828" }
+bar = { light = "#EBDBB2", dark = "#1D2021" }
+text = { light = "#3C3836", dark = "#EBDBB2" }
+muted = { light = "#665C54", dark = "#BDAE93" }
+accent = { light = "#458588", dark = "#83A598" }
+accent_text = { light = "#076678", dark = "#83A598" }
+selection = { light = "#EBDBB2", dark = "#3C3836" }
+selection_text = { light = "#3C3836", dark = "#FBF1C7" }
+marked = { light = "#F0DFE3", dark = "#422E3B" }
+marked_bar = { light = "#8F3F71", dark = "#D3869B" }
+separator = { light = "#D5C4A1", dark = "#3C3836" }
+popup = { light = "#F9F5D7", dark = "#32302F" }
+unread = { light = "#B57614", dark = "#FABD2F" }
+flag = { light = "#AF3A03", dark = "#FE8019" }
+error = { light = "#9D0006", dark = "#FB4934" }
+virtual_folder = { light = "#076678", dark = "#83A598" }

@@ -156,6 +156,7 @@ enum KeyAction: String, CaseIterable {
     case viewToggleKeyHints = "view.toggle_key_hints"
     case viewToggleListLayout = "view.toggle_list_layout"
     case viewChooseTheme = "view.choose_theme"
+    case viewChoosePalette = "view.choose_palette"
     case screenDown = "screen.down"
     case screenUp = "screen.up"
     case screenOpen = "screen.open"
@@ -291,7 +292,7 @@ enum KeyAction: String, CaseIterable {
         switch self {
         case .viewToggleHtml, .viewToggleRemoteImages: 0
         case .viewOneColumn, .viewTwoColumns, .viewThreeColumns: 1
-        case .viewChooseTheme, .viewToggleListLayout, .viewResetColumnsWidth, .viewToggleKeyHints: 2
+        case .viewChooseTheme, .viewChoosePalette, .viewToggleListLayout, .viewResetColumnsWidth, .viewToggleKeyHints: 2
         case .viewSortReceived, .viewSortModified: 3
         default: nil
         }
@@ -424,6 +425,7 @@ enum KeyAction: String, CaseIterable {
         case .viewToggleKeyHints: return L("Show keys")
         case .viewToggleListLayout: return L("list: one line or three per mail")
         case .viewChooseTheme: return L("theme…")
+        case .viewChoosePalette: return L("palette…")
         case .aiComposeMenu: return L("in a reply: AI menu (proofread, rewrite, translate, subjects)")
         case .composeTogglePlain: return L("in a reply: text only or formatted text")
         case .composeFiling: return L("in a reply: where the conversation goes after sending")

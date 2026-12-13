@@ -40,6 +40,7 @@
 
 pub mod catalog;
 pub mod edit;
+pub mod palette;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
@@ -133,6 +134,9 @@ pub struct Layer {
     /// `name`, the displayed name, with its line (`themes.md`, section
     /// 12.3).
     pub display_name: Option<(String, Option<u32>)>,
+    /// Optional dynamic reference to a light and dark color palette (`palette = "..."`
+    /// or `palette = { light = "...", dark = "..." }`), with its line.
+    pub palette: Option<(palette::PaletteRef, Option<u32>)>,
     pub values: Values,
     /// Unknown keys, ignored.
     pub warnings: Vec<Problem>,
@@ -145,10 +149,14 @@ pub struct Resolved {
     /// From the theme to the built-in one it rests on.
     pub chain: Vec<String>,
     pub values: Values,
-    /// For each dotted key, the theme of the chain that sets its value:
-    /// the editor shows whether a value is the theme's own or inherited
-    /// (`themes.md`, section 12.5).
+    /// For each dotted key, the theme of the chain (or `"palette:<id>"`) that
+    /// sets its value: the editor shows whether a value is the theme's own or
+    /// inherited (`themes.md`, section 12.5).
     pub origins: BTreeMap<String, String>,
+    /// Active light and dark palette referenced by this theme (or `ui.palette`), if any.
+    pub palette: Option<palette::PaletteRef>,
+    /// Which theme of the chain (or `"config"`) set `palette`.
+    pub palette_origin: Option<String>,
     /// Those of the files of the chain, and a missing `extends`.
     pub warnings: Vec<Problem>,
 }
@@ -175,7 +183,7 @@ pub fn parse(name: &str, text: &str) -> Result<Layer, Problem> {
     })?;
     let line = |span: Option<std::ops::Range<usize>>| span.map(|s| config::line_of(text, s.start));
     let root = doc.as_table();
-    let mut layer = Layer { extends: None, display_name: None, values: BTreeMap::new(), warnings: Vec::new() };
+    let mut layer = Layer { extends: None, display_name: None, palette: None, values: BTreeMap::new(), warnings: Vec::new() };
 
     for (top, item) in root.iter() {
         let key_line = line(root.get_key_value(top).and_then(|(k, _)| k.span())).or(line(item.span()));
@@ -202,6 +210,10 @@ pub fn parse(name: &str, text: &str) -> Result<Layer, Problem> {
                     .ok_or_else(|| problem(name, key_line, Some("name".into()), "expected the displayed name of the theme"))?;
                 let shown = edit::check_display_name(shown).map_err(|m| problem(name, key_line, Some("name".into()), m))?;
                 layer.display_name = Some((shown, key_line));
+            }
+            "palette" => {
+                let p = palette::parse_ref(item).map_err(|m| problem(name, key_line, Some("palette".into()), m))?;
+                layer.palette = Some((p, key_line));
             }
             table_name if catalog::TABLES.contains(&table_name) => {
                 let table = item
@@ -396,8 +408,15 @@ pub fn builtin(name: &str) -> Option<&'static Values> {
 
 /// Resolves the theme `name` with the `layers` of the files (the last
 /// valid version of each one): walks its chain down to a built-in theme,
-/// then lays each layer over its parent, key by key (section 4).
+/// then lays each layer (first its `palette` if set, then its explicit keys)
+/// over its parent, key by key (section 4).
 pub fn resolve(name: &str, layers: &BTreeMap<String, Layer>) -> Result<Resolved, Problem> {
+    resolve_with_palettes(name, layers, &palette::PaletteSet::new(PathBuf::new()))
+}
+
+/// Same as [`resolve`], resolving `palette` references against `palettes`
+/// (both built-in palettes and user files in `palettes/`).
+pub fn resolve_with_palettes(name: &str, layers: &BTreeMap<String, Layer>, palettes: &palette::PaletteSet) -> Result<Resolved, Problem> {
     let mut chain: Vec<String> = Vec::new();
     // The layers to lay, from the theme to its root.
     let mut stack: Vec<&Layer> = Vec::new();
@@ -443,11 +462,18 @@ pub fn resolve(name: &str, layers: &BTreeMap<String, Layer>) -> Result<Resolved,
     };
     let mut values = base.clone();
     // The root of the chain sets every key; each layer, from the root up,
-    // takes over the keys it writes. `stack[i]` is the layer of `chain[i]`
-    // (a built-in theme has no layer, and ends both).
+    // lays its palette (if any) and then takes over the explicit keys it writes.
+    // `stack[i]` is the layer of `chain[i]` (a built-in theme has no layer).
     let root = chain.last().expect("a chain has its root").clone();
     let mut origins: BTreeMap<String, String> = values.keys().map(|k| (k.clone(), root.clone())).collect();
+    let mut active_palette: Option<palette::PaletteRef> = None;
+    let mut palette_origin: Option<String> = None;
     for (i, layer) in stack.iter().enumerate().rev() {
+        if let Some((ref pref, line)) = layer.palette {
+            apply_palette_ref(pref, &chain[i], line, palettes, &mut values, &mut origins, &mut warnings);
+            active_palette = Some(pref.clone());
+            palette_origin = Some(chain[i].clone());
+        }
         for (k, v) in &layer.values {
             values.insert(k.clone(), v.clone());
             origins.insert(k.clone(), chain[i].clone());
@@ -456,7 +482,47 @@ pub fn resolve(name: &str, layers: &BTreeMap<String, Layer>) -> Result<Resolved,
     for layer in &stack {
         warnings.extend(layer.warnings.iter().cloned());
     }
-    Ok(Resolved { name: name.to_string(), chain, values, origins, warnings })
+    Ok(Resolved {
+        name: name.to_string(),
+        chain,
+        values,
+        origins,
+        palette: active_palette,
+        palette_origin,
+        warnings,
+    })
+}
+
+/// Applies `pref` (`light` and `dark` palettes) onto `values` and `origins`.
+/// Missing palettes produce a warning and leave the existing colors intact
+/// rather than refusing the whole theme.
+fn apply_palette_ref(
+    pref: &palette::PaletteRef,
+    owner: &str,
+    line: Option<u32>,
+    palettes: &palette::PaletteSet,
+    values: &mut Values,
+    origins: &mut BTreeMap<String, String>,
+    warnings: &mut Vec<Problem>,
+) {
+    let lp = palettes.get(&pref.light);
+    let dp = palettes.get(&pref.dark);
+    if lp.is_none() {
+        warnings.push(problem(owner, line, Some("palette".into()), format!("no palette named {}", pref.light)));
+    }
+    if dp.is_none() && pref.dark != pref.light {
+        warnings.push(problem(owner, line, Some("palette".into()), format!("no palette named {}", pref.dark)));
+    }
+    let (Some(lp), Some(dp)) = (lp, dp) else { return };
+    let origin = if pref.light == pref.dark {
+        format!("palette:{}", pref.light)
+    } else {
+        format!("palette:{}/{}", pref.light, pref.dark)
+    };
+    for (k, c) in palette::combine(lp, dp) {
+        values.insert(k.clone(), Value::Color(c));
+        origins.insert(k, origin.clone());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -478,10 +544,12 @@ fn parse_rgb(hex: &str) -> Option<(u8, u8, u8)> {
 }
 
 /// Whether `#RRGGBB` or `#RRGGBBAA` is fully opaque (no alpha channel, or
-/// alpha channel equal to `FF`).
+/// alpha channel equal to `FF`). Returns `false` for `system.*` specs and
+/// malformed strings so mixed system/hex pairs skip contrast checks on the
+/// system side.
 fn is_opaque(hex: &str) -> bool {
     let b = hex.as_bytes();
-    b.len() == 7 || (b.len() == 9 && b[7..9].eq_ignore_ascii_case(b"ff"))
+    b.first() == Some(&b'#') && (b.len() == 7 || (b.len() == 9 && b[7..9].eq_ignore_ascii_case(b"ff")))
 }
 
 /// Relative luminance of `#RRGGBB…` (WCAG 2), alpha ignored.
@@ -693,6 +761,8 @@ pub fn view(resolved: &Resolved, dir: &Path, error: Option<&Problem>, warnings: 
         origins: resolved.origins.clone(),
         contrast: contrast_pairs(&resolved.values),
         notices: extras.notices,
+        palette: resolved.palette.as_ref().map(palette::PaletteRef::to_api),
+        palette_origin: resolved.palette_origin.clone(),
     }
 }
 
@@ -849,6 +919,11 @@ pub struct ThemeSet {
     ignored: Vec<Problem>,
     /// `ui.theme` of `config.toml`.
     selected: String,
+    /// Optional `ui.palette` override from `config.toml` (used when choosing a
+    /// palette from the Show menu while a built-in theme is active).
+    ui_palette: Option<palette::PaletteRef>,
+    /// Built-in and user color palettes (`palettes/` next to `themes/`).
+    palettes: palette::PaletteSet,
     applied: Applied,
     /// What to say once, in `theme_get`: the files of built-in themes
     /// turned into themes of the user at start (section 12.11).
@@ -858,12 +933,16 @@ pub struct ThemeSet {
 impl ThemeSet {
     /// The set of `dir`, before any reading: the default theme, built in.
     pub fn new(dir: PathBuf, selected: &str) -> ThemeSet {
-        let resolved = resolve(DEFAULT_THEME, &BTreeMap::new()).expect("the default theme resolves");
+        let palettes_dir = dir.with_file_name(palette::PALETTES_DIR);
+        let palettes = palette::PaletteSet::new(palettes_dir);
+        let resolved = resolve_with_palettes(DEFAULT_THEME, &BTreeMap::new(), &palettes).expect("the default theme resolves");
         ThemeSet {
             dir,
             files: BTreeMap::new(),
             ignored: Vec::new(),
             selected: selected.to_string(),
+            ui_palette: None,
+            palettes,
             applied: Applied { resolved, error: None, warnings: Vec::new() },
             notices: Vec::new(),
         }
@@ -871,6 +950,18 @@ impl ThemeSet {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    pub fn palettes(&self) -> &palette::PaletteSet {
+        &self.palettes
+    }
+
+    pub fn palettes_dir(&self) -> &Path {
+        self.palettes.dir()
+    }
+
+    pub fn ui_palette(&self) -> Option<&palette::PaletteRef> {
+        self.ui_palette.as_ref()
     }
 
     pub fn selected(&self) -> &str {
@@ -976,7 +1067,7 @@ impl ThemeSet {
     /// Resolves the theme `name` with the last valid version of each file:
     /// what `nicemailer theme show` prints.
     pub fn resolve(&self, name: &str) -> Result<Resolved, Problem> {
-        resolve(name, &self.layers())
+        resolve_with_palettes(name, &self.layers(), &self.palettes)
     }
 
     /// Checks `text` as the file of the theme `name`, with the other files
@@ -995,7 +1086,7 @@ impl ThemeSet {
         }
         let mut layers = self.layers();
         layers.insert(name.to_string(), layer);
-        let resolved = resolve(name, &layers)?;
+        let resolved = resolve_with_palettes(name, &layers, &self.palettes)?;
         let mut warnings = resolved.warnings.clone();
         warnings.extend(contrast_warnings(name, &resolved.values));
         Ok((resolved, warnings))
@@ -1068,6 +1159,12 @@ impl ThemeSet {
     /// change: only the refusals are returned.
     pub fn reload(&mut self, startup: bool) -> Vec<nm_api::Event> {
         let mut events = Vec::new();
+        if startup {
+            let (_, palette_errors) = self.palettes.reload(true);
+            for p in &palette_errors {
+                events.push(error_event(p));
+            }
+        }
         let mut seen = BTreeSet::new();
         let mut touched: BTreeSet<String> = BTreeSet::new();
         let ignored_before = std::mem::take(&mut self.ignored);
@@ -1140,7 +1237,7 @@ impl ThemeSet {
         }
         let mut rejected_staged = BTreeSet::new();
         for (name, layer) in staged {
-            match resolve(&name, &candidate_layers) {
+            match resolve_with_palettes(&name, &candidate_layers, &self.palettes) {
                 Ok(_) => {
                     if let Some(state) = self.files.get_mut(&name) {
                         state.layer = Some(layer);
@@ -1169,7 +1266,7 @@ impl ThemeSet {
             if rejected_staged.contains(name) {
                 continue;
             }
-            let chain_error = if state.layer.is_some() { resolve(name, &layers).err() } else { None };
+            let chain_error = if state.layer.is_some() { resolve_with_palettes(name, &layers, &self.palettes).err() } else { None };
             if chain_error != state.chain_error {
                 touched.insert(name.clone());
             }
@@ -1225,6 +1322,31 @@ impl ThemeSet {
         }
     }
 
+    /// Reloads user palettes from `palettes/` on disk. Emits `ConfigError` for
+    /// newly refused palette files, `PalettesChanged` when the list changed,
+    /// and `ThemeChanged` when the active theme's resolved colors changed.
+    pub fn reload_palettes(&mut self, startup: bool) -> Vec<nm_api::Event> {
+        let (changed, errors) = self.palettes.reload(startup);
+        let mut events: Vec<nm_api::Event> = errors.iter().map(error_event).collect();
+        if changed && !startup {
+            events.push(nm_api::Event::PalettesChanged {});
+        }
+        if self.apply() && !startup {
+            events.push(nm_api::Event::ThemeChanged {});
+        }
+        events
+    }
+
+    /// Updates `ui.palette` (from `config.toml`), re-applying the active theme
+    /// and emitting `ThemeChanged` if its resolved colors changed.
+    pub fn set_ui_palette(&mut self, palette: Option<palette::PaletteRef>) -> Vec<nm_api::Event> {
+        if self.ui_palette == palette {
+            return Vec::new();
+        }
+        self.ui_palette = palette;
+        if self.apply() { vec![nm_api::Event::ThemeChanged {}] } else { Vec::new() }
+    }
+
     /// Changes the theme chosen (`ui.theme` of a new `config.toml`).
     /// Returns `ThemeChanged` when the theme in effect changed.
     pub fn set_selected(&mut self, name: &str) -> Vec<nm_api::Event> {
@@ -1235,13 +1357,13 @@ impl ThemeSet {
         if self.apply() { vec![nm_api::Event::ThemeChanged {}] } else { Vec::new() }
     }
 
-    /// Works out the theme in effect from `selected` and the files; returns
-    /// whether it changed.
+    /// Works out the theme in effect from `selected`, `ui_palette` and the
+    /// files; returns whether it changed.
     fn apply(&mut self) -> bool {
         let layers = self.layers();
         let name = self.selected.clone();
         let mut warnings = Vec::new();
-        let (resolved, error) = match resolve(&name, &layers) {
+        let (mut resolved, error) = match resolve_with_palettes(&name, &layers, &self.palettes) {
             Ok(r) => {
                 // The first refusal of a file of the chain: the theme is
                 // made of its last valid version, and the app says why.
@@ -1269,12 +1391,47 @@ impl ThemeSet {
                         None => format!("no theme named {name}: {DEFAULT_THEME} is applied"),
                     };
                     warnings.push(Problem { file: config::CONFIG_FILE.into(), line: None, key: Some("ui.theme".into()), message });
-                    let fallback = resolve(DEFAULT_THEME, &layers)
+                    let fallback = resolve_with_palettes(DEFAULT_THEME, &layers, &self.palettes)
                         .unwrap_or_else(|_| resolve(DEFAULT_THEME, &BTreeMap::new()).expect("the default theme resolves"));
                     (fallback, known)
                 }
             }
         };
+        // Optional `ui.palette` override from `config.toml` (used when picking
+        // a palette from the Show menu on a built-in read-only theme).
+        if let Some(ref ui_p) = self.ui_palette {
+            let lp = self.palettes.get(&ui_p.light);
+            let dp = self.palettes.get(&ui_p.dark);
+            if lp.is_none() {
+                warnings.push(Problem {
+                    file: config::CONFIG_FILE.into(),
+                    line: None,
+                    key: Some("ui.palette".into()),
+                    message: format!("no palette named {}", ui_p.light),
+                });
+            }
+            if dp.is_none() && ui_p.dark != ui_p.light {
+                warnings.push(Problem {
+                    file: config::CONFIG_FILE.into(),
+                    line: None,
+                    key: Some("ui.palette".into()),
+                    message: format!("no palette named {}", ui_p.dark),
+                });
+            }
+            if let (Some(lp), Some(dp)) = (lp, dp) {
+                let origin = if ui_p.light == ui_p.dark {
+                    format!("palette:{}", ui_p.light)
+                } else {
+                    format!("palette:{}/{}", ui_p.light, ui_p.dark)
+                };
+                for (k, c) in palette::combine(lp, dp) {
+                    resolved.values.insert(k.clone(), Value::Color(c));
+                    resolved.origins.insert(k, origin.clone());
+                }
+                resolved.palette = Some(ui_p.clone());
+                resolved.palette_origin = Some("config".into());
+            }
+        }
         warnings.extend(resolved.warnings.iter().cloned());
         warnings.extend(contrast_warnings(&resolved.name, &resolved.values));
         warnings.extend(self.ignored.iter().cloned());

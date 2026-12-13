@@ -24,9 +24,9 @@ snap key-hints-hidden
 key v
 expect overlay ~ menu
 expect menu_rows ~ ? Show keys
-# A click on the row does what its key does: the ninth row, after h i,
-# 1 2 3, t l r.
-click menu:8
+# A click on the row does what its key does: the tenth row, after h i,
+# 1 2 3, t p l r.
+click menu:9
 expect overlay = none
 expect key_hints = true
 expect status_help_width > 20

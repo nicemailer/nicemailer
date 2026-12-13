@@ -8,6 +8,13 @@ import SwiftUI
 // reads a theme file nor walks the inheritance itself: every key of the
 // catalog comes with its value.
 
+/// Dynamic light/dark palette reference on a resolved theme
+/// (`nm_api::ThemePaletteRef`).
+struct ThemePaletteRef: Decodable, Equatable {
+    let light: String
+    let dark: String
+}
+
 /// Result of `theme_get` (`nm_api::ThemeView`).
 ///
 /// Swift note: `Decodable` with the client's `.convertFromSnakeCase` turns
@@ -34,6 +41,11 @@ struct ThemeView: Decodable, Equatable {
     /// that became a theme of the user (`themes.md`, section 12.11).
     /// Absent from the embedded themes and from an older core.
     let notices: [String]?
+    /// Dynamic light/dark color palette active on this theme (`nil` when no
+    /// palette is referenced).
+    let palette: ThemePaletteRef?
+    /// Where `palette` comes from: a theme name in the chain or `"config"`.
+    let paletteOrigin: String?
 
     /// `[window]` (`themes.md`, section 6.1).
     struct Window: Decodable, Equatable {
@@ -124,6 +136,28 @@ struct ThemeView: Decodable, Equatable {
         let sidebarMs: Int
         let popupMs: Int
     }
+
+    /// Returns a copy of this theme with only its `[colors]` replaced (used for
+    /// instant client-side live preview while navigating the `v` `p` palette
+    /// picker without modifying any file on disk).
+    func withColors(_ newColors: ThemeColors) -> ThemeView {
+        ThemeView(
+            name: name,
+            chain: chain,
+            path: path,
+            window: window,
+            fonts: fonts,
+            layout: layout,
+            motion: motion,
+            colors: newColors,
+            reader: reader,
+            error: error,
+            warnings: warnings,
+            notices: notices,
+            palette: palette,
+            paletteOrigin: paletteOrigin
+        )
+    }
 }
 
 /// `[colors]` (section 6.5): every color of the catalog.
@@ -156,23 +190,38 @@ enum ThemeColor: Decodable, Equatable {
 
     /// The color for `appearance`. A color of the system is resolved in that
     /// appearance, so that it can be given a web page as a hexadecimal
-    /// value too (`hex`).
+    /// value too (`hex`). A `.pair` may also carry a `"system.<name>"` spec on
+    /// either side when combining a system palette with a hex palette (e.g.
+    /// `{ light = "macos", dark = "dracula" }`).
     func resolved(for appearance: NSAppearance) -> NSColor {
         let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         switch self {
-        case .pair(let light, let darkHex):
-            return NSColor(hex: dark ? darkHex : light) ?? .magenta
+        case .pair(let light, let darkSpec):
+            return ThemeColor.resolveSpec(dark ? darkSpec : light, for: appearance)
         case .system(let name):
-            let color = ThemeColor.systemColor(name)
-            var out = color
-            // Swift note: a dynamic system color has no components until it
-            // is resolved in an appearance; `performAsCurrentDrawingAppearance`
-            // makes `appearance` the current one for the closure.
-            appearance.performAsCurrentDrawingAppearance {
-                out = color.usingColorSpace(.sRGB) ?? color
-            }
-            return out
+            return ThemeColor.resolveSystem(name, for: appearance)
         }
+    }
+
+    /// Resolves a single color spec (`"#RRGGBB"`, `"#RRGGBBAA"`, or
+    /// `"system.<name>"`) for `appearance`. Reused by palette preview swatches.
+    static func resolveSpec(_ spec: String, for appearance: NSAppearance) -> NSColor {
+        if spec.hasPrefix("system.") {
+            return resolveSystem(String(spec.dropFirst(7)), for: appearance)
+        }
+        return NSColor(hex: spec) ?? .magenta
+    }
+
+    private static func resolveSystem(_ name: String, for appearance: NSAppearance) -> NSColor {
+        let color = ThemeColor.systemColor(name)
+        var out = color
+        // Swift note: a dynamic system color has no components until it
+        // is resolved in an appearance; `performAsCurrentDrawingAppearance`
+        // makes `appearance` the current one for the closure.
+        appearance.performAsCurrentDrawingAppearance {
+            out = color.usingColorSpace(.sRGB) ?? color
+        }
+        return out
     }
 
     /// `#rrggbb` (or `#rrggbbaa`) for one appearance: what the editor and
@@ -180,15 +229,22 @@ enum ThemeColor: Decodable, Equatable {
     func hex(dark: Bool) -> String {
         switch self {
         case .pair(let light, let d):
-            return (dark ? d : light).lowercased()
-        case .system:
-            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
-            let c = resolved(for: appearance).usingColorSpace(.sRGB) ?? .black
-            let v = { (x: CGFloat) in Int((x * 255).rounded()) }
-            return c.alphaComponent < 1
-                ? String(format: "#%02x%02x%02x%02x", v(c.redComponent), v(c.greenComponent), v(c.blueComponent), v(c.alphaComponent))
-                : String(format: "#%02x%02x%02x", v(c.redComponent), v(c.greenComponent), v(c.blueComponent))
+            return ThemeColor.hexOfSpec(dark ? d : light, dark: dark)
+        case .system(let name):
+            return ThemeColor.hexOfSpec("system.\(name)", dark: dark)
         }
+    }
+
+    /// Converts `"#RRGGBB[AA]"` or `"system.<name>"` into lowercase `#rrggbb[aa]`
+    /// for the requested appearance.
+    static func hexOfSpec(_ spec: String, dark: Bool) -> String {
+        guard spec.hasPrefix("system.") else { return spec.lowercased() }
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
+        let c = resolveSystem(String(spec.dropFirst(7)), for: appearance).usingColorSpace(.sRGB) ?? .black
+        let v = { (x: CGFloat) in Int((x * 255).rounded()) }
+        return c.alphaComponent < 1
+            ? String(format: "#%02x%02x%02x%02x", v(c.redComponent), v(c.greenComponent), v(c.blueComponent), v(c.alphaComponent))
+            : String(format: "#%02x%02x%02x", v(c.redComponent), v(c.greenComponent), v(c.blueComponent))
     }
 
     /// The AppKit color of a name of `catalog::SYSTEM_COLORS` (the core

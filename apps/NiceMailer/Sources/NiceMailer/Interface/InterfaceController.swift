@@ -129,6 +129,9 @@ final class InterfaceController {
         /// `v` `t`: the themes, Return applies the one chosen, as the
         /// Appearance tab of the Preferences does (`themes.md`, section 9).
         case themes
+        /// `v` `p`: color palettes; Return applies to Light & Dark, ⌘-Return
+        /// applies to the current appearance only.
+        case palettes
         /// `⌘K`: unified hierarchical command palette for the current mail
         /// or draft (`CommandPalette.swift`).
         case commands
@@ -209,6 +212,10 @@ final class InterfaceController {
         var icon: String? = nil
         /// Optional hex color bar drawn before the label (account picker `@`).
         var colorHex: String? = nil
+        /// Optional miniature color swatch strip drawn on the right (palette picker `v` `p`).
+        var swatches: [String]? = nil
+        /// Optional full color table for instant live preview while highlighted in `v` `p`.
+        var palettePreviewColors: ThemeColors? = nil
         /// What ⌘-Return does, when it differs from Return (a file of `l`:
         /// save, then open).
         var commandAction: (@MainActor () -> Void)? = nil
@@ -248,6 +255,11 @@ final class InterfaceController {
         didSet {
             // A menu opens with no row highlighted: its keys act at once.
             if case .menu = overlay, overlay != oldValue { menuIndex = nil }
+            // Leaving the palette picker without committing restores the theme
+            // colors that were active before `v` `p` opened.
+            if oldValue == .picker(.palettes), overlay != .picker(.palettes), !paletteCommitting {
+                restorePalettePreview()
+            }
         }
     }
     /// Row of the open prefix menu highlighted with the arrows (`nil`: none
@@ -272,7 +284,13 @@ final class InterfaceController {
     /// Text typed in the open picker, with its cursor (`LineEdit`), and
     /// the highlighted row.
     var pickerLine = LineEdit()
-    var pickerIndex = 0
+    var pickerIndex = 0 {
+        didSet {
+            if overlay == .picker(.palettes), pickerIndex != oldValue, !settingInitialPaletteCursor {
+                updatePalettePreview()
+            }
+        }
+    }
     /// The text typed in the open picker. Setting it puts the cursor at
     /// the end (a new panel, a cleared query).
     var pickerQuery: String {
@@ -506,6 +524,19 @@ final class InterfaceController {
     var tags: [TagView] = []
     /// The themes of the picker `v` `t`, read when it opens (`theme_list`).
     var themeChooser: ThemeChooser?
+    /// The color palettes of the picker `v` `p`, read when it opens (`palette_list`).
+    var paletteChooser: PaletteChooser?
+    /// Snapshot of the theme active when `v` `p` opened: used to compute live
+    /// previews cleanly and restore the original colors if the picker is cancelled.
+    @ObservationIgnored private var palettePreviewOriginal: ThemeView?
+    /// True while a Return / ⌘-Return / click choice in `v` `p` is being
+    /// dispatched so closing the overlay does not prematurely revert before the
+    /// entry's action runs.
+    @ObservationIgnored private var paletteCommitting = false
+    /// Suppresses live preview while `openPicker(.palettes)` positions the
+    /// initial cursor on the active/natural palette so opening `v` `p` never
+    /// flashes or hides per-theme custom color overrides.
+    @ObservationIgnored private var settingInitialPaletteCursor = false
     /// The contact groups, kept by the model: the folder column, the Group…
     /// panel, the `g` picker and the groups screen show the same list.
     var groups: [GroupView] { model.groups }
@@ -1258,6 +1289,7 @@ final class InterfaceController {
         // theme or an earlier choice).
         case .viewToggleKeyHints: keyHintsChoice = !keyHints
         case .viewChooseTheme: openPicker(.themes)
+        case .viewChoosePalette: openPicker(.palettes)
         case .viewToggleListLayout:
             listLayout = listLayout.toggled
             model.flash = listLayout.flash
@@ -2002,6 +2034,37 @@ final class InterfaceController {
                     }
                 }
             }
+        case .palettes:
+            // Snapshot the committed theme before live preview begins.
+            palettePreviewOriginal = model.theme.current
+            if let core = model.core {
+                let chooser = PaletteChooser(client: core)
+                paletteChooser = chooser
+                Task {
+                    await chooser.load()
+                    if overlay == .picker(.palettes), pickerQuery.isEmpty,
+                       let base = palettePreviewOriginal {
+                        settingInitialPaletteCursor = true
+                        defer { settingInitialPaletteCursor = false }
+                        if let active = base.palette {
+                            let isDark = NSApplication.shared.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                            let wanted = isDark ? active.dark : active.light
+                            // Account for the leading "Theme default" reset row when a palette is active.
+                            if let i = chooser.palettes.firstIndex(where: { $0.name == wanted }) {
+                                pickerIndex = i + 1
+                            }
+                        } else {
+                            // No palette explicitly set: start on the theme's natural
+                            // built-in palette so opening `v` `p` causes no visual jump,
+                            // and the first arrow press immediately previews the next palette.
+                            let natural = PaletteChooser.defaultPalette(for: base)
+                            if let i = chooser.palettes.firstIndex(where: { $0.name == natural }) {
+                                pickerIndex = i
+                            }
+                        }
+                    }
+                }
+            }
         case .accounts, .attributes, .ai, .rename, .retitle, .commands:
             break
         case .attributeValue, .search:
@@ -2195,6 +2258,7 @@ final class InterfaceController {
         case .commands: commandPaletteHint()
         case .rename: L("the new name · %@ renames · esc cancels", ok)
         case .retitle: L("a title for your lists, never sent · empty: the subject again · %@ · esc cancels", ok)
+        case .palettes: L("%1$@ Light & Dark · ⌘%2$@ current appearance", ok, ok)
         default: nil
         }
     }
@@ -2338,6 +2402,8 @@ final class InterfaceController {
             return retitleEntries(id, subject: subject, title: title)
         case .themes:
             all = themeEntries
+        case .palettes:
+            all = paletteEntries
         case .commands:
             all = commandPaletteEntries()
         }
@@ -2387,6 +2453,138 @@ final class InterfaceController {
         Task {
             await chooser.choose(t.name) { [model] in model.theme.apply($0) }
             if let error = chooser.error { model.flash = error }
+        }
+    }
+
+    /// Rows of the Color Palette picker (`v` `p`): optional "Theme default"
+    /// reset row when a palette is active, then every built-in and user
+    /// palette with live swatch previews, followed by "Edit Themes…".
+    private var paletteEntries: [Entry] {
+        guard let chooser = paletteChooser else { return [] }
+        let isDark = NSApplication.shared.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        // Read the committed theme rather than the live-previewed one so the
+        // active `•` marker and "Theme default" row stay anchored while browsing.
+        let baseTheme = palettePreviewOriginal ?? model.theme.current
+        let active = baseTheme.palette
+        var rows: [Entry] = []
+        if active != nil {
+            var reset = Entry(
+                key: " ",
+                label: L("Theme default"),
+                detail: L("Reset"),
+                detailStyle: .info,
+                palettePreviewColors: ThemeStore.builtins[baseTheme.name]?.colors
+            ) { [weak self] in
+                self?.resetPalette()
+            }
+            reset.keywords = ["default", "reset"]
+            rows.append(reset)
+        }
+        for (idx, p) in chooser.palettes.enumerated() {
+            let isLight = active?.light == p.name
+            let isDarkMatch = active?.dark == p.name
+            let activeHere = isDark ? isDarkMatch : isLight
+            let detail: String
+            if let e = p.error {
+                detail = e.text
+            } else if isLight && isDarkMatch {
+                detail = L("Light & Dark")
+            } else if isLight {
+                detail = L("Light")
+            } else if isDarkMatch {
+                detail = L("Dark")
+            } else {
+                detail = p.builtin ? L("Built in") : L("User")
+            }
+            var entry = Entry(
+                key: activeHere ? "•" : " ",
+                label: p.shownName,
+                detail: detail,
+                detailStyle: p.error == nil ? .info : .count,
+                swatches: p.error == nil ? p.preview(dark: isDark) : nil,
+                palettePreviewColors: p.error == nil ? p.colors : nil,
+                commandAction: { [weak self] in self?.choosePalette(p, singleAppearance: true) }
+            ) { [weak self] in
+                self?.choosePalette(p, singleAppearance: false)
+            }
+            if active != nil && idx == 0 { entry.gapBefore = true }
+            entry.keywords = [p.name]
+            rows.append(entry)
+        }
+        if !chooser.palettes.isEmpty {
+            var edit = Entry(key: " ", label: L("Edit Themes…")) { [weak self] in
+                self?.model.openAppearance()
+            }
+            edit.gapBefore = true
+            edit.keywords = ["settings", "preferences", "theme"]
+            rows.append(edit)
+        }
+        return rows
+    }
+
+    /// Applies the highlighted row's colors in memory while `v` `p` is open
+    /// (zero disk writes, zero RPC latency); rows without a palette (refused
+    /// file, "Edit Themes…", or empty filter) show the original colors.
+    private func updatePalettePreview() {
+        guard overlay == .picker(.palettes), let orig = palettePreviewOriginal else { return }
+        let entries = pickerEntries(.palettes)
+        if entries.indices.contains(pickerIndex), let colors = entries[pickerIndex].palettePreviewColors {
+            model.theme.apply(orig.withColors(colors))
+        } else {
+            model.theme.apply(orig)
+        }
+    }
+
+    /// Restores the theme colors from before `v` `p` opened (Escape, click
+    /// outside, refused palette, or "Edit Themes…").
+    private func restorePalettePreview() {
+        guard let orig = palettePreviewOriginal else { return }
+        palettePreviewOriginal = nil
+        model.theme.apply(orig)
+    }
+
+    private func choosePalette(_ p: PaletteEntry, singleAppearance: Bool) {
+        guard let chooser = paletteChooser else { return }
+        if let e = p.error {
+            model.flash = L("Palette %@ refused: %@", p.shownName, e.text)
+            return
+        }
+        let saved = palettePreviewOriginal
+        palettePreviewOriginal = nil
+        paletteCommitting = false
+        let baseTheme = saved ?? model.theme.current
+        let light: String
+        let dark: String
+        if singleAppearance {
+            let isDark = NSApplication.shared.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let current = baseTheme.palette
+            let fallback = PaletteChooser.defaultPalette(for: baseTheme)
+            light = isDark ? (current?.light ?? fallback) : p.name
+            dark = isDark ? p.name : (current?.dark ?? fallback)
+        } else {
+            light = p.name
+            dark = p.name
+        }
+        Task {
+            await chooser.choose(light: light, dark: dark) { [model] in model.theme.apply($0) }
+            if let error = chooser.error {
+                if let saved { model.theme.apply(saved) }
+                model.flash = error
+            }
+        }
+    }
+
+    private func resetPalette() {
+        guard let chooser = paletteChooser else { return }
+        let saved = palettePreviewOriginal
+        palettePreviewOriginal = nil
+        paletteCommitting = false
+        Task {
+            await chooser.choose(light: nil, dark: nil) { [model] in model.theme.apply($0) }
+            if let error = chooser.error {
+                if let saved { model.theme.apply(saved) }
+                model.flash = error
+            }
         }
     }
 
@@ -2804,16 +3002,26 @@ final class InterfaceController {
             pickerIndex = Self.stepUp(pickerIndex, count: entries.count)
             return
         case .pickerChoose?:
+            if kind == .palettes { paletteCommitting = true }
             overlay = .none
             if entries.indices.contains(pickerIndex) { entries[pickerIndex].action() }
+            if paletteCommitting {
+                paletteCommitting = false
+                restorePalettePreview()
+            }
             return
         case .pickerChooseAlt?:
             // The row's command action (a file of `l`: saved and opened),
             // or its usual one.
+            if kind == .palettes { paletteCommitting = true }
             overlay = .none
             if entries.indices.contains(pickerIndex) {
                 let e = entries[pickerIndex]
                 (e.commandAction ?? e.action)()
+            }
+            if paletteCommitting {
+                paletteCommitting = false
+                restorePalettePreview()
             }
             return
         case let a?:
@@ -2847,6 +3055,7 @@ final class InterfaceController {
     /// and the From… and To… panels look for contacts.
     private func pickerTextChanged(_ kind: PickerKind) {
         pickerIndex = 0
+        if kind == .palettes { updatePalettePreview() }
         if kind == .attributeValue(.from) || kind == .attributeValue(.to) || kind == .attributeValue(.with) { loadSuggestions() }
     }
 
@@ -4313,8 +4522,13 @@ extension InterfaceController {
     /// Click on a picker row: chooses it, like Return.
     func clickPicker(_ kind: PickerKind, _ index: Int) {
         let entries = pickerEntries(kind)
+        if kind == .palettes { paletteCommitting = true }
         overlay = .none
         if entries.indices.contains(index) { entries[index].action() }
+        if paletteCommitting {
+            paletteCommitting = false
+            restorePalettePreview()
+        }
     }
 }
 

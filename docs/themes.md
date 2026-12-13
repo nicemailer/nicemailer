@@ -40,11 +40,58 @@ The app draws geek until the core answers `theme_get`, a moment at launch: its u
 Settings > Appearance (`specifications/themes.md`, section 12) shows the themes on the left, the built-in ones then yours, the one in effect with a check mark and a refused one in red; the values of the theme selected in the middle; on the right, the choice between light, dark and the Mac's appearance for the preview, and the text size, which is the same for every theme.
 
 - **Making a theme.** The + button makes a theme from the one you choose, Duplicate a copy of the one selected with all its values, and the ⋯ menu renames, deletes (the file goes to the Trash; a theme others extend cannot be deleted), shows the file in the Finder, exports and imports. A `.toml` file dropped on the list is imported. A built-in theme is shown but not changed: "Create a Theme from …" makes yours from it. A new theme is selected, not applied: "Use This Theme" applies it.
-- **The values.** They are grouped as in the files: fonts, window and bar, list, reader, menus and panels, colors (by backgrounds, texts, accents, selection and lines). Each row shows a dot when the theme writes the value itself, its name and what it does (pointing at the name tells more), its control, and ↺ to take the parent's value back. The search finds a value by its name or its key (`row_height`), and "Only modified values" keeps those the theme writes.
+- **The values.** They are grouped as in the files: fonts, window and bar, list, reader, menus and panels, colors (a visual color palette selector at the top, followed by individual color overrides collapsed by default). Each row shows a dot when the theme writes the value itself, its name and what it does (pointing at the name tells more), its control, and ↺ to take the parent's (or palette's) value back. The search finds a value by its name or its key (`row_height`), and "Only modified values" keeps those the theme writes.
 - **The controls.** A switch for on and off; a segmented control for a few choices; a slider with a field and arrows for a number, in points or milliseconds, and in percent for a ratio (a field brings a value outside the bounds to the nearest one); a switch more for the numbers where 0 means something ("Text height", "Full width", "No minimum"); a font menu with a search and the fonts of the system, a font not installed said; a color swatch with the theme's colors, the colors of macOS, a hexadecimal field and the system color picker, as one color, a color for light and one for dark, or a color of macOS; the blocks of the bar, drawn like the bar on one line (icons alone when the names do not fit), dragged into order with a mark showing where a block will land, added from "Add" and removed by dragging them back there or with their ×; and the title line's controls, checked and ordered.
 - **Writing.** Each change is written at once in the theme's file, keeping its comments, and the app applies it when the theme is in effect. A slider writes when released, the color picker after a short pause. ⌘Z and ⇧⌘Z undo and redo the changes of the tab, until Settings close.
 - **The preview.** On the right, the main window of NiceMailer and its Move menu, drawn in the theme selected with invented mails, in light, in dark or in the Mac's appearance, at the text size of the app. It follows each change as it is made, a slider while it is dragged, before the value is written. It is the app's own window and menu drawn by a second model on a stand-in core (`ThemePreview.swift`): nothing it shows comes from your mail, and the theme in effect does not change while it draws.
 - **Warnings.** A text too pale on its background shows an orange triangle on both rows, with the contrast and the 4.5:1 recommended.
+
+## Color palettes (`palettes/`)
+
+Color palettes decouple colors from a theme's layout, fonts and window chrome, so any theme can pair with any color scheme—including different palettes for Light and Dark appearances.
+
+Thirteen palettes are built in (all verified for WCAG AA ≥ 4.5:1 contrast in both Light and Dark): **macOS**, **Clean**, **Geek**, **GitHub**, **Catppuccin**, **Nord**, **Tokyo Night**, **Solarized**, **Gruvbox**, **One**, **Rosé Pine**, **Dracula**, and **Sepia**.
+
+### Choosing a palette
+
+- **From the Show menu (`v` `p`):** opens a color palette picker with live swatches and instant live preview as you move across rows or filter (pressing `Escape` restores your previous colors without writing anything). Press `Return` to apply a palette to both Light and Dark, or `⌘Return` to apply it to the current appearance only. On a user theme, this writes `palette` directly in the theme's `.toml` file (and resets its custom `[colors]` overrides). On a read-only built-in theme, the choice is stored in `ui.palette` of `config.toml` (cleared automatically when switching to another theme, or by choosing **Theme default**).
+- **From Settings > Appearance:** the top of the **Colors** section displays a visual palette grid with a **Light & Dark / Light / Dark** selector. You can still open **Customize individual colors** below to tweak individual keys on that theme without modifying the palette file; picking another palette resets those per-theme color overrides (`⌘Z` undoes both).
+
+### Dynamic reference in a theme file
+
+Themes reference palettes dynamically by name rather than copying color values into the theme file, so editing a palette updates every theme that uses it:
+
+```toml
+version = 1
+extends = "clean"
+name = "Studio"
+palette = "catppuccin"
+# Or pick separate Light and Dark palettes:
+# palette = { light = "github", dark = "dracula" }
+
+[colors]
+# Optional per-theme override (takes precedence over the palette):
+accent = "#1856D6"
+```
+
+### Adding and sharing palettes
+
+Drop any `.toml` palette file into the `palettes/` folder next to `config.toml` (`~/.config/nicemailer/palettes/`, printed by `nicemailer config path`). The core watches the folder live—new and edited palettes appear immediately in `v` `p` and Settings > Appearance without restarting.
+
+A palette file needs `version = 1`, a display `name`, and a `[colors]` table with at least the 6 core keys (`background`, `text`, `muted`, `accent`, `accent_text`, `selection`); omitted secondary keys (`sidebar`, `list`, `bar`, `popup`, `selection_text`, `virtual_folder`, `marked`, `marked_bar`, `separator`, `unread`, `flag`, `error`) are derived cleanly from the core keys:
+
+```toml
+version = 1
+name = "Ocean Breeze"
+
+[colors]
+background  = { light = "#F4F8FB", dark = "#101923" }
+text        = { light = "#14202E", dark = "#E6F0FA" }
+muted       = { light = "#4B6175", dark = "#8CA3B8" }
+accent      = { light = "#005A9C", dark = "#58A6FF" }
+accent_text = { light = "#FFFFFF", dark = "#0A121A" }
+selection   = { light = "#D4E7F7", dark = "#1E3A54" }
+```
 
 ## The files
 
@@ -150,10 +197,24 @@ nicemailer theme set sepia layout.row_height 22       # the value as in the file
 nicemailer theme set sepia colors.background '{ light = "#F6F0E4", dark = "#221E18" }'
 nicemailer theme set sepia fonts.reading Charter      # a bare word is a string
 nicemailer theme unset sepia layout.row_height        # back to the parent's value
+nicemailer theme set-palette sepia catppuccin         # apply a palette (resets manual [colors])
+nicemailer theme set-palette sepia --light github --dark dracula
+nicemailer theme set-palette sepia --reset            # inherit parent's colors again
 nicemailer theme rename sepia "Amber"                 # renames themes/sepia.toml to amber.toml
 nicemailer theme export amber -o ~/Desktop/amber.toml # --flatten for a theme that extends one of yours
 nicemailer theme import ~/Downloads/amber.toml        # prints the name given
 nicemailer theme delete amber                         # to the Trash
+```
+
+And for color palettes directly:
+
+```sh
+nicemailer palette list                               # built-in palettes and files in palettes/
+nicemailer palette show catppuccin [--json]           # print a palette's colors
+nicemailer palette check ./ocean.toml                 # validate a palette file and check contrast
+nicemailer palette set catppuccin                     # apply to active theme (Light & Dark)
+nicemailer palette set --light github --dark dracula  # apply separate Light and Dark palettes
+nicemailer palette set --reset                        # back to the active theme's default colors
 ```
 
 A value refused (out of its bounds, not among its choices, of the wrong type) changes nothing, and neither does a change to a built-in theme or to a file refused as it is: fix that one by hand first. `delete` refuses a theme that another extends; the theme in effect gives way to its parent. `rename` updates the themes that extend it and `ui.theme`.

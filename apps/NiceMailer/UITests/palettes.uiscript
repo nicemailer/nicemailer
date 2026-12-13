@@ -1,0 +1,111 @@
+# Color palettes (`docs/themes.md`, "Color palettes"):
+# 1. `v` `p` picker on the default built-in theme (clean): swatches, apply
+#    Catppuccin in Light & Dark, reset via "Theme default".
+# 2. Settings > Appearance: create a user theme, pick separate Light (GitHub)
+#    and Dark (Dracula) palettes, customize one individual color, switch to
+#    Nord (resets custom colors), and undo with ⌘Z (restores both palette and
+#    custom color).
+
+# Open Show > Palette… (`v` `p`): moving/filtering previews immediately without
+# writing, and Escape restores the original colors cleanly.
+expect theme_bg_dark !~ 282a36
+key v
+key p
+expect picker_rows ~ Catppuccin
+expect picker_rows ~ Dracula
+expect picker_rows ~ Edit Themes…
+snap palettes-picker
+type dracula
+expect theme_bg_dark ~ 282a36
+expect theme_palette_dark =
+appearance dark
+snap palettes-live-preview
+appearance light
+key esc
+expect theme_bg_dark !~ 282a36
+expect theme_palette_dark =
+
+# Reopen `v` `p` and pick Catppuccin.
+key v
+key p
+type catppuccin
+key ret
+expect theme_palette_light = catppuccin
+expect theme_palette_dark = catppuccin
+appearance light
+snap palettes-main-light
+appearance dark
+snap palettes-main-dark
+appearance light
+
+# Reset back to Clean's defaults from `v` `p`.
+key v
+key p
+expect picker_rows ~ Theme default
+type default
+key ret
+expect theme_palette_light =
+expect theme_palette_dark =
+
+# Open Settings > Appearance from `v` `p` -> Edit Themes….
+key v
+key p
+type edit
+key ret
+expect prefs_tab = appearance
+expect prefs_palettes ~ catppuccin
+expect prefs_palettes ~ dracula
+expect prefs_palettes ~ nord
+
+# Create a user theme ("Studio") from Clean.
+click prefs:theme-create-from
+click prefs:theme-name-field
+key cmd-right
+key shift-cmd-left
+key del
+type Studio
+click prefs:theme-name-ok
+expect prefs_theme_selected = studio
+expect prefs_theme_editable = true
+
+# Pick GitHub for Light and Dracula for Dark.
+select prefs:palette-mode Light
+click prefs:palette-github
+expect prefs_theme_palette_light = github
+snap palettes-settings-light
+
+select prefs:palette-mode Dark
+click prefs:palette-dracula
+expect prefs_theme_palette_light = github
+expect prefs_theme_palette_dark = dracula
+snap palettes-settings-dark
+
+# Customize one individual color (`colors.accent`): only changes Studio.
+click prefs:theme-search
+type accent color
+expect prefs_theme_rows ~ colors.accent
+select prefs:theme-form-colors.accent Same color
+click prefs:theme-swatch-colors.accent
+click prefs:theme-hex
+key cmd-right
+key shift-cmd-left
+type 336699
+key ret
+expect prefs_theme_colors_customized = 1
+
+# Clear search, switch palette to Nord (Light & Dark): resets custom colors.
+click prefs:theme-search
+key cmd-right
+key shift-cmd-left
+key del
+select prefs:palette-mode Light & Dark
+click prefs:palette-nord
+expect prefs_theme_palette_light = nord
+expect prefs_theme_palette_dark = nord
+expect prefs_theme_colors_customized = 0
+
+# Undo restores both the split GitHub/Dracula palette and the customized color.
+key cmd-z
+expect prefs_theme_palette_light = github
+expect prefs_theme_palette_dark = dracula
+expect prefs_theme_colors_customized = 1

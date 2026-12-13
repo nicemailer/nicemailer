@@ -985,7 +985,8 @@ private final class Runner {
                 fail(lineNumber, line, "no pop-up menu of that name")
                 return
             }
-            guard let i = picker.titles.firstIndex(where: { $0.localizedCaseInsensitiveContains(words[1]) }) else {
+            guard let i = picker.titles.firstIndex(where: { $0.localizedCaseInsensitiveCompare(words[1]) == .orderedSame })
+                ?? picker.titles.firstIndex(where: { $0.localizedCaseInsensitiveContains(words[1]) }) else {
                 fail(lineNumber, line, "no item holds \(words[1]): \(picker.titles.joined(separator: " | "))")
                 return
             }
@@ -1564,6 +1565,10 @@ private final class Runner {
             "keymap_problem": m.keymapProblem?.text ?? "",
             "theme": m.theme.current.name,
             "theme_chain": m.theme.current.chain.joined(separator: ","),
+            "theme_palette_light": m.theme.current.palette?.light ?? "",
+            "theme_palette_dark": m.theme.current.palette?.dark ?? "",
+            "theme_bg_light": m.theme.current.colors.background.hex(dark: false),
+            "theme_bg_dark": m.theme.current.colors.background.hex(dark: true),
             // The row height of the theme the window draws in, as the core
             // last sent it: a change made in Settings > Appearance to the
             // theme in effect shows here.
@@ -2465,6 +2470,10 @@ private final class Runner {
             // writes it (a drag).
             "prefs_theme_preview": "\(e.previewDrawn)",
             "prefs_theme_preview_row_height": e.previewTheme.map { "\(Int($0.layout.rowHeight))" } ?? "",
+            "prefs_palettes": e.palettes.map(\.name).joined(separator: ","),
+            "prefs_theme_palette_light": e.theme?.palette?.light ?? "",
+            "prefs_theme_palette_dark": e.theme?.palette?.dark ?? "",
+            "prefs_theme_colors_customized": "\(e.ownCount(.colors))",
         ]
         let keys = e.catalog?.keys ?? []
         out["prefs_theme_own"] = keys.filter { e.isOwn($0.key) }

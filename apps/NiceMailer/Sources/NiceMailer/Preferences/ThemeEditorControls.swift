@@ -202,17 +202,21 @@ struct ThemeKeyRow: View {
         .uiTarget("prefs-theme-revert-\(key)")
     }
 
-    /// "Back to the value of Clean: 8 pt".
+    /// "Back to the value of Clean: 8 pt" (or "Reset to palette color" when a
+    /// color key reverts to the theme's active palette).
     private func revertHelp(_ k: ThemeCatalog.Key?) -> String {
+        if key.hasPrefix("colors."), editor.theme?.palette != nil {
+            return L("Reset to palette color")
+        }
         let parent = editor.theme?.parent.map(editor.displayName) ?? ""
         guard let k, let v = editor.inherited(key) else { return L("Back to the value of %@", parent) }
         return L("Back to the value of %1$@: %2$@", parent, display(v, k))
     }
 
-    /// "Value of Clean".
+    /// "Value of Clean" or "Value of Palette Catppuccin".
     private var inheritedHelp: String {
         guard let o = editor.origin(key), editor.editable else { return "" }
-        return L("Value of %@", editor.displayName(o))
+        return L("Value of %@", editor.originDisplayName(o))
     }
 
     private func display(_ v: ThemeValue, _ k: ThemeCatalog.Key) -> String {

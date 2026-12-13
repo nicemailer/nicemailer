@@ -1,0 +1,23 @@
+# Built-in palette: One
+version = 1
+name = "One"
+
+[colors]
+background = { light = "#FAFAFA", dark = "#282C34" }
+sidebar = { light = "#F0F0F1", dark = "#21252B" }
+list = { light = "#FAFAFA", dark = "#282C34" }
+bar = { light = "#F0F0F1", dark = "#21252B" }
+text = { light = "#383A42", dark = "#ABB2BF" }
+muted = { light = "#696C77", dark = "#8B93A1" }
+accent = { light = "#4078F2", dark = "#61AFEF" }
+accent_text = { light = "#2B5EC9", dark = "#61AFEF" }
+selection = { light = "#E5E5E6", dark = "#353B45" }
+selection_text = { light = "#383A42", dark = "#D7DAE0" }
+marked = { light = "#F1E5F5", dark = "#3E2F47" }
+marked_bar = { light = "#A626A4", dark = "#C678DD" }
+separator = { light = "#DBDBDC", dark = "#353B45" }
+popup = { light = "#FFFFFF", dark = "#21252B" }
+unread = { light = "#C18401", dark = "#E5C07B" }
+flag = { light = "#986801", dark = "#D19A66" }
+error = { light = "#E45649", dark = "#E06C75" }
+virtual_folder = { light = "#2B5EC9", dark = "#61AFEF" }

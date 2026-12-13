@@ -1,0 +1,23 @@
+# Built-in palette: Tokyo Night
+version = 1
+name = "Tokyo Night"
+
+[colors]
+background = { light = "#E1E2E7", dark = "#1A1B26" }
+sidebar = { light = "#D5D6DB", dark = "#16161E" }
+list = { light = "#E1E2E7", dark = "#1A1B26" }
+bar = { light = "#D5D6DB", dark = "#16161E" }
+text = { light = "#2A304A", dark = "#C0CAF5" }
+muted = { light = "#525975", dark = "#9AA5CE" }
+accent = { light = "#2E7DE9", dark = "#7AA2F7" }
+accent_text = { light = "#2456A8", dark = "#7AA2F7" }
+selection = { light = "#C4C8DA", dark = "#283457" }
+selection_text = { light = "#2A304A", dark = "#C0CAF5" }
+marked = { light = "#DFD5EE", dark = "#362B4E" }
+marked_bar = { light = "#7847BD", dark = "#BB9AF7" }
+separator = { light = "#C4C8DA", dark = "#292E42" }
+popup = { light = "#E9E9EC", dark = "#1F2335" }
+unread = { light = "#8C6C3E", dark = "#E0AF68" }
+flag = { light = "#B15C00", dark = "#FF9E64" }
+error = { light = "#C64343", dark = "#F7768E" }
+virtual_folder = { light = "#2456A8", dark = "#7AA2F7" }

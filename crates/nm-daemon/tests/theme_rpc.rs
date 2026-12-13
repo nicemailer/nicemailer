@@ -307,3 +307,68 @@ fn the_files_of_builtin_themes_are_migrated_at_start() {
     assert_eq!(child["parent"], "regular-perso");
     assert_eq!(child["layout"]["zebra"], false);
 }
+
+#[test]
+fn palettes_rpc_and_live_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = start(dir.path());
+    let mut c = Client::connect(dir.path());
+    c.call("subscribe", json!({})).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+
+    // Built-in palettes are listed with 6 preview swatches for light and dark.
+    let list = c.call("palette_list", json!({})).unwrap();
+    assert!(list["path"].as_str().unwrap().ends_with("/palettes"));
+    let palettes = list["palettes"].as_array().unwrap();
+    assert!(palettes.len() >= 13);
+    assert!(palettes.iter().any(|p| p["name"] == "catppuccin" && p["preview_light"].as_array().unwrap().len() == 6));
+
+    // On a built-in theme (`clean`), `config_set_palette` stores `ui.palette` in config.toml.
+    let view = c.call("config_set_palette", json!({"light": "github", "dark": "dracula"})).unwrap();
+    assert_eq!(view["name"], "clean");
+    assert_eq!(view["palette"], json!({"light": "github", "dark": "dracula"}));
+    assert_eq!(view["colors"]["background"], json!({"light": "#FFFFFF", "dark": "#282A36"}));
+    let config = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(config.contains("palette = { light = \"github\", dark = \"dracula\" }"), "{config}");
+
+    // Switching theme clears `ui.palette`.
+    let switched = c.call("config_set_theme", json!({"name": "geek"})).unwrap();
+    assert!(switched["palette"].is_null());
+    let config = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(!config.lines().any(|l| l.trim_start().starts_with("palette =")), "{config}");
+
+    // Unknown palette is refused with `palette_unknown`.
+    let err = c.call("config_set_palette", json!({"light": "does-not-exist", "dark": "does-not-exist"})).unwrap_err();
+    assert_eq!(err["data"]["reason"], "palette_unknown");
+
+    // User theme: `theme_set_palette` resets manual colors; `config_set_palette` writes the user theme directly.
+    let created = c.call("theme_create", json!({"display_name": "Atelier", "extends": "clean"})).unwrap();
+    let tname = created["name"].as_str().unwrap().to_string();
+    c.call("theme_set", json!({"name": tname, "values": [{"key": "colors.accent", "value": "#123456"}]})).unwrap();
+    let updated = c.call("theme_set_palette", json!({"name": tname, "light": "nord", "dark": "nord"})).unwrap();
+    assert_eq!(updated["palette"], json!({"light": "nord", "dark": "nord"}));
+    assert_eq!(updated["origins"]["colors.accent"], "palette:nord");
+
+    c.call("config_set_theme", json!({"name": tname})).unwrap();
+    let updated2 = c.call("config_set_palette", json!({"light": "sepia", "dark": "tokyo-night"})).unwrap();
+    assert_eq!(updated2["palette"], json!({"light": "sepia", "dark": "tokyo-night"}));
+    let theme_text = std::fs::read_to_string(dir.path().join(format!("themes/{tname}.toml"))).unwrap();
+    assert!(theme_text.contains("palette = { light = \"sepia\", dark = \"tokyo-night\" }"), "{theme_text}");
+
+    // Dropping a custom palette file into `palettes/` emits `PalettesChanged` live.
+    save(
+        &mut c,
+        dir.path(),
+        "palettes/custom.toml",
+        "version = 1\nname = \"Custom Live\"\n[colors]\n\
+         background = { light = \"#FAFAFA\", dark = \"#181818\" }\n\
+         text = { light = \"#1A1A1A\", dark = \"#EAEAEA\" }\n\
+         muted = { light = \"#555555\", dark = \"#999999\" }\n\
+         accent = { light = \"#0055AA\", dark = \"#66AAFF\" }\n\
+         accent_text = { light = \"#FFFFFF\", dark = \"#101010\" }\n\
+         selection = { light = \"#D8E8F8\", dark = \"#26384C\" }\n",
+    );
+    c.event("PalettesChanged", 15);
+    let list2 = c.call("palette_list", json!({})).unwrap();
+    assert!(list2["palettes"].as_array().unwrap().iter().any(|p| p["name"] == "custom" && p["origin"] == "user"));
+}
