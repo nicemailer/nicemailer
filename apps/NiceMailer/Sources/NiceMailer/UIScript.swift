@@ -2205,6 +2205,8 @@ private final class Runner {
             // The zoom of the HTML page: the text size (1 at 12 pt).
             "html_zoom": controller.readerWeb.map { String(format: "%.2f", Double($0.pageZoom)) } ?? "",
             "html_styled_background": UIScript.html["styledBackground"] ?? "",
+            "html_styled_color": UIScript.html["styledColor"] ?? "",
+            "html_kept_background": UIScript.html["keptBackground"] ?? "",
             "html_end_in_frame": UIScript.html["endInFrame"] ?? "",
             "html_page_taller": UIScript.html["pageTaller"] ?? "",
             "html_frame_width": UIScript.html["frameWidth"] ?? "",

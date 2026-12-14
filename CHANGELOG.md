@@ -14,6 +14,14 @@ How to write it:
 
 ## Unreleased
 
+### Changed
+
+- **Reading:** The white, pale grey or cream backgrounds of HTML mails are now transparent, so your theme's palette shows through. Colored banners and buttons keep their colors.
+
+### Fixed
+
+- **Reading:** Mails that claim a dark mode but stay white are now adapted to the dark theme like the others.
+
 ## 0.4.2 — 2026-12-13
 
 Themes now support reusable Light and Dark color palettes with instant live preview from `v` `p`, accounts can be distinguished by color in the list and picker, and folder icons can be enabled per theme. Nothing to do: existing themes and accounts keep working as before.

@@ -17,13 +17,24 @@ struct MailFrameTests {
         #expect(!MailFrame.hasOwnDarkMode("<p>prefers-color-scheme</p>"))
         #expect(!MailFrame.hasOwnDarkMode("<style>.a{color:#000}</style><p>prefers-color-scheme</p>"))
         #expect(MailFrame.colours("<p>x</p>") == .paper)
+        // Rules that swap a logo, or keep the white cards white: no dark mode.
+        func own(_ rules: String) -> Bool {
+            MailFrame.hasOwnDarkMode("<style>.b{background:#000}@media (prefers-color-scheme: dark){\(rules)}.c{color:#fff}</style><p>x</p>")
+        }
+        #expect(!own(".logo{display:none !important}"))
+        #expect(!own(".card{background-color:#fdfdfd !important;background-image:linear-gradient(#fdfdfd,#fdfdfd) !important}"))
+        #expect(!own(".a{color:#111;background:transparent}"))
+        #expect(own(".card{background-color:#121212 !important}"))
+        #expect(own(".logo{display:none}.a{color:rgb(240, 240, 240)}"))
+        // A colour the app cannot read: the mail is trusted.
+        #expect(own(".a{background:var(--night)}"))
     }
 
     @Test func eachMessageIsInAShadowRoot() {
         let frame = MailFrame.wrap("<p>x</p>", base: "p{}", sheet: true)
         #expect(frame == "<div class=\"nm-msg paper\"><template shadowrootmode=\"open\"><style>p{}</style><div class=\"nm-body\" style=\"\(MailFrame.bodyStyle)\"><p>x</p></div></template></div>")
-        let own = MailFrame.wrap("<style>@media (prefers-color-scheme:dark){p{}}</style><p>x</p>", base: "", sheet: true)
-        #expect(own.hasPrefix("<div class=\"nm-msg\"><template"))
+        let own = MailFrame.wrap("<style>@media (prefers-color-scheme:dark){p{color:#fff}}</style><p>x</p>", base: "", sheet: true)
+        #expect(own.hasPrefix("<div class=\"nm-msg nm-own\"><template"))
         // With Dark Reader, no white sheet.
         #expect(MailFrame.wrap("<p>x</p>", base: "").hasPrefix("<div class=\"nm-msg\"><template"))
     }

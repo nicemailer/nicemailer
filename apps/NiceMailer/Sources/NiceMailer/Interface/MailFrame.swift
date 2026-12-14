@@ -24,13 +24,67 @@ import WebKit
 /// Pure functions, tested on their own (`MailFrameTests`), and in a web
 /// view for what only WebKit can tell (isolation, containment).
 enum MailFrame {
-    /// Whether the mail brings its own dark mode: its CSS (the `<style>`
-    /// the core puts first) has `prefers-color-scheme` rules. Such a mail
-    /// is shown with its colours, its dark ones in a dark theme, as its
-    /// author designed them.
+    /// Whether the mail brings its own dark mode: the `prefers-color-scheme:
+    /// dark` rules of its CSS (the `<style>` the core puts first) give it
+    /// dark colours. Such a mail is shown with its colours, its dark ones in
+    /// a dark theme, as its author designed them.
+    ///
+    /// The words alone prove nothing: many newsletters only swap a logo in
+    /// these rules, or force their white cards to stay white. Those are made
+    /// for a white page as the others (`Colours.paper`).
     static func hasOwnDarkMode(_ body: String) -> Bool {
         guard body.hasPrefix("<style>"), let end = body.range(of: "</style>") else { return false }
-        return body[..<end.lowerBound].contains("prefers-color-scheme")
+        let css = body[..<end.lowerBound]
+        // Swift note: `#/…/#` is a regex literal, checked by the compiler;
+        // `matches(of:)` gives each match with its captures (`.1`, `.2`).
+        return css.matches(of: #/prefers-color-scheme\s*:\s*dark[^{]*\{/#.ignoresCase()).contains { query in
+            setsDarkColours(block(css[query.range.upperBound...]))
+        }
+    }
+
+    /// The rules of an `@media` block, from just after its `{` to the `}`
+    /// that closes it.
+    private static func block(_ css: Substring) -> Substring {
+        var depth = 1
+        for i in css.indices {
+            if css[i] == "{" { depth += 1 }
+            if css[i] == "}" {
+                depth -= 1
+                if depth == 0 { return css[..<i] }
+            }
+        }
+        return css
+    }
+
+    /// Whether rules set a background that is not white paper, or a light
+    /// text. A colour this cannot read (`var()`, `hsl()`, a name) counts as
+    /// a dark mode: the mail then keeps its own colours.
+    private static func setsDarkColours(_ rules: Substring) -> Bool {
+        let declaration = #/(?:^|[{;\s])(background|background-color|color)\s*:\s*([^;}]+)/#.ignoresCase()
+        return rules.matches(of: declaration).contains { match in
+            let value = match.2.lowercased().replacing("!important", with: "").trimmingCharacters(in: .whitespaces)
+            if ["inherit", "initial", "unset", "transparent", "none", "currentcolor"].contains(value) { return false }
+            guard let c = rgb(value) else { return true }
+            return match.1.lowercased() == "color"
+                ? MailBackground.luma(c.r, c.g, c.b) > 127
+                : !MailBackground.isPaper(c.r, c.g, c.b)
+        }
+    }
+
+    /// The colour of a CSS value written `#rgb`, `#rrggbb`, `rgb(r, g, b)`,
+    /// `white` or `black`; nil for anything else.
+    private static func rgb(_ value: String) -> (r: Double, g: Double, b: Double)? {
+        if value == "white" { return (255, 255, 255) }
+        if value == "black" { return (0, 0, 0) }
+        if value.hasPrefix("#") {
+            var hex = String(value.dropFirst())
+            if hex.count == 3 { hex = hex.map { "\($0)\($0)" }.joined() }
+            guard hex.count == 6, let n = Int(hex, radix: 16) else { return nil }
+            return (Double(n >> 16), Double(n >> 8 & 255), Double(n & 255))
+        }
+        guard let m = value.wholeMatch(of: #/rgb\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)\s*\)/#),
+              let r = Double(m.1), let g = Double(m.2), let b = Double(m.3) else { return nil }
+        return (r, g, b)
     }
 
     /// How the colours of a mail are shown.
@@ -120,6 +174,8 @@ enum MailFrame {
         /* Keep the white sheet's inset even if the mail writes
            `html { padding: 0 !important; }` (rewritten `:host`). */
         :host(.nm-msg.paper) { padding: 8px !important; }
+        /* The mail's `html` is paper: transparent (`MailBackground`). */
+        :host(.nm-msg.nm-clear) { background: transparent !important; }
         /* The page has no doctype ("quirks" mode, as mail apps): a table
            would not inherit the size and font of the text around it. */
         table { font-family: inherit; font-size: inherit; }
@@ -133,10 +189,11 @@ enum MailFrame {
 
     /// The message `body` (sanitized HTML from the core) in its frame.
     /// `sheet`: a mail made for a white page is shown on a white sheet (Dark
-    /// Reader is missing, `DarkMode.available`).
+    /// Reader is missing, `DarkMode.available`). The class `nm-own` marks a
+    /// mail with its own dark mode, for `MailBackground`.
     static func wrap(_ body: String, base: String, sheet: Bool = false) -> String {
-        let paper = sheet && colours(body) == .paper ? " paper" : ""
-        return "<div class=\"nm-msg\(paper)\"><template shadowrootmode=\"open\"><style>\(base)</style>"
+        let kind = colours(body) == .own ? " nm-own" : sheet ? " paper" : ""
+        return "<div class=\"nm-msg\(kind)\"><template shadowrootmode=\"open\"><style>\(base)</style>"
             + "<div class=\"nm-body\" style=\"\(bodyStyle)\">\(body)</div></template></div>"
     }
 

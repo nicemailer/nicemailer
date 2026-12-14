@@ -164,7 +164,7 @@ Longueurs en points pour un texte de 12 pt (section 5.3).
 | `error` | Erreurs | `#C0392B` / `#E06C75` | idem | `system.red` |
 | `virtual_folder` | Dossiers virtuels (Work, All Mail, Everything) | = `accent_text` | = `accent_text` | = `accent_text` |
 
-**Mails HTML et rédaction.** Le lecteur HTML et l'éditeur des réponses reçoivent les polices et les couleurs résolues ; Dark Reader reçoit `background` et `text` de l'apparence sombre (`ui.md`, « Thème geek : choix retenus »). Le mail lui-même garde ses couleurs quand il prévoit son mode sombre.
+**Mails HTML et rédaction.** Le lecteur HTML et l'éditeur des réponses reçoivent les polices et les couleurs résolues ; Dark Reader reçoit `background` et `text` de l'apparence sombre (`ui.md`, « Thème geek : choix retenus »). Le mail lui-même garde ses couleurs quand il prévoit son mode sombre. Ses fonds « papier » sont transparents, pour laisser voir `background` (`ui.md`, « HTML de l'expéditeur »).
 
 **Contraste.** Pour chaque apparence, le noyau calcule le contraste de `text`, `muted` et `accent_text` sur `background` et `list`, et de `selection_text` sur `selection`. Sous 4,5:1 (WCAG AA), c'est un **avertissement**, pas un refus : un thème peu lisible reste le choix de son auteur. Les thèmes livrés n'en ont aucun (test). Une couleur du système n'est pas vérifiée : macOS en répond.
 

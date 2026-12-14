@@ -1,7 +1,9 @@
 # A mail made for a white page (white background, dark text, an orange
 # button), shown in the dark theme: Dark Reader adapts its colours in its
 # frame (DarkMode). In the light theme the mail keeps its own. Dark Reader
-# asks for nothing from the network.
+# asks for nothing from the network. In both, the white sheet of a mail is
+# transparent, so that the theme's background shows, and a coloured banner
+# keeps its colour (MailBackground).
 key @
 type fixture
 key ret
@@ -16,18 +18,22 @@ expect body_format = html
 expect html_frames = 1
 expect html_paper = 0
 expect dark_reader = on
-expect html_styled_background = rgb(27, 29, 35)
+expect html_styled_background = rgba(0, 0, 0, 0)
+expect html_kept_background !~ rgba(0, 0, 0, 0)
 expect dark_reader_fetches = 0
 expect html_text ~ Ligne 1 du long mail
 snap dark
-# The light theme: Dark Reader steps aside, the mail is white again.
+# The light theme: Dark Reader steps aside, the mail has its
+# own colours again.
 appearance light
 click format:text
 expect body_format = text
 click format:html
 expect body_format = html
 expect dark_reader = off
-expect html_styled_background = rgb(255, 255, 255)
+expect html_styled_background = rgba(0, 0, 0, 0)
+expect html_styled_color = rgb(34, 34, 34)
+expect html_kept_background = rgb(4, 94, 88)
 snap light
 # A mail with its own dark mode does not need it.
 appearance dark
@@ -37,5 +43,6 @@ expect selected_subject = La lettre de novembre
 click format:html
 expect body_format = html
 expect dark_reader = absent
-expect html_styled_background = rgb(4, 10, 37)
+expect html_styled_background = rgba(0, 0, 0, 0)
+expect html_styled_color = rgb(255, 255, 255)
 appearance system
