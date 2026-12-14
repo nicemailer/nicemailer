@@ -2968,6 +2968,7 @@ struct ReaderColumn: View {
         <style>
         \(Fonts.cssFontFaces)
         :root { color-scheme: light dark; }
+        \(MailBackground.pageStyle(light: Palette.hex(\.background, dark: false), dark: Palette.hex(\.background, dark: true)))
         /* The theme font is the page's default; a font the sender named
            wins in its own text. Each HTML message is in its own frame, with
            its own styles (`MailFrame`). */
@@ -3770,6 +3771,8 @@ private struct HTMLReader: NSViewRepresentable {
                 smallLine: (e => e ? e.getBoundingClientRect().height : '')(first('.probe-small')),
                 styledBackground: (e => e ? getComputedStyle(e).backgroundColor : '')(first('.probe-background')),
                 styledColor: (e => e ? getComputedStyle(e).color : '')(first('.probe-background')),
+                nestedBackground: (e => e ? getComputedStyle(e).backgroundColor : '')(first('.probe-nested')),
+                labelBackground: (e => e ? getComputedStyle(e).backgroundColor : '')(first('.probe-label')),
                 keptBackground: (e => e ? getComputedStyle(e).backgroundColor : '')(first('.probe-kept')),
                 // A mail's last line inside its frame (which clips what
                 // overflows it), and a page taller than the window: the

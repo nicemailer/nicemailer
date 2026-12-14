@@ -1,0 +1,7 @@
+# The scenario needs a theme background that is not white (the palette), to
+# tell a block painted with it from a block left as the mail wrote it.
+[ui]
+text_size = 12
+status_bar_text_size = 12
+theme = "clean"
+palette = "sepia"

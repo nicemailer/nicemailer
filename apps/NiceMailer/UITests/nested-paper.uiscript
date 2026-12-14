@@ -1,0 +1,34 @@
+# White blocks laid on a colour (docs/thread-display.md, "Transparent
+# paper"): a block that leaves only a stripe of an orange table visible, and
+# a label that hides the line drawn behind it. Both take the background of
+# the palette (fixtures/nested-paper.config.toml: sepia), the colour stays.
+key @
+type fixture
+key ret
+key ;
+key a
+expect selected_subject = La gazette du soir
+# The page is drawn again after a change of appearance: its colours are
+# read when it loads.
+appearance light
+click format:text
+expect body_format = text
+click format:html
+expect body_format = html
+expect html_text ~ La fontaine est réparée
+expect html_kept_background = rgb(253, 162, 0)
+expect html_nested_background = rgb(246, 240, 228)
+expect html_label_background = rgb(246, 240, 228)
+snap light
+# The dark theme, over Dark Reader: the dark background of the palette.
+appearance dark
+click format:text
+expect body_format = text
+click format:html
+expect body_format = html
+expect dark_reader = on
+expect html_nested_background = rgb(34, 30, 24)
+expect html_label_background = rgb(34, 30, 24)
+expect html_kept_background !~ rgba(0, 0, 0, 0)
+snap dark
+appearance system

@@ -1,0 +1,21 @@
+From x Mon Nov 30 18:00:00 2026
+From: La Gazette <lettre@gazette.example>
+To: Me <me@example.com>
+Subject: La gazette du soir
+Date: Mon, 30 Nov 2026 18:00:00 +0000
+Message-ID: <gazette-1@gazette.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><body style="background-color:#ffffff">
+<div style="max-width:497px;text-align:left;background-image:linear-gradient(#fda200,#fda200);background-size:73% 2px;background-repeat:repeat-x;background-position:right center">
+<div class="probe-label" style="display:inline-block;background-color:#ffffff;color:#09144b;padding:0 8px">LUNDI 30 NOVEMBRE</div></div>
+<h2 style="color:#09144b">Les nouvelles du village</h2>
+<p style="color:#09144b">Le marché rouvre samedi sur la place.</p>
+<table class="probe-kept" cellspacing="0" cellpadding="0" style="width:100%;background-color:#fda200"><tr><td style="padding-left:15px">
+<table class="probe-nested" cellspacing="0" cellpadding="0" style="width:100%;background-color:#ffffff"><tr>
+<td style="padding:8px 20px;color:#09144b"><b>La fontaine est réparée depuis hier.</b></td></tr></table></td></tr></table>
+<div style="background-color:#045e58;color:#ffffff;padding:16px;margin-top:16px">Agenda
+<div style="background-color:#ffffff;color:#1b1b1b;padding:12px;border-radius:8px">Concert vendredi à 20 h.</div></div>
+</body></html>
+

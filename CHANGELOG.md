@@ -17,6 +17,7 @@ How to write it:
 ### Changed
 
 - **Reading:** The white, pale grey or cream backgrounds of HTML mails are now transparent, so your theme's palette shows through. Colored banners and buttons keep their colors.
+- **Reading:** White blocks laid on a color in an HTML mail, such as a framed note or a card in a banner, take the background of your palette too.
 
 ### Fixed
 

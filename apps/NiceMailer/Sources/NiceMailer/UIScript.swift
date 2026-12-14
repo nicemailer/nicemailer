@@ -2222,6 +2222,8 @@ private final class Runner {
             "html_styled_background": UIScript.html["styledBackground"] ?? "",
             "html_styled_color": UIScript.html["styledColor"] ?? "",
             "html_kept_background": UIScript.html["keptBackground"] ?? "",
+            "html_nested_background": UIScript.html["nestedBackground"] ?? "",
+            "html_label_background": UIScript.html["labelBackground"] ?? "",
             "html_end_in_frame": UIScript.html["endInFrame"] ?? "",
             "html_page_taller": UIScript.html["pageTaller"] ?? "",
             "html_frame_width": UIScript.html["frameWidth"] ?? "",

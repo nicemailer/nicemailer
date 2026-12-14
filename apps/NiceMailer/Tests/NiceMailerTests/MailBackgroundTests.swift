@@ -10,6 +10,8 @@ import WebKit
 @Suite(.serialized)
 struct MailBackgroundTests {
     static let clear = "rgba(0, 0, 0, 0)"
+    /// The theme's background given to the page (`load`), as computed.
+    static let lightPage = "rgb(246, 240, 228)", darkPage = "rgb(34, 30, 24)"
 
     @Test func paperIsPaleAndAlmostGrey() {
         #expect(MailBackground.isPaper(255, 255, 255))
@@ -50,13 +52,74 @@ struct MailBackgroundTests {
         #expect(c["gradient-image"] == "none")
         #expect(c["picture"] == "rgb(255, 255, 255)")
         #expect(c["banner"] == "rgb(4, 94, 88)")
-        // Dark text on the banner would be unreadable: the card stays.
-        #expect(c["inner"] == "rgb(255, 255, 255)")
+        // Dark text on the banner would be unreadable: the card hides it,
+        // in the colour of the theme.
+        #expect(c["inner"] == Self.lightPage)
         #expect(c["button"] == "rgb(238, 238, 238)")
         #expect(c["mark"] == "rgb(238, 238, 238)")
         #expect(c["line"] == "rgb(221, 221, 221)")
         // The row gave its colour to the cell that had none.
         #expect(c["dark"] == "rgb(0, 0, 0)")
+    }
+
+    /// Blocks over a coloured background. `frame`: a table all orange under a
+    /// white one, of which only a stripe shows. `rule`: a line drawn by a
+    /// background 2 px high, hidden behind a label by the label's white.
+    static let nested = """
+    <table id="frame" width="400" style="background-color:#fda200"><tr><td style="padding-left:15px">
+    <table id="block" width="100%" style="background-color:#ffffff"><tr><td id="deep" style="background-color:#f4f4f4">Texte</td></tr></table></td></tr></table>
+    <div id="rule" style="background-image:linear-gradient(#fda200,#fda200);background-size:73% 2px;background-repeat:repeat-x">
+    <div id="label" style="display:inline-block;background-color:#ffffff">Lundi</div></div>
+    <div id="banner" style="background-color:#045e58;color:#ffffff">Titre
+    <div id="logo" style="background-color:#ffffff"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=" width="20" height="20"></div>
+    <div id="veil" style="background-color:rgba(255,255,255,0.9);color:#111111">Voile</div>
+    <div id="dot" style="width:10px;height:10px;background-color:#ffffff"></div>
+    <div id="line" style="height:1px;background-color:#ffffff"></div>
+    <a id="button" href="https://example.org" style="display:block;background-color:#ffffff">Lire<b id="inlink" style="display:block;background-color:#ffffff">ici</b></a>
+    <span id="mark" style="background-color:#ffffff;color:#111111">surligné</span>
+    <div id="tile" style="background-color:#f16e00"><div id="card" style="background-color:#faf8f5;color:#111111">Carte</div></div></div>
+    <table width="400"><tr id="row" bgcolor="#000000"><td id="plain" style="color:#ffffff">Pied<div id="rowcard" style="background-color:#ffffff;color:#111111">Carte</div></td></tr></table>
+    """
+
+    @Test func paperOverAColourTakesTheColourOfTheTheme() async throws {
+        let c = try await backgrounds(try await load(Self.nested, dark: false))
+        for id in ["block", "label", "logo", "card", "rowcard"] {
+            #expect(c[id] == Self.lightPage, "\(id)")
+        }
+        // The theme's colour is already under it.
+        #expect(c["deep"] == Self.clear)
+        // The colours that make the drawing, and what is not a sheet.
+        #expect(c["frame"] == "rgb(253, 162, 0)" && c["banner"] == "rgb(4, 94, 88)")
+        #expect(c["tile"] == "rgb(241, 110, 0)" && c["row"] == "rgb(0, 0, 0)")
+        #expect(c["veil"] == "rgba(255, 255, 255, 0.9)")
+        for id in ["dot", "line", "button", "inlink", "mark"] {
+            #expect(c[id] == "rgb(255, 255, 255)", "\(id)")
+        }
+    }
+
+    /// The same over Dark Reader, whose colours for a pale card are close to
+    /// the theme's but not the same; then back to the light theme.
+    @Test func paperOverAColourFollowsTheAppearance() async throws {
+        let view = try await load(Self.nested, dark: true, darkReader: true)
+        try await Task.sleep(for: .milliseconds(400))
+        let dark = try await backgrounds(view)
+        for id in ["block", "label", "card", "rowcard"] { #expect(dark[id] == Self.darkPage, "\(id)") }
+        #expect(dark["frame"] != Self.clear)
+        view.appearance = NSAppearance(named: .aqua)
+        try await Task.sleep(for: .milliseconds(600))
+        let light = try await backgrounds(view)
+        for id in ["block", "label", "card", "rowcard"] { #expect(light[id] == Self.lightPage, "\(id)") }
+    }
+
+    /// The whole mail on a colour (its `body`), and a theme whose background
+    /// has some transparency: the card must still hide the colour.
+    @Test func aMailOnAColouredPageAndATranslucentTheme() async throws {
+        let mail = "<style>.nm-body{background:#045e58}</style><div id=\"card\" style=\"background:#ffffff\">Texte</div>"
+        #expect(try await backgrounds(try await load(mail, dark: false))["card"] == Self.lightPage)
+        #expect(MailBackground.pageStyle(light: "#f6f0e480", dark: "#221e18").contains("--nm-page: #f6f0e4;"))
+        let host = "<style>:host{background:#045e58 !important}</style><div id=\"card\" style=\"background:#ffffff\">Texte</div>"
+        let c = try await backgrounds(try await load(host, dark: false))
+        #expect(c["host"] == "rgb(4, 94, 88)" && c["card"] == Self.lightPage)
     }
 
     /// In the dark theme, over Dark Reader; then back to the light one, in
@@ -69,14 +132,14 @@ struct MailBackgroundTests {
             #expect(dark[id] == Self.clear, "\(id)")
         }
         #expect(dark["banner"] != Self.clear)
-        // Adapted by Dark Reader, so no longer white.
-        #expect(dark["inner"] != Self.clear && dark["inner"] != "rgb(255, 255, 255)")
+        // The theme's dark background, over Dark Reader's own colours.
+        #expect(dark["inner"] == Self.darkPage)
         view.appearance = NSAppearance(named: .aqua)
         try await Task.sleep(for: .milliseconds(600))
         let light = try await backgrounds(view)
         #expect(light["card"] == Self.clear)
         #expect(light["banner"] == "rgb(4, 94, 88)")
-        #expect(light["inner"] == "rgb(255, 255, 255)")
+        #expect(light["inner"] == Self.lightPage)
         #expect(light["dark"] == "rgb(0, 0, 0)")
     }
 
@@ -84,13 +147,15 @@ struct MailBackgroundTests {
     /// theme, its white one in the light theme.
     @Test func aMailWithItsOwnDarkModeLosesItsSheetInBoth() async throws {
         let mail = """
-        <style>#nm-card{background:#ffffff;color:#111111}
-        @media (prefers-color-scheme: dark){#nm-card{background:#121212 !important;color:#eeeeee !important}}</style>
-        <div id="nm-card">Texte<div id="nm-tile" style="background:#f16e00">Tuile</div></div>
+        <style>#nm-card,#nm-inner{background:#ffffff;color:#111111}
+        @media (prefers-color-scheme: dark){#nm-card,#nm-inner{background:#121212 !important;color:#eeeeee !important}}</style>
+        <div id="nm-card">Texte<div id="nm-tile" style="background:#f16e00">Tuile<div id="nm-inner">Bloc</div></div></div>
         """
         let view = try await load(mail, dark: true)
         #expect(try await backgrounds(view)["nm-card"] == Self.clear)
         #expect(try await backgrounds(view)["nm-tile"] == "rgb(241, 110, 0)")
+        // A dark block on the tile: the theme's dark background.
+        #expect(try await backgrounds(view)["nm-inner"] == Self.darkPage)
         view.appearance = NSAppearance(named: .aqua)
         try await Task.sleep(for: .milliseconds(300))
         #expect(try await backgrounds(view)["nm-card"] == Self.clear)
@@ -119,7 +184,7 @@ struct MailBackgroundTests {
 
     private func load(_ mail: String, dark: Bool, darkReader: Bool = false, sheet: Bool = false) async throws -> WKWebView {
         let page = """
-        <html><head><meta charset="utf-8"><style>:root { color-scheme: light dark; }</style></head><body>
+        <html><head><meta charset="utf-8"><style>:root { color-scheme: light dark; } \(MailBackground.pageStyle(light: "#F6F0E4", dark: "#221E18"))</style></head><body>
         \(MailFrame.wrap(mail, base: MailFrame.baseStyle(hiding: ""), sheet: sheet))
         </body></html>
         """
