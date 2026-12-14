@@ -350,6 +350,15 @@ enum MailFrame {
             return { viewport, column, available };
           }
 
+          // The room the card of a message (`layout.message_cards`,
+          // `MessageCard`) takes on its two sides; 0 without one.
+          function cardRoom(card) {
+            if (!card) return 0;
+            const cs = getComputedStyle(card);
+            return ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth']
+              .reduce((sum, side) => sum + (parseFloat(cs[side]) || 0), 0);
+          }
+
           function resetFrame(host, body) {
             host.classList.remove('nm-fitted', 'nm-scaled');
             host.style.removeProperty('--nm-fit-width');
@@ -393,13 +402,33 @@ enum MailFrame {
             return false;
           }
 
-          function fitFrame(host, m) {
+          // The frame of a widened mail. In a card, the card widens by as
+          // much and moves in its place, so that it still surrounds the
+          // mail, which starts at its left edge.
+          function widen(host, card, m, width, offsetX) {
+            host.style.setProperty('--nm-fit-width', width + 'px');
+            host.style.setProperty('--nm-fit-offset', (card ? 0 : offsetX) + 'px');
+            if (card) {
+              card.style.setProperty('width', (width + m.room) + 'px');
+              card.style.setProperty('margin-left', offsetX + 'px');
+            }
+          }
+
+          function fitFrame(host, page) {
             const root = host.shadowRoot;
             if (!root) return;
             const body = root.querySelector('.nm-body');
             if (!body) return;
             const details = host.closest('details');
+            const card = details && details.classList.contains('card') ? details : null;
+            // Before anything else: a folded card takes back the column.
+            if (card) {
+              card.style.removeProperty('width');
+              card.style.removeProperty('margin-left');
+            }
             if (details && !details.open) return;
+            const inCard = cardRoom(card);
+            const m = { viewport: page.viewport, column: page.column - inCard, available: page.available - inCard, room: inCard };
             if (m.available <= 0 || m.column <= 0) return;
 
             resetFrame(host, body);
@@ -427,8 +456,7 @@ enum MailFrame {
               // The text of a letter still wraps at the column; only its
               // wide element goes past it, inside the widened frame.
               if (letter) body.style.setProperty('width', (m.column - padX) + 'px', 'important');
-              host.style.setProperty('--nm-fit-width', targetW + 'px');
-              host.style.setProperty('--nm-fit-offset', offsetX + 'px');
+              widen(host, card, m, targetW, offsetX);
               host.classList.add('nm-fitted');
               // One extra pass in case widening uncovered right padding or
               // table borders that still overflow slightly inside the pane.
@@ -438,9 +466,7 @@ enum MailFrame {
                 needed = innerW + padX;
                 const widened = Math.min(needed, m.available);
                 if (widened > targetW + 1) {
-                  const widenedOffset = shift(widened);
-                  host.style.setProperty('--nm-fit-width', widened + 'px');
-                  host.style.setProperty('--nm-fit-offset', widenedOffset + 'px');
+                  widen(host, card, m, widened, shift(widened));
                 }
               }
             }
@@ -528,7 +554,7 @@ enum MailFrame {
             }
           }
           for (const d of document.querySelectorAll('details')) {
-            d.addEventListener('toggle', () => { if (d.open) fitAll(); });
+            d.addEventListener('toggle', fitAll);
           }
           if (document.fonts && document.fonts.ready) {
             document.fonts.ready.then(scheduleFit);

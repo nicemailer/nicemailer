@@ -76,7 +76,7 @@ enum DarkMode {
     /// Lines of the app's own page that keep the theme's colours: Dark
     /// Reader would give them a background of its own.
     static let fixes = """
-    {css: 'summary, .att a, pre, .m, .q { background-color: transparent !important; }'}
+    {css: 'summary, .att a, pre, .m, .q { background-color: transparent !important; } summary .avatar { background-color: #8884 !important; }'}
     """
 
     /// The script that sets Dark Reader up, after its source.

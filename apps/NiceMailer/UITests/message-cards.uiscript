@@ -1,0 +1,88 @@
+# layout.message_cards and layout.avatars (docs/themes.md; the theme of
+# fixtures/message-cards.themes): each message in a rounded frame, the
+# initials of its sender before it, in HTML and in text. Its snapshots are
+# the ones to look at.
+expect theme = cards
+key @
+type fixture
+key ret
+key ;
+key a
+appearance light
+resize 1400x900
+# In HTML, a newsletter of 640 px, wider than the column of 560: its frame
+# widens with it, the mail keeps its size and stays inside.
+expect selected_subject = Catalogue de saison
+expect body_format = html
+expect reader_cards = 1
+expect html_frame_width = 640
+expect html_frame_scale = 1.00
+expect html_card_overflow = 0
+expect html_overflow_x = 0
+expect html_right_in_frame = 1
+snap html-wide
+# A window narrower than the mail: it shrinks, inside its frame.
+resize 760x800
+expect html_frame_scale < 0.95
+expect html_card_overflow = 0
+expect html_overflow_x = 0
+expect html_right_in_frame = 1
+snap html-narrow
+resize 1400x900
+# A fluid reply: the column of 560, less the room of the frame (12 px and a
+# line on each side).
+key j
+expect selected_subject = Réponse simple en HTML
+expect html_frame_width = 534
+expect html_card_overflow = 0
+snap html-letter
+# A conversation in HTML: a frame and initials per message, folded or not.
+key /
+type Devis cuisine
+key ret
+expect selected_subject = Devis cuisine
+expect body_format = html
+expect reader_cards = 2
+expect reader_initials = CM,HP
+expect html_card_overflow = 0
+snap html-thread
+key T
+expect html_frames = 2
+snap html-all
+appearance dark
+snap html-all-dark
+appearance light
+key T
+# The tiles of the attachments, inside the frame in text too.
+key /
+type lettre de novembre
+key ret
+expect selected_subject = La lettre de novembre
+expect body_format = html
+snap html-files
+click format:text
+expect body_format = text
+expect reader_cards = 1
+expect reader_attachments = 3
+snap text-files
+# The same in a conversation without HTML, shown as text.
+key /
+type Chantier
+key ret
+expect selected_subject = Chantier
+expect reader_cards = 4
+expect reader_initials = A,M,A,B
+expect body_format = text
+expect reader_folded = 3
+snap text-thread
+# The initials are part of the header: a click there unfolds the message.
+click reader-link:0
+expect reader_folded = 2
+expect reader_cards = 4
+expect reader_text ~ Peux-tu passer jeudi
+key T
+expect reader_folded = 0
+expect reader_cards = 4
+snap text-all
+appearance dark
+snap text-all-dark

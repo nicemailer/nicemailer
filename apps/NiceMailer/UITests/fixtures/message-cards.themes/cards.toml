@@ -1,0 +1,10 @@
+# clean, whose column of 560 pt is narrower than a newsletter, with the
+# frames and the initials of regular (message-cards.uiscript).
+version = 1
+extends = "clean"
+
+[layout]
+message_cards = true
+avatars = true
+# Tiles are a table, the harder of the two to keep inside a frame.
+attachments = "tiles"

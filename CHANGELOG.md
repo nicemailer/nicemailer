@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+### Fixed
+
+- **Themes:** "Messages in cards" and "Initials of the senders" now do what they say: each message of the reader in a rounded frame, and the initials of its sender before it. The Regular theme has both.
+
 ## 0.4.3 — 2026-12-14
 
 HTML mails now blend into your theme's palette, quotes are told apart from forwarded mails, and the people you accepted are shared between your Macs. If you use NiceMailer on several Macs, update each of them.

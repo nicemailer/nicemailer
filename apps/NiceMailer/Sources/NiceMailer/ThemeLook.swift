@@ -25,6 +25,14 @@ enum Look {
     /// clean and regular), rather than geek's tiles.
     static var attachmentRows: Bool { theme.layout.attachments == "rows" }
 
+    /// Each message of the reader in a rounded frame
+    /// (`layout.message_cards`, `MessageCard`).
+    static var messageCards: Bool { theme.layout.messageCards }
+
+    /// The initials of the sender before each message of the reader
+    /// (`layout.avatars`, `SenderInitials`).
+    static var avatars: Bool { theme.layout.avatars }
+
     /// The command of the window is a toolbar (`window.bar_type`), not the
     /// status bar.
     static var toolbar: Bool { theme.window.barType == "toolbar" }

@@ -2698,7 +2698,8 @@ struct ReaderColumn: View {
             let state = preview?.1 ?? controller.readerState
             // The address book's icons are part of the blocks: the text is
             // rebuilt when the cards arrive (`TextReader.refresh`).
-            let blocks = ThreadDisplay.blocks(thread, state, book: model.senderBook, keys: model.keymap.senderIconKeys)
+            let blocks = ThreadDisplay.blocks(thread, state, book: model.senderBook, keys: model.keymap.senderIconKeys,
+                                              avatars: Look.avatars)
             // The controls of the title line, in the order the theme lists
             // them (`reader.title_actions`).
             let actions = ReaderTitleAction.shown(configured: ThemeStore.active.reader.titleActions, titleContext(state))
@@ -3013,6 +3014,9 @@ struct ReaderColumn: View {
         .att.rows a span { display: inline; margin-left: 6px; white-space: nowrap; }
         /* Previews of the attached images and PDFs (images mode). */
         \(AttachmentPreviews.css)
+        /* The frame of each message and the initials of its sender
+           (`layout.message_cards`, `layout.avatars`). */
+        \(MessageCard.css(lightText: Palette.hex(\.text, dark: false), darkText: Palette.hex(\.text, dark: true)))
         summary img { width: 11px; height: 11px; vertical-align: -1px; }
         /* The icons of the sender keep their own proportions. */
         summary .book img { width: auto; }
@@ -3029,7 +3033,8 @@ struct ReaderColumn: View {
         var inline = Set<Int>()
         var previews = Set<Int>()
         for (i, m) in thread.messages.enumerated() {
-            if i > 0 { html += "<hr>" }
+            // Frames set the messages apart by themselves.
+            if i > 0 && !Look.messageCards { html += "<hr>" }
             let unfolded = !conversation || state.showAll || (state.folding[m.id] ?? m.expanded)
             let who = esc(m.fromName ?? m.fromAddr ?? "")
             let date = esc(Format.geekMessageDate(m.dateReceived))
@@ -3067,8 +3072,15 @@ struct ReaderColumn: View {
             if !unfolded && !m.attachments.isEmpty {
                 summary += " &nbsp;<img src=\"\(Self.symbolDataURI("paperclip"))\">\(m.attachments.count)"
             }
+            if Look.avatars {
+                // Hidden from VoiceOver, which reads the name right after.
+                let initials = esc(SenderInitials.of(name: m.fromName, address: m.fromAddr))
+                summary = "<span class=\"avatar\" aria-hidden=\"true\">\(initials)</span>" + summary
+            }
             // A single mail: its line does not fold it (`single`).
-            html += "<details id=\"nm-message-\(m.id)\"\(unfolded ? " open" : "")\(conversation ? "" : " class=\"single\"")><summary>\(summary)</summary>"
+            let classes = (conversation ? [] : ["single"]) + (Look.messageCards ? ["card"] : [])
+            html += "<details id=\"nm-message-\(m.id)\"\(unfolded ? " open" : "") class=\"\(classes.joined(separator: " "))\">"
+                + "<summary\(Look.avatars ? " class=\"initials\"" : "")>\(summary)</summary>"
             // The mail it answers is not in NiceMailer, as in the text
             // reader (`MessageView.parentMissing`).
             if m.parentMissing == true {
@@ -3253,14 +3265,16 @@ private struct TextReader: NSViewRepresentable {
             DispatchQueue.main.async { [controller] in controller.readerScrollerWidth = scroller }
         }
         if text.textContainerInset.width != side { text.textContainerInset = NSSize(width: side, height: 12) }
-        let width = Double(scroll.contentSize.width - 2 * side)
+        // The frame of a message takes its room from what it holds.
+        let frame = Look.messageCards ? 2 * scaled(MessageCard.sidePadding) : 0
+        let width = Double(scroll.contentSize.width - 2 * side - frame)
         let columns = AttachmentDisplay.columns(width: width, charWidth: charWidth)
         // Characters of a name in a tile: its share of the width, minus the
         // icon and the padding.
         let nameChars = max(8, Int(width / Double(columns) / charWidth) - 6)
         // Rebuild only when the content changes, so a redraw does not reset
         // the scroll position; a new thread starts at the top.
-        let key = "\(blocks.hashValue)-\(TextSize.shared.size)-\(columns)-\(nameChars)-\(Look.attachmentRows)"
+        let key = "\(blocks.hashValue)-\(TextSize.shared.size)-\(columns)-\(nameChars)-\(Look.attachmentRows)-\(Look.messageCards)"
         if coordinator.key == key { return }
         let sameThread = coordinator.threadId == threadId
         coordinator.key = key
@@ -3342,10 +3356,50 @@ private struct TextReader: NSViewRepresentable {
             out.append(NSAttributedString(string: s, attributes: a))
             if let region { regions.append((region, NSRange(location: start, length: out.length - start))) }
         }
+        // The frames (`layout.message_cards`): the text since `messageStart`
+        // is one message, put in its frame when the next one begins.
+        let cards = Look.messageCards
+        var messageStart = 0
+        func endMessage() {
+            guard cards else { return }
+            MessageCard.trimEnd(out, from: messageStart)
+            // The last region may have ended with the line breaks removed.
+            if let last = regions.indices.last {
+                regions[last].1 = NSIntersectionRange(regions[last].1, NSRange(location: 0, length: out.length))
+            }
+            MessageCard.enclose(out, from: messageStart, color: NSColor(Palette.separator))
+        }
+        // The header's lines start after the initials, wrapped ones too.
+        let beside = NSMutableParagraphStyle()
+        beside.headIndent = scaled(SenderInitials.indent)
+        beside.tabStops = [NSTextTab(textAlignment: .left, location: scaled(SenderInitials.indent))]
+        let under = beside.mutableCopy() as! NSMutableParagraphStyle
+        under.firstLineHeadIndent = scaled(SenderInitials.indent)
+        // Where the header with initials started, until its line is ended.
+        var initialsStart: Int?
         for b in blocks {
             switch b {
             case .separator:
-                add("\n", small)
+                endMessage()
+                if cards {
+                    // The gap between two frames: an empty line of its height.
+                    let gap = NSMutableParagraphStyle()
+                    gap.minimumLineHeight = scaled(MessageCard.gap)
+                    gap.maximumLineHeight = scaled(MessageCard.gap)
+                    add("\n", [.font: Fonts.scaled(6), .paragraphStyle: gap])
+                } else {
+                    add("\n", small)
+                }
+                messageStart = out.length
+            case .initials(let id, let text, let foldable):
+                let start = out.length
+                initialsStart = start
+                out.append(SenderInitials.attachment(text))
+                // A tab to the place the lines below start at.
+                add("\t", small)
+                if foldable, let url = URL(string: "nm://fold/\(id)") {
+                    out.addAttribute(.link, value: url, range: NSRange(location: start, length: out.length - start))
+                }
             case .header(let id, let folded, let title, let detail, let files, let address, let alert, let foldable, let icons):
                 let titleAttrs: [NSAttributedString.Key: Any] = [
                     .font: Fonts.scaled(12, weight: folded ? .regular : .semibold),
@@ -3380,7 +3434,18 @@ private struct TextReader: NSViewRepresentable {
                 }
                 if folded, let detail, !detail.isEmpty { add("  " + detail, small, link: fold) }
                 add("\n", small)
-                if !folded, let detail { add(detail + "\n", small) }
+                let initials = initialsStart
+                initialsStart = nil
+                if let initials {
+                    out.addAttribute(.paragraphStyle, value: beside, range: NSRange(location: initials, length: out.length - initials))
+                }
+                if !folded, let detail {
+                    let start = out.length
+                    add(detail + "\n", small)
+                    if initials != nil {
+                        out.addAttribute(.paragraphStyle, value: under, range: NSRange(location: start, length: out.length - start))
+                    }
+                }
                 if !folded { add("\n", small) }
             case .segment(_, _, let kind, let text, let depth):
                 switch kind {
@@ -3408,6 +3473,7 @@ private struct TextReader: NSViewRepresentable {
                 add("\n", small)
             }
         }
+        endMessage()
         return (out, regions)
     }
 
@@ -3562,6 +3628,18 @@ private struct TextReader: NSViewRepresentable {
             n += 1
         }
         UIScript.readerLinks = n
+        // The frames: each message is one block, whatever its paragraphs.
+        // Counted only when laid out, its first line moved in by the
+        // padding: the attribute alone proves nothing.
+        var cards: [ObjectIdentifier] = []
+        storage.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard rect(NSRange(location: range.location, length: 1)).minX - origin.x >= scaled(MessageCard.sidePadding) - 1
+            else { return }
+            for block in (value as? NSParagraphStyle)?.textBlocks ?? [] where block is MessageCardBlock {
+                if cards.last != ObjectIdentifier(block) { cards.append(ObjectIdentifier(block)) }
+            }
+        }
+        UIScript.readerCards = cards.count
         UIScript.readerAttachments = files
     }
 }
@@ -3743,6 +3821,12 @@ private struct HTMLReader: NSViewRepresentable {
                 tableWidth: (t => t ? t.offsetWidth : '')(first('table[width]')),
                 csp: !!document.querySelector('meta[http-equiv="Content-Security-Policy"]'),
                 frames: frames.length,
+                // The frames of the messages and the initials drawn; how
+                // far a mail goes past the right edge of its card (0: inside).
+                cards: document.querySelectorAll('details.card').length,
+                initials: [...document.querySelectorAll('summary .avatar')].map(e => e.textContent).join(','),
+                cardOverflow: Math.max(0, ...frames.map(r => r.host).filter(h => h.closest('details.card[open]')).map(h =>
+                    Math.ceil(h.getBoundingClientRect().right - h.closest('details').getBoundingClientRect().right))),
                 // The "···" lines drawn for the quotes the conversation
                 // does not hold (`MailFrame.quoteHiding`), in points of the
                 // web view once zoomed, for `click html-gap:0`.

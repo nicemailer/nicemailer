@@ -54,6 +54,8 @@ enum UIScript {
     /// Text shown by the text reader, and its number of `nm:` links.
     static var readerText = ""
     static var readerLinks = 0
+    /// Frames of messages in the text reader (`layout.message_cards`).
+    static var readerCards = 0
     /// Attachment tiles drawn by the text reader.
     static var readerAttachments = 0
     /// Remote images the current HTML page may load (`HTMLReader`).
@@ -1496,7 +1498,8 @@ private final class Runner {
         guard parts.count >= 2 else { fail(lineNumber, line, "bad expect"); return }
         let (field, op) = (parts[0], parts[1])
         let wanted = parts.count == 3 ? parts[2] : ""
-        let liveHTML = ["html_frame_width", "html_frame_scale", "html_overflow_x", "html_right_in_frame"].contains(field)
+        let liveHTML = ["html_frame_width", "html_frame_scale", "html_overflow_x", "html_right_in_frame",
+                        "html_card_overflow"].contains(field)
         let ok = await waitUntil(seconds: 5) {
             if liveHTML { UIScript.remeasureHTML?() }
             return Self.compare(self.state()[field] ?? "<unknown field>", op, wanted)
@@ -2034,6 +2037,18 @@ private final class Runner {
                 return drawn.width >= whole - 1 ? "true" : "false"
             }(),
             "reader_text": UIScript.readerText,
+            // The frames and the initials of the messages
+            // (`MessageCards.swift`), in the display shown; in HTML, how far
+            // a mail goes past its frame (0: inside).
+            "reader_cards": m.bodyFormat == "text" ? "\(UIScript.readerCards)" : UIScript.html["cards"] ?? "",
+            "reader_initials": m.bodyFormat == "text"
+                ? (m.openThread.map {
+                    ThreadDisplay.blocks($0, c.readerState, avatars: Look.avatars).compactMap {
+                        if case .initials(_, let text, _) = $0 { text } else { nil }
+                    }.joined(separator: ",")
+                } ?? "")
+                : UIScript.html["initials"] ?? "",
+            "html_card_overflow": UIScript.html["cardOverflow"] ?? "",
             "reader_links": "\(UIScript.readerLinks)",
             "reader_folded": "\(m.openThread.map { ThreadDisplay.foldedCount(ThreadDisplay.blocks($0, c.readerState)) } ?? 0)",
             "show_all": "\(c.readerState.showAll)",

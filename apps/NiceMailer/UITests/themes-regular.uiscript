@@ -151,6 +151,10 @@ expect unsubscribe ~ header
 # files a row each with the icon of macOS (layout.attachments).
 expect body_format = html
 expect attachment_layout = rows
+# The message in a rounded frame, the initials of its sender before it
+# (layout.message_cards, layout.avatars; message-cards.uiscript).
+expect reader_cards = 1
+expect reader_initials = L
 snap regular-title-controls
 click format:text
 expect body_format = text

@@ -106,6 +106,10 @@ enum ThreadDisplay {
         /// the end of the line of an unfolded message (`SenderIcon`).
         case header(messageId: Int, folded: Bool, title: String, detail: String?, files: Int = 0,
                     address: String? = nil, alert: Bool = false, foldable: Bool = true, icons: [SenderIcon] = [])
+        /// The initials of the sender, right before the header of its
+        /// message, folded or not (`layout.avatars`). `foldable`: a click
+        /// folds or unfolds, as on the header.
+        case initials(messageId: Int, text: String, foldable: Bool)
         /// A visible segment.
         case segment(messageId: Int, index: Int, kind: String, text: String, depth: Int)
         /// A hidden segment, replaced by a "···" line that opens it.
@@ -120,15 +124,20 @@ enum ThreadDisplay {
     }
 
     /// `book`: the senders found or not in the address book, by message id
-    /// (`AppModel.senderBook`); `keys`: the keys the icons' tooltips name.
+    /// (`AppModel.senderBook`); `keys`: the keys the icons' tooltips name;
+    /// `avatars`: the theme shows the initials of the senders.
     static func blocks(_ thread: ThreadView, _ state: State, book: [Int: SenderBook] = [:],
-                       keys: SenderIcon.Keys = SenderIcon.Keys()) -> [Block] {
+                       keys: SenderIcon.Keys = SenderIcon.Keys(), avatars: Bool = false) -> [Block] {
         var out: [Block] = []
         // A conversation: each message folds, and shows an arrow.
         let conversation = thread.messages.count > 1
         for (i, m) in thread.messages.enumerated() {
             if i > 0 { out.append(.separator) }
             let unfolded = !conversation || state.showAll || (state.folding[m.id] ?? m.expanded)
+            if avatars {
+                out.append(.initials(messageId: m.id, text: SenderInitials.of(name: m.fromName, address: m.fromAddr),
+                                     foldable: conversation))
+            }
             let who = m.fromName ?? m.fromAddr ?? ""
             let date = Format.geekMessageDate(m.dateReceived)
             if !unfolded {
