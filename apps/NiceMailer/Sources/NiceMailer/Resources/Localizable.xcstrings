@@ -163335,6 +163335,118 @@
         }
       }
     },
+    "Text of the mails": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Texte des mails"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text der Mails"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Texto de los correos"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Testo delle mail"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Texto dos e-mails"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Texto dos e-mails"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tekst van de mails"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text i mejl"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tekst i mails"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tekst i e-poster"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Viestien teksti"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tekst wiadomości"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Текст писем"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Текст листів"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メールのテキスト"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "邮件文本"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "郵件文字"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메일 텍스트"
+          }
+        }
+      }
+    },
     "Text or HTML": {
       "localizations": {
         "fr": {
@@ -167811,6 +167923,118 @@
           "stringUnit": {
             "state": "translated",
             "value": "선택한 행의 텍스트."
+          }
+        }
+      }
+    },
+    "The body of the mails, read and written. It follows the text until you give it a color.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le corps des mails, lus et rédigés. Il suit le texte tant que vous ne lui donnez pas de couleur."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Inhalt der Mails, beim Lesen und Schreiben. Er folgt dem Text, bis Sie ihm eine Farbe geben."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El cuerpo de los correos, leídos y redactados. Sigue al texto hasta que le asigne un color."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il corpo delle mail, lette e scritte. Segue il testo finché non gli si assegna un colore."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O corpo dos e-mails, lidos e escritos. Segue o texto até que você lhe dê uma cor."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O corpo dos e-mails, lidos e escritos. Segue o texto até lhe atribuir uma cor."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De inhoud van de mails, gelezen en geschreven. Volgt de tekst totdat u er een kleur aan geeft."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Innehållet i mejl, lästa och skrivna. Följer texten tills du ger det en färg."
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Indholdet af mails, læste og skrevne. Følger teksten, indtil du giver det en farve."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Innholdet i e-poster, leste og skrevne. Følger teksten til du gir det en farge."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Viestien sisältö luettaessa ja kirjoitettaessa. Noudattaa tekstin väriä, kunnes annat sille oman värin."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Treść wiadomości, czytanych i pisanych. Ma kolor tekstu, dopóki nie nadasz jej własnego."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Текст писем при чтении и написании. Следует цвету текста, пока вы не зададите свой."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Текст листів під час читання й написання. Має колір тексту, доки ви не задасте свій."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示中および作成中のメールの本文。色を指定するまではテキストの色に従います。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "阅读和撰写的邮件正文。在您为其指定颜色之前，跟随文本颜色。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "閱讀和撰寫的郵件內文。在您為其指定顏色之前，會跟隨文字顏色。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "읽거나 작성하는 메일의 본문입니다. 색상을 지정하기 전까지 텍스트 색상을 따릅니다."
           }
         }
       }

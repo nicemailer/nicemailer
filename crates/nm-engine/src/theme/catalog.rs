@@ -179,7 +179,8 @@ pub const KEYS: &[Key] = &[
     k("colors", "sidebar", Kind::Color, "folder column"),
     k("colors", "list", Kind::Color, "list of the mails"),
     k("colors", "bar", Kind::Color, "status bar or toolbar"),
-    k("colors", "text", Kind::Color, "text"),
+    k("colors", "text", Kind::Color, "text of the interface, and of the mails without reading_text"),
+    k("colors", "reading_text", Kind::Color, "body of the mails, read and written; follows text when text alone is set"),
     k("colors", "muted", Kind::Color, "secondary text: dates, counts, headers"),
     k("colors", "accent", Kind::Color, "what is not text: a frame"),
     k("colors", "accent_text", Kind::Color, "keys of the menus, tags, caret"),
@@ -216,6 +217,7 @@ pub fn key(table: &str, name: &str) -> Option<&'static Key> {
 pub const CONTRAST_PAIRS: &[(&str, &str)] = &[
     ("text", "background"),
     ("text", "list"),
+    ("reading_text", "background"),
     ("muted", "background"),
     ("muted", "list"),
     ("accent_text", "background"),

@@ -132,7 +132,7 @@ Longueurs en points pour un texte de 12 pt (section 5.3).
 | `reader_max_width` | 0, ou 320 à 1200 | 0 | 560 | 0 | Largeur maximale de la colonne du lecteur, centrée, en texte comme en HTML ; le titre (sujet et contrôles) est dans la même colonne : le sujet commence où commence le texte, les contrôles finissent où il finit. Une adresse longue est coupée au bord de la colonne. Une lettre qui contient un élément plus large (une signature) garde son texte dans la colonne, sous le sujet : son cadre s'élargit vers la droite. Un autre mail HTML intrinsèquement plus large que la colonne élargit son cadre (centré) dans la largeur disponible du panneau, puis se réduit à l'échelle si le panneau lui-même reste trop étroit, afin d'éviter toute barre de défilement horizontale ; 0 : toute la largeur, moins 12 pt de chaque côté |
 | `reader_title_padding` | 0 à 32 | 0 | 12 | 0 | Marge au-dessus et au-dessous du sujet du lecteur, jamais sur ses côtés : le titre reste aligné sur la colonne du texte (`reader_max_width`) ; sa moitié sépare les deux lignes du titre quand il en prend deux ; 0 : aucune (la ligne sous le titre le sépare déjà) |
 | `scrollers` | `none`, `thin`, `standard` | `none` | `thin` | `standard` | Ascenseurs |
-| `separators` | `lines`, `space` | `lines` | `space` | `lines` | Zones séparées par des traits, ou surtout par du blanc |
+| `separators` | `lines`, `space` | `lines` | `space` | `lines` | Zones séparées par des traits, ou surtout par du blanc. Avec `message_cards`, pas de trait sous le titre du lecteur : le bord de la première carte en tient lieu |
 
 ### 6.4 `[motion]`
 
@@ -149,7 +149,8 @@ Longueurs en points pour un texte de 12 pt (section 5.3).
 | `sidebar` | Colonne des dossiers | = `background` | `#F6F6F3` / `#1E2022` | `system.window_background` |
 | `list` | Liste des mails | = `background` | `#FFFFFF` / `#18191B` | `system.text_background` |
 | `bar` | Barre de statut ou barre d'outils | `#EDEDEA` / `#24262E` | `#FFFFFF` / `#18191B` | `system.window_background` |
-| `text` | Texte | `#24262B` / `#C3C6C1` | `#1C1E1B` / `#E6E7E3` | `system.label` |
+| `text` | Texte de l'interface | `#24262B` / `#C3C6C1` | `#1C1E1B` / `#E6E7E3` | `system.label` |
+| `reading_text` | Corps des mails, lus et rédigés. Suit `text` tant que le thème ne le donne pas : un thème qui ne change que `text` change les deux. Ajouté en décembre 2026 | = `text` | = `text` | = `text` |
 | `muted` | Texte secondaire (dates, compteurs, en-têtes) | `#6B6E75` / `#868B97` (assombri en novembre 2026 : 3,3:1 et 3,6:1 avant, sous WCAG AA) | `#676C65` / `#92978F` | `system.secondary_label` |
 | `accent` | Ce qui n'est pas du texte (un cadre) | `#8AA581` | `#8AA581` | `system.accent` |
 | `accent_text` | Touches des menus, tags, curseur | `#56704E` / `#8AA581` | `#4E6A46` / `#9DBB93` | `system.accent` |
@@ -164,9 +165,9 @@ Longueurs en points pour un texte de 12 pt (section 5.3).
 | `error` | Erreurs | `#C0392B` / `#E06C75` | idem | `system.red` |
 | `virtual_folder` | Dossiers virtuels (Work, All Mail, Everything) | = `accent_text` | = `accent_text` | = `accent_text` |
 
-**Mails HTML et rédaction.** Le lecteur HTML et l'éditeur des réponses reçoivent les polices et les couleurs résolues ; Dark Reader reçoit `background` et `text` de l'apparence sombre (`ui.md`, « Thème geek : choix retenus »). Le mail lui-même garde ses couleurs quand il prévoit son mode sombre. Ses fonds « papier » sont transparents, pour laisser voir `background` (`ui.md`, « HTML de l'expéditeur »).
+**Mails HTML et rédaction.** Le lecteur HTML et l'éditeur des réponses reçoivent les polices et les couleurs résolues ; Dark Reader reçoit `background` et `reading_text` de l'apparence sombre (`ui.md`, « Thème geek : choix retenus »). Le mail lui-même garde ses couleurs quand il prévoit son mode sombre. Ses fonds « papier » sont transparents, pour laisser voir `background` (`ui.md`, « HTML de l'expéditeur »).
 
-**Contraste.** Pour chaque apparence, le noyau calcule le contraste de `text`, `muted` et `accent_text` sur `background` et `list`, et de `selection_text` sur `selection`. Sous 4,5:1 (WCAG AA), c'est un **avertissement**, pas un refus : un thème peu lisible reste le choix de son auteur. Les thèmes livrés n'en ont aucun (test). Une couleur du système n'est pas vérifiée : macOS en répond.
+**Contraste.** Pour chaque apparence, le noyau calcule le contraste de `text`, `muted` et `accent_text` sur `background` et `list`, de `reading_text` sur `background`, et de `selection_text` sur `selection`. Sous 4,5:1 (WCAG AA), c'est un **avertissement**, pas un refus : un thème peu lisible reste le choix de son auteur. Les thèmes livrés n'en ont aucun (test). Une couleur du système n'est pas vérifiée : macOS en répond.
 
 ### 6.6 `[reader]`
 
@@ -349,7 +350,7 @@ L'onglet est plus large que les autres : **1 080 points**, à partir de 640 poin
 
 ### 12.5 Sections de l'éditeur
 
-Les 55 clés du catalogue sont rangées par zone de l'écran, pas par table du fichier : `row_radius` (la liste) et `popup_radius` (les menus) sont dans la même table `[layout]` mais pas au même endroit de l'écran. Chaque section se replie ; l'état replié est gardé par l'app (`UserDefaults`) et non par le thème. Dans chaque section, les clés suivent l'ordre ci-dessous.
+Les 60 clés du catalogue sont rangées par zone de l'écran, pas par table du fichier : `row_radius` (la liste) et `popup_radius` (les menus) sont dans la même table `[layout]` mais pas au même endroit de l'écran. Chaque section se replie ; l'état replié est gardé par l'app (`UserDefaults`) et non par le thème. Dans chaque section, les clés suivent l'ordre ci-dessous.
 
 | Section | Clés |
 | --- | --- |
@@ -358,7 +359,7 @@ Les 55 clés du catalogue sont rangées par zone de l'écran, pas par table du f
 | Liste | `window.list_layout`, `layout.row_height`, `layout.row_radius`, `layout.row_inset`, `layout.zebra` |
 | Lecteur | `reader.body_format`, `layout.reader_max_width`, `layout.reader_title_padding`, `layout.message_cards`, `layout.avatars`, `layout.attachments`, `reader.html_min_font_size`, `reader.title_actions` |
 | Menus et panneaux | `layout.menu_row_height`, `layout.menu_keys`, `layout.popup_radius`, `layout.popup_padding`, `layout.popup_shadow`, `motion.popup_ms` |
-| Couleurs | Fonds : `background`, `sidebar`, `list`, `bar`, `popup`. Textes : `text`, `muted`, `selection_text`, `error`. Accents : `accent`, `accent_text`, `virtual_folder`, `unread`, `flag`. Sélection et marques : `selection`, `marked`, `marked_bar`. Traits : `separator`. |
+| Couleurs | Fonds : `background`, `sidebar`, `list`, `bar`, `popup`. Textes : `text`, `reading_text`, `muted`, `selection_text`, `error`. Accents : `accent`, `accent_text`, `virtual_folder`, `unread`, `flag`. Sélection et marques : `selection`, `marked`, `marked_bar`. Traits : `separator`. |
 
 - **Une ligne par clé** : son libellé, son contrôle (section 12.6) et, au survol du libellé, une aide d'une ou deux phrases.
   - Le libellé et l'aide sont localisés (String Catalog, anglais et français), à partir du rôle de la clé (section 6) ; ils ne reprennent pas le texte anglais du catalogue Rust.

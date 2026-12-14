@@ -389,7 +389,7 @@ final class EditorBridge: NSObject, MailTextEditor, WKScriptMessageHandler, WKNa
         return [
             "dark": dark, "font": Fonts.css(ThemeStore.active.fonts.reading),
             "size": Double(14 * TextSize.shared.scale * CGFloat(ThemeStore.active.fonts.readingScale)),
-            "text": Palette.hex(\.text, dark: dark), "background": Palette.hex(\.background, dark: dark),
+            "text": Palette.hex(\.readingText, dark: dark), "background": Palette.hex(\.background, dark: dark),
             "muted": Palette.hex(\.muted, dark: dark), "accent": Palette.hex(\.accentText, dark: dark),
             "selection": Palette.hex(\.selection, dark: dark), "border": Palette.hex(\.separator, dark: dark),
             "panel": Palette.hex(\.bar, dark: dark),

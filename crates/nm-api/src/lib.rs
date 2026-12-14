@@ -4236,7 +4236,8 @@ pub struct ThemeView {
     pub warnings: Vec<ConfigProblem>,
     /// For each dotted key (`layout.row_height`), the theme of the chain
     /// that sets its value: the theme itself when its file writes it, else
-    /// a parent (`themes.md`, section 12.5).
+    /// a parent (`themes.md`, section 12.5). `colors.text` for a
+    /// `colors.reading_text` that follows the text.
     #[serde(default)]
     pub origins: BTreeMap<String, String>,
     /// Each pair of colors below the contrast of WCAG AA, by appearance,

@@ -162,7 +162,7 @@ struct ThemeView: Decodable, Equatable {
 
 /// `[colors]` (section 6.5): every color of the catalog.
 struct ThemeColors: Decodable, Equatable {
-    let background, sidebar, list, bar, text, muted, accent, accentText: ThemeColor
+    let background, sidebar, list, bar, text, readingText, muted, accent, accentText: ThemeColor
     let selection, selectionText, marked, markedBar, separator, popup: ThemeColor
     let unread, flag, error, virtualFolder: ThemeColor
 }

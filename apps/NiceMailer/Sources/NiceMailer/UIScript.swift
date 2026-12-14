@@ -1499,7 +1499,7 @@ private final class Runner {
         let (field, op) = (parts[0], parts[1])
         let wanted = parts.count == 3 ? parts[2] : ""
         let liveHTML = ["html_frame_width", "html_frame_scale", "html_overflow_x", "html_right_in_frame",
-                        "html_card_overflow"].contains(field)
+                        "html_card_overflow", "html_body_color"].contains(field)
         let ok = await waitUntil(seconds: 5) {
             if liveHTML { UIScript.remeasureHTML?() }
             return Self.compare(self.state()[field] ?? "<unknown field>", op, wanted)
@@ -2235,6 +2235,9 @@ private final class Runner {
             // The zoom of the HTML page: the text size (1 at 12 pt).
             "html_zoom": controller.readerWeb.map { String(format: "%.2f", Double($0.pageZoom)) } ?? "",
             "html_styled_background": UIScript.html["styledBackground"] ?? "",
+            "html_body_color": UIScript.html["bodyColor"] ?? "",
+            // The line under the title of the reader (`Look.readerTitleLine`).
+            "reader_title_line": "\(Look.readerTitleLine != .clear)",
             "html_styled_color": UIScript.html["styledColor"] ?? "",
             "html_kept_background": UIScript.html["keptBackground"] ?? "",
             "html_nested_background": UIScript.html["nestedBackground"] ?? "",

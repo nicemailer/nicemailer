@@ -58,6 +58,11 @@ use catalog::{BUILTINS, DEFAULT_THEME, KEYS, Key, Kind};
 /// Name of the directory of the themes, always next to `config.toml`.
 pub const THEMES_DIR: &str = "themes";
 
+/// The color of the interface's text, and that of the mails, which follows
+/// it ([`resolve_with_palettes`]).
+const TEXT: &str = "colors.text";
+const READING_TEXT: &str = "colors.reading_text";
+
 /// Version of the file format: the `version` key.
 pub const FORMAT_VERSION: i64 = 1;
 
@@ -151,7 +156,8 @@ pub struct Resolved {
     pub values: Values,
     /// For each dotted key, the theme of the chain (or `"palette:<id>"`) that
     /// sets its value: the editor shows whether a value is the theme's own or
-    /// inherited (`themes.md`, section 12.5).
+    /// inherited (`themes.md`, section 12.5). `"colors.text"` for a
+    /// `reading_text` that follows the `text` of a theme.
     pub origins: BTreeMap<String, String>,
     /// Active light and dark palette referenced by this theme (or `ui.palette`), if any.
     pub palette: Option<palette::PaletteRef>,
@@ -478,6 +484,15 @@ pub fn resolve_with_palettes(name: &str, layers: &BTreeMap<String, Layer>, palet
             values.insert(k.clone(), v.clone());
             origins.insert(k.clone(), chain[i].clone());
         }
+        // The text of the mails follows `text` (section 6.5): a theme that
+        // changes `text` alone, as every theme written before
+        // `reading_text`, changes the mails too, rather than leave them in
+        // the color of its parent. Its origin is the key it follows, not
+        // the theme: the file does not write it.
+        if layer.values.contains_key(TEXT) && !layer.values.contains_key(READING_TEXT) {
+            values.insert(READING_TEXT.into(), layer.values[TEXT].clone());
+            origins.insert(READING_TEXT.into(), TEXT.into());
+        }
     }
     for layer in &stack {
         warnings.extend(layer.warnings.iter().cloned());
@@ -605,6 +620,10 @@ pub fn contrast_pairs(values: &Values) -> Vec<nm_api::ThemeContrast> {
         _ => None,
     };
     for (fg, bg) in catalog::CONTRAST_PAIRS {
+        // The same color as `text`: already said for it.
+        if *fg == "reading_text" && pair(fg) == pair("text") {
+            continue;
+        }
         let (Some(f), Some(b)) = (pair(fg), pair(bg)) else { continue };
         for (appearance, f, b) in [("light", f.0, b.0), ("dark", f.1, b.1)] {
             if !is_opaque(f) || !is_opaque(b) {

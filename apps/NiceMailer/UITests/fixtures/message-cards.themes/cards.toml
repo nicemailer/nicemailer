@@ -8,3 +8,9 @@ message_cards = true
 avatars = true
 # Tiles are a table, the harder of the two to keep inside a frame.
 attachments = "tiles"
+# The line under the title, which clean has not: hidden by the frames.
+separators = "lines"
+
+[colors]
+# The mails softer than the interface.
+reading_text = { light = "#333333", dark = "#B4B4B4" }

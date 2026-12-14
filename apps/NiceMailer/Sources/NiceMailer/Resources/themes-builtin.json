@@ -111,6 +111,10 @@
         "light": "#FFFFFF",
         "dark": "#222427"
       },
+      "reading_text": {
+        "light": "#1C1E1B",
+        "dark": "#E6E7E3"
+      },
       "selection": {
         "light": "#EEF2EC",
         "dark": "#272D26"
@@ -170,6 +174,7 @@
       "colors.marked_bar": "clean",
       "colors.muted": "clean",
       "colors.popup": "clean",
+      "colors.reading_text": "clean",
       "colors.selection": "clean",
       "colors.selection_text": "clean",
       "colors.separator": "clean",
@@ -334,6 +339,10 @@
         "light": "#FFFFFF",
         "dark": "#262833"
       },
+      "reading_text": {
+        "light": "#24262B",
+        "dark": "#C3C6C1"
+      },
       "selection": {
         "light": "#D3E0CE",
         "dark": "#33432F"
@@ -393,6 +402,7 @@
       "colors.marked_bar": "geek",
       "colors.muted": "geek",
       "colors.popup": "geek",
+      "colors.reading_text": "geek",
       "colors.selection": "geek",
       "colors.selection_text": "geek",
       "colors.separator": "geek",
@@ -557,6 +567,10 @@
         "light": "#FFFFFF",
         "dark": "#222427"
       },
+      "reading_text": {
+        "light": "#1C1E1B",
+        "dark": "#E6E7E3"
+      },
       "selection": {
         "light": "#EEF2EC",
         "dark": "#272D26"
@@ -616,6 +630,7 @@
       "colors.marked_bar": "minimal",
       "colors.muted": "minimal",
       "colors.popup": "minimal",
+      "colors.reading_text": "minimal",
       "colors.selection": "minimal",
       "colors.selection_text": "minimal",
       "colors.separator": "minimal",
@@ -771,6 +786,9 @@
       "popup": {
         "system": "control_background"
       },
+      "reading_text": {
+        "system": "label"
+      },
       "selection": {
         "system": "selected_content_background"
       },
@@ -824,6 +842,7 @@
       "colors.marked_bar": "regular",
       "colors.muted": "regular",
       "colors.popup": "regular",
+      "colors.reading_text": "regular",
       "colors.selection": "regular",
       "colors.selection_text": "regular",
       "colors.separator": "regular",

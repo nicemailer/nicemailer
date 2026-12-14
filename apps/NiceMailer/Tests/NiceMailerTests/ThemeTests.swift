@@ -515,6 +515,17 @@ struct MenuBadgeTests {
 
     /// The text of the folder column inside its rounded highlight: the
     /// inset of the highlight and 10 pt more; 8 in geek, as before.
+    /// The frames of the messages replace the line under the title.
+    @Test func theLineUnderTheTitleGivesWayToTheFrames() {
+        let before = ThemeStore.shared.current
+        defer { ThemeStore.shared.apply(before) }
+        ThemeStore.shared.apply(ThemeStore.builtins["regular"]!)
+        #expect(Look.readerTitleLine == .clear)
+        #expect(Look.separator != .clear, "the lines between the columns stay")
+        ThemeStore.shared.apply(ThemeStore.builtins["geek"]!)
+        #expect(Look.readerTitleLine != .clear)
+    }
+
     @Test func theFolderColumnKeepsItsTextInsideTheHighlight() {
         #expect(Look.sidebarTextInset(ThemeStore.builtins["geek"]!) == 8)
         #expect(Look.sidebarTextInset(ThemeStore.builtins["clean"]!) == scaled(18))

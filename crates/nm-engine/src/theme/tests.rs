@@ -910,3 +910,51 @@ fn user_palette_file_derives_secondary_colors_and_flattens_on_export() {
     assert!(!exported.text.contains("palette ="), "flattened export must inline user palette colors: {}", exported.text);
     assert!(exported.text.contains("#F4F8FB"), "flattened export must include resolved palette background");
 }
+
+/// The text of the mails (`colors.reading_text`) follows `text`: a theme
+/// written before the key, or that changes `text` alone, keeps one color
+/// for both.
+#[test]
+fn the_text_of_the_mails_follows_the_text() {
+    let color = |hex: &str| Value::Color(Color::Pair { light: hex.into(), dark: hex.into() });
+    let ls = layers(&[
+        ("text", "extends = \"clean\"\n[colors]\ntext = \"#111111\"\n"),
+        ("soft", "extends = \"text\"\n[colors]\nreading_text = \"#222222\"\n"),
+        ("child", "extends = \"soft\"\n[layout]\nrow_height = 26\n"),
+        ("again", "extends = \"soft\"\n[colors]\ntext = \"#333333\"\n"),
+    ]);
+    for name in BUILTINS {
+        let v = builtin(name).unwrap();
+        assert_eq!(v["colors.reading_text"], v["colors.text"], "{name}");
+    }
+    let get = |name: &str| {
+        let r = resolve(name, &ls).unwrap();
+        (r.values["colors.text"].clone(), r.values["colors.reading_text"].clone(), r.origins["colors.reading_text"].clone())
+    };
+    // The file writes `text` only: the origin is the key followed, so the
+    // editor does not offer to reset a key the file has not.
+    assert_eq!(get("text"), (color("#111111"), color("#111111"), "colors.text".into()));
+    assert_eq!(get("soft"), (color("#111111"), color("#222222"), "soft".into()));
+    assert_eq!(get("child"), (color("#111111"), color("#222222"), "soft".into()));
+    // A child that changes the text changes both again.
+    assert_eq!(get("again"), (color("#333333"), color("#333333"), "colors.text".into()));
+    // A palette without the key: its text.
+    for p in palette::builtins().values() {
+        assert_eq!(p.colors["reading_text"], p.colors["text"], "{}", p.name);
+    }
+}
+
+/// Its contrast is checked on the background of the reader, once when it is
+/// the same color as `text`.
+#[test]
+fn the_contrast_of_the_text_of_the_mails_is_checked() {
+    let warned = |file: &str| -> Vec<(String, String)> {
+        let ls = layers(&[("t", file)]);
+        contrast_pairs(&resolve("t", &ls).unwrap().values).into_iter().map(|c| (c.key, c.other_key)).collect()
+    };
+    let both = warned("extends = \"clean\"\n[colors]\ntext = { light = \"#1C1E1B\", dark = \"#444444\" }\n");
+    assert!(both.iter().any(|(k, _)| k == "colors.text"));
+    assert!(both.iter().all(|(k, _)| k != "colors.reading_text"));
+    let mails = warned("extends = \"clean\"\n[colors]\nreading_text = { light = \"#1C1E1B\", dark = \"#444444\" }\n");
+    assert_eq!(mails, [("colors.reading_text".to_string(), "colors.background".to_string())]);
+}

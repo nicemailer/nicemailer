@@ -162,6 +162,11 @@ enum Look {
     /// their background and their margins.
     static var separator: Color { theme.layout.separators == "space" ? .clear : Palette.separator }
 
+    /// The line under the title of the reader: none above the frames of the
+    /// messages (`layout.message_cards`), the first of which already draws
+    /// its own edge there.
+    static var readerTitleLine: Color { messageCards ? .clear : separator }
+
     /// When to apply each account's color in the message list (`layout.account_colors`).
     static var accountColorMode: AccountColorMode {
         AccountColorMode(rawValue: theme.layout.accountColors) ?? .unified

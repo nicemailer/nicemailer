@@ -134,7 +134,7 @@ enum ThemeColorGroup: CaseIterable {
     var keys: [String] {
         switch self {
         case .backgrounds: ["colors.background", "colors.sidebar", "colors.list", "colors.bar", "colors.popup"]
-        case .texts: ["colors.text", "colors.muted", "colors.selection_text", "colors.error"]
+        case .texts: ["colors.text", "colors.reading_text", "colors.muted", "colors.selection_text", "colors.error"]
         case .accents: ["colors.accent", "colors.accent_text", "colors.virtual_folder", "colors.unread", "colors.flag"]
         case .selection: ["colors.selection", "colors.marked", "colors.marked_bar"]
         case .lines: ["colors.separator"]
@@ -254,6 +254,7 @@ enum ThemeKeyText {
         case "colors.bar": L("Status bar or toolbar")
         case "colors.popup": L("Menus and panels")
         case "colors.text": L("Text")
+        case "colors.reading_text": L("Text of the mails")
         case "colors.muted": L("Secondary text")
         case "colors.selection_text": L("Text of the selected row")
         case "colors.error": L("Errors")
@@ -322,6 +323,7 @@ enum ThemeKeyText {
         case "colors.bar": L("The background of the status bar or of the toolbar.")
         case "colors.popup": L("The background of the menus, pickers and panels.")
         case "colors.text": L("The text.")
+        case "colors.reading_text": L("The body of the mails, read and written. It follows the text until you give it a color.")
         case "colors.muted": L("The secondary text: dates, counts, headers.")
         case "colors.selection_text": L("The text of the selected row.")
         case "colors.error": L("The errors.")

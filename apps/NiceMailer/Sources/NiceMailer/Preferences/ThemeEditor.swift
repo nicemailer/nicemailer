@@ -377,6 +377,12 @@ final class ThemeEditor {
     var previewTheme: ThemeView? {
         guard let t = theme, let catalog else { return nil }
         var json = t.json
+        var preview = preview
+        // The mails follow the text when it changes, as the core will say
+        // once it is written (`colors.reading_text`).
+        if let text = preview["colors.text"], preview["colors.reading_text"] == nil, !isOwn("colors.reading_text") {
+            preview["colors.reading_text"] = text
+        }
         for (key, value) in preview {
             guard let k = catalog.key(key) else { continue }
             json = json.setting(k.table, k.name, to: ThemeJSON(value))
@@ -395,8 +401,12 @@ final class ThemeEditor {
     /// The theme `key`'s value comes from.
     func origin(_ key: String) -> String? { theme?.origin(key) }
 
-    /// The value ↺ goes back to: the parent's.
-    func inherited(_ key: String) -> ThemeValue? { parentTheme?.values[key] }
+    /// The value ↺ goes back to: the parent's, or, for the text of the
+    /// mails, the theme's own text, which it follows.
+    func inherited(_ key: String) -> ThemeValue? {
+        if key == "colors.reading_text", isOwn("colors.text") { return theme?.values["colors.text"] }
+        return parentTheme?.values[key]
+    }
 
     /// The displayed name of a theme of the list.
     func displayName(_ name: String) -> String { entry(name)?.displayName ?? name }
@@ -409,6 +419,8 @@ final class ThemeEditor {
     /// Human-readable origin label for `origin(key)`, turning `"palette:…"`
     /// into `"Palette …"` while delegating theme names to `displayName`.
     func originDisplayName(_ origin: String) -> String {
+        // The text of the mails that follows the text of the theme.
+        if origin == "colors.text" { return ThemeKeyText.label(origin) ?? origin }
         guard origin.hasPrefix("palette:") else { return displayName(origin) }
         let spec = String(origin.dropFirst("palette:".count))
         if let slash = spec.firstIndex(of: "/") {

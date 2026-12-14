@@ -57,8 +57,8 @@ const BUILTIN_PALETTE_TEXTS: &[(&str, &str)] = &[
     ("sepia", include_str!("palettes/sepia.toml")),
 ];
 
-/// Color keys required in every palette file. Secondary keys (`sidebar`,
-/// `list`, `bar`, `popup`, `selection_text`, `virtual_folder`, `marked`,
+/// Color keys required in every palette file. Secondary keys (`reading_text`,
+/// `sidebar`, `list`, `bar`, `popup`, `selection_text`, `virtual_folder`, `marked`,
 /// `marked_bar`, `separator`, `unread`, `flag`, `error`) fall back cleanly to
 /// core keys when omitted in a hand-written user palette.
 const CORE_COLOR_KEYS: &[&str] = &["background", "text", "muted", "accent", "accent_text", "selection"];
@@ -142,7 +142,7 @@ pub fn parse_ref(item: &Item) -> Result<PaletteRef, String> {
     Ok(PaletteRef { light: read_side("light")?, dark: read_side("dark")? })
 }
 
-/// One parsed, validated color palette holding all 18 `[colors]` keys.
+/// One parsed, validated color palette holding all 19 `[colors]` keys.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Palette {
     pub name: String,
@@ -241,8 +241,9 @@ pub fn parse_palette(name: &str, text: &str) -> Result<Palette, Problem> {
     }
 
     // Derive any omitted secondary colors from core colors so hand-written
-    // user palettes stay concise while always resolving all 18 keys.
+    // user palettes stay concise while always resolving all 19 keys.
     let fallbacks: &[(&str, &str)] = &[
+        ("reading_text", "text"),
         ("sidebar", "background"),
         ("list", "background"),
         ("bar", "sidebar"),

@@ -806,7 +806,9 @@ impl ThemeSet {
             .iter()
             .filter(|k| {
                 let origin = resolved.origins.get(&k.dotted()).map(String::as_str);
-                if origin == Some(root.as_str()) {
+                // `colors.text`: the text of the mails follows the text,
+                // in the file exported too.
+                if origin == Some(root.as_str()) || origin == Some("colors.text") {
                     return false;
                 }
                 if keep_builtin_palette.is_some() && origin.is_some_and(|o| o.starts_with("palette:")) {

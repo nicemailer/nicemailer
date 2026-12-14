@@ -56,6 +56,7 @@ sidebar = { light = "#FAFAF8", dark = "#1B1D23" }
 list = { light = "#FAFAF8", dark = "#1B1D23" }
 bar = { light = "#EDEDEA", dark = "#24262E" }
 text = { light = "#24262B", dark = "#C3C6C1" }
+reading_text = { light = "#24262B", dark = "#C3C6C1" }
 muted = { light = "#6B6E75", dark = "#868B97" }
 accent = "#8AA581"
 accent_text = { light = "#56704E", dark = "#8AA581" }

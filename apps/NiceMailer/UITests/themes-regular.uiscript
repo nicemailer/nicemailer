@@ -155,6 +155,8 @@ expect attachment_layout = rows
 # (layout.message_cards, layout.avatars; message-cards.uiscript).
 expect reader_cards = 1
 expect reader_initials = L
+# The first frame makes the line under the title useless.
+expect reader_title_line = false
 snap regular-title-controls
 click format:text
 expect body_format = text

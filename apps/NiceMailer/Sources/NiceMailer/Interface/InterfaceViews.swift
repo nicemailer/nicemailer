@@ -2722,7 +2722,7 @@ struct ReaderColumn: View {
                         controller.openRelated(r)
                     }
                 }
-                Look.separator.frame(height: 1)
+                Look.readerTitleLine.frame(height: 1)
                 Group {
                     if model.bodyFormat != "text" {
                         let page = threadHTML(thread, state)
@@ -2975,6 +2975,15 @@ struct ReaderColumn: View {
            its own styles (`MailFrame`). */
         body { font-family: \(Fonts.css(ThemeStore.active.fonts.reading)); }
         summary { font-family: \(Fonts.css(ThemeStore.active.fonts.interface)); }
+        /* The text of the mails (`colors.reading_text`), which a mail
+           without a color of its own inherits; the names of the files are
+           the interface's. */
+        body { color: \(Palette.hex(\.readingText, dark: false)); }
+        .att { color: \(Palette.hex(\.text, dark: false)); }
+        @media (prefers-color-scheme: dark) {
+            body { color: \(Palette.hex(\.readingText, dark: true)); }
+            .att { color: \(Palette.hex(\.text, dark: true)); }
+        }
         /* The column of the reader, as in the text reader and under the
            title: 12 px on the sides, at most `layout.reader_max_width`,
            centered (`Look.readerColumnCSS`). */
@@ -3346,7 +3355,7 @@ private struct TextReader: NSViewRepresentable {
         // (headers, folded mails) in the interface font.
         paragraph.lineSpacing = Fonts.mailLineSpacing
         let muted = NSColor(Palette.muted)
-        let body: [NSAttributedString.Key: Any] = [.font: Fonts.mailBody(14), .foregroundColor: NSColor(Palette.text), .paragraphStyle: paragraph]
+        let body: [NSAttributedString.Key: Any] = [.font: Fonts.mailBody(14), .foregroundColor: NSColor(Palette.readingText), .paragraphStyle: paragraph]
         let dim: [NSAttributedString.Key: Any] = [.font: Fonts.mailBody(14), .foregroundColor: muted, .paragraphStyle: paragraph]
         let small: [NSAttributedString.Key: Any] = [.font: Fonts.scaled(12), .foregroundColor: muted]
         func add(_ s: String, _ attrs: [NSAttributedString.Key: Any], link: String? = nil, region: Region? = nil) {
@@ -3847,6 +3856,8 @@ private struct HTMLReader: NSViewRepresentable {
                 // own, a mail's 12pt, a mail's 8px under the theme's
                 // minimum (reader.html_min_font_size).
                 bodyFont: getComputedStyle(document.body).fontSize,
+                // The color a mail without one of its own gets.
+                bodyColor: getComputedStyle(document.body).color,
                 ptFont: (e => e ? getComputedStyle(e).fontSize : '')(first('.probe-pt')),
                 smallFont: (e => e ? getComputedStyle(e).fontSize : '')(first('.probe-small')),
                 // The height of one line of each, as laid out: what the

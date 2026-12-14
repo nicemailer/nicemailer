@@ -69,15 +69,17 @@ enum DarkMode {
         """
         {immediateModify: true, brightness: 100, contrast: 100, sepia: 0, \
         darkSchemeBackgroundColor: '\(Palette.hex(\.background, dark: true))', \
-        darkSchemeTextColor: '\(Palette.hex(\.text, dark: true))'}
+        darkSchemeTextColor: '\(Palette.hex(\.readingText, dark: true))'}
         """
     }
 
     /// Lines of the app's own page that keep the theme's colours: Dark
-    /// Reader would give them a background of its own.
-    static let fixes = """
-    {css: 'summary, .att a, pre, .m, .q { background-color: transparent !important; } summary .avatar { background-color: #8884 !important; }'}
-    """
+    /// Reader would give them a background of its own. So does the text of
+    /// the mails without a color: Dark Reader would make a soft text
+    /// (`colors.reading_text`) darker still.
+    static var fixes: String { """
+    {css: 'body { color: \(Palette.hex(\.readingText, dark: true)) !important; } summary, .att a, pre, .m, .q { background-color: transparent !important; } summary .avatar { background-color: #8884 !important; }'}
+    """ }
 
     /// The script that sets Dark Reader up, after its source.
     static var setup: String {

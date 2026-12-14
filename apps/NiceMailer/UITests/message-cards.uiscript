@@ -49,7 +49,14 @@ snap html-thread
 key T
 expect html_frames = 2
 snap html-all
+# No line under the title, above the edge of the first frame, though the
+# theme has lines (layout.separators).
+expect reader_title_line = false
+# The text of the mails has its own color (colors.reading_text), in the
+# dark theme too, where Dark Reader does not darken it more.
+expect html_body_color = rgb(51, 51, 51)
 appearance dark
+expect html_body_color = rgb(180, 180, 180)
 snap html-all-dark
 appearance light
 key T

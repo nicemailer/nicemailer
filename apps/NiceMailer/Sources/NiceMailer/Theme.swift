@@ -204,6 +204,9 @@ enum Palette {
     /// The list of the mails (`colors.list`).
     static let list = dynamic(\.list)
     static let text = dynamic(\.text)
+    /// The body of the mails (`colors.reading_text`); `text` is the
+    /// interface around them.
+    static let readingText = dynamic(\.readingText)
     /// Secondary text: dates, counts, headers.
     static let muted = dynamic(\.muted)
     /// Accent, for what is not text (a frame).

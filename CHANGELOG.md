@@ -14,9 +14,13 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **Themes:** The text of the mails has a color of its own, "Text of the mails" in the editor, apart from the interface: make it softer if it glares in the dark. Until you set it, it follows the text of the theme.
+
 ### Fixed
 
-- **Themes:** "Messages in cards" and "Initials of the senders" now do what they say: each message of the reader in a rounded frame, and the initials of its sender before it. The Regular theme has both.
+- **Themes:** "Messages in cards" and "Initials of the senders" now do what they say: each message of the reader in a rounded frame, and the initials of its sender before it. The line under the title gives way to the first card. The Regular theme has both.
 
 ## 0.4.3 — 2026-12-14
 

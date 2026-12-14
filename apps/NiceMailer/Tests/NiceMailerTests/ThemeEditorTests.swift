@@ -25,7 +25,7 @@ struct ThemeEditorKeysTests {
 
     @Test func everyKeyOfTheCatalogHasOneSectionALabelAndAHelp() throws {
         let keys = try Self.coreKeys()
-        #expect(keys.count == 59)
+        #expect(keys.count == 60)
         for (key, _, _) in keys {
             let sections = ThemeSection.allCases.filter { $0.keys.contains(key) }
             #expect(sections.count == 1, "\(key) is in \(sections.count) sections")
@@ -385,6 +385,8 @@ struct ThemeEditorTests {
             ["key": "window.bar_type", "table": "window", "name": "bar_type", "kind": "choice", "min": NSNull(), "max": NSNull(), "choices": ["status_bar", "toolbar"], "role": ""],
             ["key": "window.blocks", "table": "window", "name": "blocks", "kind": "blocks", "min": NSNull(), "max": NSNull(), "choices": [], "role": ""],
             ["key": "colors.background", "table": "colors", "name": "background", "kind": "color", "min": NSNull(), "max": NSNull(), "choices": [], "role": ""],
+            ["key": "colors.text", "table": "colors", "name": "text", "kind": "color", "min": NSNull(), "max": NSNull(), "choices": [], "role": ""],
+            ["key": "colors.reading_text", "table": "colors", "name": "reading_text", "kind": "color", "min": NSNull(), "max": NSNull(), "choices": [], "role": ""],
             ["key": "colors.muted", "table": "colors", "name": "muted", "kind": "color", "min": NSNull(), "max": NSNull(), "choices": [], "role": ""],
         ],
         "system_colors": ["accent", "label", "red"],
@@ -420,6 +422,21 @@ struct ThemeEditorTests {
         #expect(e.inherited("layout.row_height") == .number(30))
         #expect(e.value("colors.background") == .color(.pair(light: "#F6F0E4", dark: "#221E18")))
         #expect(e.ownCount(.list) == 1 && e.ownCount(.colors) == 1 && e.ownCount(.fonts) == 0)
+    }
+
+    /// The text of the mails follows the text while it is moved, until the
+    /// theme gives it a color (`colors.reading_text`).
+    @Test func theTextOfTheMailsFollowsTheTextInThePreview() async {
+        let (e, _) = await loaded()
+        let soft = ThemeValue.color(.same("#B4B4B4")), other = ThemeValue.color(.same("#999999"))
+        e.preview("colors.text", soft)
+        #expect(e.previewTheme?.colors.text == .pair(light: "#B4B4B4", dark: "#B4B4B4"))
+        #expect(e.previewTheme?.colors.readingText == e.previewTheme?.colors.text)
+        e.preview("colors.reading_text", other)
+        #expect(e.previewTheme?.colors.readingText == .pair(light: "#999999", dark: "#999999"))
+        #expect(e.previewTheme?.colors.text == .pair(light: "#B4B4B4", dark: "#B4B4B4"))
+        // Where its value comes from, when it follows the theme's own text.
+        #expect(e.originDisplayName("colors.text") == ThemeKeyText.label("colors.text"))
     }
 
     @Test func aSliderShowsEachStepAndWritesOnce() async {
