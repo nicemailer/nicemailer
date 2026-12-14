@@ -382,16 +382,23 @@ extension AppModel {
     /// unless it is shown in the images mode for the previews of its
     /// attachments (`AttachmentPreviews`): the HTML reader then shows its
     /// text, and the previews under it.
-    /// A remembered "images" only applies when that mail's images or
-    /// previews show by themselves (`RemoteImages.remembered`:
-    /// authenticated, in a folder that allows them); otherwise the thread
-    /// is shown without them, unless the user asked for them
-    /// (`remoteImagesOnce`).
+    /// A remembered "images" only applies when the images or previews of at
+    /// least one message of the thread show by themselves
+    /// (`RemoteImages.automatic`, `AttachmentPreviews.automatic`:
+    /// authenticated, in a folder that allows them; the user's own mail in
+    /// Sent); otherwise the thread is shown without them, unless the user
+    /// asked for them (`remoteImagesOnce`). Any message, not the latest
+    /// received alone: the screenshots of an exchange sit in its first
+    /// mails, and a last word without a file ("I'll look tomorrow") took
+    /// the whole thread back to text.
     var bodyFormat: String {
         guard let m = latestReceived else { return "text" }
         if let once = remoteImagesOnce, once == openThread?.id, imagesOffered { return "images" }
         let format = m.fromBodyFormat ?? theme.current.reader.bodyFormat
-        if format == "images" && (RemoteImages.automatic(m) || AttachmentPreviews.automatic(m)) { return "images" }
+        if format == "images",
+           openThread?.messages.contains(where: { RemoteImages.automatic($0) || AttachmentPreviews.automatic($0) }) == true {
+            return "images"
+        }
         guard m.bodyHtml != nil else { return "text" }
         return format == "images" ? "html" : format
     }

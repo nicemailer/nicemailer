@@ -1,0 +1,38 @@
+From x Sun Nov 29 09:00:00 2026
+From: Alice Moreau <alice@example.org>
+To: me@example.com
+Subject: Lettre du port
+Message-ID: <forward1@example.org>
+Content-Type: text/html; charset=utf-8
+
+<div>Bonne lecture.</div><blockquote type="cite"><h2>Les nouvelles du port</h2><p>Le bois de chêne arrive jeudi matin par bateau, et sera rangé dans le grand hangar.</p><p>La visite des ateliers est ouverte à tous samedi.</p></blockquote>
+
+From x Sun Nov 29 08:00:00 2026
+From: Bruno Leroy <bruno@example.org>
+To: me@example.com
+Subject: Re: Planning des travaux
+Message-ID: <forward2@example.org>
+In-Reply-To: <missing@example.org>
+Content-Type: text/html; charset=utf-8
+
+<div>Jeudi me convient.</div><div>Le 28 nov. 2026 à 10:52, Claire Petit &lt;claire@example.org&gt; a écrit :</div><blockquote type="cite"><p>Voici le planning des travaux de la cuisine, à valider avant vendredi soir.</p></blockquote>
+
+From x Sun Nov 29 07:00:00 2026
+From: Denis Faure <denis@example.org>
+To: me@example.com
+Subject: Commande de bois
+Message-ID: <forward3@example.org>
+Content-Type: text/html; charset=utf-8
+
+<div>Peux-tu confirmer la commande de bois pour le chantier de la rue haute ? Il faudrait aussi prévoir les vis, la colle, les équerres et les gants, puis demander au transporteur une livraison avant midi, car la rue est fermée aux camions chaque après-midi pendant les travaux. Pense enfin au bon de livraison signé.</div>
+
+From x Sun Nov 29 07:30:00 2026
+From: Alice Moreau <alice@example.org>
+To: me@example.com
+Subject: Re: Commande de bois
+Message-ID: <forward4@example.org>
+In-Reply-To: <forward3@example.org>
+References: <forward3@example.org>
+Content-Type: text/html; charset=utf-8
+
+<div>Oui, commande passée.</div><blockquote type="cite"><div>Peux-tu confirmer la commande de bois pour le chantier de la rue haute ? Il faudrait aussi prévoir les vis, la colle, les équerres et les gants, puis demander au transporteur une livraison avant midi, car la rue est fermée aux camions chaque après-midi pendant les travaux. Pense enfin au bon de livraison signé.</div></blockquote>

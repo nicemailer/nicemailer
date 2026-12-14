@@ -410,6 +410,20 @@ enum UIScript {
 }
 
 extension UIScript {
+    /// The frames of the "···" lines of the HTML reader (`html-gap:0`…),
+    /// from what the page measured: CSS pixels from its top-left corner,
+    /// which the zoom makes points.
+    @MainActor
+    static func recordHTMLGaps(in web: WKWebView) {
+        for key in frames.keys where key.hasPrefix("html-gap-") { frames[key] = nil }
+        for (i, gap) in (html["gaps"] ?? "").split(separator: ";").enumerated() {
+            let n = gap.split(separator: ",").compactMap { Double($0) }.map { CGFloat($0) * web.pageZoom }
+            guard n.count == 4 else { continue }
+            let y = web.isFlipped ? n[1] : web.bounds.height - n[1] - n[3]
+            frames["html-gap-\(i)"] = web.convert(CGRect(x: n[0], y: y, width: n[2], height: n[3]), to: nil)
+        }
+    }
+
     /// The reader's title line, as laid out: from its left edge to the
     /// subject, and from the controls to its right edge, in points.
     /// The title line takes the reader's whole width (`ReaderTitleBar`).
@@ -2177,6 +2191,7 @@ private final class Runner {
             // drawn: the folder, and its account when the row has room.
             "row_folder_with_account": "\(UIScript.rowFolderWithAccount)",
             "html_text": UIScript.html["text"] ?? "",
+            "html_gaps": "\((UIScript.html["gaps"] ?? "").split(separator: ";").count)",
             "html_font_loaded": UIScript.html["font"] ?? "",
             "html_font_family": UIScript.html["family"] ?? "",
             "html_inline_drawn": UIScript.html["inline"] ?? "",
@@ -2205,10 +2220,13 @@ private final class Runner {
             // The zoom of the HTML page: the text size (1 at 12 pt).
             "html_zoom": controller.readerWeb.map { String(format: "%.2f", Double($0.pageZoom)) } ?? "",
             "html_styled_background": UIScript.html["styledBackground"] ?? "",
+            "html_styled_color": UIScript.html["styledColor"] ?? "",
+            "html_kept_background": UIScript.html["keptBackground"] ?? "",
             "html_end_in_frame": UIScript.html["endInFrame"] ?? "",
             "html_page_taller": UIScript.html["pageTaller"] ?? "",
             "html_frame_width": UIScript.html["frameWidth"] ?? "",
             "html_frame_scale": UIScript.html["frameScale"] ?? "",
+            "html_letter_offset": UIScript.html["letterOffset"] ?? "",
             "html_overflow_x": UIScript.html["overflowX"] ?? "",
             "html_right_in_frame": UIScript.html["rightInFrame"] ?? "",
             "html_offset": "\(c.htmlOffset)",

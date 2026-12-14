@@ -1,0 +1,25 @@
+# The images mode of a conversation whose latest mail has no image: the
+# screenshots are in the first mail, received, and in the user's answer
+# (docs/thread-display.md, "Previews of attachments").
+# (fixtures/images-thread.mbox; images-thread.sql: the mail received is
+# authenticated, so the mode is remembered, not asked for once.)
+key @
+type fixture
+key ret
+key ;
+key a
+expect selected_subject ~ Ecran bloque
+expect images_offered = true
+expect body_format = text
+# `i`: the two screenshots, the one received and the one sent.
+key i
+expect body_format = images
+expect html_previews_drawn = 2
+expect html_preview_sizes = 160x120,140x110
+snap images-thread
+# Remembered for the sender: the conversation opens in images by itself.
+key j
+expect selected_subject !~ Ecran bloque
+key k
+expect selected_subject ~ Ecran bloque
+expect body_format = images

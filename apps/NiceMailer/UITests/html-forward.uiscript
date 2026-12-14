@@ -1,0 +1,36 @@
+# A quoted block in HTML: hidden when the conversation holds it, shown when
+# it is something the sender passes on, hidden and said when it is the
+# answer to a mail that is missing (docs/thread-display.md, "Quotes known
+# from the conversation").
+# (fixtures/html-forward.mbox and .config.toml: clean, in HTML.)
+expect theme = clean
+key @
+type fixture
+key ret
+key ;
+key a
+# A newsletter passed on in the marks of a quote: in sight.
+expect selected_subject = Lettre du port
+expect body_format = html
+expect html_text ~ Bonne lecture.
+expect html_text ~ Le bois de chêne arrive jeudi matin
+expect html_gaps = 0
+snap forward
+# The answer to a mail that is not here: a "···" line, which shows it.
+key j
+expect selected_subject = Re: Planning des travaux
+expect html_text ~ Jeudi me convient.
+expect html_text !~ planning des travaux de la cuisine
+expect html_gaps = 1
+snap missing
+click html-gap:0
+expect html_text ~ planning des travaux de la cuisine
+expect html_gaps = 0
+expect show_all = false
+snap revealed
+# The quote of a mail of the conversation: hidden, nothing to say.
+key j
+expect selected_subject ~ Commande de bois
+expect html_text ~ Oui, commande passée.
+expect html_text !~ bon de livraison signé
+expect html_gaps = 0

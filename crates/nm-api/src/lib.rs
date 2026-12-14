@@ -2741,7 +2741,9 @@ pub struct SegmentView {
     /// `text` (written by the sender), `quote` (interleaved quote, shown
     /// dimmed), `quote_tail` (quoted history at the end), `signature`,
     /// `boilerplate` ("Sent from my iPhone", confidentiality notice),
-    /// `forward` (forwarded message), `copy` (copies an earlier message).
+    /// `forward` (forwarded message, or quoted text that no earlier message
+    /// of the thread holds and nothing introduces as a quote), `copy`
+    /// (copies an earlier message).
     pub kind: String,
     /// The text, without quote markers.
     pub text: String,

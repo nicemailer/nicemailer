@@ -74,6 +74,7 @@ mod migrations;
 pub mod pool;
 pub mod protected;
 mod queries;
+pub mod quoted;
 pub mod raw;
 pub mod reception;
 pub mod record;

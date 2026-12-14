@@ -24,13 +24,67 @@ import WebKit
 /// Pure functions, tested on their own (`MailFrameTests`), and in a web
 /// view for what only WebKit can tell (isolation, containment).
 enum MailFrame {
-    /// Whether the mail brings its own dark mode: its CSS (the `<style>`
-    /// the core puts first) has `prefers-color-scheme` rules. Such a mail
-    /// is shown with its colours, its dark ones in a dark theme, as its
-    /// author designed them.
+    /// Whether the mail brings its own dark mode: the `prefers-color-scheme:
+    /// dark` rules of its CSS (the `<style>` the core puts first) give it
+    /// dark colours. Such a mail is shown with its colours, its dark ones in
+    /// a dark theme, as its author designed them.
+    ///
+    /// The words alone prove nothing: many newsletters only swap a logo in
+    /// these rules, or force their white cards to stay white. Those are made
+    /// for a white page as the others (`Colours.paper`).
     static func hasOwnDarkMode(_ body: String) -> Bool {
         guard body.hasPrefix("<style>"), let end = body.range(of: "</style>") else { return false }
-        return body[..<end.lowerBound].contains("prefers-color-scheme")
+        let css = body[..<end.lowerBound]
+        // Swift note: `#/…/#` is a regex literal, checked by the compiler;
+        // `matches(of:)` gives each match with its captures (`.1`, `.2`).
+        return css.matches(of: #/prefers-color-scheme\s*:\s*dark[^{]*\{/#.ignoresCase()).contains { query in
+            setsDarkColours(block(css[query.range.upperBound...]))
+        }
+    }
+
+    /// The rules of an `@media` block, from just after its `{` to the `}`
+    /// that closes it.
+    private static func block(_ css: Substring) -> Substring {
+        var depth = 1
+        for i in css.indices {
+            if css[i] == "{" { depth += 1 }
+            if css[i] == "}" {
+                depth -= 1
+                if depth == 0 { return css[..<i] }
+            }
+        }
+        return css
+    }
+
+    /// Whether rules set a background that is not white paper, or a light
+    /// text. A colour this cannot read (`var()`, `hsl()`, a name) counts as
+    /// a dark mode: the mail then keeps its own colours.
+    private static func setsDarkColours(_ rules: Substring) -> Bool {
+        let declaration = #/(?:^|[{;\s])(background|background-color|color)\s*:\s*([^;}]+)/#.ignoresCase()
+        return rules.matches(of: declaration).contains { match in
+            let value = match.2.lowercased().replacing("!important", with: "").trimmingCharacters(in: .whitespaces)
+            if ["inherit", "initial", "unset", "transparent", "none", "currentcolor"].contains(value) { return false }
+            guard let c = rgb(value) else { return true }
+            return match.1.lowercased() == "color"
+                ? MailBackground.luma(c.r, c.g, c.b) > 127
+                : !MailBackground.isPaper(c.r, c.g, c.b)
+        }
+    }
+
+    /// The colour of a CSS value written `#rgb`, `#rrggbb`, `rgb(r, g, b)`,
+    /// `white` or `black`; nil for anything else.
+    private static func rgb(_ value: String) -> (r: Double, g: Double, b: Double)? {
+        if value == "white" { return (255, 255, 255) }
+        if value == "black" { return (0, 0, 0) }
+        if value.hasPrefix("#") {
+            var hex = String(value.dropFirst())
+            if hex.count == 3 { hex = hex.map { "\($0)\($0)" }.joined() }
+            guard hex.count == 6, let n = Int(hex, radix: 16) else { return nil }
+            return (Double(n >> 16), Double(n >> 8 & 255), Double(n & 255))
+        }
+        guard let m = value.wholeMatch(of: #/rgb\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)\s*\)/#),
+              let r = Double(m.1), let g = Double(m.2), let b = Double(m.3) else { return nil }
+        return (r, g, b)
     }
 
     /// How the colours of a mail are shown.
@@ -73,12 +127,40 @@ enum MailFrame {
     /// `<blockquote>`). That element is hidden, then whatever follows it:
     /// its next siblings (`~ *`), and the next siblings of each element
     /// that holds it (`:has(…) ~ *`), up to the end of the message.
-    static let quoteHiding = """
-        blockquote.gmail_quote, .gmail_quote:has(> .gmail_attr), .gmail_signature,
-        [data-nm-tail], [data-nm-tail] ~ *, :has([data-nm-tail]) ~ *,
-        .moz-cite-prefix, .moz-signature, blockquote[type=cite],
-        #nm-divRplyFwdMsg, #nm-divRplyFwdMsg ~ *, hr:has(+ #nm-divRplyFwdMsg), #nm-appendonsend ~ * { display: none; }
+    ///
+    /// Mail apps put the same marks on what a sender passes on (a forwarded
+    /// mail or newsletter). The core tells the two apart from the rest of
+    /// the conversation (`quoted.rs`) and leaves two marks:
+    ///
+    /// - `data-nm-keep`: this block is content, the rules leave it alone,
+    ///   with the signatures and attributions it holds (`:not(… *)`);
+    /// - `<a data-nm-gap>`, an empty link before a quote that is hidden
+    ///   though the conversation does not hold it: drawn as a "···" line,
+    ///   a click shows the whole message (`nm://reveal/<id>/html`).
+    ///
+    /// The blocks named here are those `quoted.rs` looks for (`blocks`):
+    /// keep the two in step.
+    static var quoteHiding: String {
         """
+        blockquote.gmail_quote:not([data-nm-keep]), .gmail_quote:has(> .gmail_attr):not([data-nm-keep]),
+        .gmail_signature:not([data-nm-keep] *), .moz-signature:not([data-nm-keep] *),
+        [data-nm-tail], [data-nm-tail] ~ *, :has([data-nm-tail]) ~ *,
+        .moz-cite-prefix:not([data-nm-keep] *, :has(+ [data-nm-keep])), blockquote[type=cite]:not([data-nm-keep]),
+        #nm-divRplyFwdMsg:not([data-nm-keep]), #nm-divRplyFwdMsg:not([data-nm-keep]) ~ *,
+        hr:has(+ #nm-divRplyFwdMsg:not([data-nm-keep])), #nm-appendonsend:not([data-nm-keep]) ~ * { display: none; }
+        a[data-nm-gap] { display: block !important; margin: 8px 0 !important; color: #888 !important; font-size: 12px !important; text-decoration: none !important; cursor: pointer; }
+        a[data-nm-gap]::before { content: \(cssString(L("··· quoted text, not in this conversation"))); }
+        """
+    }
+
+    /// A text as a CSS string. The words come from the translations, not
+    /// from a mail; escaped all the same, so that none can break the sheet
+    /// nor close the `<style>` element around it.
+    static func cssString(_ text: String) -> String {
+        let escaped = text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "<", with: "\\3C ").replacingOccurrences(of: "\n", with: " ")
+        return "\"\(escaped)\""
+    }
 
     /// The styles of the reader inside each frame, before the mail's own
     /// (so that the mail's win where both apply).
@@ -91,6 +173,11 @@ enum MailFrame {
     static func baseStyle(hiding: String) -> String {
         """
         :host { display: block; box-sizing: border-box; contain: layout paint; overflow-x: auto; overflow-y: hidden; }
+        /* A long address written in full breaks at the edge of the column:
+           unbroken, it widened the whole mail. `break-word`, not
+           `anywhere`, which would let the columns of a table shrink to a
+           letter. Inherited: a mail may still set its own. */
+        :host { overflow-wrap: break-word; }
         /* The frame is as tall as the mail, whatever height the mail gives
            its `html` or `:root` (rewritten `:host` by the core): see
            `bodyStyle`. `:host(.nm-msg)` is more specific than the mail's
@@ -120,6 +207,8 @@ enum MailFrame {
         /* Keep the white sheet's inset even if the mail writes
            `html { padding: 0 !important; }` (rewritten `:host`). */
         :host(.nm-msg.paper) { padding: 8px !important; }
+        /* The mail's `html` is paper: transparent (`MailBackground`). */
+        :host(.nm-msg.nm-clear) { background: transparent !important; }
         /* The page has no doctype ("quirks" mode, as mail apps): a table
            would not inherit the size and font of the text around it. */
         table { font-family: inherit; font-size: inherit; }
@@ -133,10 +222,11 @@ enum MailFrame {
 
     /// The message `body` (sanitized HTML from the core) in its frame.
     /// `sheet`: a mail made for a white page is shown on a white sheet (Dark
-    /// Reader is missing, `DarkMode.available`).
+    /// Reader is missing, `DarkMode.available`). The class `nm-own` marks a
+    /// mail with its own dark mode, for `MailBackground`.
     static func wrap(_ body: String, base: String, sheet: Bool = false) -> String {
-        let paper = sheet && colours(body) == .paper ? " paper" : ""
-        return "<div class=\"nm-msg\(paper)\"><template shadowrootmode=\"open\"><style>\(base)</style>"
+        let kind = colours(body) == .own ? " nm-own" : sheet ? " paper" : ""
+        return "<div class=\"nm-msg\(kind)\"><template shadowrootmode=\"open\"><style>\(base)</style>"
             + "<div class=\"nm-body\" style=\"\(bodyStyle)\">\(body)</div></template></div>"
     }
 
@@ -169,6 +259,10 @@ enum MailFrame {
     ///    newsletter in `clean`'s 560 px column) and the reader pane has room,
     ///    the frame widens up to the mail's width, centered in the pane
     ///    (`offsetX < 0`, `scale == 1`).
+    ///    A **letter** (a mail that begins with plain text, not inside its wide
+    ///    element: a message whose signature is a 600 px table) keeps its text
+    ///    in the column, under the subject: its frame widens to the right, and
+    ///    moves left only by what the right side of the pane cannot hold.
     /// 3. When the mail is wider than the whole reader pane (narrow window,
     ///    three columns, or zoomed text), the frame expands to the available
     ///    pane width and scales the mail down (`scale < 1`) so its right edge
@@ -194,8 +288,10 @@ enum MailFrame {
     /// shift and shrink-to-fit scale for a mail whose `.nm-body` needs
     /// `innerContentWidth` CSS pixels inside a frame with `padX` horizontal
     /// padding, a theme column `columnWidth` wide, and `availableWidth` of
-    /// usable pane width (viewport minus both side margins).
-    static func fit(innerContentWidth: Double, columnWidth: Double, availableWidth: Double, padX: Double = 0) -> Fit {
+    /// usable pane width (viewport minus both side margins). `letter`: the
+    /// mail is a letter, whose text stays in the column.
+    static func fit(innerContentWidth: Double, columnWidth: Double, availableWidth: Double, padX: Double = 0,
+                    letter: Bool = false) -> Fit {
         guard availableWidth > 0, columnWidth > 0 else {
             return Fit(width: nil, offsetX: 0, scale: 1)
         }
@@ -206,7 +302,10 @@ enum MailFrame {
         let targetWidth = min(needed, availableWidth)
         let widened = targetWidth > columnWidth + 1
         let width: Double? = widened ? targetWidth : nil
-        let offsetX = widened ? (columnWidth - targetWidth) / 2 : 0
+        // The column is centered in the pane: from its left edge to the
+        // right margin, half of the room left plus the column itself.
+        let room = (availableWidth + columnWidth) / 2
+        let offsetX = !widened ? 0 : letter ? min(0, room - targetWidth) : (columnWidth - targetWidth) / 2
         if needed <= availableWidth + 1 {
             return Fit(width: width, offsetX: offsetX, scale: 1)
         }
@@ -268,6 +367,32 @@ enum MailFrame {
             return Math.ceil(Math.max(body.scrollWidth, host.scrollWidth - padX));
           }
 
+          // Whether the mail is a letter: its first visible text is in no
+          // element wider than the column, and not centered (the "view
+          // online" line above a newsletter is). Asked before widening.
+          function isLetter(body, limit) {
+            const texts = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+            while (texts.nextNode()) {
+              const node = texts.currentNode;
+              if (!node.data.trim()) continue;
+              const parent = node.parentElement;
+              if (!parent || parent.closest('style')) continue;
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              const box = range.getBoundingClientRect();
+              // Not drawn: folded history, the hidden preview text.
+              if (box.width <= 1 || box.height <= 1) continue;
+              const cs = getComputedStyle(parent);
+              if (cs.visibility === 'hidden') continue;
+              if (/center|right/.test(cs.textAlign)) return false;
+              for (let e = parent; e && e !== body; e = e.parentElement) {
+                if (e.getBoundingClientRect().width > limit + 1) return false;
+              }
+              return true;
+            }
+            return false;
+          }
+
           function fitFrame(host, m) {
             const root = host.shadowRoot;
             if (!root) return;
@@ -293,9 +418,15 @@ enum MailFrame {
             // intrinsic width, bounded by the available pane width. Applied via
             // custom properties + `.nm-fitted` so `:host(.nm-msg.nm-fitted)`
             // inside the shadow root beats a mail's `:host { width: 100% !important }`.
+            const letter = isLetter(body, m.column - padX);
+            const room = (m.available + m.column) / 2;
+            const shift = w => letter ? Math.min(0, room - w) : (m.column - w) / 2;
             const targetW = Math.min(needed, m.available);
             if (targetW > m.column + 1) {
-              const offsetX = (m.column - targetW) / 2;
+              const offsetX = shift(targetW);
+              // The text of a letter still wraps at the column; only its
+              // wide element goes past it, inside the widened frame.
+              if (letter) body.style.setProperty('width', (m.column - padX) + 'px', 'important');
               host.style.setProperty('--nm-fit-width', targetW + 'px');
               host.style.setProperty('--nm-fit-offset', offsetX + 'px');
               host.classList.add('nm-fitted');
@@ -307,7 +438,7 @@ enum MailFrame {
                 needed = innerW + padX;
                 const widened = Math.min(needed, m.available);
                 if (widened > targetW + 1) {
-                  const widenedOffset = (m.column - widened) / 2;
+                  const widenedOffset = shift(widened);
                   host.style.setProperty('--nm-fit-width', widened + 'px');
                   host.style.setProperty('--nm-fit-offset', widenedOffset + 'px');
                 }

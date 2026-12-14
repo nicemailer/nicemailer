@@ -1,0 +1,201 @@
+import Foundation
+import WebKit
+
+/// The "paper" of an HTML mail, made transparent so that the theme's
+/// background shows through (`docs/thread-display.md`, "HTML of the sender").
+///
+/// Most newsletters paint their page: white cards on a pale grey or cream
+/// sheet. On a theme's palette (a sepia or a blue-tinted background), these
+/// sheets look like a foreign block. Removing **every** background would be
+/// simpler and wrong: the white text of a dark banner or of a button would
+/// become unreadable. So only a background that plays the part of paper goes:
+///
+/// - **pale and almost grey** (`isPaper`), since its text is then dark and
+///   stays readable on the theme's light background, or on its dark one once
+///   Dark Reader made that text light. For a mail shown with its own dark
+///   mode, paper is the opposite: dark and almost grey;
+/// - **not inside a background that is kept**: a white card in a green
+///   banner stays white, or its dark text would end up on the green;
+/// - **not a control or a highlight**: links, buttons and inline text keep
+///   their background, which gives them their shape;
+/// - **not a line**: a pale grey row of 1 px on white is a separator.
+///
+/// An element with an image (`url()`) keeps its background and everything in
+/// it: its text was chosen for the image.
+///
+/// Why a script, when the core could edit the CSS: which background an
+/// element really has depends on the cascade (`bgcolor`, `style`, the sheets
+/// of the mail, `@media`), which only WebKit knows. The script runs in a
+/// content world of its own, as `MailFrame.fitUserScript`; the mail's own
+/// JavaScript stays off.
+enum MailBackground {
+    /// Largest difference between the red, green and blue of a paper colour
+    /// (0 to 255): cream (`#FAF8F5`) passes, a frank yellow does not.
+    static let maxTint = 40
+    /// Smallest luma of a light paper (`#D8D8D8` and above).
+    static let lightLuma = 215.0
+    /// Largest luma of the paper of a dark mode.
+    static let darkLuma = 50.0
+    /// An element this thin, in CSS pixels, is a line, not a surface.
+    static let lineThickness = 4
+
+    /// Perceived lightness of a colour, 0 (black) to 255 (white), with the
+    /// weights of Rec. 709.
+    static func luma(_ r: Double, _ g: Double, _ b: Double) -> Double {
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    /// Whether a colour (0 to 255 each) is the paper of a mail. `dark`: of a
+    /// mail shown with its own dark mode. The script applies the same rule.
+    static func isPaper(_ r: Double, _ g: Double, _ b: Double, dark: Bool = false) -> Bool {
+        guard max(r, g, b) - min(r, g, b) <= Double(maxTint) else { return false }
+        return dark ? luma(r, g, b) <= darkLuma : luma(r, g, b) >= lightLuma
+    }
+
+    /// The world the script runs in, isolated from the page.
+    @MainActor static let world = WKContentWorld.world(name: "NiceMailer-MailBackground")
+
+    /// At the end of the document, before the page is first shown in most
+    /// cases: no flash of the mail's own sheet.
+    @MainActor static func userScript() -> WKUserScript {
+        WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world)
+    }
+
+    /// The walk over each message, from its frame down.
+    ///
+    /// - It reads the colours the mail **wrote**: Dark Reader's sheets are
+    ///   switched off while reading, and on again before WebKit draws
+    ///   anything (the script never yields in between). The result does not
+    ///   depend on how far Dark Reader got.
+    /// - All reads come before all writes: alternating them would make
+    ///   WebKit compute the styles of the page again for each element.
+    /// - A cleared element gets an inline `!important` style, the one level
+    ///   of the cascade a mail cannot beat, and its former value is kept, to
+    ///   be put back when the appearance changes (light to dark and back).
+    /// - The frame itself (the mail's `html`) is cleared by a class: inside
+    ///   a shadow root, an `!important` rule on `:host` beats even the inline
+    ///   style of the host (`MailFrame.baseStyle`).
+    private static let script = """
+        (() => {
+          const MAX_TINT = \(maxTint), LIGHT = \(lightLuma), DARK = \(darkLuma), LINE = \(lineThickness);
+          const media = matchMedia('(prefers-color-scheme: dark)');
+          const luma = c => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+          const isPaper = (c, dark) => Math.max(...c) - Math.min(...c) <= MAX_TINT
+            && (dark ? luma(c) <= DARK : luma(c) >= LIGHT);
+          // What each element had before, per message: [element, property, value, priority].
+          const saved = new Map();
+
+          // "rgb(r, g, b)" or "rgba(r, g, b, a)" as [r, g, b, a]; null for
+          // another colour space, which is then left alone.
+          function parse(text) {
+            const m = text.match(/^rgba?\\(([^)]+)\\)$/);
+            if (!m) return null;
+            const n = m[1].split(/[\\s,\\/]+/).map(Number);
+            if (n.length < 3 || n.some(Number.isNaN)) return null;
+            return [n[0], n[1], n[2], n.length > 3 ? n[3] : 1];
+          }
+          const over = (c, below) => [0, 1, 2].map(i => c[i] * c[3] + below[i] * (1 - c[3]));
+
+          // A gradient of paper colours only: newsletters write
+          // `linear-gradient(#fdfdfd, #fdfdfd)` to stay white in the dark
+          // mode of some mail apps.
+          function isPaperImage(image, below, dark) {
+            if (!/^(repeating-)?(linear|radial)-gradient\\(/.test(image) || /url\\(|image/.test(image)) return false;
+            const colours = image.match(/rgba?\\([^)]+\\)/g) || [];
+            return colours.length > 0 && colours.every(t => { const c = parse(t); return c && isPaper(over(c, below), dark); });
+          }
+
+          function restore(host) {
+            host.classList.remove('nm-clear');
+            for (const [el, property, value, priority] of saved.get(host) || []) {
+              if (value) el.style.setProperty(property, value, priority);
+              else el.style.removeProperty(property);
+            }
+            saved.delete(host);
+          }
+
+          // One element: 'none' (paints nothing), 'paper' (with the colour
+          // it shows) or 'kept'.
+          function judge(el, cs, below, dark) {
+            const colour = parse(cs.backgroundColor);
+            const image = cs.backgroundImage;
+            if (!colour) return { kind: 'kept' };
+            if (colour[3] === 0 && image === 'none') return { kind: 'none' };
+            const shown = over(colour, below);
+            if (image !== 'none' && !isPaperImage(image, shown, dark)) return { kind: 'kept' };
+            if (colour[3] > 0 && !isPaper(shown, dark)) return { kind: 'kept', solid: image === 'none' };
+            if (cs.display === 'inline' || el.matches('a, button, input, select, textarea')) return { kind: 'kept' };
+            const contrast = dark ? luma(shown) - luma(below) : luma(below) - luma(shown);
+            if (contrast > 4) {
+              const r = el.getBoundingClientRect();
+              // 0 x 0: not laid out (a folded message), nothing to measure.
+              if ((r.height > 0 && r.height <= LINE) || (r.width > 0 && r.width <= LINE)) return { kind: 'kept' };
+            }
+            return { kind: 'paper', shown };
+          }
+
+          function walk(el, below, dark, writes) {
+            const cs = getComputedStyle(el);
+            if (cs.display === 'none') return;
+            const verdict = judge(el, cs, below, dark);
+            if (verdict.kind === 'kept') {
+              // A dark row whose gutters (cells) are paper: the colour of a
+              // row is painted by its cells, so it moves to those that have
+              // none, and the gutters become transparent, not dark.
+              const cells = el.localName === 'tr' && verdict.solid ? [...el.children] : [];
+              const judged = cells.map(c => [c, judge(c, getComputedStyle(c), below, dark)]);
+              if (!judged.some(([, v]) => v.kind === 'paper')) return;
+              writes.push([el, 'background-color', 'transparent', 'important']);
+              for (const [cell, v] of judged) {
+                // Not `!important`: Dark Reader must still adapt it.
+                if (v.kind === 'none') writes.push([cell, 'background-color', cs.backgroundColor, '']);
+                else if (v.kind === 'paper') walk(cell, below, dark, writes);
+              }
+              return;
+            }
+            if (verdict.kind === 'paper') {
+              writes.push([el, 'background-color', 'transparent', 'important']);
+              if (cs.backgroundImage !== 'none') writes.push([el, 'background-image', 'none', 'important']);
+              below = verdict.shown;
+            }
+            for (const child of el.children) walk(child, below, dark, writes);
+          }
+
+          function clear(host) {
+            const root = host.shadowRoot;
+            const body = root && root.querySelector('.nm-body');
+            // `.paper`: a white sheet on purpose (Dark Reader is missing).
+            if (!body || host.classList.contains('paper')) return;
+            restore(host);
+            const dark = media.matches && host.classList.contains('nm-own');
+            const writes = [];
+            let clearHost = false;
+            const sheets = [...root.querySelectorAll('style.darkreader')]
+              .map(s => s.sheet).filter(s => s && !s.disabled);
+            for (const s of sheets) s.disabled = true;
+            try {
+              let below = dark ? [0, 0, 0] : [255, 255, 255];
+              const frame = judge(host, getComputedStyle(host), below, dark);
+              if (frame.kind === 'kept') return;
+              if (frame.kind === 'paper') { clearHost = true; below = frame.shown; }
+              walk(body, below, dark, writes);
+            } finally {
+              for (const s of sheets) s.disabled = false;
+            }
+            if (clearHost) host.classList.add('nm-clear');
+            saved.set(host, writes.map(([el, property]) =>
+              [el, property, el.style.getPropertyValue(property), el.style.getPropertyPriority(property)]));
+            for (const [el, property, value, priority] of writes) el.style.setProperty(property, value, priority);
+          }
+
+          const hosts = [...document.querySelectorAll('.nm-msg')];
+          const clearAll = () => hosts.forEach(clear);
+          clearAll();
+          media.addEventListener('change', clearAll);
+          // A message unfolded: its lines can be measured now.
+          for (const d of document.querySelectorAll('details')) {
+            d.addEventListener('toggle', () => { if (d.open) d.querySelectorAll('.nm-msg').forEach(clear); });
+          }
+        })();
+        """
+}

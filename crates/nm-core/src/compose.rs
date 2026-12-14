@@ -327,15 +327,36 @@ pub fn reply_sender(original: &Original, own: &[String]) -> Vec<Mailbox> {
 /// starts with a forward prefix (`Fwd:`, `Fw:`, `TR:`, `WG:`, `RV:`…).
 pub fn forward_subject(subject: &str) -> String {
     let s = subject.trim();
+    if has_forward_prefix(s) { s.to_string() } else { format!("Fwd: {s}") }
+}
+
+/// Whether a subject starts with a forward prefix (`Fwd:`, `TR:`, `WG:`…).
+fn has_forward_prefix(subject: &str) -> bool {
     const WORDS: &[&str] = &["fwd", "fw", "tr", "wg", "rv", "enc", "doorst", "vs", "vb"];
-    let word: String = s.chars().take_while(|c| c.is_alphabetic()).collect();
-    let prefixed = WORDS.contains(&word.to_lowercase().as_str())
-        && s[word.len()..].trim_start().starts_with(':');
-    if prefixed {
-        s.to_string()
-    } else {
-        format!("Fwd: {s}")
+    let word: String = subject.chars().take_while(|c| c.is_alphabetic()).collect();
+    WORDS.contains(&word.to_lowercase().as_str()) && subject[word.len()..].trim_start().starts_with(':')
+}
+
+/// Whether a received mail says in its subject that it forwards another
+/// one: a forward prefix first, after the tags mailing lists add
+/// ("[Atelier] TR: Devis"). "Re: Fwd: …" answers a forward: it is none.
+pub fn is_forward_subject(subject: &str) -> bool {
+    has_forward_prefix(without_list_tags(subject))
+}
+
+/// Whether the subject of a received mail says that it answers one, list
+/// tags skipped as in [`is_forward_subject`].
+pub fn is_reply_subject(subject: &str) -> bool {
+    has_reply_prefix(without_list_tags(subject))
+}
+
+/// A subject without the tags in brackets mailing lists put before it.
+fn without_list_tags(subject: &str) -> &str {
+    let mut s = subject.trim();
+    while let Some((_, rest)) = s.strip_prefix('[').and_then(|r| r.split_once(']')) {
+        s = rest.trim_start();
     }
+    s
 }
 
 /// The body of a forward (`reponse.md`, section 4): two empty lines for
@@ -2151,6 +2172,9 @@ mod tests {
 
     #[test]
     fn a_forward_has_its_subject_and_body() {
+        assert!(is_forward_subject("[Atelier] TR : Devis") && is_forward_subject("Fwd: Re: Devis"));
+        assert!(!is_forward_subject("Re: Fwd: Devis") && !is_forward_subject("Trajet : Lyon") && !is_forward_subject("[Atelier"));
+        assert!(is_reply_subject("[Atelier] Re : Devis") && !is_reply_subject("[Atelier] Devis") && !is_reply_subject("TR: Devis"));
         assert_eq!(forward_subject("Devis"), "Fwd: Devis");
         assert_eq!(forward_subject("TR: Devis"), "TR: Devis");
         assert_eq!(forward_subject("fw:Devis"), "fw:Devis");

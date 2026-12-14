@@ -23,7 +23,7 @@
 //! attribute, and the core adds this one after it.
 
 /// Elements without a closing tag: never on the stack of open elements.
-const VOID: [&str; 14] =
+pub(crate) const VOID: [&str; 14] =
     ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
 
 /// Elements whose content is not text of the mail (CSS, or removed by
@@ -194,7 +194,7 @@ fn scan(html: &str, stop: Option<usize>, mut runs: Option<&mut Vec<Run>>) -> (St
 
 /// The byte after the `>` that ends the tag starting at `start`, quoted
 /// attribute values skipped (a `>` may stand in one).
-fn tag_end(bytes: &[u8], start: usize) -> usize {
+pub(crate) fn tag_end(bytes: &[u8], start: usize) -> usize {
     let mut quote: Option<u8> = None;
     let mut i = start + 1;
     while i < bytes.len() {

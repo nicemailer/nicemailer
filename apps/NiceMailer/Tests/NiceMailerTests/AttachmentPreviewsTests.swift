@@ -114,6 +114,11 @@ struct AttachmentPreviewsTests {
             #expect(!AttachmentPreviews.shows(other, mode: "images", unfolded: true, once: false))
             #expect(AttachmentPreviews.shows(other, mode: "images", unfolded: true, once: true))
         }
+        // The user's own mail, in Sent: no authentication result nor choice
+        // needed, but the images mode still is.
+        let sent = message(pdf, role: "sent", auth: "none", format: nil)
+        #expect(AttachmentPreviews.shows(sent, mode: "images", unfolded: true, once: false))
+        #expect(!AttachmentPreviews.shows(sent, mode: "html", unfolded: true, once: false))
         // Never in Junk, even when asked.
         #expect(!AttachmentPreviews.shows(message(pdf, role: "junk"), mode: "images", unfolded: true, once: true))
     }

@@ -17,13 +17,24 @@ struct MailFrameTests {
         #expect(!MailFrame.hasOwnDarkMode("<p>prefers-color-scheme</p>"))
         #expect(!MailFrame.hasOwnDarkMode("<style>.a{color:#000}</style><p>prefers-color-scheme</p>"))
         #expect(MailFrame.colours("<p>x</p>") == .paper)
+        // Rules that swap a logo, or keep the white cards white: no dark mode.
+        func own(_ rules: String) -> Bool {
+            MailFrame.hasOwnDarkMode("<style>.b{background:#000}@media (prefers-color-scheme: dark){\(rules)}.c{color:#fff}</style><p>x</p>")
+        }
+        #expect(!own(".logo{display:none !important}"))
+        #expect(!own(".card{background-color:#fdfdfd !important;background-image:linear-gradient(#fdfdfd,#fdfdfd) !important}"))
+        #expect(!own(".a{color:#111;background:transparent}"))
+        #expect(own(".card{background-color:#121212 !important}"))
+        #expect(own(".logo{display:none}.a{color:rgb(240, 240, 240)}"))
+        // A colour the app cannot read: the mail is trusted.
+        #expect(own(".a{background:var(--night)}"))
     }
 
     @Test func eachMessageIsInAShadowRoot() {
         let frame = MailFrame.wrap("<p>x</p>", base: "p{}", sheet: true)
         #expect(frame == "<div class=\"nm-msg paper\"><template shadowrootmode=\"open\"><style>p{}</style><div class=\"nm-body\" style=\"\(MailFrame.bodyStyle)\"><p>x</p></div></template></div>")
-        let own = MailFrame.wrap("<style>@media (prefers-color-scheme:dark){p{}}</style><p>x</p>", base: "", sheet: true)
-        #expect(own.hasPrefix("<div class=\"nm-msg\"><template"))
+        let own = MailFrame.wrap("<style>@media (prefers-color-scheme:dark){p{color:#fff}}</style><p>x</p>", base: "", sheet: true)
+        #expect(own.hasPrefix("<div class=\"nm-msg nm-own\"><template"))
         // With Dark Reader, no white sheet.
         #expect(MailFrame.wrap("<p>x</p>", base: "").hasPrefix("<div class=\"nm-msg\"><template"))
     }
@@ -105,6 +116,32 @@ struct MailFrameTests {
         #expect(result == "Super bravo ! Merci|Super bravo ! Merci On July 23, P wrote: Coucou Signature de P Le jeu. 23 juil., P a écrit : Plus ancien")
     }
 
+    /// The core's judgement of the quotes (`quoted.rs`): what it keeps is
+    /// shown with all it holds, in the marks of each mail app; a quote the
+    /// conversation lacks is hidden under a "···" line, gone with `T`.
+    @Test func keptQuotesShowAndMissingOnesAreSaid() async throws {
+        let mails = [
+            "<div>A</div><blockquote type=\"cite\" data-nm-keep>B<div class=\"moz-cite-prefix\">C</div><blockquote data-nm-keep type=\"cite\">D</blockquote><div class=\"gmail_signature\">E</div></blockquote><div class=\"gmail_signature\">no</div>",
+            "<div>A</div><div data-nm-keep class=\"gmail_quote\"><div class=\"gmail_attr\">B</div>C</div>",
+            "<div>A</div><div class=\"moz-cite-prefix\">B</div><blockquote data-nm-keep type=\"cite\">C</blockquote>",
+            "<div>A</div><div data-nm-keep id=\"nm-appendonsend\"></div><hr><div data-nm-keep id=\"nm-divRplyFwdMsg\">B</div><div>C</div>",
+            "<div>A</div><a data-nm-gap href=\"nm://reveal/1/html\"></a><blockquote type=\"cite\">no</blockquote>",
+            "<div>A</div><a data-nm-gap href=\"nm://reveal/1/html\"></a><hr><div id=\"nm-divRplyFwdMsg\">no</div><div>no</div>",
+        ]
+        let page = "<html><body>" + (mails.map { MailFrame.wrap($0, base: MailFrame.baseStyle(hiding: MailFrame.quoteHiding)) }
+            + [MailFrame.wrap(mails[4], base: MailFrame.baseStyle(hiding: ""))]).joined() + "</body></html>"
+        let view = try await load(page)
+        let text = "[...document.querySelectorAll('.nm-msg')].map(h => h.shadowRoot.querySelector('.nm-body').innerText.replace(/\\s+/g, '')).join('|')"
+        #expect(try await view.evaluateJavaScript(text) as? String == "ABCDE|ABC|ABC|ABC|A|A|Ano")
+        // The line: its words, and whether it takes room.
+        let gaps = "[...document.querySelectorAll('.nm-msg')].map(h => h.shadowRoot.querySelector('[data-nm-gap]')).filter(a => a).map(a => (a.getBoundingClientRect().height > 0) + getComputedStyle(a, '::before').content.slice(1, 4)).join('|')"
+        #expect(try await view.evaluateJavaScript(gaps) as? String == "true···|true···|falseone")
+    }
+
+    @Test func cssStringsAreEscaped() {
+        #expect(MailFrame.cssString("a \"b\" \\ </style>\nc") == "\"a \\\"b\\\" \\\\ \\3C /style> c\"")
+    }
+
     /// A mail written for a page of its own sets `body { height: 100% }`
     /// (Mailchimp templates, rewritten `.nm-body` by the core). The reader's
     /// page has no doctype: in quirks mode a percentage height whose parent
@@ -148,6 +185,17 @@ struct MailFrameTests {
         #expect(both.width == 676)
         #expect(both.offsetX == -58)
         #expect(abs(both.scale - 676.0 / 800.0) < 0.0001)
+        // A letter holding a 640 px element: its text stays in the column,
+        // and the frame grows to the right.
+        #expect(MailFrame.fit(innerContentWidth: 640, columnWidth: 560, availableWidth: 876, letter: true)
+            == MailFrame.Fit(width: 640, offsetX: 0, scale: 1))
+        // 800 px, when the right side holds 718 ((876 + 560) / 2): it moves
+        // left by the 82 px missing, and no more.
+        #expect(MailFrame.fit(innerContentWidth: 800, columnWidth: 560, availableWidth: 876, letter: true)
+            == MailFrame.Fit(width: 800, offsetX: -82, scale: 1))
+        // As wide as the pane: a letter and a newsletter are placed alike.
+        #expect(MailFrame.fit(innerContentWidth: 876, columnWidth: 560, availableWidth: 876, letter: true)
+            == MailFrame.fit(innerContentWidth: 876, columnWidth: 560, availableWidth: 876))
         // Unbounded theme (geek/regular, column == available): no width
         // override needed, shrinks cleanly to fit.
         let unbounded = MailFrame.fit(innerContentWidth: 800, columnWidth: 600, availableWidth: 600)
@@ -264,6 +312,31 @@ struct MailFrameTests {
         #expect(narrowObj["rightInside"] as? Bool == true)
         #expect(narrowObj["bottomInside"] as? Bool == true)
         #expect(narrowObj["docOverflow"] as? Bool == false)
+    }
+
+    /// Letters in clean's 560 px column, on a 900 px pane: a long address
+    /// breaks instead of widening the mail; a wide signature widens the
+    /// frame to the right, and the text stays in the column, under the
+    /// subject. A newsletter under a centered "view online" line is still
+    /// centered.
+    @Test func theTextOfALetterStaysInTheColumn() async throws {
+        let base = MailFrame.baseStyle(hiding: "")
+        let text = "<p class=\"first\">Bonjour, voici les documents demandés pour la réunion de jeudi prochain, avec le plan et la liste des participants.</p>"
+        let address = "<div><a href=\"https://example.org/\">https://example.org/\(String(repeating: "a1b2c3d4", count: 30))</a></div>"
+        let table = "<table style=\"width:640px\"><tr><td style=\"width:640px\">Signature</td></tr></table>"
+        let mails = [text + address, text + table, "<div class=\"first\" style=\"text-align:center\">Voir en ligne</div>" + table]
+        let page = "<html><head><style>\(Look.readerColumnCSS(maxWidth: 560, vertical: 16))</style></head><body>"
+            + mails.map { MailFrame.wrap($0, base: base) }.joined() + "</body></html>"
+        let view = try await load(page, width: 900, height: 600, fit: true)
+        let js = """
+        [...document.querySelectorAll('.nm-msg')].map(h => {
+          const f = h.getBoundingClientRect(), t = h.shadowRoot.querySelector('.first').getBoundingClientRect();
+          return [f.left, f.width, t.left, t.width, h.scrollWidth > h.clientWidth + 1 ? 1 : 0].map(Math.round).join(',');
+        }).join('|')
+        """
+        // The column starts at (900 - 560) / 2 = 170.
+        let result = try await view.evaluateJavaScript(js) as? String
+        #expect(result == "170,560,170,560,0|170,640,170,560,0|130,640,130,640,0")
     }
 
     /// Real WebKit check for newsletters using the Cerberus/Mailchimp reset

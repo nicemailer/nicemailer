@@ -2098,6 +2098,46 @@ struct InterfaceControllerTests {
         #expect(model.bodyFormat == "text")
     }
 
+    /// The screenshots are in the first mails, the latest received has
+    /// none: the sender's choice still opens the thread in images.
+    @Test func theImagesModeLooksAtTheWholeConversation() async {
+        /// Thread 4 as three mails: one with files whose sender is `auth`
+        /// in `role`, then the latest received, without any.
+        func conversation(role: String = "inbox", auth: String = "pass", remembered: String?) {
+            core.handler = { method, params in
+                guard method == "get_thread", params["thread_id"] as? Int == 4 else { return Fixture.answer(method, params) }
+                var thread = Fixture.threadView(4)
+                var first = (thread["messages"] as! [[String: Any]])[0]
+                first["from_body_format"] = remembered ?? NSNull()
+                var latest = first
+                first["auth_result"] = auth
+                first["folder_role"] = role
+                first["attachments"] = Fixture.attachments
+                latest["id"] = 999
+                latest["auth_result"] = "pass"
+                latest["folder_role"] = "inbox"
+                latest["attachments"] = [[String: Any]]()
+                thread["messages"] = [first, latest]
+                return thread
+            }
+        }
+        conversation(remembered: "images")
+        await openFour()
+        #expect(model.openThread?.messages.count == 2 && model.bodyFormat == "images")
+        // The user's own file, in a thread whose sender is in images.
+        conversation(role: "sent", auth: "none", remembered: "images")
+        await model.reloadOpenThread()
+        #expect(model.bodyFormat == "images")
+        // Never without the choice of the latest sender, nor for a file
+        // that is not authenticated, nor in Junk.
+        for (role, auth, remembered) in [("inbox", "pass", nil), ("sent", "none", nil), ("inbox", "pass", "text"),
+                                         ("inbox", "none", "images"), ("junk", "pass", "images")] as [(String, String, String?)] {
+            conversation(role: role, auth: auth, remembered: remembered)
+            await model.reloadOpenThread()
+            #expect(model.bodyFormat != "images", "\(role) \(auth) \(remembered ?? "nil")")
+        }
+    }
+
     @Test func smallImagesAndOtherFilesOfferNoImagesMode() async {
         attachedFiles(files: [["id": 61, "filename": "notes.txt", "mime_type": "text/plain", "size": 120],
                               ["id": 62, "filename": "logo.png", "mime_type": "image/png", "size": 2_000, "small": true]])
@@ -2656,6 +2696,12 @@ struct InterfaceControllerTests {
         #expect(controller.readerState.folding[10] == false)
         #expect(controller.readerLink(URL(string: "nm://reveal/10/2")!))
         #expect(controller.readerState.revealed.contains("10:2"))
+        // The "···" line of the HTML view shows the whole message, and the
+        // page loaded again goes back to it.
+        #expect(!ThreadDisplay.showsWholeHTML(10, controller.readerState))
+        #expect(controller.readerLink(URL(string: "nm://reveal/10/html")!))
+        #expect(ThreadDisplay.showsWholeHTML(10, controller.readerState) && !ThreadDisplay.showsWholeHTML(11, controller.readerState))
+        #expect(controller.pendingMessageScroll == 10)
         // Other links are left to the text view (opened in the browser).
         #expect(!controller.readerLink(URL(string: "https://example.org")!))
     }
