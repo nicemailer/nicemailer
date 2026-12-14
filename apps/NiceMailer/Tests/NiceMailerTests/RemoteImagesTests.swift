@@ -37,6 +37,9 @@ struct RemoteImagesTests {
         #expect(!RemoteImages.automatic(message(format: "html")))
         #expect(!RemoteImages.automatic(message(format: nil)))
         #expect(!RemoteImages.automatic(message(role: "junk")))
+        // A sent mail is not authenticated: its remote images wait, unlike
+        // its attached files (`AttachmentPreviews.automatic`).
+        #expect(!RemoteImages.automatic(message(role: "sent", auth: "none")))
     }
 
     @Test func imagesLoadInTheImagesModeForUnfoldedMessagesOnly() {
