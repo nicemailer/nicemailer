@@ -3774,6 +3774,14 @@ private struct HTMLReader: NSViewRepresentable {
                 // horizontal overflow remains, and whether `.probe-right` fits
                 // inside its frame without clipping.
                 frameWidth: frames[0] ? Math.round(frames[0].host.getBoundingClientRect().width) : '',
+                // How far the text of a letter starts from the left edge of
+                // the column, the subject's: 0 when lined up.
+                letterOffset: (e => {
+                    if (!e) return '';
+                    const b = document.body;
+                    return Math.round(e.getBoundingClientRect().left - b.getBoundingClientRect().left
+                        - parseFloat(getComputedStyle(b).paddingLeft));
+                })(first('.probe-letter')),
                 frameScale: (() => {
                     const b = bodies[0];
                     if (!b) return '';

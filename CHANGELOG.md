@@ -20,6 +20,7 @@ How to write it:
 
 ### Fixed
 
+- **Reading:** The text of a message with a long web address or a wide signature stays under its subject instead of starting far to the left.
 - **Reading:** Mails that claim a dark mode but stay white are now adapted to the dark theme like the others.
 
 ## 0.4.2 — 2026-12-13

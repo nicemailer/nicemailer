@@ -159,6 +159,17 @@ struct MailFrameTests {
         #expect(both.width == 676)
         #expect(both.offsetX == -58)
         #expect(abs(both.scale - 676.0 / 800.0) < 0.0001)
+        // A letter holding a 640 px element: its text stays in the column,
+        // and the frame grows to the right.
+        #expect(MailFrame.fit(innerContentWidth: 640, columnWidth: 560, availableWidth: 876, letter: true)
+            == MailFrame.Fit(width: 640, offsetX: 0, scale: 1))
+        // 800 px, when the right side holds 718 ((876 + 560) / 2): it moves
+        // left by the 82 px missing, and no more.
+        #expect(MailFrame.fit(innerContentWidth: 800, columnWidth: 560, availableWidth: 876, letter: true)
+            == MailFrame.Fit(width: 800, offsetX: -82, scale: 1))
+        // As wide as the pane: a letter and a newsletter are placed alike.
+        #expect(MailFrame.fit(innerContentWidth: 876, columnWidth: 560, availableWidth: 876, letter: true)
+            == MailFrame.fit(innerContentWidth: 876, columnWidth: 560, availableWidth: 876))
         // Unbounded theme (geek/regular, column == available): no width
         // override needed, shrinks cleanly to fit.
         let unbounded = MailFrame.fit(innerContentWidth: 800, columnWidth: 600, availableWidth: 600)
@@ -275,6 +286,31 @@ struct MailFrameTests {
         #expect(narrowObj["rightInside"] as? Bool == true)
         #expect(narrowObj["bottomInside"] as? Bool == true)
         #expect(narrowObj["docOverflow"] as? Bool == false)
+    }
+
+    /// Letters in clean's 560 px column, on a 900 px pane: a long address
+    /// breaks instead of widening the mail; a wide signature widens the
+    /// frame to the right, and the text stays in the column, under the
+    /// subject. A newsletter under a centered "view online" line is still
+    /// centered.
+    @Test func theTextOfALetterStaysInTheColumn() async throws {
+        let base = MailFrame.baseStyle(hiding: "")
+        let text = "<p class=\"first\">Bonjour, voici les documents demandés pour la réunion de jeudi prochain, avec le plan et la liste des participants.</p>"
+        let address = "<div><a href=\"https://example.org/\">https://example.org/\(String(repeating: "a1b2c3d4", count: 30))</a></div>"
+        let table = "<table style=\"width:640px\"><tr><td style=\"width:640px\">Signature</td></tr></table>"
+        let mails = [text + address, text + table, "<div class=\"first\" style=\"text-align:center\">Voir en ligne</div>" + table]
+        let page = "<html><head><style>\(Look.readerColumnCSS(maxWidth: 560, vertical: 16))</style></head><body>"
+            + mails.map { MailFrame.wrap($0, base: base) }.joined() + "</body></html>"
+        let view = try await load(page, width: 900, height: 600, fit: true)
+        let js = """
+        [...document.querySelectorAll('.nm-msg')].map(h => {
+          const f = h.getBoundingClientRect(), t = h.shadowRoot.querySelector('.first').getBoundingClientRect();
+          return [f.left, f.width, t.left, t.width, h.scrollWidth > h.clientWidth + 1 ? 1 : 0].map(Math.round).join(',');
+        }).join('|')
+        """
+        // The column starts at (900 - 560) / 2 = 170.
+        let result = try await view.evaluateJavaScript(js) as? String
+        #expect(result == "170,560,170,560,0|170,640,170,560,0|130,640,130,640,0")
     }
 
     /// Real WebKit check for newsletters using the Cerberus/Mailchimp reset

@@ -1,0 +1,28 @@
+# A letter in HTML in a theme with a reading column (clean: 560 px;
+# docs/thread-display.md, "Width of an HTML mail"): its text stays in the
+# column, lined up with the subject, whatever it holds.
+expect theme = clean
+key @
+type fixture
+key ret
+key ;
+key a
+resize 1600x900
+# A long address breaks at the edge of the column.
+expect selected_subject = Lien vers les documents
+expect body_format = html
+expect html_frame_width = 560
+expect html_frame_scale = 1.00
+expect html_letter_offset = 0
+expect html_overflow_x = 0
+snap address
+# A 640 px signature: the frame grows to the right, the text does not move.
+key j
+expect selected_subject = Lettre avec signature large
+expect body_format = html
+expect html_frame_width = 640
+expect html_frame_scale = 1.00
+expect html_letter_offset = 0
+expect html_overflow_x = 0
+expect html_right_in_frame = 1
+snap signature

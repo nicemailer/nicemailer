@@ -145,6 +145,11 @@ enum MailFrame {
     static func baseStyle(hiding: String) -> String {
         """
         :host { display: block; box-sizing: border-box; contain: layout paint; overflow-x: auto; overflow-y: hidden; }
+        /* A long address written in full breaks at the edge of the column:
+           unbroken, it widened the whole mail. `break-word`, not
+           `anywhere`, which would let the columns of a table shrink to a
+           letter. Inherited: a mail may still set its own. */
+        :host { overflow-wrap: break-word; }
         /* The frame is as tall as the mail, whatever height the mail gives
            its `html` or `:root` (rewritten `:host` by the core): see
            `bodyStyle`. `:host(.nm-msg)` is more specific than the mail's
@@ -226,6 +231,10 @@ enum MailFrame {
     ///    newsletter in `clean`'s 560 px column) and the reader pane has room,
     ///    the frame widens up to the mail's width, centered in the pane
     ///    (`offsetX < 0`, `scale == 1`).
+    ///    A **letter** (a mail that begins with plain text, not inside its wide
+    ///    element: a message whose signature is a 600 px table) keeps its text
+    ///    in the column, under the subject: its frame widens to the right, and
+    ///    moves left only by what the right side of the pane cannot hold.
     /// 3. When the mail is wider than the whole reader pane (narrow window,
     ///    three columns, or zoomed text), the frame expands to the available
     ///    pane width and scales the mail down (`scale < 1`) so its right edge
@@ -251,8 +260,10 @@ enum MailFrame {
     /// shift and shrink-to-fit scale for a mail whose `.nm-body` needs
     /// `innerContentWidth` CSS pixels inside a frame with `padX` horizontal
     /// padding, a theme column `columnWidth` wide, and `availableWidth` of
-    /// usable pane width (viewport minus both side margins).
-    static func fit(innerContentWidth: Double, columnWidth: Double, availableWidth: Double, padX: Double = 0) -> Fit {
+    /// usable pane width (viewport minus both side margins). `letter`: the
+    /// mail is a letter, whose text stays in the column.
+    static func fit(innerContentWidth: Double, columnWidth: Double, availableWidth: Double, padX: Double = 0,
+                    letter: Bool = false) -> Fit {
         guard availableWidth > 0, columnWidth > 0 else {
             return Fit(width: nil, offsetX: 0, scale: 1)
         }
@@ -263,7 +274,10 @@ enum MailFrame {
         let targetWidth = min(needed, availableWidth)
         let widened = targetWidth > columnWidth + 1
         let width: Double? = widened ? targetWidth : nil
-        let offsetX = widened ? (columnWidth - targetWidth) / 2 : 0
+        // The column is centered in the pane: from its left edge to the
+        // right margin, half of the room left plus the column itself.
+        let room = (availableWidth + columnWidth) / 2
+        let offsetX = !widened ? 0 : letter ? min(0, room - targetWidth) : (columnWidth - targetWidth) / 2
         if needed <= availableWidth + 1 {
             return Fit(width: width, offsetX: offsetX, scale: 1)
         }
@@ -325,6 +339,32 @@ enum MailFrame {
             return Math.ceil(Math.max(body.scrollWidth, host.scrollWidth - padX));
           }
 
+          // Whether the mail is a letter: its first visible text is in no
+          // element wider than the column, and not centered (the "view
+          // online" line above a newsletter is). Asked before widening.
+          function isLetter(body, limit) {
+            const texts = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+            while (texts.nextNode()) {
+              const node = texts.currentNode;
+              if (!node.data.trim()) continue;
+              const parent = node.parentElement;
+              if (!parent || parent.closest('style')) continue;
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              const box = range.getBoundingClientRect();
+              // Not drawn: folded history, the hidden preview text.
+              if (box.width <= 1 || box.height <= 1) continue;
+              const cs = getComputedStyle(parent);
+              if (cs.visibility === 'hidden') continue;
+              if (/center|right/.test(cs.textAlign)) return false;
+              for (let e = parent; e && e !== body; e = e.parentElement) {
+                if (e.getBoundingClientRect().width > limit + 1) return false;
+              }
+              return true;
+            }
+            return false;
+          }
+
           function fitFrame(host, m) {
             const root = host.shadowRoot;
             if (!root) return;
@@ -350,9 +390,15 @@ enum MailFrame {
             // intrinsic width, bounded by the available pane width. Applied via
             // custom properties + `.nm-fitted` so `:host(.nm-msg.nm-fitted)`
             // inside the shadow root beats a mail's `:host { width: 100% !important }`.
+            const letter = isLetter(body, m.column - padX);
+            const room = (m.available + m.column) / 2;
+            const shift = w => letter ? Math.min(0, room - w) : (m.column - w) / 2;
             const targetW = Math.min(needed, m.available);
             if (targetW > m.column + 1) {
-              const offsetX = (m.column - targetW) / 2;
+              const offsetX = shift(targetW);
+              // The text of a letter still wraps at the column; only its
+              // wide element goes past it, inside the widened frame.
+              if (letter) body.style.setProperty('width', (m.column - padX) + 'px', 'important');
               host.style.setProperty('--nm-fit-width', targetW + 'px');
               host.style.setProperty('--nm-fit-offset', offsetX + 'px');
               host.classList.add('nm-fitted');
@@ -364,7 +410,7 @@ enum MailFrame {
                 needed = innerW + padX;
                 const widened = Math.min(needed, m.available);
                 if (widened > targetW + 1) {
-                  const widenedOffset = (m.column - widened) / 2;
+                  const widenedOffset = shift(widened);
                   host.style.setProperty('--nm-fit-width', widened + 'px');
                   host.style.setProperty('--nm-fit-offset', widenedOffset + 'px');
                 }

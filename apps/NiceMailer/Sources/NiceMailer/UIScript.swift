@@ -2211,6 +2211,7 @@ private final class Runner {
             "html_page_taller": UIScript.html["pageTaller"] ?? "",
             "html_frame_width": UIScript.html["frameWidth"] ?? "",
             "html_frame_scale": UIScript.html["frameScale"] ?? "",
+            "html_letter_offset": UIScript.html["letterOffset"] ?? "",
             "html_overflow_x": UIScript.html["overflowX"] ?? "",
             "html_right_in_frame": UIScript.html["rightInFrame"] ?? "",
             "html_offset": "\(c.htmlOffset)",
