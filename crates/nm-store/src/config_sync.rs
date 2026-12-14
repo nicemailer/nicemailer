@@ -11,6 +11,13 @@
 //!   transaction of each local change. [`Store::config_sync_outgoing`]
 //!   reads the current values of its entries, in the format of the
 //!   messages; [`Store::config_sync_sent`] removes what was sent.
+//! - **Privacy.** An address is published in a mailbox only once seen there
+//!   (section 6): `config_sync_seen` holds the addresses seen, filled by
+//!   [`mark_seen`] at the activation, then by triggers as mail arrives. The
+//!   first mail of an address publishes what was decided on it before.
+//! - **Automatic acceptances** (someone the user wrote to) travel as the
+//!   attribute `correspondent`, and never beat a decision
+//!   ([`apply_correspondent`]).
 //! - **Application.** [`Store::apply_config_sync`] applies a checked
 //!   document: entry by entry, the received version replaces the local one
 //!   if it is newer (section 5). It writes with the source `config_sync`,
@@ -22,7 +29,7 @@ use std::collections::BTreeSet;
 use nm_core::{AuthPolicy, FolderRole, ScreeningTarget, SenderKind, Source};
 use nm_sync::document::{Document, EntryPath, attribute, section};
 use nm_sync::{merge, normalize};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Map, Value, json};
 
 use crate::{ChangeSet, Result, Store, StoreError};
@@ -121,7 +128,8 @@ pub struct SyncState {
 #[derive(Debug, Clone, PartialEq)]
 struct Change {
     path: EntryPath,
-    /// `screening`, `auth_policy`, `sender_kind`; `""` for a block.
+    /// `screening`, `correspondent`, `auth_policy`, `sender_kind`; `""` for
+    /// a block.
     attribute: String,
     value: Value,
     at: i64,
@@ -194,7 +202,7 @@ const ORDER: [&str; 7] = [
 /// The attributes this version applies, per attribute section.
 fn known_attributes(sect: &str) -> &'static [&'static str] {
     match sect {
-        section::ADDRESSES => &[attribute::SCREENING, attribute::AUTH_POLICY, attribute::SENDER_KIND],
+        section::ADDRESSES => &[attribute::SCREENING, attribute::CORRESPONDENT, attribute::AUTH_POLICY, attribute::SENDER_KIND],
         section::DOMAINS => &[attribute::SCREENING],
         _ => &[],
     }
@@ -274,8 +282,8 @@ fn path_of(sect: &str, key: &str) -> EntryPath {
 }
 
 /// The source written in a published entry: those a message may carry
-/// (`nm-sync`, `check.rs`). A change from IMAP (another mail client) is
-/// published as the app's.
+/// (`nm-sync`, `check.rs`). A change from IMAP (another mail client), or an
+/// acceptance of the core (`correspondent`), is published as the app's.
 fn published_by(by: &str) -> &str {
     match by {
         "app" | "cli" | "tui" | "web" | "mcp" => by,
@@ -451,6 +459,15 @@ fn local(tx: &Transaction, account: i64, path: &EntryPath, attr: &str, exact_thr
     Ok(match path.section.as_str() {
         section::ADDRESSES => {
             let Some((id, _)) = find_address(tx, key)? else { return Ok(None) };
+            if attr == attribute::CORRESPONDENT {
+                // No date of its own in the database: the one published is
+                // that of the outbox row. Nothing to say any more once the
+                // user decided on the address.
+                return Ok(match decision_of(tx, id)? {
+                    (Some(t), Some(0)) if t == ScreeningTarget::Inbox.as_str() => Some(Local { at: None, value: Value::Bool(true) }),
+                    _ => None,
+                });
+            }
             let (col, date) = address_columns(attr)?;
             let sql = format!("SELECT {col}, {date} FROM address WHERE id = ?1");
             let (v, at): (Option<String>, Option<i64>) = tx.prepare_cached(&sql)?.query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -538,6 +555,23 @@ fn local(tx: &Transaction, account: i64, path: &EntryPath, attr: &str, exact_thr
             }
         }
         _ => None,
+    })
+}
+
+/// The decision on an address and its date: `(None, None)`, never decided;
+/// a date of 0, accepted automatically; `(None, Some(date))`, removed.
+fn decision_of(tx: &Transaction, address: i64) -> Result<(Option<String>, Option<i64>)> {
+    Ok(tx
+        .prepare_cached("SELECT screening_target, date_screening_modified FROM address WHERE id = ?1")?
+        .query_row([address], |r| Ok((r.get(0)?, r.get(1)?)))?)
+}
+
+/// Whether the received `correspondent` changes nothing here: the address
+/// has a decision, the user's or an automatic one, or the user removed it.
+fn already_decided(tx: &Transaction, key: &str) -> Result<bool> {
+    Ok(match find_address(tx, key)? {
+        Some((id, _)) => decision_of(tx, id)? != (None, None),
+        None => false,
     })
 }
 
@@ -899,11 +933,12 @@ fn forget_outbox(tx: &Transaction, source: Source, account: Option<i64>, sect: &
 impl Store {
     /// Turns the sync on for `account`: its state row, then every local
     /// choice of the user, filtered (section 6), put in the outbox for the
-    /// first stock (section 7, "Activation"). Automatic decisions (date 0)
-    /// and changes received from another Mac stay out.
+    /// first stock (section 7, "Activation"), with the automatic
+    /// acceptances. Changes received from another Mac stay out.
     pub fn config_sync_enable(&mut self, account: i64) -> Result<()> {
         let tx = self.transaction()?;
         tx.execute("INSERT OR IGNORE INTO config_sync_state (account_id) VALUES (?1)", [account])?;
+        mark_seen(&tx, account)?;
         queue_own(&tx, account)?;
         tx.commit()?;
         Ok(())
@@ -914,7 +949,7 @@ impl Store {
     /// do the authors seen and refused.
     pub fn config_sync_disable(&mut self, account: i64) -> Result<()> {
         let tx = self.transaction()?;
-        for table in ["config_sync_state", "config_sync_outbox", "config_sync_pending"] {
+        for table in ["config_sync_state", "config_sync_outbox", "config_sync_pending", "config_sync_seen"] {
             tx.execute(&format!("DELETE FROM {table} WHERE account_id = ?1"), [account])?;
         }
         tx.commit()?;
@@ -1205,6 +1240,15 @@ impl Store {
             }
             out.server_entries += 1;
             on_server.insert((c.path.clone(), c.attribute.clone()));
+            // An acceptance is a fact without a date here: any decision on
+            // the address, even removed, explains it.
+            if c.attribute == attribute::CORRESPONDENT {
+                if !already_decided(&tx, &c.path.key)? {
+                    let why = if c.author.as_ref().is_some_and(|a| refused.contains(a)) { "refused" } else { "not_applied" };
+                    out.differences.push(difference(&c.path, &c.attribute, None, Some(&c), why));
+                }
+                continue;
+            }
             let here = local(&tx, account, &c.path, &c.attribute, false)?;
             let (value, at) = here.map_or((Value::Null, None), |l| (l.value, l.at));
             let server_val = normalize_value(&c.path.section, &c.attribute, &c.value);
@@ -1344,17 +1388,42 @@ impl Store {
     }
 }
 
-/// Puts in the outbox of `account` every local choice of the user,
-/// filtered (section 6): the first stock of an activation, and what
-/// `config_sync_compare` expects on the server. Automatic decisions (date
-/// 0) and changes received from another Mac stay out.
-fn queue_own(tx: &Transaction, account: i64) -> Result<()> {
+/// Fills `config_sync_seen` with the addresses of the mails `account`
+/// already holds, and the domains whose rule they let through: the triggers
+/// only see the mails that arrive after. `at_activation` keeps these rows
+/// from publishing one by one: [`queue_own`] follows.
+///
+/// Rust note: `&Connection` accepts a `&Transaction` too (`Transaction`
+/// derefs to `Connection`), so the migration can call it.
+pub(crate) fn mark_seen(conn: &Connection, account: i64) -> Result<()> {
+    for addresses in [
+        "SELECT DISTINCT from_address_id FROM message WHERE account_id = ?1 AND from_address_id IS NOT NULL",
+        "SELECT DISTINCT ma.address_id FROM message_address ma JOIN message m ON m.id = ma.message_id WHERE m.account_id = ?1",
+    ] {
+        conn.execute(
+            &format!("INSERT OR IGNORE INTO config_sync_seen (account_id, entity, entity_id, at_activation) SELECT ?1, 'address', x.*, 1 FROM ({addresses}) x"),
+            [account],
+        )?;
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO config_sync_seen (account_id, entity, entity_id, at_activation)
+         SELECT ?1, 'domain', d.id, 1 FROM domain d
+          WHERE EXISTS (SELECT 1 FROM config_sync_seen v JOIN address a ON a.id = v.entity_id
+                         WHERE v.account_id = ?1 AND v.entity = 'address'
+                           AND (a.addr LIKE '%@' || d.domain OR a.addr LIKE '%@%.' || d.domain))",
+        [account],
+    )?;
+    Ok(())
+}
+
+/// Puts in the outbox of `account` every local choice of the user, and the
+/// automatic acceptances, filtered (section 6): the first stock of an
+/// activation, and what `config_sync_compare` expects on the server. The
+/// changes received from another Mac stay out. The addresses seen must be
+/// known ([`mark_seen`]).
+pub(crate) fn queue_own(tx: &Connection, account: i64) -> Result<()> {
     let seen = |x: &str| {
-        format!(
-            "(EXISTS (SELECT 1 FROM message m WHERE m.from_address_id = {x} AND m.account_id = ?1)
-              OR EXISTS (SELECT 1 FROM message_address ma JOIN message m ON m.id = ma.message_id
-                          WHERE ma.address_id = {x} AND m.account_id = ?1))"
-        )
+        format!("EXISTS (SELECT 1 FROM config_sync_seen v WHERE v.account_id = ?1 AND v.entity = 'address' AND v.entity_id = {x})")
     };
     let local = "NOT IN ('core','config_sync')";
     let insert = "INSERT OR REPLACE INTO config_sync_outbox (account_id, section, entry_key, attribute, date_modified, modified_by)";
@@ -1380,6 +1449,21 @@ fn queue_own(tx: &Transaction, account: i64) -> Result<()> {
             [account],
         )?;
     }
+    // The automatic acceptances (date 0), dated now: the date only has to be
+    // a valid one, since it never competes with a decision.
+    tx.execute(
+        &format!(
+            "{insert} SELECT ?1, 'addresses', x.addr, '{}', unixepoch(), x.origin
+               FROM (SELECT a.id, a.addr, coalesce((SELECT al.created_by FROM audit_log al
+                                 WHERE al.entity = 'address' AND al.entity_id = a.id AND al.action = 'screening'
+                                 ORDER BY al.id DESC LIMIT 1), a.modified_by) AS origin
+                       FROM address a WHERE a.date_screening_modified = 0 AND a.screening_target = 'inbox') x
+              WHERE x.origin <> 'config_sync' AND {}",
+            attribute::CORRESPONDENT,
+            seen("x.id")
+        ),
+        [account],
+    )?;
     tx.execute(
         &format!(
             "{insert} SELECT ?1, 'domains', d.domain, 'screening', d.date_screening_modified, d.modified_by FROM domain d
@@ -1439,6 +1523,9 @@ fn apply_one(tx: &Transaction, account: i64, c: &Change, out: &mut Applied) -> R
     if !valid_for_this_version(c) {
         return Ok(());
     }
+    if c.attribute == attribute::CORRESPONDENT {
+        return apply_correspondent(tx, account, c, out);
+    }
     match write(tx, account, c, When::Newer, Source::ConfigSync, c.author.as_deref(), &mut out.changes, &mut out.contacts)? {
         Written::Done => out.applied += 1,
         Written::Skipped => {}
@@ -1463,6 +1550,36 @@ fn apply_one(tx: &Transaction, account: i64, c: &Change, out: &mut Applied) -> R
     Ok(())
 }
 
+/// Applies an acceptance made by the core of another Mac: the same one is
+/// made here, `inbox` dated 0, only on an address without any decision, even
+/// removed (section 5, "Décisions automatiques"). So any decision of a user,
+/// here or received later, wins over it, however old.
+///
+/// The audit row says `screening`, dated 0, as the change really made: the
+/// undoing of an author (`revert_sync_author`) reads it like any other.
+fn apply_correspondent(tx: &Transaction, account: i64, c: &Change, out: &mut Applied) -> Result<()> {
+    let key = c.path.key.as_str();
+    if !already_decided(tx, key)? {
+        // Rust note: `..c.clone()` fills the fields not named from a copy.
+        let accepted = Change {
+            attribute: attribute::SCREENING.to_string(),
+            value: Value::from(ScreeningTarget::Inbox.as_str()),
+            at: 0,
+            ..c.clone()
+        };
+        let author = c.author.as_deref();
+        if write(tx, account, &accepted, When::Newer, Source::ConfigSync, author, &mut out.changes, &mut out.contacts)? == Written::Done {
+            out.applied += 1;
+        }
+    }
+    // The mailbox has it now: the same acceptance waiting here to leave
+    // (both Macs saw the same mail in Sent) would say nothing more.
+    if let Some((_, addr)) = find_address(tx, key)? {
+        forget_outbox(tx, Source::ConfigSync, Some(account), section::ADDRESSES, &addr, attribute::CORRESPONDENT)?;
+    }
+    Ok(())
+}
+
 /// What the database accepts, checked once more here: the CHECK
 /// constraints of `schema.sql` would otherwise fail the whole transaction
 /// for one bad value.
@@ -1472,6 +1589,7 @@ fn valid_for_this_version(c: &Change) -> bool {
         (section::ADDRESSES | section::DOMAINS, attribute::SCREENING) => c.value.is_null() || s.and_then(ScreeningTarget::parse).is_some(),
         (section::ADDRESSES, attribute::AUTH_POLICY) => c.value.is_null() || s.and_then(AuthPolicy::parse).is_some(),
         (section::ADDRESSES, attribute::SENDER_KIND) => c.value.is_null() || s.and_then(SenderKind::parse).is_some(),
+        (section::ADDRESSES, attribute::CORRESPONDENT) => c.value == Value::Bool(true),
         (section::FOLDER_ROLES, _) => FolderRole::parse(&c.path.key).is_some(),
         _ => true,
     }

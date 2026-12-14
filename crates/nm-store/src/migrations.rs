@@ -61,6 +61,7 @@ pub(crate) fn migrate(conn: &mut Connection, mut version: i64, on_version: &dyn 
             28 => to_29(&tx)?,
             29 => to_30(&tx)?,
             30 => to_31(&tx)?,
+            31 => to_32(&tx)?,
             _ => unreachable!("no migration from schema version {version}"),
         }
         version += 1;
@@ -752,9 +753,12 @@ fn to_25(conn: &Connection) -> Result<()> {
 /// Version 26: the configuration sync between Macs
 /// (`synchronisation-configuration.md`, section 11): the source of a
 /// conversation title, the author of a received change in the audit log,
-/// the tables of the sync, and the triggers that fill its outbox. No row is
-/// written: the sync starts off, and the outbox only receives the changes
-/// made once an account is synced.
+/// and the tables of the sync. No row is written: the sync starts off.
+///
+/// The triggers that fill the outbox are created by `to_32`, which changed
+/// them: their text is that of `schema.sql`, it reads tables this version
+/// does not have, and SQLite refuses to rename a table (`to_27`) while a
+/// trigger names a missing one.
 fn to_26(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "ALTER TABLE thread ADD COLUMN custom_subject_by TEXT
@@ -796,9 +800,6 @@ fn to_26(conn: &Connection) -> Result<()> {
              PRIMARY KEY (account_id, name)
          ) STRICT, WITHOUT ROWID;",
     )?;
-    for trigger in sync_triggers() {
-        conn.execute_batch(trigger)?;
-    }
     Ok(())
 }
 
@@ -1130,5 +1131,44 @@ fn to_31(conn: &Connection) -> Result<()> {
         "ALTER TABLE message ADD COLUMN list_addr TEXT;
          CREATE INDEX idx_message_list_pending ON message (id) WHERE list_addr IS NULL AND sender_signals & 256 <> 0;",
     )?;
+    Ok(())
+}
+
+/// Version 32: the addresses already seen in each synced mailbox
+/// (`config_sync_seen`), and the triggers that publish what was decided on
+/// an address before its first mail there, and the automatic acceptances
+/// (`synchronisation-configuration.md`, sections 5 and 6).
+///
+/// On a mailbox already synced, what the older versions left out has to
+/// leave now: every local choice is queued again, as an activation does.
+/// Those the server has are sent a second time, with the same value and
+/// date, which changes nothing there (section 5): telling them apart would
+/// need the server's folder, and a migration has no network.
+fn to_32(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE config_sync_seen (
+             account_id    INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+             entity        TEXT NOT NULL CHECK (entity IN ('address','domain')),
+             entity_id     INTEGER NOT NULL,
+             at_activation INTEGER NOT NULL DEFAULT 0 CHECK (at_activation IN (0,1)),
+             PRIMARY KEY (account_id, entity, entity_id)
+         ) STRICT, WITHOUT ROWID;",
+    )?;
+    let old: Vec<String> = conn
+        .prepare("SELECT name FROM main.sqlite_master WHERE type = 'trigger' AND name LIKE 'config\\_sync\\_%' ESCAPE '\\'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    for name in old {
+        conn.execute_batch(&format!("DROP TRIGGER {name};"))?;
+    }
+    for trigger in sync_triggers() {
+        conn.execute_batch(trigger)?;
+    }
+    let synced: Vec<i64> =
+        conn.prepare("SELECT account_id FROM config_sync_state")?.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+    for account in synced {
+        crate::config_sync::mark_seen(conn, account)?;
+        crate::config_sync::queue_own(conn, account)?;
+    }
     Ok(())
 }

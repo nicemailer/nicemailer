@@ -13,8 +13,21 @@ use nm_store::{SCHEMA_VERSION, Store, StoreError};
 
 const SCHEMA_V1: &str = include_str!("fixtures/schema_v1.sql");
 
-/// What version 31 adds, removed from a database at the latest version (the
-/// first thing taken away, before `UNDO_30`). The index goes before the
+/// What version 32 adds, removed from a database at the latest version (the
+/// first thing taken away). All the triggers of the configuration sync go:
+/// this version made them again, and a trigger that names a missing table
+/// stops every later `ALTER TABLE`.
+const UNDO_32: &str = "DROP TRIGGER config_sync_address_screening; DROP TRIGGER config_sync_address_correspondent;
+     DROP TRIGGER config_sync_address_auth_policy; DROP TRIGGER config_sync_address_sender_kind;
+     DROP TRIGGER config_sync_domain_screening; DROP TRIGGER config_sync_seen_sender;
+     DROP TRIGGER config_sync_seen_recipient; DROP TRIGGER config_sync_first_seen;
+     DROP TRIGGER config_sync_folder_role; DROP TRIGGER config_sync_tag_insert; DROP TRIGGER config_sync_tag_update;
+     DROP TRIGGER config_sync_group_update; DROP TRIGGER config_sync_member_insert;
+     DROP TRIGGER config_sync_member_update; DROP TRIGGER config_sync_thread_title;
+     DROP TABLE config_sync_seen;
+     PRAGMA user_version = 31;";
+
+/// What version 31 adds, removed after `UNDO_32` (before `UNDO_30`). The index goes before the
 /// column it reads.
 const UNDO_31: &str = "DROP INDEX idx_message_list_pending; ALTER TABLE message DROP COLUMN list_addr;
      PRAGMA user_version = 30;";
@@ -26,13 +39,8 @@ const UNDO_30: &str = "ALTER TABLE message DROP COLUMN delivered_to; ALTER TABLE
 
 /// What version 26 adds, removed from a database at the latest version:
 /// the tests below build an older version by taking things away, newest
-/// first. The triggers go before the columns they read.
-const UNDO_26: &str = "DROP TRIGGER config_sync_address_screening; DROP TRIGGER config_sync_address_auth_policy;
-     DROP TRIGGER config_sync_address_sender_kind; DROP TRIGGER config_sync_domain_screening;
-     DROP TRIGGER config_sync_folder_role; DROP TRIGGER config_sync_tag_insert; DROP TRIGGER config_sync_tag_update;
-     DROP TRIGGER config_sync_group_update; DROP TRIGGER config_sync_member_insert;
-     DROP TRIGGER config_sync_member_update; DROP TRIGGER config_sync_thread_title;
-     DROP INDEX idx_thread_custom_subject_key; DROP TABLE config_sync_state; DROP TABLE config_sync_outbox; DROP TABLE config_sync_pending; DROP TABLE sync_author;
+/// first. Its triggers went with `UNDO_32`, which made them again.
+const UNDO_26: &str = "DROP INDEX idx_thread_custom_subject_key; DROP TABLE config_sync_state; DROP TABLE config_sync_outbox; DROP TABLE config_sync_pending; DROP TABLE sync_author;
      ALTER TABLE thread DROP COLUMN custom_subject_by; ALTER TABLE audit_log DROP COLUMN author;
      PRAGMA user_version = 25;";
 
@@ -474,6 +482,7 @@ fn version_21_computes_the_categories_again() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_32).unwrap();
         conn.execute_batch(UNDO_31).unwrap();
         conn.execute_batch(UNDO_30).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
@@ -518,6 +527,7 @@ fn version_18_folds_again_the_decomposed_names() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_32).unwrap();
         conn.execute_batch(UNDO_31).unwrap();
         conn.execute_batch(UNDO_30).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
@@ -566,6 +576,7 @@ fn version_22_adds_correspondents_accepted_flag() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_32).unwrap();
         conn.execute_batch(UNDO_31).unwrap();
         conn.execute_batch(UNDO_30).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
@@ -596,6 +607,7 @@ fn version_25_keys_the_titles_and_dates_the_automatic_choices_0() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_32).unwrap();
         conn.execute_batch(UNDO_31).unwrap();
         conn.execute_batch(UNDO_30).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
@@ -652,6 +664,7 @@ fn version_23_deduplicates_case_differing_keywords() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_32).unwrap();
         conn.execute_batch(UNDO_31).unwrap();
         conn.execute_batch(UNDO_30).unwrap();
         conn.execute_batch(UNDO_26).unwrap();
@@ -694,6 +707,7 @@ fn version_27_lets_the_log_hold_drafts_and_keeps_its_lines() {
     drop(Store::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_32).unwrap();
         conn.execute_batch(UNDO_31).unwrap();
         conn.execute_batch(UNDO_30).unwrap();
         // The table of version 26, with two lines (one synced, carrying an author).
@@ -800,6 +814,7 @@ fn version_29_gives_send_request_its_action_and_final_states() {
         // The table as the first `to_28` created it, with an accepted
         // request (its draft sent by action 10, another draft's by action
         // 11), a refused one, and a counter above both (rows purged).
+        conn.execute_batch(UNDO_32).unwrap();
         conn.execute_batch(UNDO_31).unwrap();
         conn.execute_batch(UNDO_30).unwrap();
         conn.execute_batch(
@@ -890,6 +905,7 @@ fn version_30_adds_the_delivery_addresses_and_the_identities() {
     {
         let conn = Connection::open(&path).unwrap();
         // The tables of version 29, with one own address.
+        conn.execute_batch(UNDO_32).unwrap();
         conn.execute_batch(UNDO_31).unwrap();
         conn.execute_batch(UNDO_30).unwrap();
         conn.execute("INSERT INTO own_address (addr) VALUES ('billing@perso.example')", []).unwrap();
@@ -915,4 +931,61 @@ fn version_30_adds_the_delivery_addresses_and_the_identities() {
     assert_eq!(column, 1);
     let version: i64 = store.conn().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(version, SCHEMA_VERSION);
+}
+
+/// Version 32, on a mailbox already synced: the acceptances of the core and
+/// the choice made before the address was seen, which the older versions
+/// never sent, are queued; a change received from another Mac is not. The
+/// triggers are those of `schema.sql`.
+#[test]
+fn version_32_queues_what_was_never_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nicemailer.db");
+    drop(Store::open(&path).unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(UNDO_32).unwrap();
+        conn.execute_batch(
+            "INSERT INTO account (id, config_key, kind, created_by, modified_by) VALUES
+                 (1, 'work', 'imap', 'app', 'app'), (2, 'home', 'imap', 'app', 'app');
+             INSERT INTO folder (id, account_id, path, role, created_by, modified_by) VALUES
+                 (1, 1, 'INBOX', 'inbox', 'imap', 'imap'), (2, 2, 'INBOX', 'inbox', 'imap', 'imap');
+             INSERT INTO address (id, addr, screening_target, date_screening_modified, created_by, modified_by) VALUES
+                 (1, 'accepted@a.example', 'inbox', 0, 'core', 'core'),
+                 (2, 'chosen@a.example', 'banned', 500, 'app', 'app'),
+                 (3, 'received@a.example', 'inbox', 600, 'config_sync', 'config_sync'),
+                 (4, 'private@a.example', 'inbox', 0, 'core', 'core');
+             INSERT INTO thread (id, account_id, subject, date_last_received, message_count, unread_count) VALUES
+                 (1, 1, 'Devis', 100, 3, 0), (2, 2, 'Autre', 100, 1, 0);
+             INSERT INTO message (id, account_id, folder_id, uid, thread_id, subject, from_address_id, date_received, created_by, modified_by) VALUES
+                 (1, 1, 1, 1, 1, 'Devis', 1, 100, 'imap', 'imap'), (2, 1, 1, 2, 1, 'Devis', 3, 100, 'imap', 'imap'),
+                 (3, 2, 2, 1, 2, 'Autre', 4, 100, 'imap', 'imap');
+             INSERT INTO message_address (message_id, role, position, address_id) VALUES (1, 'to', 0, 2);
+             INSERT INTO config_sync_state (account_id) VALUES (1);",
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let conn = store.conn();
+    let lines: Vec<String> = conn
+        .prepare("SELECT account_id || ' ' || entry_key || ' ' || attribute FROM config_sync_outbox ORDER BY entry_key")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(lines, ["1 accepted@a.example correspondent", "1 chosen@a.example screening"]);
+    // Only the synced mailbox is followed.
+    let seen: i64 = conn.query_row("SELECT count(*) FROM config_sync_seen WHERE entity = 'address'", [], |r| r.get(0)).unwrap();
+    assert_eq!(seen, 3);
+    let triggers = |c: &Connection| -> Vec<(String, String)> {
+        c.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let fresh = Store::open_in_memory().unwrap();
+    assert_eq!(triggers(conn), triggers(fresh.conn()));
 }

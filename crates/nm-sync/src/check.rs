@@ -7,7 +7,8 @@
 //!
 //! - [`check`] removes what is **malformed** (a value out of its list, a
 //!   missing date, an invalid key), **in the future** (section 5, "Dates")
-//!   or **made by the core** (never published, section 5). No Mac applies
+//!   or **signed by the core** (an automatic acceptance travels as
+//!   `correspondent`, signed by a client, section 5). No Mac applies
 //!   such an entry, and the compaction does not carry it into the stock.
 //! - [`refuse`] removes what **this Mac's rules** refuse: a rule on a public
 //!   domain (`domaines-publics.md`). The compaction keeps it: the list of
@@ -34,7 +35,7 @@ pub enum Reason {
     /// Dated after the server's `INTERNALDATE` of its message, beyond the
     /// tolerance.
     Future,
-    /// Made by the core: such a change is never published.
+    /// Signed by the core: no change is published under that source.
     Core,
     /// A rule on a public domain.
     PublicDomain,
@@ -244,6 +245,8 @@ fn known_attribute(section: &str, base: &str) -> Option<fn(&Value) -> bool> {
         }
         (section::ADDRESSES, attribute::AUTH_POLICY) => Some(|v| v.is_null() || v.as_str().and_then(AuthPolicy::parse).is_some()),
         (section::ADDRESSES, attribute::SENDER_KIND) => Some(|v| v.is_null() || v.as_str().and_then(SenderKind::parse).is_some()),
+        // A fact: there is nothing to take back, so never `null` nor `false`.
+        (section::ADDRESSES, attribute::CORRESPONDENT) => Some(|v| *v == Value::Bool(true)),
         _ => None,
     }
 }
@@ -258,7 +261,9 @@ fn check_dated(at: Option<&Value>, by: Option<&Value>, author: Option<&Value>, n
         Some(at) => match at.as_i64() {
             Some(t) if t > not_after => return Err(Reason::Future),
             Some(t) if t > 0 => {}
-            // Date 0 is an automatic decision: never published (section 5).
+            // Date 0 is how the database marks an automatic decision: it
+            // travels as the attribute `correspondent`, with a real date
+            // (section 5).
             _ => return Err(Reason::Invalid("invalid date")),
         },
     }
@@ -459,6 +464,37 @@ mod tests {
                 "addresses/e@x.example (screening): invalid source",
             ]
         );
+    }
+
+    #[test]
+    fn a_correspondent_is_only_ever_true() {
+        let (doc, out) = checked(
+            r#"{"addresses":{
+                "a@x.example":{"correspondent":true,"correspondent_at":10,"correspondent_by":"app"},
+                "b@x.example":{"correspondent":false,"correspondent_at":10,"correspondent_by":"app"},
+                "c@x.example":{"correspondent":null,"correspondent_at":10,"correspondent_by":"app"},
+                "d@x.example":{"correspondent":true,"correspondent_at":0,"correspondent_by":"app"}}}"#,
+        );
+        assert_eq!(doc.entry_count(), 1);
+        assert_eq!(doc.entry(&EntryPath::new(section::ADDRESSES, "a@x.example")).unwrap()["correspondent"], true);
+        assert_eq!(
+            reasons(&out),
+            [
+                "addresses/b@x.example (correspondent): value out of its list",
+                "addresses/c@x.example (correspondent): value out of its list",
+                "addresses/d@x.example (correspondent): invalid date",
+            ]
+        );
+    }
+
+    /// What lets `correspondent` be added without a new format: a version
+    /// that does not know an attribute keeps it through its checks, and so
+    /// through its compaction.
+    #[test]
+    fn an_unknown_attribute_survives_the_checks() {
+        let (doc, out) = checked(r#"{"addresses":{"a@x.example":{"later":true,"later_at":10,"later_by":"app"}}}"#);
+        assert!(out.is_empty(), "{out:?}");
+        assert_eq!(doc.entry(&EntryPath::new(section::ADDRESSES, "a@x.example")).unwrap()["later"], true);
     }
 
     #[test]

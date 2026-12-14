@@ -181,7 +181,10 @@ pub use rusqlite;
 /// 31: `message.list_addr`, the address of the list a mail came through,
 ///     read again in the background for the mails already there: private
 ///     replies to a list leave its conversation (`list_split.rs`).
-pub const SCHEMA_VERSION: i64 = 31;
+/// 32: `config_sync_seen`, the addresses seen in each synced mailbox, and
+///     the `config_sync_*` triggers that publish the automatic acceptances
+///     and what was decided before an address was first seen.
+pub const SCHEMA_VERSION: i64 = 32;
 
 /// Full text of the schema, at the latest version. `include_str!` reads the
 /// file at compile time and embeds it in the binary as a `&'static str`; the
@@ -991,6 +994,9 @@ fn check_schema(conn: &Connection, version: i64) -> Result<()> {
     }
     if version >= 31 {
         checks.push(("SELECT list_addr FROM message", "message.list_addr"));
+    }
+    if version >= 32 {
+        checks.push(("SELECT entity_id, at_activation FROM config_sync_seen", "config_sync_seen"));
     }
     if version >= 13 {
         checks.push(("SELECT prompt_hash, billed FROM ai_run", "ai_run"));

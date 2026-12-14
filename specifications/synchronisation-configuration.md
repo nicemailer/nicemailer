@@ -26,7 +26,7 @@ Le produit s'adresse à des individus et à de petites structures. La synchronis
 - **Un journal de petits messages.** Chaque Mac dépose des messages de mise à jour (*update*) qui ne contiennent que ses propres modifications récentes. De temps en temps, un Mac compacte les plus anciens dans un message unique, le *stock*. Un Mac ne télécharge donc d'ordinaire que quelques Ko.
 - **Activation par compte** (clé `config_sync` du compte dans `accounts.toml`). Désactivée par défaut, sauf si la boîte est déjà synchronisée par un autre Mac quand on l'ajoute : elle est alors activée d'office (section 7).
 - **Chaque Mac est identifié par un nom d'auteur** (clé `config_sync_author`), qui accompagne chacune de ses modifications : l'historique montre qui a décidé quoi, et l'utilisateur peut refuser les modifications d'un auteur (section 8).
-- **La dernière modification l'emporte, entrée par entrée**, avec deux exceptions : une décision prise par le noyau (`core`) perd toujours contre une décision de l'utilisateur et n'est jamais publiée, et une date dans le futur est rejetée (section 5). Il n'y a ni poste principal, ni mode lecture seule, ni résolution manuelle des conflits.
+- **La dernière modification l'emporte, entrée par entrée**, avec deux exceptions : une décision prise par le noyau (`core`) perd toujours contre une décision de l'utilisateur, même plus ancienne, et une date dans le futur est rejetée (section 5). Il n'y a ni poste principal, ni mode lecture seule, ni résolution manuelle des conflits.
 - **Les décisions de screening ont une portée globale.** Une adresse a la même décision sur toutes les boîtes (`address` et `domain` restent communes à tous les comptes). Une décision prise sur une boîte partagée s'applique donc aussi aux boîtes personnelles, et inversement. Une adresse classée différemment selon la boîte est un cas jugé marginal pour la cible du produit.
 - **Confidentialité : une boîte ne reçoit que les décisions sur des adresses qu'elle a déjà vues** (section 6). Le carnet d'adresses complet n'est jamais divulgué à une boîte où l'on collabore ponctuellement.
 - **Best effort.** Les Mac convergent en quelques minutes. Pendant ce délai, un Mac peut encore trier selon une règle périmée ; ce n'est pas corrigé après coup (section 10).
@@ -37,6 +37,7 @@ Le produit s'adresse à des individus et à de petites structures. La synchronis
 | --- | --- | --- |
 | Décision de screening d'une adresse | adresse | Soumis au filtre de confidentialité |
 | Décision de screening d'un domaine | domaine | Soumis au filtre de confidentialité |
+| Acceptation automatique d'une adresse (`correspondent`) : l'utilisateur lui a écrit | adresse | Un fait, pas une décision : elle perd toujours contre une décision (section 5) ; même filtre |
 | `auth_policy` d'une adresse | adresse | Choix de l'utilisateur, comme le screening ; même filtre |
 | Provenance forcée d'une adresse (`sender_kind_user`, `expediteurs.md`) | adresse | Choix de l'utilisateur ; même filtre. Le verdict calculé ne l'est pas : il se recalcule à partir des messages |
 | Rôle des dossiers (Archive → « Archives », Junk → « Spam »…), dont les dossiers du workflow créés par NiceMailer | rôle | Propre à la boîte |
@@ -47,7 +48,7 @@ Le produit s'adresse à des individus et à de petites structures. La synchronis
 
 | Non synchronisé | Raison |
 | --- | --- |
-| Décisions automatiques, datées `0` : `inbox` pour un correspondant, à l'import (`import-initial.md`) comme pour un mail envoyé, même depuis le téléphone ; rôle proposé à la découverte d'un dossier | Chaque Mac voit les mêmes mails et prend les mêmes décisions automatiques ; publiées, elles écraseraient à tort les décisions de l'utilisateur (section 5) |
+| Rôle proposé automatiquement à la découverte d'un dossier (daté `0`) | Chaque Mac voit les mêmes dossiers et fait les mêmes propositions |
 | Identifiants, serveurs, références Keychain | Secrets et paramètres propres au poste |
 | Réglages de `config.toml` et d'`accounts.toml` (généraux et par compte) | Le noyau ne modifie jamais ces fichiers de lui-même : un fichier que l'utilisateur versionne dans Git ne doit pas changer sans lui. Seules les commandes du contrat les écrivent (`configuration.md`, section 10). Les mêmes réglages sur plusieurs Mac s'obtiennent en versionnant `config.toml` (`configuration.md`, section 8) |
 | `auth_seen` | Se recalcule à partir des messages, qui sont les mêmes sur tous les Mac |
@@ -96,6 +97,7 @@ Un update :
     "info@banque.example":     {"screening": "newsletter", "screening_at": 1765000000, "screening_by": "app"},
     "releve@banque.example":   {"screening": "paperwork",  "screening_at": 1765000100, "screening_by": "app",
                                 "auth_policy": "required", "auth_policy_at": 1765000100, "auth_policy_by": "app"},
+    "ami@maison.example":      {"correspondent": true,     "correspondent_at": 1765000150, "correspondent_by": "app"},
     "ancien@example.org":      {"screening": null,         "screening_at": 1765000200, "screening_by": "cli"}
   },
   "domains": {
@@ -128,6 +130,7 @@ Dans un stock, la même structure, chaque attribut ou entrée portant en plus `_
 Règles du format :
 
 - **Adresses et domaines** : la fusion se fait **attribut par attribut**. Tout attribut `foo` va avec `foo_at`, `foo_by` et, dans le stock, `foo_author`. Un attribut inconnu qui suit ce modèle se fusionne donc comme les autres. Un nom d'attribut ne se termine donc jamais par `_at`, `_by` ou `_author`. La provenance forcée (`address.sender_kind_user`) s'appelle `sender_kind` dans le JSON.
+- **`correspondent`** (adresses) vaut toujours `true` ; toute autre valeur est rejetée. `correspondent_at` est la date de publication et `correspondent_by` la source qui a écrit à l'adresse, `app` si c'est le noyau qui l'a relevé. Une version qui ne connaît pas cet attribut le conserve dans le stock comme tout attribut inconnu : le format ne change pas de numéro.
 - **Autres sections** : l'entrée est remplacée **en bloc**. `value` porte tous ses champs, connus ou non ; `at`, `by` et `author` valent pour toute l'entrée.
 - **Une valeur `null` est une suppression** (une « pierre tombale ») : la décision, le rôle, le tag, le groupe ou le titre a été retiré à cette date. Sans elle, une entrée supprimée sur un Mac reviendrait depuis un autre. Les pierres tombales ne sont jamais purgées : leur taille est négligeable.
 - **Les clés sont normalisées** avant d'être écrites ou comparées : adresses et domaines en minuscules, domaines internationalisés en Unicode NFC (pas en punycode). La normalisation se fait à l'entrée et à la sortie du format : la base garde ses adresses telles que l'ingestion les écrit (en minuscules). Un `Message-ID` est écrit sans chevrons, tel quel (`message.message_id_hdr`) : il se compare à la casse près.
@@ -139,11 +142,22 @@ Règles du format :
 
 La fusion porte sur chaque entrée indépendamment, et pour une adresse ou un domaine sur chaque attribut.
 
-1. **Une décision de l'utilisateur l'emporte toujours sur une décision automatique.** En base, une décision automatique porte la date `0` (`date_screening_modified = 0`, de même `date_role_modified = 0` pour un rôle proposé) : elle perd donc contre toute décision datée, locale ou reçue, et n'est jamais publiée. C'est la date, et non la source, qui la reconnaît : un correspondant accepté parce qu'on lui a écrit depuis le téléphone a la source `imap`, ou celle du client qui a envoyé. Le noyau ne prend jamais de décision automatique sur une adresse qui en a déjà une, pierre tombale comprise (`import-initial.md`). Annuler (`z`) une première décision rend « aucune décision » (date NULL) ; annuler une décision de l'utilisateur est une nouvelle modification, datée comme telle.
+1. **Une décision de l'utilisateur l'emporte toujours sur une décision automatique.** En base, une décision automatique porte la date `0` (`date_screening_modified = 0`, de même `date_role_modified = 0` pour un rôle proposé) : elle perd donc contre toute décision datée, locale ou reçue, et n'est jamais publiée comme une décision (voir « Décisions automatiques »). C'est la date, et non la source, qui la reconnaît : un correspondant accepté parce qu'on lui a écrit depuis le téléphone a la source `imap`, ou celle du client qui a envoyé. Le noyau ne prend jamais de décision automatique sur une adresse qui en a déjà une, pierre tombale comprise (`import-initial.md`). Annuler (`z`) une première décision rend « aucune décision » (date NULL) ; annuler une décision de l'utilisateur est une nouvelle modification, datée comme telle.
 2. L'entrée la plus récente l'emporte.
 3. À date égale, la plus grande valeur l'emporte, comparée sur sa sérialisation JSON canonique (clés triées, sans espaces), `null` étant la plus petite. À valeur égale, le plus grand auteur dans l'ordre lexicographique, puis la plus grande source (`_by`), puis la plus grande entrée entière en JSON canonique. Ce départage arbitraire rend l'ordre total : deux versions différentes d'une entrée ne sont jamais à égalité, et tous les Mac aboutissent au même résultat.
 
 La fusion donne le même résultat quel que soit l'ordre dans lequel on fusionne les messages, et fusionner deux fois le même message ne change rien. C'est ce qui permet de relire un stock à tout moment, et de laisser coexister deux stocks.
+
+### Décisions automatiques
+
+Accepter un correspondant est une décision automatique : l'utilisateur lui a écrit. Les autres Mac ne peuvent pas toujours la prendre seuls. Le mail envoyé peut se trouver dans un compte d'archives importé d'un mbox, qui n'existe que sur un Mac, ou sur une autre boîte. Sans partage, le prochain mail de cette personne part en Quarantine sur l'autre Mac, et donc sur le serveur pour tous.
+
+- **Publiée comme un fait.** L'acceptation voyage dans l'attribut `correspondent` de l'adresse, distinct de `screening`. Un `screening` daté `0` ne conviendrait pas : les versions antérieures le rejettent, et leur compaction l'effacerait du stock.
+- **Appliquée seulement dans le vide.** À la réception, une adresse sans aucune décision reçoit `inbox` datée `0`, comme si ce Mac l'avait acceptée lui-même. Une adresse qui a une décision, automatique ou non, ou une pierre tombale, n'est pas modifiée, quelles que soient les dates. Toute décision de l'utilisateur, même plus ancienne, l'emporte ensuite.
+- **Jamais retirée.** Un fait n'a pas de pierre tombale. Pour refuser quelqu'un, l'utilisateur prend une décision.
+- **Publiée une fois.** Une acceptation reçue d'un autre Mac n'est pas republiée. Si ce Mac s'apprêtait à publier la même, elle quitte sa file.
+- **Confirmer.** Choisir Inbox pour une adresse acceptée automatiquement en fait une décision de l'utilisateur : même valeur, datée, donc publiée comme telle. Rien n'est à annuler si aucun mail n'a été rangé : l'adresse était déjà acceptée.
+- « Annuler ses décisions » (section 8) retire aussi les acceptations reçues de l'auteur, par une pierre tombale.
 
 ### Dates
 
@@ -153,7 +167,11 @@ La fusion donne le même résultat quel que soit l'ordre dans lequel on fusionne
 
 ## 6. Confidentialité
 
-Une entrée d'adresse n'est publiée dans une boîte que si **l'adresse a été vue dans cette boîte** au moment de la modification : elle figure en base comme expéditeur (`message.from_address_id`, index `idx_message_from`) ou destinataire (`message_address`) d'au moins un message du compte.
+Une entrée d'adresse n'est publiée dans une boîte que si **l'adresse a été vue dans cette boîte** : elle a été expéditeur ou destinataire d'au moins un message du compte. La table `config_sync_seen` retient les adresses vues dans chaque boîte synchronisée ; une adresse vue le reste, même si ses messages sont supprimés.
+
+**Première apparition.** Ce qui a été décidé sur une adresse avant qu'elle ne soit vue dans la boîte est publié dès son premier mail : décision, acceptation automatique, `auth_policy`, provenance forcée, règle de son domaine, appartenances à des groupes. La date publiée est celle de la décision, pas celle du mail.
+
+**Limite : le premier mail.** Les autres Mac peuvent le trier avant de recevoir la décision, et donc le mettre en Quarantine. Il y reste (section 7, « Lecture »), mais les suivants arrivent au bon endroit. Publier d'avance des adresses jamais vues dans la boîte l'éviterait, au prix du carnet d'adresses complet : écarté.
 
 Une entrée de domaine n'est publiée que si au moins une adresse de ce domaine ou de l'un de ses sous-domaines a été vue dans la boîte.
 
@@ -161,9 +179,9 @@ Une appartenance à un groupe n'est publiée que si l'adresse a été vue dans l
 
 Les rôles de dossiers, les tags et les titres de conversation sont propres à la boîte et ne sont pas filtrés.
 
-**Pas de republication d'une boîte à l'autre.** Une décision reçue par la boîte A s'applique à toutes les boîtes du Mac (portée globale), mais n'est jamais republiée dans la boîte B. Chaque message ne contient ainsi que des entrées de son auteur. Limite assumée : un Mac qui ne synchronise pas la boîte A ne reçoit pas les décisions prises sur A. Une décision n'est publiée qu'au moment où elle est prise : une adresse vue pour la première fois dans une boîte plus tard n'y déclenche pas la publication de sa décision.
+**Pas de republication d'une boîte à l'autre.** Une décision reçue par la boîte A s'applique à toutes les boîtes du Mac (portée globale), mais n'est jamais republiée dans la boîte B. Chaque message ne contient ainsi que des entrées de son auteur. Limite assumée : un Mac qui ne synchronise pas la boîte A ne reçoit pas les décisions prises sur A.
 
-Conséquence assumée de la portée globale : sur une boîte partagée, les collègues voient la décision que j'ai prise pour une adresse qui y a écrit (par exemple que `releve@banque.example` va dans Paperwork), et une décision d'un collègue s'applique à mes autres boîtes.
+Conséquence assumée de la portée globale : sur une boîte partagée, les collègues voient la décision que j'ai prise pour une adresse qui y a écrit (par exemple que `releve@banque.example` va dans Paperwork), et une décision d'un collègue s'applique à mes autres boîtes. Une acceptation automatique leur apprend de plus que j'ai écrit à cette adresse, peut-être depuis une autre boîte. L'adresse elle-même leur est déjà visible, et aucun mail n'est publié.
 
 ## 7. Déroulement
 
@@ -189,7 +207,7 @@ Sur un compte existant (`update_account` avec `config_sync`, `nicemailer account
 
 1. Création du dossier `nicemailer-sync` s'il n'existe pas.
 2. Lecture (section « Lecture »).
-3. Compaction (section « Compaction ») qui intègre en plus toutes les entrées locales de l'utilisateur qui passent le filtre de confidentialité (section 6) et sont plus récentes que celles du serveur. La première écriture d'une boîte est donc toujours un stock, quel que soit le nombre de décisions.
+3. Compaction (section « Compaction ») qui intègre en plus toutes les entrées locales de l'utilisateur et les acceptations automatiques qui passent le filtre de confidentialité (section 6) et sont plus récentes que celles du serveur. La première écriture d'une boîte est donc toujours un stock, quel que soit le nombre de décisions.
 
 ### Lecture
 
@@ -214,7 +232,7 @@ L'application d'entrées reçues ne déclenche aucune écriture : seules les mod
 
 ### Écriture des updates
 
-Une modification locale d'un élément synchronisé (décision, `auth_policy`, provenance forcée, rôle, tag, groupe, appartenance, titre de conversation) par une source autre que `core` est inscrite, dans la même transaction, dans la file de publication de chaque compte synchronisé dont elle passe le filtre de confidentialité (section 6). Ce sont des **triggers SQLite** qui l'inscrivent (`schema.sql`, `config_sync_*`), et non chaque fonction qui écrit : un point d'écriture ajouté plus tard publie sans qu'on y pense. Ils ignorent les sources `core` et `config_sync` et la date `0`. Une première décision annulée (date NULL) part comme une pierre tombale datée de l'annulation : sans elle, les autres Mac garderaient la décision.
+Une modification locale d'un élément synchronisé (décision, `auth_policy`, provenance forcée, rôle, tag, groupe, appartenance, titre de conversation) par une source autre que `core`, ou une acceptation automatique, est inscrite, dans la même transaction, dans la file de publication de chaque compte synchronisé dont elle passe le filtre de confidentialité (section 6). Ce sont des **triggers SQLite** qui l'inscrivent (`schema.sql`, `config_sync_*`), et non chaque fonction qui écrit : un point d'écriture ajouté plus tard publie sans qu'on y pense. Ils ignorent la source `config_sync`, et la source `core` sauf pour une acceptation automatique (date `0`), inscrite comme `correspondent`. Deux triggers notent les adresses de chaque mail reçu dans `config_sync_seen`, et un troisième inscrit ce qui était déjà décidé sur une adresse à sa première apparition (section 6). Une première décision annulée (date NULL) part comme une pierre tombale datée de l'annulation : sans elle, les autres Mac garderaient la décision.
 
 L'envoi est regroupé : il part `config_sync.push_delay_secs` (60 s) après la dernière modification, et au plus tard `config_sync.push_max_delay_secs` (300 s) après la première. Un tri de Quarantine en série produit ainsi un message, et un long tri ne retient pas tout jusqu'à la fin. La file est aussi envoyée sans attendre à l'arrêt du noyau, en 5 s au plus : un serveur lent ne retarde pas l'arrêt, et ce qui n'est pas parti part au démarrage suivant. `sync_now` (`nicemailer sync now`) lit le dossier et envoie la file tout de suite, sans tenir compte des délais.
 
@@ -315,7 +333,8 @@ Plusieurs Mac peuvent trier la même Inbox en même temps.
 date_role_modified INTEGER,          -- horodatage de l'attribution du rôle ; 0 = rôle proposé
 
 -- address : date_screening_modified existe déjà ; target NULL avec une date =
--- décision retirée ; date 0 = décision du noyau (perd toujours, section 5).
+-- décision retirée ; date 0 = décision du noyau (perd toujours, publiée
+-- comme correspondent, section 5).
 -- date_auth_policy_modified et date_sender_kind_modified existent déjà.
 
 -- tag : date_modified (colonne commune de traçabilité) sert d'horodatage d'entrée
@@ -354,10 +373,20 @@ CREATE TABLE config_sync_outbox (
     account_id    INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
     section       TEXT NOT NULL,     -- addresses, domains, folder_roles, tags, groups, group_members, thread_titles
     entry_key     TEXT NOT NULL,     -- adresse, domaine, rôle, mot-clé, sync_key, "sync_key adresse" ou Message-ID
-    attribute     TEXT NOT NULL,     -- screening, auth_policy, sender_kind ; '' pour une entrée en bloc
+    attribute     TEXT NOT NULL,     -- screening, auth_policy, sender_kind, correspondent ; '' pour une entrée en bloc
     date_modified INTEGER NOT NULL,  -- pour l'étape 4 de l'écriture
     modified_by   TEXT NOT NULL,     -- source de la modification : address.modified_by est commun à plusieurs attributs
     PRIMARY KEY (account_id, section, entry_key, attribute)
+) STRICT, WITHOUT ROWID;
+
+-- Adresses vues dans chaque boîte synchronisée (section 6), et domaines dont
+-- la règle y a été publiée (version 32).
+CREATE TABLE config_sync_seen (
+    account_id    INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+    entity        TEXT NOT NULL CHECK (entity IN ('address','domain')),
+    entity_id     INTEGER NOT NULL,
+    at_activation INTEGER NOT NULL DEFAULT 0 CHECK (at_activation IN (0,1)),
+    PRIMARY KEY (account_id, entity, entity_id)
 ) STRICT, WITHOUT ROWID;
 
 -- Entrées reçues qui attendent leur conversation (titre), leur dossier
@@ -401,7 +430,9 @@ La tolérance sur les dates futures (300 s, section 5) et les tailles maximales 
 ## 13. Tests exigés
 
 - Fusion : entrée la plus récente retenue ; égalité départagée de façon identique quel que soit l'ordre des messages, y compris pour les entrées en bloc (tags, groupes).
-- Une décision du noyau perd contre une décision de l'utilisateur reçue, même plus ancienne ; une décision du noyau n'est jamais publiée.
+- Une décision du noyau perd contre une décision de l'utilisateur reçue, même plus ancienne.
+- Acceptation automatique : publiée comme `correspondent` ; appliquée à une adresse sans décision, jamais à une adresse décidée ni à une pierre tombale ; pas republiée par le Mac qui la reçoit ; confirmée par l'utilisateur, publiée comme une décision ; acceptation due à un compte d'archives présente sur l'autre Mac.
+- Première apparition d'une adresse : ce qui avait été décidé avant part avec le premier mail, une seule fois, à la date de la décision ; une décision reçue d'un autre Mac ne part pas ; la règle d'un domaine n'est pas republiée à chaque nouvelle adresse.
 - Pierre tombale : une décision retirée sur un Mac ne revient pas depuis un autre.
 - Date locale `max(maintenant, date_existante + 1)` : une modification faite après réception d'une entrée datée en avance l'emporte.
 - Date future : un message ou une entrée qui dépasse l'`INTERNALDATE` de plus de 300 s est rejeté ; une entrée ancienne est acceptée.

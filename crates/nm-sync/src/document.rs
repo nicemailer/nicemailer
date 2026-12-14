@@ -45,6 +45,14 @@ pub mod attribute {
     pub const SCREENING: &str = "screening";
     pub const AUTH_POLICY: &str = "auth_policy";
     pub const SENDER_KIND: &str = "sender_kind";
+    /// `true`: the core of the author accepted this address by itself,
+    /// because the user wrote to it. A fact, not a decision: it never
+    /// competes with `screening`, whatever the dates (section 5, "Décisions
+    /// automatiques"). An attribute of its own, and not a `screening` dated
+    /// 0: a version that does not know it refuses a date 0 and its
+    /// compaction would erase the entry, while it carries an unknown
+    /// attribute along.
+    pub const CORRESPONDENT: &str = "correspondent";
 }
 
 /// How the entries of a section merge.

@@ -1,7 +1,7 @@
 //! The database side of the configuration sync (`config_sync.rs`,
 //! `synchronisation-configuration.md`): the outbox filled by the triggers
-//! for each local change, and never for the core nor for a received
-//! change; the privacy filter; what a send reads and removes; the
+//! for each local change and each automatic acceptance, and never for a
+//! received change; what the first mail of an address publishes; the privacy filter; what a send reads and removes; the
 //! application of received entries (newer, older, ties, tombstones, unknown
 //! things, entries kept for later); the authors.
 
@@ -145,6 +145,13 @@ fn decision(addr: &str, target: Option<&str>, at: i64, author: &str) -> Document
     d
 }
 
+/// An update of another Mac: one address its core accepted.
+fn acceptance(addr: &str, author: &str) -> Document {
+    let mut d = Document::new();
+    d.set_attribute(section::ADDRESSES, addr, "correspondent", json!(true), PAST, "app", Some(author));
+    d
+}
+
 #[test]
 fn nothing_is_queued_while_the_sync_is_off() {
     let mut e = env();
@@ -178,18 +185,193 @@ fn local_changes_are_queued_through_the_privacy_filter() {
 }
 
 #[test]
-fn automatic_and_received_changes_are_never_queued() {
+fn received_changes_are_never_queued() {
     let mut e = env();
     e.s.config_sync_enable(e.acc).unwrap();
     e.clear_outbox();
-    // An automatic decision: date 0, source core.
-    e.s.conn()
-        .execute("UPDATE address SET screening_target = 'inbox', date_screening_modified = 0, modified_by = 'core' WHERE addr = ?1", [ME])
-        .unwrap();
-    // A received one.
     e.apply(&decision("alice@a.example", Some("paperwork"), PAST, "bob"));
     assert_eq!(e.screening("alice@a.example").0.as_deref(), Some("paperwork"));
+    // Nor is a received acceptance, on an address seen here.
+    e.apply(&acceptance(ME, "bob"));
+    assert_eq!(e.screening(ME), (Some("inbox".into()), Some(0)));
     assert!(e.outbox().is_empty(), "{:?}", e.outbox());
+}
+
+/// An acceptance of the core (the user wrote to the address) leaves as a
+/// fact, `correspondent`, with a real date, never as a decision.
+#[test]
+fn an_automatic_acceptance_is_queued_as_a_correspondent() {
+    let mut e = env();
+    e.s.config_sync_enable(e.acc).unwrap();
+    e.clear_outbox();
+    e.s.add_correspondents(&["alice@a.example".into(), "stranger@b.example".into()], &[ME.into()]).unwrap();
+    // The stranger was never seen in this mailbox: kept private.
+    assert_eq!(e.outbox(), ["addresses alice@a.example correspondent core"]);
+    let out = e.s.config_sync_outgoing(e.acc).unwrap();
+    let entry = out.document.entry(&EntryPath::new(section::ADDRESSES, "alice@a.example")).unwrap();
+    assert_eq!(entry["correspondent"], true);
+    assert_eq!(entry["correspondent_by"], "app");
+    assert!(entry["correspondent_at"].as_i64().unwrap() > PAST);
+    assert!(entry.get("screening").is_none(), "{entry}");
+    // The checks of the other Macs accept what leaves.
+    let mut doc = out.document.clone();
+    assert!(nm_sync::check::check(&mut doc, nm_sync::check::not_after(LATER)).is_empty());
+    assert_eq!(doc, out.document);
+    assert_eq!(e.s.config_sync_sent(e.acc, &out.rows).unwrap(), 1);
+    assert!(e.outbox().is_empty());
+    // Accepted, then decided by the user before the send: only the
+    // decision leaves.
+    e.s.add_correspondents(&[ME.into()], &[]).unwrap();
+    e.s.set_address_screening(ME, Some(ScreeningTarget::Banned), Source::App).unwrap();
+    let out = e.s.config_sync_outgoing(e.acc).unwrap();
+    let entry = out.document.entry(&EntryPath::new(section::ADDRESSES, ME)).unwrap();
+    assert_eq!(entry["screening"], "banned");
+    assert!(entry.get("correspondent").is_none(), "{entry}");
+}
+
+/// A received acceptance never beats a decision, whatever the dates, and
+/// any decision beats it.
+#[test]
+fn a_received_acceptance_only_fills_a_void() {
+    let mut e = env();
+    e.s.config_sync_enable(e.acc).unwrap();
+    // No decision: accepted, dated 0, with its author in the history.
+    let a = e.apply(&acceptance("alice@a.example", "bob"));
+    assert_eq!(a.applied, 1);
+    assert_eq!(e.screening("alice@a.example"), (Some("inbox".into()), Some(0)));
+    assert_eq!(e.text("SELECT author FROM audit_log ORDER BY id DESC LIMIT 1").as_deref(), Some("bob"));
+    // Read again: nothing.
+    assert_eq!(e.apply(&acceptance("alice@a.example", "bob")).applied, 0);
+    // A decision far older than the acceptance still wins.
+    e.apply(&decision("alice@a.example", Some("newsletter"), 10, "carol"));
+    assert_eq!(e.screening("alice@a.example"), (Some("newsletter".into()), Some(10)));
+    e.apply(&acceptance("alice@a.example", "bob"));
+    assert_eq!(e.screening("alice@a.example").0.as_deref(), Some("newsletter"));
+    // A decision removed is a choice too.
+    e.apply(&decision("gone@a.example", None, PAST, "carol"));
+    e.apply(&acceptance("gone@a.example", "bob"));
+    assert_eq!(e.screening("gone@a.example"), (None, Some(PAST)));
+    // Both in one document, in any order: the decision.
+    let mut both = acceptance("both@a.example", "bob");
+    nm_sync::merge::merge(&mut both, &decision("both@a.example", Some("banned"), 10, "carol"));
+    e.apply(&both);
+    assert_eq!(e.screening("both@a.example"), (Some("banned".into()), Some(10)));
+}
+
+#[test]
+fn an_acceptance_already_on_the_server_is_not_sent_again() {
+    let mut e = env();
+    e.s.config_sync_enable(e.acc).unwrap();
+    e.clear_outbox();
+    e.s.add_correspondents(&["alice@a.example".into()], &[ME.into()]).unwrap();
+    assert_eq!(e.outbox().len(), 1);
+    // The other Mac saw the same mail in Sent and was faster.
+    e.apply(&acceptance("alice@a.example", "bob"));
+    assert!(e.outbox().is_empty(), "{:?}", e.outbox());
+}
+
+#[test]
+fn acceptances_of_an_author_are_refused_and_reverted() {
+    let mut e = env();
+    e.s.config_sync_enable(e.acc).unwrap();
+    e.apply(&acceptance("alice@a.example", "bob"));
+    e.clear_outbox();
+    let (n, _) = e.s.revert_sync_author(e.acc, "bob", Source::App).unwrap();
+    assert_eq!(n, 1);
+    // Taken back as a choice of this Mac, which the others receive.
+    let (target, date) = e.screening("alice@a.example");
+    assert_eq!(target, None);
+    assert!(date.unwrap() > PAST);
+    assert_eq!(e.outbox(), ["addresses alice@a.example screening app"]);
+    e.s.set_sync_author_refused(e.acc, "bob", true).unwrap();
+    let a = e.apply(&acceptance("new@a.example", "bob"));
+    assert_eq!((a.applied, a.refused), (0, 1));
+}
+
+/// Choosing Inbox for someone accepted automatically makes it the user's
+/// decision, which leaves; doing it twice changes nothing more.
+#[test]
+fn confirming_an_automatic_acceptance_makes_it_a_decision() {
+    let mut e = env();
+    e.s.config_sync_enable(e.acc).unwrap();
+    e.s.add_correspondents(&["alice@a.example".into()], &[ME.into()]).unwrap();
+    e.clear_outbox();
+    let o = e.s.set_address_screening("alice@a.example", Some(ScreeningTarget::Inbox), Source::App).unwrap();
+    // Nothing to take back: accepted before, accepted after.
+    assert_eq!(o.undo, None);
+    let (target, date) = e.screening("alice@a.example");
+    assert_eq!(target.as_deref(), Some("inbox"));
+    assert!(date.unwrap() > PAST);
+    assert_eq!(e.outbox(), ["addresses alice@a.example screening app"]);
+    let rows = e.int("SELECT count(*) FROM audit_log");
+    e.s.set_address_screening("alice@a.example", Some(ScreeningTarget::Inbox), Source::App).unwrap();
+    assert_eq!(e.screening("alice@a.example").1, date);
+    assert_eq!(e.int("SELECT count(*) FROM audit_log"), rows);
+}
+
+/// What was decided on an address before its first mail in the mailbox
+/// leaves with that mail, once.
+#[test]
+fn the_first_mail_of_an_address_publishes_what_was_decided_before() {
+    let mut e = env();
+    e.s.config_sync_enable(e.acc).unwrap();
+    e.s.set_address_screening("dora@d.example", Some(ScreeningTarget::Paperwork), Source::App).unwrap();
+    e.s.set_domain_screening("d.example", Some(ScreeningTarget::Banned), Source::Cli).unwrap();
+    e.s.set_group_member("VIP", Some("dora@d.example"), None, false, &[ME.to_string()], Source::App).unwrap();
+    e.s.add_correspondents(&["earl@e.example".into()], &[ME.into()]).unwrap();
+    // Received from another Mac, through another mailbox: never passed on.
+    e.apply(&decision("fred@f.example", Some("inbox"), PAST, "bob"));
+    let decided = e.screening("dora@d.example").1.unwrap();
+    e.clear_outbox();
+
+    e.deliver(&mail("d1@d.example", "Dora <dora@d.example>", "Bonjour", ""));
+    let vip = e.text("SELECT sync_key FROM contact_group WHERE name = 'VIP'").unwrap();
+    let mut want = vec![
+        "addresses dora@d.example screening app".to_string(),
+        "domains d.example screening cli".to_string(),
+        format!("group_members {vip} dora@d.example  app"),
+        format!("groups {vip}  app"),
+    ];
+    want.sort();
+    assert_eq!(e.outbox(), want);
+    // With the date of the decision, not of the mail.
+    let out = e.s.config_sync_outgoing(e.acc).unwrap();
+    let entry = out.document.entry(&EntryPath::new(section::ADDRESSES, "dora@d.example")).unwrap();
+    assert_eq!(entry["screening_at"], decided);
+    e.clear_outbox();
+
+    // The second mail of Dora, then another address of the domain: the rule
+    // is there already.
+    e.deliver(&mail("d2@d.example", "Dora <dora@d.example>", "Encore", ""));
+    e.deliver(&mail("d3@d.example", "Dan <dan@d.example>", "Moi aussi", ""));
+    e.deliver(&mail("f1@f.example", "Fred <fred@f.example>", "Salut", ""));
+    assert!(e.outbox().is_empty(), "{:?}", e.outbox());
+
+    // As a recipient too, and an automatic acceptance as well.
+    let cc = mail("a9@a.example", "Alice <alice@a.example>", "Pour Earl", "").replace("Subject:", "Cc: earl@e.example\r\nSubject:");
+    e.deliver(&cc);
+    assert_eq!(e.outbox(), ["addresses earl@e.example correspondent core"]);
+}
+
+#[test]
+fn acceptances_are_compared_with_the_server() {
+    let mut e = env();
+    e.s.config_sync_enable(e.acc).unwrap();
+    e.s.add_correspondents(&["alice@a.example".into()], &[ME.into()]).unwrap();
+    // On the server and here, accepted by each Mac on its own: the same.
+    let c = e.s.config_sync_compare(e.acc, &acceptance("alice@a.example", "bob")).unwrap();
+    assert!(c.differences.is_empty(), "{:?}", c.differences);
+    // Waiting to leave; then lost.
+    let why = |e: &mut Env, doc: &Document| -> Vec<String> {
+        e.s.config_sync_compare(e.acc, doc).unwrap().differences.into_iter().map(|d| format!("{} {}", d.key, d.why)).collect()
+    };
+    assert_eq!(why(&mut e, &Document::new()), ["alice@a.example outbox"]);
+    e.clear_outbox();
+    assert_eq!(why(&mut e, &Document::new()), ["alice@a.example not_sent"]);
+    // Only on the server: not applied.
+    let mut server = acceptance("alice@a.example", "bob");
+    nm_sync::merge::merge(&mut server, &acceptance("z@a.example", "bob"));
+    assert_eq!(why(&mut e, &server), ["z@a.example not_applied"]);
 }
 
 #[test]
@@ -219,7 +401,7 @@ fn tags_groups_members_titles_and_roles_are_queued() {
 }
 
 #[test]
-fn enabling_queues_the_users_past_choices_only() {
+fn enabling_queues_the_past_choices_and_acceptances() {
     let mut e = env();
     e.s.set_address_screening("alice@a.example", Some(ScreeningTarget::Newsletter), Source::App).unwrap();
     e.s.conn()
@@ -228,7 +410,7 @@ fn enabling_queues_the_users_past_choices_only() {
     e.s.config_sync_enable(e.acc).unwrap();
     let out = e.outbox();
     assert!(out.contains(&"addresses alice@a.example screening app".to_string()), "{out:?}");
-    assert!(!out.iter().any(|l| l.contains(ME)), "{out:?}");
+    assert_eq!(out.iter().filter(|l| l.contains(ME)).collect::<Vec<_>>(), [&format!("addresses {ME} correspondent core")], "{out:?}");
     // The roles proposed at the account's creation are automatic (date 0).
     assert!(!out.iter().any(|l| l.starts_with("folder_roles")), "{out:?}");
 }
@@ -516,6 +698,18 @@ fn the_triggers_stay_cheap_on_a_big_mailbox() {
     let t = Instant::now();
     s.set_domain_screening(&domain, Some(ScreeningTarget::Newsletter), Source::App).unwrap();
     println!("domain decision: {:?}", t.elapsed());
+    // The ingestion: one PK lookup per address, the decisions read once.
+    let t = Instant::now();
+    s.conn().execute("DELETE FROM config_sync_seen", []).unwrap();
+    let n = s
+        .conn()
+        .execute(
+            "INSERT INTO config_sync_seen (account_id, entity, entity_id)
+             SELECT DISTINCT account_id, 'address', from_address_id FROM message WHERE account_id = ?1 AND from_address_id IS NOT NULL",
+            [acc],
+        )
+        .unwrap();
+    println!("{n} addresses first seen: {:?}", t.elapsed());
     let t = Instant::now();
     let out = s.config_sync_outgoing(acc).unwrap();
     println!("outgoing ({} entries): {:?}", out.rows.len(), t.elapsed());

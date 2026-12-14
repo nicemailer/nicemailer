@@ -552,6 +552,56 @@ fn a_new_mac_on_a_shared_mailbox_applies_the_settings_first() {
     assert_eq!(screening(a_dir.path(), "news@shop.example").as_deref(), Some("banned"));
 }
 
+/// Someone accepted by Mac A for a reason Mac B cannot see (the user wrote
+/// to them from an archive imported on A only), and a decision taken on A
+/// before the address ever wrote to the mailbox: both reach B.
+#[test]
+#[ignore = "needs the test servers: make imap-up, then make imap-test"]
+fn acceptances_and_earlier_decisions_reach_the_other_mac() {
+    let user = new_user();
+    let mut phone = Phone::open(FULL, &user);
+    phone.deliver("Friend <friend@home.example>", "f1");
+    let (a_dir, b_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (_a, mut a) = core(a_dir.path(), FULL, &user, "alice", &[]);
+    settled(&mut a, 0);
+    assert_eq!(screening(a_dir.path(), "friend@home.example"), None);
+
+    // The archive: one mail the owner once sent to their friend.
+    let mbox = a_dir.path().join("old.mbox");
+    std::fs::write(
+        &mbox,
+        "From owner@old.example Thu Nov  5 10:00:00 2020\nFrom: owner@old.example\nTo: friend@home.example\nSubject: Hello\n\
+         Message-ID: <old1@test.nicemailer>\nDate: Thu, 05 Nov 2020 10:00:00 +0000\n\nHello.\n",
+    )
+    .unwrap();
+    a.call("import_mbox", json!({"path": mbox.to_str().unwrap(), "account": "old", "address": "owner@old.example"})).unwrap();
+    eventually("the archive's correspondent is accepted", || screening(a_dir.path(), "friend@home.example").as_deref() == Some("inbox"));
+    // Never seen in the mailbox: A keeps it for itself.
+    a.call("set_address_screening", json!({"addr": "bank@later.example", "target": "paperwork"})).unwrap();
+    assert_eq!(outbox(a_dir.path()), 1, "the friend only");
+    sync(&mut a);
+    assert_eq!(outbox(a_dir.path()), 0);
+
+    let (_b, mut b) = core(b_dir.path(), FULL, &user, "bob", &[]);
+    settled(&mut b, 0);
+    assert_eq!(screening(b_dir.path(), "friend@home.example").as_deref(), Some("inbox"));
+    assert_eq!(screening(b_dir.path(), "bank@later.example"), None);
+
+    // The bank writes for the first time, and its decision leaves then.
+    phone.deliver("Bank <bank@later.example>", "l1");
+    sync(&mut a);
+    sync(&mut a);
+    assert_eq!(outbox(a_dir.path()), 0);
+    sync(&mut b);
+    assert_eq!(screening(b_dir.path(), "bank@later.example").as_deref(), Some("paperwork"));
+    for c in [&mut a, &mut b] {
+        let v = c.call("config_sync_verify", json!({"account": "dovecot"})).unwrap();
+        assert_eq!(v["differences"], json!([]), "{v:#}");
+    }
+    // Nothing sent back by B.
+    assert!(!phone.subjects().iter().any(|s| s.ends_with("_update_bob")), "{:?}", phone.subjects());
+}
+
 #[test]
 #[ignore = "needs the test servers: make imap-up, then make imap-test"]
 fn sharing_is_turned_on_then_off_from_the_account_settings() {

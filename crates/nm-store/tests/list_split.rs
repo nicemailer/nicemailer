@@ -296,6 +296,19 @@ fn the_conversations_stored_before_version_31_are_split_by_the_catch_up() {
             .unwrap();
         c.execute("UPDATE message SET thread_id = ?1", [list_thread]).unwrap();
         c.execute("DELETE FROM thread WHERE id <> ?1", [list_thread]).unwrap();
+        // Version 32 first: its triggers name a table about to go, and would
+        // stop the `ALTER TABLE`.
+        let triggers: Vec<String> = c
+            .prepare("SELECT 'DROP TRIGGER ' || name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'config_sync_%'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for drop in triggers {
+            c.execute_batch(&drop).unwrap();
+        }
+        c.execute_batch("DROP TABLE config_sync_seen").unwrap();
         c.execute_batch("DROP INDEX idx_message_list_pending; ALTER TABLE message DROP COLUMN list_addr; PRAGMA user_version = 30")
             .unwrap();
     }

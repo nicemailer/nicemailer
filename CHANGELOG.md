@@ -14,6 +14,12 @@ How to write it:
 
 ## Unreleased
 
+### Fixed
+
+- **Several Macs:** The people you wrote to are now accepted on all your Macs, even when the mail you sent them is in an archive or a mailbox only one Mac has. Update every Mac to benefit from it.
+- **Several Macs:** A decision taken on an address before it first wrote to a shared mailbox now reaches the other Macs, with its first mail.
+- **Several Macs:** Choosing Inbox for someone NiceMailer accepted by itself now counts as your own decision, shared with your other Macs.
+
 ## 0.4.2 — 2026-12-13
 
 Themes now support reusable Light and Dark color palettes with instant live preview from `v` `p`, accounts can be distinguished by color in the list and picker, and folder icons can be enabled per theme. Nothing to do: existing themes and accounts keep working as before.

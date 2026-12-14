@@ -222,7 +222,10 @@ fn current_target_and_date(conn: &Connection, kind: RuleKind, id: i64) -> Result
 }
 
 /// Records `target` on an address or domain row, with its audit row, unless
-/// it is already the decision. `trigger`: the message whose move took the
+/// it is already the user's decision. An automatic acceptance (date 0) the
+/// user confirms by choosing Inbox becomes theirs: same value, a real date,
+/// so that it is shared with the other Macs and wins there as a decision
+/// (`synchronisation-configuration.md`, section 5, "Décisions automatiques"). `trigger`: the message whose move took the
 /// decision (`tracabilite.md`: "le message qui a déclenché la décision").
 /// Removing a decision keeps a tombstone (NULL target, with a date), so the
 /// import never gives the address a decision the user removed. `undo_of`:
@@ -256,7 +259,9 @@ fn record_decision_with_date(
     let Some((before, before_date)) = current_target_and_date(conn, kind, id)? else {
         return Ok(None);
     };
-    if before == target {
+    // Undoing never confirms: it passes a `restore_date` or an `undo_of`.
+    let confirms = before_date == Some(0) && restore_date.is_none() && undo_of.is_none();
+    if before == target && !confirms {
         return Ok(before);
     }
     // The date of a decision orders it against the same decision taken on
@@ -520,7 +525,9 @@ impl Store {
         }
         refresh_all(&tx, &threads, &mut out.changes)?;
         out.decision = Some(DecisionChange { kind: RuleKind::Address, name: addr, before, after: target });
-        out.undo = undo_token(&tx, mark)?;
+        // A confirmation that filed nothing leaves nothing to take back: the
+        // address was accepted before, and stays accepted.
+        out.undo = if before == target && out.filed == 0 { None } else { undo_token(&tx, mark)? };
         tx.commit()?;
         Ok(out)
     }

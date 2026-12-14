@@ -35,12 +35,15 @@ The folder `nicemailer-sync` on the server says that other Macs share the settin
 | Shared | Scope |
 | --- | --- |
 | Screening decisions of addresses and domains, the authentication policy, a forced person / robot | All accounts of the Mac. An address is published in a mailbox only if it wrote to it or received mail from it there |
+| People accepted automatically, because the user wrote to them | All accounts of the Mac, published like a decision |
 | Folder roles | The mailbox |
 | Tags (name, color) | The mailbox |
 | Contact groups and their members | All accounts. A group is published in a mailbox only if one of its members was seen there |
 | Private titles of conversations ([thread-titles.md](thread-titles.md)) | The mailbox: anyone who uses it sees them |
 
-Automatic decisions of the core (a correspondent accepted at the import, or because the user wrote to them) are never published: each Mac takes them by itself, and any decision of a user wins over them.
+**People accepted automatically.** The core accepts the people the user wrote to (a correspondent at the import, or a mail just sent). The other Macs cannot always do the same: the mail sent may be in an archive imported on one Mac only (`import-mbox`), or in another mailbox. So the acceptance is shared, as a fact (the attribute `correspondent` of the address) and not as a decision: a Mac that receives it accepts an address that has no decision, and changes nothing else. Any decision of a user wins over it, whatever the dates, and so does a decision taken away. Choosing Inbox for such an address makes it the user's own decision, shared as one. An older NiceMailer ignores these entries and keeps them in the stock.
+
+On a mailbox shared with others, this tells them that the user wrote to an address the mailbox knows already, maybe from elsewhere.
 
 A decision received from another Mac files no mail: the Mac that took it already moved the mail on the server, and the synchronization brings those moves.
 
@@ -140,11 +143,11 @@ Not tried yet on a real Gmail account: the test servers are Dovecot ones (see "T
 ## Limits
 
 - **Only the mailboxes this Mac has.** A decision taken on a mailbox reaches the Macs that have that mailbox and share its settings. A Mac that has only another mailbox of the same person does not get it: a decision received is not passed on to the other mailboxes of the Mac.
-- **An address is published only where it was seen.** A decision on an address goes to a mailbox only if the address wrote to it or received mail from it there, so that colleagues sharing the work mailbox do not learn the private correspondents of each other. A decision taken before the address was seen in the mailbox leaves with its next change.
+- **An address is published only where it was seen.** A decision on an address goes to a mailbox only if the address wrote to it or received mail from it there, so that colleagues sharing the work mailbox do not learn the private correspondents of each other. What was decided before (a decision, an acceptance, the rule of its domain, its groups) leaves with the first mail of the address in the mailbox (`config_sync_seen` remembers which were seen). That first mail may reach another Mac before the decision does, and go to its Quarantine; the next ones are sorted right.
 - **Nothing is filed by a decision received.** The Mac that took the decision moved the mail; the other Macs see the moves through the mail sync. A mail that arrived in the Quarantine of a Mac before the decision reached it stays there.
 - **Names are declared, not proven.** Anyone who can write in the mailbox can sign with any name (see "Authors").
 - **The clocks.** A Mac whose clock is ahead by more than 5 minutes sends nothing until it is set (`clock_ahead`); one that is behind dates its changes too early: a change another Mac made a little before, and that this one had not received yet, may win over it. Each Mac still dates a change after everything it has seen, so it never loses against what it showed the user.
-- **Turning it on again** sends the user's past choices in a first stock, checking each address attribute's last origin in `audit_log` (and falling back to the address row's `modified_by` only if the audit log was purged past `audit.retention_days`).
+- **Turning it on again** sends the user's past choices in a first stock, with the automatic acceptances, checking each address attribute's last origin in `audit_log` (and falling back to the address row's `modified_by` only if the audit log was purged past `audit.retention_days`).
 - **Undoing an author** gives back the values their changes replaced on this Mac, which may differ from what they replaced on their own.
 
 ## Diagnosing
@@ -159,8 +162,8 @@ Every received change is in the History with its author (`f` then `o`).
 ## Tests
 
 - `crates/nm-sync`: the format, the merge (property tests: any order, any repetition, the same result) and the checks.
-- `crates/nm-store/tests/config_sync.rs`: the outbox filled by the triggers, the privacy filter, the application of received entries, the entries waiting for their conversation, folder or group, the authors, the comparison with the server and the history of one author.
+- `crates/nm-store/tests/config_sync.rs`: the outbox filled by the triggers, the privacy filter, the first mail of an address, the automatic acceptances, the application of received entries, the entries waiting for their conversation, folder or group, the authors, the comparison with the server and the history of one author.
 - `apps/NiceMailer/Tests/NiceMailerTests/ConfigSyncTests.swift`: the words, the page of an account, the choice when adding one, the alert and the History by author; `apps/NiceMailer/UITests/config-sync.uiscript` plays them with real clicks.
-- `crates/nm-daemon/tests/config_sync_rpc.rs`, against the test Dovecot (`make imap-up`, `make imap-test`): two or three real cores on one mailbox. A new Mac added to a shared mailbox gets its roles and decisions before its correspondents and its first screening, needs an author, and sends nothing of its own; sharing turned on from the account settings writes a stock first, and turned off sends nothing more. An author is announced, refused, reverted and accepted again, and `verify` explains each difference; the methods refuse an account that does not share. A decision, a title and a tombstone travel both ways; updates are compacted and a Mac that arrives later finds everything; the outbox leaves when the core stops; a clock ahead keeps its changes; a folder deleted elsewhere stops the sync for good; foreign, unreadable and newer messages are kept; two stocks are read together then replaced by one; a new UIDVALIDITY reads the folder again.
+- `crates/nm-daemon/tests/config_sync_rpc.rs`, against the test Dovecot (`make imap-up`, `make imap-test`): two or three real cores on one mailbox. A new Mac added to a shared mailbox gets its roles and decisions before its correspondents and its first screening, needs an author, and sends nothing of its own; sharing turned on from the account settings writes a stock first, and turned off sends nothing more. An author is announced, refused, reverted and accepted again, and `verify` explains each difference; the methods refuse an account that does not share. Someone accepted because of an archive only one Mac has, and a decision taken before the first mail of its address, reach the other Mac. A decision, a title and a tombstone travel both ways; updates are compacted and a Mac that arrives later finds everything; the outbox leaves when the core stops; a clock ahead keeps its changes; a folder deleted elsewhere stops the sync for good; foreign, unreadable and newer messages are kept; two stocks are read together then replaced by one; a new UIDVALIDITY reads the folder again.
 
 Not covered by the test servers: a server without UIDPLUS (both test servers have it; the core then finds its message by its subject and expunges the whole folder, where only NiceMailer deletes) and Gmail's trash.
