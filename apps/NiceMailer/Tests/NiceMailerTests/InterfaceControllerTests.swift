@@ -2170,6 +2170,43 @@ struct InterfaceControllerTests {
         }
     }
 
+    /// `i` on a mail the user sent: never "not authenticated". Its files
+    /// show by themselves from then on; its remote images do not.
+    @Test func iOnAMailOfTheUserDoesNotCallThemUnauthenticated() async {
+        func sent(remote: Bool) {
+            var format: Any = NSNull()
+            core.handler = { method, params in
+                if method == "set_body_format" { format = params["format"] ?? NSNull() }
+                guard method == "get_thread", params["thread_id"] as? Int == 4 else { return Fixture.answer(method, params) }
+                var thread = Fixture.threadView(4)
+                var only = (thread["messages"] as! [[String: Any]])[0]
+                only["folder_role"] = "waiting"
+                only["auth_result"] = "unknown"
+                only["body_html"] = remote ? "<p>x</p>" : NSNull()
+                only["has_remote_content"] = remote
+                only["from_body_format"] = format
+                only["sent_by_me"] = true
+                only["attachments"] = Fixture.attachments
+                thread["messages"] = [only]
+                return thread
+            }
+        }
+        sent(remote: false)
+        await openFour()
+        let addr = model.latestReceived?.fromAddr ?? ""
+        press("i")
+        #expect(await eventually { model.flash == L("%@ shown as %@", addr, "images") })
+        #expect(model.bodyFormat == "images" && model.remoteImagesOnce == nil)
+        press("i")
+        #expect(await eventually { model.bodyFormat == "text" })
+
+        sent(remote: true)
+        await model.reloadOpenThread()
+        press("i")
+        #expect(await eventually { model.flash == L("Images loaded for this conversation only") })
+        #expect(model.bodyFormat == "images" && model.remoteImagesOnce == 4)
+    }
+
     @Test func smallImagesAndOtherFilesOfferNoImagesMode() async {
         attachedFiles(files: [["id": 61, "filename": "notes.txt", "mime_type": "text/plain", "size": 120],
                               ["id": 62, "filename": "logo.png", "mime_type": "image/png", "size": 2_000, "small": true]])

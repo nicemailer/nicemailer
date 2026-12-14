@@ -15,6 +15,8 @@ expect body_format = text
 key i
 expect body_format = images
 expect html_previews_drawn = 1
+# Remembered, and not said to be unauthenticated: a sent mail never is.
+expect flash ~ shown as images
 # Filed: nothing else in the conversation, so the sent mail itself moves.
 key m
 expect overlay ~ move

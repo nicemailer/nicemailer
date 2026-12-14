@@ -411,6 +411,16 @@ extension AppModel {
         openThread?.messages.contains { RemoteImages.offered($0) || AttachmentPreviews.offered($0) } ?? false
     }
 
+    /// Whether the open thread has images or files that only show when the
+    /// user asks for them: those that never show by themselves
+    /// (`RemoteImages.automatic`, `AttachmentPreviews.automatic`).
+    private var imagesNeedAsking: Bool {
+        openThread?.messages.contains {
+            (RemoteImages.offered($0) && !RemoteImages.automatic($0))
+                || (AttachmentPreviews.offered($0) && !AttachmentPreviews.automatic($0))
+        } ?? false
+    }
+
     /// Tracking pixels removed from the mails of the open thread.
     var trackingPixels: Int {
         openThread?.messages.reduce(0) { $0 + $1.trackingPixels } ?? 0
@@ -456,6 +466,13 @@ extension AppModel {
     /// next mails of the sender show their images by themselves only if
     /// they are authenticated (`RemoteImages.remembered`).
     ///
+    /// A mail the user sent is never authenticated (only a receiving server
+    /// checks a mail), but its files show by themselves
+    /// (`AttachmentPreviews.automatic`): nothing is limited to this
+    /// conversation, unless it holds something else to show
+    /// (`imagesNeedAsking`), such as remote images. Said then without
+    /// calling the user an unauthenticated sender.
+    ///
     /// Returns whether the choice was accepted (it is then applied once the
     /// core has it): false when the mail has no HTML for "html", or nothing
     /// for "images", or is in a folder where images are never shown.
@@ -479,15 +496,20 @@ extension AppModel {
             let current = bodyFormat
             if current != "images" { formatBeforeImages = (thread.id, current) }
         }
-        let once = format == "images" && m.authResult != "pass"
+        let mine = m.sentByMe == true
+        let once = format == "images" && (mine ? imagesNeedAsking : m.authResult != "pass")
         Task {
             do {
                 let _: CommandResult = try await client.call("set_body_format", ["addr": addr, "format": format])
                 remoteImagesOnce = once ? thread.id : nil
                 await reloadOpenThread()
-                flash = once
-                    ? L("Images loaded for this conversation only: %@ is not authenticated", addr)
-                    : L("%@ shown as %@", addr, format)
+                if !once {
+                    flash = L("%@ shown as %@", addr, format)
+                } else if mine {
+                    flash = L("Images loaded for this conversation only")
+                } else {
+                    flash = L("Images loaded for this conversation only: %@ is not authenticated", addr)
+                }
             } catch { report(error) }
         }
         return true
