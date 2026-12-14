@@ -715,7 +715,12 @@ final class InterfaceController {
                 s.current = id
             }
         case "reveal":
-            if parts.count == 2 { s.revealed.insert("\(parts[0]):\(parts[1])") }
+            if parts.count == 2 {
+                s.revealed.insert("\(parts[0]):\(parts[1])")
+                // The HTML page is loaded again, from its top: back to the
+                // message clicked, once it is there.
+                if parts[1] == "html" { pendingMessageScroll = Int(parts[0]) }
+            }
         case "attachment":
             // A tile: saved to Downloads, and opened with ⌘ (the click's own
             // modifiers, read from the event being handled; no app, hence

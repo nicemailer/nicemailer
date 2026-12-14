@@ -116,6 +116,32 @@ struct MailFrameTests {
         #expect(result == "Super bravo ! Merci|Super bravo ! Merci On July 23, P wrote: Coucou Signature de P Le jeu. 23 juil., P a écrit : Plus ancien")
     }
 
+    /// The core's judgement of the quotes (`quoted.rs`): what it keeps is
+    /// shown with all it holds, in the marks of each mail app; a quote the
+    /// conversation lacks is hidden under a "···" line, gone with `T`.
+    @Test func keptQuotesShowAndMissingOnesAreSaid() async throws {
+        let mails = [
+            "<div>A</div><blockquote type=\"cite\" data-nm-keep>B<div class=\"moz-cite-prefix\">C</div><blockquote data-nm-keep type=\"cite\">D</blockquote><div class=\"gmail_signature\">E</div></blockquote><div class=\"gmail_signature\">no</div>",
+            "<div>A</div><div data-nm-keep class=\"gmail_quote\"><div class=\"gmail_attr\">B</div>C</div>",
+            "<div>A</div><div class=\"moz-cite-prefix\">B</div><blockquote data-nm-keep type=\"cite\">C</blockquote>",
+            "<div>A</div><div data-nm-keep id=\"nm-appendonsend\"></div><hr><div data-nm-keep id=\"nm-divRplyFwdMsg\">B</div><div>C</div>",
+            "<div>A</div><a data-nm-gap href=\"nm://reveal/1/html\"></a><blockquote type=\"cite\">no</blockquote>",
+            "<div>A</div><a data-nm-gap href=\"nm://reveal/1/html\"></a><hr><div id=\"nm-divRplyFwdMsg\">no</div><div>no</div>",
+        ]
+        let page = "<html><body>" + (mails.map { MailFrame.wrap($0, base: MailFrame.baseStyle(hiding: MailFrame.quoteHiding)) }
+            + [MailFrame.wrap(mails[4], base: MailFrame.baseStyle(hiding: ""))]).joined() + "</body></html>"
+        let view = try await load(page)
+        let text = "[...document.querySelectorAll('.nm-msg')].map(h => h.shadowRoot.querySelector('.nm-body').innerText.replace(/\\s+/g, '')).join('|')"
+        #expect(try await view.evaluateJavaScript(text) as? String == "ABCDE|ABC|ABC|ABC|A|A|Ano")
+        // The line: its words, and whether it takes room.
+        let gaps = "[...document.querySelectorAll('.nm-msg')].map(h => h.shadowRoot.querySelector('[data-nm-gap]')).filter(a => a).map(a => (a.getBoundingClientRect().height > 0) + getComputedStyle(a, '::before').content.slice(1, 4)).join('|')"
+        #expect(try await view.evaluateJavaScript(gaps) as? String == "true···|true···|falseone")
+    }
+
+    @Test func cssStringsAreEscaped() {
+        #expect(MailFrame.cssString("a \"b\" \\ </style>\nc") == "\"a \\\"b\\\" \\\\ \\3C /style> c\"")
+    }
+
     /// A mail written for a page of its own sets `body { height: 100% }`
     /// (Mailchimp templates, rewritten `.nm-body` by the core). The reader's
     /// page has no doctype: in quirks mode a percentage height whose parent

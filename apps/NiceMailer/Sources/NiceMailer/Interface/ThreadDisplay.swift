@@ -25,6 +25,11 @@ enum ThreadDisplay {
         /// The message `ctrl-k` / `ctrl-j` start from (`step`); nil: the
         /// last unfolded one.
         var current: Int? = nil
+
+        /// The key of `revealed` for a whole message in the HTML view,
+        /// whose hidden parts are not numbered: its "···" line shows all
+        /// of it (`nm://reveal/<id>/html`, written by the core).
+        static func htmlKey(_ message: Int) -> String { "\(message):html" }
     }
 
     /// `ctrl-k` (`delta` -1) / `ctrl-j` (+1): the message before or after
@@ -194,6 +199,12 @@ enum ThreadDisplay {
         }
         if let alias = m.alias { parts.append(AliasLabel.full(alias)) }
         return parts.isEmpty ? nil : parts.joined(separator: "   ")
+    }
+
+    /// Whether the HTML of a message shows with its quotes and signatures:
+    /// `T`, or a click on its "···" line.
+    static func showsWholeHTML(_ message: Int, _ state: State) -> Bool {
+        state.showAll || state.revealed.contains(State.htmlKey(message))
     }
 
     /// One line describing a hidden segment.

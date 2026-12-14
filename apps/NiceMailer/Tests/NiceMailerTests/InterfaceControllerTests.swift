@@ -2656,6 +2656,12 @@ struct InterfaceControllerTests {
         #expect(controller.readerState.folding[10] == false)
         #expect(controller.readerLink(URL(string: "nm://reveal/10/2")!))
         #expect(controller.readerState.revealed.contains("10:2"))
+        // The "···" line of the HTML view shows the whole message, and the
+        // page loaded again goes back to it.
+        #expect(!ThreadDisplay.showsWholeHTML(10, controller.readerState))
+        #expect(controller.readerLink(URL(string: "nm://reveal/10/html")!))
+        #expect(ThreadDisplay.showsWholeHTML(10, controller.readerState) && !ThreadDisplay.showsWholeHTML(11, controller.readerState))
+        #expect(controller.pendingMessageScroll == 10)
         // Other links are left to the text view (opened in the browser).
         #expect(!controller.readerLink(URL(string: "https://example.org")!))
     }

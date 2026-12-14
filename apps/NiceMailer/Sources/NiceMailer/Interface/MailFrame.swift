@@ -127,12 +127,40 @@ enum MailFrame {
     /// `<blockquote>`). That element is hidden, then whatever follows it:
     /// its next siblings (`~ *`), and the next siblings of each element
     /// that holds it (`:has(…) ~ *`), up to the end of the message.
-    static let quoteHiding = """
-        blockquote.gmail_quote, .gmail_quote:has(> .gmail_attr), .gmail_signature,
-        [data-nm-tail], [data-nm-tail] ~ *, :has([data-nm-tail]) ~ *,
-        .moz-cite-prefix, .moz-signature, blockquote[type=cite],
-        #nm-divRplyFwdMsg, #nm-divRplyFwdMsg ~ *, hr:has(+ #nm-divRplyFwdMsg), #nm-appendonsend ~ * { display: none; }
+    ///
+    /// Mail apps put the same marks on what a sender passes on (a forwarded
+    /// mail or newsletter). The core tells the two apart from the rest of
+    /// the conversation (`quoted.rs`) and leaves two marks:
+    ///
+    /// - `data-nm-keep`: this block is content, the rules leave it alone,
+    ///   with the signatures and attributions it holds (`:not(… *)`);
+    /// - `<a data-nm-gap>`, an empty link before a quote that is hidden
+    ///   though the conversation does not hold it: drawn as a "···" line,
+    ///   a click shows the whole message (`nm://reveal/<id>/html`).
+    ///
+    /// The blocks named here are those `quoted.rs` looks for (`blocks`):
+    /// keep the two in step.
+    static var quoteHiding: String {
         """
+        blockquote.gmail_quote:not([data-nm-keep]), .gmail_quote:has(> .gmail_attr):not([data-nm-keep]),
+        .gmail_signature:not([data-nm-keep] *), .moz-signature:not([data-nm-keep] *),
+        [data-nm-tail], [data-nm-tail] ~ *, :has([data-nm-tail]) ~ *,
+        .moz-cite-prefix:not([data-nm-keep] *, :has(+ [data-nm-keep])), blockquote[type=cite]:not([data-nm-keep]),
+        #nm-divRplyFwdMsg:not([data-nm-keep]), #nm-divRplyFwdMsg:not([data-nm-keep]) ~ *,
+        hr:has(+ #nm-divRplyFwdMsg:not([data-nm-keep])), #nm-appendonsend:not([data-nm-keep]) ~ * { display: none; }
+        a[data-nm-gap] { display: block !important; margin: 8px 0 !important; color: #888 !important; font-size: 12px !important; text-decoration: none !important; cursor: pointer; }
+        a[data-nm-gap]::before { content: \(cssString(L("··· quoted text, not in this conversation"))); }
+        """
+    }
+
+    /// A text as a CSS string. The words come from the translations, not
+    /// from a mail; escaped all the same, so that none can break the sheet
+    /// nor close the `<style>` element around it.
+    static func cssString(_ text: String) -> String {
+        let escaped = text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "<", with: "\\3C ").replacingOccurrences(of: "\n", with: " ")
+        return "\"\(escaped)\""
+    }
 
     /// The styles of the reader inside each frame, before the mail's own
     /// (so that the mail's win where both apply).

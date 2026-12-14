@@ -20,6 +20,7 @@ How to write it:
 
 ### Fixed
 
+- **Reading:** Forwarded mails and newsletters are no longer hidden as if they were quotes. A quote is hidden when the conversation already holds it; when it answers a mail you don't have, a "···" line says so, and a click shows it.
 - **Reading:** The text of a message with a long web address or a wide signature stays under its subject instead of starting far to the left.
 - **Reading:** Mails that claim a dark mode but stay white are now adapted to the dark theme like the others.
 

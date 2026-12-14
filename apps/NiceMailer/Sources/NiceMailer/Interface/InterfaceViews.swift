@@ -2946,10 +2946,12 @@ struct ReaderColumn: View {
             s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
                 .replacingOccurrences(of: ">", with: "&gt;")
         }
-        // Markers kept by the core's sanitizer (`MailFrame.quoteHiding`).
-        let hideQuotes = state.showAll ? "" : MailFrame.quoteHiding
-        // The reader's styles inside each message's frame.
-        let frameStyle = MailFrame.baseStyle(hiding: hideQuotes)
+        // The reader's styles inside each message's frame: with the rules
+        // that hide the quotes (the markers of the core,
+        // `MailFrame.quoteHiding`), and without, for a message whose "···"
+        // line was clicked, or all of them (`T`).
+        let hidingStyle = MailFrame.baseStyle(hiding: MailFrame.quoteHiding)
+        let fullStyle = MailFrame.baseStyle(hiding: "")
         // Mails made for a white page, in the dark theme: Dark Reader adapts
         // their colours (`DarkMode`), or, without it, a white sheet.
         let darkMode = DarkMode.available && DarkMode.needed(thread.messages.compactMap(\.bodyHtml))
@@ -3075,7 +3077,8 @@ struct ReaderColumn: View {
                 let loading = RemoteImages.loads(m, mode: mode, unfolded: unfolded, once: once)
                 if loading { images.formUnion(RemoteImages.sources(in: body)) }
                 inline.formUnion(InlineImages.ids(in: body))
-                html += MailFrame.wrap(RemoteImages.body(body, loading: loading), base: frameStyle, sheet: sheet)
+                html += MailFrame.wrap(RemoteImages.body(body, loading: loading),
+                                       base: ThreadDisplay.showsWholeHTML(m.id, state) ? fullStyle : hidingStyle, sheet: sheet)
             } else {
                 // Nothing written, nothing quoted: said so, as in the text
                 // reader (`MessageView.noText`, decided by the core).
@@ -3739,6 +3742,11 @@ private struct HTMLReader: NSViewRepresentable {
                 tableWidth: (t => t ? t.offsetWidth : '')(first('table[width]')),
                 csp: !!document.querySelector('meta[http-equiv="Content-Security-Policy"]'),
                 frames: frames.length,
+                // The "···" lines drawn for the quotes the conversation
+                // does not hold (`MailFrame.quoteHiding`), in points of the
+                // web view once zoomed, for `click html-gap:0`.
+                gaps: all('a[data-nm-gap]').map(e => e.getBoundingClientRect()).filter(r => r.height > 0)
+                    .map(r => [r.left, r.top, r.width, r.height].join(',')).join(';'),
                 // The column of the page: from the left edge of the view to
                 // the text, and from the text to the right edge, scroll bar
                 // left out (reader_alignment).
@@ -3800,6 +3808,7 @@ private struct HTMLReader: NSViewRepresentable {
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
                 MainActor.assumeIsolated {
                     UIScript.html = obj.mapValues { "\($0)" }
+                    UIScript.recordHTMLGaps(in: webView)
                 }
             }
         }

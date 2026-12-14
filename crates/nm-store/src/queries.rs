@@ -14,6 +14,7 @@ use nm_core::{FolderRole, KW_WAS_TODO, KW_WAS_WAITING, SenderKind};
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, Row, params};
 
+use crate::clean::SegmentKind;
 use crate::{Result, Store, StoreError};
 
 /// A row of a list query: (thread id, subject, last received, last
@@ -1680,6 +1681,9 @@ fn present_thread(
     // with: its recipients are always shown (`ui.md`, "En-têtes allégés").
     let single = messages.len() == 1;
     let mut previous: Option<Vec<String>> = None;
+    // What the messages before the current one say, to tell a quote from
+    // what a sender passes on (`quoted.rs`).
+    let mut conversation = crate::quoted::Conversation::default();
     for (i, (m, mut c)) in messages.iter_mut().zip(cleaned).enumerate() {
         // The identity block that ends a person's text, last of the rules
         // of signatures (`ui.md`, "Bloc d'identité en fin de texte"). Never
@@ -1690,6 +1694,18 @@ fn present_thread(
             let sender =
                 crate::clean::Identity { name, addr: m.from_addr.as_deref(), html: m.body_html.as_deref() };
             guarded("identity block", m.id, || crate::clean::fold_identity_block(&mut c, &sender));
+        }
+        let id = m.id;
+        let whole = crate::quoted::comparable(m.body_text.as_deref().unwrap_or(""));
+        let kind = crate::quoted::Subject::of(&m.subject);
+        guarded("quoted history", id, || judge_text_quotes(&mut c, &whole, kind, &conversation));
+        // What this message brings: its history is left out, or a mail
+        // missing from the conversation would be known from its first quote.
+        // The latest message has none after it to look anything up.
+        if i < last {
+            let brought: Vec<&str> =
+                c.segments.iter().filter(|s| s.segment.kind != SegmentKind::QuoteTail).map(|s| s.segment.text.as_str()).collect();
+            conversation.push(whole.clone(), crate::quoted::comparable(&brought.join("\n")));
         }
         if m.body_text.is_some() {
             m.segments = c
@@ -1707,8 +1723,8 @@ fn present_thread(
             m.no_text = c.no_text;
             // On failure, the HTML is shown unmarked: its tail stays
             // visible, as before the marker existed.
-            let id = m.id;
             guarded("HTML tail", id, || mark_html_tail(m));
+            guarded("HTML quotes", id, || mark_html_quotes(m, &whole, kind, &conversation));
         }
         // Gmail's rule: the latest message and the unread ones are open; a
         // message that only quotes stays folded unless it is the latest.
@@ -1772,6 +1788,46 @@ fn unfolded(text: &str) -> crate::clean::CleanMessage {
         }],
         only_quotes: false,
         no_text: text.trim().is_empty(),
+    }
+}
+
+/// Judges the hidden histories of a message's text by the conversation
+/// (`quoted.rs`): one that is content (a mail passed on, found nowhere
+/// else, that no "… wrote:" introduces) is shown, as a `forward`.
+fn judge_text_quotes(
+    c: &mut crate::clean::CleanMessage,
+    own: &str,
+    subject: crate::quoted::Subject,
+    conversation: &crate::quoted::Conversation,
+) {
+    use crate::quoted::{Verdict, comparable, introduction, judge};
+    for s in c.segments.iter_mut().filter(|s| s.hidden && s.segment.kind == SegmentKind::QuoteTail) {
+        let (intro, content) = introduction("", &s.segment.text);
+        let content = comparable(&content);
+        s.in_thread = s.in_thread || conversation.holds(&content, own);
+        if !content.is_empty() && judge(s.in_thread, intro, subject) == Verdict::Content {
+            s.hidden = false;
+            s.segment.kind = SegmentKind::Forward;
+            (c.only_quotes, c.no_text) = (false, false);
+        }
+    }
+}
+
+/// The same judgement on the quoted blocks of the HTML, which the app
+/// hides by the marks of mail apps (`quoted::mark_blocks`).
+fn mark_html_quotes(m: &mut MessageView, own: &str, subject: crate::quoted::Subject, conversation: &crate::quoted::Conversation) {
+    let Some(html) = m.body_html.as_deref() else { return };
+    let visible: Vec<&str> =
+        m.segments.iter().filter(|s| !s.hidden && s.kind == "text").map(|s| s.text.as_str()).collect();
+    let message = crate::quoted::Message {
+        id: m.id,
+        own,
+        subject,
+        visible: &visible,
+        tail_missing: m.segments.iter().any(|s| s.hidden && s.kind == "quote_tail" && !s.in_thread),
+    };
+    if let Some(marked) = crate::quoted::mark_blocks(html, &message, conversation) {
+        m.body_html = Some(marked);
     }
 }
 

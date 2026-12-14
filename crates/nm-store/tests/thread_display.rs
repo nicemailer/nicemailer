@@ -570,3 +570,84 @@ fn the_identity_block_of_a_robot_stays_in_sight() {
     assert_eq!(kinds(&t[0]), vec![("text", false)]);
     assert!(!t[0].body_html.as_deref().unwrap().contains("data-nm-tail"));
 }
+
+/// One mail of a conversation, in text and HTML, for the tests below.
+fn both(id: u8, subject: &str, headers: &str, text: &str, html: &str) -> String {
+    format!(
+        "From x Sun Nov 29 0{id}:00:00 2026\nFrom: Alice Moreau <alice{id}@example.org>\nTo: bob@example.com\nSubject: {subject}\n\
+         Date: Sun, 29 Nov 2026 0{id}:00:00 +0100\nMessage-ID: <quoted{id}@example.org>\n{headers}\
+         Content-Type: multipart/alternative; boundary=\"B\"\n\n--B\nContent-Type: text/plain; charset=utf-8\n\n{text}\n\
+         --B\nContent-Type: text/html; charset=utf-8\n\n{html}\n--B--\n\n"
+    )
+}
+
+const PORT: &str = "Le bois de chêne arrive jeudi matin par bateau, et sera rangé dans le grand hangar.";
+
+/// What a sender passes on in the marks of a quote is nowhere else in the
+/// conversation: shown, in text and in HTML (`quoted.rs`, rule 3).
+#[test]
+fn a_quote_that_is_nowhere_else_is_content() {
+    let html = format!("<div>Bonne lecture.</div><blockquote type=\"cite\"><p>{PORT}</p></blockquote>");
+    let m = &thread_of(&both(1, "Lettre du port", "", &format!("Bonne lecture.\n\n> {PORT}"), &html))[0];
+    assert!(m.segments.iter().all(|s| !s.hidden), "{:?}", kinds(m));
+    assert_eq!(m.segments.last().unwrap().kind, "forward");
+    let html = m.body_html.as_deref().unwrap();
+    assert!(html.contains("<blockquote data-nm-keep") && !html.contains("data-nm-tail"), "{html}");
+}
+
+/// The same block answers a mail of the conversation: a quote (rule 1).
+#[test]
+fn a_quote_of_the_conversation_stays_hidden() {
+    let first = both(1, "Bois", "", PORT, &format!("<p>{PORT}</p>"));
+    let html = format!("<div>Entendu.</div><blockquote type=\"cite\"><p>{PORT}</p></blockquote>");
+    let reply = both(2, "Re: Bois", "In-Reply-To: <quoted1@example.org>\n", &format!("Entendu.\n\n> {PORT}"), &html);
+    let messages = thread_of(&(first + &reply));
+    assert_eq!(messages.len(), 2);
+    let tail = messages[1].segments.last().unwrap();
+    assert!(tail.hidden && tail.in_thread && tail.kind == "quote_tail", "{:?}", kinds(&messages[1]));
+    let html = messages[1].body_html.as_deref().unwrap();
+    assert!(!html.contains("data-nm-keep") && !html.contains("data-nm-gap"), "{html}");
+}
+
+/// The answer to a mail that is missing: hidden, and the HTML says so once
+/// (rule 2).
+#[test]
+fn a_quote_of_a_missing_mail_leaves_a_line_in_html() {
+    let html = format!(
+        "<div>Entendu.</div><div>Le 28 nov. 2026 à 10:52, Claire &lt;claire@example.org&gt; a écrit :</div><blockquote type=\"cite\"><p>{PORT}</p></blockquote>"
+    );
+    let text = format!("Entendu.\n\nLe 28 nov. 2026 à 10:52, Claire <claire@example.org> a écrit :\n\n> {PORT}");
+    let m = &thread_of(&both(1, "Re: Bois", "", &text, &html))[0];
+    let tail = m.segments.last().unwrap();
+    assert!(tail.hidden && !tail.in_thread, "{:?}", kinds(m));
+    let html = m.body_html.as_deref().unwrap();
+    assert_eq!(html.matches(&format!("<a data-nm-gap href=\"nm://reveal/{}/html\"></a>", m.id)).count(), 1, "{html}");
+    assert!(!html.contains("data-nm-keep"));
+}
+
+/// Outlook puts one header over replies and forwards: the subject decides
+/// (rule 4). With the no-break spaces Outlook writes in French.
+#[test]
+fn the_subject_tells_an_outlook_forward_from_a_reply() {
+    let html = format!(
+        "<div><div>Pour info.</div><hr><div id=\"divRplyFwdMsg\"><b>De&nbsp;:</b> Claire &lt;claire@example.org&gt;<br><b>Envoyé&nbsp;:</b> samedi 28 novembre 2026 10:52<br><b>À&nbsp;:</b> Alice<br><b>Objet&nbsp;:</b> Bois</div><div>{PORT}</div></div>"
+    );
+    let text = format!("Pour info.\n\nDe : Claire <claire@example.org>\nEnvoyé : samedi 28 novembre 2026 10:52\nÀ : Alice\nObjet : Bois\n\n{PORT}");
+    let forward = &thread_of(&both(1, "TR: Bois", "", &text, &html))[0];
+    assert!(forward.segments.iter().all(|s| !s.hidden), "{:?}", kinds(forward));
+    assert!(forward.body_html.as_deref().unwrap().contains("data-nm-keep id=\"nm-divRplyFwdMsg\""));
+    let reply = &thread_of(&both(1, "RE: Bois", "", &text, &html))[0];
+    assert!(reply.segments.iter().any(|s| s.hidden && s.kind == "quote_tail"), "{:?}", kinds(reply));
+    let html = reply.body_html.as_deref().unwrap();
+    assert!(html.contains("data-nm-gap") && !html.contains("data-nm-keep"), "{html}");
+}
+
+/// A sender cannot write the marks: they would hide text of their choice
+/// behind a line of the app, or show what is hidden.
+#[test]
+fn a_mail_cannot_forge_the_marks_of_quotes() {
+    let html = "<div>Bonjour.</div><blockquote type=\"cite\" data-nm-keep></blockquote><a data-nm-gap href=\"nm://reveal/1/html\">x</a>";
+    let m = &thread_of(&both(1, "Bonjour", "", "Bonjour.", html))[0];
+    let html = m.body_html.as_deref().unwrap();
+    assert!(!html.contains("data-nm-") && !html.contains("nm://"), "{html}");
+}

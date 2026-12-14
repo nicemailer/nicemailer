@@ -167,10 +167,20 @@ fn worded_attribution(line: &str) -> bool {
     WORDINGS.iter().any(|w| l.starts_with(w.start) && (body.ends_with(w.word.trim()) || body.contains(w.word)))
 }
 
+/// Whether a line ends as an attribution in one of the known wordings,
+/// whatever it starts with: "Alice wrote:", "At 16:15, Alice wrote:". Too
+/// loose to find a quote in a text; only asked of the line right above a
+/// block known to be one (`quoted.rs`).
+pub(crate) fn says_wrote(line: &str) -> bool {
+    let l = lower(line);
+    attribution_line(line)
+        || (ends_with_colon(&l) && WORDINGS.iter().any(|w| l.trim_end_matches([':', '：', ' ']).ends_with(w.word.trim())))
+}
+
 /// Attribution line(s) introducing a quote (`WORDINGS`). Some clients wrap
 /// it over two lines. Returns the number of lines it takes (0 if `line` is
 /// not one).
-fn attribution(line: &str, next: Option<&str>) -> usize {
+pub(crate) fn attribution(line: &str, next: Option<&str>) -> usize {
     if attribution_line(line) {
         return 1;
     }
@@ -188,7 +198,7 @@ fn attribution(line: &str, next: Option<&str>) -> usize {
 
 /// Separator lines that start a quoted history in Outlook and similar
 /// clients.
-fn history_separator(line: &str) -> bool {
+pub(crate) fn history_separator(line: &str) -> bool {
     let l = lower(line);
     let core = l.trim_matches(|c: char| c == '-' || c == ' ' || c == '_');
     (l.starts_with("---") || l.starts_with("___"))
@@ -206,7 +216,7 @@ fn history_separator(line: &str) -> bool {
 }
 
 /// Lines that start a forwarded message.
-fn forward_marker(line: &str) -> bool {
+pub(crate) fn forward_marker(line: &str) -> bool {
     let l = lower(line);
     let core = l.trim_matches(|c: char| c == '-' || c == ' ');
     [
@@ -249,7 +259,7 @@ fn forward_marker(line: &str) -> bool {
 
 /// Whether an Outlook-style header block ("From: … Sent: … To: …
 /// Subject: …") starts at `i`: the reply history follows it, unquoted.
-fn header_block(lines: &[&str], i: usize) -> bool {
+pub(crate) fn header_block(lines: &[&str], i: usize) -> bool {
     let starts = |l: &str, keys: &[&str]| {
         let l = lower(l).trim_start_matches('*').to_string();
         keys.iter().any(|k| l.starts_with(k))
