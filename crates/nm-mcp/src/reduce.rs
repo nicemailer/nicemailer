@@ -522,6 +522,7 @@ mod tests {
             alias: None,
             parent_id: None,
             parent_missing: false,
+            sent_by_me: false,
         }
     }
 

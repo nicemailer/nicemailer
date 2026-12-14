@@ -385,8 +385,8 @@ extension AppModel {
     /// A remembered "images" only applies when the images or previews of at
     /// least one message of the thread show by themselves
     /// (`RemoteImages.automatic`, `AttachmentPreviews.automatic`:
-    /// authenticated, in a folder that allows them; the user's own mail in
-    /// Sent); otherwise the thread is shown without them, unless the user
+    /// authenticated, in a folder that allows them; mail the user
+    /// sent); otherwise the thread is shown without them, unless the user
     /// asked for them (`remoteImagesOnce`). Any message, not the latest
     /// received alone: the screenshots of an exchange sit in its first
     /// mails, and a last word without a file ("I'll look tomorrow") took

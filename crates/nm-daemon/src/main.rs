@@ -2320,7 +2320,7 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             // holds: the store shows the recipients of the mails they
             // sent (`present_thread`, `docs/thread-display.md`).
             let own = drafts::declared_addresses(core);
-            let ((subject, messages), labels, missing, custom_subject, related) = with_reader(core, move |s| {
+            let ((subject, mut messages), labels, missing, custom_subject, related, claimed) = with_reader(core, move |s| {
                 Ok((
                     s.get_thread(thread_id, &own)?,
                     s.thread_labels(thread_id, &own)?,
@@ -2328,9 +2328,22 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
                     s.thread_title(thread_id)?,
                     // The same exchange in another account (`related.rs`).
                     s.related_threads(thread_id)?,
+                    s.claimed_by_me(thread_id, &own)?,
                 ))
             })
             .await?;
+            // The mails of the user filed outside Sent (`sent_by_me.rs`):
+            // their header is read from the disk, so after the connection
+            // went back to the pool, and only when there is one in doubt.
+            if !claimed.is_empty() {
+                let reading = core.clone();
+                let mine = tokio::task::spawn_blocking(move || nm_store::sent_by_me::confirmed(&reading.raw, &claimed))
+                    .await
+                    .map_err(|e| RpcError::internal(e))?;
+                for m in messages.iter_mut().filter(|m| mine.contains(&m.id)) {
+                    m.sent_by_me = true;
+                }
+            }
             // Bodies not downloaded yet: the user is waiting for them.
             sync::prioritize(core, missing);
             to_value(ThreadView {

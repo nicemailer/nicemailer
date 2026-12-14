@@ -2408,6 +2408,13 @@ pub struct MessageView {
     /// holds, so the message stays in its branch.
     #[serde(default)]
     pub parent_missing: bool,
+    /// The user sent this mail: it is in Sent, or it carries one of their
+    /// addresses in its From and its header shows no delivery, whatever
+    /// folder it was filed in since (`sent_by_me.rs`). Never true in
+    /// Drafts, Junk, Quarantine or Banned. A From alone is not enough:
+    /// anybody can write it. Only `get_thread` looks outside Sent.
+    #[serde(default)]
+    pub sent_by_me: bool,
 }
 
 /// A link of a message (`MessageView.links`).

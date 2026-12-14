@@ -1,0 +1,35 @@
+# A mail the user sent, with a picture and no answer yet, filed outside Sent
+# (docs/thread-display.md, "Previews of attachments"): its folder no longer
+# says the user sent it, the core does, from its From and its header without
+# any trace of a delivery (fixtures/images-sent.mbox).
+key @
+type fixture
+key ret
+key ;
+key s
+expect folder = Sent
+expect selected_subject = Plan de la salle
+expect images_offered = true
+expect body_format = text
+# `i`: remembered for the user's own address, as nobody else wrote here.
+key i
+expect body_format = images
+expect html_previews_drawn = 1
+# Filed: nothing else in the conversation, so the sent mail itself moves.
+key m
+expect overlay ~ move
+key a
+expect flash ~ Archive
+key ;
+key a
+expect folder = Archive
+expect selected_subject = Plan de la salle
+# Opened again from there: the picture shows by itself.
+expect body_format = images
+expect html_previews_drawn = 1
+expect html_preview_sizes = 140x110
+expect html_text ~ Voici le plan
+snap images-sent
+# Left with `i`: the choice is remembered, as before.
+key i
+expect body_format = text

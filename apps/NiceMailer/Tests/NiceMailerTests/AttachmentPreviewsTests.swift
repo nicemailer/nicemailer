@@ -18,13 +18,13 @@ struct AttachmentPreviewsTests {
     }
 
     func message(_ files: [AttachmentView], role: String = "inbox", auth: String = "pass",
-                 format: String? = "images", html: String? = nil) -> MessageView {
+                 format: String? = "images", html: String? = nil, mine: Bool? = nil) -> MessageView {
         MessageView(
             id: 1, folderId: 1, folderRole: role, subject: "S", fromName: "A", fromAddr: "a@x.org",
             to: [], cc: [], dateSent: nil, dateReceived: 1_700_000_000, bodyText: "x", isSeen: true,
             isFlagged: false, isAnswered: false, hasAttachments: !files.isEmpty, authResult: auth, bodyHtml: html,
             hasRemoteContent: false, fromBodyFormat: format, segments: [], onlyQuotes: false, expanded: true,
-            showRecipients: false, attachments: files)
+            showRecipients: false, attachments: files, sentByMe: mine)
     }
 
     // MARK: Rules
@@ -114,11 +114,16 @@ struct AttachmentPreviewsTests {
             #expect(!AttachmentPreviews.shows(other, mode: "images", unfolded: true, once: false))
             #expect(AttachmentPreviews.shows(other, mode: "images", unfolded: true, once: true))
         }
-        // The user's own mail, in Sent: no authentication result nor choice
-        // needed, but the images mode still is.
-        let sent = message(pdf, role: "sent", auth: "none", format: nil)
-        #expect(AttachmentPreviews.shows(sent, mode: "images", unfolded: true, once: false))
-        #expect(!AttachmentPreviews.shows(sent, mode: "html", unfolded: true, once: false))
+        // The user's own mail, in Sent or filed elsewhere: no authentication
+        // result nor choice needed, but the images mode still is.
+        for role in ["sent", "waiting", "archive"] {
+            let sent = message(pdf, role: role, auth: "unknown", format: nil, mine: true)
+            #expect(AttachmentPreviews.shows(sent, mode: "images", unfolded: true, once: false), "\(role)")
+            #expect(!AttachmentPreviews.shows(sent, mode: "html", unfolded: true, once: false), "\(role)")
+        }
+        // The core does not say it is theirs: a stranger's, as any other.
+        #expect(!AttachmentPreviews.automatic(message(pdf, role: "waiting", auth: "unknown", mine: false)))
+        #expect(!AttachmentPreviews.offered(message(pdf, role: "junk", mine: true)))
         // Never in Junk, even when asked.
         #expect(!AttachmentPreviews.shows(message(pdf, role: "junk"), mode: "images", unfolded: true, once: true))
     }

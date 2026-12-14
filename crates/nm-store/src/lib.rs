@@ -86,6 +86,7 @@ pub mod unsubscribe;
 pub mod upgrade;
 pub mod seed;
 pub mod send_requests;
+pub mod sent_by_me;
 pub mod senders;
 pub mod sender_kind;
 pub mod setup;

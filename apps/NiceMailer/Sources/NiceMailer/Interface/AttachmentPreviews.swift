@@ -155,14 +155,15 @@ enum AttachmentPreviews {
     /// authenticated (`RemoteImages.remembered`, the same rule as remote
     /// images: one mode, one memory).
     ///
-    /// Or the user sent it (folder Sent): the files are their own, and a
-    /// sent mail has no authentication result, which only a receiving
-    /// server writes. Only for attached files, drawn on this Mac: the
+    /// Or the user sent it (`MessageView.sentByMe`: in Sent, or filed
+    /// elsewhere since, such as a mail in Waiting for its answer): the
+    /// files are their own, and a sent mail has no authentication result,
+    /// which only a receiving server writes. Only for attached files, drawn on this Mac: the
     /// remote images of a sent mail, often those of the mail it quotes,
     /// keep the rule above (`RemoteImages.automatic`). This alone never
     /// opens a thread in the images mode (`AppModel.bodyFormat`).
     static func automatic(_ m: MessageView) -> Bool {
-        offered(m) && (m.folderRole == "sent" || RemoteImages.remembered(m))
+        offered(m) && (m.sentByMe == true || RemoteImages.remembered(m))
     }
 
     /// Whether the previews of `m` are shown now: the images mode, the

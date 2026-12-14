@@ -1099,6 +1099,9 @@ impl Store {
                     // Filled below, from the tree of the thread.
                     parent_id: None,
                     parent_missing: false,
+                    // Outside Sent, the raw file decides: the daemon
+                    // fills it (`sent_by_me.rs`).
+                    sent_by_me: role_of(r.get(2)?) == Some(FolderRole::Sent),
                 }))
             })?
             .map(|row| row.map(|(h, sender, person, d, m)| {

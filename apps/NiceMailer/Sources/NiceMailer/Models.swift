@@ -254,6 +254,11 @@ struct MessageView: Decodable, Identifiable, Hashable {
     /// still requires a non-optional field in the JSON, even with a
     /// default, and a test's JSON (or an older core) may leave it out.
     var parentMissing: Bool? = nil
+    /// The user sent this mail, whatever folder it is in now: the core's
+    /// verdict (`sent_by_me.rs`), as neither the folder (a sent mail can be
+    /// filed in Waiting) nor the From (anybody can write it) is enough.
+    /// Optional for the same reason as `parentMissing`.
+    var sentByMe: Bool? = nil
 }
 
 /// Where a message is (`locate_message`), to open a deep link.
