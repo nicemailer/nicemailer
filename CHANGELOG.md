@@ -16,6 +16,7 @@ How to write it:
 
 ### Added
 
+- **Reader:** A button on the reader's title line shows the whole conversation (quotes, signatures, folded mails) or the simplified one, as `T` does; it shows only on a conversation with something hidden, and stays visible while on.
 - **Reader:** The title line of the reader has buttons to move the mail to Todo, Waiting and Archive, shown only where the move is allowed. In the theme editor, choose a button for each folder, add spaces between groups and a spring that keeps what comes before it next to the subject, pick small, medium or large buttons, and show them always, dimmed, or only while the pointer is over the title.
 - **Reader:** In one column, a mail open in the whole window has a "‹" button before its subject that brings the list back, as Escape does: the mouse alone can now go back.
 - **Themes:** The text of the mails has a color of its own, "Text of the mails" in the editor, apart from the interface: make it softer if it glares in the dark. Until you set it, it follows the text of the theme.

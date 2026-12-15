@@ -8,7 +8,8 @@ import Foundation
 enum ReaderTitleAction: String, Identifiable, CaseIterable {
     /// The folder of the mail, in "Everything" (`reader-folder`).
     case folderName = "folder_name"
-    /// `T`: quotes and signatures are shown too.
+    /// `T` as a button: shows the whole conversation, or goes back to the
+    /// simplified one; filled while on.
     case showAll = "show_all"
     /// The tracking pixels the core removed (`reader-pixels`).
     case pixels
@@ -67,6 +68,9 @@ enum ReaderTitleAction: String, Identifiable, CaseIterable {
         var folderLabel: String?
         /// `T` is on.
         var showAll = false
+        /// A conversation that `T` would show more of
+        /// (`ThreadDisplay.offersShowAll`).
+        var showAllOffered = false
         /// Tracking pixels the core removed from the conversation.
         var trackingPixels = 0
         /// The sender was unsubscribed at this time (a timestamp).
@@ -105,7 +109,8 @@ enum ReaderTitleAction: String, Identifiable, CaseIterable {
             if let role = action.moveRole { return c.moveTargets.contains(role) ? action : nil }
             switch action {
             case .folderName: return c.folderLabel != nil ? action : nil
-            case .showAll: return c.showAll ? action : nil
+            // On, to turn it off; off, only if it would show something.
+            case .showAll: return c.showAll || c.showAllOffered ? action : nil
             case .pixels: return c.trackingPixels > 0 ? action : nil
             case .unsubscribed: return c.unsubscribedAt != nil ? action : nil
             case .unsubscribe: return c.unsubscribeOffered ? action : nil

@@ -2755,7 +2755,7 @@ struct ReaderColumn: View {
                                               avatars: Look.avatars)
             // The controls of the title line, in the order the theme lists
             // them (`reader.title_actions`).
-            let actions = ReaderTitleAction.shown(configured: ThemeStore.active.reader.titleActions, titleContext(state))
+            let actions = ReaderTitleAction.shown(configured: ThemeStore.active.reader.titleActions, titleContext(state, thread: preview == nil ? thread : nil))
             VStack(spacing: 0) {
                 // The subject, then the controls of the mail; on two lines
                 // when the subject would not fit whole beside them
@@ -2819,11 +2819,16 @@ struct ReaderColumn: View {
 
     /// What the mail shown offers to the title line
     /// (`ReaderTitleAction.Context`).
-    private func titleContext(_ state: ThreadDisplay.State) -> ReaderTitleAction.Context {
+    /// `thread`: the conversation shown, nil on the Files screen, whose
+    /// preview is not the reader's conversation (no `T` there).
+    private func titleContext(_ state: ThreadDisplay.State, thread: ThreadView?) -> ReaderTitleAction.Context {
         let offer = model.unsubscribeOffer
         return ReaderTitleAction.Context(
             folderLabel: model.selectedThreadFolderLabel,
-            showAll: state.showAll,
+            // `T` acts on the reader's conversation, not on the Files
+            // screen's preview.
+            showAll: thread != nil && state.showAll,
+            showAllOffered: thread.map { ThreadDisplay.offersShowAll($0, state) } ?? false,
             trackingPixels: model.trackingPixels,
             unsubscribedAt: offer?.senderUnsubscribedAt,
             unsubscribeOffered: offer != nil && offer?.senderUnsubscribedAt == nil,
@@ -2877,8 +2882,25 @@ struct ReaderColumn: View {
                         .uiTarget("reader-folder")
                 }
             case .showAll:
-                Text("T").foregroundStyle(Palette.accentText)
-                    .uiTarget("reader-show-all")
+                // `T` as a toggle (`ui.md`, "Boutons de l'en-tête"): filled
+                // while the whole conversation is shown. On, it stays in
+                // full even away from the title (dimmed or on hover): it is
+                // then the only sign that the reader is not simplified.
+                let key = controller.keyLabel(.readerToggleAll)
+                FramedButton(help: state.showAll ? L("Back to the simplified conversation (%@)", key)
+                                                 : L("Show the whole conversation (%@)", key),
+                             accessibility: L("show the whole conversation"),
+                             selected: state.showAll, action: { controller.perform(.readerToggleAll) }) {
+                    Image(systemName: "rectangle.expand.vertical").frame(height: FramedControl.size(15))
+                        .foregroundStyle(state.showAll ? Palette.accentText : Palette.muted)
+                }
+                // Swift note: `transformEnvironment` changes a value the
+                // view inherits rather than setting it outright: here,
+                // only while on. This closure runs in the reader's body,
+                // outside the title bar, so `@Environment` here would not
+                // see the presence the bar sets.
+                .transformEnvironment(\.titleButtonPresence) { if state.showAll { $0 = .shown } }
+                .uiTarget("reader-show-all")
             case .pixels:
                 // Tracking pixels the core removed (`ui.md`, "Images
                 // distantes"): shown in every display, they are never

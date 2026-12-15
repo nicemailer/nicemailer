@@ -58,8 +58,9 @@ pub const TABLES: &[&str] = &["window", "fonts", "layout", "motion", "colors", "
 pub const BLOCKS: &[&str] = &["account", "folder", "attributes", "view", "move", "save", "ai", "help"];
 
 /// The controls of the reader's title line, in the order they are shown
-/// (section 6.6): first what the line says (`folder_name`, `show_all`,
-/// `pixels`, `unsubscribed`), then what can be done: a move to each
+/// (section 6.6): first what the line says (`folder_name`, then
+/// `show_all`, the button of `T`, which also says when everything is
+/// shown, `pixels`, `unsubscribed`), then what can be done: a move to each
 /// folder of the workflow (`move_inbox` … `move_banned`, as `m i` …
 /// `m b`), `reply_all`, `reply_sender`, `forward`, `unsubscribe`, `flag`,
 /// `text_or_html`. The gap `|` (`BLOCK_GAP`) may come between them, as

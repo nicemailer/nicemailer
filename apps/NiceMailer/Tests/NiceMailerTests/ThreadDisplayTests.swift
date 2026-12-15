@@ -38,6 +38,55 @@ struct ThreadDisplayTests {
         ], asOf: Position(epoch: "e", seq: 0))
     }
 
+    /// The button `T` of the title line: conversations only.
+    @Test func theButtonOfTIsForConversationsOnly() {
+        #expect(ThreadDisplay.offersShowAll(thread, .init()))
+        // A single mail with a hidden signature and recipients left out:
+        // `T` would show them, but no button.
+        let single = message(1, from: "Alice", segments: [segment("text", "Bonjour", hidden: false),
+                                                          segment("signature", "Alice", hidden: true)],
+                             expanded: true, recipients: false)
+        let one = ThreadView(id: 1, subject: "S", messages: [single], asOf: Position(epoch: "e", seq: 0))
+        #expect(ThreadDisplay.hidesSomething(one, .init()))
+        #expect(!ThreadDisplay.offersShowAll(one, .init()))
+        // A conversation with everything opened: nothing left to show.
+        var all = ThreadDisplay.State()
+        all.folding = [1: true, 2: true, 3: true]
+        all.revealed = ["1:1", "2:2", "3:0"]
+        let open = ThreadView(id: 9, subject: "S", messages: thread.messages.map { m in
+            message(m.id, from: m.fromName ?? "", segments: m.segments, expanded: true, recipients: true)
+        }, asOf: Position(epoch: "e", seq: 0))
+        #expect(!ThreadDisplay.offersShowAll(open, all))
+    }
+
+    /// What `T` would show (`ThreadDisplay.hidesSomething`).
+    @Test func tHasSomethingToShowOnlyWhileSomethingIsHidden() {
+        // Folded messages, a signature, a quote tail, an "only quotes".
+        #expect(ThreadDisplay.hidesSomething(thread, .init()))
+        // A single mail, all of it shown, its recipients too: nothing.
+        let plain = message(1, from: "Alice", segments: [segment("text", "Bonjour", hidden: false)],
+                            expanded: true, recipients: true)
+        let single = ThreadView(id: 1, subject: "S", messages: [plain], asOf: Position(epoch: "e", seq: 0))
+        #expect(!ThreadDisplay.hidesSomething(single, .init()))
+        // A single mail is never folded, whatever the core says.
+        let folded = message(1, from: "Alice", segments: [segment("text", "Bonjour", hidden: false)],
+                             expanded: false, recipients: true)
+        #expect(!ThreadDisplay.hidesSomething(ThreadView(id: 1, subject: "S", messages: [folded],
+                                                         asOf: Position(epoch: "e", seq: 0)), .init()))
+        // Recipients the header leaves out are something `T` shows.
+        let quiet = message(1, from: "Alice", segments: [segment("text", "Bonjour", hidden: false)],
+                            expanded: true, recipients: false)
+        #expect(ThreadDisplay.hidesSomething(ThreadView(id: 1, subject: "S", messages: [quiet],
+                                                        asOf: Position(epoch: "e", seq: 0)), .init()))
+        // A signature opened by its "···" line is no longer hidden.
+        let signed = message(1, from: "Alice", segments: [segment("text", "Bonjour", hidden: false),
+                                                          segment("signature", "Alice", hidden: true)],
+                             expanded: true, recipients: true)
+        let one = ThreadView(id: 1, subject: "S", messages: [signed], asOf: Position(epoch: "e", seq: 0))
+        #expect(ThreadDisplay.hidesSomething(one, .init()))
+        #expect(!ThreadDisplay.hidesSomething(one, .init(revealed: ["1:1"])))
+    }
+
     @Test func foldedMessagesAreOneLineWithASnippet() {
         let blocks = ThreadDisplay.blocks(thread, .init())
         #expect(ThreadDisplay.foldedCount(blocks) == 2)

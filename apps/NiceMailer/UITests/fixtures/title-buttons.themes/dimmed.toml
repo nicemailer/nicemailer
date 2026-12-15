@@ -1,9 +1,9 @@
 # The buttons of the reader's title line just visible away from the title,
-# in full over it; the flag kept after the subject by the spring, the moves
-# at the right end (title-buttons.uiscript).
+# in full over it; the flag kept after the subject by the spring, T and the
+# moves at the right end (title-buttons.uiscript).
 version = 1
 extends = "buttons"
 
 [reader]
-title_actions = ["flag", "->", "move_todo", "move_archive"]
+title_actions = ["flag", "->", "show_all", "move_todo", "move_archive"]
 title_button_visibility = "dimmed"

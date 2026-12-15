@@ -338,6 +338,16 @@ struct ReaderTitleActionsTests {
                 == ["flag", "->", "forward"])
     }
 
+    @Test func tIsAButtonWhenItWouldShowSomethingOrIsOn() {
+        let names = { (c: ReaderTitleAction.Context) in
+            ReaderTitleAction.shown(configured: ["show_all", "flag"], c).map(\.rawValue)
+        }
+        #expect(names(ReaderTitleAction.Context(flagged: false)) == ["flag"])
+        #expect(names(ReaderTitleAction.Context(showAllOffered: true, flagged: false)) == ["show_all", "flag"])
+        // On, it stays, so that it can be turned off.
+        #expect(names(ReaderTitleAction.Context(showAll: true, flagged: false)) == ["show_all", "flag"])
+    }
+
     @Test func anUnknownNameIsDropped() {
         #expect(ReaderTitleAction.shown(configured: ["reply_all", "weather", "flag"], Self.full).map(\.rawValue)
                 == ["reply_all", "flag"])

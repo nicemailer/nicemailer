@@ -210,6 +210,33 @@ enum ThreadDisplay {
         return parts.isEmpty ? nil : parts.joined(separator: "   ")
     }
 
+    /// The button of `T` on the title line is offered (`ui.md`, "Boutons
+    /// de l'en-tête"): for a conversation only, of two mails or more, that
+    /// hides something now. A single mail never gets it, even with a
+    /// signature hidden: the button expands conversations, and the key
+    /// `T` still works there.
+    static func offersShowAll(_ thread: ThreadView, _ state: State) -> Bool {
+        thread.messages.count > 1 && hidesSomething(thread, state)
+    }
+
+    /// `T` would show something the reader hides now: a folded message of
+    /// a conversation, a hidden segment not opened by its "···" line, a
+    /// "only quotes" or "no text" note in place of what it stands for, or
+    /// recipients the header leaves out. Reads the same fields as `blocks`
+    /// and `recipients`, without building any block: it runs on every
+    /// redraw of the title.
+    static func hidesSomething(_ thread: ThreadView, _ state: State) -> Bool {
+        let conversation = thread.messages.count > 1
+        return thread.messages.contains { m in
+            if conversation && !(state.folding[m.id] ?? m.expanded) { return true }
+            if m.onlyQuotes || m.noText { return true }
+            if !m.showRecipients && !(m.to.isEmpty && m.cc.isEmpty) { return true }
+            return m.segments.indices.contains { j in
+                m.segments[j].hidden && !state.revealed.contains("\(m.id):\(j)")
+            }
+        }
+    }
+
     /// Whether the HTML of a message shows with its quotes and signatures:
     /// `T`, or a click on its "···" line.
     static func showsWholeHTML(_ message: Int, _ state: State) -> Bool {

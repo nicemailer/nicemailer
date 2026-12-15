@@ -177,7 +177,8 @@ key ;
 key e
 expect folder ~ Everything
 # The folder of the mail opens the title line, before the buttons: they
-# stay where they are whatever the folder's name.
+# stay where they are whatever the folder's name. No T: a single mail,
+# not a conversation.
 expect title_controls_order ~ folder,move_todo,move_waiting,move_archive,reply_all,reply_sender,forward,flag
 expect row_width = 372
 expect row_folder_with_account = false

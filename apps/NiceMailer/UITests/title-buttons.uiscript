@@ -2,7 +2,8 @@
 # theme of fixtures/title-buttons.themes): moves to the folders the mail
 # may go to, a gap, large buttons, shown only while the pointer is over the
 # title; then dimmed away from it, and the flag kept after the subject by
-# the spring (the theme dimmed).
+# the spring, and T as a button that stays in full while on (the theme
+# dimmed).
 expect theme = buttons
 resize 1400x900
 expect folder = Inbox
@@ -31,18 +32,32 @@ key t
 expect folder = Todo
 expect thread_count > 0
 # Dimmed: just visible away from the title, in full over it. The spring
-# keeps the flag next to the subject, the moves at the right end (in Todo,
-# Archive alone).
+# keeps the flag next to the subject, T and the moves at the right end (in
+# Todo, Archive alone). The conversation moved has folded messages: T has
+# something to show.
 key v
 key t
 type dimmed
 key ret
 expect theme = dimmed
-expect reader_actions = flag,->,move_archive
-expect title_controls_order = flag,move_archive
+expect selected_subject = Point sur la commande de matériel
+expect reader_actions = flag,->,show_all,move_archive
+expect title_controls_order = flag,show_all,move_archive
 expect title_lead_gap < 20
 hover thread:1
 expect title_buttons = dimmed
 snap dimmed
 hover reader:title
 expect title_buttons = shown
+# T clicked: the whole conversation. Away from the title, the other
+# buttons dimmed, T stays in full: it says the reader is not simplified.
+click reader:show-all
+expect show_all = true
+hover thread:1
+expect title_buttons = dimmed
+snap show-all-on
+# Dimmed buttons take clicks: back to the simplified conversation, T still
+# offered.
+click reader:show-all
+expect show_all = false
+expect reader_actions = flag,->,show_all,move_archive
