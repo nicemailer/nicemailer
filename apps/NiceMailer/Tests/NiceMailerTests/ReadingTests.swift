@@ -151,6 +151,27 @@ struct ReadingTests {
         #expect(controller.reading && seenCalls.isEmpty)
     }
 
+    @Test func theButtonBackToTheListIsOfferedInOneColumnOnly() async {
+        // Two columns: the list is beside the mail, no button.
+        controller.columns = 2
+        #expect(!controller.offersBackToList)
+        // One column, on the list: no mail shown, no button either.
+        controller.columns = 1
+        #expect(!controller.offersBackToList)
+        // The mail in the whole window: the button, which brings the list
+        // back on the same row, as Escape does.
+        press("j")
+        pressReturn()
+        #expect(controller.offersBackToList)
+        controller.backToList()
+        #expect(!controller.reading && !controller.offersBackToList)
+        #expect(model.selectedThreadId == 2)
+        // Back to two columns while reading: the button goes.
+        pressReturn()
+        controller.columns = 2
+        #expect(!controller.offersBackToList)
+    }
+
     @Test func theOneColumnListMarksNothingWhileTheMailIsHidden() async {
         controller.columns = 1
         press("j")

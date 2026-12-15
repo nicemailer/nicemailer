@@ -2523,6 +2523,10 @@ struct ReaderTitleBar<Controls: View>: View {
     /// (`InterfaceController.readerScrollerWidth`): the title is centered
     /// in what is left, as the text is.
     var scrollerWidth: CGFloat = 0
+    /// Back to the list (`InterfaceController.offersBackToList`): a chevron
+    /// before the subject, where macOS and iOS put "back". Nil: no button,
+    /// as in two or three columns and in a reply.
+    var back: (() -> Void)? = nil
     @ViewBuilder let controls: () -> Controls
 
     var body: some View {
@@ -2578,6 +2582,7 @@ struct ReaderTitleBar<Controls: View>: View {
                 // subject not typed yet): the controls alone, on one line.
                 // Two lines would open on an empty one.
                 HStack(spacing: scaled(8)) {
+                    backButton
                     Spacer(minLength: 0)
                     controls()
                 }
@@ -2593,6 +2598,7 @@ struct ReaderTitleBar<Controls: View>: View {
     private var subjectAndControls: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: scaled(8)) {
+                backButton
                 subjectText
                 labels
                 Spacer(minLength: scaled(16))
@@ -2617,9 +2623,12 @@ struct ReaderTitleBar<Controls: View>: View {
             // At least 24 pt: a subject bigger than geek's (clean's is
             // 1.7 times as big) takes its own height, or it would run
             // into the line of the controls.
-            subjectText
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(minHeight: scaled(24))
+            HStack(spacing: scaled(8)) {
+                backButton
+                subjectText
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(minHeight: scaled(24))
             // On two lines, the labels open the line of the controls:
             // the subject keeps the whole width.
             HStack(spacing: scaled(8)) {
@@ -2648,6 +2657,21 @@ struct ReaderTitleBar<Controls: View>: View {
             .textSelection(.enabled)
             .help(subject)
             .uiTarget("reader-subject")
+    }
+
+    /// The chevron back to the list, framed as the other buttons of the
+    /// title line, its height theirs (title_button_heights). Its tooltip
+    /// gives Escape, the key that does the same.
+    @ViewBuilder
+    private var backButton: some View {
+        if let back {
+            FramedButton(help: L("Back to the list (%@)", KeyChord.display("esc")), accessibility: L("back to the list"), action: back) {
+                Image(systemName: "chevron.left").frame(height: scaled(15)).foregroundStyle(Palette.muted)
+            }
+            .uiTarget("reader-back")
+            .onAppear { if UIScript.isActive { UIScript.readerBack = true } }
+            .onDisappear { if UIScript.isActive { UIScript.readerBack = false } }
+        }
     }
 
     /// `#tag` as in the list rows, `@group` as in the folder column: the
@@ -2709,7 +2733,8 @@ struct ReaderColumn: View {
                 // (`ReaderTitleBar`).
                 ReaderTitleBar(subject: thread.subject, privateTitle: thread.customSubject,
                                tags: thread.labels.tags, groups: thread.labels.groups,
-                               maxWidth: Look.readerMaxWidth, scrollerWidth: controller.readerScrollerWidth) {
+                               maxWidth: Look.readerMaxWidth, scrollerWidth: controller.readerScrollerWidth,
+                               back: controller.offersBackToList ? { controller.backToList() } : nil) {
                     titleControls(actions, state)
                 }
                 .onAppear { UIScript.readerTitleActions = actions.map(\.rawValue) }

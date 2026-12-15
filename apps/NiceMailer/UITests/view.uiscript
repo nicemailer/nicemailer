@@ -28,6 +28,14 @@ expect reader_text ~ Bonjour Alex
 snap one-column-reading
 key j
 expect reading = true
+# The mail fills the window: a button before the subject brings the
+# list back, for the mouse, as Escape does.
+expect reader_back = true
+click reader:back
+expect reading = false
+expect reader_back = false
+key ret
+expect reading = true
 key esc
 expect reading = false
 snap one-column-list
@@ -68,6 +76,8 @@ expect folder = Inbox
 key v
 key 2
 expect columns = 2
+# Beside the list, the mail offers no way back to it.
+expect reader_back = false
 # The status bar is always at the top: the Show menu has no status bar row
 # and `v s` does nothing.
 key v

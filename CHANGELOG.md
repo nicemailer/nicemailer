@@ -16,6 +16,7 @@ How to write it:
 
 ### Added
 
+- **Reader:** In one column, a mail open in the whole window has a "‹" button before its subject that brings the list back, as Escape does: the mouse alone can now go back.
 - **Themes:** The text of the mails has a color of its own, "Text of the mails" in the editor, apart from the interface: make it softer if it glares in the dark. Until you set it, it follows the text of the theme.
 
 ### Fixed

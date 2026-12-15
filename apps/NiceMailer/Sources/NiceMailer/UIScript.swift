@@ -112,6 +112,8 @@ enum UIScript {
     /// The controls of the reader's title line, in the order shown
     /// (`reader.title_actions` filtered by what the mail offers).
     static var readerTitleActions: [String]?
+    /// The button back to the list is on screen (`reader_back`).
+    static var readerBack = false
     /// The commands of the reply show their keys alone, the line being too
     /// narrow for their words (`compose_commands_compact`).
     static var composeCommandsCompact = false
@@ -1807,6 +1809,7 @@ private final class Runner {
             "column_groups_highlighted": c.columnGroups.rows.filter(c.isHighlighted).map(\.name).joined(separator: ", "),
             "columns": "\(c.columns)",
             "reading": "\(c.reading)",
+            "reader_back": "\(UIScript.readerBack)",
             // The key the AI block of the status bar reminds of: `a`, or
             // `⌘I` while a reply is written.
             "status_ai_key": c.aiKeyLabel(composing: m.composer != nil),

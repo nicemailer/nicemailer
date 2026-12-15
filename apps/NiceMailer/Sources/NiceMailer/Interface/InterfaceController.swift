@@ -337,6 +337,16 @@ final class InterfaceController {
     /// three columns, only after Return with one. The model needs it for
     /// its reading rules (`AppModel.readerVisible`).
     var readerVisible: Bool { columns != 1 || reading }
+    /// Whether the reader offers a button back to the list (`ui.md`, `v1`):
+    /// only in one column, the mail filling the window. With two or three
+    /// columns the list is beside the mail, and there is nowhere to go
+    /// back to; without the button, the way back was Escape alone, out of
+    /// reach of someone using the mouse.
+    var offersBackToList: Bool { columns == 1 && reading }
+    /// The button back to the list: the list comes back, on the same row.
+    /// Only the first step of Escape (`mailEscape`): a click says which
+    /// step it wants, unlike a key pressed again and again.
+    func backToList() { reading = false }
     /// How the list shows each mail: one line in columns, or three lines
     /// (`ListLayout`, `v` `l`). The theme's until the user chooses
     /// (`window.list_layout`: columns in geek, stacked in clean and
