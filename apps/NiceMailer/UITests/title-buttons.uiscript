@@ -11,6 +11,8 @@ expect selected_subject = Point sur la commande de matériel
 # In the Inbox, no move to the Inbox: Todo and Archive, the gap, the flag.
 expect reader_actions = move_todo,move_archive,|,flag
 expect title_controls_order = move_todo,move_archive,flag
+# Their tooltips name the keys of the move menu, m then the folder's.
+expect title_move_tips = Move to Todo (m t) | Move to Archive (m a)
 # Without a spring, the controls all sit at the right end, far from the
 # subject.
 expect title_lead_gap > 100

@@ -2869,8 +2869,10 @@ struct ReaderColumn: View {
                     // Quarantine bar; the name the user gave the folder
                     // and the key in the tooltip.
                     let name = model.folderNames.name(role)
+                    // The keys of the move: `m t` from the menu, a single
+                    // key in Quarantine; no parentheses when none runs it.
                     titleIconButton(symbol: FolderIcon.symbol(forRole: role),
-                                    help: L("Move to %1$@ (%2$@)", name, controller.keyLabel(move)),
+                                    help: controller.moveHelp(role),
                                     accessibility: L("move to %@", name),
                                     target: "reader-move-\(role)") { controller.perform(move) }
                 }

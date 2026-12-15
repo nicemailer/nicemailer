@@ -711,6 +711,22 @@ struct Keymap: Equatable {
         keys(raw: action, in: chain).first.map(KeyChord.display) ?? ""
     }
 
+    /// The keys that run `action` in `chain`, shown: its own key (`r`),
+    /// else the key of a menu then that of its row, as typed (`m t` for
+    /// `move.todo`: `raccourcis.md`, the rows of a menu), else `""`. For
+    /// the tooltips of buttons, which name the way to do the same from the
+    /// keyboard: a move has no key of its own on the mail screen.
+    func sequenceLabel(_ action: KeyAction, in chain: [KeyContext]) -> String {
+        let own = label(action, in: chain)
+        if !own.isEmpty { return own }
+        for m in menus {
+            guard let row = m.entries.first(where: { $0.action == action.rawValue }) else { continue }
+            let opener = label(raw: "menu." + m.name, in: chain)
+            if !opener.isEmpty { return opener + " " + KeyChord.display(row.key) }
+        }
+        return ""
+    }
+
     /// The menu of the user that `key` opens in `chain` (`menu.mine`), if it
     /// is one: its opener is not a `KeyAction`, the names being the user's.
     func userMenu(_ key: String, in chain: [KeyContext]) -> String? {

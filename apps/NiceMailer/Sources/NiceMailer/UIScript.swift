@@ -2186,6 +2186,11 @@ private final class Runner {
             // switch).
             "title_controls_order": titleControlsOrder(),
             "title_lead_gap": titleLeadGap(),
+            // The tooltips of the move buttons of the title line shown,
+            // " | " between.
+            "title_move_tips": (UIScript.readerTitleActions ?? []).compactMap { name in
+                ReaderTitleAction(rawValue: name)?.moveRole.map(c.moveHelp)
+            }.joined(separator: " | "),
             // Heights of the buttons of the title line, as laid out, in
             // points, comma-separated (`FramedButton`, `FramedSegments`):
             // in the reader unsubscribe, the flag and the text | html

@@ -1015,6 +1015,23 @@ final class InterfaceController {
     /// the status bar and the help, whatever has the keys now.
     var mailChain: [KeyContext] { quarantineListed ? [.quarantine, .mail, .normal, .everywhere] : [.mail, .normal, .everywhere] }
 
+    /// The keys of `action` on the mail screen for a button's tooltip:
+    /// its own key, else a menu's key and its row's (`m t`), else `""`
+    /// (`Keymap.sequenceLabel`).
+    func keySequence(_ action: KeyAction) -> String {
+        keymap.sequenceLabel(action, in: mailChain)
+    }
+
+    /// The tooltip of the button of the title line that moves the mail to
+    /// the folder of `role`: its name and the keys that do the same
+    /// (`m t`), without parentheses when no key does
+    /// (`title_move_tips`).
+    func moveHelp(_ role: String) -> String {
+        let name = model.folderNames.name(role)
+        let keys = KeyAction(rawValue: "move." + role).map(keySequence) ?? ""
+        return keys.isEmpty ? L("Move to %@", name) : L("Move to %1$@ (%2$@)", name, keys)
+    }
+
     /// The key of `action` on the mail screen, as shown (`m`, `⌃I`), or
     /// `""` when no key runs it: the reminders of the status bar.
     func keyLabel(_ action: KeyAction) -> String {

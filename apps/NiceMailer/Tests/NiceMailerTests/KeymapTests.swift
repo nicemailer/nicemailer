@@ -31,6 +31,21 @@ struct KeymapTests {
         }
     }
 
+    /// The keys a button's tooltip names (`sequenceLabel`): a move has no
+    /// key of its own on the mail screen, but `m` then its row.
+    @Test func aMoveIsNamedByTheKeysOfItsMenu() {
+        let chain = Keymap.mailChain
+        #expect(Keymap.defaults.sequenceLabel(.moveTodo, in: chain) == "m t")
+        // An action with a key of its own keeps it.
+        #expect(Keymap.defaults.sequenceLabel(.composeReplyAll, in: chain) == "r")
+        // In Quarantine, the moves have keys of their own.
+        let quarantine = [KeyContext.quarantine] + chain
+        let own = Keymap.defaults.keys(raw: "move.todo", in: quarantine).first.map(KeyChord.display)
+        #expect(Keymap.defaults.sequenceLabel(.moveTodo, in: quarantine) == (own ?? "m t"))
+        // The menu without its key: nothing to name, so no "()".
+        #expect(Keymap.defaults.binding("m", to: "none", in: .mail).sequenceLabel(.moveTodo, in: chain) == "")
+    }
+
     @Test func everyContextOfTheDefaultsIsKnown() {
         #expect(Set(Keymap.defaults.contexts.keys) == Set(KeyContext.allCases))
         #expect(KeyContext(name: "menu_navigation") == .menuNavigation)
