@@ -59,13 +59,27 @@ pub const BLOCKS: &[&str] = &["account", "folder", "attributes", "view", "move",
 
 /// The controls of the reader's title line, in the order they are shown
 /// (section 6.6): first what the line says (`folder_name`, `show_all`,
-/// `pixels`, `unsubscribed`), then what can be done (`reply_all`,
-/// `reply_sender`, `forward`, `unsubscribe`, `flag`, `text_or_html`).
+/// `pixels`, `unsubscribed`), then what can be done: a move to each
+/// folder of the workflow (`move_inbox` … `move_banned`, as `m i` …
+/// `m b`), `reply_all`, `reply_sender`, `forward`, `unsubscribe`, `flag`,
+/// `text_or_html`. The gap `|` (`BLOCK_GAP`) may come between them, as
+/// often as wanted, and the spring `->` (`BLOCK_SPRING`) once: what comes
+/// before it follows the subject, what comes after goes to the right end.
 pub const READER_ACTIONS: &[&str] = &[
     "folder_name",
     "show_all",
     "pixels",
     "unsubscribed",
+    "move_inbox",
+    "move_todo",
+    "move_waiting",
+    "move_archive",
+    "move_newsletter",
+    "move_paperwork",
+    "move_quarantine",
+    "move_deleted",
+    "move_junk",
+    "move_banned",
     "reply_all",
     "reply_sender",
     "forward",
@@ -204,7 +218,16 @@ pub const KEYS: &[Key] = &[
     k("reader", "html_min_font_size", Kind::IntOrZero(6, 24),
       "smallest text of a mail in HTML, in points for a 12 pt text, grown with the text size; smaller text is drawn at this size; 0: no minimum"),
     k("reader", "title_actions", Kind::Names(READER_ACTIONS),
-      "controls of the title line of the reader, in order: folder_name, show_all, pixels, unsubscribed, reply_all, reply_sender, forward, unsubscribe, flag, text_or_html; one left out is hidden, its key still works; one without an object for the mail shown (unsubscribe without an offer, text_or_html without HTML) is hidden too"),
+      "controls of the title line of the reader, in order: folder_name, show_all, pixels, unsubscribed, move_inbox, move_todo, move_waiting, move_archive, move_newsletter, move_paperwork, move_quarantine, move_deleted, move_junk, move_banned, reply_all, reply_sender, forward, unsubscribe, flag, text_or_html; \"|\" is a gap between two groups; \"->\", once, sends what follows to the right end and keeps what comes before next to the subject; one left out is hidden, its key still works; one without an object for the mail shown (unsubscribe without an offer, text_or_html without HTML, a move the folder of the mail refuses) is hidden too"),
+    // The framed buttons of the title lines, the reader's and a reply's:
+    // their icon, words and frame grow together (section 6.6).
+    k("reader", "title_button_size", Kind::Choice(&["small", "medium", "large"]),
+      "size of the buttons of the title line, in the reader and in a reply: small (85 %), medium, large (125 %); what the line says (folder, pixels, T) keeps the size of the text"),
+    // How the buttons of the reader's title line show away from the
+    // pointer: always, dimmed (just visible, full over the title) or only
+    // over the title (section 6.6).
+    k("reader", "title_button_visibility", Kind::Choice(&["always", "dimmed", "on_hover"]),
+      "how the buttons of the reader's title line show: always; dimmed, just visible and full while the pointer is over the title; on_hover, only while the pointer is over the title; their room is kept so that the subject does not move; what the line says stays, and so do the commands of a reply"),
 ];
 
 /// The key `name` of `table`.

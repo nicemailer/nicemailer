@@ -151,4 +151,19 @@ type title line
 expect prefs_theme_value_reader.title_actions ~ flag
 click prefs:theme-title-action-flag
 expect prefs_theme_value_reader.title_actions !~ flag
+# A space added at the end, then removed by its button; the one of clean,
+# before the replies, stays.
+click prefs:theme-title-add-gap
+expect prefs_theme_value_reader.title_actions ~ text_or_html |
+click prefs:theme-title-gap-13
+expect prefs_theme_value_reader.title_actions !~ text_or_html |
+expect prefs_theme_value_reader.title_actions ~ move_archive | reply_all
+# The spring added at the end, once: the button then does nothing; removed
+# by its own button.
+click prefs:theme-title-add-spring
+expect prefs_theme_value_reader.title_actions ~ text_or_html ->
+click prefs:theme-title-add-spring
+expect prefs_theme_value_reader.title_actions !~ -> ->
+click prefs:theme-title-spring
+expect prefs_theme_value_reader.title_actions !~ ->
 snap theme-editor-controls-title

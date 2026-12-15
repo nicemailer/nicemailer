@@ -129,7 +129,7 @@ expect selected_flagged = false
 # The information first (the blocked pixels), then the action buttons, the
 # unsubscribe, the flag, the switch at the right end: the buttons do not
 # move with the labels.
-expect title_controls_order = pixels,reply_all,reply_sender,forward,unsubscribe,flag,format
+expect title_controls_order = pixels,move_todo,move_waiting,reply_all,reply_sender,forward,unsubscribe,flag,format
 click reader:flag
 expect selected_flagged = true
 snap clean-title-flagged

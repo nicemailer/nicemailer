@@ -296,15 +296,37 @@ fn read_value(key: &Key, item: &Item) -> Result<Value, String> {
 }
 
 /// A list of known names, in order, each at most once (section 6.6):
-/// the controls of the reader's title line.
+/// the controls of the reader's title line, with the gap `|` as often as
+/// wanted and the spring `->` once.
 fn read_names(item: &Item, known: &[&str]) -> Result<Vec<String>, String> {
     let array = item.as_array().ok_or("expected a list of names: [\"reply_all\", \u{2026}]")?;
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for v in array.iter() {
         let n = v.as_str().ok_or("expected a list of names")?;
+        // The gap between two groups, as in the bar (section 6.1): as
+        // often as wanted.
+        if n == catalog::BLOCK_GAP {
+            out.push(n.to_string());
+            continue;
+        }
+        // The spring splits the line in two: what comes before it after the
+        // subject, what follows at the right end. A second one would only
+        // split the room left between them, so it is refused.
+        if n == catalog::BLOCK_SPRING {
+            if out.iter().any(|o| o == catalog::BLOCK_SPRING) {
+                return Err(format!("the spring \"{}\" is listed twice", catalog::BLOCK_SPRING));
+            }
+            out.push(n.to_string());
+            continue;
+        }
         if !known.contains(&n) {
-            return Err(format!("unknown name {n:?}; they are {}", known.join(", ")));
+            return Err(format!(
+                "unknown name {n:?}; they are {}, the gap \"{}\" and the spring \"{}\"",
+                known.join(", "),
+                catalog::BLOCK_GAP,
+                catalog::BLOCK_SPRING
+            ));
         }
         if !seen.insert(n) {
             return Err(format!("the name {n:?} is listed twice"));
@@ -774,6 +796,8 @@ pub fn view(resolved: &Resolved, dir: &Path, error: Option<&Problem>, warnings: 
                 Some(Value::Names(n)) => n.clone(),
                 other => panic!("theme key reader.title_actions: expected names, found {other:?}"),
             },
+            title_button_size: text(v, "reader.title_button_size"),
+            title_button_visibility: text(v, "reader.title_button_visibility"),
         },
         error: error.map(crate::problem_view),
         warnings: warnings.iter().map(crate::problem_view).collect(),

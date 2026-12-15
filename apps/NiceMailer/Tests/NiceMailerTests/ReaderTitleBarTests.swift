@@ -185,19 +185,72 @@ struct HTMLMinFontSizeTests {
     }
 }
 
+/// The size of the buttons of the title lines and their showing on hover
+/// (`reader.title_button_size`, `reader.title_button_visibility`).
+@MainActor
+struct TitleButtonSizeTests {
+    private func theme(size: String) -> ThemeView {
+        var json = ThemeTests.themeJSON("regular")
+        var reader = json["reader"] as! [String: Any]
+        reader["title_button_size"] = size
+        json["reader"] = reader
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try! decoder.decode(ThemeView.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    @Test func theBuiltInThemesHaveMediumButtonsAlwaysShown() {
+        for name in ["geek", "clean", "regular", "minimal"] {
+            let t = ThemeStore.builtins[name]!
+            #expect(Look.titleButtonScale(t) == 1, "\(name)")
+            #expect(t.reader.titleButtonVisibility == "always", "\(name)")
+        }
+    }
+
+    @Test func smallAndLargeScaleTheButtons() {
+        #expect(Look.titleButtonScale(theme(size: "small")) == 0.85)
+        #expect(Look.titleButtonScale(theme(size: "large")) == 1.25)
+    }
+
+    @Test func awayFromTheTitleTheButtonsAreShownDimmedOrHidden() {
+        #expect(TitleButtonPresence.of(visibility: "always", hovered: false) == .shown)
+        #expect(TitleButtonPresence.of(visibility: "dimmed", hovered: false) == .dimmed)
+        #expect(TitleButtonPresence.of(visibility: "on_hover", hovered: false) == .hidden)
+        // An unknown value is the built-in themes' one.
+        #expect(TitleButtonPresence.of(visibility: "blink", hovered: false) == .shown)
+    }
+
+    @Test func overTheTitleTheButtonsAreAlwaysInFull() {
+        for visibility in ["always", "dimmed", "on_hover"] {
+            #expect(TitleButtonPresence.of(visibility: visibility, hovered: true) == .shown)
+        }
+    }
+
+    @Test func dimmedButtonsCanBeSeenHiddenOnesCannot() {
+        #expect(TitleButtonPresence.shown.opacity == 1)
+        #expect(TitleButtonPresence.dimmed.opacity > 0 && TitleButtonPresence.dimmed.opacity < 0.5)
+        #expect(TitleButtonPresence.hidden.opacity == 0)
+    }
+}
+
 /// The controls of the reader's title line follow the theme's list
 /// (`reader.title_actions`, `specifications/themes.md`, section 6.6):
 /// their order, and which ones the mail shown has an object for.
 struct ReaderTitleActionsTests {
     /// The default of the built-in themes.
-    static let all = ["folder_name", "show_all", "pixels", "unsubscribed",
-                      "reply_all", "reply_sender", "forward", "unsubscribe", "flag", "text_or_html"]
+    static let all = ["folder_name", "show_all", "pixels", "unsubscribed", "move_todo", "move_waiting",
+                      "move_archive", "|", "reply_all", "reply_sender", "forward", "unsubscribe", "flag",
+                      "text_or_html"]
+    /// The same without the moves and the gap: a mail whose folder allows
+    /// no move.
+    static let noMoves = all.filter { !$0.hasPrefix("move_") && $0 != "|" }
 
     /// A mail with everything: a folder (in Everything), T on, blocked
     /// pixels, an unsubscribe offer, a flag, an HTML part.
     static let full = ReaderTitleAction.Context(
         folderLabel: "Inbox", showAll: true, trackingPixels: 2, unsubscribedAt: nil,
-        unsubscribeOffered: true, flagged: false, hasHtml: true, quarantine: false)
+        unsubscribeOffered: true, flagged: false, hasHtml: true, quarantine: false,
+        moveTargets: ["todo", "waiting", "archive", "deleted"])
 
     @Test func theBuiltInThemesListEveryControl() {
         for name in ["geek", "clean", "regular", "minimal"] {
@@ -214,11 +267,11 @@ struct ReaderTitleActionsTests {
         // A mail, nothing else: no folder, T off, no pixel, no offer, no
         // HTML. The actions stay: a mail is open, it can be answered.
         let empty = ReaderTitleAction.Context(flagged: true)
-        #expect(ReaderTitleAction.shown(configured: Self.all, empty).map(\.rawValue)
+        #expect(ReaderTitleAction.shown(configured: Self.noMoves, empty).map(\.rawValue)
                 == ["reply_all", "reply_sender", "forward", "flag"])
         // Unsubscribed: the offer is gone, the "unsubscribed on …" shows.
         let done = ReaderTitleAction.Context(unsubscribedAt: 1_700_000_000, flagged: true)
-        #expect(ReaderTitleAction.shown(configured: Self.all, done).map(\.rawValue)
+        #expect(ReaderTitleAction.shown(configured: Self.noMoves, done).map(\.rawValue)
                 == ["unsubscribed", "reply_all", "reply_sender", "forward", "flag"])
     }
 
@@ -235,6 +288,54 @@ struct ReaderTitleActionsTests {
         let shown = ReaderTitleAction.shown(configured: Self.all, c).map(\.rawValue)
         #expect(!shown.contains("reply_all") && !shown.contains("reply_sender") && !shown.contains("forward"))
         #expect(shown.contains("flag"))
+    }
+
+    @Test func aMoveShowsWhenTheFolderOfTheMailAllowsIt() {
+        // In the Inbox: Todo, Waiting and Archive, the default of the
+        // built-in themes, then a gap before the answers.
+        var c = ReaderTitleAction.Context(flagged: false, moveTargets: ["todo", "waiting", "archive", "deleted"])
+        #expect(ReaderTitleAction.shown(configured: Self.all, c).map(\.rawValue)
+                == ["move_todo", "move_waiting", "move_archive", "|", "reply_all", "reply_sender", "forward", "flag"])
+        // In Todo, no move to Todo: the core does not offer it.
+        c.moveTargets = ["inbox", "waiting", "archive"]
+        #expect(!ReaderTitleAction.shown(configured: Self.all, c).map(\.rawValue).contains("move_todo"))
+        // Each folder of the workflow has its name, and its role.
+        for role in ["inbox", "todo", "waiting", "archive", "newsletter", "paperwork", "quarantine",
+                     "deleted", "junk", "banned"] {
+            #expect(ReaderTitleAction(rawValue: "move_\(role)")?.moveRole == role)
+        }
+        #expect(ReaderTitleAction.flag.moveRole == nil)
+    }
+
+    @Test func aGapIsKeptOnlyBetweenTwoControlsShown() {
+        // No move allowed (the Files screen's preview): the gap after the
+        // moves would open the line, it goes.
+        let none = ReaderTitleAction.Context(flagged: false)
+        #expect(ReaderTitleAction.shown(configured: Self.all, none).first == .replyAll)
+        // Two gaps in a row are one; none at either end.
+        let shown = ReaderTitleAction.shown(configured: ["|", "flag", "|", "|", "forward", "|"], none)
+        #expect(shown.map(\.rawValue) == ["flag", "|", "forward"])
+        // A gap around a hidden control is dropped with it.
+        let lone = ReaderTitleAction.shown(configured: ["flag", "|", "unsubscribe"], none)
+        #expect(lone.map(\.rawValue) == ["flag"])
+    }
+
+    @Test func theSpringIsKeptAndTheGapsAroundItGo() {
+        let none = ReaderTitleAction.Context(flagged: false)
+        // The folder's name after the subject, the buttons at the right end.
+        let everything = ReaderTitleAction.Context(folderLabel: "Archive", flagged: false)
+        #expect(ReaderTitleAction.shown(configured: ["folder_name", "->", "flag"], everything).map(\.rawValue)
+                == ["folder_name", "->", "flag"])
+        // A gap on either side of the spring sets nothing apart.
+        #expect(ReaderTitleAction.shown(configured: ["flag", "|", "->", "|", "forward"], none).map(\.rawValue)
+                == ["flag", "->", "forward"])
+        // Kept with nothing before it (the folder's name hidden in a
+        // folder): the buttons still end the line.
+        #expect(ReaderTitleAction.shown(configured: ["folder_name", "->", "flag"], none).map(\.rawValue)
+                == ["->", "flag"])
+        // A second one, which the core refuses, is dropped.
+        #expect(ReaderTitleAction.shown(configured: ["flag", "->", "forward", "->"], none).map(\.rawValue)
+                == ["flag", "->", "forward"])
     }
 
     @Test func anUnknownNameIsDropped() {

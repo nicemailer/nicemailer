@@ -114,6 +114,10 @@ enum UIScript {
     static var readerTitleActions: [String]?
     /// The button back to the list is on screen (`reader_back`).
     static var readerBack = false
+    /// How the buttons of the reader's title line are drawn: `shown`,
+    /// `dimmed` or `hidden` (`title_buttons`,
+    /// `reader.title_button_visibility`).
+    static var titleButtons = "shown"
     /// The commands of the reply show their keys alone, the line being too
     /// narrow for their words (`compose_commands_compact`).
     static var composeCommandsCompact = false
@@ -1810,6 +1814,7 @@ private final class Runner {
             "columns": "\(c.columns)",
             "reading": "\(c.reading)",
             "reader_back": "\(UIScript.readerBack)",
+            "title_buttons": UIScript.titleButtons,
             // The key the AI block of the status bar reminds of: `a`, or
             // `⌘I` while a reply is written.
             "status_ai_key": c.aiKeyLabel(composing: m.composer != nil),
@@ -2180,6 +2185,7 @@ private final class Runner {
             // `unsubscribe`, `flag`, `format` (the text | html | images
             // switch).
             "title_controls_order": titleControlsOrder(),
+            "title_lead_gap": titleLeadGap(),
             // Heights of the buttons of the title line, as laid out, in
             // points, comma-separated (`FramedButton`, `FramedSegments`):
             // in the reader unsubscribe, the flag and the text | html
@@ -2412,13 +2418,30 @@ private final class Runner {
         return laidOut.sorted { $0.1 < $1.1 }.map { $0.0 }.joined(separator: ",")
     }
 
+    /// `title_lead_gap`: the room between the end of the subject and the
+    /// first control of the title line, in points, on one line; empty
+    /// without either. Small when the controls before the spring follow the
+    /// subject (`->` in `reader.title_actions`), large when they all sit at
+    /// the right end.
+    private func titleLeadGap() -> String {
+        guard model.composer == nil, let subject = UIScript.frames["reader-subject"] else { return "" }
+        let lefts = (UIScript.readerTitleActions ?? []).compactMap { action -> CGFloat? in
+            guard let id = Self.titleControlFrame[action], let f = UIScript.frames[id] else { return nil }
+            return f.minX
+        }
+        guard let first = lefts.min() else { return "" }
+        return String(Int((first - subject.maxX).rounded()))
+    }
+
     /// The frame of each control of the title line, by its name in
     /// `reader.title_actions` (`title_controls_order`).
     private static let titleControlFrame = ["folder_name": "reader-folder", "show_all": "reader-show-all",
         "pixels": "reader-pixels", "unsubscribed": "reader-unsubscribed", "reply_all": "reader-reply-all",
         "reply_sender": "reader-reply-sender", "forward": "reader-forward", "unsubscribe": "reader-unsubscribe",
         "flag": "reader-flag", "text_or_html": "format-text"]
-    /// Its short name in `title_controls_order`.
+        // A move: `move_todo` is `reader-move-todo`.
+        .merging(ReaderTitleAction.allCases.compactMap { a in a.moveRole.map { (a.rawValue, "reader-move-\($0)") } }) { a, _ in a }
+    /// Its short name in `title_controls_order`, a move by its own name.
     private static let titleControlName = ["folder_name": "folder", "show_all": "show_all", "pixels": "pixels",
         "unsubscribed": "unsubscribed", "reply_all": "reply_all", "reply_sender": "reply_sender",
         "forward": "forward", "unsubscribe": "unsubscribe", "flag": "flag", "text_or_html": "format"]

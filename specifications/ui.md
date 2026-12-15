@@ -332,9 +332,9 @@ Limites assumées : l'adresse IP et l'heure de la première ouverture restent vi
 Ajouté en novembre 2026. La ligne de titre du mail affiché porte, après le sujet, d'abord **ce qu'elle dit**, puis **ce qu'on peut faire** :
 
 1. les informations : dans Everything, le dossier du mail (et sa boîte dans « all ») ; `T` quand tout est affiché ; l'œil barré des pixels bloqués et leur nombre ; « désabonné le … » une fois le désabonnement fait ;
-2. les boutons d'action : **répondre à tous** (`r`), **répondre à l'expéditeur seul** (`R`), **transférer** (`F`), se désabonner (s'il y a lieu), **le drapeau**, le sélecteur `text | html | images`.
+2. les boutons d'action : **les déplacements** vers les dossiers où le mail peut aller (Todo, Waiting, Archive dans les thèmes fournis, décembre 2026), **répondre à tous** (`r`), **répondre à l'expéditeur seul** (`R`), **transférer** (`F`), se désabonner (s'il y a lieu), **le drapeau**, le sélecteur `text | html | images`.
 
-La liste et l'ordre de ces contrôles viennent du thème (`reader.title_actions`, `themes.md` section 6.6) : un contrôle enlevé du fichier n'apparaît plus, sa touche marche encore ; un contrôle sans objet pour le mail affiché est caché. En Quarantine, les trois boutons de réponse et de transfert sont cachés (leurs touches sont refusées de la même façon).
+La liste et l'ordre de ces contrôles viennent du thème (`reader.title_actions`, `themes.md` section 6.6) : un contrôle enlevé du fichier n'apparaît plus, sa touche marche encore ; un espace `|` sépare deux groupes, et le ressort `->` envoie ce qui le suit au bout droit de la ligne, ce qui le précède restant contre le sujet ; un contrôle sans objet pour le mail affiché est caché. En Quarantine, les trois boutons de réponse et de transfert sont cachés (leurs touches sont refusées de la même façon).
 
 Les contrôles sont alignés à droite : avec les informations d'abord, les boutons restent au même endroit d'un mail à l'autre, quelle que soit la longueur du nom d'un dossier ou d'une boîte. Avant, le dossier venait en dernier et décalait les boutons selon sa longueur, et l'œil des pixels se glissait entre deux boutons.
 

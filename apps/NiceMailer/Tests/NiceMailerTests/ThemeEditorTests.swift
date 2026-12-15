@@ -25,7 +25,7 @@ struct ThemeEditorKeysTests {
 
     @Test func everyKeyOfTheCatalogHasOneSectionALabelAndAHelp() throws {
         let keys = try Self.coreKeys()
-        #expect(keys.count == 60)
+        #expect(keys.count == 62)
         for (key, _, _) in keys {
             let sections = ThemeSection.allCases.filter { $0.keys.contains(key) }
             #expect(sections.count == 1, "\(key) is in \(sections.count) sections")
@@ -226,9 +226,32 @@ struct ThemeEditorKeysTests {
         #expect(TitleActionList.toggling("reply_all", in: shown) == ["flag", "folder_name", "reply_all"])
         #expect(TitleActionList.moving(IndexSet(integer: 1), to: 0, in: shown) == ["folder_name", "flag"])
         for name in ["folder_name", "show_all", "pixels", "unsubscribed", "reply_all", "reply_sender", "forward",
-                     "unsubscribe", "flag", "text_or_html"] {
+                     "unsubscribe", "flag", "text_or_html", "move_todo", "move_banned", "|"] {
             #expect(ThemeKeyText.titleAction(name) != name)
         }
+        // A move is named after the folder.
+        #expect(ThemeKeyText.titleAction("move_waiting").contains("Waiting"))
+    }
+
+    @Test func aSpaceOfTheTitleLineIsAddedAndRemovedByItsPlace() {
+        let shown = ["move_todo", "|", "flag"]
+        // Added at the end, as often as wanted; never among the hidden.
+        #expect(TitleActionList.addingGap(to: shown) == ["move_todo", "|", "flag", "|"])
+        #expect(TitleActionList.hidden(["|", "flag"], all: ["flag", "forward"]) == ["forward"])
+        // Removed by its place: the other gap stays.
+        let two = ["|", "flag", "|"]
+        #expect(TitleActionList.removing(2, from: two) == ["|", "flag"])
+        #expect(TitleActionList.removing(9, from: two) == two)
+        // Dragged as a control is.
+        #expect(TitleActionList.moving(IndexSet(integer: 2), to: 0, in: shown) == ["flag", "move_todo", "|"])
+    }
+
+    @Test func theSpringOfTheTitleLineIsAddedOnce() {
+        let shown = ["folder_name", "flag"]
+        #expect(TitleActionList.addingSpring(to: shown) == ["folder_name", "flag", "->"])
+        #expect(TitleActionList.addingSpring(to: ["->", "flag"]) == ["->", "flag"])
+        #expect(TitleActionList.hidden(["->", "flag"], all: ["flag", "forward"]) == ["forward"])
+        #expect(ThemeKeyText.titleAction("->") == L("Spring"))
     }
 
     @Test func aLengthAndADurationSayWhatTheirUnitDoes() {

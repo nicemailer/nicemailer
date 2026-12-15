@@ -1,0 +1,48 @@
+# The buttons of the reader's title line (docs/themes.md, `[reader]`; the
+# theme of fixtures/title-buttons.themes): moves to the folders the mail
+# may go to, a gap, large buttons, shown only while the pointer is over the
+# title; then dimmed away from it, and the flag kept after the subject by
+# the spring (the theme dimmed).
+expect theme = buttons
+resize 1400x900
+expect folder = Inbox
+expect selected_subject = Point sur la commande de matériel
+# In the Inbox, no move to the Inbox: Todo and Archive, the gap, the flag.
+expect reader_actions = move_todo,move_archive,|,flag
+expect title_controls_order = move_todo,move_archive,flag
+# Without a spring, the controls all sit at the right end, far from the
+# subject.
+expect title_lead_gap > 100
+# Large: taller than the 19 pt of a medium button.
+expect title_button_heights > 21
+# The pointer away from the title: hidden, their room kept.
+hover thread:1
+expect title_buttons = hidden
+snap away
+hover reader:title
+expect title_buttons = shown
+snap over
+# A click on Todo moves the mail as m t does.
+click reader:move-todo
+expect selected_subject !~ Point sur la commande
+expect undo_count = 1
+key ;
+key t
+expect folder = Todo
+expect thread_count > 0
+# Dimmed: just visible away from the title, in full over it. The spring
+# keeps the flag next to the subject, the moves at the right end (in Todo,
+# Archive alone).
+key v
+key t
+type dimmed
+key ret
+expect theme = dimmed
+expect reader_actions = flag,->,move_archive
+expect title_controls_order = flag,move_archive
+expect title_lead_gap < 20
+hover thread:1
+expect title_buttons = dimmed
+snap dimmed
+hover reader:title
+expect title_buttons = shown

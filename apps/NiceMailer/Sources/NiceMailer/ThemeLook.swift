@@ -336,6 +336,24 @@ enum Look {
     /// 16, as the rest of the page.
     static var htmlMinFontSize: CGFloat? { htmlMinFontSize(theme) }
 
+    /// How much bigger the framed buttons of the title lines are than at
+    /// medium (`reader.title_button_size`, `FramedButton`): their icon,
+    /// words and room inside grow together, so a button keeps its shape.
+    static var titleButtonScale: CGFloat { titleButtonScale(theme) }
+
+    static func titleButtonScale(_ theme: ThemeView) -> CGFloat {
+        switch theme.reader.titleButtonSize {
+        case "small": 0.85
+        case "large": 1.25
+        default: 1
+        }
+    }
+
+    /// How the buttons of the reader's title line show away from the
+    /// pointer (`reader.title_button_visibility`): `always`, `dimmed` or
+    /// `on_hover`.
+    static var titleButtonVisibility: String { theme.reader.titleButtonVisibility }
+
     static func htmlMinFontSize(_ theme: ThemeView) -> CGFloat? {
         theme.reader.htmlMinFontSize > 0 ? CGFloat(theme.reader.htmlMinFontSize) : nil
     }

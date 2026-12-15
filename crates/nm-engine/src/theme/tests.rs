@@ -98,11 +98,15 @@ fn the_values_of_the_specification() {
     assert_eq!(clean["reader.body_format"], Value::Text("html".into()));
     assert_eq!(regular["reader.body_format"], Value::Text("html".into()));
     // The title line's controls, same list in every built-in theme.
-    let actions = vec!["folder_name", "show_all", "pixels", "unsubscribed", "reply_all", "reply_sender",
-                       "forward", "unsubscribe", "flag", "text_or_html"]
+    let actions = vec!["folder_name", "show_all", "pixels", "unsubscribed", "move_todo", "move_waiting",
+                       "move_archive", "|", "reply_all", "reply_sender", "forward", "unsubscribe", "flag",
+                       "text_or_html"]
         .into_iter().map(String::from).collect::<Vec<_>>();
     assert_eq!(geek["reader.title_actions"], Value::Names(actions.clone()));
     assert_eq!(clean["reader.title_actions"], Value::Names(actions));
+    // The buttons at their size, always shown.
+    assert_eq!(geek["reader.title_button_size"], Value::Text("medium".into()));
+    assert_eq!(regular["reader.title_button_visibility"], Value::Text("always".into()));
     match &regular["window.blocks"] {
         Value::Blocks(b) => assert_eq!(b.first().map(String::as_str), Some("account")),
         other => panic!("{other:?}"),
@@ -236,6 +240,45 @@ fn the_title_actions_are_known_and_listed_once() {
     refused("mine", "[reader]\ntitle_actions = [\"flag\", \"reply\"]\n", Some(2), "unknown name \"reply\"");
     refused("mine", "[reader]\ntitle_actions = [\"flag\", \"flag\"]\n", Some(2), "listed twice");
     refused("mine", "[reader]\ntitle_actions = \"flag\"\n", Some(2), "expected a list of names");
+}
+
+#[test]
+fn the_title_actions_take_moves_and_gaps() {
+    // A gap may come back, a move to each folder of the workflow is a name.
+    let l = ok("mine", "[reader]\ntitle_actions = [\"move_todo\", \"|\", \"move_banned\", \"|\", \"flag\"]\n");
+    let names = ["move_todo", "|", "move_banned", "|", "flag"].map(String::from).to_vec();
+    assert_eq!(l.values["reader.title_actions"], Value::Names(names));
+    // A move to a folder that is no target is refused.
+    refused("mine", "[reader]\ntitle_actions = [\"move_sent\"]\n", Some(2), "unknown name \"move_sent\"");
+}
+
+#[test]
+fn the_title_actions_take_one_spring() {
+    // The folder's name kept after the subject, the buttons at the right end.
+    let l = ok("mine", "[reader]\ntitle_actions = [\"folder_name\", \"->\", \"move_todo\", \"|\", \"flag\"]\n");
+    let names = ["folder_name", "->", "move_todo", "|", "flag"].map(String::from).to_vec();
+    assert_eq!(l.values["reader.title_actions"], Value::Names(names));
+    refused("mine", "[reader]\ntitle_actions = [\"->\", \"flag\", \"->\"]\n", Some(2), "spring \"->\" is listed twice");
+    refused("mine", "[reader]\ntitle_actions = [\"=>\"]\n", Some(2), "the spring \"->\"");
+}
+
+#[test]
+fn the_title_buttons_have_three_sizes() {
+    for size in ["small", "medium", "large"] {
+        let l = ok("mine", &format!("[reader]\ntitle_button_size = \"{size}\"\n"));
+        assert_eq!(l.values["reader.title_button_size"], Value::Text(size.into()));
+    }
+    refused("mine", "[reader]\ntitle_button_size = \"huge\"\n", Some(2), "small");
+}
+
+#[test]
+fn the_title_buttons_show_always_dimmed_or_on_hover() {
+    for visibility in ["always", "dimmed", "on_hover"] {
+        let l = ok("mine", &format!("[reader]\ntitle_button_visibility = \"{visibility}\"\n"));
+        assert_eq!(l.values["reader.title_button_visibility"], Value::Text(visibility.into()));
+    }
+    // The boolean of the first draft is no value of the choice.
+    refused("mine", "[reader]\ntitle_button_visibility = true\n", Some(2), "dimmed");
 }
 
 #[test]

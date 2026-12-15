@@ -100,7 +100,8 @@ enum ThemeSection: String, CaseIterable, Identifiable {
              "layout.account_colors", "layout.account_color_style", "layout.show_account_name"]
         case .reader:
             ["reader.body_format", "layout.reader_max_width", "layout.reader_title_padding", "layout.message_cards",
-             "layout.avatars", "layout.attachments", "reader.html_min_font_size", "reader.title_actions"]
+             "layout.avatars", "layout.attachments", "reader.html_min_font_size", "reader.title_actions",
+             "reader.title_button_size", "reader.title_button_visibility"]
         case .menus:
             ["layout.menu_row_height", "layout.menu_keys", "layout.popup_radius", "layout.popup_padding",
              "layout.popup_shadow", "motion.popup_ms"]
@@ -242,6 +243,8 @@ enum ThemeKeyText {
         case "layout.attachments": L("Attachments")
         case "reader.html_min_font_size": L("Smallest text in HTML")
         case "reader.title_actions": L("Controls of the title line")
+        case "reader.title_button_size": L("Size of the title buttons")
+        case "reader.title_button_visibility": L("Title buttons")
         case "layout.menu_row_height": L("Height of a menu row")
         case "layout.menu_keys": L("Side of the keys")
         case "layout.popup_radius": L("Corner radius of the menus")
@@ -311,6 +314,8 @@ enum ThemeKeyText {
         case "layout.attachments": L("Tiles with a symbol, or a row per file with the icon of macOS and the whole name.")
         case "reader.html_min_font_size": L("The smallest text of a mail in HTML. Smaller text is drawn at this size.")
         case "reader.title_actions": L("The controls of the reader's title line, in order.")
+        case "reader.title_button_size": L("The buttons of the title line, in the reader and in a reply.")
+        case "reader.title_button_visibility": L("How the buttons of the reader's title line show while the pointer is away from the title: always, dimmed, or not at all. Over the title they show in full. Their room is kept: the subject does not move.")
         case "layout.menu_row_height": L("The height of a row of the menus and pickers.")
         case "layout.menu_keys": L("The side of the key on a row of a menu.")
         case "layout.popup_radius": L("The corner radius of the menus, pickers, questions and panels.")
@@ -413,6 +418,12 @@ enum ThemeKeyText {
         case ("layout.account_color_style", "bar"): L("Left bar")
         case ("layout.account_color_style", "background"): L("Background")
         case ("layout.account_color_style", "text"): L("Text")
+        case ("reader.title_button_size", "small"): L("Small")
+        case ("reader.title_button_size", "medium"): L("Medium")
+        case ("reader.title_button_size", "large"): L("Large")
+        case ("reader.title_button_visibility", "always"): L("Always")
+        case ("reader.title_button_visibility", "dimmed"): L("Dimmed")
+        case ("reader.title_button_visibility", "on_hover"): L("On hover")
         case ("reader.body_format", "text"): L("Text")
         case ("reader.body_format", "html"): "HTML"
         default: value
@@ -521,6 +532,12 @@ enum ThemeKeyText {
         case "show_all": L("Show all")
         case "pixels": L("Tracking pixels")
         case "unsubscribed": L("Unsubscribed")
+        // The folder's name by default (`Role.names`, as `config.toml`
+        // starts from): the editor describes a theme, which every Mac may
+        // share, not the names this one gave its folders.
+        case let n where n.hasPrefix("move_"): L("Move to %@", Role.name(String(n.dropFirst(5))))
+        case "|": L("Space")
+        case "->": L("Spring")
         case "reply_all": L("Reply all")
         case "reply_sender": L("Reply to sender")
         case "forward": L("Forward")

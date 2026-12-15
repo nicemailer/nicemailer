@@ -2527,12 +2527,33 @@ struct ReaderTitleBar<Controls: View>: View {
     /// before the subject, where macOS and iOS put "back". Nil: no button,
     /// as in two or three columns and in a reply.
     var back: (() -> Void)? = nil
+    /// How the buttons show away from the pointer
+    /// (`reader.title_button_visibility`: `always`, `dimmed`,
+    /// `on_hover`): the reader's; a reply's are always shown, its commands
+    /// being looked for while writing.
+    var buttonVisibility = "always"
+    /// The controls carry their own spring (`->` in
+    /// `reader.title_actions`): the line then has no spring of its own
+    /// before them, or the two would share the room left and the controls
+    /// before the theme's spring would stop halfway instead of following
+    /// the subject.
+    var controlsHaveSpring = false
     @ViewBuilder let controls: () -> Controls
 
+    /// The pointer is over the title (`buttonVisibility`).
+    @State private var hovered = false
+
     var body: some View {
+        let presence = TitleButtonPresence.of(visibility: buttonVisibility, hovered: hovered)
         VStack(alignment: .leading, spacing: 0) {
             privateTitleLine
             titleLines
+        }
+        // The framed buttons inside read it (`FramedButton`): what the
+        // line says (the folder, the pixels) stays.
+        .environment(\.titleButtonPresence, presence)
+        .onChange(of: presence, initial: true) { _, now in
+            if UIScript.isActive { UIScript.titleButtons = now.rawValue }
         }
         // Room above and below in clean, whose title has no line to set it
         // apart (`layout.reader_title_padding`, `Look.readerTitleInsets`);
@@ -2549,6 +2570,10 @@ struct ReaderTitleBar<Controls: View>: View {
         // A classic scroll bar narrows the text's side of the reader: the
         // title leaves the same room, outside its column.
         .padding(.trailing, scrollerWidth)
+        // The whole width of the reader's title: the pointer reaches the
+        // buttons from anywhere in it, margins included.
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
         .uiTarget("reader-title")
     }
 
@@ -2583,7 +2608,7 @@ struct ReaderTitleBar<Controls: View>: View {
                 // Two lines would open on an empty one.
                 HStack(spacing: scaled(8)) {
                     backButton
-                    Spacer(minLength: 0)
+                    if !controlsHaveSpring { Spacer(minLength: 0) }
                     controls()
                 }
                 .frame(minHeight: scaled(26))
@@ -2601,7 +2626,7 @@ struct ReaderTitleBar<Controls: View>: View {
                 backButton
                 subjectText
                 labels
-                Spacer(minLength: scaled(16))
+                if !controlsHaveSpring { Spacer(minLength: scaled(16)) }
                 // In a stack of their own, so that the UI scripts find
                 // their right edge (`reader_alignment`).
                 HStack(spacing: scaled(8)) { controls() }
@@ -2633,10 +2658,12 @@ struct ReaderTitleBar<Controls: View>: View {
             // the subject keeps the whole width.
             HStack(spacing: scaled(8)) {
                 labels
-                Spacer(minLength: 0)
+                if !controlsHaveSpring { Spacer(minLength: 0) }
                 controls()
             }
-            .frame(height: scaled(22))
+            // 22 pt for medium buttons, more for large ones
+            // (`reader.title_button_size`), which would be clipped.
+            .frame(height: scaled(22) * max(1, Look.titleButtonScale))
             .uiTarget("reader-title-controls")
             .padding(.bottom, scaled(2))
         }
@@ -2666,8 +2693,10 @@ struct ReaderTitleBar<Controls: View>: View {
     private var backButton: some View {
         if let back {
             FramedButton(help: L("Back to the list (%@)", KeyChord.display("esc")), accessibility: L("back to the list"), action: back) {
-                Image(systemName: "chevron.left").frame(height: scaled(15)).foregroundStyle(Palette.muted)
+                Image(systemName: "chevron.left").frame(height: FramedControl.size(15)).foregroundStyle(Palette.muted)
             }
+            // Always shown: it is the way back, not an action on the mail.
+            .environment(\.titleButtonPresence, .shown)
             .uiTarget("reader-back")
             .onAppear { if UIScript.isActive { UIScript.readerBack = true } }
             .onDisappear { if UIScript.isActive { UIScript.readerBack = false } }
@@ -2734,7 +2763,9 @@ struct ReaderColumn: View {
                 ReaderTitleBar(subject: thread.subject, privateTitle: thread.customSubject,
                                tags: thread.labels.tags, groups: thread.labels.groups,
                                maxWidth: Look.readerMaxWidth, scrollerWidth: controller.readerScrollerWidth,
-                               back: controller.offersBackToList ? { controller.backToList() } : nil) {
+                               back: controller.offersBackToList ? { controller.backToList() } : nil,
+                               buttonVisibility: Look.titleButtonVisibility,
+                               controlsHaveSpring: actions.contains(.spring)) {
                     titleControls(actions, state)
                 }
                 .onAppear { UIScript.readerTitleActions = actions.map(\.rawValue) }
@@ -2799,7 +2830,8 @@ struct ReaderColumn: View {
             flagged: model.threads.first(where: { $0.id == model.openThread?.id })?.isFlagged,
             hasHtml: model.latestReceived?.bodyHtml != nil,
             imagesOffered: model.imagesOffered,
-            quarantine: model.currentRole == "quarantine")
+            quarantine: model.currentRole == "quarantine",
+            moveTargets: controller.screen == .files ? [] : controller.titleMoveTargets)
     }
 
     /// The controls of the title line, in the order the theme lists them
@@ -2812,8 +2844,31 @@ struct ReaderColumn: View {
     /// whatever the length of a folder's name or the number of pixels.
     @ViewBuilder
     private func titleControls(_ actions: [ReaderTitleAction], _ state: ThreadDisplay.State) -> some View {
-        ForEach(actions) { action in
+        // By place, not by name: a gap may come back.
+        ForEach(Array(actions.enumerated()), id: \.offset) { _, action in
             switch action {
+            case .gap:
+                // A wide gap, two groups (`|`, as in the bar): with the
+                // spacing on each side, 24 pt between the groups.
+                Color.clear.frame(width: scaled(8), height: 1)
+            case .spring:
+                // The room left (`->`, as in the bar): what comes before
+                // follows the subject, what comes after ends the line. At
+                // least the room the line keeps between the subject and
+                // the controls without it.
+                Spacer(minLength: scaled(16))
+            case .moveInbox, .moveTodo, .moveWaiting, .moveArchive, .moveNewsletter,
+                 .movePaperwork, .moveQuarantine, .moveDeleted, .moveJunk, .moveBanned:
+                if let role = action.moveRole, let move = KeyAction(rawValue: "move." + role) {
+                    // The folder's icon, as in the folder column and the
+                    // Quarantine bar; the name the user gave the folder
+                    // and the key in the tooltip.
+                    let name = model.folderNames.name(role)
+                    titleIconButton(symbol: FolderIcon.symbol(forRole: role),
+                                    help: L("Move to %1$@ (%2$@)", name, controller.keyLabel(move)),
+                                    accessibility: L("move to %@", name),
+                                    target: "reader-move-\(role)") { controller.perform(move) }
+                }
             case .folderName:
                 // In "Everything", the folder of the mail (and its account
                 // in "all"): the list mixes every folder.
@@ -2894,7 +2949,7 @@ struct ReaderColumn: View {
                         // tooltip; the filled flag says it is on, as a toggle
                         // of macOS does.
                         Image(systemName: flagged ? "flag.fill" : "flag")
-                            .frame(height: scaled(15))
+                            .frame(height: FramedControl.size(15))
                             .foregroundStyle(Look.ink(flagged ? Palette.flag : Palette.muted, selected: flagged))
                     }
                     .uiTarget("reader-flag")
@@ -2922,7 +2977,7 @@ struct ReaderColumn: View {
             // The symbol in the height of a line of text, so the button is
             // as high as the others of the line (title_button_heights):
             // 15 pt of content for a 12 pt text, plus the padding.
-            Image(systemName: symbol).frame(height: scaled(15)).foregroundStyle(Palette.muted)
+            Image(systemName: symbol).frame(height: FramedControl.size(15)).foregroundStyle(Palette.muted)
         }
         .uiTarget(target)
     }

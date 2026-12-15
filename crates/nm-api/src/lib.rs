@@ -4562,9 +4562,16 @@ pub struct ThemeReader {
     pub html_min_font_size: u32,
     /// The controls of the reader's title line, in order
     /// (`reader.title_actions`): `folder_name`, `show_all`, `pixels`,
-    /// `unsubscribed`, `reply_all`, `reply_sender`, `forward`, `unsubscribe`,
-    /// `flag`, `text_or_html`.
+    /// `unsubscribed`, `move_inbox` … `move_banned`, `reply_all`,
+    /// `reply_sender`, `forward`, `unsubscribe`, `flag`, `text_or_html`,
+    /// and `|` for a gap between two groups.
     pub title_actions: Vec<String>,
+    /// `small`, `medium` or `large`: the framed buttons of the title lines,
+    /// the reader's and a reply's.
+    pub title_button_size: String,
+    /// `always`, `dimmed` or `on_hover`: how the buttons of the reader's
+    /// title line show while the pointer is away from the title.
+    pub title_button_visibility: String,
 }
 
 /// `[motion]` of a theme (section 6.4), in milliseconds.

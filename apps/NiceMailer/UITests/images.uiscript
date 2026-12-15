@@ -13,9 +13,10 @@ expect images_offered = true
 expect tracking_pixels = 1
 expect body_format = text
 # The controls of the title line, in the theme's order (reader.title_actions):
-# the blocked pixel, the three actions, the unsubscribe the newsletter
-# offers, the flag, the switch.
-expect reader_actions = pixels,reply_all,reply_sender,forward,unsubscribe,flag,text_or_html
+# the blocked pixel, the moves the newsletter's folder (Archive) allows,
+# a gap, the three actions, the unsubscribe it offers, the flag, the
+# switch.
+expect reader_actions = pixels,move_todo,move_waiting,|,reply_all,reply_sender,forward,unsubscribe,flag,text_or_html
 # The text view leaves out what the mail hides: its preview text, meant
 # for the list of mails (html_text.rs), is not in the body.
 expect reader_text ~ Novembre

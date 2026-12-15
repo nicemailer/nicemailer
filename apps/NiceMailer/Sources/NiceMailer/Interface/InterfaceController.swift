@@ -1410,13 +1410,19 @@ final class InterfaceController {
     /// marked mails (or the one under the cursor) go there, if the core
     /// allows it from their folder (`move_targets`, `dossiers.md`).
     func moveTo(_ role: String) {
-        let folderId = model.selectedThread?.folderId ?? model.selectedFolderId
-        let targets = model.folders.first { $0.id == folderId }?.moveTargets ?? []
-        guard targets.contains(role) else {
+        guard titleMoveTargets.contains(role) else {
             model.flash = L("Cannot move to %@ from this folder", model.folderNames.name(role))
             return
         }
         model.moveTargets(to: role)
+    }
+
+    /// The folders the mail under the cursor may go to, from its own
+    /// folder (`move_targets`): those `m` takes, and those the buttons of
+    /// the reader's title line show (`ReaderTitleAction.moveRole`).
+    var titleMoveTargets: [String] {
+        let folderId = model.selectedThread?.folderId ?? model.selectedFolderId
+        return model.folders.first { $0.id == folderId }?.moveTargets ?? []
     }
 
     /// `goto.<role>` or a virtual folder: the folder of the view (`;`), if

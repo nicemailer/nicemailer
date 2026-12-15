@@ -106,7 +106,7 @@ struct ComposeCommandButton: View {
                 // squares.
                 Image(systemName: command.icon)
                     .foregroundStyle(Palette.muted)
-                    .frame(width: scaled(18), height: scaled(16))
+                    .frame(width: FramedControl.size(18), height: FramedControl.size(16))
             } else {
                 HStack(spacing: scaled(3)) {
                     Text(key).foregroundStyle(Palette.accentText)

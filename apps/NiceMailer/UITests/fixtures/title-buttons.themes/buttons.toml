@@ -1,0 +1,11 @@
+# geek with moves in the reader's title line, large buttons shown on hover
+# only (title-buttons.uiscript).
+version = 1
+extends = "geek"
+
+[reader]
+# A move to the Inbox, which the Inbox refuses, so hidden there; a gap
+# before the flag.
+title_actions = ["move_todo", "move_archive", "move_inbox", "|", "flag"]
+title_button_size = "large"
+title_button_visibility = "on_hover"

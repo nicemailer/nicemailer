@@ -112,8 +112,33 @@ enum BlockStrip {
 }
 
 /// The controls of the reader's title line (`reader.title_actions`,
-/// section 12.6): the names checked, in order, then the hidden ones.
+/// section 12.6): the names checked, in order, then the hidden ones. The
+/// gap `|` is no control: it is added as often as wanted, and removed by
+/// its place. The spring `->` neither: it is added once at most (the core
+/// refuses a second).
 enum TitleActionList {
+    /// The gap between two groups, as in the bar (section 6.1).
+    static let gap = "|"
+    /// The spring: what follows it goes to the right end of the line.
+    static let spring = "->"
+
+    /// A gap at the end of the shown names, to be dragged where it goes.
+    static func addingGap(to shown: [String]) -> [String] { shown + [gap] }
+
+    /// The spring at the end of the shown names, to be dragged where it
+    /// goes; unchanged if it is already there.
+    static func addingSpring(to shown: [String]) -> [String] {
+        shown.contains(spring) ? shown : shown + [spring]
+    }
+
+    /// The shown names without the one at `index` (a gap: they are alike).
+    static func removing(_ index: Int, from shown: [String]) -> [String] {
+        guard shown.indices.contains(index) else { return shown }
+        var s = shown
+        s.remove(at: index)
+        return s
+    }
+
     /// The hidden names, in the catalog's order.
     static func hidden(_ shown: [String], all: [String]) -> [String] { all.filter { !shown.contains($0) } }
 
@@ -1137,8 +1162,15 @@ struct TitleActionsControl: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             VStack(alignment: .leading, spacing: 2) {
-                ForEach(Array(shown.enumerated()), id: \.element) { i, name in
-                    row(name, on: true)
+                // By place: a gap may come back.
+                ForEach(Array(shown.enumerated()), id: \.offset) { i, name in
+                    Group {
+                        if name == TitleActionList.gap || name == TitleActionList.spring {
+                            separatorRow(i, name)
+                        } else {
+                            row(name, on: true)
+                        }
+                    }
                         .draggable("title:\(i)")
                         .dropDestination(for: String.self) { items, _ in
                             guard let item = items.first, item.hasPrefix("title:"), let from = Int(item.dropFirst(6)) else { return false }
@@ -1157,6 +1189,13 @@ struct TitleActionsControl: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 6).strokeBorder(.secondary.opacity(0.4)))
             .uiTarget("prefs-theme-title-actions")
+            Button(L("Add a space")) { write(TitleActionList.addingGap(to: shown)) }
+                .help(L("A space between two groups of controls, put at the end: drag it where it goes."))
+                .uiTarget("prefs-theme-title-add-gap")
+            Button(L("Add a spring")) { write(TitleActionList.addingSpring(to: shown)) }
+                .help(L("The controls after the spring go to the right end of the line, those before it follow the subject. Put at the end: drag it where it goes."))
+                .disabled(shown.contains(TitleActionList.spring))
+                .uiTarget("prefs-theme-title-add-spring")
             Text(L("A control left out is hidden, not turned off: its key still works."))
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -1171,6 +1210,28 @@ struct TitleActionsControl: View {
             .uiTarget("prefs-theme-title-action-\(name)")
             Spacer()
             if on { Image(systemName: "line.3.horizontal").foregroundStyle(.secondary) }
+        }
+    }
+
+    /// A gap or the spring: its name, and a button that removes it, in
+    /// place of the check box of a control. A gap is found by its place
+    /// (`prefs-theme-title-gap-3`), the spring, alone, by its name.
+    private func separatorRow(_ i: Int, _ name: String) -> some View {
+        let isGap = name == TitleActionList.gap
+        let remove = isGap ? L("Remove this space") : L("Remove the spring")
+        return HStack {
+            Button {
+                write(TitleActionList.removing(i, from: shown))
+            } label: {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(.borderless)
+            .help(remove)
+            .accessibilityLabel(remove)
+            .uiTarget(isGap ? "prefs-theme-title-gap-\(i)" : "prefs-theme-title-spring")
+            Text(ThemeKeyText.titleAction(name)).foregroundStyle(.secondary)
+            Spacer()
+            Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
         }
     }
 
