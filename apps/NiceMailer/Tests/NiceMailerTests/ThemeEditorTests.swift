@@ -25,7 +25,7 @@ struct ThemeEditorKeysTests {
 
     @Test func everyKeyOfTheCatalogHasOneSectionALabelAndAHelp() throws {
         let keys = try Self.coreKeys()
-        #expect(keys.count == 63)
+        #expect(keys.count == 64)
         for (key, _, _) in keys {
             let sections = ThemeSection.allCases.filter { $0.keys.contains(key) }
             #expect(sections.count == 1, "\(key) is in \(sections.count) sections")
@@ -65,6 +65,13 @@ struct ThemeEditorKeysTests {
             for v in values where k != "reader.body_format" || v != "html" {
                 #expect(ThemeKeyText.choice(k, v) != v, "\(k) = \(v) has no word")
             }
+            // Short words: a choice too wide for its row becomes a pop-up
+            // menu (`ChoiceControl`), which takes a click more and shows one
+            // value at a time. In English, the fallback language, every
+            // choice stays segmented: at most 32 characters in all (the
+            // widest today, `window.bar_type`, has 29).
+            let width = values.map { ThemeKeyText.choice(k, $0).count }.reduce(0, +)
+            #expect(width <= 32, "\(k): \(width) characters")
         }
     }
 

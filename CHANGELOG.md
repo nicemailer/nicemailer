@@ -19,11 +19,13 @@ How to write it:
 - **Reader:** A button on the reader's title line shows the whole conversation (quotes, signatures, folded mails) or the simplified one, as `T` does; it shows only on a conversation with something hidden, and stays visible while on.
 - **Reader:** The title line of the reader has buttons to move the mail to Todo, Waiting and Archive, shown only where the move is allowed. In the theme editor, choose a button for each folder, add spaces between groups and a spring that keeps what comes before it next to the subject, pick small, medium or large buttons, and show them always, dimmed, or only while the pointer is over the title.
 - **Reader:** In one column, a mail open in the whole window has a "‹" button before its subject that brings the list back, as Escape does: the mouse alone can now go back.
+- **Themes:** "Transparent background", in the reader section of the theme editor, chooses when the white background of newsletters gives way to your palette: always (as until now), in dark mode only, or never.
 - **Themes:** "Main title", in the reader section of the theme editor, can show the private title of a conversation large and the subject of the mail small above it, instead of the other way round.
 - **Themes:** The text of the mails has a color of its own, "Text of the mails" in the editor, apart from the interface: make it softer if it glares in the dark. Until you set it, it follows the text of the theme.
 
 ### Fixed
 
+- **Themes:** In French, German or with a large text, the theme editor no longer slides over the list of themes, which could then not be clicked: a choice too wide for its row becomes a menu.
 - **Themes:** "Messages in cards" and "Initials of the senders" now do what they say: each message of the reader in a rounded frame, and the initials of its sender before it. The line under the title gives way to the first card. The Regular theme has both.
 
 ## 0.4.3 — 2026-12-14

@@ -49,13 +49,49 @@ enum MailBackground {
     /// The custom property of the page that holds the theme's background,
     /// read by the script.
     static let pageColour = "--nm-page"
+    /// The custom property of the page that says when the sheets go
+    /// (`reader.transparent_background`), read by the script.
+    static let whenProperty = "--nm-transparent"
+
+    /// When the sheets of the mails go (`reader.transparent_background`).
+    ///
+    /// Swift note: a `String`-backed enum turns the theme's word into a
+    /// closed set: `init(rawValue:)` gives nil for anything else, which
+    /// `of` turns into the default rather than a crash.
+    enum When: String {
+        /// In both appearances: the sheet takes the palette's background.
+        case always
+        /// In the dark appearance only, where Dark Reader would paint the
+        /// sheet a dark of its own, not the palette's; in the light one the
+        /// mail keeps its white page, as the sender drew it.
+        case darkOnly = "dark_only"
+        /// Never: every mail keeps its sheet (Dark Reader's colours in the
+        /// dark).
+        case never
+
+        static func of(_ word: String) -> When { When(rawValue: word) ?? .always }
+
+        /// Whether the sheets go in this appearance. The script applies the
+        /// same rule, at each change of appearance.
+        func clears(dark: Bool) -> Bool {
+            switch self {
+            case .always: true
+            case .darkOnly: dark
+            case .never: false
+            }
+        }
+    }
 
     /// The page's rules that give the script the theme's background, one
-    /// per appearance. Only `#rrggbb`: a colour with transparency would let
-    /// what is under a card show.
-    static func pageStyle(light: String, dark: String) -> String {
+    /// per appearance, and when to use it. Only `#rrggbb`: a colour with
+    /// transparency would let what is under a card show.
+    ///
+    /// In the page rather than in the script: the page changes with the
+    /// theme, so the reader loads it again when only this key changes, and
+    /// the script reads it at each pass, as it reads the colour.
+    static func pageStyle(light: String, dark: String, when: When = .always) -> String {
         """
-        :root { \(pageColour): \(light.prefix(7)); }
+        :root { \(pageColour): \(light.prefix(7)); \(whenProperty): \(when.rawValue); }
         @media (prefers-color-scheme: dark) { :root { \(pageColour): \(dark.prefix(7)); } }
         """
     }
@@ -102,7 +138,10 @@ enum MailBackground {
             SHAPE = \(shapeSize);
           // The theme's background, read at each pass: it follows the appearance.
           let page = '';
+          // When the sheets go (`When`), read at each pass with the colour.
+          let when = 'always';
           const media = matchMedia('(prefers-color-scheme: dark)');
+          const clears = () => when === 'always' || (when === 'dark_only' && media.matches);
           const luma = c => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
           const isPaper = (c, dark) => Math.max(...c) - Math.min(...c) <= MAX_TINT
             && (dark ? luma(c) <= DARK : luma(c) >= LIGHT);
@@ -230,7 +269,11 @@ enum MailBackground {
             const body = root && root.querySelector('.nm-body');
             // `.paper`: a white sheet on purpose (Dark Reader is missing).
             if (!body || host.classList.contains('paper')) return;
+            // What an earlier pass changed goes first: switched to the
+            // light appearance with `dark_only`, the mail gets its sheet
+            // back.
             restore(host);
+            if (!clears()) return;
             const dark = media.matches && host.classList.contains('nm-own');
             const writes = [];
             let clearHost = false;
@@ -257,7 +300,9 @@ enum MailBackground {
 
           const hosts = [...document.querySelectorAll('.nm-msg')];
           const clearAll = () => {
-            page = getComputedStyle(document.documentElement).getPropertyValue('\(pageColour)').trim();
+            const root = getComputedStyle(document.documentElement);
+            page = root.getPropertyValue('\(pageColour)').trim();
+            when = root.getPropertyValue('\(whenProperty)').trim() || 'always';
             hosts.forEach(clear);
           };
           clearAll();

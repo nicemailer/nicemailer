@@ -124,6 +124,9 @@ struct ThemeView: Decodable, Equatable {
         /// The smallest text of a mail in HTML, in points for a 12 pt
         /// text; 0: no minimum (`Look.htmlMinFontSize`).
         let htmlMinFontSize: Int
+        /// `always`, `dark_only` or `never`: when the sheet of an HTML mail
+        /// lets the theme's background show (`MailBackground`).
+        let transparentBackground: String
         /// The controls of the title line, in order (`ReaderTitleAction`):
         /// `folder_name`, `show_all`, `pixels`, `unsubscribed`,
         /// `move_inbox` … `move_banned`, `reply_all`, `reply_sender`,

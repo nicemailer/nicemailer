@@ -30,7 +30,14 @@ struct AppearancePane: View {
             // The rest, about 500 points; never more: a wide control
             // pushing it would cut the two other columns.
             editorColumn
-                .frame(minWidth: 0, maxWidth: .infinity)
+                // Swift note: a child wider than its frame is centered in
+                // it and overflows on both sides; on the left, over the
+                // list of themes, whose rows then took no clicks. Aligned
+                // on the leading edge and clipped, what is too wide is cut
+                // on the right instead (the controls fall back to narrower
+                // forms first: `ChoiceControl`).
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .clipped()
             Divider()
             ThemePreviewColumn(editor: editor)
                 .frame(width: Column.preview)

@@ -1,0 +1,5 @@
+# Settings of theme-editor-narrow.uiscript: a 16 pt text, in French, where
+# the segments of some choices are too wide for the editor's column.
+[ui]
+text_size = 16
+status_bar_text_size = 16

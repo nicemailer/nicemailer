@@ -3130,7 +3130,8 @@ struct ReaderColumn: View {
         <style>
         \(Fonts.cssFontFaces)
         :root { color-scheme: light dark; }
-        \(MailBackground.pageStyle(light: Palette.hex(\.background, dark: false), dark: Palette.hex(\.background, dark: true)))
+        \(MailBackground.pageStyle(light: Palette.hex(\.background, dark: false), dark: Palette.hex(\.background, dark: true),
+                                   when: .of(Look.transparentBackground)))
         /* The theme font is the page's default; a font the sender named
            wins in its own text. Each HTML message is in its own frame, with
            its own styles (`MailFrame`). */

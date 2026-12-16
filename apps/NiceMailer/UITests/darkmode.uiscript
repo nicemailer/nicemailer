@@ -3,7 +3,8 @@
 # frame (DarkMode). In the light theme the mail keeps its own. Dark Reader
 # asks for nothing from the network. In both, the white sheet of a mail is
 # transparent, so that the theme's background shows, and a coloured banner
-# keeps its colour (MailBackground).
+# keeps its colour (MailBackground); a theme may keep the sheet in the
+# light appearance or always (`reader.transparent_background`).
 key @
 type fixture
 key ret
@@ -45,4 +46,41 @@ expect body_format = html
 expect dark_reader = absent
 expect html_styled_background = rgba(0, 0, 0, 0)
 expect html_styled_color = rgb(255, 255, 255)
+# `reader.transparent_background`: the white mail again, in a theme that
+# keeps its sheet in the light appearance and lets the theme show in the
+# dark one, then in a theme that always keeps it.
+key j
+key j
+expect selected_subject = Un long mail
+key v
+key t
+type dark-only
+key ret
+expect theme = dark-only
+appearance light
+click format:html
+expect body_format = html
+expect html_styled_background = rgb(255, 255, 255)
+expect html_kept_background = rgb(4, 94, 88)
+snap dark-only-light
+# The probes measure a page as it loads: text, then HTML again.
+appearance dark
+click format:text
+click format:html
+expect dark_reader = on
+expect html_styled_background = rgba(0, 0, 0, 0)
+snap dark-only-dark
+key v
+key t
+type never
+key ret
+expect theme = never
+expect body_format = html
+# Dark Reader paints the sheet a dark of its own, not the palette's.
+expect html_styled_background !~ rgba(0, 0, 0, 0)
+snap never-dark
+appearance light
+click format:text
+click format:html
+expect html_styled_background = rgb(255, 255, 255)
 appearance system

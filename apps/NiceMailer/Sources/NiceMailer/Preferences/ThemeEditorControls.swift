@@ -277,13 +277,37 @@ struct ThemeKeyControl: View {
 
 // MARK: - Choices, switches, columns
 
-/// A segmented control, written at once.
+/// A segmented control, written at once; a pop-up menu when the segments
+/// do not fit beside the label.
+///
+/// The segments of a macOS segmented control are all as wide as the widest:
+/// one long word ("En mode sombre") widens the others, and the width grows
+/// with the text size and the language. Rather than ask every translation
+/// to be short, the control takes the narrower form when it must.
+///
+/// Swift note: `ViewThatFits` shows the first child whose ideal width fits
+/// the width offered; `.fixedSize()` makes the segmented control ask for
+/// its whole width, so it is never squeezed into truncated segments.
 struct ChoiceControl: View {
     let editor: ThemeEditor
     let key: String
     let values: [String]
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            picker.pickerStyle(.segmented).fixedSize()
+            picker.pickerStyle(.menu).fixedSize()
+                .onAppear { if UIScript.isActive { UIScript.themeMenuChoices.insert(key) } }
+                .onDisappear { if UIScript.isActive { UIScript.themeMenuChoices.remove(key) } }
+        }
+        // A UI script chooses a segment by its title (`select`).
+        .uiPicker("prefs-theme-control-\(key)", titles: values.map { ThemeKeyText.choice(key, $0) }) { i in
+            Task { await editor.set(key, .string(values[i])) }
+        }
+    }
+
+    /// The same picker for both forms: only its style differs.
+    private var picker: some View {
         Picker("", selection: Binding(
             get: { editor.value(key)?.string ?? "" },
             set: { v in Task { await editor.set(key, .string(v)) } }
@@ -292,13 +316,7 @@ struct ChoiceControl: View {
                 Text(ThemeKeyText.choice(key, v)).tag(v)
             }
         }
-        .pickerStyle(.segmented)
         .labelsHidden()
-        .fixedSize()
-        // A UI script chooses a segment by its title (`select`).
-        .uiPicker("prefs-theme-control-\(key)", titles: values.map { ThemeKeyText.choice(key, $0) }) { i in
-            Task { await editor.set(key, .string(values[i])) }
-        }
     }
 }
 

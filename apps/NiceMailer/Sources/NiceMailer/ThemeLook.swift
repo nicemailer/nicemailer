@@ -336,6 +336,11 @@ enum Look {
     /// 16, as the rest of the page.
     static var htmlMinFontSize: CGFloat? { htmlMinFontSize(theme) }
 
+    /// When the white or pale sheet of an HTML mail lets the theme's
+    /// background show (`reader.transparent_background`): `always`,
+    /// `dark_only` or `never` (`MailBackground.pageStyle`).
+    static var transparentBackground: String { theme.reader.transparentBackground }
+
     /// How much bigger the framed buttons of the title lines are than at
     /// medium (`reader.title_button_size`, `FramedButton`): their icon,
     /// words and room inside grow together, so a button keeps its shape.

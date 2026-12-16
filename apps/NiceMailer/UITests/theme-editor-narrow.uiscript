@@ -1,0 +1,18 @@
+# The editor of the themes with long words (French) and a 16 pt text
+# (specifications/themes.md, section 12.6): a choice whose segments do not
+# fit beside its label becomes a pop-up menu, and nothing of the editor
+# goes over the list of themes, whose rows stay clickable.
+preferences appearance
+click prefs:theme-regular
+expect prefs_theme_selected = regular
+# The three segments of the transparent background, each as wide as « En
+# mode sombre », do not fit: a menu.
+expect prefs_theme_menu_choices ~ reader.transparent_background
+# Short segments stay segments.
+expect prefs_theme_menu_choices !~ reader.title_text
+snap theme-editor-narrow
+# The list takes its clicks: the editor stays in its column.
+click prefs:theme-geek
+expect prefs_theme_selected = geek
+click prefs:theme-clean
+expect prefs_theme_selected = clean

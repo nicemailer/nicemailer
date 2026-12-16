@@ -1,0 +1,7 @@
+# clean, the default, whose mails always keep their sheet
+# (darkmode.uiscript).
+version = 1
+extends = "clean"
+
+[reader]
+transparent_background = "never"

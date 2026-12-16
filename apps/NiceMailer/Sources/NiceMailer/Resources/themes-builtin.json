@@ -147,6 +147,7 @@
     "reader": {
       "body_format": "html",
       "html_min_font_size": 11,
+      "transparent_background": "always",
       "title_actions": [
         "folder_name",
         "show_all",
@@ -222,6 +223,7 @@
       "reader.title_button_size": "clean",
       "reader.title_button_visibility": "clean",
       "reader.title_text": "clean",
+      "reader.transparent_background": "clean",
       "window.bar_height": "clean",
       "window.bar_line": "clean",
       "window.bar_size": "clean",
@@ -385,6 +387,7 @@
     "reader": {
       "body_format": "text",
       "html_min_font_size": 11,
+      "transparent_background": "always",
       "title_actions": [
         "folder_name",
         "show_all",
@@ -460,6 +463,7 @@
       "reader.title_button_size": "geek",
       "reader.title_button_visibility": "geek",
       "reader.title_text": "geek",
+      "reader.transparent_background": "geek",
       "window.bar_height": "geek",
       "window.bar_line": "geek",
       "window.bar_size": "geek",
@@ -623,6 +627,7 @@
     "reader": {
       "body_format": "text",
       "html_min_font_size": 11,
+      "transparent_background": "always",
       "title_actions": [
         "folder_name",
         "show_all",
@@ -698,6 +703,7 @@
       "reader.title_button_size": "minimal",
       "reader.title_button_visibility": "minimal",
       "reader.title_text": "minimal",
+      "reader.transparent_background": "minimal",
       "window.bar_height": "minimal",
       "window.bar_line": "minimal",
       "window.bar_size": "minimal",
@@ -845,6 +851,7 @@
     "reader": {
       "body_format": "html",
       "html_min_font_size": 11,
+      "transparent_background": "always",
       "title_actions": [
         "folder_name",
         "show_all",
@@ -920,6 +927,7 @@
       "reader.title_button_size": "regular",
       "reader.title_button_visibility": "regular",
       "reader.title_text": "regular",
+      "reader.transparent_background": "regular",
       "window.bar_height": "regular",
       "window.bar_line": "regular",
       "window.bar_size": "regular",

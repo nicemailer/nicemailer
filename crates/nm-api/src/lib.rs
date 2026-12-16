@@ -4560,6 +4560,9 @@ pub struct ThemeReader {
     /// The smallest text of a mail in HTML, in points for a 12 pt text,
     /// grown with the text size as the whole page is; 0: no minimum.
     pub html_min_font_size: u32,
+    /// `always`, `dark_only` or `never`: when the white or pale sheet of an
+    /// HTML mail is made transparent, so that the theme's background shows.
+    pub transparent_background: String,
     /// The controls of the reader's title line, in order
     /// (`reader.title_actions`): `folder_name`, `show_all`, `pixels`,
     /// `unsubscribed`, `move_inbox` … `move_banned`, `reply_all`,

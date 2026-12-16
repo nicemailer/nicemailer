@@ -1,0 +1,7 @@
+# clean, the default, whose mails keep their white sheet in the light
+# appearance and let the theme show in the dark one (darkmode.uiscript).
+version = 1
+extends = "clean"
+
+[reader]
+transparent_background = "dark_only"

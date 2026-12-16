@@ -792,6 +792,7 @@ pub fn view(resolved: &Resolved, dir: &Path, error: Option<&Problem>, warnings: 
         reader: nm_api::ThemeReader {
             body_format: text(v, "reader.body_format"),
             html_min_font_size: int(v, "reader.html_min_font_size") as u32,
+            transparent_background: text(v, "reader.transparent_background"),
             title_actions: match v.get("reader.title_actions") {
                 Some(Value::Names(n)) => n.clone(),
                 other => panic!("theme key reader.title_actions: expected names, found {other:?}"),

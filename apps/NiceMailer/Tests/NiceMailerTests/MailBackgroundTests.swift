@@ -169,6 +169,47 @@ struct MailBackgroundTests {
         #expect(c["host"] == "rgb(255, 255, 255)" && c["card"] == "rgb(255, 255, 255)")
     }
 
+    /// The theme's word for when the sheets go (`reader.transparent_background`):
+    /// an unknown word is the default, `always`.
+    @Test func theThemeSaysWhenTheSheetsGo() {
+        #expect(MailBackground.When.of("dark_only") == .darkOnly)
+        #expect(MailBackground.When.of("never") == .never)
+        #expect(MailBackground.When.of("sometimes") == .always)
+        #expect(MailBackground.When.always.clears(dark: false) && MailBackground.When.always.clears(dark: true))
+        #expect(!MailBackground.When.darkOnly.clears(dark: false) && MailBackground.When.darkOnly.clears(dark: true))
+        #expect(!MailBackground.When.never.clears(dark: false) && !MailBackground.When.never.clears(dark: true))
+        #expect(MailBackground.pageStyle(light: "#f6f0e4", dark: "#221e18", when: .darkOnly).contains("--nm-transparent: dark_only;"))
+    }
+
+    /// `dark_only`: the light appearance keeps the mail's white sheet, the
+    /// dark one lets the theme show; back to light, the sheet returns.
+    @Test func darkOnlyKeepsTheSheetInTheLight() async throws {
+        let view = try await load(Self.newsletter, dark: false, when: .darkOnly)
+        let light = try await backgrounds(view)
+        #expect(light["host"] == "rgb(238, 238, 238)")
+        #expect(light["card"] == "rgb(255, 255, 255)")
+        #expect(light["inner"] == "rgb(255, 255, 255)")
+        view.appearance = NSAppearance(named: .darkAqua)
+        try await Task.sleep(for: .milliseconds(300))
+        let dark = try await backgrounds(view)
+        #expect(dark["host"] == Self.clear && dark["card"] == Self.clear)
+        #expect(dark["inner"] == Self.darkPage)
+        view.appearance = NSAppearance(named: .aqua)
+        try await Task.sleep(for: .milliseconds(300))
+        let back = try await backgrounds(view)
+        #expect(back["card"] == "rgb(255, 255, 255)" && back["host"] == "rgb(238, 238, 238)")
+    }
+
+    /// `never`: the sheets stay, in the light and in the dark appearance.
+    @Test func neverKeepsTheSheets() async throws {
+        for dark in [false, true] {
+            let c = try await backgrounds(try await load(Self.newsletter, dark: dark, when: .never))
+            #expect(c["host"] == "rgb(238, 238, 238)", "dark: \(dark)")
+            #expect(c["card"] == "rgb(255, 255, 255)", "dark: \(dark)")
+            #expect(c["cell"] == "rgb(250, 248, 245)", "dark: \(dark)")
+        }
+    }
+
     /// The background of the frame (`host`) and of each element with an id.
     private func backgrounds(_ view: WKWebView) async throws -> [String: String] {
         let js = """
@@ -182,9 +223,10 @@ struct MailBackgroundTests {
         return try JSONDecoder().decode([String: String].self, from: Data(json.utf8))
     }
 
-    private func load(_ mail: String, dark: Bool, darkReader: Bool = false, sheet: Bool = false) async throws -> WKWebView {
+    private func load(_ mail: String, dark: Bool, darkReader: Bool = false, sheet: Bool = false,
+                      when: MailBackground.When = .always) async throws -> WKWebView {
         let page = """
-        <html><head><meta charset="utf-8"><style>:root { color-scheme: light dark; } \(MailBackground.pageStyle(light: "#F6F0E4", dark: "#221E18"))</style></head><body>
+        <html><head><meta charset="utf-8"><style>:root { color-scheme: light dark; } \(MailBackground.pageStyle(light: "#F6F0E4", dark: "#221E18", when: when))</style></head><body>
         \(MailFrame.wrap(mail, base: MailFrame.baseStyle(hiding: ""), sheet: sheet))
         </body></html>
         """

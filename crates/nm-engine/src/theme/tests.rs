@@ -110,6 +110,8 @@ fn the_values_of_the_specification() {
     // The mail's subject on the big line, the private title small above.
     for t in [&geek, &regular, &clean] {
         assert_eq!(t["reader.title_text"], Value::Text("subject".into()));
+        // The sheets of the newsletters let the palette show, light or dark.
+        assert_eq!(t["reader.transparent_background"], Value::Text("always".into()));
     }
     match &regular["window.blocks"] {
         Value::Blocks(b) => assert_eq!(b.first().map(String::as_str), Some("account")),
@@ -283,6 +285,16 @@ fn the_title_buttons_show_always_dimmed_or_on_hover() {
     }
     // The boolean of the first draft is no value of the choice.
     refused("mine", "[reader]\ntitle_button_visibility = true\n", Some(2), "dimmed");
+}
+
+#[test]
+fn the_sheet_of_a_mail_is_transparent_always_in_the_dark_or_never() {
+    for when in ["always", "dark_only", "never"] {
+        let l = ok("mine", &format!("[reader]\ntransparent_background = \"{when}\"\n"));
+        assert_eq!(l.values["reader.transparent_background"], Value::Text(when.into()));
+    }
+    // A boolean is no value of the choice: the error names the choices.
+    refused("mine", "[reader]\ntransparent_background = true\n", Some(2), "dark_only");
 }
 
 #[test]

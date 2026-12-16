@@ -194035,6 +194035,342 @@
           }
         }
       }
+    },
+    "Transparent background": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fond transparent"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transparenter Hintergrund"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fondo transparente"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sfondo trasparente"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fundo transparente"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fundo transparente"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transparante achtergrond"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Genomskinlig bakgrund"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gennemsigtig baggrund"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gjennomsiktig bakgrunn"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Läpinäkyvä tausta"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Przezroczyste tło"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прозрачный фон"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прозоре тло"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "透明な背景"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "透明背景"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "透明背景"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "투명한 배경"
+          }
+        }
+      }
+    },
+    "When the white, pale grey or cream background of a mail in HTML lets the theme's background show: always, in dark mode only, or never. Colored banners, buttons and images keep their colors.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quand le fond blanc, gris pâle ou crème d'un mail en HTML laisse voir celui du thème : toujours, en mode sombre uniquement, ou jamais. Les bandeaux colorés, les boutons et les images gardent leurs couleurs."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wann der weiße, hellgraue oder cremefarbene Hintergrund einer HTML-Mail den Hintergrund des Themas durchscheinen lässt: immer, nur im dunklen Modus oder nie. Farbige Banner, Schaltflächen und Bilder behalten ihre Farben."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cuándo el fondo blanco, gris pálido o crema de un correo en HTML deja ver el del tema: siempre, solo en modo oscuro o nunca. Los banners de color, los botones y las imágenes conservan sus colores."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quando lo sfondo bianco, grigio chiaro o crema di una mail in HTML lascia vedere quello del tema: sempre, solo in modalità scura o mai. Banner colorati, pulsanti e immagini mantengono i loro colori."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quando o fundo branco, cinza-claro ou creme de um e-mail em HTML deixa ver o do tema: sempre, só no modo escuro ou nunca. Faixas coloridas, botões e imagens mantêm suas cores."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quando o fundo branco, cinzento-claro ou creme de um e-mail em HTML deixa ver o do tema: sempre, só no modo escuro ou nunca. Faixas coloridas, botões e imagens mantêm as suas cores."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wanneer de witte, lichtgrijze of crèmekleurige achtergrond van een HTML-mail die van het thema laat zien: altijd, alleen in donkere modus of nooit. Gekleurde banners, knoppen en afbeeldingen houden hun kleuren."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "När den vita, ljusgrå eller krämfärgade bakgrunden i ett HTML-mejl låter temats bakgrund synas: alltid, endast i mörkt läge eller aldrig. Färgade banderoller, knappar och bilder behåller sina färger."
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hvornår den hvide, lysegrå eller cremefarvede baggrund i en HTML-mail lader temaets baggrund skinne igennem: altid, kun i mørk tilstand eller aldrig. Farvede bannere, knapper og billeder beholder deres farver."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Når den hvite, lysegrå eller kremfargede bakgrunnen i en HTML-e-post lar temaets bakgrunn synes: alltid, bare i mørk modus eller aldri. Fargede bannere, knapper og bilder beholder fargene sine."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Milloin HTML-viestin valkoinen, vaaleanharmaa tai kermanvärinen tausta päästää teeman taustan näkyviin: aina, vain tummassa tilassa vai ei koskaan. Värilliset bannerit, painikkeet ja kuvat säilyttävät värinsä."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kiedy białe, jasnoszare lub kremowe tło wiadomości HTML odsłania tło motywu: zawsze, tylko w trybie ciemnym lub nigdy. Kolorowe banery, przyciski i obrazy zachowują swoje kolory."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Когда белый, светло-серый или кремовый фон письма в HTML пропускает фон темы: всегда, только в тёмном режиме или никогда. Цветные баннеры, кнопки и изображения сохраняют свои цвета."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Коли біле, світло-сіре або кремове тло листа в HTML пропускає тло теми: завжди, лише в темному режимі або ніколи. Кольорові банери, кнопки й зображення зберігають свої кольори."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTMLメールの白・薄いグレー・クリーム色の背景にテーマの背景を透かすタイミング：常に、ダークモードのみ、または透かさない。色付きのバナー、ボタン、画像は色を保ちます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTML 邮件的白色、浅灰或米色背景何时透出主题背景：始终、仅深色模式或从不。彩色横幅、按钮和图片保留其颜色。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTML 郵件的白色、淺灰或米色背景何時透出主題背景：一律、僅深色模式或從不。彩色橫幅、按鈕和圖片保留其顏色。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTML 메일의 흰색, 연회색, 크림색 배경에 테마 배경이 비치는 때: 항상, 다크 모드에서만, 또는 비치지 않음. 색이 있는 배너, 버튼, 이미지는 색을 유지합니다."
+          }
+        }
+      }
+    },
+    "In dark mode": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En mode sombre"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Im dunklen Modus"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En modo oscuro"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In modalità scura"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No modo escuro"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No modo escuro"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In donkere modus"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I mörkt läge"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I mørk tilstand"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I mørk modus"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tummassa tilassa"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "W trybie ciemnym"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В тёмном режиме"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У темному режимі"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ダークモード"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "深色模式"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "深色模式"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다크 모드"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

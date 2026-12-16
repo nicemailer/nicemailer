@@ -218,6 +218,13 @@ pub const KEYS: &[Key] = &[
     // the text size (⌘+ ⌘−) as the whole page is (section 6.6).
     k("reader", "html_min_font_size", Kind::IntOrZero(6, 24),
       "smallest text of a mail in HTML, in points for a 12 pt text, grown with the text size; smaller text is drawn at this size; 0: no minimum"),
+    // The white, pale grey or cream sheet of an HTML mail made transparent
+    // so that the theme's background shows (`MailBackground` in the app):
+    // always, in the dark appearance only (where Dark Reader would
+    // otherwise paint it a dark of its own, not the palette's), or never
+    // (section 6.6).
+    k("reader", "transparent_background", Kind::Choice(&["always", "dark_only", "never"]),
+      "the white, pale grey or cream sheet of an HTML mail lets the theme's background show: always; dark_only, in the dark appearance only; never, the mail keeps its sheet; coloured banners, buttons and images keep their colours in every case"),
     k("reader", "title_actions", Kind::Names(READER_ACTIONS),
       "controls of the title line of the reader, in order: folder_name, show_all, pixels, unsubscribed, move_inbox, move_todo, move_waiting, move_archive, move_newsletter, move_paperwork, move_quarantine, move_deleted, move_junk, move_banned, reply_all, reply_sender, forward, unsubscribe, flag, text_or_html; \"|\" is a gap between two groups; \"->\", once, sends what follows to the right end and keeps what comes before next to the subject; one left out is hidden, its key still works; one without an object for the mail shown (unsubscribe without an offer, text_or_html without HTML, a move the folder of the mail refuses) is hidden too"),
     // The framed buttons of the title lines, the reader's and a reply's:

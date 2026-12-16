@@ -118,6 +118,10 @@ enum UIScript {
     /// `dimmed` or `hidden` (`title_buttons`,
     /// `reader.title_button_visibility`).
     static var titleButtons = "shown"
+    /// The choices of the theme editor drawn as a pop-up menu, their
+    /// segments too wide for the row (`ChoiceControl`,
+    /// `prefs_theme_menu_choices`).
+    static var themeMenuChoices: Set<String> = []
     /// What the big line of the reader's title says: the subject, or the
     /// private title when `reader.title_text` is `private_title`
     /// (`reader_main_title`).
@@ -2536,6 +2540,7 @@ private final class Runner {
             "prefs_theme_search": e.search,
             "prefs_theme_only_modified": "\(e.onlyModified)",
             "prefs_theme_rows": ThemeSection.allCases.flatMap { e.rows($0) }.joined(separator: ","),
+            "prefs_theme_menu_choices": UIScript.themeMenuChoices.sorted().joined(separator: ","),
             "prefs_theme_sheet": e.sheet?.id ?? "",
             "prefs_theme_export": e.lastExport ?? "",
             "prefs_theme_children": e.children.map(\.name).joined(separator: ","),

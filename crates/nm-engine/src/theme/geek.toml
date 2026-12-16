@@ -74,6 +74,7 @@ virtual_folder = { light = "#56704E", dark = "#8AA581" }
 [reader]
 body_format = "text"
 html_min_font_size = 11
+transparent_background = "always"
 title_actions = ["folder_name", "show_all", "pixels", "unsubscribed", "move_todo", "move_waiting", "move_archive", "|", "reply_all", "reply_sender", "forward", "unsubscribe", "flag", "text_or_html"]
 title_button_size = "medium"
 title_button_visibility = "always"
