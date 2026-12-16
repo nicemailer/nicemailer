@@ -1,0 +1,36 @@
+# A reply an AI agent wrote (docs/mcp.md, "Drafts"): its copy in Drafts
+# joins the conversation, under the mail it answers, and says who wrote it,
+# in the text reader and in the HTML one, without leaving the mail.
+# The agent is played by the scenario: a client `mcp` of the scenario's
+# core, which writes the reply and closes it, as nicemailer-mcp does
+# (fixtures/agent-draft.mbox: a mail asking for a confirmation).
+key @
+type fixture
+key ret
+key ;
+key m
+expect selected_subject = Panier de jeudi au verger
+click format:text
+expect body_format = text
+expect reader_text !~ Written by an AI agent
+# The reader open on the mail shows the reply at once: its copy is
+# announced with the conversation (draft_copies.rs, close_draft).
+agentdraft search:verger
+expect reader_text ~ Merci, c'est noté pour jeudi.
+expect reader_text ~ Written by an AI agent
+# A draft: its badge, and the agent's is reviewed before it is sent.
+expect reader_text ~ Draft
+# Who wrote it, on the line of its actions.
+expect reader_text ~ Review   ·   Discard      Written by an AI agent
+expect reader_text !~ Continue
+# In the list, the AI icon, not the Drafts one.
+expect selected_has_draft = true
+expect selected_draft_icon = sparkles
+snap agent-draft-text
+click format:html
+expect body_format = html
+expect html_text ~ Written by an AI agent
+expect html_text ~ Draft
+expect html_text ~ Review
+snap agent-draft-html
+click format:text

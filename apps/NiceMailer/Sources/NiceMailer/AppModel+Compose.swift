@@ -682,6 +682,42 @@ extension AppModel {
         }
     }
 
+    /// Discard on a draft of the conversation (`DraftMarks`): abandoned
+    /// without opening the editor, as ⌘⎋ would once open; `z` restores it,
+    /// as after ⌘⎋. The draft is found from its copy in Drafts, which
+    /// `prepare_draft` gives back (`reused`), never a new proposal.
+    func discardDraft(ofMessage id: Int) async {
+        guard composer == nil, let client = core,
+              let m = openThread?.messages.first(where: { $0.id == id }), DraftMarks.isDraft(m) else { return }
+        do {
+            let r: CreateDraftResult = try await client.call(
+                "prepare_draft", ["kind": DraftKind.replyAll.rawValue, "reply_to": id, "quote_header": ""])
+            guard r.reused else {
+                // A copy in Drafts without its draft (written by another
+                // client, on the phone): nothing NiceMailer can abandon.
+                flash = L("This draft was written elsewhere: delete it from Drafts")
+                return
+            }
+            if r.draft.state == "sending" {
+                flash = L("This reply is being sent · z to cancel")
+                return
+            }
+            if r.draft.state == "awaiting_confirmation" {
+                flash = L("An AI agent asked to send this reply: send or refuse it in its window")
+                return
+            }
+            let _: DraftView = try await client.call("discard_draft", ["id": r.draft.id])
+            let kind: DraftKind = r.draft.kind == "forward" ? .forward : r.draft.kind == "new" ? .new : .replyAll
+            let gone = DiscardedDraft(replyTo: r.draft.replyTo ?? r.draft.forwardOf, body: r.draft.body, kind: kind,
+                                      format: r.draft.bodyFormat == "html" ? .html : .text,
+                                      account: kind == .new ? r.draft.sendAccountId : r.draft.accountId)
+            pushUndo(UndoStep(tokens: [], label: L("reply abandoned"), restoreDraft: gone))
+            flash = L("Reply abandoned · z to restore it")
+        } catch {
+            flash = Self.composeErrorFlash(error)
+        }
+    }
+
     /// ⌘↩: the last text is sent with the draft; the mail leaves after the
     /// undo delay, which `z` can cancel. `afterSend`: the filing chosen with
     /// ⇧⌘↩ (`Compose.sendChoices`); nil keeps the one chosen earlier, else

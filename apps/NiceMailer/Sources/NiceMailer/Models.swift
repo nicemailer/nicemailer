@@ -119,6 +119,14 @@ struct ThreadSummary: Decodable, Identifiable, Hashable {
     /// otherwise, and from an older core. Shown after the subject
     /// (`AliasLabel`).
     var alias: String? = nil
+    /// The conversation holds a draft, a reply not sent yet
+    /// (`ThreadSummary::has_draft` in nm-api): the list marks it before
+    /// the subject (`DraftMarks.listMark`). nil from an older core.
+    var hasDraft: Bool? = nil
+    /// One of its drafts was written by an AI agent
+    /// (`ThreadSummary::draft_by_agent`): the list draws the AI icon
+    /// instead of the Drafts one. nil from an older core.
+    var draftByAgent: Bool? = nil
 }
 
 extension ThreadSummary {
@@ -259,6 +267,11 @@ struct MessageView: Decodable, Identifiable, Hashable {
     /// filed in Waiting) nor the From (anybody can write it) is enough.
     /// Optional for the same reason as `parentMissing`.
     var sentByMe: Bool? = nil
+    /// A draft an AI agent wrote, through the MCP server: the reader says
+    /// so under its header (`ThreadDisplay.origin`). Known on the Mac where
+    /// the agent wrote it only. Optional for the same reason as
+    /// `parentMissing`.
+    var draftByAgent: Bool? = nil
 }
 
 /// Where a message is (`locate_message`), to open a deep link.

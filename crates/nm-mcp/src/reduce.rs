@@ -523,6 +523,7 @@ mod tests {
             parent_id: None,
             parent_missing: false,
             sent_by_me: false,
+            draft_by_agent: false,
         }
     }
 

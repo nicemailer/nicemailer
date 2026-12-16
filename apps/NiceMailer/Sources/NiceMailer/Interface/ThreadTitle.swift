@@ -82,6 +82,22 @@ struct ThreadSubjectText: View {
 
     var body: some View {
         HStack(spacing: scaled(3)) {
+            // A reply not sent yet, before the subject, in the alert colour
+            // (`DraftMarks.listMark`): a reply started is not forgotten.
+            // An icon, not the word: the word took a fifth of a narrow
+            // subject column. The icon of the folder Drafts for the user's
+            // draft, the AI icon for an agent's (`DraftMarks.listMark`); the
+            // bare pencil of a private title is another symbol, grey and
+            // smaller. The words stay for VoiceOver and the tooltip.
+            if let mark = DraftMarks.listMark(thread) {
+                Image(systemName: mark.icon)
+                    .font(.system(size: scaled(11), weight: .semibold))
+                    .foregroundStyle(Look.ink(Palette.error, selected: on))
+                    .padding(.trailing, scaled(2))
+                    .accessibilityLabel(mark.label)
+                    .help(mark.label)
+                    .uiTarget("draft-mark-\(thread.id)")
+            }
             if thread.customSubject != nil {
                 Image(systemName: "pencil")
                     .font(.system(size: scaled(10), weight: .semibold))

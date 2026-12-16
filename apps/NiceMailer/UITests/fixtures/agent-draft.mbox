@@ -1,0 +1,23 @@
+From x Mon Dec 14 09:00:00 2026
+From: Margaux Lefort <margaux@verger-des-lilas.example>
+To: me@example.com
+Subject: Panier de jeudi au verger
+Message-ID: <panier-jeudi@verger-des-lilas.example>
+Date: Mon, 14 Dec 2026 09:00:00 +0100
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="b1"
+
+--b1
+Content-Type: text/plain; charset=utf-8
+
+Bonjour,
+
+Votre panier sera prêt jeudi. Pouvez-vous me confirmer que vous passerez ?
+
+Margaux
+--b1
+Content-Type: text/html; charset=utf-8
+
+<p>Bonjour,</p><p>Votre panier sera prêt jeudi. Pouvez-vous me confirmer que vous passerez ?</p><p>Margaux</p>
+--b1--
+

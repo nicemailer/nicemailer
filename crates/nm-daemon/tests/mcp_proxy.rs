@@ -535,7 +535,7 @@ async fn the_agent_drafts_its_replies_and_leaves_the_users_alone() {
     let dir = tempfile::tempdir().unwrap();
     let _core = prepared(dir.path(), "");
     let (m1, _) = message(dir.path(), "hey", "m1@a.example");
-    let (m2, _) = message(dir.path(), "hey", "m2@a.example");
+    let (m2, thread) = message(dir.path(), "hey", "m2@a.example");
     let mut a = Agent::start(dir.path(), "2025-11-25").await;
     let drafts = |dir: &Path| -> i64 {
         let db = nm_store::rusqlite::Connection::open(dir.join("nicemailer.db")).unwrap();
@@ -596,6 +596,23 @@ async fn the_agent_drafts_its_replies_and_leaves_the_users_alone() {
     let why = a.refused("update_draft", json!({"draft_id": user["id"], "body": "pwned"})).await;
     assert_eq!(why, json!({"reason": "draft_by_user", "draft": user["id"]}));
     assert_eq!(app.call("open_draft", json!({"id": user["id"]})).unwrap()["body"], user["body"]);
+
+    // In the conversation the app reads, the copy in Drafts of the agent's
+    // reply says who wrote it; the user's, closed, does not
+    // (`MessageView::draft_by_agent`).
+    app.call("close_draft", json!({"id": user["id"]})).unwrap();
+    // Both mails are in one conversation: each copy found by its draft.
+    let copy_of = |draft: &Value| -> i64 {
+        let db = nm_store::rusqlite::Connection::open(dir.path().join("nicemailer.db")).unwrap();
+        db.query_row("SELECT message_id FROM draft WHERE id = ?1", [draft.as_i64().unwrap()], |r| r.get(0)).unwrap()
+    };
+    let (agents, users) = (copy_of(&id), copy_of(&user["id"]));
+    let t = app.call("get_thread", json!({"thread_id": thread})).unwrap();
+    let by_agent: Vec<(i64, bool)> =
+        t["messages"].as_array().unwrap().iter().map(|m| (m["id"].as_i64().unwrap(), m["draft_by_agent"] == true)).collect();
+    assert!(by_agent.contains(&(agents, true)), "{by_agent:?}");
+    assert!(by_agent.contains(&(users, false)), "{by_agent:?}");
+    assert_eq!(by_agent.iter().filter(|(_, by)| *by).count(), 1, "the received mails are no drafts: {by_agent:?}");
 
     // Its own draft, switched to the formatted mode by the user: its text
     // stays the user's, the subject may still change.

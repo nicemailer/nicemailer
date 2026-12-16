@@ -1,0 +1,47 @@
+# A reply not sent yet, in its conversation (docs/thread-display.md,
+# "Drafts in a conversation"): kept with Escape, its copy in Drafts joins
+# the conversation with a Draft badge before its header and its actions
+# under it, and the list marks the conversation; Continue and
+# Discard clicked, then z bringing the draft back. The HTML reader is
+# checked by agent-draft.uiscript.
+expect folder = Inbox
+# "La facture de mars", a single mail from Victor (as in compose.uiscript).
+key j
+expect reader_subject != 
+expect selected_has_draft = false
+expect reader_text !~ Continue
+key r
+expect composing = true
+# The editor ready, the cursor above the quotation, before typing.
+expect compose_text ~ wrote:
+type Merci, à jeudi.
+expect compose_text ~ Merci, à jeudi.|
+key esc
+expect composing = false
+# The badge, the text of the reply and its actions, in the conversation.
+expect reader_text ~ Merci, à jeudi.
+expect reader_text ~ Draft
+expect reader_text ~ Continue   ·   Discard
+expect reader_text !~ Send
+expect selected_has_draft = true
+# The user's draft: the icon of the folder Drafts.
+expect selected_draft_icon = square.and.pencil
+snap drafts-in-conversation
+# Continue: the editor on the reply kept.
+click reader-draft-resume:0
+expect composing = true
+expect compose_text ~ Merci, à jeudi.
+key esc
+expect composing = false
+# Discard: gone, without the editor; the mark leaves the list; z brings
+# the reply back, open with its text.
+click reader-draft-discard:0
+expect flash = Reply abandoned · z to restore it
+expect composing = false
+expect reader_text !~ Continue
+expect selected_has_draft = false
+key z
+expect composing = true
+expect compose_text ~ Merci, à jeudi.
+key esc
+expect selected_has_draft = true

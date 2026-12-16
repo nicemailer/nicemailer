@@ -723,6 +723,9 @@ fn a_closed_draft_is_a_mail_of_drafts_queued_for_the_server() {
     assert_eq!(e.int(&format!("SELECT is_draft + is_seen + body_state FROM message WHERE id = {row}")), 3);
     let thread: i64 = e.int(&format!("SELECT thread_id FROM message WHERE id = {m}"));
     assert_eq!(e.int(&format!("SELECT thread_id FROM message WHERE id = {row}")), thread);
+    // Announced with its conversation, the first time too: a reader open
+    // on the mail it answers shows it at once (`MessageChanged`).
+    assert!(changes.messages.contains(&(row, Some(thread))), "{:?}", changes.messages);
     let text: String = e.s.conn().query_row("SELECT text_plain FROM message_body WHERE message_id = ?1", [row], |r| r.get(0)).unwrap();
     assert!(text.starts_with("Merci"), "{text}");
     assert_eq!(e.queued("append_draft"), 1);
@@ -746,6 +749,47 @@ fn a_closed_draft_is_a_mail_of_drafts_queued_for_the_server() {
     assert_eq!(e.drafts_rows(), 1);
     let work = e.s.draft_work_claim(e.acc).unwrap();
     assert!(matches!(work[..], [nm_store::draft_copies::DraftWork::Append { previous_uid: Some(5), .. }]), "{work:?}");
+}
+
+#[test]
+fn a_conversation_with_a_draft_says_so_in_the_list() {
+    // `ThreadSummary::has_draft`: the list marks the conversation of a
+    // reply not sent yet, in every folder it is listed in, and drops the
+    // mark once the draft is gone (`docs/thread-display.md`, "Drafts in a
+    // conversation").
+    let mut e = env();
+    let m = e.deliver("inbox", &alice("m1@a.example"));
+    let thread: i64 = e.int(&format!("SELECT thread_id FROM message WHERE id = {m}"));
+    let row = |e: &Env| {
+        e.s.list_everything(None, None, 50, nm_api::ThreadSort::Received, &nm_api::ThreadFilter::default(), &[])
+            .unwrap()
+            .0
+            .into_iter()
+            .find(|t| t.id == thread)
+            .expect("listed")
+    };
+    assert!(!row(&e).has_draft);
+    // Started, not closed: no copy in Drafts yet, no mark.
+    let d = e.reply(m);
+    e.s.update_draft(d.id, d.revision, "Merci", Source::App).unwrap();
+    assert!(!row(&e).has_draft);
+    e.close(d.id);
+    assert!(row(&e).has_draft);
+    // The user's: not an agent's.
+    assert!(!row(&e).draft_by_agent);
+    e.s.discard_draft(d.id, Source::App).unwrap();
+    assert!(!row(&e).has_draft);
+    assert!(!row(&e).draft_by_agent);
+
+    // A reply an AI agent wrote (MCP server): the list says so, to draw
+    // its own icon; once it is gone, nothing is left.
+    let (d, _) = e.s.create_reply_draft(m, false, &e.sending(), "On Nov 7, Alice wrote:", None, Source::Mcp).unwrap();
+    e.close(d.id);
+    let r = row(&e);
+    assert!(r.has_draft && r.draft_by_agent);
+    e.s.discard_draft(d.id, Source::App).unwrap();
+    let r = row(&e);
+    assert!(!r.has_draft && !r.draft_by_agent);
 }
 
 #[test]

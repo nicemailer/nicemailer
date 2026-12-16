@@ -110,6 +110,15 @@ enum ThreadDisplay {
         /// message, folded or not (`layout.avatars`). `foldable`: a click
         /// folds or unfolds, as on the header.
         case initials(messageId: Int, text: String, foldable: Bool)
+        /// The **Draft** badge of a reply not sent yet, right before its
+        /// header, folded or not, on the same line (`DraftMarks`).
+        /// `foldable`: a click folds or unfolds, as on the header.
+        case draftBadge(messageId: Int, foldable: Bool)
+        /// The actions of an unfolded draft, a line under its header:
+        /// links `nm://draft/<id>/<action>` (`DraftMarks.actions`), then on
+        /// the same line who wrote it when it is not the user (`origin`):
+        /// one line says what the draft is and what to do with it.
+        case draftActions(messageId: Int, actions: [DraftMarks.Action], labels: [String], origin: String?)
         /// A visible segment.
         case segment(messageId: Int, index: Int, kind: String, text: String, depth: Int)
         /// A hidden segment, replaced by a "···" line that opens it.
@@ -121,6 +130,16 @@ enum ThreadDisplay {
         case attachments(messageId: Int, files: [AttachmentView])
         /// Separation between two messages.
         case separator
+    }
+
+    /// Who wrote a draft, when it is not the user: an AI agent, through
+    /// the MCP server (`MessageView.draftByAgent`, `docs/mcp.md`). A reply
+    /// in Drafts looks like a mail of the user; this line says that the
+    /// text is the agent's, to read before it leaves. Both readers show it
+    /// at the end of the line of the draft's actions (Review · Discard),
+    /// in the muted colour of a note.
+    static func origin(_ m: MessageView) -> String? {
+        m.draftByAgent == true ? L("Written by an AI agent") : nil
     }
 
     /// `book`: the senders found or not in the address book, by message id
@@ -137,6 +156,9 @@ enum ThreadDisplay {
             if avatars {
                 out.append(.initials(messageId: m.id, text: SenderInitials.of(name: m.fromName, address: m.fromAddr),
                                      foldable: conversation))
+            }
+            if DraftMarks.isDraft(m) {
+                out.append(.draftBadge(messageId: m.id, foldable: conversation))
             }
             let who = m.fromName ?? m.fromAddr ?? ""
             let date = Format.geekMessageDate(m.dateReceived)
@@ -160,6 +182,14 @@ enum ThreadDisplay {
             // that the gap in the exchange is seen (`parent_missing`).
             if m.parentMissing == true {
                 out.append(.note(messageId: m.id, text: L("in reply to a mail that is not in NiceMailer")))
+            }
+            // A draft: what to do with it, under its header, and who wrote
+            // it on the same line. Only a draft has an origin, so a message
+            // without actions has none to show either.
+            let actions = DraftMarks.actions(m)
+            if !actions.isEmpty {
+                out.append(.draftActions(messageId: m.id, actions: actions.map(\.action), labels: actions.map(\.label),
+                                         origin: origin(m)))
             }
             if m.onlyQuotes && !state.showAll {
                 out.append(.note(messageId: m.id, text: L("only quotes earlier messages")))

@@ -3159,6 +3159,18 @@ struct ReaderColumn: View {
         summary .rcpt { display: block; margin-top: 2px; }
         summary a.alert { color: #E06C75; }
         @media (prefers-color-scheme: light) { summary a.alert { color: #C0392B; } }
+        /* A draft (`DraftMarks`): its badge in the alert colour before the
+           header, its actions as small buttons under it. */
+        summary .draft { color: \(Palette.hex(\.error, dark: false)); font-weight: 600; margin-right: 6px; }
+        .draft-actions { font-family: \(Fonts.css(ThemeStore.active.fonts.interface)); font-size: 12px; margin: -4px 0 12px; }
+        .draft-actions a { display: inline-block; margin-right: 6px; padding: 2px 8px; border-radius: 5px;
+                           border: 1px solid #8886; text-decoration: none; font-weight: 500;
+                           color: \(Palette.hex(\.accentText, dark: false)); }
+        .draft-actions .origin { margin-left: 6px; }
+        @media (prefers-color-scheme: dark) {
+            summary .draft { color: \(Palette.hex(\.error, dark: true)); }
+            .draft-actions a { color: \(Palette.hex(\.accentText, dark: true)); }
+        }
         /* A single mail: a click on its line does nothing, except on the
            address. */
         details.single summary { pointer-events: none; cursor: default; }
@@ -3243,6 +3255,10 @@ struct ReaderColumn: View {
             if !unfolded && !m.attachments.isEmpty {
                 summary += " &nbsp;<img src=\"\(Self.symbolDataURI("paperclip"))\">\(m.attachments.count)"
             }
+            // A draft: its badge first, as in the text reader (`DraftMarks`).
+            if DraftMarks.isDraft(m) {
+                summary = "<span class=\"draft\">\(esc(DraftMarks.badge))</span>" + summary
+            }
             if Look.avatars {
                 // Hidden from VoiceOver, which reads the name right after.
                 let initials = esc(SenderInitials.of(name: m.fromName, address: m.fromAddr))
@@ -3256,6 +3272,16 @@ struct ReaderColumn: View {
             // reader (`MessageView.parentMissing`).
             if m.parentMissing == true {
                 html += "<div class=\"m\">\(esc(L("in reply to a mail that is not in NiceMailer")))</div>"
+            }
+            // The actions of a draft, right under its header.
+            let actions = DraftMarks.actions(m)
+            if !actions.isEmpty {
+                html += "<div class=\"draft-actions\">"
+                    + actions.map { "<a href=\"\(DraftMarks.link($0.action, messageId: m.id))\">\(esc($0.label))</a>" }.joined()
+                    // Who wrote it, on the line of the buttons, as in the
+                    // text reader.
+                    + (ThreadDisplay.origin(m).map { "<span class=\"m origin\">\(esc($0))</span>" } ?? "")
+                    + "</div>"
             }
             if let body = m.bodyHtml {
                 let loading = RemoteImages.loads(m, mode: mode, unfolded: unfolded, once: once)
@@ -3571,6 +3597,28 @@ private struct TextReader: NSViewRepresentable {
                 if foldable, let url = URL(string: "nm://fold/\(id)") {
                     out.addAttribute(.link, value: url, range: NSRange(location: start, length: out.length - start))
                 }
+            case .draftBadge(let id, let foldable):
+                // "Draft" in the alert colour, before the header on its
+                // line: a reply not sent yet no longer looks like a mail
+                // the user sent (`DraftMarks`).
+                let badgeAttrs: [NSAttributedString.Key: Any] = [
+                    .font: Fonts.scaled(12, weight: .semibold), .foregroundColor: NSColor(Palette.error),
+                ]
+                add(DraftMarks.badge, badgeAttrs, link: foldable ? "nm://fold/\(id)" : nil)
+                add("  ", small)
+            case .draftActions(let id, let actions, let labels, let origin):
+                // The actions of the draft, one line of links in the accent
+                // colour, under its header (`InterfaceController.readerLink`).
+                let actionAttrs: [NSAttributedString.Key: Any] = [
+                    .font: Fonts.scaled(12, weight: .medium), .foregroundColor: NSColor(Palette.accentText),
+                ]
+                for (i, (action, label)) in zip(actions, labels).enumerated() {
+                    if i > 0 { add("   ·   ", small) }
+                    add(label, actionAttrs, link: DraftMarks.link(action, messageId: id))
+                }
+                // Who wrote it, at the end of the line, muted as a note.
+                if let origin { add("      " + origin, small) }
+                add("\n\n", small)
             case .header(let id, let folded, let title, let detail, let files, let address, let alert, let foldable, let icons):
                 let titleAttrs: [NSAttributedString.Key: Any] = [
                     .font: Fonts.scaled(12, weight: folded ? .regular : .semibold),
@@ -3775,6 +3823,13 @@ private struct TextReader: NSViewRepresentable {
                 let i = icons[host, default: 0]
                 UIScript.frames["reader-\(host)-\(i)"] = text.convert(rect(range), to: nil)
                 icons[host] = i + 1
+                return
+            }
+            if url.host == "draft", let (action, _) = DraftMarks.parse(url) {
+                // An action of a draft (`DraftMarks`): `reader-draft-resume-0`…
+                let i = icons["draft-\(action.rawValue)", default: 0]
+                UIScript.frames["reader-draft-\(action.rawValue)-\(i)"] = text.convert(rect(range), to: nil)
+                icons["draft-\(action.rawValue)"] = i + 1
                 return
             }
             if url.host == "sender" {

@@ -771,6 +771,26 @@ impl Store {
             })?
             .collect::<std::result::Result<_, _>>()?;
         let rejected = |r: Option<FolderRole>| r.is_some_and(|r| FolderRole::OUT_OF_ALL_MAIL.contains(&r));
+        // A reply or a forward not sent yet, from the mails already read.
+        let has_draft = mails.iter().any(|m| m.role == Some(FolderRole::Drafts));
+        // Which of them an AI agent wrote: asked only for a row with a
+        // draft (most rows pay nothing), one lookup per copy in Drafts
+        // through `idx_draft_message`.
+        let draft_by_agent = if has_draft {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM draft WHERE message_id = ?1 AND created_by = 'mcp')",
+            )?;
+            let mut any = false;
+            for m in mails.iter().filter(|m| m.role == Some(FolderRole::Drafts)) {
+                if stmt.query_row([m.id], |r| r.get::<_, bool>(0))? {
+                    any = true;
+                    break;
+                }
+            }
+            any
+        } else {
+            false
+        };
         let any_live = mails.iter().any(|m| !rejected(m.role));
         // The mails the row counts, as the counters do.
         let counted: Vec<&ListMail> = mails.iter().filter(|m| !(any_live && rejected(m.role))).collect();
@@ -879,6 +899,8 @@ impl Store {
             returned_from,
             reply_target: role.and_then(|r| r.reply_target(returned_from)),
             alias,
+            has_draft,
+            draft_by_agent,
         })
     }
 
@@ -1029,7 +1051,10 @@ impl Store {
                     m.delivered_to, acct.address,
                     -- The tree of the thread (`tree.rs`).
                     m.message_id_hdr, m.in_reply_to,
-                    min(coalesce(m.date_sent, m.date_received), m.date_received)
+                    min(coalesce(m.date_sent, m.date_received), m.date_received),
+                    -- The copy in Drafts of a draft an agent wrote
+                    -- (`idx_draft_message`: one lookup per message).
+                    EXISTS (SELECT 1 FROM draft d WHERE d.message_id = m.id AND d.created_by = 'mcp')
                FROM message m
                JOIN folder f ON f.id = m.folder_id
                JOIN account acct ON acct.id = m.account_id
@@ -1102,6 +1127,7 @@ impl Store {
                     // Outside Sent, the raw file decides: the daemon
                     // fills it (`sent_by_me.rs`).
                     sent_by_me: role_of(r.get(2)?) == Some(FolderRole::Sent),
+                    draft_by_agent: r.get(32)?,
                 }))
             })?
             .map(|row| row.map(|(h, sender, person, d, m)| {

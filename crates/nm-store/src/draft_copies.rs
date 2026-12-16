@@ -266,6 +266,15 @@ impl Store {
         };
         let row_id = inserter.insert(&tx, &m, Some(Body { written, parsed: &parsed }), &mut changes)?;
         tx.execute("UPDATE draft SET message_id = ?2 WHERE id = ?1", params![id, row_id])?;
+        // The copy joins the conversation of the mail it answers: announced
+        // with it (`MessageChanged`), so that a client showing that
+        // conversation reloads it. The inserter announces a new mail by its
+        // folder only, Drafts, which the reader of the Inbox does not
+        // watch: a draft closed by another client (an AI agent, through
+        // `nicemailer-mcp`) stayed out of sight until the conversation was
+        // opened again. `Inserter::commit` follows a thread merged meanwhile.
+        let thread: Option<i64> = tx.query_row("SELECT thread_id FROM message WHERE id = ?1", [row_id], |r| r.get(0))?;
+        changes.messages.insert((row_id, thread));
         if synchronized_account(&tx, account_id)? {
             // A copy not sent yet is replaced by this one; the previous UID
             // it would have checked is carried over.

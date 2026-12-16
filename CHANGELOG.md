@@ -14,6 +14,15 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **Reading:** A reply not sent yet is marked Draft in its conversation, with buttons to continue it or discard it, and Return opens it. The list shows an icon before the subject of a conversation with a reply started: the Drafts icon for yours, sparkles for one your AI agent wrote.
+- **AI agents:** A reply your AI agent wrote says "Written by an AI agent" next to its buttons, in the conversation, so that you read it before sending it.
+
+### Fixed
+
+- **Reading:** A reply written elsewhere (by your AI agent, for instance) now appears at once in the open conversation, instead of only once you open it again.
+
 ## 0.4.4 — 2026-12-16
 
 The title line of the reader becomes much more configurable: in the theme editor, choose which buttons it shows (moves to Todo, Waiting or Archive, replies, the whole conversation…) and in what order, their size, whether they stay visible or appear when the pointer comes over the title, and whether the subject or your private title is shown large. Each option of the theme editor now explains what it does in its tooltip.

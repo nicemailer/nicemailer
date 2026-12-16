@@ -89,7 +89,7 @@ The agent's changes of contact groups are in the audit log, so `agent_history` l
 | `attach_file` | `draft_id`, `path` (absolute) | Attaches a file of the Mac | `open_draft`, `add_draft_attachment`, `close_draft` |
 | `discard_draft` | `draft_id` | Deletes a draft of the agent | `discard_draft` |
 
-- **Closed at each command.** The agent has no window: each command is a whole edit, and the draft goes to the server's Drafts at once, where you find it in the app and on your phone.
+- **Closed at each command.** The agent has no window: each command is a whole edit, and the draft goes to the server's Drafts at once, where you find it in the app and on your phone. A reply joins the conversation of the mail it answers, under it, at once even while the conversation is open (`close_draft` announces the copy with its conversation), and the reader says **Written by an AI agent** on the line of its buttons Review · Discard, under its header (`MessageView.draft_by_agent`, from `draft.created_by`; `ThreadDisplay.origin`). The mention is known on the Mac where the agent wrote the draft: another Mac sees it as any draft from the server's Drafts. `r` on the mail answered, or Return in Drafts, opens it in the editor.
 - **Revisions.** The server reads the current revision just before saving. If you edit the same draft meanwhile, the save fails (`REVISION_CONFLICT`) rather than overwrite your text, and the agent reads the draft again.
 - **Plain text.** The agent writes text only. A draft of the agent that you switched to the formatted mode ([editor.md](editor.md)) keeps its text: the agent may still change its subject and recipients, not its body.
 - **Addresses** are free text (`"Alice <alice@example.com>, bob@example.com"`), read by the core's `parse_addresses`. One that is not an address fails the tool, naming it, before anything is written.
@@ -219,6 +219,7 @@ A refusal says what to do instead ("the user can allow it in NiceMailer, Setting
 | `crates/nm-daemon/src/limits.rs` | `AgentFiling`: the filing budgets of the agents, and their requests to send |
 | `crates/nm-store/src/commands.rs`, `screening.rs` | An agent's move never accepts a sender into the Inbox (`prepare_move`); its undo touches its own lines only (`undo`) |
 | `crates/nm-daemon/src/drafts.rs` | `author`, `writer`: drafts limited to the agent's own |
+| `crates/nm-store/src/queries.rs` (`get_thread`), `apps/NiceMailer/Sources/NiceMailer/Interface/ThreadDisplay.swift` (`origin`) | A draft of the agent marked in the conversation: `draft_by_agent`, then "Written by an AI agent" in both readers |
 | `crates/nm-store/src/send_requests.rs` | The requests to send: freezing the draft, the outcome read from the queue of sending, refusal, acceptance, failure, expiry, the History |
 | `crates/nm-daemon/src/send_requests.rs` | `send_draft` from an agent, `get_send_request`, `list_pending_confirmations`, `confirm_send`, the expiry task |
 | `crates/nm-store/src/library.rs` | The contact groups: `create_group`, `update_group`, `list_group_members`, `set_group_members` |
@@ -245,6 +246,8 @@ A refusal says what to do instead ("the user can allow it in NiceMailer, Setting
 | `apps/NiceMailer/UITests/agents.uiscript` | The menu "AI Agents" in the app, with the real helper and a Claude Desktop file of the scenario |
 | `apps/NiceMailer/UITests/preferences-agents.uiscript` | Settings > AI Agents: connect and disconnect Claude Desktop, the copies, the right to file kept by the core, the History of the agents |
 | `apps/NiceMailer/Tests/NiceMailerTests/SendConfirmationTests.swift` | What the confirmation shows (strangers whatever the case, a file's size and origin, a formatted text as text); the requests read at the start and announced, a new one at its event, a decision sent to the core and its window closed, a request decided meanwhile dropped, a resolution read after missed events, a reply waiting for its decision not opened |
+| `apps/NiceMailer/Tests/NiceMailerTests/AgentDraftTests.swift` | Only a draft of the agent says who wrote it; the mention in every language; the field decoded, optional for an older core |
+| `apps/NiceMailer/UITests/agent-draft.uiscript` | A reply of the agent written while its conversation is open: shown at once, under the mail, with "Written by an AI agent", in text and in HTML |
 | `apps/NiceMailer/UITests/send-confirmation.uiscript` | The confirmation window against a real core and a real agent's request: its content, keys deciding nothing, Refuse, Send, `z` cancelling during the undo delay, what the agent is told |
 | `apps/NiceMailer/Tests/NiceMailerTests/AgentsSettingsTests.swift` | The right read and changed through the core, a refusal, an older core |
 | `crates/nm-daemon/tests/config_rpc.rs` (`only_the_app_changes_the_protected_settings`) | The app changes a protected setting; the CLI and the agent are refused; every client reads it; announced and journaled once |

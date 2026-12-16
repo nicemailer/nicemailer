@@ -145,6 +145,22 @@ The core gives the tree of a thread (`crates/nm-store/src/tree.rs`, called by `g
 
 **Cost.** One more query per thread opened (the `References` of its messages, through the primary key of `message_reference`) and an `O(n log n)` sort.
 
+## Drafts in a conversation
+
+A reply or a forward not sent yet has its copy in Drafts, in the conversation of the mail it answers: the reader shows it under that mail. It used to look exactly like a mail you sent (same header, same text) and nothing said how to go on with it. Now (`DraftMarks`):
+
+- **Draft**, in the alert colour of the theme, comes before its header, folded or not, in the text reader and in HTML;
+- under the header of the draft unfolded, its actions: **Continue** opens it in the editor, as `r` on it does; **Discard** abandons it without opening the editor, and `z` brings it back. A draft an AI agent wrote offers **Review** (the editor too) and **Discard**, and says "Written by an AI agent" at the end of that line ([mcp.md](mcp.md), "Drafts");
+- no button sends, nor says "send": sending stays in the editor, where the text is seen (⌘↩, with its undo delay). A "Send…" button (the editor, then where the conversation goes) did almost what Continue does, and "Review and send" read as if it sent at once;
+- **Return** opens the draft under the reader's cursor (the message chosen with ctrl-j / ctrl-k or a click, else the latest), with the list and the mail side by side or the mail in the whole window; in Drafts, Return already reopened the draft shown;
+- the list draws an icon in the alert colour before the subject of a conversation that holds one: the icon of the folder Drafts (a square with a pencil) for your draft, the AI icon of the app (sparkles) for an agent's, which wins when the conversation holds both, being the one to review (`ThreadSummary::draft_by_agent`: one lookup through `idx_draft_message` per copy in Drafts, only for a row with a draft). "Draft", or "Draft · Written by an AI agent", is its tooltip and its VoiceOver label (`ThreadSummary::has_draft`, read from the folders of its mails, no query more), in every folder the conversation is listed in, so that a reply started is not forgotten.
+
+The actions are links, `nm://draft/<message id>/<action>`, which both readers draw and `InterfaceController.readerLink` runs. The draft is found from its copy: `prepare_draft` on the copy in Drafts gives back the draft (`reused`). A copy in Drafts that NiceMailer did not write (a draft of the phone) has no draft behind it: Discard says to delete it from Drafts.
+
+A draft closed by another client (an AI agent) shows at once in the conversation open: `close_draft` announces its copy with its conversation (`MessageChanged`), not only the folder Drafts.
+
+Not done: a dashed bar or a tint along the draft (the badge and the actions say it already, and the text reader draws no such bar), and a click on the text of the draft to open it (the text stays selectable; the buttons and Return open it).
+
 ## Private replies to a list
 
 A mail sent to a discussion list often gets answers sent to the user alone, and each becomes an exchange of its own. Threading joins whatever cites what, so they used to be one conversation, the exchanges interleaved by date. They are now separate conversations (`crates/nm-store/src/list_split.rs`, rule in `tree::split_by_list`; `modele de donnees.md`, `thread`, "Réponses privées à une liste").
@@ -219,6 +235,8 @@ Tests: `html_tail.rs` (an entity before a character of several bytes, at every o
 - The HTML view hides quotes only for the markers above and the core's `data-nm-tail` (a final signature or history whose first words begin an element of their own), and has a "···" line only for a quote missing from the conversation, not for the other hidden parts: `T` shows everything. A forward that quotes a mail of the conversation is hidden like a reply, without a line. An interleaved quote without marker stays visible.
 
 ## Tests
+
+Drafts in a conversation: `crates/nm-store/tests/drafts.rs` (`a_conversation_with_a_draft_says_so_in_the_list`; a closed draft announced with its conversation), `DraftMarksTests` (the badge before the header, the actions under it, folded or of an agent; the links; the mark of the list; Continue, Discard and its `z`, no button that sends, a draft of another client, Return), `AgentDraftTests`, and the UI scenarios `drafts-in-conversation.uiscript` (a reply kept, its badge, actions and mark; Continue and Discard clicked; `z`) and `agent-draft.uiscript` (an agent's reply, in text and in HTML).
 
 Frames and initials: `MessageCardsTests` (the initials of names and addresses, one frame per message, the tiles kept in it, the frames drawn in a picture) and the UI scenario `message-cards.uiscript` (HTML and text, a wide newsletter, a narrow window, a conversation, attachments).
 

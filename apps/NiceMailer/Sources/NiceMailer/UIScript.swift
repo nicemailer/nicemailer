@@ -817,7 +817,10 @@ private final class Runner {
             case "repair": await model.repairClaudeDesktop()
             default: fail(lineNumber, line, "unknown agents action")
             }
-        case "agentsend":
+        case "agentdraft", "agentsend":
+            // `agentdraft N`, `agentdraft search:WORD`: an AI agent writes a
+            // reply to the latest mail of that conversation and leaves it in
+            // Drafts, as `create_draft` of `nicemailer-mcp` does.
             // `agentsend N [FILE]`, `agentsend search:WORD [FILE]`: an AI
             // agent writes a reply to the latest mail of the N-th
             // conversation of the list, or of the first one a search finds
@@ -838,7 +841,11 @@ private final class Runner {
                 return
             }
             do {
-                agentRequest = try await playAgentSending(thread: thread, file: words.count > 1 ? words[1] : nil)
+                if command == "agentdraft" {
+                    try await playAgentDraft(thread: thread)
+                } else {
+                    agentRequest = try await playAgentSending(thread: thread, file: words.count > 1 ? words[1] : nil)
+                }
             } catch {
                 fail(lineNumber, line, "the agent failed: \(error.localizedDescription)")
             }
@@ -1368,7 +1375,8 @@ private final class Runner {
     func locate(_ target: String) async -> CGPoint? {
         let parts = target.split(separator: ":", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return nil }
-        if ["attachment", "reader-link", "reader-sender", "reader-book", "reader-mails", "reader-copy"].contains(parts[0]) {
+        if ["attachment", "reader-link", "reader-sender", "reader-book", "reader-mails", "reader-copy",
+            "reader-draft-resume", "reader-draft-discard"].contains(parts[0]) {
             UIScript.remeasureReader?()
         }
         if parts[0] == "preview", let i = Int(parts[1]) { return await previewPoint(i) }
@@ -1481,13 +1489,30 @@ private final class Runner {
     /// "Sending"): its reply written, a file staged in `incoming.noindex`
     /// and attached with its origin, then `send_draft`. Returns the id of
     /// the request.
+    /// The client `mcp` of the scenario's agent, connected once.
+    func agentClient() async throws -> CoreClient {
+        if let agent { return agent }
+        let c = try CoreClient()
+        let _: HelloResult = try await c.call("hello", ["protocol_version": CoreClient.protocolVersion, "client": "mcp"])
+        agent = c
+        return c
+    }
+
+    /// `agentdraft`: a reply of the agent to the latest mail of `thread`,
+    /// closed at once as `nicemailer-mcp` closes it, so that its copy goes
+    /// to Drafts and into the conversation.
+    func playAgentDraft(thread: Int) async throws {
+        let c = try await agentClient()
+        let t: ThreadView = try await c.call("get_thread", ["thread_id": thread])
+        guard let last = t.messages.last else { throw CocoaError(.featureUnsupported) }
+        let d: CreateDraftResult = try await c.call("create_draft", ["reply_to": last.id, "quote_header": "On a day, someone wrote:"])
+        let body = "Bonjour,\n\nMerci, c'est noté pour jeudi.\n\n" + d.draft.body
+        let _: UpdateDraftResult = try await c.call("update_draft", ["id": d.draft.id, "revision": d.draft.revision, "body": body])
+        let _: CommandResult = try await c.call("close_draft", ["id": d.draft.id])
+    }
+
     func playAgentSending(thread: Int, file: String?) async throws -> Int {
-        let c: CoreClient
-        if let agent { c = agent } else {
-            c = try CoreClient()
-            let _: HelloResult = try await c.call("hello", ["protocol_version": CoreClient.protocolVersion, "client": "mcp"])
-            agent = c
-        }
+        let c = try await agentClient()
         let t: ThreadView = try await c.call("get_thread", ["thread_id": thread])
         guard let last = t.messages.last else { throw CocoaError(.featureUnsupported) }
         let d: CreateDraftResult = try await c.call("create_draft", ["reply_to": last.id, "quote_header": "On a day, someone wrote:"])
@@ -1649,6 +1674,11 @@ private final class Runner {
             "thread_count": "\(m.threads.count)",
             "selected": index.map(String.init) ?? "-1",
             "selected_subject": sel?.subject ?? "",
+            // The selected row shows a draft mark (`DraftMarks.listMark`),
+            // and which icon: `square.and.pencil` (the user's), `sparkles`
+            // (an agent's), empty without one.
+            "selected_has_draft": "\(sel.flatMap(DraftMarks.listMark) != nil)",
+            "selected_draft_icon": sel.flatMap(DraftMarks.listMark)?.icon ?? "",
             // The private title of the selected row (`ctrl-r`, `ui.md`,
             // "Titre privé d'une conversation"), empty without one.
             "selected_title": sel?.customSubject ?? "",

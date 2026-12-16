@@ -2269,6 +2269,17 @@ pub struct ThreadSummary {
     /// after the subject, so that the mail of `billing@` stands apart.
     #[serde(default)]
     pub alias: Option<String>,
+    /// The conversation holds a draft: a mail of it is in Drafts, a reply
+    /// or a forward not sent yet. The list marks it before the subject, so
+    /// that a reply started is not forgotten (`docs/thread-display.md`,
+    /// "Drafts in a conversation").
+    #[serde(default)]
+    pub has_draft: bool,
+    /// One of those drafts was written by an AI agent (through the MCP
+    /// server, `draft.created_by = 'mcp'`), to read before it leaves: the
+    /// list draws another icon for it. False without a draft.
+    #[serde(default)]
+    pub draft_by_agent: bool,
 }
 
 /// One page of a paginated list.
@@ -2415,6 +2426,13 @@ pub struct MessageView {
     /// anybody can write it. Only `get_thread` looks outside Sent.
     #[serde(default)]
     pub sent_by_me: bool,
+    /// A draft an AI agent wrote, through the MCP server (`draft.created_by
+    /// = 'mcp'`, `specifications/mcp.md`, section 4): its copy in Drafts,
+    /// which the reader marks "Written by an AI agent". Known on the Mac
+    /// where the agent wrote it only: another Mac sees a draft like any
+    /// other, from the server's Drafts.
+    #[serde(default)]
+    pub draft_by_agent: bool,
 }
 
 /// A link of a message (`MessageView.links`).

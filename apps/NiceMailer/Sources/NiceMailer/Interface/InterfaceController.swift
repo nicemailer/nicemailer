@@ -754,6 +754,10 @@ final class InterfaceController {
                 senderClicked(address, command: command)
             }
             return true
+        case "draft":
+            // An action of a draft shown in the conversation (`DraftMarks`).
+            if let (action, id) = DraftMarks.parse(url) { runDraftAction(action, messageId: id) }
+            return true
         case "book", "mails", "copy":
             // The icons of the sender's line (`SenderIcon`): what `ctrl-c`,
             // `ctrl-C` and `ctrl-y` do, for that message.
@@ -1235,6 +1239,13 @@ final class InterfaceController {
             // In Drafts, Return reopens the draft, as `r` does.
             if model.currentRole == "drafts" {
                 startReply()
+                return true
+            }
+            // Elsewhere too, on a draft of the conversation shown: the
+            // message under the reader's cursor, or the latest one when
+            // none was chosen (`DraftMarks`).
+            if columns > 1 || reading, let draft = draftUnderCursor {
+                runDraftAction(.resume, messageId: draft)
                 return true
             }
             // One column shows the list only: Return reads the mail under
@@ -3103,6 +3114,35 @@ final class InterfaceController {
     /// be edited, as Return does (`dossiers.md`, "Sent et Drafts"). The
     /// reader then catches the clicks on its text (`ReaderColumn`).
     var readerEditsDraft: Bool { model.currentRole == "drafts" && model.composer == nil }
+
+    /// The draft the reader's cursor is on: the message chosen with
+    /// ctrl-j / ctrl-k or a click, else the latest of the conversation;
+    /// nil when it is not a draft.
+    var draftUnderCursor: Int? {
+        guard let thread = model.openThread else { return nil }
+        let m = readerState.current.flatMap { id in thread.messages.first { $0.id == id } } ?? thread.messages.last
+        return m.flatMap { DraftMarks.isDraft($0) ? $0.id : nil }
+    }
+
+    /// An action of a draft of the conversation (`DraftMarks.Action`): its
+    /// button under the header, or Return on it. Continue opens it as `r`
+    /// on it does (`prepare_draft` gives back the draft of its copy in
+    /// Drafts); Discard abandons it without opening it, `z` restoring it.
+    /// None sends: sending stays in the editor.
+    func runDraftAction(_ action: DraftMarks.Action, messageId: Int) {
+        guard model.composer == nil else { return }
+        // The draft is where the reply starts from, and where ctrl-j /
+        // ctrl-k go on from.
+        var s = readerState
+        s.current = messageId
+        readerState = s
+        switch action {
+        case .resume:
+            startReply()
+        case .discard:
+            Task { await model.discardDraft(ofMessage: messageId) }
+        }
+    }
 
     /// A click on the draft shown in Drafts: reopened, as Return does.
     func clickDraftReader() {

@@ -235,6 +235,17 @@ Ajouté en novembre 2026. Les sélecteurs `t` et `g` proposent chaque action sur
 
 Pour un seul mail, cela revient à : ses tags (ou les groupes de sa personne) à retirer, puis les autres à ajouter. Pour connaître les groupes des personnes de mails marqués, l'app les demande au noyau à l'ouverture de `g` (`thread_labels`, 1 000 conversations au plus) ; tant qu'il n'a pas répondu, ceux de l'en-tête valent pour le mail ouvert. Avant (novembre 2026), `t` sur un tag que tous les mails visés avaient le retirait, sans que rien ne l'annonce, et `g` ne faisait qu'ajouter.
 
+### Brouillons dans une conversation
+
+Décidé en décembre 2026 (`docs/thread-display.md`, « Drafts in a conversation »). La copie dans Drafts d'une réponse non envoyée s'affiche dans la conversation, sous le mail auquel elle répond ; elle ressemblait à un mail envoyé.
+
+- **Badge** « Brouillon », dans la couleur d'alerte du thème, avant l'en-tête du message, replié ou non, en texte comme en HTML.
+- **Actions** sous l'en-tête du brouillon déplié : « Continuer » (l'éditeur, comme `r`), « Abandonner » (sans ouvrir l'éditeur ; `z` le rend). Un brouillon d'agent IA propose « Relire » (l'éditeur aussi) et « Abandonner », et dit au bout de cette même ligne « Écrit par un agent IA » (`mcp.md`).
+- **Aucun bouton n'envoie** ni ne parle d'envoi : l'envoi reste dans l'éditeur, où le texte est vu (⌘↩, avec son délai d'annulation). « Envoyer… » faisait presque la même chose que « Continuer », et « Relire et envoyer » laissait croire à un envoi immédiat.
+- **Retour** ouvre le brouillon sous le curseur du lecteur (le message choisi, sinon le dernier).
+- **Liste** : une icône en couleur d'alerte avant l'objet d'une conversation qui contient un brouillon (`has_draft`), dans tous les dossiers où elle est listée : celle du dossier Drafts (carré et crayon) pour un brouillon de l'utilisateur, celle de l'IA dans l'app (étincelles) pour un brouillon d'agent (`draft_by_agent`), qui l'emporte quand la conversation a les deux puisque c'est lui qu'il faut relire. « Brouillon », ou « Brouillon · Écrit par un agent IA », en infobulle et pour VoiceOver.
+- **Écartés** : un trait ou une teinte le long du brouillon (le badge et les actions suffisent, et le lecteur texte ne dessine pas de tel trait) ; un clic sur le texte du brouillon pour l'ouvrir (le texte reste sélectionnable).
+
 ### Titre privé d'une conversation
 
 Ajouté en novembre 2026. Un mail au sujet peu explicite (« Re: suite », « Question ») contient une tâche ; avant de le ranger dans Todo, l'utilisateur lui donne un nom à lui (« Payer la facture de mars »), pour que sa liste de Todo se lise d'un coup d'œil. Détail technique : `docs/thread-titles.md`.
