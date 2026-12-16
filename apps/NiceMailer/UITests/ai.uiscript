@@ -14,7 +14,7 @@
 # starts the reply; `a` on the list alone offers the prompts of the row
 # under the cursor, and filing with several marked; in
 # Quarantine, `a` `s` sorts the folder, the rows show their target, Return
-# moves one there.
+# moves one there, ⌘A then Return applies them all and z undoes it.
 expect folder = Inbox
 # The fake mail's first conversation is a newer exchange; `j` goes down
 # to "La facture de mars", a single mail from Victor.
@@ -315,6 +315,26 @@ expect thread_count > 2
 key ret
 expect flash ~ Newsletter
 expect selected_suggestion ~ newsletter: Fake reason
+# ⌘A then Return: every suggestion of the list applied at once, a
+# request per target; the status bar counts them by folder; one z puts
+# the whole sorting back.
+key cmd-a
+expect marked_count > 1
+# The status bar offers it: Return and how many, by folder.
+expect status_message ~ AI: ↩ applies 28 suggestions · Newsletter 28
+snap ai-quarantine-marked
+key ret
+# One sender of the fixture is suspected of spoofing: its conversation
+# comes back and is asked about, as after a move by its key; the others
+# are moved. Escape leaves that one in Quarantine.
+expect flash = Applied: Newsletter 18 · 10 to check (spoofing) · z: undo
+expect thread_count = 10
+snap ai-quarantine-applied
+key esc
+expect marked_count = 0
+key z
+expect flash ~ Undone: the AI's suggestions
+expect thread_count = 28
 # A new mail: nothing replied to, so no translation into the language of
 # a mail received; "Translate…" and its languages stay.
 key esc

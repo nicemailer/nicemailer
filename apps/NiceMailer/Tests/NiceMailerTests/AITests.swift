@@ -371,6 +371,10 @@ final class AIFakeState: @unchecked Sendable {
     var appliedFormat = "text"
     /// `ai_suggestions` suggests Archive for the first conversation asked.
     var suggest: Bool { get { locked { _suggest } } set { locked { _suggest = newValue } } }
+    private var _suggestMany = false
+    /// `ai_suggestions` suggests Archive, Todo, Archive for the first three
+    /// conversations asked, nothing for the others.
+    var suggestMany: Bool { get { locked { _suggestMany } } set { locked { _suggestMany = newValue } } }
 
     static let sortPrompt: [String: Any] = [
         "id": "suggest-folder", "key": "s", "label": "Suggest a folder", "scope": "selection", "output": "targets",
@@ -456,6 +460,11 @@ final class AIFakeState: @unchecked Sendable {
             }
         case "ai_suggestions":
             let ids = params["thread_ids"] as? [Int] ?? []
+            if locked({ _suggestMany }) {
+                return zip(ids.prefix(3), ["archive", "todo", "archive"]).map { id, target in
+                    ["run_id": 7, "thread_id": id, "target": target, "reason": "Sorted."] as [String: Any]
+                }
+            }
             return locked({ _suggest }) && !ids.isEmpty
                 ? [["run_id": 7, "thread_id": ids[0], "target": "archive", "reason": "Done with it."]] as [[String: Any]]
                 : [[String: Any]]()
@@ -1262,6 +1271,75 @@ final class AIControllerTests {
         #expect(moves.count == 1)
         #expect(moves.first?["thread_id"] as? Int == first)
         #expect(moves.first?["target"] as? String == "archive")
+    }
+
+    @Test func returnOnMarkedRowsAppliesEachSuggestion() async throws {
+        ai.suggestMany = true
+        model.scheduleSuggestions()
+        _ = await eventually { self.model.aiSuggestions.count == 3 }
+        let ids = model.threads.prefix(4).map(\.id)
+        // ⌘A marks the whole list; Return applies every suggestion of it.
+        press("cmd-a")
+        #expect(model.marked.count == model.threads.count)
+        // The status bar says what Return does.
+        #expect(StatusMessage.current(model: model, controller: controller)?.text
+                == AI.markedSuggestionsLine(AI.suggestionGroups(model.threads, suggestions: model.aiSuggestions), keymap: model.keymap, names: model.folderNames))
+        press("ret")
+        _ = await eventually { self.core.calls("move_threads").count == 2 }
+        // One request per target, in the order of the list; the rows
+        // without a suggestion do not move.
+        let calls = core.calls("move_threads")
+        #expect(calls.map { $0["target"] as? String } == ["archive", "todo"])
+        #expect((calls[0]["threads"] as? [[String: Any]])?.map { $0["thread_id"] as? Int } == [ids[0], ids[2]])
+        #expect((calls[1]["threads"] as? [[String: Any]])?.map { $0["thread_id"] as? Int } == [ids[1]])
+        #expect(!core.moveCalls().contains { $0["thread_id"] as? Int == ids[3] })
+        // They leave the list; the others stay, still marked.
+        #expect(!model.threads.contains { ids.prefix(3).contains($0.id) })
+        #expect(model.threads.contains { $0.id == ids[3] })
+        #expect(model.marked.contains(ids[3]) && model.marked.isDisjoint(with: ids.prefix(3)))
+        #expect(model.flash == AI.appliedFlash([("archive", 2), ("todo", 1)], names: model.folderNames))
+        // One z puts the whole sorting back: both tokens, the last first.
+        _ = await eventually { self.model.undoStack.last?.tokens.count == 2 }
+        let step = try #require(model.undoStack.last)
+        #expect(step.label == L("the AI's suggestions"))
+        #expect(Set(step.threads) == Set(ids.prefix(3)))
+        press("z")
+        _ = await eventually { self.core.calls("undo").count == 2 }
+        #expect(core.calls("undo").map { $0["token"] as? String } == step.tokens.reversed())
+    }
+
+    @Test func returnOnMarkedRowsWithoutSuggestionsKeepsItsOtherMeaning() async {
+        // No suggestion among the marked rows: Return is not taken.
+        model.marked = Set(model.threads.prefix(2).map(\.id))
+        #expect(!model.acceptSuggestion())
+        #expect(core.calls("move_threads").isEmpty)
+    }
+
+    @Test func theSuggestionsAreGroupedByTargetInTheOrderOfTheList() {
+        let rows = model.threads.prefix(4).map { $0 }
+        let s: [Int: AISuggestion] = [
+            rows[0].id: AISuggestion(runId: 1, threadId: rows[0].id, target: "newsletter", reason: ""),
+            rows[1].id: AISuggestion(runId: 1, threadId: rows[1].id, target: "deleted", reason: ""),
+            rows[3].id: AISuggestion(runId: 1, threadId: rows[3].id, target: "newsletter", reason: ""),
+        ]
+        let g = AI.suggestionGroups(rows, suggestions: s)
+        #expect(g.map(\.target) == ["newsletter", "deleted"])
+        #expect(g[0].threads.map(\.id) == [rows[0].id, rows[3].id])
+        #expect(g[1].threads.map(\.id) == [rows[1].id])
+        #expect(AI.suggestionGroups(rows, suggestions: [:]).isEmpty)
+        // With rows marked, the status bar offers Return, the count first.
+        #expect(AI.markedSuggestionsLine(g, names: .english)
+                == L("AI: %@ applies %lld suggestions · %@", "↩", 3, "Newsletter 2 · Deleted 1"))
+        #expect(L(in: "fr", "AI: %@ applies %lld suggestions · %@", "↩", 3, "Newsletter 2")
+                == "IA : ↩ applique 3 suggestions · Newsletter 2")
+        // Those left because their sender may be spoofed, said too.
+        #expect(AI.appliedFlash([("archive", 4)], names: .english, suspects: 2)
+                == L("Applied: %@", "Archive 4") + " · " + L("%lld to check (spoofing)", 2) + " · " + L("z: undo"))
+        #expect(AI.appliedFlash([], names: .english, suspects: 1) == L("%lld to check (spoofing)", 1))
+        #expect(AI.appliedFlash([("newsletter", 7), ("archive", 4)], names: .english)
+                == L("Applied: %@", "Newsletter 7 · Archive 4") + " · " + L("z: undo"))
+        #expect(L(in: "fr", "Applied: %@", "Archive 4") == "Appliqué : Archive 4")
+        #expect(L(in: "fr", "the AI's suggestions") == "les suggestions de l’IA")
     }
 
     @Test func aSortRunsInTheBackgroundWithTheKeysFree() async throws {

@@ -16,6 +16,7 @@ How to write it:
 
 ### Added
 
+- **AI:** After sorting the Quarantine, press ⌘A then Return to apply every suggestion at once (the status bar says so), or unmark a few first to leave them out. One `z` puts the whole sorting back.
 - **Reading:** A reply not sent yet is marked Draft in its conversation, with buttons to continue it or discard it, and Return opens it. The list shows an icon before the subject of a conversation with a reply started: the Drafts icon for yours, sparkles for one your AI agent wrote.
 - **AI agents:** A reply your AI agent wrote says "Written by an AI agent" next to its buttons, in the conversation, so that you read it before sending it.
 

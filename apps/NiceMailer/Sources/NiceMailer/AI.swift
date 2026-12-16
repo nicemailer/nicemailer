@@ -562,8 +562,50 @@ enum AI {
         return "→ " + name.prefix(short - 1) + "…"
     }
 
+    /// The marked conversations that have a suggestion, grouped by their
+    /// target, the targets in the order of the list (the first row of each
+    /// group decides): Return on a selection moves each group there
+    /// (`docs/ai.md`, "Quarantine"). A marked row without a suggestion is
+    /// in no group: it stays. A pure function, tested alone.
+    static func suggestionGroups(_ rows: [ThreadSummary], suggestions: [Int: AISuggestion]) -> [(target: String, threads: [ThreadSummary])] {
+        var order: [String] = []
+        var groups: [String: [ThreadSummary]] = [:]
+        for t in rows {
+            guard let target = suggestions[t.id]?.target else { continue }
+            if groups[target] == nil { order.append(target) }
+            groups[target, default: []].append(t)
+        }
+        return order.map { ($0, groups[$0]!) }
+    }
+
+    /// The status bar after the suggestions of a selection are applied:
+    /// how many went to each folder ("Applied: Newsletter 7 ·
+    /// Archive 4"; short, as the status bar cuts a long message), so that the result of one gesture is seen at once, and
+    /// how to undo it all.
+    /// `suspects`: the conversations the core left because their sender
+    /// may be spoofed, said so that none is thought moved.
+    static func appliedFlash(_ counts: [(target: String, count: Int)], names: FolderNames, suspects: Int = 0) -> String {
+        let parts = counts.map { "\(names.name($0.target)) \($0.count)" }.joined(separator: " · ")
+        var text = counts.isEmpty ? "" : L("Applied: %@", parts)
+        if suspects > 0 {
+            text += (text.isEmpty ? "" : " · ") + L("%lld to check (spoofing)", suspects)
+        }
+        return counts.isEmpty ? text : text + " · " + L("z: undo")
+    }
+
     /// The status bar for the conversation under the cursor, when the AI
     /// suggested a target for it: the target, then why.
+    /// The status bar with conversations marked that have suggestions:
+    /// Return applies them all ("AI: ↩ applies 22 · Newsletter 18 ·
+    /// Archive 4"). The key and the count first, the breakdown after, so
+    /// that a narrow bar cuts the details, not the offer.
+    static func markedSuggestionsLine(_ groups: [(target: String, threads: [ThreadSummary])], keymap: Keymap = .defaults,
+                                      names: FolderNames = .english) -> String {
+        let count = groups.reduce(0) { $0 + $1.threads.count }
+        let parts = groups.map { "\(names.name($0.target)) \($0.threads.count)" }.joined(separator: " · ")
+        return L("AI: %@ applies %lld suggestions · %@", keymap.mention(.mailOpen, in: Keymap.mailChain), count, parts)
+    }
+
     static func suggestionLine(_ s: AISuggestion, keymap: Keymap = .defaults, names: FolderNames = .english) -> String {
         L("AI: %@ (%@) · %@", names.name(s.target), keymap.mention(.mailOpen, in: Keymap.mailChain), s.reason)
     }

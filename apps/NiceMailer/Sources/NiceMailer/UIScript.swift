@@ -2361,6 +2361,8 @@ private final class Runner {
             "ai_placement": c.aiPlacement,
             "ai_sort": m.aiSort.map { "\($0.done)/\($0.total)" } ?? "",
             "ai_suggestions": "\(m.aiSuggestions.count)",
+            // The text of the status bar's message, as shown.
+            "status_message": StatusMessage.current(model: m, controller: c)?.text ?? "",
             "selected_suggestion": m.selectedSuggestion.map { "\($0.target): \($0.reason)" } ?? "",
             // The text of a list proposal Return takes, from 1 as the
             // panel numbers them; empty without a list.

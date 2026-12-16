@@ -280,10 +280,88 @@ extension AppModel {
 
     /// Return on a conversation the AI suggested a target for: moved
     /// there, as the target's key would (`ia.md`, section 11).
+    ///
+    /// With conversations marked, Return applies the suggestion of each of
+    /// them at once (⌘A then Return: the whole sorting): the gesture that
+    /// confirms one confirms the selection, as every grouped action acts on
+    /// the marked rows. A marked row without a suggestion stays, marked.
     func acceptSuggestion() -> Bool {
+        if !marked.isEmpty {
+            let groups = AI.suggestionGroups(threads.filter { marked.contains($0.id) }, suggestions: aiSuggestions)
+            if !groups.isEmpty {
+                acceptSuggestions(groups)
+                return true
+            }
+        }
         guard let s = selectedSuggestion, let t = selectedThread else { return false }
         moveTargets(to: s.target, only: [t])
         return true
+    }
+
+    /// The suggestions of a selection applied: one `move_threads` per
+    /// target (the core takes one target per request), one after the
+    /// other, then **one** step of `z` holding every undo token, so that
+    /// `z` puts the whole sorting back. The rows leave the list at once, as
+    /// after any move; a row whose sender is suspected of spoofing comes
+    /// back and is asked about, as after a move by its key.
+    func acceptSuggestions(_ groups: [(target: String, threads: [ThreadSummary])]) {
+        guard let client = core else { return }
+        // The targets a folder refuses (none for a suggestion, which comes
+        // from the targets of its folder; kept for a list of several
+        // folders) are left out, their rows staying.
+        let allowed: [(target: String, threads: [ThreadSummary])] = groups.compactMap { g in
+            let ok = g.threads.filter { t in folders.first { $0.id == t.folderId }?.moveTargets.contains(g.target) == true }
+            return ok.isEmpty ? nil : (g.target, ok)
+        }
+        guard !allowed.isEmpty else { return }
+        let ids = Set(allowed.flatMap { $0.threads.map(\.id) })
+        let mayStay = allowed.contains { g in g.threads.contains { t in AppModel.moveMayKeepRow(from: folders.first { $0.id == t.folderId }?.role) } }
+        if listFilter == nil && !mayStay {
+            let index = threads.firstIndex { $0.id == selectedThreadId } ?? 0
+            threads.removeAll { ids.contains($0.id) }
+            selectedThreadId = threads.isEmpty ? nil : threads[min(index, threads.count - 1)].id
+        }
+        marked.subtract(ids)
+        flash = AI.appliedFlash(allowed.map { ($0.target, $0.threads.count) }, names: folderNames)
+        Task {
+            var tokens: [String] = []
+            var moved: [Int] = []
+            var counts: [(target: String, count: Int)] = []
+            var refused = false
+            var suspects = 0
+            for g in allowed {
+                let items: [[String: Any]] = g.threads.map { ["thread_id": $0.id, "from_folder_id": $0.folderId] }
+                do {
+                    let r: MoveThreadsResult = try await client.call("move_threads", ["threads": items, "target": g.target])
+                    if let u = r.undo { tokens.append(u) }
+                    moved += r.movedThreads
+                    if !r.movedThreads.isEmpty { counts.append((g.target, r.movedThreads.count)) }
+                    if !r.suspects.isEmpty || !r.refused.isEmpty { refused = true }
+                    suspects += r.suspects.count
+                    if let s = r.suspects.first, let t = g.threads.first(where: { $0.id == s.threadId }), suspectMove == nil {
+                        suspectMove = SuspectMove(threadId: t.id, folderId: t.folderId, target: g.target, subject: t.shownSubject,
+                                                  addr: s.addr, verdict: s.verdict)
+                    }
+                } catch {
+                    // The groups before stay moved, and undone together.
+                    report(error)
+                    refused = true
+                    break
+                }
+            }
+            if !tokens.isEmpty {
+                pushUndo(UndoStep(tokens: tokens, label: L("the AI's suggestions"), threads: moved))
+            }
+            // What the core really moved, and how many it left because
+            // their sender may be spoofed (the first is asked about, in
+            // the panel; the others stay in their folder, as after a
+            // grouped move by a key).
+            if refused {
+                flash = AI.appliedFlash(counts, names: folderNames, suspects: suspects)
+            }
+            if listFilter != nil || refused || mayStay { await reloadThreads(keepDepth: true) }
+            if let s = suspectMove, threads.contains(where: { $0.id == s.threadId }) { selectedThreadId = s.threadId }
+        }
     }
 
     /// After missed events: the state of the run still waited for, from

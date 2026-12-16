@@ -381,6 +381,12 @@ struct StatusMessage: Equatable {
             return StatusMessage(text: starting, tone: .muted, truncation: .tail)
         } else if let sort = model.aiSort {
             return StatusMessage(text: AI.sortLine(sort), tone: .accent, truncation: .tail)
+        } else if controller.screen == .mail, model.composer == nil, !model.marked.isEmpty,
+                  case let groups = AI.suggestionGroups(model.threads.filter { model.marked.contains($0.id) }, suggestions: model.aiSuggestions),
+                  !groups.isEmpty {
+            // Rows marked after a sorting (⌘A): what Return would do, so
+            // that applying them all is offered, not to be guessed.
+            return StatusMessage(text: AI.markedSuggestionsLine(groups, keymap: model.keymap, names: model.folderNames), tone: .accent, truncation: .tail)
         } else if controller.screen == .mail, model.composer == nil, let s = model.selectedSuggestion {
             // Why the AI suggests a target for the mail under the cursor.
             return StatusMessage(text: AI.suggestionLine(s, keymap: model.keymap, names: model.folderNames), tone: .accent, truncation: .tail)
