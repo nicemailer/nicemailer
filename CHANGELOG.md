@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+### Changed
+
+- **Updates:** New versions are now downloaded silently in the background and installed automatically when you quit NiceMailer, without popping up an update window. **NiceMailer > Check for Updates…** still lets you check or install right away.
+
 ## 0.4.4 — 2026-12-16
 
 The title line of the reader becomes much more configurable: in the theme editor, choose which buttons it shows (moves to Todo, Waiting or Archive, replies, the whole conversation…) and in what order, their size, whether they stay visible or appear when the pointer comes over the title, and whether the subject or your private title is shown large. Each option of the theme editor now explains what it does in its tooltip.

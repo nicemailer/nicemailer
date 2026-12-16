@@ -104,6 +104,14 @@ class AppcastTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             make_appcast.appcast("0.2.0", "v0.2.0-3-gabc", "u", "s", 1, "")
 
+    def test_bundle_enables_silent_automatic_updates(self):
+        # The Info.plist written by scripts/make-bundle.sh must keep both keys
+        # enabled so Sparkle checks in the background without prompting and
+        # downloads updates silently to install them on quit (docs/updates.md).
+        bundle_script = (SCRIPT.parent / "make-bundle.sh").read_text(encoding="utf-8")
+        self.assertIn("<key>SUEnableAutomaticChecks</key><true/>", bundle_script)
+        self.assertIn("<key>SUAutomaticallyUpdate</key><true/>", bundle_script)
+
 
 if __name__ == "__main__":
     unittest.main()

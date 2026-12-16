@@ -108,7 +108,7 @@ A core newer than the mailbox it opens upgrades its database first ([migrations.
 
 ## Updates
 
-Sparkle updates the app, its core and its helpers together, from the GitHub releases: **NiceMailer > Check for Updates…**, or once a day in the background. The core is put in maintenance while the bundle is replaced, then restarted from the new one. Everything is in [updates.md](updates.md).
+Sparkle updates the app, its core and its helpers together, from the GitHub releases: once a day in the background (downloaded silently and installed automatically when the app quits), or at once from **NiceMailer > Check for Updates…**. The core is put in maintenance while the bundle is replaced, then restarted from the new one. Everything is in [updates.md](updates.md).
 
 ## About
 
