@@ -14,26 +14,30 @@ How to write it:
 
 ## Unreleased
 
+## 0.4.4 — 2026-12-16
+
+The title line of the reader becomes much more configurable: in the theme editor, choose which buttons it shows (moves to Todo, Waiting or Archive, replies, the whole conversation…) and in what order, their size, whether they stay visible or appear when the pointer comes over the title, and whether the subject or your private title is shown large. Each option of the theme editor now explains what it does in its tooltip.
+
 ### Added
 
-- **Reader:** A button on the reader's title line shows the whole conversation (quotes, signatures, folded mails) or the simplified one, as `T` does; it shows only on a conversation with something hidden, and stays visible while on.
 - **Reader:** The title line of the reader has buttons to move the mail to Todo, Waiting and Archive, shown only where the move is allowed. In the theme editor, choose a button for each folder, add spaces between groups and a spring that keeps what comes before it next to the subject, pick small, medium or large buttons, and show them always, dimmed, or only while the pointer is over the title.
+- **Reader:** A button on the reader's title line shows the whole conversation (quotes, signatures, folded mails) or the simplified one, as `T` does; it shows only on a conversation with something hidden, and stays visible while on.
 - **Reader:** In one column, a mail open in the whole window has a "‹" button before its subject that brings the list back, as Escape does: the mouse alone can now go back.
+- **Themes:** The text of the mails has a color of its own, "Text of the mails" in the editor, apart from the interface: make it softer if it glares in the dark. Until you set it, it follows the text of the theme.
 - **Themes:** "Transparent background", in the reader section of the theme editor, chooses when the white background of newsletters gives way to your palette: always (as until now), in dark mode only, or never.
 - **Themes:** "Main title", in the reader section of the theme editor, can show the private title of a conversation large and the subject of the mail small above it, instead of the other way round.
-- **Themes:** The text of the mails has a color of its own, "Text of the mails" in the editor, apart from the interface: make it softer if it glares in the dark. Until you set it, it follows the text of the theme.
 
 ### Changed
 
-- **Themes:** The Geek theme puts the red, yellow and green buttons of the window in its status bar, as the other built-in themes do, which saves a line. Choose "Shown" for Title bar in your theme to keep the title bar.
 - **Themes:** Settings > Appearance opens faster: only the Fonts section is unfolded when it opens. A click on the title of a section unfolds it, and a search unfolds them all.
+- **Themes:** The Geek theme puts the red, yellow and green buttons of the window in its status bar, as the other built-in themes do, which saves a line. Choose "Shown" for Title bar in your theme to keep the title bar.
 
 ### Fixed
 
 - **Themes:** Pointing at the name of an option in the theme editor now shows what it does, where it shows in the window and what each of its choices does, in every language of the app. Until now the explanation did not appear.
-- **Themes:** Choosing one of your themes in the theme editor no longer marks every row as modified for a moment: only the values the theme writes get their dot.
-- **Themes:** In French, German or with a large text, the theme editor no longer slides over the list of themes, which could then not be clicked: a choice too wide for its row becomes a menu.
 - **Themes:** "Messages in cards" and "Initials of the senders" now do what they say: each message of the reader in a rounded frame, and the initials of its sender before it. The line under the title gives way to the first card. The Regular theme has both.
+- **Themes:** In French, German or with a large text, the theme editor no longer slides over the list of themes, which could then not be clicked: a choice too wide for its row becomes a menu.
+- **Themes:** Choosing one of your themes in the theme editor no longer marks every row as modified for a moment: only the values the theme writes get their dot.
 
 ## 0.4.3 — 2026-12-14
 
