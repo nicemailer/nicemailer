@@ -86,7 +86,7 @@ Chaque clé a son type, ses bornes ou ses choix, et sa valeur dans les thèmes l
 | Clé | Choix | geek | clean | regular | Rôle |
 | --- | --- | --- | --- | --- | --- |
 | `bar_type` | `status_bar`, `toolbar` | `status_bar` | `status_bar` | `toolbar` | Commande de la fenêtre : barre de statut compacte, ou barre d'outils macOS dont chaque bouton est un bloc |
-| `title_bar` | `shown`, `hidden`, `merged` | `shown` | `merged` | `merged` | `hidden` : ni barre de titre ni boutons (le contenu monte jusqu'en haut, comme `ui.title_bar = "hidden"` aujourd'hui). `merged` : pas de barre de titre, les boutons rouge, jaune, vert sont dans la barre de statut ou la barre d'outils |
+| `title_bar` | `shown`, `hidden`, `merged` | `merged` | `merged` | `merged` | `hidden` : ni barre de titre ni boutons (le contenu monte jusqu'en haut, comme `ui.title_bar = "hidden"` aujourd'hui). `merged` : pas de barre de titre, les boutons rouge, jaune, vert sont dans la barre de statut ou la barre d'outils |
 | `key_hints` | booléen | `true` | `false` | `false` | Les blocs rappellent leur touche (`@`, `;`…) ; les touches marchent dans tous les cas. Valeur de départ : une fois que l'utilisateur a choisi avec `v` `?` (Afficher les touches, Masquer les touches ; décembre 2026), son choix vaut pour tous les thèmes (`raccourcis.md`, `menu.view`) |
 | `block_labels` | booléen | `false` | `true` | `true` | Les blocs d'action disent leur nom (Afficher, Déplacer, Enregistrer, IA…) à côté de leur icône |
 | `bar_height` | 14 à 48 | 20 | 40 | 44 | Hauteur de la barre de statut (ou de la barre d'outils), en points pour un texte de barre de 12 pt |

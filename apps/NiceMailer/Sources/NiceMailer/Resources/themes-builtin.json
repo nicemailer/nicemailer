@@ -250,7 +250,7 @@
     "path": "~/.config/nicemailer/themes",
     "window": {
       "bar_type": "status_bar",
-      "title_bar": "shown",
+      "title_bar": "merged",
       "key_hints": true,
       "block_labels": false,
       "bar_height": 20,

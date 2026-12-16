@@ -79,7 +79,7 @@ fn the_values_of_the_specification() {
     // embedded files.
     let geek = builtin("geek").unwrap();
     assert_eq!(geek["layout.row_height"], Value::Int(20));
-    assert_eq!(geek["window.title_bar"], Value::Text("shown".into()));
+    assert_eq!(geek["window.title_bar"], Value::Text("merged".into()));
     assert_eq!(color(geek, "colors.selection"), pair("#D3E0CE", "#33432F"));
     let clean = builtin("clean").unwrap();
     assert_eq!(clean["motion.sidebar_ms"], Value::Int(120));

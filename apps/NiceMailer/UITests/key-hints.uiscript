@@ -4,6 +4,9 @@
 # width" in the block of the presentation. The row says what it does:
 # "Hide keys" while the keys are shown, "Show keys" once hidden.
 expect theme = geek
+# Geek puts the red, yellow and green buttons in its status bar, as the
+# other built-in themes do (window.title_bar = "merged").
+expect title_bar = merged
 appearance light
 expect key_hints = true
 # The ? block: its icon, then its key in a small frame.

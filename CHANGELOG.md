@@ -25,6 +25,7 @@ How to write it:
 
 ### Changed
 
+- **Themes:** The Geek theme puts the red, yellow and green buttons of the window in its status bar, as the other built-in themes do, which saves a line. Choose "Shown" for Title bar in your theme to keep the title bar.
 - **Themes:** Settings > Appearance opens faster: only the Fonts section is unfolded when it opens. A click on the title of a section unfolds it, and a search unfolds them all.
 
 ### Fixed
