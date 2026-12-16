@@ -4572,6 +4572,10 @@ pub struct ThemeReader {
     /// `always`, `dimmed` or `on_hover`: how the buttons of the reader's
     /// title line show while the pointer is away from the title.
     pub title_button_visibility: String,
+    /// `subject` or `private_title`: which of the two titles of a
+    /// conversation with a private title takes the big line of the
+    /// reader, the other going small above it.
+    pub title_text: String,
 }
 
 /// `[motion]` of a theme (section 6.4), in milliseconds.

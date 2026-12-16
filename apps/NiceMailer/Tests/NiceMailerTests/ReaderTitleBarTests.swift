@@ -353,3 +353,34 @@ struct ReaderTitleActionsTests {
                 == ["reply_all", "flag"])
     }
 }
+
+/// Which title takes the big line of the reader (`reader.title_text`,
+/// `ReaderTitleBar.Titles`): the mail's subject by default, the private
+/// title when the theme asks for it, never an empty line.
+struct ReaderTitleTextTests {
+    typealias Titles = ReaderTitleBar<EmptyView>.Titles
+
+    @Test func theSubjectKeepsTheBigLineByDefault() {
+        let t = Titles.of(subject: "Point sur la commande", privateTitle: "Payer la facture", titleText: "subject")
+        #expect(t == Titles(main: "Point sur la commande", above: "Payer la facture", mainIsPrivate: false))
+    }
+
+    @Test func privateTitleSwapsTheTwoLines() {
+        let t = Titles.of(subject: "Point sur la commande", privateTitle: "Payer la facture", titleText: "private_title")
+        #expect(t == Titles(main: "Payer la facture", above: "Point sur la commande", mainIsPrivate: true))
+    }
+
+    @Test func withoutAPrivateTitleTheSubjectIsAlone() {
+        for text in ["subject", "private_title"] {
+            #expect(Titles.of(subject: "Point sur la commande", privateTitle: nil, titleText: text)
+                    == Titles(main: "Point sur la commande", above: nil, mainIsPrivate: false), "\(text)")
+        }
+    }
+
+    @MainActor
+    @Test func theBuiltInThemesShowTheSubjectLarge() {
+        for name in ["geek", "clean", "regular", "minimal"] {
+            #expect(ThemeStore.builtins[name]!.reader.titleText == "subject", "\(name)")
+        }
+    }
+}

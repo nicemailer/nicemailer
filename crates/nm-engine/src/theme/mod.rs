@@ -798,6 +798,7 @@ pub fn view(resolved: &Resolved, dir: &Path, error: Option<&Problem>, warnings: 
             },
             title_button_size: text(v, "reader.title_button_size"),
             title_button_visibility: text(v, "reader.title_button_visibility"),
+            title_text: text(v, "reader.title_text"),
         },
         error: error.map(crate::problem_view),
         warnings: warnings.iter().map(crate::problem_view).collect(),

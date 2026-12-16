@@ -107,6 +107,10 @@ fn the_values_of_the_specification() {
     // The buttons at their size, always shown.
     assert_eq!(geek["reader.title_button_size"], Value::Text("medium".into()));
     assert_eq!(regular["reader.title_button_visibility"], Value::Text("always".into()));
+    // The mail's subject on the big line, the private title small above.
+    for t in [&geek, &regular, &clean] {
+        assert_eq!(t["reader.title_text"], Value::Text("subject".into()));
+    }
     match &regular["window.blocks"] {
         Value::Blocks(b) => assert_eq!(b.first().map(String::as_str), Some("account")),
         other => panic!("{other:?}"),
@@ -279,6 +283,16 @@ fn the_title_buttons_show_always_dimmed_or_on_hover() {
     }
     // The boolean of the first draft is no value of the choice.
     refused("mine", "[reader]\ntitle_button_visibility = true\n", Some(2), "dimmed");
+}
+
+#[test]
+fn the_big_title_is_the_subject_or_the_private_title() {
+    for text in ["subject", "private_title"] {
+        let l = ok("mine", &format!("[reader]\ntitle_text = \"{text}\"\n"));
+        assert_eq!(l.values["reader.title_text"], Value::Text(text.into()));
+    }
+    // The error names the choices, so that a typo is found at once.
+    refused("mine", "[reader]\ntitle_text = \"custom_subject\"\n", Some(2), "private_title");
 }
 
 #[test]

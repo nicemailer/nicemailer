@@ -229,6 +229,12 @@ pub const KEYS: &[Key] = &[
     // over the title (section 6.6).
     k("reader", "title_button_visibility", Kind::Choice(&["always", "dimmed", "on_hover"]),
       "how the buttons of the reader's title line show: always; dimmed, just visible and full while the pointer is over the title; on_hover, only while the pointer is over the title; their room is kept so that the subject does not move; what the line says stays, and so do the commands of a reply"),
+    // Which of the two titles of a conversation with a private title takes
+    // the big line of the reader: the mail's subject (what was written)
+    // or the private title (what the user gave it to read it better); the
+    // other goes small above (section 6.6).
+    k("reader", "title_text", Kind::Choice(&["subject", "private_title"]),
+      "the big line of the reader's title when the conversation has a private title: subject, the mail's, with the private title small above it; private_title, the private title after its pencil, with the subject of the mail small above it"),
 ];
 
 /// The key `name` of `table`.

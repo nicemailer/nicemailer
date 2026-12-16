@@ -193811,6 +193811,230 @@
           }
         }
       }
+    },
+    "Main title": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Titre principal"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Haupttitel"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Título principal"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Titolo principale"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Título principal"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Título principal"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hoofdtitel"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Huvudrubrik"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hovedtitel"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hovedtittel"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Päätitteli"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tytuł główny"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Главный заголовок"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Головний заголовок"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メインタイトル"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主标题"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主標題"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "주 제목"
+          }
+        }
+      }
+    },
+    "Which title of a conversation with a private title the reader shows large: the subject of the mail or the private title. The other one is shown small above it.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le titre d'une conversation à titre privé que le lecteur affiche en grand : l'objet du mail ou le titre privé. L'autre s'affiche en petit au-dessus."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Welchen Titel einer Unterhaltung mit privatem Titel der Leser groß zeigt: den Betreff der Mail oder den privaten Titel. Der andere steht klein darüber."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Qué título de una conversación con título privado muestra el lector en grande: el asunto del correo o el título privado. El otro aparece en pequeño encima."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quale titolo di una conversazione con titolo privato il lettore mostra in grande: l'oggetto della mail o il titolo privato. L'altro appare in piccolo sopra."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Qual título de uma conversa com título privado o leitor mostra em destaque: o assunto do e-mail ou o título privado. O outro aparece pequeno acima."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Que título de uma conversa com título privado o leitor mostra em grande: o assunto do e-mail ou o título privado. O outro aparece pequeno por cima."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Welke titel van een gesprek met een privétitel de lezer groot toont: het onderwerp van de mail of de privétitel. De andere staat klein erboven."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vilken rubrik för en konversation med privat rubrik som läsaren visar stort: mejlets ämne eller den privata rubriken. Den andra visas litet ovanför."
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hvilken titel på en samtale med privat titel læseren viser stort: mailens emne eller den private titel. Den anden vises småt ovenover."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hvilken tittel på en samtale med privat tittel leseren viser stort: e-postens emne eller den private tittelen. Den andre vises lite over."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kumman yksityisellä otsikolla varustetun keskustelun otsikon lukija näyttää isona: viestin aiheen vai yksityisen otsikon. Toinen näkyy pienenä sen yläpuolella."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Który tytuł rozmowy z prywatnym tytułem czytnik pokazuje dużo: temat wiadomości czy prywatny tytuł. Drugi jest pokazany małą czcionką nad nim."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Какой заголовок беседы с личным заголовком читалка показывает крупно: тему письма или личный заголовок. Второй показан мелко над ним."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Який заголовок розмови з особистим заголовком читач показує великим: тему листа чи особистий заголовок. Інший показано дрібно над ним."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "個人用タイトルのある会話で、リーダーが大きく表示するタイトル：メールの件名か個人用タイトルか。もう一方はその上に小さく表示されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对带有私人标题的会话，阅读器以大字显示哪个标题：邮件主题或私人标题。另一个以小字显示在其上方。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "對帶有私人標題的對話，閱讀器以大字顯示哪個標題：郵件主旨或私人標題。另一個以小字顯示在其上方。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "개인 제목이 있는 대화에서 리더가 크게 보여 주는 제목: 메일 제목 또는 개인 제목. 다른 하나는 그 위에 작게 표시됩니다."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -101,7 +101,7 @@ enum ThemeSection: String, CaseIterable, Identifiable {
         case .reader:
             ["reader.body_format", "layout.reader_max_width", "layout.reader_title_padding", "layout.message_cards",
              "layout.avatars", "layout.attachments", "reader.html_min_font_size", "reader.title_actions",
-             "reader.title_button_size", "reader.title_button_visibility"]
+             "reader.title_button_size", "reader.title_button_visibility", "reader.title_text"]
         case .menus:
             ["layout.menu_row_height", "layout.menu_keys", "layout.popup_radius", "layout.popup_padding",
              "layout.popup_shadow", "motion.popup_ms"]
@@ -245,6 +245,7 @@ enum ThemeKeyText {
         case "reader.title_actions": L("Controls of the title line")
         case "reader.title_button_size": L("Size of the title buttons")
         case "reader.title_button_visibility": L("Title buttons")
+        case "reader.title_text": L("Main title")
         case "layout.menu_row_height": L("Height of a menu row")
         case "layout.menu_keys": L("Side of the keys")
         case "layout.popup_radius": L("Corner radius of the menus")
@@ -316,6 +317,7 @@ enum ThemeKeyText {
         case "reader.title_actions": L("The controls of the reader's title line, in order.")
         case "reader.title_button_size": L("The buttons of the title line, in the reader and in a reply.")
         case "reader.title_button_visibility": L("How the buttons of the reader's title line show while the pointer is away from the title: always, dimmed, or not at all. Over the title they show in full. Their room is kept: the subject does not move.")
+        case "reader.title_text": L("Which title of a conversation with a private title the reader shows large: the subject of the mail or the private title. The other one is shown small above it.")
         case "layout.menu_row_height": L("The height of a row of the menus and pickers.")
         case "layout.menu_keys": L("The side of the key on a row of a menu.")
         case "layout.popup_radius": L("The corner radius of the menus, pickers, questions and panels.")
@@ -424,6 +426,8 @@ enum ThemeKeyText {
         case ("reader.title_button_visibility", "always"): L("Always")
         case ("reader.title_button_visibility", "dimmed"): L("Dimmed")
         case ("reader.title_button_visibility", "on_hover"): L("On hover")
+        case ("reader.title_text", "subject"): L("Subject")
+        case ("reader.title_text", "private_title"): L("Private title")
         case ("reader.body_format", "text"): L("Text")
         case ("reader.body_format", "html"): "HTML"
         default: value

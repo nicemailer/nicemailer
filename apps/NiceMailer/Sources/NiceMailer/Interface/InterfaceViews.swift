@@ -2501,8 +2501,11 @@ struct ReaderTitleBar<Controls: View>: View {
     /// The private title of the conversation (`ui.md`, "Titre privé d'une
     /// conversation"), small and muted above the subject, which stays the
     /// mail's: the reader shows what was written. Nil without one, and
-    /// always in a reply.
+    /// always in a reply. `titleText` may swap the two (`Titles`).
     var privateTitle: String? = nil
+    /// Which title takes the big line when there is a private title
+    /// (`reader.title_text`): `subject`, the mail's, or `private_title`.
+    var titleText = "subject"
     /// The thread's tags and the groups of the person it is with, after
     /// the subject (`ui.md`, "Tags et groupes dans l'en-tête"); none while
     /// a reply is written.
@@ -2543,6 +2546,33 @@ struct ReaderTitleBar<Controls: View>: View {
     /// The pointer is over the title (`buttonVisibility`).
     @State private var hovered = false
 
+    /// What the two lines of the title say: the big one and the small one
+    /// above it, nil without a private title.
+    ///
+    /// A pure function, so that the tests check the swap without drawing.
+    struct Titles: Equatable {
+        /// On the big line, at the theme's title size.
+        let main: String
+        /// On the small muted line above it.
+        let above: String?
+        /// The big line is the private title: the pencil goes before it,
+        /// as in the list rows, so that it is not taken for the mail's
+        /// subject; the small line is then the subject, without a pencil.
+        let mainIsPrivate: Bool
+
+        /// `private_title` swaps the two only when there is a private
+        /// title: without one the subject keeps the big line, whatever the
+        /// theme says.
+        static func of(subject: String, privateTitle: String?, titleText: String) -> Titles {
+            guard let privateTitle else { return Titles(main: subject, above: nil, mainIsPrivate: false) }
+            return titleText == "private_title"
+                ? Titles(main: privateTitle, above: subject, mainIsPrivate: true)
+                : Titles(main: subject, above: privateTitle, mainIsPrivate: false)
+        }
+    }
+
+    private var titles: Titles { Titles.of(subject: subject, privateTitle: privateTitle, titleText: titleText) }
+
     var body: some View {
         let presence = TitleButtonPresence.of(visibility: buttonVisibility, hovered: hovered)
         VStack(alignment: .leading, spacing: 0) {
@@ -2554,6 +2584,11 @@ struct ReaderTitleBar<Controls: View>: View {
         .environment(\.titleButtonPresence, presence)
         .onChange(of: presence, initial: true) { _, now in
             if UIScript.isActive { UIScript.titleButtons = now.rawValue }
+        }
+        // What the big line says (`reader_main_title`): the scripts check
+        // the swap of `reader.title_text` in the view that draws it.
+        .onChange(of: titles, initial: true) { _, now in
+            if UIScript.isActive { UIScript.readerMainTitle = now.main }
         }
         // Room above and below in clean, whose title has no line to set it
         // apart (`layout.reader_title_padding`, `Look.readerTitleInsets`);
@@ -2577,18 +2612,23 @@ struct ReaderTitleBar<Controls: View>: View {
         .uiTarget("reader-title")
     }
 
-    /// The private title, on a line of its own above the subject: the
-    /// pencil of the list rows, then the title, cut at the end when long.
+    /// The small line above the big one: the private title after the
+    /// pencil of the list rows, or, swapped by `reader.title_text`, the
+    /// mail's subject alone (the pencil then marks the big line). Cut at
+    /// the end when long.
     @ViewBuilder
     private var privateTitleLine: some View {
-        if let privateTitle {
+        let titles = titles
+        if let above = titles.above {
             HStack(spacing: scaled(4)) {
-                Image(systemName: "pencil")
-                    .font(.system(size: scaled(10), weight: .semibold))
-                    .accessibilityLabel(L("private title"))
-                Text(privateTitle).lineLimit(1).truncationMode(.tail)
+                if !titles.mainIsPrivate {
+                    Image(systemName: "pencil")
+                        .font(.system(size: scaled(10), weight: .semibold))
+                        .accessibilityLabel(L("private title"))
+                }
+                Text(above).lineLimit(1).truncationMode(.tail)
                     .textSelection(.enabled)
-                    .help(privateTitle)
+                    .help(titles.mainIsPrivate ? L("Subject of the mail: %@", above) : above)
             }
             .font(.interface(11))
             .foregroundStyle(Palette.muted)
@@ -2602,7 +2642,7 @@ struct ReaderTitleBar<Controls: View>: View {
         Group {
             if alwaysTwoLines {
                 twoLines
-            } else if subject.isEmpty && tags.isEmpty && groups.isEmpty {
+            } else if titles.main.isEmpty && tags.isEmpty && groups.isEmpty {
                 // Nothing to show before the controls (a new mail, its
                 // subject not typed yet): the controls alone, on one line.
                 // Two lines would open on an empty one.
@@ -2678,12 +2718,28 @@ struct ReaderTitleBar<Controls: View>: View {
     // whole reader is cut at the end; the tooltip shows it whole.
     private var subjectText: some View {
         // Its size follows the theme (`fonts.title_scale`: 1 in geek).
-        let shown = subject.isEmpty ? (placeholder ?? "") : subject
-        return Text(shown).font(.interface(13 * Look.titleScale, weight: .bold)).lineLimit(1)
-            .foregroundStyle(subject.isEmpty ? Palette.muted : Palette.text)
-            .textSelection(.enabled)
-            .help(subject)
-            .uiTarget("reader-subject")
+        let size = 13 * Look.titleScale
+        let titles = titles
+        let main = titles.main
+        let shown = main.isEmpty ? (placeholder ?? "") : main
+        // Swift note: an `HStack` with a spacing of 0 around a single
+        // `Text` lays out as the `Text` alone, so the subject without a
+        // pencil keeps its place and its ideal width (`ViewThatFits`).
+        return HStack(spacing: scaled(5)) {
+            if titles.mainIsPrivate {
+                // The pencil of the list rows, grown with the title, muted:
+                // this is the user's title, not the mail's.
+                Image(systemName: "pencil")
+                    .font(.system(size: size * 0.8, weight: .semibold))
+                    .foregroundStyle(Palette.muted)
+                    .accessibilityLabel(L("private title"))
+            }
+            Text(shown).font(.interface(size, weight: .bold)).lineLimit(1)
+                .foregroundStyle(main.isEmpty ? Palette.muted : Palette.text)
+                .textSelection(.enabled)
+                .help(main)
+        }
+        .uiTarget("reader-subject")
     }
 
     /// The chevron back to the list, framed as the other buttons of the
@@ -2761,6 +2817,7 @@ struct ReaderColumn: View {
                 // when the subject would not fit whole beside them
                 // (`ReaderTitleBar`).
                 ReaderTitleBar(subject: thread.subject, privateTitle: thread.customSubject,
+                               titleText: Look.readerTitleText,
                                tags: thread.labels.tags, groups: thread.labels.groups,
                                maxWidth: Look.readerMaxWidth, scrollerWidth: controller.readerScrollerWidth,
                                back: controller.offersBackToList ? { controller.backToList() } : nil,

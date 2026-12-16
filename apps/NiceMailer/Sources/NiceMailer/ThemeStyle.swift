@@ -137,6 +137,10 @@ struct ThemeView: Decodable, Equatable {
         /// reader's title line show away from the pointer
         /// (`TitleButtonPresence`).
         let titleButtonVisibility: String
+        /// `subject` or `private_title`: which title of a conversation
+        /// with a private title takes the big line of the reader
+        /// (`ReaderTitleBar.Titles`).
+        let titleText: String
     }
 
     /// `[motion]` (section 6.4), in milliseconds.

@@ -1,7 +1,8 @@
 # The private title of a conversation (`ui.md`, "Titre privé d'une
 # conversation"): ctrl-r opens its panel on the subject, Return gives the
 # title; the list shows it with its pencil, the reader keeps the subject of
-# the mail and shows the title small above it; `/` finds the conversation
+# the mail and shows the title small above it (or swaps them, the theme's
+# `reader.title_text`); `/` finds the conversation
 # by its title; `z` takes it away; an empty title gives the subject back.
 expect thread_count > 0
 expect selected_title =
@@ -19,6 +20,24 @@ expect reader_private_title = Payer la facture
 expect reader_subject != Payer la facture
 expect flash ~ Private title: Payer la facture
 snap thread-title-list
+# By default (clean) the subject of the mail keeps the big line.
+expect theme = clean
+expect reader_main_title != Payer la facture
+# A theme with `reader.title_text = "private_title"` swaps them: the
+# private title large after its pencil, the subject small above it.
+key v
+key t
+type private
+key ret
+expect theme = private
+expect reader_main_title = Payer la facture
+snap thread-title-swapped
+key v
+key t
+type clean
+key ret
+expect theme = clean
+expect reader_main_title != Payer la facture
 # Found by `/`, its words in any order, without accents or case.
 key /
 type FACTURE payer

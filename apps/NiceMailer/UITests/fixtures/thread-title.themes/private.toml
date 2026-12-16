@@ -1,0 +1,7 @@
+# clean, the default, with the private title on the big line of the reader and the
+# subject of the mail small above it (thread-title.uiscript).
+version = 1
+extends = "clean"
+
+[reader]
+title_text = "private_title"

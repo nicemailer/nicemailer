@@ -354,6 +354,11 @@ enum Look {
     /// `on_hover`.
     static var titleButtonVisibility: String { theme.reader.titleButtonVisibility }
 
+    /// Which title of a conversation with a private title takes the big
+    /// line of the reader (`reader.title_text`): `subject` or
+    /// `private_title`.
+    static var readerTitleText: String { theme.reader.titleText }
+
     static func htmlMinFontSize(_ theme: ThemeView) -> CGFloat? {
         theme.reader.htmlMinFontSize > 0 ? CGFloat(theme.reader.htmlMinFontSize) : nil
     }

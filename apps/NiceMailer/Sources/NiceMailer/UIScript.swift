@@ -118,6 +118,10 @@ enum UIScript {
     /// `dimmed` or `hidden` (`title_buttons`,
     /// `reader.title_button_visibility`).
     static var titleButtons = "shown"
+    /// What the big line of the reader's title says: the subject, or the
+    /// private title when `reader.title_text` is `private_title`
+    /// (`reader_main_title`).
+    static var readerMainTitle = ""
     /// The commands of the reply show their keys alone, the line being too
     /// narrow for their words (`compose_commands_compact`).
     static var composeCommandsCompact = false
@@ -1898,6 +1902,7 @@ private final class Runner {
             "reader_failure": m.threadFailure.map { $0.id == m.selectedThreadId ? $0.message : "" } ?? "",
             // The private title above the reader's subject, empty without one.
             "reader_private_title": m.openThread?.customSubject ?? "",
+            "reader_main_title": UIScript.readerMainTitle,
             // The lines of the same exchange in other accounts
             // (`RelatedThreads`), joined by " | "; empty without any.
             "reader_related": (m.openThread?.related ?? []).map { RelatedThreads.line($0) }.joined(separator: " | "),
