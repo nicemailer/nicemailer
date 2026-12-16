@@ -361,7 +361,7 @@ L'onglet est plus large que les autres : **1 080 points**, à partir de 640 poin
 
 ### 12.5 Sections de l'éditeur
 
-Les 60 clés du catalogue sont rangées par zone de l'écran, pas par table du fichier : `row_radius` (la liste) et `popup_radius` (les menus) sont dans la même table `[layout]` mais pas au même endroit de l'écran. Chaque section se replie ; l'état replié est gardé par l'app (`UserDefaults`) et non par le thème. Dans chaque section, les clés suivent l'ordre ci-dessous.
+Les 64 clés du catalogue sont rangées par zone de l'écran, pas par table du fichier : `row_radius` (la liste) et `popup_radius` (les menus) sont dans la même table `[layout]` mais pas au même endroit de l'écran. Chaque section se replie, d'un clic sur son titre entier, pas seulement sur son chevron. L'onglet s'ouvre avec la seule section Polices dépliée, à chaque ouverture (décembre 2026) : une section repliée ne construit pas ses lignes, et construire les 64 lignes faisait l'essentiel du temps d'ouverture (environ 0,7 s, ramené à environ 0,3 s). L'état replié n'est donc plus gardé d'une ouverture à l'autre : une section dépliée une fois le resterait, et l'onglet redeviendrait lent. Une recherche ou « Seulement les valeurs modifiées » déplie toutes les sections, pour que leurs lignes se voient. Dans chaque section, les clés suivent l'ordre ci-dessous.
 
 | Section | Clés |
 | --- | --- |
@@ -372,12 +372,14 @@ Les 60 clés du catalogue sont rangées par zone de l'écran, pas par table du f
 | Menus et panneaux | `layout.menu_row_height`, `layout.menu_keys`, `layout.popup_radius`, `layout.popup_padding`, `layout.popup_shadow`, `motion.popup_ms` |
 | Couleurs | Fonds : `background`, `sidebar`, `list`, `bar`, `popup`. Textes : `text`, `reading_text`, `muted`, `selection_text`, `error`. Accents : `accent`, `accent_text`, `virtual_folder`, `unread`, `flag`. Sélection et marques : `selection`, `marked`, `marked_bar`. Traits : `separator`. |
 
-- **Une ligne par clé** : son libellé, son contrôle (section 12.6) et, au survol du libellé, une aide d'une ou deux phrases.
-  - Le libellé et l'aide sont localisés (String Catalog, anglais et français), à partir du rôle de la clé (section 6) ; ils ne reprennent pas le texte anglais du catalogue Rust.
+- **Une ligne par clé** : son libellé, son contrôle (section 12.6) et, au survol du libellé, une infobulle qui explique l'option (décembre 2026 : les 64 clés, dont beaucoup sont peu utilisées ou peu évidentes).
+  - L'infobulle dit ce que fait l'option et où cela se voit dans la fenêtre (« la colonne des dossiers », « la ligne de titre du lecteur ») ; pour une clé à choix, elle explique chaque choix par le mot que montre son contrôle (« Estompés : à peine visibles… »), de sorte qu'on la lise contrôle sous les yeux. Pour un interrupteur, elle dit ce que fait « Non » quand ce n'est pas évident.
+  - Le libellé et l'infobulle sont localisés dans les 18 langues de l'app (String Catalog), à partir du rôle de la clé (section 6) ; ils ne reprennent pas le texte anglais du catalogue Rust. Un test vérifie, langue par langue, que l'infobulle d'une clé à choix contient le mot de chacun de ses choix.
+  - Une seule infobulle par ligne, sur le libellé : une seconde sur la ligne entière, autour de la première, la masquait vraisemblablement (laquelle de deux `.help` imbriqués s’affiche n’est pas défini par SwiftUI). L'origine d'une valeur héritée s'ajoute donc à la fin de l'infobulle du libellé (voir plus bas).
   - Une longueur rappelle dans son aide qu'elle est donnée « pour un texte de 12 pt » et suit la taille du texte (section 5.3). Une durée rappelle qu'elle tombe à 0 quand Réglages Système réduit les animations.
 - **Valeur héritée ou propre.**
-  - Une clé écrite dans le fichier du thème a, devant son libellé, une pastille de la couleur d'accent, et au bout de sa ligne un bouton ↺ (`theme_unset`). L'aide de ce bouton dit « Revenir à la valeur de clean : 8 pt ».
-  - Une clé héritée n'a ni l'une ni l'autre ; son aide dit de quel thème vient sa valeur (« Valeur de clean »).
+  - Une clé écrite dans le fichier du thème a, devant son libellé, une pastille de la couleur d'accent, et au bout de sa ligne un bouton ↺ (`theme_unset`). L'aide de ce bouton dit « Revenir à la valeur de clean : 8 pt ». Pendant qu'un autre thème choisi est lu, l'éditeur garde le précédent à l'écran, sans aucune pastille : un thème livré écrit lui-même toutes ses clés, et jugé comme le thème de l'utilisateur choisi, chaque ligne en recevait une un instant.
+  - Une clé héritée n'a ni l'une ni l'autre ; l'infobulle de son libellé finit par le thème ou la palette d'où vient sa valeur (« Valeur de Clean »). Un thème livré, qui ne se modifie pas, ne le dit pas.
   - L'en-tête de chaque section compte ses clés propres (« Liste · 2 modifiées »).
   - Un filtre en haut de l'éditeur, « Seulement les valeurs modifiées », masque les autres lignes.
 - **Avertissements.** Un avertissement du noyau qui porte sur une clé (contraste, police absente, clé inconnue) s'affiche sur sa ligne : un triangle orange, le message en aide. Un avertissement sans clé s'affiche sous l'en-tête de l'éditeur.

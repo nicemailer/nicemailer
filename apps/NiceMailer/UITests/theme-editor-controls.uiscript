@@ -10,7 +10,9 @@ expect prefs_theme_selected = sepia
 expect prefs_theme_preview > 0
 expect prefs_theme_preview_row_height = 32
 
-# A segmented control: the toolbar, then the status bar again.
+# A segmented control: the toolbar, then the status bar again. The tab
+# opens with Fonts alone unfolded: the section of the bar is unfolded first.
+click prefs:theme-section-window
 select prefs:theme-control-window.bar_type Toolbar
 expect prefs_theme_own ~ window.bar_type=toolbar
 snap theme-editor-controls-toolbar
@@ -19,6 +21,7 @@ expect prefs_theme_own ~ window.bar_type=status_bar
 
 # A slider: dragged, one write (one step of ⌘Z), the preview and the main
 # window at the new height.
+click prefs:theme-section-list
 drag prefs:theme-slider-layout.row_height 40
 expect prefs_theme_undo = 2
 expect prefs_theme_value_layout.row_height > 32

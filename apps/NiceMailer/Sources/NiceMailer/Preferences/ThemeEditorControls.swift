@@ -184,7 +184,10 @@ struct ThemeKeyRow: View {
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(width: wide ? nil : 150, alignment: .leading)
-                    .help(ThemeKeyText.help(key, fallback: k?.role ?? ""))
+                    // The whole 150 points answer the pointer, not only
+                    // the letters: a short label ("Zebra") is easy to hit.
+                    .contentShape(Rectangle())
+                    .help(editor.labelHelp(key))
                 if let k, !wide {
                     control(k)
                 } else if wide {
@@ -197,7 +200,7 @@ struct ThemeKeyRow: View {
                 control(k).padding(.leading, 14)
             }
         }
-        .help(own ? "" : inheritedHelp)
+        // No `.help` here: it would win over the label's (`labelHelp`).
         .uiTarget("prefs-theme-row-\(key)")
     }
 
@@ -236,12 +239,6 @@ struct ThemeKeyRow: View {
         let parent = editor.theme?.parent.map(editor.displayName) ?? ""
         guard let k, let v = editor.inherited(key) else { return L("Back to the value of %@", parent) }
         return L("Back to the value of %1$@: %2$@", parent, display(v, k))
-    }
-
-    /// "Value of Clean" or "Value of Palette Catppuccin".
-    private var inheritedHelp: String {
-        guard let o = editor.origin(key), editor.editable else { return "" }
-        return L("Value of %@", editor.originDisplayName(o))
     }
 
     private func display(_ v: ThemeValue, _ k: ThemeCatalog.Key) -> String {

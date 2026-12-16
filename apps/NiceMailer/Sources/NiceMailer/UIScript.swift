@@ -122,6 +122,9 @@ enum UIScript {
     /// segments too wide for the row (`ChoiceControl`,
     /// `prefs_theme_menu_choices`).
     static var themeMenuChoices: Set<String> = []
+    /// The sections of the theme editor unfolded, whose rows are made
+    /// (`ThemeSectionView`, `prefs_theme_unfolded`).
+    static var themeUnfolded: Set<String> = []
     /// What the big line of the reader's title says: the subject, or the
     /// private title when `reader.title_text` is `private_title`
     /// (`reader_main_title`).
@@ -2522,7 +2525,8 @@ private final class Runner {
     /// The Appearance tab (`UITests/README.md`): empty until it appeared.
     /// `prefs_theme_own`: the keys the selected theme writes with their
     /// values, `key=value` joined by `; `; `prefs_theme_value_<key>` each
-    /// value shown, preview included.
+    /// value shown, preview included; `prefs_theme_help_<key>` the tooltip
+    /// of its label.
     func appearanceState() -> [String: String] {
         guard let e = UIScript.preferencesAppearance else { return [:] }
         var out: [String: String] = [
@@ -2541,6 +2545,7 @@ private final class Runner {
             "prefs_theme_only_modified": "\(e.onlyModified)",
             "prefs_theme_rows": ThemeSection.allCases.flatMap { e.rows($0) }.joined(separator: ","),
             "prefs_theme_menu_choices": UIScript.themeMenuChoices.sorted().joined(separator: ","),
+            "prefs_theme_unfolded": ThemeSection.allCases.map(\.rawValue).filter(UIScript.themeUnfolded.contains).joined(separator: ","),
             "prefs_theme_sheet": e.sheet?.id ?? "",
             "prefs_theme_export": e.lastExport ?? "",
             "prefs_theme_children": e.children.map(\.name).joined(separator: ","),
@@ -2560,6 +2565,8 @@ private final class Runner {
         out["prefs_theme_warnings"] = keys.filter { !e.warnings($0.key).isEmpty }.map(\.key).joined(separator: ",")
         for k in keys {
             out["prefs_theme_value_\(k.key)"] = e.value(k.key)?.text(kind: k.kind) ?? ""
+            // The tooltip of its label, as the row gives it to `.help`.
+            out["prefs_theme_help_\(k.key)"] = e.labelHelp(k.key)
         }
         return out
     }

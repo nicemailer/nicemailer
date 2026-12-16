@@ -18,6 +18,10 @@ expect prefs_theme_names = Geek,Clean,Regular,Minimal,Sépia
 expect prefs_theme_editable = true
 expect prefs_theme_own ~ layout.row_height=32
 expect prefs_theme_own ~ colors.background=#F6F0E4 / #221E18
+# The tab opens with Fonts alone unfolded: a folded section makes no rows,
+# and making all of them was most of the time the tab took to open.
+expect prefs_theme_unfolded = fonts
+expect prefs_theme_rows ~ layout.zebra
 appearance light
 snap theme-editor-light
 appearance dark
@@ -27,6 +31,9 @@ appearance light
 # A switch is written at once in sepia.toml, by the core; ⌘Z writes back
 # what was there (the key inherited again), ⇧⌘Z writes it anew.
 expect prefs_theme_value_layout.zebra = Off
+# A click on its title unfolds a section.
+click prefs:theme-section-list
+expect prefs_theme_unfolded = fonts,list
 click prefs:theme-control-layout.zebra right
 expect prefs_theme_own ~ layout.zebra=On
 expect prefs_theme_undo = 1
@@ -40,6 +47,17 @@ expect prefs_theme_own ~ layout.zebra=On
 click prefs:theme-revert-layout.zebra
 expect prefs_theme_own !~ layout.zebra
 expect prefs_theme_value_layout.zebra = Off
+
+# The tooltip of a label says what the option does, each choice by the word
+# of its control, then where an inherited value comes from: one tooltip,
+# on the label (section 12.5).
+expect prefs_theme_help_layout.zebra ~ Every other row of the list
+expect prefs_theme_help_layout.zebra ~ Value of Clean
+expect prefs_theme_help_reader.title_button_visibility ~ Dimmed: just visible
+expect prefs_theme_help_reader.title_button_visibility ~ On hover: only while
+# Written by sepia: no origin to give; a length adds what its unit does.
+expect prefs_theme_help_layout.row_height ~ Given for a 12 pt text
+expect prefs_theme_help_layout.row_height !~ Value of
 
 # "Only modified values": the rows sepia writes.
 click prefs:theme-only-modified

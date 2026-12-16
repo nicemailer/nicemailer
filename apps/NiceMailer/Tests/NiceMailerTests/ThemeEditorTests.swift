@@ -75,6 +75,57 @@ struct ThemeEditorKeysTests {
         }
     }
 
+    /// The tooltip of an option with choices explains each of them, by the
+    /// word its control shows (`themes.md`, section 12.5), in every
+    /// language: "Dimmed: …" tells nothing if the button says "Esmaecidos".
+    @Test func theHelpOfAChoiceNamesEachOfItsChoicesInEveryLanguage() throws {
+        // The English texts, which are the keys of the catalog, read in the
+        // source: `role` and `choice` answer in the language of the Mac
+        // running the tests, and `L(in:)` needs the key.
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: repo.appendingPathComponent("Sources/NiceMailer/Preferences/ThemeEditorKeys.swift"), encoding: .utf8)
+        func english(_ pattern: String) throws -> [String: String] {
+            let regex = try NSRegularExpression(pattern: pattern)
+            var out: [String: String] = [:]
+            for m in regex.matches(in: source, range: NSRange(source.startIndex..., in: source)) {
+                let g = { (i: Int) in Range(m.range(at: i), in: source).map { String(source[$0]) } ?? "" }
+                out[g(1)] = g(2).replacingOccurrences(of: "\\\"", with: "\"")
+            }
+            return out
+        }
+        let roles = try english(#"case "([a-z_.]+)": L\("((?:[^"\\]|\\.)*)"\)"#)
+        let choices = try english(#"case \(("[a-z_.]+", "[a-z_]+")\): L\("([^"]*)"\)"#)
+        let languages = AppResources.bundle.localizations.filter { $0 != "Base" }
+        #expect(languages.count >= 18)
+        for (k, kind, args) in try Self.coreKeys() where kind == "Choice" {
+            let values = args.components(separatedBy: "\"").enumerated().filter { $0.offset % 2 == 1 }.map(\.element)
+            let role = try #require(roles[k], "\(k) has no help")
+            for language in ["en"] + languages {
+                let help = L(in: language, role).lowercased()
+                #expect(language == "en" || help != role.lowercased(), "\(language) \(k): the help is not translated")
+                for v in values {
+                    // "HTML" is a word of no language.
+                    let key = choices["\"\(k)\", \"\(v)\""] ?? v.uppercased()
+                    let word = L(in: language, key).lowercased()
+                    #expect(help.contains(word), "\(language) \(k): “\(word)” is not explained")
+                }
+            }
+        }
+    }
+
+    /// The tab opens with Fonts alone unfolded, so that it makes few rows;
+    /// a search or "Only modified values" unfolds every section, whose rows
+    /// would be hidden otherwise (section 12.5).
+    @MainActor @Test func onlyTheFontsAreUnfoldedWhenTheTabOpens() {
+        let unfolded = ThemeSection.allCases.filter(ThemeSectionView.unfoldedAtFirst)
+        #expect(unfolded == [.fonts])
+        #expect(!ThemeSectionView.shown(expanded: false, search: "", onlyModified: false))
+        #expect(ThemeSectionView.shown(expanded: false, search: "zebra", onlyModified: false))
+        #expect(ThemeSectionView.shown(expanded: false, search: "", onlyModified: true))
+        #expect(ThemeSectionView.shown(expanded: true, search: "", onlyModified: false))
+    }
+
     @Test func theFieldsBringAValueIntoItsBounds() {
         // An integer: brought to the nearest bound, the unit read; not a
         // number gives nil, and the field shows the previous value again.
@@ -452,6 +503,48 @@ struct ThemeEditorTests {
         #expect(e.inherited("layout.row_height") == .number(30))
         #expect(e.value("colors.background") == .color(.pair(light: "#F6F0E4", dark: "#221E18")))
         #expect(e.ownCount(.list) == 1 && e.ownCount(.colors) == 1 && e.ownCount(.fonts) == 0)
+    }
+
+    /// Choosing a theme of the user while a built-in one is shown: until
+    /// the core answers, the rows still show the built-in theme, every key
+    /// of which comes from itself. None of them may get the dot of a value
+    /// the theme writes; only the keys of the new theme do, once it is read.
+    @Test func noRowIsMarkedOwnWhileTheChosenThemeIsRead() async throws {
+        let (e, fake) = await loaded()
+        defer { withExtendedLifetime(fake) {} }
+        await e.select("clean")
+        #expect(!e.isOwn("layout.zebra"))
+        // A core slow enough for the check below to come first, even when
+        // the whole suite runs at once.
+        fake.core.delays["theme_get"] = .seconds(1)
+        let reading = Task { await e.select("sepia") }
+        while e.selected != "sepia" { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(e.theme?.name == "clean")
+        #expect(!e.isOwn("layout.zebra") && !e.isOwn("layout.row_height"))
+        #expect(e.labelHelp("layout.zebra") == ThemeKeyText.help("layout.zebra"))
+        await reading.value
+        #expect(e.theme?.name == "sepia")
+        #expect(e.isOwn("layout.row_height") && !e.isOwn("layout.zebra"))
+    }
+
+    /// One tooltip on the label of a row: what the option does, then, when
+    /// the theme does not write it, where its value comes from. The origin
+    /// used to sit in a second tooltip around the row, which hid the first.
+    @Test func theLabelSaysWhatTheOptionDoesThenWhereItsValueComesFrom() async {
+        // Swift note: `fake` is kept to the end of the test: the editor's
+        // core refers to it without owning it (`unowned`), and `select`
+        // below goes through it.
+        let (e, fake) = await loaded()
+        defer { withExtendedLifetime(fake) {} }
+        let role = ThemeKeyText.role("layout.zebra") ?? ""
+        #expect(!role.isEmpty)
+        #expect(e.labelHelp("layout.zebra") == role + "\n\n" + L("Value of %@", e.originDisplayName("clean")))
+        // Written by sepia itself: the explanation alone, and the unit.
+        #expect(e.isOwn("layout.row_height"))
+        #expect(e.labelHelp("layout.row_height") == ThemeKeyText.help("layout.row_height"))
+        // A built-in theme cannot be changed: nothing is inherited to say.
+        await e.select("clean")
+        #expect(e.labelHelp("layout.zebra") == role)
     }
 
     /// The text of the mails follows the text while it is moved, until the

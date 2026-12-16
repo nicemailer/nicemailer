@@ -376,20 +376,43 @@ struct UndoShortcuts: View {
     }
 }
 
-/// One section of the editor, folded or not; the state is the app's, kept
-/// in `UserDefaults`, not the theme's (section 12.5).
+/// One section of the editor, folded or not (section 12.5). The tab opens
+/// with Fonts unfolded and the other sections folded, every time: a folded
+/// section does not make its rows, and making the sixty rows of the editor
+/// was most of the time the tab took to open. The state is the view's, not
+/// the theme's, and is not remembered: a section unfolded once would
+/// otherwise stay so, and the tab would grow slow again.
 struct ThemeSectionView: View {
     let editor: ThemeEditor
     let section: ThemeSection
     let keys: [String]
     let client: any CoreCalling
-    @State private var expanded = true
+    @State private var expanded: Bool
+
+    /// Swift note: a `@State` is given its first value in `init`, through
+    /// its storage `_expanded`, rather than in `onAppear`: the first layout
+    /// already has it, and does not make the rows of a section about to be
+    /// folded.
+    init(editor: ThemeEditor, section: ThemeSection, keys: [String], client: any CoreCalling) {
+        self.editor = editor
+        self.section = section
+        self.keys = keys
+        self.client = client
+        _expanded = State(initialValue: ThemeSectionView.unfoldedAtFirst(section))
+    }
+
+    /// The section unfolded when the tab opens.
+    static func unfoldedAtFirst(_ section: ThemeSection) -> Bool { section == .fonts }
+
+    /// A search or "Only modified values" unfolds every section, so that
+    /// the rows they keep are seen: a folded section would hide them.
+    static func shown(expanded: Bool, search: String, onlyModified: Bool) -> Bool {
+        expanded || !search.isEmpty || onlyModified
+    }
     /// Individual color rows under Colors start folded so most users pick a
     /// palette without wading through 18 color pickers; search or "Only
     /// modified values" expands them automatically.
     @State private var colorsExpanded = false
-
-    private var defaultsKey: String { "themeEditor.folded.\(section.rawValue)" }
 
     private var showIndividualColors: Bool {
         colorsExpanded || !editor.search.isEmpty || editor.onlyModified
@@ -397,8 +420,8 @@ struct ThemeSectionView: View {
 
     var body: some View {
         DisclosureGroup(isExpanded: Binding(
-            get: { expanded },
-            set: { expanded = $0; AppDefaults.store.set(!$0, forKey: defaultsKey) }
+            get: { ThemeSectionView.shown(expanded: expanded, search: editor.search, onlyModified: editor.onlyModified) },
+            set: { expanded = $0 }
         )) {
             VStack(alignment: .leading, spacing: 8) {
                 if section == .colors {
@@ -439,11 +462,21 @@ struct ThemeSectionView: View {
                 }
             }
             .padding(.top, 6)
+            // Made only while unfolded: a UI script reads which sections
+            // have their rows (`prefs_theme_unfolded`).
+            .onAppear { if UIScript.isActive { UIScript.themeUnfolded.insert(section.rawValue) } }
+            .onDisappear { if UIScript.isActive { UIScript.themeUnfolded.remove(section.rawValue) } }
         } label: {
-            Text(title).font(.headline)
-                .uiTarget("prefs-theme-section-\(section.rawValue)")
+            // The whole title folds and unfolds the section, not only its
+            // chevron, which is all a `DisclosureGroup` of macOS answers.
+            Button { expanded.toggle() } label: {
+                Text(title).font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .uiTarget("prefs-theme-section-\(section.rawValue)")
         }
-        .onAppear { expanded = !AppDefaults.store.bool(forKey: defaultsKey) }
     }
 
     /// "List · 2 modified".

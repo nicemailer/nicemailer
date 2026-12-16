@@ -393,13 +393,41 @@ final class ThemeEditor {
 
     /// The selected theme's file writes `key` (section 12.5): a dot before
     /// its label, ↺ at the end of its row.
+    ///
+    /// While another theme is being read (`select`), the rows still show
+    /// the previous one: a built-in theme writes every key itself, and
+    /// judged by the entry selected, a theme of the user, every row got the
+    /// dot for a moment. Nothing is own until the theme shown is the one
+    /// selected.
     func isOwn(_ key: String) -> Bool {
-        guard let t = theme, !(selectedEntry?.builtin ?? true) else { return false }
+        guard let t = theme, showsSelected, !(selectedEntry?.builtin ?? true) else { return false }
         return t.origin(key) == t.name
     }
 
+    /// The theme shown is the one selected: false while `select` waits for
+    /// the core, the previous theme kept on screen rather than an empty
+    /// editor.
+    var showsSelected: Bool { theme?.name == selected }
+
     /// The theme `key`'s value comes from.
     func origin(_ key: String) -> String? { theme?.origin(key) }
+
+    /// The tooltip of the label of `key` (`themes.md`, section 12.5): what
+    /// the option does and what each choice does, what its unit adds, then,
+    /// for a value the theme does not write itself, where it comes from
+    /// ("Value of Clean").
+    ///
+    /// One tooltip per row, on the label. The row used to carry a second
+    /// one around the label's, empty for a key the theme writes. Which of
+    /// two nested `.help` shows is not documented, and the explanations did
+    /// not show: the origin now joins the explanation in a single tooltip.
+    func labelHelp(_ key: String) -> String {
+        var help = ThemeKeyText.help(key, fallback: catalog?.key(key)?.role ?? "")
+        if !isOwn(key), editable, showsSelected, let o = origin(key) {
+            help += "\n\n" + L("Value of %@", originDisplayName(o))
+        }
+        return help
+    }
 
     /// The value ↺ goes back to: the parent's, or, for the text of the
     /// mails, the theme's own text, which it follows.

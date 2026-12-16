@@ -5,12 +5,20 @@
 preferences appearance
 click prefs:theme-regular
 expect prefs_theme_selected = regular
-# The three segments of the transparent background, each as wide as « En
-# mode sombre », do not fit: a menu.
+# The section of the reader, folded when the tab opens, makes its rows
+# once unfolded. The three segments of the transparent background, each as
+# wide as « En mode sombre », do not fit: a menu.
+expect prefs_theme_unfolded = fonts
+expect prefs_theme_menu_choices = 
+click prefs:theme-section-reader
+expect prefs_theme_unfolded = fonts,reader
 expect prefs_theme_menu_choices ~ reader.transparent_background
 # Short segments stay segments.
 expect prefs_theme_menu_choices !~ reader.title_text
 snap theme-editor-narrow
+# The tooltips speak the language of the app, each choice by its word.
+expect prefs_theme_help_reader.transparent_background ~ En mode sombre : seulement là
+expect prefs_theme_help_layout.zebra ~ Une ligne sur deux
 # The list takes its clicks: the editor stays in its column.
 click prefs:theme-geek
 expect prefs_theme_selected = geek

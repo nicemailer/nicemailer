@@ -23,8 +23,14 @@ How to write it:
 - **Themes:** "Main title", in the reader section of the theme editor, can show the private title of a conversation large and the subject of the mail small above it, instead of the other way round.
 - **Themes:** The text of the mails has a color of its own, "Text of the mails" in the editor, apart from the interface: make it softer if it glares in the dark. Until you set it, it follows the text of the theme.
 
+### Changed
+
+- **Themes:** Settings > Appearance opens faster: only the Fonts section is unfolded when it opens. A click on the title of a section unfolds it, and a search unfolds them all.
+
 ### Fixed
 
+- **Themes:** Pointing at the name of an option in the theme editor now shows what it does, where it shows in the window and what each of its choices does, in every language of the app. Until now the explanation did not appear.
+- **Themes:** Choosing one of your themes in the theme editor no longer marks every row as modified for a moment: only the values the theme writes get their dot.
 - **Themes:** In French, German or with a large text, the theme editor no longer slides over the list of themes, which could then not be clicked: a choice too wide for its row becomes a menu.
 - **Themes:** "Messages in cards" and "Initials of the senders" now do what they say: each message of the reader in a rounded frame, and the initials of its sender before it. The line under the title gives way to the first card. The Regular theme has both.
 

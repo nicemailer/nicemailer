@@ -68,7 +68,10 @@ click prefs:theme-name-ok
 expect prefs_theme_selected = studio
 expect prefs_theme_editable = true
 
-# Pick GitHub for Light and Dracula for Dark.
+# Pick GitHub for Light and Dracula for Dark, in the section of the
+# colors, folded when the tab opens.
+click prefs:theme-section-colors
+expect prefs_theme_unfolded ~ colors
 select prefs:palette-mode Light
 click prefs:palette-github
 expect prefs_theme_palette_light = github
