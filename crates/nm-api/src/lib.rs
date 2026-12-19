@@ -4584,6 +4584,10 @@ pub struct ThemeReader {
     /// remembered for its sender (`address.body_format` NULL). A choice
     /// remembered for the sender wins.
     pub body_format: String,
+    /// `on_demand`, `local` or `all`: which images of a received mail show
+    /// by themselves when nothing is remembered for its sender: none, those
+    /// the mail carries, or the remote ones too.
+    pub images: String,
     /// The smallest text of a mail in HTML, in points for a 12 pt text,
     /// grown with the text size as the whole page is; 0: no minimum.
     pub html_min_font_size: u32,

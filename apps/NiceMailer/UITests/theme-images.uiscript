@@ -1,0 +1,61 @@
+# Which images show by themselves (`reader.images`, specifications/themes.md,
+# section 6.6): the theme photos (fixtures/theme-images.themes) is geek with
+# the local images; the editor then turns every image on, under its privacy
+# warning, then off. The mails are those of previews.uiscript and the
+# newsletter of images.uiscript, all imported, so not authenticated.
+key @
+type fixture
+key ret
+key ;
+key a
+expect theme = photos
+# Local: the PDF and the photo of a text mail show at once, in a theme that
+# reads text, without asking for anything on the network.
+expect selected_subject = Facture et photo
+expect body_format = images
+expect html_previews_drawn = 2
+expect remote_requests = 0
+snap local
+# The newsletter holds remote images: they wait to be asked.
+key j
+key j
+key j
+key j
+expect selected_subject = La lettre de novembre
+# It has a file to preview too: HTML with its preview, not the images mode,
+# whose word would say that everything is loaded.
+expect body_format = html
+expect images_offered = true
+expect remote_allowed = 0
+wait 500
+expect remote_requests = 0
+# The editor: "Local images" is chosen, without any warning.
+preferences appearance
+expect prefs_theme_selected = photos
+click prefs:theme-search
+type images
+expect prefs_theme_rows ~ reader.images
+expect prefs_theme_value_reader.images = local
+expect prefs_theme_cautions =
+expect prefs_theme_help_reader.images ~ All images: also those stored on the senders' servers
+snap theme-images-local
+# "All images": the warning about privacy under the row, and the mail open
+# loads its two remote images, none for the pixel, though its sender is not
+# authenticated.
+select prefs:theme-control-reader.images All images
+expect prefs_theme_own ~ reader.images=all
+expect prefs_theme_cautions = reader.images
+expect body_format = images
+expect remote_allowed = 2
+expect remote_requests = 2
+snap theme-images-all
+# "On demand": the warning goes, the theme's text is back.
+select prefs:theme-control-reader.images On demand
+expect prefs_theme_own ~ reader.images=on_demand
+expect prefs_theme_cautions =
+expect body_format = text
+preferences close
+# `i` still asks for this conversation.
+key i
+expect body_format = images
+expect flash ~ not authenticated

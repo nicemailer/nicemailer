@@ -162,16 +162,24 @@ enum AttachmentPreviews {
     /// remote images of a sent mail, often those of the mail it quotes,
     /// keep the rule above (`RemoteImages.automatic`). This alone never
     /// opens a thread in the images mode (`AppModel.bodyFormat`).
-    static func automatic(_ m: MessageView) -> Bool {
-        offered(m) && (m.sentByMe == true || RemoteImages.remembered(m))
+    ///
+    /// Or the theme shows the local images by themselves (`ImagePolicy`),
+    /// authenticated or not: nothing leaves the Mac, and the files are
+    /// checked before they are decoded, whoever sent them.
+    static func automatic(_ m: MessageView, policy: ImagePolicy = .onDemand) -> Bool {
+        offered(m) && (m.sentByMe == true || RemoteImages.remembered(m)
+            || (policy != .onDemand && ImagePolicy.applies(to: m.fromBodyFormat)))
     }
 
     /// Whether the previews of `m` are shown now: the images mode, the
     /// message unfolded (a folded one would draw previews nobody sees), and
     /// either its sender's choice applies or the user asked for this
-    /// conversation (`once`).
-    static func shows(_ m: MessageView, mode: String, unfolded: Bool, once: Bool) -> Bool {
-        mode == "images" && unfolded && offered(m) && (once || automatic(m))
+    /// conversation (`once`). `inHTML`: the conversation shows its previews
+    /// in the html display too (`RemoteImages.display`).
+    static func shows(_ m: MessageView, mode: String, unfolded: Bool, once: Bool,
+                      policy: ImagePolicy = .onDemand, inHTML: Bool = false) -> Bool {
+        (mode == "images" || (mode == "html" && inHTML)) && unfolded && offered(m)
+            && (once || automatic(m, policy: policy))
     }
 
     /// The attachment id of an `nm-preview:` URL, or nil for anything else:

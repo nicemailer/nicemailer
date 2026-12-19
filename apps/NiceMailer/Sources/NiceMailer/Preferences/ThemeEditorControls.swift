@@ -199,6 +199,22 @@ struct ThemeKeyRow: View {
                 // Under the label, from its left edge (past the dot).
                 control(k).padding(.leading, 14)
             }
+            // What the value chosen costs the user (loading every remote
+            // image): in full and as long as it is chosen. A dialog would be
+            // closed and forgotten, a tooltip never read.
+            if let caution = ThemeKeyText.caution(key, editor.value(key)?.string) {
+                // The triangle alone is orange: orange words on the grey of
+                // the window are hard to read.
+                Label {
+                    Text(caution)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 14)
+                    .uiTarget("prefs-theme-caution-\(key)")
+            }
         }
         // No `.help` here: it would win over the label's (`labelHelp`).
         .uiTarget("prefs-theme-row-\(key)")

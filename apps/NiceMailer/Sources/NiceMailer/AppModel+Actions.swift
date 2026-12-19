@@ -391,17 +391,22 @@ extension AppModel {
     /// received alone: the screenshots of an exchange sit in its first
     /// mails, and a last word without a file ("I'll look tomorrow") took
     /// the whole thread back to text.
-    var bodyFormat: String {
-        guard let m = latestReceived else { return "text" }
-        if let once = remoteImagesOnce, once == openThread?.id, imagesOffered { return "images" }
-        let format = m.fromBodyFormat ?? theme.current.reader.bodyFormat
-        if format == "images",
-           openThread?.messages.contains(where: { RemoteImages.automatic($0) || AttachmentPreviews.automatic($0) }) == true {
-            return "images"
-        }
-        guard m.bodyHtml != nil else { return "text" }
-        return format == "images" ? "html" : format
+    ///
+    /// Without a choice remembered, the theme may also show the images by
+    /// themselves (`reader.images`, `ImagePolicy`).
+    var bodyFormat: String { display.format }
+
+    /// `bodyFormat`, and whether the previews of the attachments show even
+    /// in the html display (`RemoteImages.display`).
+    var display: (format: String, previews: Bool) {
+        guard let thread = openThread, let m = latestReceived else { return ("text", false) }
+        if let once = remoteImagesOnce, once == thread.id, imagesOffered { return ("images", true) }
+        return RemoteImages.display(thread.messages, choice: m.fromBodyFormat, theme: theme.current.reader.bodyFormat,
+                                    hasHtml: m.bodyHtml != nil, policy: imagePolicy)
     }
+
+    /// Which images the theme in effect shows by themselves.
+    var imagePolicy: ImagePolicy { ImagePolicy(theme: theme.current.reader.images) }
 
     /// Whether the open thread has something the images mode shows: remote
     /// images that may be loaded, or attached images and PDFs to preview
@@ -416,8 +421,8 @@ extension AppModel {
     /// (`RemoteImages.automatic`, `AttachmentPreviews.automatic`).
     private var imagesNeedAsking: Bool {
         openThread?.messages.contains {
-            (RemoteImages.offered($0) && !RemoteImages.automatic($0))
-                || (AttachmentPreviews.offered($0) && !AttachmentPreviews.automatic($0))
+            (RemoteImages.offered($0) && !RemoteImages.automatic($0, policy: imagePolicy))
+                || (AttachmentPreviews.offered($0) && !AttachmentPreviews.automatic($0, policy: imagePolicy))
         } ?? false
     }
 
@@ -497,7 +502,14 @@ extension AppModel {
             if current != "images" { formatBeforeImages = (thread.id, current) }
         }
         let mine = m.sentByMe == true
-        let once = format == "images" && (mine ? imagesNeedAsking : m.authResult != "pass")
+        // What the theme shows by itself, whoever wrote, is not limited to
+        // this conversation: everything, or the local images alone.
+        let allowed = switch imagePolicy {
+        case .onDemand: false
+        case .local: !thread.messages.contains(where: RemoteImages.offered)
+        case .all: true
+        }
+        let once = format == "images" && (mine ? imagesNeedAsking : m.authResult != "pass" && !allowed)
         Task {
             do {
                 let _: CommandResult = try await client.call("set_body_format", ["addr": addr, "format": format])

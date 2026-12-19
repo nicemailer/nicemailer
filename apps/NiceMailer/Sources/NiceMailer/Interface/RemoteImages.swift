@@ -23,7 +23,32 @@ import WebKit
 // A request reveals to the sender that the mail was opened, when, and from
 // which IP address: nothing here can hide that. What is done is to send as
 // few requests as possible, as anonymous as possible, and only when the
-// user asked.
+// user asked: for a mail, for a sender, or for every mail by the theme
+// (`ImagePolicy.all`, chosen under a warning).
+
+/// Which images of a mail show by themselves when nothing is remembered for
+/// its sender: the theme's `reader.images` (`themes.md`, section 6.6).
+/// Whatever it says, nothing shows in Junk, Quarantine or Banned, nor in a
+/// folded message, and the tracking pixels have no source any more.
+enum ImagePolicy: String {
+    /// None: the user asks (`i`).
+    case onDemand = "on_demand"
+    /// What the mail carries, drawn on the Mac without any request: the
+    /// previews of its attachments (`AttachmentPreviews`). The images its
+    /// HTML embeds (`cid:`) always show in HTML.
+    case local
+    /// The remote images too, of any sender, authenticated or not: each one
+    /// learns when the mail was opened, and from which IP address.
+    case all
+
+    /// The policy of a theme; a value of a newer core is the prudent one.
+    init(theme value: String) { self = ImagePolicy(rawValue: value) ?? .onDemand }
+
+    /// Whether the policy applies to a sender for whom `choice` is
+    /// remembered: an explicit "text" or "html" wins over the theme;
+    /// "images" asks for no less than the policy gives.
+    static func applies(to choice: String?) -> Bool { choice == nil || choice == "images" }
+}
 
 /// The rules of remote images, as pure functions.
 enum RemoteImages {
@@ -49,8 +74,34 @@ enum RemoteImages {
     /// trusted sender, and the remembered choice would confirm the reading
     /// to them (`authentification-expediteur.md`). The user can still load
     /// such a mail's images for the conversation (`once`).
-    static func automatic(_ m: MessageView) -> Bool {
-        offered(m) && remembered(m)
+    ///
+    /// Or the theme loads all images (`ImagePolicy.all`): authentication
+    /// then protects nothing, as every sender is trusted alike.
+    static func automatic(_ m: MessageView, policy: ImagePolicy = .onDemand) -> Bool {
+        offered(m) && (remembered(m) || (policy == .all && ImagePolicy.applies(to: m.fromBodyFormat)))
+    }
+
+    /// How a conversation opens: its display ("text", "html", "images") and
+    /// whether the previews of its attachments show. `choice` is what is
+    /// remembered for the sender of its latest received mail, `theme` the
+    /// theme's `reader.body_format`, `hasHtml` whether that mail has HTML.
+    ///
+    /// With `ImagePolicy.local`, a conversation that also holds remote
+    /// images opens as HTML with its previews, not in the images mode: the
+    /// word `images` of the switch would say that they are loaded, and `i`
+    /// would leave the mode instead of loading them.
+    static func display(_ messages: [MessageView], choice: String?, theme: String, hasHtml: Bool,
+                        policy: ImagePolicy) -> (format: String, previews: Bool) {
+        if choice == "images" || (choice == nil && policy != .onDemand) {
+            let remote = messages.contains { automatic($0, policy: policy) }
+            if remote || messages.contains(where: { AttachmentPreviews.automatic($0, policy: policy) }) {
+                let waiting = policy == .local && hasHtml && !remote && messages.contains(where: offered)
+                return (waiting ? "html" : "images", true)
+            }
+        }
+        guard hasHtml else { return ("text", false) }
+        let format = choice ?? theme
+        return (format == "images" ? "html" : format, false)
     }
 
     /// Whether the images mode remembered for the sender of `m` applies to
@@ -66,8 +117,8 @@ enum RemoteImages {
     /// images mode, the message is unfolded (images of a folded message
     /// would be requested although nobody sees them), and either its own
     /// sender's choice applies or the user asked for this conversation.
-    static func loads(_ m: MessageView, mode: String, unfolded: Bool, once: Bool) -> Bool {
-        mode == "images" && unfolded && offered(m) && (once || automatic(m))
+    static func loads(_ m: MessageView, mode: String, unfolded: Bool, once: Bool, policy: ImagePolicy = .onDemand) -> Bool {
+        mode == "images" && unfolded && offered(m) && (once || automatic(m, policy: policy))
     }
 
     /// The body of a message for the page: unchanged when its images load;

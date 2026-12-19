@@ -25,7 +25,7 @@ struct ThemeEditorKeysTests {
 
     @Test func everyKeyOfTheCatalogHasOneSectionALabelAndAHelp() throws {
         let keys = try Self.coreKeys()
-        #expect(keys.count == 64)
+        #expect(keys.count == 65)
         for (key, _, _) in keys {
             let sections = ThemeSection.allCases.filter { $0.keys.contains(key) }
             #expect(sections.count == 1, "\(key) is in \(sections.count) sections")
@@ -39,6 +39,19 @@ struct ThemeEditorKeysTests {
         let placed = ThemeSection.allCases.flatMap(\.keys)
         #expect(placed.count == Set(placed).count)
         #expect(Set(placed) == Set(keys.map(\.key)))
+    }
+
+    /// Loading every remote image is the one value with a warning under its
+    /// row, in every language (`ui.md`, "Images distantes").
+    @Test func onlyLoadingEveryRemoteImageWarnsAboutPrivacy() throws {
+        let caution = try #require(ThemeKeyText.caution("reader.images", "all"))
+        #expect(!caution.isEmpty)
+        for value in ["on_demand", "local", nil] {
+            #expect(ThemeKeyText.caution("reader.images", value) == nil, "\(value ?? "-")")
+        }
+        #expect(ThemeKeyText.caution("reader.body_format", "html") == nil)
+        // Right under the choice between text and HTML.
+        #expect(Array(ThemeSection.reader.keys.prefix(2)) == ["reader.body_format", "reader.images"])
     }
 
     @Test func theControlFollowsTheType() throws {

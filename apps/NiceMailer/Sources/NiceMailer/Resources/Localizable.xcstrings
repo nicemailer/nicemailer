@@ -196073,6 +196073,684 @@
           }
         }
       }
+    },
+    "Show the images": {
+      "comment": "Theme editor, Reader: label of reader.images, which images of a mail show by themselves. Values: On demand, Local images, All images.",
+      "localizations": {
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vis billederne"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bilder anzeigen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar las imágenes"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Näytä kuvat"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Afficher les images"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostra le immagini"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像の表示"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이미지 표시"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vis bildene"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toon de afbeeldingen"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pokazuj obrazki"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar as imagens"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar as imagens"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показывать изображения"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Visa bilderna"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показувати зображення"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示图像"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顯示影像"
+          }
+        }
+      }
+    },
+    "On demand": {
+      "comment": "Theme editor, reader.images: the images show only when the user asks.",
+      "localizations": {
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Efter behov"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auf Anfrage"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A petición"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pyydettäessä"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "À la demande"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Su richiesta"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "必要時のみ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "요청 시"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "På forespørsel"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Op verzoek"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Na żądanie"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sob demanda"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A pedido"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "По запросу"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "På begäran"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На вимогу"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按需"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "依需求"
+          }
+        }
+      }
+    },
+    "Local images": {
+      "comment": "Theme editor, reader.images: the images attached to the mail show by themselves, nothing is downloaded. The label already says “images”: a short word keeps the control segmented.",
+      "localizations": {
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lokale"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lokale"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Locales"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paikalliset"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Locales"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Locali"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル画像"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로컬 이미지"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lokale"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lokale"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lokalne"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Locais"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Locais"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Локальные"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lokala"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Локальні"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地图像"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本機影像"
+          }
+        }
+      }
+    },
+    "All images": {
+      "comment": "Theme editor, reader.images: every image shows by itself, those downloaded from the senders' servers too. The label already says “images”: a short word keeps the control segmented.",
+      "localizations": {
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todas"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kaikki"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toutes"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tutte"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべての画像"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모든 이미지"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wszystkie"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todas"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todas"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Все"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alla"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Усі"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有图像"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有影像"
+          }
+        }
+      }
+    },
+    "Which images of a received mail show by themselves when you chose nothing for its sender. On demand: none, i shows them. Local images: the attached images and the first page of the attached PDF, Word and PowerPoint files; nothing is downloaded. All images: also those stored on the senders' servers, which tells them that you opened the mail. A mail with such images opens in HTML, even if the mails are shown as text.": {
+      "comment": "Theme editor: tooltip of reader.images. Name each choice by the word its control shows (On demand, Local images, All images). i and the folder of the mail are keys: keep the letter i.",
+      "localizations": {
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hvilke billeder i en modtaget mail der vises af sig selv, når intet er valgt for afsenderen. Efter behov: ingen, i viser dem. Lokale: de vedhæftede billeder og første side af vedhæftede PDF-, Word- og PowerPoint-filer; intet hentes. Alle: også dem på afsendernes servere, som så får at vide, at du har åbnet mailen. En mail med sådanne billeder åbnes i HTML, også selv om mailene vises som tekst."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Welche Bilder einer empfangenen E-Mail von selbst erscheinen, wenn für ihren Absender nichts gewählt ist. Auf Anfrage: keine, i zeigt sie. Lokale: die angehängten Bilder und die erste Seite angehängter PDF-, Word- und PowerPoint-Dateien; nichts wird geladen. Alle: auch die auf den Servern der Absender, die so erfahren, dass die E-Mail geöffnet wurde. Eine E-Mail mit solchen Bildern öffnet sich in HTML, auch wenn E-Mails als Text angezeigt werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Qué imágenes de un correo recibido se muestran solas cuando no se eligió nada para su remitente. A petición: ninguna, i las muestra. Locales: las imágenes adjuntas y la primera página de los archivos PDF, Word y PowerPoint adjuntos; no se descarga nada. Todas: también las que están en los servidores de los remitentes, que así saben que abriste el correo. Un correo con esas imágenes se abre en HTML, aunque los correos se muestren como texto."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mitkä vastaanotetun viestin kuvat näkyvät itsestään, kun lähettäjälle ei ole valittu mitään. Pyydettäessä: ei mitään, i näyttää ne. Paikalliset: liitetyt kuvat ja liitettyjen PDF-, Word- ja PowerPoint-tiedostojen ensimmäinen sivu; mitään ei ladata. Kaikki: myös lähettäjien palvelimilla olevat, jolloin lähettäjät saavat tietää, että avasit viestin. Viesti, jossa on tällaisia kuvia, avautuu HTML-muodossa, vaikka viestit näytettäisiin tekstinä."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les images d'un mail reçu qui s'affichent d'elles-mêmes quand rien n'est choisi pour son expéditeur. À la demande : aucune, i les affiche. Locales : les images jointes et la première page des fichiers PDF, Word et PowerPoint joints ; rien n'est téléchargé. Toutes : aussi celles qui sont sur les serveurs des expéditeurs, qui apprennent ainsi que vous avez ouvert le mail. Un mail qui a de telles images s'ouvre en HTML, même si les mails sont affichés en texte."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quali immagini di una mail ricevuta appaiono da sole quando non hai scelto nulla per il suo mittente. Su richiesta: nessuna, i le mostra. Locali: le immagini allegate e la prima pagina dei file PDF, Word e PowerPoint allegati; non viene scaricato nulla. Tutte: anche quelle sui server dei mittenti, che così sanno che hai aperto la mail. Una mail con queste immagini si apre in HTML, anche se le email sono mostrate come testo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "差出人について何も選んでいないとき、受信メールのどの画像を自動で表示するか。必要時のみ：自動では表示せず、iで表示します。ローカル画像：添付された画像と、添付のPDF・Word・PowerPointファイルの最初のページ。何もダウンロードしません。すべての画像：差出人のサーバにある画像も表示し、メールを開いたことが差出人に伝わります。こうした画像のあるメールは、メールをテキストで表示する設定でもHTMLで開きます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보낸 사람에 대해 아무것도 고르지 않았을 때 받은 메일에서 저절로 표시되는 이미지. 요청 시: 없음, i로 표시합니다. 로컬 이미지: 첨부된 이미지와 첨부된 PDF·Word·PowerPoint 파일의 첫 페이지이며 아무것도 다운로드하지 않습니다. 모든 이미지: 보낸 사람의 서버에 있는 이미지도 표시하며, 메일을 열었다는 사실이 보낸 사람에게 알려집니다. 이런 이미지가 있는 메일은 메일을 텍스트로 표시하더라도 HTML로 열립니다."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hvilke bilder i en mottatt e-post som vises av seg selv når ingenting er valgt for avsenderen. På forespørsel: ingen, i viser dem. Lokale: de vedlagte bildene og første side av vedlagte PDF-, Word- og PowerPoint-filer; ingenting lastes ned. Alle: også de på avsendernes servere, som da får vite at du har åpnet e-posten. En e-post med slike bilder åpnes i HTML, selv om e-postene vises som tekst."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Welke afbeeldingen van een ontvangen mail vanzelf verschijnen als u niets koos voor de afzender. Op verzoek: geen, i toont ze. Lokale: de bijgevoegde afbeeldingen en de eerste pagina van bijgevoegde pdf-, Word- en PowerPoint-bestanden; er wordt niets gedownload. Alle: ook die op de servers van de afzenders, die zo weten dat u de mail hebt geopend. Een mail met zulke afbeeldingen opent in HTML, ook als de mails als tekst worden getoond."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Które obrazki odebranej wiadomości pojawiają się same, gdy nic nie wybrano dla jej nadawcy. Na żądanie: żadne, i je pokazuje. Lokalne: załączone obrazki i pierwsza strona załączonych plików PDF, Word i PowerPoint; nic nie jest pobierane. Wszystkie: także te z serwerów nadawców, którzy dowiadują się w ten sposób, że wiadomość została otwarta. Wiadomość z takimi obrazkami otwiera się w HTML, nawet jeśli wiadomości są pokazywane jako tekst."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quais imagens de um e-mail recebido aparecem sozinhas quando nada foi escolhido para o remetente. Sob demanda: nenhuma, i as mostra. Locais: as imagens anexadas e a primeira página dos arquivos PDF, Word e PowerPoint anexados; nada é baixado. Todas: também as que estão nos servidores dos remetentes, que assim ficam sabendo que você abriu o e-mail. Um e-mail com essas imagens abre em HTML, mesmo que os e-mails sejam mostrados como texto."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Que imagens de um e-mail recebido aparecem sozinhas quando nada foi escolhido para o remetente. A pedido: nenhuma, i mostra-as. Locais: as imagens anexadas e a primeira página dos ficheiros PDF, Word e PowerPoint anexados; nada é descarregado. Todas: também as que estão nos servidores dos remetentes, que ficam assim a saber que o e-mail foi aberto. Um e-mail com essas imagens abre em HTML, mesmo que os e-mails sejam mostrados como texto."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Какие изображения полученного письма показываются сами, если для отправителя ничего не выбрано. По запросу: никакие, их показывает i. Локальные: вложенные изображения и первая страница вложенных файлов PDF, Word и PowerPoint; ничего не загружается. Все: также те, что хранятся на серверах отправителей, которые так узнают, что вы открыли письмо. Письмо с такими изображениями открывается в HTML, даже если письма показываются как текст."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vilka bilder i ett mottaget mejl som visas av sig själva när inget är valt för avsändaren. På begäran: inga, i visar dem. Lokala: de bifogade bilderna och första sidan av bifogade PDF-, Word- och PowerPoint-filer; inget hämtas. Alla: även de på avsändarnas servrar, som då får veta att du har öppnat mejlet. Ett mejl med sådana bilder öppnas i HTML, även om mejlen visas som text."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Які зображення отриманого листа показуються самі, якщо для відправника нічого не вибрано. На вимогу: жодні, їх показує i. Локальні: вкладені зображення та перша сторінка вкладених файлів PDF, Word і PowerPoint; нічого не завантажується. Усі: також ті, що зберігаються на серверах відправників, які так дізнаються, що ви відкрили лист. Лист із такими зображеннями відкривається в HTML, навіть якщо листи показуються як текст."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未为发件人做选择时，收到的邮件中哪些图像自动显示。按需：都不显示，按 i 显示。本地图像：附件中的图像，以及附件中 PDF、Word 和 PowerPoint 文件的第一页；不下载任何内容。所有图像：还包括存放在发件人服务器上的图像，发件人会因此得知你打开了邮件。含有此类图像的邮件以 HTML 打开，即使邮件设为以文本显示。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未為寄件人做選擇時，收到的郵件中哪些影像會自動顯示。依需求：都不顯示，按 i 顯示。本機影像：附件中的影像，以及附件中 PDF、Word 和 PowerPoint 檔案的第一頁；不下載任何內容。所有影像：也包括存放在寄件人伺服器上的影像，寄件人會因此得知你開啟了郵件。含有此類影像的郵件以 HTML 開啟，即使郵件設為以文字顯示。"
+          }
+        }
+      }
+    },
+    "Privacy: loading an image tells its sender that you opened the mail, when, and from which IP address. Images are never loaded in Junk, Quarantine or Banned.": {
+      "comment": "Theme editor: warning written under reader.images while All images is chosen. Junk, Quarantine and Banned are folder names, not translated.",
+      "localizations": {
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privatliv: Når et billede indlæses, får afsenderen at vide, at du har åbnet mailen, hvornår og fra hvilken IP-adresse. Billeder indlæses aldrig i Junk, Quarantine eller Banned."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Datenschutz: Wird ein Bild geladen, erfährt der Absender, dass die E-Mail geöffnet wurde, wann und von welcher IP-Adresse. Bilder werden in Junk, Quarantine und Banned nie geladen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privacidad: al cargar una imagen, su remitente sabe que abriste el correo, cuándo y desde qué dirección IP. Las imágenes nunca se cargan en Junk, Quarantine o Banned."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yksityisyys: kun kuva ladataan, lähettäjä saa tietää, että avasit viestin, milloin ja mistä IP-osoitteesta. Kuvia ei koskaan ladata kansioissa Junk, Quarantine tai Banned."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vie privée : charger une image apprend à son expéditeur que vous avez ouvert le mail, quand, et depuis quelle adresse IP. Les images ne sont jamais chargées dans Junk, Quarantine ou Banned."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privacy: caricare un'immagine fa sapere al mittente che hai aperto la mail, quando e da quale indirizzo IP. Le immagini non vengono mai caricate in Junk, Quarantine o Banned."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プライバシー：画像を読み込むと、メールを開いたこと、その日時、IPアドレスが差出人に伝わります。Junk、Quarantine、Bannedでは画像を読み込みません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "개인정보 보호: 이미지를 불러오면 메일을 열었다는 사실과 시각, IP 주소가 보낸 사람에게 알려집니다. Junk, Quarantine, Banned에서는 이미지를 절대 불러오지 않습니다."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personvern: Når et bilde lastes inn, får avsenderen vite at du har åpnet e-posten, når og fra hvilken IP-adresse. Bilder lastes aldri inn i Junk, Quarantine eller Banned."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privacy: door een afbeelding te laden weet de afzender dat u de mail hebt geopend, wanneer en vanaf welk IP-adres. Afbeeldingen worden nooit geladen in Junk, Quarantine of Banned."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prywatność: wczytanie obrazka informuje nadawcę, że wiadomość została otwarta, kiedy i z jakiego adresu IP. Obrazki nigdy nie są wczytywane w Junk, Quarantine ani Banned."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privacidade: carregar uma imagem informa ao remetente que você abriu o e-mail, quando e de qual endereço IP. As imagens nunca são carregadas em Junk, Quarantine ou Banned."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privacidade: carregar uma imagem informa o remetente de que o e-mail foi aberto, quando e a partir de que endereço IP. As imagens nunca são carregadas em Junk, Quarantine ou Banned."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Конфиденциальность: при загрузке изображения отправитель узнаёт, что вы открыли письмо, когда и с какого IP-адреса. Изображения никогда не загружаются в Junk, Quarantine и Banned."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Integritet: när en bild läses in får avsändaren veta att du har öppnat mejlet, när och från vilken IP-adress. Bilder läses aldrig in i Junk, Quarantine eller Banned."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Конфіденційність: завантаження зображення повідомляє відправнику, що ви відкрили лист, коли та з якої IP-адреси. Зображення ніколи не завантажуються в Junk, Quarantine і Banned."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐私：载入图像会让发件人得知你打开了邮件、打开的时间以及你的 IP 地址。在 Junk、Quarantine 和 Banned 中从不载入图像。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隱私權：載入影像會讓寄件人得知你開啟了郵件、開啟的時間以及你的 IP 位址。在 Junk、Quarantine 和 Banned 中絕不載入影像。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

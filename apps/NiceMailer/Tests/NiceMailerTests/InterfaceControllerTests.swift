@@ -1883,6 +1883,52 @@ struct InterfaceControllerTests {
         #expect(core.calls("set_body_format").last?["format"] as? String == "html")
     }
 
+    /// geek, with `reader.images` set to `images`.
+    func themeShowing(images: String) -> ThemeStore {
+        var json = ThemeTests.themeJSON("geek")
+        var reader = json["reader"] as! [String: Any]
+        reader["images"] = images
+        json["reader"] = reader
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return ThemeStore(try! decoder.decode(ThemeView.self, from: JSONSerialization.data(withJSONObject: json)))
+    }
+
+    /// `reader.images = "all"`: the remote images of a mail show at once,
+    /// not authenticated, even in a theme that reads text; `i` leaves them
+    /// for this sender, and comes back without "this conversation only".
+    @Test func aThemeMayLoadTheRemoteImagesOfEveryMail() async {
+        model.theme = themeShowing(images: "all")
+        remoteImages(auth: "unknown")
+        await openThree()
+        #expect(model.bodyFormat == "images")
+        press("i")
+        #expect(await eventually { model.bodyFormat == "html" })
+        #expect(core.calls("set_body_format").last?["format"] as? String == "html")
+        press("i")
+        #expect(await eventually { model.bodyFormat == "images" })
+        #expect(model.remoteImagesOnce == nil)
+        // A choice remembered for the sender wins; Junk never loads.
+        remoteImages(auth: "unknown", remembered: "text")
+        await model.reloadOpenThread()
+        #expect(model.bodyFormat == "text")
+        remoteImages(auth: "unknown", role: "junk")
+        await model.reloadOpenThread()
+        #expect(model.bodyFormat == "text")
+    }
+
+    /// `reader.images = "local"`: nothing remote loads by itself, and `i`
+    /// still says that it loads them for this conversation only.
+    @Test func theLocalImagesOfAThemeLeaveTheRemoteOnesOnDemand() async {
+        model.theme = themeShowing(images: "local")
+        remoteImages(auth: "unknown")
+        await openThree()
+        #expect(model.bodyFormat == "text")
+        press("i")
+        #expect(await eventually { model.bodyFormat == "images" })
+        #expect(model.remoteImagesOnce == 3)
+    }
+
     /// Thread 3 with a remote image and two tracking pixels, from a sender
     /// whose mail is `auth`, in `role`; `from_body_format` follows
     /// `set_body_format`, as with the core.

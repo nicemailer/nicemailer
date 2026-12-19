@@ -146,6 +146,7 @@
     },
     "reader": {
       "body_format": "html",
+      "images": "on_demand",
       "html_min_font_size": 11,
       "transparent_background": "always",
       "title_actions": [
@@ -219,6 +220,7 @@
       "motion.sidebar_ms": "clean",
       "reader.body_format": "clean",
       "reader.html_min_font_size": "clean",
+      "reader.images": "clean",
       "reader.title_actions": "clean",
       "reader.title_button_size": "clean",
       "reader.title_button_visibility": "clean",
@@ -386,6 +388,7 @@
     },
     "reader": {
       "body_format": "text",
+      "images": "on_demand",
       "html_min_font_size": 11,
       "transparent_background": "always",
       "title_actions": [
@@ -459,6 +462,7 @@
       "motion.sidebar_ms": "geek",
       "reader.body_format": "geek",
       "reader.html_min_font_size": "geek",
+      "reader.images": "geek",
       "reader.title_actions": "geek",
       "reader.title_button_size": "geek",
       "reader.title_button_visibility": "geek",
@@ -626,6 +630,7 @@
     },
     "reader": {
       "body_format": "text",
+      "images": "on_demand",
       "html_min_font_size": 11,
       "transparent_background": "always",
       "title_actions": [
@@ -699,6 +704,7 @@
       "motion.sidebar_ms": "minimal",
       "reader.body_format": "minimal",
       "reader.html_min_font_size": "minimal",
+      "reader.images": "minimal",
       "reader.title_actions": "minimal",
       "reader.title_button_size": "minimal",
       "reader.title_button_visibility": "minimal",
@@ -850,6 +856,7 @@
     },
     "reader": {
       "body_format": "html",
+      "images": "on_demand",
       "html_min_font_size": 11,
       "transparent_background": "always",
       "title_actions": [
@@ -923,6 +930,7 @@
       "motion.sidebar_ms": "regular",
       "reader.body_format": "regular",
       "reader.html_min_font_size": "regular",
+      "reader.images": "regular",
       "reader.title_actions": "regular",
       "reader.title_button_size": "regular",
       "reader.title_button_visibility": "regular",

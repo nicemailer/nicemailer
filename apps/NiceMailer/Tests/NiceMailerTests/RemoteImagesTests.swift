@@ -29,6 +29,64 @@ struct RemoteImagesTests {
         #expect(RemoteImages.offered(message(role: "archive")))
     }
 
+    /// `reader.images` of the theme (`ImagePolicy`): `all` loads the remote
+    /// images of any sender without an explicit choice; `local` none.
+    @Test func onlyThePolicyOfAllImagesLoadsTheRemoteOnesOfAnySender() {
+        for format in [nil, "images"] as [String?] {
+            let m = message(auth: "unknown", format: format)
+            #expect(RemoteImages.automatic(m, policy: .all))
+            #expect(RemoteImages.loads(m, mode: "images", unfolded: true, once: false, policy: .all))
+            #expect(!RemoteImages.loads(m, mode: "images", unfolded: false, once: false, policy: .all))
+            #expect(!RemoteImages.automatic(m, policy: .local))
+            #expect(!RemoteImages.automatic(m, policy: .onDemand))
+        }
+        for choice in ["text", "html"] {
+            #expect(!RemoteImages.automatic(message(format: choice), policy: .all), "\(choice)")
+        }
+        for role in ["junk", "quarantine", "banned"] {
+            #expect(!RemoteImages.automatic(message(role: role, format: nil), policy: .all), "\(role)")
+        }
+        // A value of a newer core: the prudent one.
+        #expect(ImagePolicy(theme: "some_day") == .onDemand)
+        #expect(ImagePolicy(theme: "on_demand") == .onDemand)
+        #expect(ImagePolicy(theme: "local") == .local && ImagePolicy(theme: "all") == .all)
+    }
+
+    /// How a conversation opens, for each policy (`RemoteImages.display`).
+    @Test func theDisplayFollowsThePolicyUnlessTheSenderHasAChoice() {
+        var pdf = AttachmentView(id: 1, filename: "a.pdf", mimeType: "application/pdf", size: 100_000)
+        pdf.small = false
+        func mail(remote: Bool, file: Bool, choice: String? = nil) -> MessageView {
+            MessageView(
+                id: 1, folderId: 1, folderRole: "inbox", subject: "S", fromName: "A", fromAddr: "a@x.org",
+                to: [], cc: [], dateSent: nil, dateReceived: 1_700_000_000, bodyText: "x", isSeen: true,
+                isFlagged: false, isAnswered: false, hasAttachments: file, authResult: "unknown", bodyHtml: "<p>x</p>",
+                hasRemoteContent: remote, fromBodyFormat: choice, segments: [], onlyQuotes: false, expanded: true,
+                showRecipients: false, attachments: file ? [pdf] : [])
+        }
+        func display(_ m: MessageView, _ policy: ImagePolicy, hasHtml: Bool = true) -> String {
+            let d = RemoteImages.display([m], choice: m.fromBodyFormat, theme: "text", hasHtml: hasHtml, policy: policy)
+            return d.format + (d.previews ? "+previews" : "")
+        }
+        let both = mail(remote: true, file: true), file = mail(remote: false, file: true)
+        let remote = mail(remote: true, file: false), plain = mail(remote: false, file: false)
+        for m in [both, file, remote, plain] { #expect(display(m, .onDemand) == "text") }
+        #expect(display(file, .local) == "images+previews")
+        // Remote images are still waiting: HTML with the previews, so that
+        // `i` loads them.
+        #expect(display(both, .local) == "html+previews")
+        #expect(display(remote, .local) == "text")
+        // The latest mail has no HTML to show: the images mode.
+        #expect(display(both, .local, hasHtml: false) == "images+previews")
+        for m in [both, file, remote] { #expect(display(m, .all) == "images+previews") }
+        #expect(display(plain, .all) == "text")
+        // An explicit choice wins.
+        for choice in ["text", "html"] {
+            #expect(display(mail(remote: true, file: true, choice: choice), .all) == choice)
+        }
+        #expect(display(mail(remote: true, file: true, choice: "images"), .onDemand) == "html")
+    }
+
     @Test func imagesLoadByThemselvesOnlyForAnAuthenticatedRememberedSender() {
         #expect(RemoteImages.automatic(message()))
         for auth in ["unknown", "none", "fail"] {

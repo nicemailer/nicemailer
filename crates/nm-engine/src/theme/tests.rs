@@ -438,6 +438,15 @@ fn the_reader_shows_text_or_html_only() {
     let l = ok("mine", "[reader]\nbody_format = \"text\"\n");
     assert_eq!(l.values["reader.body_format"], Value::Text("text".into()));
     refused("mine", "[reader]\nbody_format = \"images\"\n", Some(2), "text, html");
+    // Which images show by themselves; none in the built-in themes.
+    for images in ["on_demand", "local", "all"] {
+        let l = ok("mine", &format!("[reader]\nimages = \"{images}\"\n"));
+        assert_eq!(l.values["reader.images"], Value::Text(images.into()));
+    }
+    refused("mine", "[reader]\nimages = \"remote\"\n", Some(2), "on_demand, local, all");
+    for name in BUILTINS {
+        assert_eq!(builtin(name).unwrap()["reader.images"], Value::Text("on_demand".into()), "{name}");
+    }
     // `compose.format` is not a key of a theme.
     let l = ok("mine", "[reader]\ncompose_format = \"html\"\n");
     assert!(l.values.is_empty() && l.warnings.len() == 1, "{l:?}");

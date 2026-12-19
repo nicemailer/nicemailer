@@ -1,0 +1,6 @@
+# geek with the local images shown by themselves (theme-images.uiscript).
+version = 1
+extends = "geek"
+
+[reader]
+images = "local"

@@ -99,7 +99,7 @@ enum ThemeSection: String, CaseIterable, Identifiable {
             ["window.list_layout", "layout.row_height", "layout.row_radius", "layout.row_inset", "layout.zebra",
              "layout.account_colors", "layout.account_color_style", "layout.show_account_name"]
         case .reader:
-            ["reader.body_format", "layout.reader_max_width", "layout.reader_title_padding", "layout.message_cards",
+            ["reader.body_format", "reader.images", "layout.reader_max_width", "layout.reader_title_padding", "layout.message_cards",
              "layout.avatars", "layout.attachments", "reader.html_min_font_size", "reader.transparent_background", "reader.title_actions",
              "reader.title_button_size", "reader.title_button_visibility", "reader.title_text"]
         case .menus:
@@ -236,6 +236,7 @@ enum ThemeKeyText {
         case "layout.account_color_style": L("Account color style")
         case "layout.show_account_name": L("Show account name")
         case "reader.body_format": L("Show the mails as")
+        case "reader.images": L("Show the images")
         case "layout.reader_max_width": L("Widest column of the reader")
         case "layout.reader_title_padding": L("Room around the subject")
         case "layout.message_cards": L("Messages in cards")
@@ -276,6 +277,18 @@ enum ThemeKeyText {
         }
     }
 
+    /// What the user must know of the value `value` of `key`, written under
+    /// its control as long as it is chosen, not in a tooltip: loading every
+    /// remote image tells the senders that their mails are read (`ui.md`,
+    /// "Images distantes").
+    static func caution(_ key: String, _ value: String?) -> String? {
+        switch (key, value) {
+        case ("reader.images", "all"):
+            L("Privacy: loading an image tells its sender that you opened the mail, when, and from which IP address. Images are never loaded in Junk, Quarantine or Banned.")
+        default: nil
+        }
+    }
+
     /// What `key` changes, shown on hovering its label (`themes.md`, section
     /// 12.5): where it shows in the window and, for a choice, what each
     /// value does, named by the word of its control (`choice`), so that the
@@ -312,6 +325,7 @@ enum ThemeKeyText {
         case "layout.account_color_style": L("How an account's color is drawn on its rows, when Account colors is not off. Left bar: a thin bar on the left edge. Background: the row is tinted. Text: the text takes the color.")
         case "layout.show_account_name": L("The name of the account on each row of the views that mix several accounts, whether account colors are shown or not.")
         case "reader.body_format": L("How a received mail is shown when you chose nothing for its sender. Text: its plain text, in the theme's fonts. HTML: the mail as its sender laid it out. v h remembers a choice for a sender, and that choice wins.")
+        case "reader.images": L("Which images of a received mail show by themselves when you chose nothing for its sender. On demand: none, i shows them. Local images: the attached images and the first page of the attached PDF, Word and PowerPoint files; nothing is downloaded. All images: also those stored on the senders' servers, which tells them that you opened the mail. A mail with such images opens in HTML, even if the mails are shown as text.")
         case "layout.reader_max_width": L("The widest the text of a mail may be, in points, centered in the reader, in text and in HTML; the subject lines up with it. Full width: the text takes the whole reader.")
         case "layout.reader_title_padding": L("Room above and below the subject at the top of the reader, in points; half of it between the two lines of a long subject. On the sides, the subject stays lined up with the text.")
         case "layout.message_cards": L("Each message of a conversation in a rounded frame of its own, which sets the messages apart. Off: they follow one another on the reader's background.")
@@ -425,6 +439,9 @@ enum ThemeKeyText {
         case ("layout.account_color_style", "bar"): L("Left bar")
         case ("layout.account_color_style", "background"): L("Background")
         case ("layout.account_color_style", "text"): L("Text")
+        case ("reader.images", "on_demand"): L("On demand")
+        case ("reader.images", "local"): L("Local images")
+        case ("reader.images", "all"): L("All images")
         case ("reader.title_button_size", "small"): L("Small")
         case ("reader.title_button_size", "medium"): L("Medium")
         case ("reader.title_button_size", "large"): L("Large")

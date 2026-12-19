@@ -128,6 +128,27 @@ struct AttachmentPreviewsTests {
         #expect(!AttachmentPreviews.shows(message(pdf, role: "junk"), mode: "images", unfolded: true, once: true))
     }
 
+    /// The theme's local images (`reader.images`, `ImagePolicy`): shown by
+    /// themselves, authenticated or not, in the html display too when the
+    /// conversation says so; an explicit choice for the sender wins.
+    @Test func theThemeMayShowThePreviewsByThemselves() {
+        let pdf = [file("a.pdf", "application/pdf")]
+        for policy in [ImagePolicy.local, .all] {
+            for format in [nil, "images"] as [String?] {
+                let m = message(pdf, auth: "unknown", format: format)
+                #expect(!AttachmentPreviews.automatic(m))
+                #expect(AttachmentPreviews.automatic(m, policy: policy))
+                #expect(AttachmentPreviews.shows(m, mode: "images", unfolded: true, once: false, policy: policy))
+                #expect(!AttachmentPreviews.shows(m, mode: "html", unfolded: true, once: false, policy: policy))
+                #expect(AttachmentPreviews.shows(m, mode: "html", unfolded: true, once: false, policy: policy, inHTML: true))
+                #expect(!AttachmentPreviews.shows(m, mode: "html", unfolded: false, once: false, policy: policy, inHTML: true))
+            }
+            #expect(!AttachmentPreviews.automatic(message(pdf, format: "text"), policy: policy))
+            #expect(!AttachmentPreviews.automatic(message(pdf, format: "html"), policy: policy))
+            #expect(!AttachmentPreviews.automatic(message(pdf, role: "junk", format: nil), policy: policy))
+        }
+    }
+
     @Test func onlyTheDigitsOfThePreviewSchemeNameAnAttachment() {
         #expect(AttachmentPreviews.attachmentId(URL(string: "nm-preview://file/42")!) == 42)
         for refused in ["nm-preview://file/", "nm-preview://file/4a", "nm-preview://file/../1", "nm-cid://image/42",

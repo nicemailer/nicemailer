@@ -21,6 +21,7 @@ How to write it:
 - **Reading:** A reply not sent yet is marked Draft in its conversation, with buttons to continue it or discard it, and Return opens it. The list shows an icon before the subject of a conversation with a reply started: the Drafts icon for yours, sparkles for one your AI agent wrote.
 - **AI agents:** NiceMailer gives your AI agent ready-made requests: sort my Inbox, what waits for my reply, follow-ups to send, summary of my mail, draft the replies of Todo, answer a mail that matters. Pick them in Claude Desktop from the "+" menu, or type `/mcp__nicemailer__` in Claude Code. They follow the rules of NiceMailer's own AI (the same folders, `[date]` and `[to complete]` for what is missing), and every conversation they name is numbered and linked: click the link, or say "open 4" where links cannot be clicked, as in Claude Desktop, and NiceMailer shows it. "Built-in AI or an AI agent?" in the documentation says which to use for what.
 - **AI agents:** A reply your AI agent wrote says "Written by an AI agent" next to its buttons, in the conversation, so that you read it before sending it.
+- **Themes:** "Show the images", in the reader section of the theme editor, chooses which images of a mail show without pressing `i`: none (as until now), the attached images and documents, or all images. The last one tells the senders when you open their mails, and the editor warns you.
 
 ### Changed
 

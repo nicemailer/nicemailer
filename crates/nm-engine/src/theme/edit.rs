@@ -828,7 +828,11 @@ impl ThemeSet {
     /// (section 12.8). Its displayed name is its `name`, or the name of the
     /// file, made free with « (2) »… A file named like a built-in theme
     /// without `extends` (one that modified it, before December 2026)
-    /// extends that theme. Returns the name given.
+    /// extends that theme. `reader.images = "all"` goes back to
+    /// `on_demand`: loading the remote images of every mail tells the
+    /// senders when it was opened and from where, which the user accepts in
+    /// the editor, under its warning, never by taking someone's colours.
+    /// Returns the name given.
     pub fn import(&mut self, text: &str, file_name: &str) -> Result<(String, Events), EditError> {
         if text.len() as u64 > MAX_FILE_BYTES {
             return Err(EditError::ImportInvalid(format!("the file is bigger than {} KB", MAX_FILE_BYTES / 1024)));
@@ -838,6 +842,10 @@ impl ThemeSet {
         let mut text = text.to_string();
         if layer.extends.is_none() && is_builtin(&stem) {
             text = set_top(&text, "extends", &stem).map_err(EditError::ImportInvalid)?;
+        }
+        if layer.values.get("reader.images") == Some(&Value::Text("all".into())) {
+            let key = key_of("reader.images")?;
+            text = set_values(&text, &[(key, Value::Text("on_demand".into()))]).map_err(EditError::ImportInvalid)?;
         }
         let wanted = layer.display_name.map(|(n, _)| n).unwrap_or_else(|| {
             let s = stem.trim();

@@ -503,6 +503,12 @@ fn importing_checks_the_file() {
     assert_eq!(set.display_name(&name), "regular (2)");
     assert_eq!(name, "regular-2");
     // Without extends nor a known name: the default theme, with a warning.
+    // Remote images loaded by themselves are the user's own choice: an
+    // imported theme never brings them; the local ones, yes.
+    let (name, _) = set.import("[reader]\nimages = \"all\"\n", "nosy.toml").unwrap();
+    assert_eq!(set.resolve(&name).unwrap().values["reader.images"], Value::Text("on_demand".into()));
+    let (name, _) = set.import("[reader]\nimages = \"local\"\n", "photos.toml").unwrap();
+    assert_eq!(set.resolve(&name).unwrap().values["reader.images"], Value::Text("local".into()));
     let (name, _) = set.import("[layout]\nzebra = true\n", "Ma Couleur.toml").unwrap();
     assert_eq!(set.display_name(&name), "Ma Couleur");
     assert_eq!(set.parent(&name).unwrap(), DEFAULT_THEME);

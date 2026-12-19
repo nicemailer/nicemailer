@@ -791,6 +791,7 @@ pub fn view(resolved: &Resolved, dir: &Path, error: Option<&Problem>, warnings: 
         colors,
         reader: nm_api::ThemeReader {
             body_format: text(v, "reader.body_format"),
+            images: text(v, "reader.images"),
             html_min_font_size: int(v, "reader.html_min_font_size") as u32,
             transparent_background: text(v, "reader.transparent_background"),
             title_actions: match v.get("reader.title_actions") {

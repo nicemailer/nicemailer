@@ -214,6 +214,14 @@ pub const KEYS: &[Key] = &[
     // that a theme never changes the MIME the recipients get.
     k("reader", "body_format", Kind::Choice(&["text", "html"]),
       "mails shown as text or HTML when nothing is remembered for their sender; vh remembers a choice for a sender, which wins"),
+    // What the images mode shows (`ui.md`, "Images distantes", "Pièces
+    // jointes"), by itself: nothing, what the mail carries (drawn on the
+    // Mac, no request), or also what must be asked to the senders' servers.
+    // `all` gives the senders the time and the IP address of each opening:
+    // the app warns about it, and an imported theme never brings it
+    // (`edit.rs`, `import`).
+    k("reader", "images", Kind::Choice(&["on_demand", "local", "all"]),
+      "images of a mail when nothing is remembered for its sender: on_demand, once you ask (i); local, the attached images and the first page of the documents by themselves, nothing downloaded; all, the remote images too, which tells each sender when and from which IP address the mail was opened"),
     // The smallest text of a mail in HTML, for a 12 pt text: grown with
     // the text size (⌘+ ⌘−) as the whole page is (section 6.6).
     k("reader", "html_min_font_size", Kind::IntOrZero(6, 24),

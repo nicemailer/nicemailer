@@ -2589,6 +2589,9 @@ private final class Runner {
         let keys = e.catalog?.keys ?? []
         out["prefs_theme_own"] = keys.filter { e.isOwn($0.key) }
             .map { "\($0.key)=\(e.value($0.key)?.text(kind: $0.kind) ?? "")" }.joined(separator: "; ")
+        // The keys whose value shows a caution under its row.
+        out["prefs_theme_cautions"] = keys.filter { ThemeKeyText.caution($0.key, e.value($0.key)?.string) != nil }
+            .map(\.key).joined(separator: ",")
         out["prefs_theme_warnings"] = keys.filter { !e.warnings($0.key).isEmpty }.map(\.key).joined(separator: ",")
         for k in keys {
             out["prefs_theme_value_\(k.key)"] = e.value(k.key)?.text(kind: k.kind) ?? ""

@@ -174,6 +174,7 @@ Longueurs en points pour un texte de 12 pt (section 5.3).
 | Clé | Choix | geek | clean | regular | Rôle |
 | --- | --- | --- | --- | --- | --- |
 | `body_format` | `text`, `html` | `text` | `html` | `html` | Affichage des mails reçus quand rien n'est mémorisé pour leur expéditeur |
+| `images` | `on_demand`, `local`, `all` | `on_demand` | `on_demand` | `on_demand` | Images d'un mail reçu qui s'affichent d'elles-mêmes quand rien n'est mémorisé pour son expéditeur : aucune, celles que le mail contient, ou aussi les images distantes. Ajouté en décembre 2026 |
 | `html_min_font_size` | 0, ou 6 à 24 | 11 | 11 | 11 | Plus petit texte d'un mail en HTML, en points pour un texte de 12 pt : un texte plus petit (`px`, `pt`, `em`, `<font size=1>`, `<small>`) est dessiné à cette taille ; elle grandit avec la taille du texte (⌘+ ⌘−) comme toute la page ; 0 : aucun minimum. Ajouté en novembre 2026 |
 | `transparent_background` | `always`, `dark_only`, `never` | `always` | `always` | `always` | Quand le fond blanc, gris pâle ou crème d'un mail en HTML laisse voir celui du thème : toujours, en apparence sombre seulement, ou jamais. Ajouté en décembre 2026 |
 | `title_actions` | liste de noms, voir ci-dessous | `["folder_name", "show_all", "pixels", "unsubscribed", "move_todo", "move_waiting", "move_archive", "\|", "reply_all", "reply_sender", "forward", "unsubscribe", "flag", "text_or_html"]` | idem | idem | Les contrôles de la ligne de titre du lecteur, dans l'ordre d'affichage. Ajouté en novembre 2026 ; déplacements et espace en décembre 2026 |
@@ -194,7 +195,14 @@ Longueurs en points pour un texte de 12 pt (section 5.3).
 
 - **Le choix mémorisé pour l'expéditeur l'emporte** (`address.body_format`, `ui.md`, « Lecture ») : le thème ne vaut que pour une adresse sans choix (NULL). `vh` et le sélecteur `text | html | images` écrivent toujours une valeur explicite, même égale à celle du thème : un expéditeur passé en `html` sous clean le reste sous geek.
 - **Un mail sans partie HTML** s'affiche en texte, quel que soit le thème.
-- **`images` n'est pas un choix du thème** : charger les images distantes est une décision de confiance envers un expéditeur, pas une présentation (`ui.md`, « Images distantes »). Un thème en `html` ne charge rien sur le réseau.
+- **`images`** (ajouté en décembre 2026) dit quelles images s'affichent d'elles-mêmes, sans `i`, quand rien n'est mémorisé pour l'expéditeur :
+  - `on_demand` (le défaut des quatre thèmes) : aucune. Un thème en `html` ne charge rien sur le réseau.
+  - `local` : ce que le mail contient, dessiné sur le Mac sans aucune requête : l'aperçu des images, PDF, fichiers Word et PowerPoint joints (`ui.md`, « Pièces jointes »), que le mail soit authentifié ou non. Les images intégrées au HTML (`cid:`) s'affichent en HTML avec tous les choix.
+  - `all` : aussi les images distantes, de tout expéditeur, authentifié ou non. Chacun apprend que le mail a été ouvert, quand, et depuis quelle adresse IP (`ui.md`, « Images distantes ») : l'éditeur l'écrit sous la ligne, après un triangle orange, **tant que cette valeur est choisie** (section 12.5).
+  - Dans tous les cas : jamais rien dans Junk, Quarantine et Banned, seuls les mails dépliés, et les pixels de suivi reconnus restent retirés.
+  - Un choix `text` ou `html` mémorisé pour l'expéditeur l'emporte, comme pour `body_format`.
+  - Une conversation qui a de telles images s'ouvre en mode `images`, même dans un thème en `text` ; les autres gardent `body_format`. Exception avec `local` : si elle a aussi des images distantes, elle s'ouvre en HTML avec ses aperçus, pour que le mot `images` ne dise pas qu'elles sont chargées et que `i` les charge.
+  - **Un thème importé ne l'active jamais** : `all` y est ramené à `on_demand` (section 12.8). C'est une décision de confiance, prise devant l'avertissement, pas une présentation reçue avec des couleurs. Un fichier posé à la main dans `themes/` est pris tel quel.
 - Ajouté en novembre 2026. Avant, le texte était le défaut de tous les thèmes ; clean et regular, en police proportionnelle, lisent mieux le HTML d'un mail que son texte coupé à 72 colonnes.
 
 ### 6.7 Thème minimal
@@ -361,18 +369,19 @@ L'onglet est plus large que les autres : **1 080 points**, à partir de 640 poin
 
 ### 12.5 Sections de l'éditeur
 
-Les 64 clés du catalogue sont rangées par zone de l'écran, pas par table du fichier : `row_radius` (la liste) et `popup_radius` (les menus) sont dans la même table `[layout]` mais pas au même endroit de l'écran. Chaque section se replie, d'un clic sur son titre entier, pas seulement sur son chevron. L'onglet s'ouvre avec la seule section Polices dépliée, à chaque ouverture (décembre 2026) : une section repliée ne construit pas ses lignes, et construire les 64 lignes faisait l'essentiel du temps d'ouverture (environ 0,7 s, ramené à environ 0,3 s). L'état replié n'est donc plus gardé d'une ouverture à l'autre : une section dépliée une fois le resterait, et l'onglet redeviendrait lent. Une recherche ou « Seulement les valeurs modifiées » déplie toutes les sections, pour que leurs lignes se voient. Dans chaque section, les clés suivent l'ordre ci-dessous.
+Les 65 clés du catalogue sont rangées par zone de l'écran, pas par table du fichier : `row_radius` (la liste) et `popup_radius` (les menus) sont dans la même table `[layout]` mais pas au même endroit de l'écran. Chaque section se replie, d'un clic sur son titre entier, pas seulement sur son chevron. L'onglet s'ouvre avec la seule section Polices dépliée, à chaque ouverture (décembre 2026) : une section repliée ne construit pas ses lignes, et construire les 64 lignes faisait l'essentiel du temps d'ouverture (environ 0,7 s, ramené à environ 0,3 s). L'état replié n'est donc plus gardé d'une ouverture à l'autre : une section dépliée une fois le resterait, et l'onglet redeviendrait lent. Une recherche ou « Seulement les valeurs modifiées » déplie toutes les sections, pour que leurs lignes se voient. Dans chaque section, les clés suivent l'ordre ci-dessous.
 
 | Section | Clés |
 | --- | --- |
 | Polices | `fonts.interface`, `fonts.reading`, `fonts.reading_scale`, `fonts.reading_line_spacing`, `fonts.title_scale` |
 | Fenêtre et barre | `window.bar_type`, `window.title_bar`, `window.bar_size`, `window.bar_height`, `window.block_style`, `window.block_labels`, `window.key_hints`, `window.bar_line`, `window.blocks`, `window.default_columns`, `layout.separators`, `layout.scrollers`, `motion.sidebar_ms` |
 | Liste | `window.list_layout`, `layout.row_height`, `layout.row_radius`, `layout.row_inset`, `layout.zebra` |
-| Lecteur | `reader.body_format`, `layout.reader_max_width`, `layout.reader_title_padding`, `layout.message_cards`, `layout.avatars`, `layout.attachments`, `reader.html_min_font_size`, `reader.transparent_background`, `reader.title_actions`, `reader.title_button_size`, `reader.title_button_visibility`, `reader.title_text` |
+| Lecteur | `reader.body_format`, `reader.images`, `layout.reader_max_width`, `layout.reader_title_padding`, `layout.message_cards`, `layout.avatars`, `layout.attachments`, `reader.html_min_font_size`, `reader.transparent_background`, `reader.title_actions`, `reader.title_button_size`, `reader.title_button_visibility`, `reader.title_text` |
 | Menus et panneaux | `layout.menu_row_height`, `layout.menu_keys`, `layout.popup_radius`, `layout.popup_padding`, `layout.popup_shadow`, `motion.popup_ms` |
 | Couleurs | Fonds : `background`, `sidebar`, `list`, `bar`, `popup`. Textes : `text`, `reading_text`, `muted`, `selection_text`, `error`. Accents : `accent`, `accent_text`, `virtual_folder`, `unread`, `flag`. Sélection et marques : `selection`, `marked`, `marked_bar`. Traits : `separator`. |
 
-- **Une ligne par clé** : son libellé, son contrôle (section 12.6) et, au survol du libellé, une infobulle qui explique l'option (décembre 2026 : les 64 clés, dont beaucoup sont peu utilisées ou peu évidentes).
+- **Un avertissement sous la ligne** (décembre 2026) quand la valeur choisie expose l'utilisateur : `reader.images = "all"` seulement. Un texte affiché en entier tant que la valeur est là, plutôt qu'un dialogue, fermé puis oublié, ou une infobulle, jamais lue.
+- **Une ligne par clé** : son libellé, son contrôle (section 12.6) et, au survol du libellé, une infobulle qui explique l'option (décembre 2026 : toutes les clés, dont beaucoup sont peu utilisées ou peu évidentes).
   - L'infobulle dit ce que fait l'option et où cela se voit dans la fenêtre (« la colonne des dossiers », « la ligne de titre du lecteur ») ; pour une clé à choix, elle explique chaque choix par le mot que montre son contrôle (« Estompés : à peine visibles… »), de sorte qu'on la lise contrôle sous les yeux. Pour un interrupteur, elle dit ce que fait « Non » quand ce n'est pas évident.
   - Le libellé et l'infobulle sont localisés dans les 18 langues de l'app (String Catalog), à partir du rôle de la clé (section 6) ; ils ne reprennent pas le texte anglais du catalogue Rust. Un test vérifie, langue par langue, que l'infobulle d'une clé à choix contient le mot de chacun de ses choix.
   - Une seule infobulle par ligne, sur le libellé : une seconde sur la ligne entière, autour de la première, la masquait vraisemblablement (laquelle de deux `.help` imbriqués s’affiche n’est pas défini par SwiftUI). L'origine d'une valeur héritée s'ajoute donc à la fin de l'infobulle du libellé (voir plus bas).
@@ -474,6 +483,7 @@ Le contrôle d'une clé se déduit de son type dans le catalogue (`theme_catalog
   - Sans `extends`, et si le nom du fichier est celui d'un thème livré (un `clean.toml` d'avant décembre 2026), il étend ce thème livré ; sinon le thème par défaut, avec un avertissement.
   - Son nom affiché est `name`, sinon le nom du fichier. S'il est déjà pris, il reçoit « (2) », « (3) »…
   - Le thème importé est sélectionné, pas appliqué.
+  - `reader.images = "all"` y devient `on_demand` : on n'accepte pas de signaler ses ouvertures de mails en important des couleurs (section 6.6).
 - Un thème ne contient que des données (section 2) : importer celui de quelqu'un d'autre ne fait rien de plus que l'afficher.
 
 ### 12.9 Écriture des fichiers par le noyau

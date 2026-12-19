@@ -3214,7 +3214,9 @@ struct ReaderColumn: View {
         ::-webkit-scrollbar { display: none; }
         </style></head><body>
         """
-        let mode = model.bodyFormat
+        let display = model.display
+        let mode = display.format
+        let policy = model.imagePolicy
         let once = model.remoteImagesOnce == thread.id
         // A conversation: each message folds, and shows an arrow.
         let conversation = thread.messages.count > 1
@@ -3290,7 +3292,7 @@ struct ReaderColumn: View {
                     + "</div>"
             }
             if let body = m.bodyHtml {
-                let loading = RemoteImages.loads(m, mode: mode, unfolded: unfolded, once: once)
+                let loading = RemoteImages.loads(m, mode: mode, unfolded: unfolded, once: once, policy: policy)
                 if loading { images.formUnion(RemoteImages.sources(in: body)) }
                 inline.formUnion(InlineImages.ids(in: body))
                 html += MailFrame.wrap(RemoteImages.body(body, loading: loading),
@@ -3310,10 +3312,11 @@ struct ReaderColumn: View {
                     }
                 }
             }
-            // The images mode: a preview of the attached images and of the
+            // The images mode, or the theme's local images in html
+            // (`reader.images`): a preview of the attached images and of the
             // first page of the PDFs, above the tiles (`ui.md`, "Pièces
             // jointes"), for an unfolded message whose previews apply.
-            if AttachmentPreviews.shows(m, mode: mode, unfolded: unfolded, once: once) {
+            if AttachmentPreviews.shows(m, mode: mode, unfolded: unfolded, once: once, policy: policy, inHTML: display.previews) {
                 let files = AttachmentPreviews.files(m)
                 previews.formUnion(files.shown.map(\.id))
                 html += AttachmentPreviews.html(files.shown, more: files.more, esc: esc)
