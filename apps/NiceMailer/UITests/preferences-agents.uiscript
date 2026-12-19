@@ -1,4 +1,4 @@
-# The AI Agents tab of the Preferences (docs/mcp.md, "In the app";
+# The external agents, in the AI tab of the Preferences (docs/mcp.md, "In the app";
 # specifications/mcp.md, section 9): Claude Desktop's entry and its state,
 # the command and the block for the other clients, the right to file mail
 # (a protected setting, changed through the core and kept in the database,
@@ -6,8 +6,8 @@
 # Desktop's configuration is a file of the scenario's data directory, and
 # the copies go to the scenario's own pasteboard, never the user's.
 
-preferences agents
-expect prefs_tab = agents
+preferences ai
+expect prefs_tab = ai
 expect agents_desktop = absent
 expect agents_filing = false
 snap preferences-agents
@@ -22,7 +22,7 @@ expect agents_desktop = absent
 expect agents_message ~ disconnected
 expect claude_desktop_entry =
 
-# The other clients.
+# The other clients, each on its row.
 click prefs:agents-claude-code
 expect agents_message ~ paste it in a terminal
 expect pasteboard ~ claude mcp add --scope user nicemailer -- /
@@ -30,13 +30,16 @@ click prefs:agents-config
 expect agents_message ~ Configuration copied
 expect pasteboard ~ "command"
 
+# The AI off does not stop the agents: the switch above is not theirs.
+expect ai_enabled = false
+
 # The right to file mail: given, kept by the core (read again on a new
 # opening of the tab), taken back.
 click prefs:agents-filing
 expect agents_filing = true
 expect agents_error =
 preferences close
-preferences agents
+preferences ai
 expect agents_filing = true
 click prefs:agents-filing
 expect agents_filing = false

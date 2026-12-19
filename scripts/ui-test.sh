@@ -20,7 +20,8 @@ cargo build --release --features nm-signing/dev-unverified --quiet --manifest-pa
 (cd "$APP" && DEVELOPER_DIR="$XCODE" swift build --quiet)
 
 CLI="$ROOT/target/release/nicemailer"
-# The MCP server, for the menu "AI Agents" (agents.uiscript, docs/mcp.md).
+# The MCP server, for the external agents of Settings > AI (agents.uiscript,
+# preferences-agents.uiscript, docs/mcp.md).
 MCP="$ROOT/target/release/nicemailer-mcp"
 CORE="$ROOT/target/release/nicemailer-core"
 # NICEMAILER_UI_BIN plays the scenarios with another build of the app, such

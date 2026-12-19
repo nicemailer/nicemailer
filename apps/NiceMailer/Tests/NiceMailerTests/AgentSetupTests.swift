@@ -63,7 +63,7 @@ struct AgentSetupTests {
     }
 
     /// `claude-desktop status --json` (`nm-mcp`, `install::Status`): the
-    /// state Settings > AI Agents shows, and what it offers for each.
+    /// state Settings > AI shows, and what it offers for each.
     @Test func theStateOfClaudeDesktopIsRead() {
         let json = { (s: String) in AgentSetup.desktopState(fromJSON: Data(s.utf8)) }
         #expect(json(#"{"outcome":"absent","message":"NiceMailer is not set up in /x"}"#) == .absent)

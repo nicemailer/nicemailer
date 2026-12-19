@@ -205,7 +205,7 @@ struct HistoryScreenTests {
         #expect(controller.historySourceChip == L("AI agent"))
     }
 
-    /// Settings > AI Agents, "Show What Agents Did" (`mcp.md`, section 9):
+    /// Settings > AI, "Show What Agents Did" (`mcp.md`, section 9):
     /// the History, from its top, filtered on the agents, the chip saying so.
     @Test func theSettingsShowWhatAgentsDid() async {
         let (controller, _, core) = await screen()

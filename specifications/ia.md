@@ -585,7 +585,7 @@ Le jalon 1 est dans l'app (`docs/ai.md`, « In the app ») : ⌃I et son menu da
 
 ### Réglages
 
-L'onglet **IA** des Préférences (⌘,) choisit le fournisseur, sa connexion et ses modèles, et porte l'interrupteur `ai.enabled` (`ui.md`, « Préférences », où il est décrit). Il passe par `ai_status`, `ai_models`, `config_set_ai` et `set_ai_key` : l'app n'écrit ni `config.toml` ni le Keychain elle-même. Ce qu'il change vaut pour la prochaine exécution (section 3, « Changer de fournisseur »).
+L'onglet **IA** des Préférences (⌘,) choisit le fournisseur, sa connexion et ses modèles (dans la feuille « Configurer… »), et porte l'interrupteur `ai.enabled` (`ui.md`, « Préférences », où il est décrit). Il passe par `ai_status`, `ai_models`, `config_set_ai` et `set_ai_key` : l'app n'écrit ni `config.toml` ni le Keychain elle-même. Ce qu'il change vaut pour la prochaine exécution (section 3, « Changer de fournisseur »).
 
 ### Quarantine
 

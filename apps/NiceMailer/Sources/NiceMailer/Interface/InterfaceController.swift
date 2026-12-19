@@ -4464,7 +4464,7 @@ final class InterfaceController {
         } catch { model.report(error) }
     }
 
-    /// The History, filtered on AI agents: Settings > AI Agents, "Show What
+    /// The History, filtered on AI agents: Settings > AI, "Show What
     /// Agents Did" (`mcp.md`, section 9). The filter shows as a chip, and
     /// `history.filter_source` widens it again.
     func showAgentHistory() {

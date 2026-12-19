@@ -42,7 +42,7 @@ struct RootView: View {
                 return bridge
             }
             if model.startupPhase == .ready { model.ensureEditor() }
-            // From Settings > AI Agents: the History of the agents, in this
+            // From Settings > AI: the History of the agents, in this
             // window brought to the front (never in UI script mode, which
             // keeps the app in the background).
             let window = mainWindow

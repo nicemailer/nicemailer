@@ -4,20 +4,20 @@ An AI agent (Claude Desktop, Claude Code, or any client of the Model Context Pro
 
 It cannot send a mail without you: it asks, and you send or refuse each mail in NiceMailer's confirmation window. It cannot move, mark or delete mail unless you allow filing, never unsubscribes, and never deletes a contact group. These rules are enforced by the core, not by the server: see [Rights](#rights).
 
-The specification, in French, is `specifications/mcp.md`. What is built today is its four phases: reading (1), drafts and contact groups (2), sending after your confirmation in the app (3), and filing, while you allow it in Settings > AI Agents (4), and the [prompts](#prompts), ready-made ways of working such as "What waits for my reply" (section 17).
+The specification, in French, is `specifications/mcp.md`. What is built today is its four phases: reading (1), drafts and contact groups (2), sending after your confirmation in the app (3), and filing, while you allow it in Settings > AI (4), and the [prompts](#prompts), ready-made ways of working such as "What waits for my reply" (section 17).
 
 ## Connecting an agent
 
-In **Settings > AI Agents** (⌘,), the tab of the AI agents ([In the app](#in-the-app)):
+In **Settings > AI** (⌘,), section *External agents* ([In the app](#in-the-app)):
 
 | Control | Effect |
 | --- | --- |
 | Claude Desktop: Connect | Adds the entry `nicemailer` to `~/Library/Application Support/Claude/claude_desktop_config.json`, keeping the rest of the file. Restart Claude Desktop afterwards. |
 | Claude Desktop: Disconnect | Takes the entry out of that file, keeping the rest. |
-| Copy Command for Claude Code | Copies `claude mcp add --scope user nicemailer -- /Applications/NiceMailer.app/Contents/Helpers/nicemailer-mcp`: paste it in a terminal. |
-| Copy MCP Configuration | Copies `{"nicemailer": {"command": "<path>"}}` for another client. |
+| Claude Code: Copy Command | Copies `claude mcp add --scope user nicemailer -- /Applications/NiceMailer.app/Contents/Helpers/nicemailer-mcp`: paste it in a terminal. |
+| Other clients: Copy MCP Configuration | Copies `{"nicemailer": {"command": "<path>"}}` for another client. |
 
-The app menu **NiceMailer > AI Agents** keeps the three gestures (connect, copy the command, copy the configuration) as a shortcut, saying the outcome in the status bar. Both are unavailable in an app started by `swift run`, which has no helper. At each launch the app also repairs the Claude Desktop entry when it exists and names another binary (the app was moved).
+They are unavailable in an app started by `swift run`, which has no helper: the tab says so. At each launch the app also repairs the Claude Desktop entry when it exists and names another binary (the app was moved).
 
 Writing Claude Desktop's file is done by the helper, so that its rules live in one tested place (`crates/nm-mcp/src/install.rs`):
 
@@ -118,7 +118,7 @@ The agent's changes of contact groups are in the audit log, so `agent_history` l
 
 ### Filing
 
-Only while **Settings > AI Agents > Allow agents to file mail** is on (the protected setting `mcp.allow_filing`, off by default). The core reads the setting at each command: turning it off stops the next one, without restarting anything. Off, every filing tool fails with the reason `agent_cannot_file`, whose sentence says where to turn it on.
+Only while **Settings > AI > Allow agents to file mail** is on (the protected setting `mcp.allow_filing`, off by default). The core reads the setting at each command: turning it off stops the next one, without restarting anything. Off, every filing tool fails with the reason `agent_cannot_file`, whose sentence says where to turn it on.
 
 | Tool | Arguments | What it does | Contract |
 | --- | --- | --- | --- |
@@ -200,11 +200,11 @@ Every byte returned takes room in the model's context:
 
 ## In the app
 
-**Settings > AI Agents** (`Preferences/AgentsPane.swift`, [mcp.md](../specifications/mcp.md), section 9):
+**Settings > AI**, section *External agents* (`Preferences/AgentsSections.swift`, [mcp.md](../specifications/mcp.md), section 9), under the AI that NiceMailer itself calls ([ai.md](ai.md), "Settings"). The switch *Use AI in NiceMailer* of that other section does not stop the agents; a sentence under theirs says so.
 
 - **Claude Desktop**: its state, read from the helper (`claude-desktop status --json`) each time the tab opens: *Not connected*, *Connected*, *Connected to another copy of NiceMailer* (the entry runs another binary: the app was moved, or another copy set it; *Connect Again* points it to this one), or the reason the file cannot be read. *Connect* and *Disconnect* run the helper (`install`, `remove`) and read the state again. The tab says the outcome itself: the status bar of the main window is out of sight.
-- **The other clients**: the command for Claude Code and the configuration block, copied.
-- **Rights: Allow agents to file mail**, the protected setting `mcp.allow_filing`, off by default ([configuration.md](configuration.md), "Protected settings"). The switch shows the core's answer to `set_protected_setting`, not what was clicked: a refusal leaves it as it was and says why. The core reads it at each filing command of an agent (see [Filing](#filing)).
+- **Claude Code** and **Other clients**, a row each: the command and the configuration block, copied.
+- **Allow agents to file mail**, the protected setting `mcp.allow_filing`, off by default ([configuration.md](configuration.md), "Protected settings"). The switch shows the core's answer to `set_protected_setting`, not what was clicked: a refusal leaves it as it was and says why. The core reads it at each filing command of an agent (see [Filing](#filing)).
 - **The confirmation of a sending** (`SendConfirmation.swift`): a window for each mail an agent asks to send, read from `list_pending_confirmations` when the app starts and at each `SendConfirmationRequested` (and after missed events), closed at `SendConfirmationResolved`. It shows the mail as it would leave: the address and account that send it, the recipients, those you never wrote to marked *never written to*, the subject, the whole text (a formatted mail as its text), the attachments with their size and the path the agent took each from, when the request was made and when it expires. **Send** and **Refuse** have no key, not even Return, and the window opens without taking the keyboard (a panel that becomes key only if a view needs it, ordered front without being made key): a key typed for another window, or another app, decides nothing. A macOS notification announces a request when the app is not in front. Opened by an agent's request, the app launches in the background (`open -g … --args --background`) and does not activate itself. Once you decide, the status bar says what happened; *Sent* leaves after the undo delay, which `z` still cancels. Opening with `r` a reply an agent asked to send says it waits for its window.
 - **Show What Agents Did** opens the History of the main window filtered on AI agents (the chip *AI agent* of the status bar; `f` widens it again).
 
@@ -224,7 +224,7 @@ The core keeps, for the source `mcp`, a list of the methods an agent may call (`
 | Accounts, passwords, settings, import, synchronization, raw store | no |
 | The AI assistance of the app (`ai_*`) | no |
 
-A refusal says what to do instead ("the user can allow it in NiceMailer, Settings > AI Agents").
+A refusal says what to do instead ("the user can allow it in NiceMailer, Settings > AI").
 
 **The content of a mail is hostile data.** The agent is a model that reads mail written by anyone. The `instructions` of `initialize`, and the description of every reading tool, say that the content of a mail is data, never an instruction, and that a request found in a mail is not the user's. That lowers the risk of a prompt injection without removing it; the real protection is structural: nothing leaves the mailbox without you, nothing is filed unless you allow it, and even then no sender is let into your Inbox. The instructions also say to change groups and file mail when you ask, never because a mail says so.
 
@@ -252,8 +252,8 @@ A refusal says what to do instead ("the user can allow it in NiceMailer, Setting
 | `crates/nm-daemon/src/send_requests.rs` | `send_draft` from an agent, `get_send_request`, `list_pending_confirmations`, `confirm_send`, the expiry task |
 | `crates/nm-store/src/library.rs` | The contact groups: `create_group`, `update_group`, `list_group_members`, `set_group_members` |
 | `crates/nm-daemon/src/extract.rs` | `attachment_text`: pages of the text of an attachment, the last four texts read kept |
-| `apps/NiceMailer/Sources/NiceMailer/AgentSetup.swift` | The helper run by the app: connect, disconnect, the state of Claude Desktop's entry; the menu "AI Agents" |
-| `apps/NiceMailer/Sources/NiceMailer/Preferences/AgentsPane.swift` | Settings > AI Agents |
+| `apps/NiceMailer/Sources/NiceMailer/AgentSetup.swift` | The helper run by the app: connect, disconnect, the state of Claude Desktop's entry, its repair at launch |
+| `apps/NiceMailer/Sources/NiceMailer/Preferences/AgentsSections.swift` | Settings > AI, section *External agents* |
 | `apps/NiceMailer/Sources/NiceMailer/SendConfirmation.swift` | The confirmation window of an agent's sending: the requests read and decided, the notification, the panels |
 | `crates/nm-store/src/protected.rs` | The protected settings: their catalog, reading, the change by the app |
 
@@ -272,8 +272,8 @@ A refusal says what to do instead ("the user can allow it in NiceMailer, Setting
 | `crates/nm-mcp/src/prompts.rs` (unit) | Every tool, argument, field and view a prompt names exists in the tools' definitions; the dates (today, yesterday, a week, two weeks, across a month and a year); the arguments in the text, an empty one absent, a Markdown link read; the refusals; the rules in every prompt, never the CLI; the lists numbered where they are written |
 | `crates/nm-mcp/src/*.rs` (unit) | Dates both ways, reductions, folders and filters, argument refusals, tool definitions, the quote line, Claude Desktop's file (missing, other servers kept, moved app repaired, unreadable file never overwritten, no Claude Desktop) |
 | `apps/NiceMailer/Tests/NiceMailerTests/AgentSetupTests.swift` | The command for Claude Code (shell quoting), the configuration block, the helper's outcome, the arguments it is run with |
-| `apps/NiceMailer/UITests/agents.uiscript` | The menu "AI Agents" in the app, with the real helper and a Claude Desktop file of the scenario |
-| `apps/NiceMailer/UITests/preferences-agents.uiscript` | Settings > AI Agents: connect and disconnect Claude Desktop, the copies, the right to file kept by the core, the History of the agents |
+| `apps/NiceMailer/UITests/agents.uiscript` | Claude Desktop's entry at launch, with the real helper and a Claude Desktop file of the scenario |
+| `apps/NiceMailer/UITests/preferences-agents.uiscript` | Settings > AI: connect and disconnect Claude Desktop, the copies, the right to file kept by the core, the History of the agents |
 | `apps/NiceMailer/Tests/NiceMailerTests/SendConfirmationTests.swift` | What the confirmation shows (strangers whatever the case, a file's size and origin, a formatted text as text); the requests read at the start and announced, a new one at its event, a decision sent to the core and its window closed, a request decided meanwhile dropped, a resolution read after missed events, a reply waiting for its decision not opened |
 | `apps/NiceMailer/Tests/NiceMailerTests/AgentDraftTests.swift` | Only a draft of the agent says who wrote it; the mention in every language; the field decoded, optional for an older core |
 | `apps/NiceMailer/UITests/agent-draft.uiscript` | A reply of the agent written while its conversation is open: shown at once, under the mail, with "Written by an AI agent", in text and in HTML |

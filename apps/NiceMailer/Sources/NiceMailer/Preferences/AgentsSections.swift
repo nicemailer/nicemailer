@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-// The AI Agents tab of the Preferences (`specifications/mcp.md`, section 9;
-// `docs/mcp.md`, "In the app"): connecting an AI client to NiceMailer, the
+// The part "External agents" of the AI tab of the Preferences
+// (`specifications/mcp.md`, section 9; `docs/mcp.md`, "In the app"; the tab
+// itself is `AIPane`): connecting an AI client to NiceMailer, the
 // state of Claude Desktop's entry, the right to file mail, and what agents
 // did.
 //
@@ -11,9 +12,9 @@ import SwiftUI
 // never in `config.toml`, which an agent able to write files could edit to
 // give itself the right.
 
-// MARK: - The model of the tab
+// MARK: - The model
 
-/// What the tab shows, and the changes it asks for. Each change applies at
+/// What this part of the tab shows, and the changes it asks for. Each change applies at
 /// once, as in the Mac's own settings.
 @Observable
 @MainActor
@@ -95,7 +96,7 @@ final class AgentsSettings {
         working = false
     }
 
-    /// "Copy Command for Claude Code".
+    /// "Copy Command", for Claude Code.
     func copyClaudeCode() {
         guard let setup else { return }
         pasteboard.clearContents()
@@ -127,44 +128,49 @@ final class AgentsSettings {
 
 // MARK: - The view
 
-/// The tab. Its controls are the Mac's own, as in the other tabs.
-struct AgentsPane: View {
+/// The agents' section of the AI tab's form: connecting the clients, the
+/// right to file mail, and what agents did.
+struct AgentsSections: View {
     @Environment(AppModel.self) private var model
-    @State private var settings: AgentsSettings
-
-    init(client: any CoreCalling) {
-        _settings = State(initialValue: AgentsSettings(client: client))
-    }
+    let settings: AgentsSettings
 
     var body: some View {
-        Form {
+        Section {
             if settings.setup == nil {
-                Section {
-                    Text(L("This build of NiceMailer has no MCP server: it comes with NiceMailer.app."))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Text(L("This build of NiceMailer has no MCP server: it comes with NiceMailer.app."))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
-                desktopSection
-                otherClientsSection
+                clientRows
             }
-            rightsSection
-            historySection
-        }
-        .formStyle(.grouped)
-        .task {
-            await settings.load()
-            UIScript.preferencesAgentsOpened(settings)
+            filingRow
+            LabeledContent(L("Activity")) {
+                Button(L("Show What Agents Did")) { model.showAgentHistory?() }
+                    .help(L("The History, filtered on AI agents: the drafts and the groups they changed."))
+                    .uiTarget("prefs-agents-history")
+            }
+        } header: {
+            Text(L("External agents"))
+        } footer: {
+            // The switch "Use AI in NiceMailer", above, reads as if it
+            // stopped the agents too: it does not, and this says so.
+            Text(L("A connected agent reads your mail and writes drafts, even when AI is off above. A mail it wants to send waits for your confirmation."))
+                .font(.callout).foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private var desktopSection: some View {
-        Section {
-            if let state = settings.desktop {
-                LabeledContent(L("Claude Desktop"), value: AgentSetup.describe(state))
-                    .uiTarget("prefs-agents-desktop-state")
-                let actions = AgentsSettings.desktopActions(state)
+    @ViewBuilder
+    private var clientRows: some View {
+        if let state = settings.desktop {
+            let actions = AgentsSettings.desktopActions(state)
+            LabeledContent(L("Claude Desktop")) {
                 HStack {
+                    Text(AgentSetup.describe(state))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .uiTarget("prefs-agents-desktop-state")
                     if let connect = actions.connect {
                         Button(connect) { Task { await settings.connectDesktop() } }
                             .uiTarget("prefs-agents-desktop-connect")
@@ -176,32 +182,25 @@ struct AgentsPane: View {
                 }
                 .disabled(settings.working)
             }
-            if let m = settings.message {
-                Text(m).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        } header: {
-            Text(L("Connect an AI client"))
-        } footer: {
-            Text(L("An agent connected to NiceMailer reads your mail and writes drafts in Drafts; it never sends."))
-                .font(.callout).foregroundStyle(.secondary)
+        }
+        LabeledContent(L("Claude Code")) {
+            Button(L("Copy Command")) { settings.copyClaudeCode() }
+                .uiTarget("prefs-agents-claude-code")
+        }
+        LabeledContent(L("Other clients")) {
+            Button(L("Copy MCP Configuration")) { settings.copyConfiguration() }
+                .uiTarget("prefs-agents-config")
+        }
+        if let m = settings.message {
+            Text(m).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private var otherClientsSection: some View {
-        Section {
-            HStack {
-                Button(L("Copy Command for Claude Code")) { settings.copyClaudeCode() }
-                    .uiTarget("prefs-agents-claude-code")
-                Button(L("Copy MCP Configuration")) { settings.copyConfiguration() }
-                    .uiTarget("prefs-agents-config")
-            }
-        }
-    }
-
-    private var rightsSection: some View {
-        Section {
-            if let on = settings.allowFiling {
+    @ViewBuilder
+    private var filingRow: some View {
+        if let on = settings.allowFiling {
+            VStack(alignment: .leading, spacing: 4) {
                 // Swift note: `Binding(get:set:)` reads the core's value and
                 // asks the core to change it; the switch keeps no copy.
                 Toggle(L("Allow agents to file mail"), isOn: Binding(get: { on }, set: { v in Task { await settings.setAllowFiling(v) } }))
@@ -211,21 +210,9 @@ struct AgentsPane: View {
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let e = settings.error {
-                Text(e).foregroundStyle(.red).textSelection(.enabled)
-            }
-        } header: {
-            Text(L("Rights"))
         }
-    }
-
-    private var historySection: some View {
-        Section {
-            Button(L("Show What Agents Did")) { model.showAgentHistory?() }
-                .uiTarget("prefs-agents-history")
-            Text(L("The History, filtered on AI agents: the drafts and the groups they changed."))
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        if let e = settings.error {
+            Text(e).foregroundStyle(.red).textSelection(.enabled)
         }
     }
 }

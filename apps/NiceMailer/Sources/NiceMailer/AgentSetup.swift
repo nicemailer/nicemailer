@@ -1,20 +1,18 @@
-import AppKit
 import Foundation
 
 /// Connecting AI agents to NiceMailer, from the app, without a terminal
 /// (`specifications/mcp.md`, section 3, "Installation"; `docs/mcp.md`).
 ///
 /// The MCP server is the helper `Contents/Helpers/nicemailer-mcp` of the
-/// bundle. Three gestures, in Settings > AI Agents (`AgentsPane`), and in
-/// the app menu "AI Agents" as a shortcut:
+/// bundle. Three gestures, in Settings > AI (`AgentsSections`):
 ///
-/// - "Connect to Claude Desktop" writes the entry `nicemailer` into Claude
+/// - "Connect", for Claude Desktop, writes the entry `nicemailer` into Claude
 ///   Desktop's configuration. The helper does it
 ///   (`nicemailer-mcp claude-desktop install --json`): the rules of that
 ///   file (keep the other keys, never overwrite a file it cannot read,
 ///   write through a renamed temporary file) are in Rust, tested once
 ///   (`nm-mcp/src/install.rs`), and the app only shows the outcome;
-/// - "Copy Command for Claude Code" puts `claude mcp add …` on the
+/// - "Copy Command", for Claude Code, puts `claude mcp add …` on the
 ///   clipboard;
 /// - "Copy MCP Configuration" puts the JSON block for any other client.
 ///
@@ -32,8 +30,8 @@ struct AgentSetup {
     let desktopConfig: URL?
 
     /// The helper of the bundle (`make bundle`), else the one
-    /// `NICEMAILER_MCP` names (UI tests). `nil` under `swift run`: the
-    /// menu items are then disabled.
+    /// `NICEMAILER_MCP` names (UI tests). `nil` under `swift run`:
+    /// Settings then says that this build has no MCP server.
     static func find() -> AgentSetup? {
         let config = UIScript.isActive ? DataDirectory.current.appendingPathComponent("claude_desktop_config.json") : nil
         let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/nicemailer-mcp")
@@ -84,7 +82,7 @@ struct AgentSetup {
 
     /// NiceMailer's entry in Claude Desktop's configuration, as the helper
     /// finds it (`claude-desktop status --json`; `nm-mcp/src/install.rs`,
-    /// `Status`): what Settings > AI Agents says (`mcp.md`, section 9,
+    /// `Status`): what Settings > AI says (`mcp.md`, section 9,
     /// "configurée, à réparer").
     enum DesktopState: Equatable {
         /// No file, or no entry `nicemailer`.
@@ -142,7 +140,7 @@ struct AgentSetup {
         }
     }
 
-    /// What the status bar says.
+    /// What Settings says of a gesture.
     static func message(_ o: Outcome) -> String {
         switch o {
         case .added, .updated: return L("NiceMailer is connected to Claude Desktop: restart Claude Desktop to use it")
@@ -218,12 +216,6 @@ struct AgentSetup {
 }
 
 extension AppModel {
-    /// "Connect to Claude Desktop": the outcome in the status bar.
-    func connectClaudeDesktop() async {
-        guard let setup = AgentSetup.find() else { return }
-        flash = AgentSetup.message(await setup.connectClaudeDesktop(repair: false))
-    }
-
     /// At launch: the entry of Claude Desktop pointed again to this app's
     /// helper, if the app was moved. Silent unless it changed something.
     func repairClaudeDesktop() async {
@@ -231,21 +223,5 @@ extension AppModel {
         if case .updated = await setup.connectClaudeDesktop(repair: true) {
             CoreAgent.log.notice("Claude Desktop's entry repaired")
         }
-    }
-
-    /// "Copy Command for Claude Code".
-    func copyClaudeCodeCommand(to pasteboard: NSPasteboard = .general) {
-        guard let setup = AgentSetup.find() else { return }
-        pasteboard.clearContents()
-        pasteboard.setString(AgentSetup.claudeCodeCommand(helper: setup.helper.path), forType: .string)
-        flash = L("Command copied: paste it in a terminal")
-    }
-
-    /// "Copy MCP Configuration".
-    func copyMCPConfiguration(to pasteboard: NSPasteboard = .general) {
-        guard let setup = AgentSetup.find() else { return }
-        pasteboard.clearContents()
-        pasteboard.setString(AgentSetup.configBlock(helper: setup.helper.path), forType: .string)
-        flash = L("Configuration copied: paste it in the settings of your AI client")
     }
 }

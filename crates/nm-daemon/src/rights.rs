@@ -364,7 +364,7 @@ mod tests {
     #[test]
     fn a_refusal_says_what_to_do_instead() {
         assert_eq!(refusal(method::CANCEL_SEND).message(), "cancel_send is not available to AI agents");
-        assert!(filing(false).unwrap_err().message.contains("Settings > AI Agents"));
+        assert!(filing(false).unwrap_err().message.contains("Settings > AI"));
         assert!(filing(true).is_ok());
         assert_eq!(refusal(method::RENAME_THREAD).message(), "rename_thread is not available to AI agents");
         assert_eq!(refusal(method::ADD_ACCOUNT).message(), "add_account is not available to AI agents");

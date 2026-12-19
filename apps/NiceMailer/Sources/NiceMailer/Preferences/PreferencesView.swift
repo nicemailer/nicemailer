@@ -3,8 +3,8 @@ import SwiftUI
 /// The tabs of the Preferences, one per subject (`ui.md`, "Préférences").
 enum PreferencesTab: Hashable {
     case accounts
+    /// The AI NiceMailer calls, and the outside agents that call NiceMailer.
     case ai
-    case agents
     case folders
     case appearance
     case shortcuts
@@ -12,7 +12,7 @@ enum PreferencesTab: Hashable {
 
 /// The Preferences window (the app menu's "Settings…", ⌘,): the accounts
 /// (`docs/accounts.md`, "In the app"), the AI (`docs/ai.md`, "Settings")
-/// the AI agents (`docs/mcp.md`, "In the app"), the folders
+/// with the AI agents (`docs/mcp.md`, "In the app"), the folders
 /// (`docs/configuration.md`, "Folder names"), the themes (`themes.md`,
 /// section 12) and the keys (`docs/keymap.md`, "Settings > Shortcuts").
 ///
@@ -45,11 +45,6 @@ struct PreferencesView: View {
                         .navigationTitle(L("AI"))
                         .tabItem { Label(L("AI"), systemImage: "sparkles") }
                         .tag(PreferencesTab.ai)
-                    AgentsPane(client: core)
-                        .preferencesPane()
-                        .navigationTitle(L("AI Agents"))
-                        .tabItem { Label(L("AI Agents"), systemImage: "point.3.connected.trianglepath.dotted") }
-                        .tag(PreferencesTab.agents)
                     // The icon of the folder block of the status bar.
                     FoldersPane(client: core)
                         .preferencesPane()

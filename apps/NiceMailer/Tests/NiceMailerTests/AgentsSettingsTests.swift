@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import NiceMailer
 
-/// Settings > AI Agents (`AgentsSettings`, `docs/mcp.md`, "In the app"):
+/// Settings > AI (`AgentsSettings`, `docs/mcp.md`, "In the app"):
 /// the right to file mail read from `config_status` and changed through
 /// `set_protected_setting`, against a fake core that keeps it as the real
 /// one does; the switch shows the core's answer, never what was asked.

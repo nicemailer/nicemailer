@@ -9,6 +9,7 @@ preferences ai
 expect ai_provider = mistral
 expect ai_access = api
 expect ai_key = none
+click prefs:ai-configure
 snap preferences-ai-key
 
 # No Test while there is nothing to test; it shows as soon as a key is
@@ -36,3 +37,19 @@ click prefs:ai-key-remove
 expect ai_key = none
 expect ai_test_shown = false
 expect ai_key_calls = provider=mistral key=set | provider=mistral key=set | provider=mistral key=removed
+
+# "Done" with a key typed but not sent: saved, then the sheet closes.
+click prefs:ai-key
+type example-mistral-key-2222-e5f6
+click prefs:ai-done
+expect ai_configuring = false
+expect ai_key = saved e5f6
+
+# Escape: a key half typed is forgotten, the one saved stays.
+click prefs:ai-configure
+click prefs:ai-key-replace
+click prefs:ai-key
+type example-mistral-key-3333-0000
+key esc
+expect ai_configuring = false
+expect ai_key = saved e5f6

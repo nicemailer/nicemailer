@@ -442,7 +442,7 @@ struct ConfigStatusView: Decodable {
 }
 
 /// The protected settings: the rights of AI agents, changed by the app
-/// only (`set_protected_setting`), in Settings > AI Agents.
+/// only (`set_protected_setting`), in Settings > AI.
 struct ProtectedSettings: Decodable, Equatable {
     struct MCP: Decodable, Equatable {
         /// `mcp.allow_filing`: an agent may move, mark, flag, tag and undo.

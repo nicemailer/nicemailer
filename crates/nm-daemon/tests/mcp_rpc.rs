@@ -69,7 +69,7 @@ fn an_agent_reads_and_is_refused_everything_else() {
     }
     // A refusal says what to do instead.
     let e = agent.call("set_thread_flagged", json!({"thread_id": thread, "flagged": true})).unwrap_err();
-    assert!(e["message"].as_str().unwrap().contains("Settings > AI Agents"), "{e}");
+    assert!(e["message"].as_str().unwrap().contains("Settings > AI"), "{e}");
     // Nothing of it ran: the thread is not flagged, still in Archive.
     let t = agent.call("get_thread", json!({"thread_id": thread})).unwrap();
     assert_eq!((t["messages"][0]["is_flagged"].clone(), t["messages"][0]["folder_role"].clone()), (json!(false), json!("archive")));
@@ -299,7 +299,7 @@ fn an_agent_files_mail_once_the_user_allows_it() {
     // Off by default: the refusal says where to turn it on.
     let e = agent.call("move_threads", archive_move.clone()).unwrap_err();
     assert_eq!((code(&e), e["data"]["reason"].as_str()), (FORBIDDEN, Some("agent_cannot_file")), "{e}");
-    assert!(e["message"].as_str().unwrap().contains("Settings > AI Agents"), "{e}");
+    assert!(e["message"].as_str().unwrap().contains("Settings > AI"), "{e}");
 
     // Allowed in the app: the next command goes, on the same connection.
     allow_filing(dir.path(), true);

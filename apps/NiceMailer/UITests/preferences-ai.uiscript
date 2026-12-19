@@ -1,6 +1,7 @@
 # The AI tab of the Preferences (ui.md, "Préférences"; docs/ai.md,
-# "Settings"): the switch, the providers this version runs, the model of
-# each level, the path of the claude binary, Test, and the prompts folder.
+# "Settings"): the switch, the providers this version runs, the prompts
+# folder, and in the sheet "Configure…" the path of the claude binary, Test
+# and the model of each level. In a scenario the sheet takes the tab's place.
 # Every change goes through the core (config_set_ai), which writes this
 # scenario's config.toml. The path of claude is set to a file that does not
 # exist before Test, so that no claude binary of this Mac is ever started.
@@ -23,6 +24,7 @@ expect ai_model_choices = defaults: claude-haiku-5-5,claude-sonnet-5-5,claude-op
 # The menu of providers says which are configured: none of the providers
 # by key has one here, and Ollama has no model chosen.
 expect ai_provider_choices ~ openai:not,gemini:not,mistral:not,ollama:not,openai-compatible:not
+expect ai_configuring = false
 snap preferences-ai
 
 # The switch.
@@ -37,6 +39,8 @@ expect ai_provider = ollama
 expect ai_url = http://localhost:11434
 expect ai_privacy = Mail stays on this Mac.
 expect ai_in_clear = false
+click prefs:ai-configure
+expect ai_configuring = true
 click prefs:ai-url
 key cmd-right
 key shift-cmd-left
@@ -46,6 +50,10 @@ expect ai_url = http://nas.example:11434
 expect ai_in_clear = true
 expect ai_privacy ~ the server at this address
 snap preferences-ai-ollama
+# Closed, the tab still says it.
+click prefs:ai-done
+expect ai_configuring = false
+snap preferences-ai-in-clear
 
 # ChatGPT: by a key only (its subscription cannot be run safely): no
 # choice of access, the key's field alone, and no Test until a key is
@@ -55,11 +63,14 @@ expect ai_provider = openai
 expect ai_access = api
 expect ai_access_rows =
 expect ai_test_shown = false
+expect ai_summary ~ No API key is saved for ChatGPT
 select prefs:ai-provider Claude
 expect ai_provider = claude
 
 # Claude by an API key: no key saved, which is said; then back to the
 # subscription.
+click prefs:ai-configure
+snap preferences-ai-configure
 click prefs:ai-access-api
 expect ai_access = api
 expect ai_route = anthropic-api
@@ -82,7 +93,24 @@ key del
 key ret
 expect ai_models = claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5
 
-# A claude binary that is not there: said under Test, and by Test.
+# A model typed and not sent: "Done" sends it.
+click prefs:ai-model-fast
+key cmd-right
+key shift-cmd-left
+type claude-sonnet-5-5
+click prefs:ai-done
+expect ai_configuring = false
+expect ai_models = claude-sonnet-5-5,claude-sonnet-5-5,claude-opus-5-5
+click prefs:ai-configure
+click prefs:ai-model-fast
+key cmd-right
+key shift-cmd-left
+key del
+key ret
+expect ai_models = claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5
+
+# A claude binary that is not there: said under Test, and by Test, then in
+# the tab once the sheet is closed.
 click prefs:ai-path
 type /opt/example/claude
 key ret
@@ -92,6 +120,9 @@ expect ai_reason ~ Claude Code is not installed
 click prefs:ai-test
 expect ai_test ~ failed: Claude Code is not installed
 snap preferences-ai-missing
+click prefs:ai-done
+expect ai_summary ~ Claude Code is not installed
+snap preferences-ai-summary
 
 # The prompts folder, next to config.toml, created by the core with the
 # example prompts (no Finder in a scenario).

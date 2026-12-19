@@ -2,9 +2,12 @@ import AppKit
 import SwiftUI
 
 // The AI tab of the Preferences (`specifications/ui.md`, "Préférences";
-// `specifications/ia.md`, section 3): the switch, the provider, its access
-// and connection, the model of each level, a test, what the provider does
-// with the mail, and the prompts folder.
+// `specifications/ia.md`, section 3), in two parts: the AI NiceMailer calls
+// (the switch, the provider in use and its state, the prompts folder), then
+// the outside agents that read the mailbox (`AgentsSections`). The setting
+// up of the provider, seldom changed, is in a sheet (`AIProviderSheet`):
+// its access and connection, a test, the model of each level, and what the
+// provider does with the mail.
 //
 // Everything goes through the core: `ai_status` reads, `config_set_ai`
 // writes `config.toml` (the app never writes the file itself), and
@@ -106,6 +109,8 @@ final class AISettings {
     var draftKey = ""
     /// "Replace…" shows the field again over a saved key.
     var replacingKey = false
+    /// The sheet "Configure…" is open.
+    var configuring = false
     /// The prompts folder opened, in UI script mode (no Finder there).
     private(set) var openedPromptsFolder: String?
 
@@ -142,6 +147,9 @@ final class AISettings {
         do {
             let s: AIStatus = try await client.call("ai_status")
             guard gen == loadGeneration else { return }
+            // The provider was changed elsewhere (the CLI, config.toml by
+            // hand): the last test says nothing of it any more.
+            if let old = status, old.active != s.active { testResult = nil }
             status = s
         } catch {
             guard gen == loadGeneration else { return }
@@ -253,6 +261,14 @@ final class AISettings {
     /// Returns whether it was saved, for the field to forget what it holds.
     @discardableResult
     func saveKey(_ key: String) async -> Bool {
+        guard await storeKey(key) else { return false }
+        await test()
+        await loadModels()
+        return true
+    }
+
+    /// The first half of `saveKey`: the key given to the core, not tested.
+    private func storeKey(_ key: String) async -> Bool {
         guard let p = status?.active, !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         do {
             status = try await client.call("set_ai_key", ["provider": p.id, "key": key])
@@ -265,10 +281,32 @@ final class AISettings {
             self.error = AccountSetup.message(error)
             return false
         }
+        testGeneration += 1
+        testing = false
+        testResult = nil
         lastModelsKey = nil
+        return true
+    }
+
+    /// "Done" in the sheet: a key typed but not sent is saved first, so
+    /// that closing never loses it. The sheet closes as soon as the core
+    /// has the key; the test that follows, slower, shows its result in the
+    /// tab. A key the core refuses keeps the sheet open, with the reason.
+    func finishConfiguring() async {
+        let typed = !draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard typed, status?.active.map(Self.takesKey) == true else { return cancelConfiguring() }
+        guard await storeKey(draftKey) else { return }
+        configuring = false
         await test()
         await loadModels()
-        return true
+    }
+
+    /// Escape in the sheet: closed, a key typed but not sent forgotten. The
+    /// other changes are applied as they are made: nothing to undo.
+    func cancelConfiguring() {
+        draftKey = ""
+        replacingKey = false
+        configuring = false
     }
 
     /// "Test", and Return in the key's field: the key typed is saved first
@@ -326,6 +364,7 @@ final class AISettings {
     /// Clears transient secrets and invalidates in-flight probes when the tab
     /// disappears or Preferences closes.
     func cleanup() {
+        configuring = false
         draftKey = ""
         replacingKey = false
         testGeneration += 1
@@ -499,6 +538,30 @@ final class AISettings {
         }
     }
 
+    /// The line of the tab under the provider: the result of the last test,
+    /// else whether the provider is set up, else what is missing. Never
+    /// "Ready" without a test: the tab does not ask the provider anything
+    /// when it opens. `ok`: nothing to do.
+    nonisolated static func summary(_ s: AIStatus, test: TestResult?) -> (text: String, ok: Bool) {
+        switch test {
+        case .ready(let t): return (t, true)
+        case .failed(let t): return (t, false)
+        case nil: break
+        }
+        // Off, the core gives that as the only reason: whether the provider
+        // itself is set up is then in `configured`.
+        let off = s.reasonCode == "ai_disabled"
+        if s.ready || (off && s.active?.configured == true) {
+            let access: String? = switch s.active?.access {
+            case "cli": L("Subscription")
+            case "api": L("API key")
+            default: nil
+            }
+            return ([L("Configured"), access].compactMap { $0 }.joined(separator: " · "), true)
+        }
+        return ((off ? nil : reasonText(s)) ?? L("Not configured yet"), false)
+    }
+
     /// Why a run cannot start, in the user's language: the sentence of the
     /// reason, else the core's English text.
     nonisolated static func reasonText(_ s: AIStatus) -> String? {
@@ -529,82 +592,182 @@ final class AISettings {
 struct AIPane: View {
     @Environment(AppModel.self) private var model
     @State private var settings: AISettings
+    @State private var agents: AgentsSettings
 
     init(client: any CoreCalling) {
         _settings = State(initialValue: AISettings(client: client))
+        _agents = State(initialValue: AgentsSettings(client: client))
     }
 
     var body: some View {
-        Form {
-            if let s = settings.status {
-                switchSection(s)
-                providerSection(s)
-                if let p = s.active {
-                    // In the order of the setting up: the provider, its key,
-                    // the test, then the models.
-                    connectionSection(s, p)
-                    if AISettings.showsTest(p, draftKey: settings.draftKey) {
-                        testSection(s)
-                    }
-                    modelsSection(p)
-                    dataSection(p)
-                }
-                promptsSection
-            } else if let e = settings.error {
-                Text(e).foregroundStyle(.red).textSelection(.enabled)
+        Group {
+            // In UI script mode the sheet takes the tab's place, in the
+            // window the script clicks in (a sheet is a window of its own,
+            // out of its reach). Not over the tab, as the other sheets are:
+            // the script would scroll the form underneath.
+            if UIScript.isActive, settings.configuring {
+                AIProviderSheet(settings: settings)
             } else {
-                Text(L("Connecting to the core…")).foregroundStyle(.secondary)
+                form
             }
         }
-        .formStyle(.grouped)
+        // Two tasks, side by side: the state of Claude Desktop is asked to
+        // a helper process, which must not delay the provider.
         .task {
             await settings.load()
             UIScript.preferencesAIOpened(settings)
+        }
+        .task {
+            await agents.load()
+            UIScript.preferencesAgentsOpened(agents)
         }
         // A setting changed elsewhere (the CLI, config.toml by hand): read
         // again.
         .onChange(of: model.aiSettingsRevision) { Task { await settings.load() } }
         .onDisappear { settings.cleanup() }
+        .sheet(isPresented: UIScript.isActive ? .constant(false) : $settings.configuring) {
+            AIProviderSheet(settings: settings)
+        }
     }
 
-    private func switchSection(_ s: AIStatus) -> some View {
-        Section {
-            // Swift note: `Binding(get:set:)` makes a two-way link from two
-            // closures: the toggle reads the core's state and writes
-            // through the core, never a copy of its own.
-            Toggle(L("Use AI"), isOn: Binding(get: { s.enabled }, set: { on in Task { await settings.setEnabled(on) } }))
-                .toggleStyle(.checkbox)
-                .uiTarget("prefs-ai-enabled")
-            Text(L("Nothing is sent without your action: each call starts from a command you run."))
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+    private var form: some View {
+        Form {
+            if let s = settings.status {
+                aiSection(s)
+            } else if let e = settings.error {
+                Text(e).foregroundStyle(.red).textSelection(.enabled)
+            } else {
+                Text(L("Connecting to the core…")).foregroundStyle(.secondary)
+            }
+            // Below and apart: the switch above does not stop the agents.
+            AgentsSections(settings: agents)
+        }
+        .formStyle(.grouped)
+    }
+
+    /// The AI NiceMailer calls: the switch, the provider in use and whether
+    /// it is set up, the prompts.
+    private func aiSection(_ s: AIStatus) -> some View {
+        Section(L("AI in NiceMailer")) {
+            VStack(alignment: .leading, spacing: 4) {
+                // Swift note: `Binding(get:set:)` makes a two-way link from two
+                // closures: the toggle reads the core's state and writes
+                // through the core, never a copy of its own.
+                Toggle(L("Use AI in NiceMailer"), isOn: Binding(get: { s.enabled }, set: { on in Task { await settings.setEnabled(on) } }))
+                    .toggleStyle(.checkbox)
+                    .uiTarget("prefs-ai-enabled")
+                Text(L("Nothing is sent without your action: each call starts from a command you run."))
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let e = settings.error {
                 Text(e).foregroundStyle(.red).textSelection(.enabled)
+            }
+            providerPicker(s)
+            summaryRow(s)
+            if let url = s.active?.url, AISettings.inClear(url) {
+                ClearTextWarning()
+            }
+            LabeledContent(L("Prompts")) {
+                Button(L("Open the Prompts Folder")) { Task { await settings.openPromptsFolder() } }
+                    .uiTarget("prefs-ai-prompts")
             }
         }
     }
 
     /// The provider in use, chosen in one pop-up menu whose rows say
-    /// whether each provider is configured; then why only one is in use.
-    private func providerSection(_ s: AIStatus) -> some View {
-        Section {
-            // Swift note: the binding reads the core's provider and asks the
-            // core to change it; the menu never holds a value of its own.
-            Picker(L("Provider"), selection: Binding(get: { s.provider }, set: { id in
-                if let p = s.providers.first(where: { $0.id == id }) { Task { await settings.choose(provider: p) } }
-            })) {
-                ForEach(s.providers) { p in
-                    Label(AISettings.choiceLabel(p), systemImage: AISettings.choiceSymbol(p))
-                        .tag(p.id)
+    /// whether each provider is configured.
+    private func providerPicker(_ s: AIStatus) -> some View {
+        // Swift note: the binding reads the core's provider and asks the
+        // core to change it; the menu never holds a value of its own.
+        Picker(L("Provider"), selection: Binding(get: { s.provider }, set: { id in
+            if let p = s.providers.first(where: { $0.id == id }) { Task { await settings.choose(provider: p) } }
+        })) {
+            ForEach(s.providers) { p in
+                Label(AISettings.choiceLabel(p), systemImage: AISettings.choiceSymbol(p))
+                    .tag(p.id)
+            }
+        }
+        .pickerStyle(.menu)
+        .help(L("You can set up several providers, each with its own key: they are all kept, but only the one chosen here is used."))
+        .uiPicker("prefs-ai-provider", titles: s.providers.map(AISettings.choiceLabel)) { i in
+            Task { await settings.choose(provider: s.providers[i]) }
+        }
+    }
+
+    /// Whether the provider in use is set up, and the way to its sheet.
+    private func summaryRow(_ s: AIStatus) -> some View {
+        let summary = AISettings.summary(s, test: settings.testResult)
+        return HStack {
+            Label {
+                Text(summary.text).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: summary.ok ? "checkmark.circle" : "exclamationmark.triangle")
+                    .foregroundStyle(summary.ok ? .green : .orange)
+            }
+            if settings.testing { ProgressView().controlSize(.small) }
+            Spacer()
+            Button(L("Configure…")) { settings.configuring = true }
+                .disabled(s.active == nil)
+                .uiTarget("prefs-ai-configure")
+        }
+    }
+}
+
+/// The address in use sends mail in clear text: said in the tab and under
+/// the address, as long as it is so (`ia.md`, section 3).
+private struct ClearTextWarning: View {
+    var body: some View {
+        Label(L("Mail will go over the network in clear text."), systemImage: "exclamationmark.triangle")
+            .foregroundStyle(.orange)
+    }
+}
+
+/// "Configure…": the setting up of the provider in use, in the order it is
+/// done: its connection, the test, then the models. Each change is applied
+/// at once, so the sheet has "Done" and no "Cancel".
+struct AIProviderSheet: View {
+    let settings: AISettings
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let s = settings.status, let p = s.active {
+                Text(L("Configure %@", AISettings.name(p)))
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+                Form {
+                    connectionSection(s, p)
+                    modelsSection(p)
+                    dataSection(p)
                 }
+                .formStyle(.grouped)
             }
-            .pickerStyle(.menu)
-            .uiPicker("prefs-ai-provider", titles: s.providers.map(AISettings.choiceLabel)) { i in
-                Task { await settings.choose(provider: s.providers[i]) }
+            Divider()
+            HStack {
+                // The tab's own line for errors is behind the sheet.
+                if let e = settings.error {
+                    Text(e).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                // Not the default button: Return in a field sends the field,
+                // it does not close the sheet.
+                Button(L("Done")) { Task { await settings.finishConfiguring() } }
+                    .uiTarget("prefs-ai-done")
             }
-            Text(L("You can set up several providers, each with its own key: they are all kept, but only the one chosen here is used."))
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            .padding(12)
+        }
+        .frame(width: 600, height: 500)
+        // Escape closes without saving a key half typed. SwiftUI note: a
+        // shortcut needs a button; this one is there for its key only.
+        .background {
+            Button("") { settings.cancelConfiguring() }
+                .keyboardShortcut(.cancelAction)
+                .opacity(0)
+                .accessibilityHidden(true)
         }
     }
 
@@ -621,12 +784,14 @@ struct AIPane: View {
             }
             let pid = p.id
             if p.access == "cli", p.available {
-                CommittedField(label: L("Program"), prompt: L("Found automatically"), value: p.path ?? "", target: "prefs-ai-path") {
-                    await settings.setText(provider: pid, "path", $0)
+                HStack {
+                    CommittedField(label: L("Program"), prompt: L("Found automatically"), value: p.path ?? "", target: "prefs-ai-path") {
+                        await settings.setText(provider: pid, "path", $0)
+                    }
+                    .id(pid)
+                    Button(L("Choose…")) { choosePath() }
+                        .uiTarget("prefs-ai-path-choose")
                 }
-                .id(pid)
-                Button(L("Choose…")) { choosePath() }
-                    .uiTarget("prefs-ai-path-choose")
             }
             if AISettings.takesKey(p) {
                 KeyRows(provider: p, settings: settings)
@@ -643,10 +808,10 @@ struct AIPane: View {
                     await settings.setText(provider: pid, "url", $0)
                 }
                 .id(pid)
-                if AISettings.inClear(p.url ?? "") {
-                    Label(L("Mail will go over the network in clear text."), systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
-                }
+                if AISettings.inClear(p.url ?? "") { ClearTextWarning() }
+            }
+            if AISettings.showsTest(p, draftKey: settings.draftKey) {
+                testRow(s)
             }
         }
     }
@@ -677,26 +842,26 @@ struct AIPane: View {
         } footer: {
             Text(L("Fast sorts the Quarantine; Powerful serves the prompts that ask for it; Standard does the rest. Left empty, the provider’s default."))
                 .font(.callout).foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private func testSection(_ s: AIStatus) -> some View {
-        Section {
-            HStack {
-                Button(L("Test")) { Task { await settings.testOrSaveKey() } }
-                    .disabled(settings.testing)
-                    .uiTarget("prefs-ai-test")
-                if settings.testing { ProgressView().controlSize(.small) }
-                switch settings.testResult {
-                case .ready(let t): Label(t, systemImage: "checkmark.circle").foregroundStyle(.green)
-                case .failed(let t): Label(t, systemImage: "xmark.circle").foregroundStyle(.red)
-                case nil:
-                    // While a key is being typed, why it is not ready is
-                    // what the test will tell.
-                    if let r = AISettings.reasonText(s), s.reasonCode != "ai_disabled",
-                       settings.draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(r).foregroundStyle(.secondary)
-                    }
+    private func testRow(_ s: AIStatus) -> some View {
+        HStack {
+            Button(L("Test")) { Task { await settings.testOrSaveKey() } }
+                .disabled(settings.testing)
+                .uiTarget("prefs-ai-test")
+            if settings.testing { ProgressView().controlSize(.small) }
+            switch settings.testResult {
+            case .ready(let t): Label(t, systemImage: "checkmark.circle").foregroundStyle(.green)
+            case .failed(let t): Label(t, systemImage: "xmark.circle").foregroundStyle(.red)
+            case nil:
+                // While a key is being typed, why it is not ready is
+                // what the test will tell.
+                if let r = AISettings.reasonText(s), s.reasonCode != "ai_disabled",
+                   settings.draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(r).foregroundStyle(.secondary)
                 }
             }
         }
@@ -708,13 +873,6 @@ struct AIPane: View {
             if let url = AISettings.termsURL(p) {
                 Link(L("Read the provider’s terms"), destination: url)
             }
-        }
-    }
-
-    private var promptsSection: some View {
-        Section(L("Prompts")) {
-            Button(L("Open the Prompts Folder")) { Task { await settings.openPromptsFolder() } }
-                .uiTarget("prefs-ai-prompts")
         }
     }
 
@@ -858,6 +1016,9 @@ private struct CommittedField: View {
             // The core's value, at first and when it changes elsewhere.
             .onAppear { text = value }
             .onChange(of: value) { _, v in text = v }
+            // Gone with a text not sent: "Done" clicked while typing (a
+            // button does not take the focus on the Mac).
+            .onDisappear { if text != value { Task { await commit(text) } } }
             .uiTarget(target)
     }
 }

@@ -2056,7 +2056,7 @@ fn protected_lines(protected: &Value) -> String {
         let value = protected[section][name].as_bool().unwrap_or(*default);
         out.push_str(&format!("{key} = {value}\n"));
     }
-    out.push_str("Changed in NiceMailer.app only: Settings > AI Agents.\n");
+    out.push_str("Changed in NiceMailer.app only: Settings > AI.\n");
     out
 }
 
@@ -3014,7 +3014,7 @@ mod tests {
     fn the_protected_settings_are_printed_with_where_to_change_them() {
         assert_eq!(
             protected_lines(&json!({"mcp": {"allow_filing": true}})),
-            "mcp.allow_filing = true\nChanged in NiceMailer.app only: Settings > AI Agents.\n"
+            "mcp.allow_filing = true\nChanged in NiceMailer.app only: Settings > AI.\n"
         );
         assert!(protected_lines(&json!(null)).starts_with("mcp.allow_filing = false\n"));
     }

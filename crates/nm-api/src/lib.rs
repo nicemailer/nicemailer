@@ -580,7 +580,7 @@ pub mod reason {
         /// A protected setting given a value of the wrong kind.
         PROTECTED_SETTING_VALUE = "protected_setting_value": "{key} takes true or false";
         /// An AI agent files mail only while `mcp.allow_filing` is on.
-        AGENT_CANNOT_FILE = "agent_cannot_file": "filing by AI agents (move, mark, flag, tag, undo) is off: the user can allow it in NiceMailer, Settings > AI Agents";
+        AGENT_CANNOT_FILE = "agent_cannot_file": "filing by AI agents (move, mark, flag, tag, undo) is off: the user can allow it in NiceMailer, Settings > AI";
         /// An AI agent may not unsubscribe: it confirms the mail was read.
         AGENT_CANNOT_UNSUBSCRIBE = "agent_cannot_unsubscribe": "unsubscribing sends a request to an address the sender chose, which confirms the mail was read: only the user can do it, in NiceMailer";
         /// An AI agent may not give a password.

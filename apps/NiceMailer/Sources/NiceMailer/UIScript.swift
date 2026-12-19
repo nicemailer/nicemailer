@@ -264,10 +264,10 @@ enum UIScript {
         NSPasteboard(name: NSPasteboard.Name("NiceMailer-UIScript-\(ProcessInfo.processInfo.processIdentifier)"))
     }
 
-    /// The model of the AI Agents tab, once it appeared.
+    /// The model of the agents in the AI tab, once it appeared.
     static private(set) weak var preferencesAgents: AgentsSettings?
 
-    /// Called by `AgentsPane` when it appears.
+    /// Called by `AIPane` when it appears.
     static func preferencesAgentsOpened(_ s: AgentsSettings) {
         guard isActive else { return }
         preferencesAgents = s
@@ -305,7 +305,6 @@ enum UIScript {
         switch tab {
         case .accounts: "accounts"
         case .ai: "ai"
-        case .agents: "agents"
         case .folders: "folders"
         case .appearance: "appearance"
         case .shortcuts: "shortcuts"
@@ -571,7 +570,7 @@ private struct UITargetRecorder: ViewModifier {
 /// | --- | --- |
 /// | `key K` | one key: a character, or `esc` `ret` `del` `up` `down` `space` `shift-space` `shift-up` `shift-down` `cmd-ret` `shift-cmd-ret`, or `ctrl-X` / `cmd-X` |
 /// | `type TEXT` | each character of TEXT as a key |
-/// | `agents ACTION` | an item of the menu "AI Agents": `claude-desktop`, `claude-code`, `config`, or `repair` (the launch) |
+/// | `agents ACTION` | `repair`: what each launch does to Claude Desktop's entry |
 /// | `url URL` | a URL given by macOS, as a link clicked in another app (`mailto:…`, a deep link) |
 /// | `defaultmail [refuse]` | the menu item "Make NiceMailer the Default Mail App…", accepted or refused |
 /// | `clipboard TEXT` | puts TEXT (`\n` for a line break) on the pasteboard ⌘V reads |
@@ -805,15 +804,10 @@ private final class Runner {
                 controller.pasteboard.writeObjects(urls as [NSURL])
             }
         case "agents":
-            // The items of the menu "AI Agents" (`AgentSetup`), as a click
-            // on them would run them: `agents claude-desktop`,
-            // `agents claude-code`, `agents config`, `agents repair` (what
-            // the launch does). Claude Desktop's configuration is a file of
-            // the scenario's data directory, never the user's.
+            // `agents repair`: what each launch does to the entry of Claude
+            // Desktop (`AgentSetup`). Its configuration is a file of the
+            // scenario's data directory, never the user's.
             switch arg {
-            case "claude-desktop": await model.connectClaudeDesktop()
-            case "claude-code": model.copyClaudeCodeCommand(to: controller.pasteboard)
-            case "config": model.copyMCPConfiguration(to: controller.pasteboard)
             case "repair": await model.repairClaudeDesktop()
             default: fail(lineNumber, line, "unknown agents action")
             }
@@ -874,8 +868,7 @@ private final class Runner {
             await model.makeDefaultMailApp()
         case "preferences":
             // `preferences` opens them, `preferences close` closes them,
-            // `preferences ai` opens them on the AI tab (or goes to it),
-            // `preferences agents` on the AI Agents tab.
+            // `preferences ai` opens them on the AI tab (or goes to it).
             if arg == "close" {
                 UIScript.closePreferences()
             } else if arg == "folders" {
@@ -905,11 +898,10 @@ private final class Runner {
                 if !(await waitUntil(seconds: 5, { UIScript.preferencesAI?.loaded == true })) {
                     fail(lineNumber, line, "the Preferences did not load the AI settings")
                 }
-            } else if arg == "agents" {
-                model.preferencesTab = .agents
-                UIScript.openPreferences()
+                // The agents of the same tab, whose state comes from a
+                // helper process.
                 if !(await waitUntil(seconds: 10, { UIScript.preferencesAgents?.loaded == true })) {
-                    fail(lineNumber, line, "the Preferences did not load the AI Agents tab")
+                    fail(lineNumber, line, "the Preferences did not load the agents of the AI tab")
                 }
             } else {
                 model.preferencesTab = .accounts
@@ -1922,7 +1914,7 @@ private final class Runner {
             // mail copied with `sc`), and its number of lines (`sc` keeps
             // one line per paragraph).
             "pasteboard": controller.pasteboard.string(forType: .string) ?? "",
-            // The menu "AI Agents" has its helper (`NICEMAILER_MCP`), and
+            // The app has the agents' helper (`NICEMAILER_MCP`), and
             // the command of NiceMailer's entry in the scenario's Claude
             // Desktop configuration, empty when there is none.
             "agents_available": AgentSetup.find() == nil ? "false" : "true",
@@ -2495,7 +2487,7 @@ private final class Runner {
         "unsubscribed": "unsubscribed", "reply_all": "reply_all", "reply_sender": "reply_sender",
         "forward": "forward", "unsubscribe": "unsubscribe", "flag": "flag", "text_or_html": "format"]
 
-    /// The AI Agents tab's state (`UITests/README.md`): empty until it
+    /// The state of the agents in the AI tab (`UITests/README.md`): empty until it
     /// appeared.
     func agentsPreferencesState() -> [String: String] {
         guard let a = UIScript.preferencesAgents, a.loaded else { return [:] }
@@ -2545,6 +2537,9 @@ private final class Runner {
             "ai_test": test,
             "ai_privacy": p.map(AISettings.privacy) ?? "",
             "ai_error": ai.error ?? "",
+            // The line under the provider, and the sheet "Configure…".
+            "ai_summary": AISettings.summary(s, test: ai.testResult).text,
+            "ai_configuring": "\(ai.configuring)",
             "ai_prompts_opened": ai.openedPromptsFolder ?? "",
             // The files of that folder, sorted: the examples the core wrote.
             "ai_prompts_files": ai.openedPromptsFolder.map { dir in

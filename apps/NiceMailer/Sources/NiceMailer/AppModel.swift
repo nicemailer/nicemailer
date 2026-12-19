@@ -341,7 +341,7 @@ final class AppModel {
     /// launch down, or at the first reply opened before that.
     @ObservationIgnored var makeEditor: (() -> MailTextEditor)?
     /// Shows the History filtered on AI agents, in the main window (the
-    /// window sets it at launch): Settings > AI Agents, "Show What Agents
+    /// window sets it at launch): Settings > AI, "Show What Agents
     /// Did" (`mcp.md`, section 9).
     @ObservationIgnored var showAgentHistory: (() -> Void)?
 

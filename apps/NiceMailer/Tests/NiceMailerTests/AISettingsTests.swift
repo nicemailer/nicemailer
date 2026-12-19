@@ -308,6 +308,66 @@ struct AISettingsTests {
         #expect(AISettings.accessRows(p("claude", access: "cli", saved: false, accesses: [claudeCli, api])).count == 2)
     }
 
+    /// The line under the provider: the last test, else whether it is set
+    /// up, else what is missing; the switch being off is not a fault of the
+    /// provider.
+    @Test func theTabSumsUpTheProvider() async {
+        await settings.load()
+        let off = try! #require(settings.status)
+        #expect(!off.enabled)
+        // Claude by its subscription, the AI off: nothing to do.
+        #expect(AISettings.summary(off, test: nil) == (L("Configured") + " · " + L("Subscription"), true))
+        #expect(AISettings.summary(off, test: .ready("Ready · x")) == ("Ready · x", true))
+        #expect(AISettings.summary(off, test: .failed("no")) == ("no", false))
+        // Off and not set up: the core's reason is only that it is off.
+        await settings.choose(provider: AIProviderInfo(id: "mistral", accesses: [], access: "api", available: true, path: nil, url: nil, name: nil,
+                                                       context: nil, models: AIModels(), defaultModels: AIModels(), keySaved: false, keyHint: nil))
+        #expect(AISettings.summary(try! #require(settings.status), test: nil) == (L("Not configured yet"), false))
+        // On: the reason itself.
+        await settings.setEnabled(true)
+        let on = try! #require(settings.status)
+        #expect(AISettings.summary(on, test: nil) == (AISettings.reasonText(on) ?? "", false))
+    }
+
+    /// "Done" saves a key typed but not sent, then closes; a key refused
+    /// keeps the sheet open; Escape forgets it.
+    @Test func doneSavesTheKeyTypedAndEscapeForgetsIt() async {
+        state.access["claude"] = "api"
+        await settings.load()
+        settings.configuring = true
+        settings.draftKey = "not a key"
+        await settings.finishConfiguring()
+        #expect(settings.configuring && settings.error != nil, "refused: still open")
+        settings.draftKey = "sk-example-0000-a1b2"
+        await settings.finishConfiguring()
+        #expect(!settings.configuring && settings.draftKey.isEmpty && settings.error == nil)
+        #expect(settings.testResult != nil, "tested once saved")
+        #expect(core.calls("set_ai_key").count == 2)
+
+        settings.configuring = true
+        settings.replacingKey = true
+        settings.draftKey = "sk-example-half"
+        settings.cancelConfiguring()
+        #expect(!settings.configuring && !settings.replacingKey && settings.draftKey.isEmpty)
+        // Nothing typed: "Done" only closes.
+        settings.configuring = true
+        await settings.finishConfiguring()
+        #expect(!settings.configuring)
+        #expect(core.calls("set_ai_key").count == 2)
+    }
+
+    /// The provider changed elsewhere: the last test no longer speaks of it.
+    @Test func aChangeMadeElsewhereForgetsTheTest() async {
+        await settings.load()
+        await settings.test()
+        #expect(settings.testResult != nil)
+        await settings.load()
+        #expect(settings.testResult != nil, "nothing changed")
+        state.provider = "mistral"
+        await settings.load()
+        #expect(settings.testResult == nil)
+    }
+
     /// The prompts folder is prepared by the core (created with the
     /// examples), then opened; in a scenario, never in the Finder.
     @Test func thePromptsFolderIsPreparedByTheCore() async {

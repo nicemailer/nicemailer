@@ -879,7 +879,7 @@ async fn an_agent_files_mail_once_the_user_allows_it() {
     let why = a.refused("move_conversations", json!({"items": [{"thread_id": devis}], "target": "todo"})).await;
     assert_eq!(why["reason"], "agent_cannot_file");
     let e = a.fails("mark_conversations", json!({"thread_ids": [devis], "read": true})).await;
-    assert!(e.contains("Settings > AI Agents"), "{e}");
+    assert!(e.contains("Settings > AI"), "{e}");
     allow_filing(dir.path());
 
     // Arguments checked before the core.
