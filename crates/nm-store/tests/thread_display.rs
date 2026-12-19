@@ -516,6 +516,36 @@ fn a_notice_sent_to_two_accounts_is_shown_whole_in_text_and_html() {
     assert!(!html.contains("data-nm-tail"), "{html}");
 }
 
+/// Two transfer notices of a bank, the fixture of `notice-robot.uiscript`:
+/// they share all that follows the payer, and their HTML begins with a
+/// hidden copy of the mail (nicemailer://m/a06b3e9b2e17).
+///
+/// Rust note: `include_str!` puts the file in the test at compile time.
+const NOTICE_ROBOT: &str = include_str!("../../../apps/NiceMailer/UITests/fixtures/notice-robot.mbox");
+
+#[test]
+fn the_repeated_lines_of_a_robot_stay_in_sight_in_text_and_html() {
+    let t = thread_of(NOTICE_ROBOT);
+    assert_eq!(t.len(), 1, "two mails, two conversations");
+    assert_eq!(kinds(&t[0]), vec![("text", false)]);
+    assert!(t[0].segments[0].text.contains("Compte principal"), "{}", t[0].segments[0].text);
+    assert!(!t[0].body_html.as_deref().unwrap().contains("data-nm-tail"));
+}
+
+#[test]
+fn a_signature_is_hidden_in_the_part_shown_not_in_a_hidden_copy() {
+    // The same mails written by a person: the repeated lines are hidden,
+    // from the part of the HTML that is shown.
+    let person = NOTICE_ROBOT
+        .replace("Auto-Submitted: auto-generated\nPrecedence: bulk\n", "X-Mailer: Apple Mail (2.3826.400.131.1.6)\n")
+        .replace("support@", "alice@");
+    let t = thread_of(&person);
+    assert_eq!(kinds(&t[0]), vec![("text", false), ("signature", true)]);
+    let html = t[0].body_html.as_deref().unwrap();
+    let mark = html.find("data-nm-tail").expect("marked");
+    assert!(mark > html.find("<h1").unwrap(), "{html}");
+}
+
 /// The first mail of a correspondent, signed by an identity block that no
 /// other rule finds (`clean::fold_identity_block`, `ui.md`, "Bloc
 /// d'identité en fin de texte"): the text part, as Apple Mail writes it,

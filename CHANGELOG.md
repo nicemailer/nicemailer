@@ -32,6 +32,7 @@ How to write it:
 
 - **AI agents:** A new mail your AI agent drafts now has your signature, as in the app, and a draft from an address without a signature is signed with your name instead of not at all.
 - **Reading:** A reply written elsewhere (by your AI agent, for instance) now appears at once in the open conversation, instead of only once you open it again.
+- **Reader:** An automatic mail that resembles the previous ones from the same sender (a bank's notice for each transfer, a parcel's tracking) is no longer taken for a signature: the reader shows it in full, where its end, or all of it, was hidden. The footers such mails repeat now show too.
 
 ## 0.4.4 — 2026-12-16
 

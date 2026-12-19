@@ -75,8 +75,7 @@ pub fn html_to_text(html: &str) -> String {
 /// the mail: the text is then made again without hiding anything, as it
 /// was before: a preview shown in the text is better than a mail lost.
 pub fn convert(html: &str) -> Converted {
-    let classes: std::collections::HashSet<String> =
-        crate::css::style_blocks(html).into_iter().flat_map(crate::css::shown_classes).collect();
+    let classes = shown_classes(html);
     let pass = run(html, Some(&classes));
     if pass.unclosed {
         return Converted { text: run(html, None).text, preview: None };
@@ -108,10 +107,17 @@ struct Pass {
     unclosed: bool,
 }
 
+/// The classes the `<style>` blocks of a mail may show over a hiding `style`
+/// attribute (`css::shown_classes`).
+pub(crate) fn shown_classes(html: &str) -> std::collections::HashSet<String> {
+    crate::css::style_blocks(html).into_iter().flat_map(crate::css::shown_classes).collect()
+}
+
 /// Whether the start tag `inner` (the inside of `<…>`) hides its element:
 /// its `style` does, and none of its classes is one the mail's sheet may
-/// show (`shown`).
-fn hides(inner: &str, shown: &std::collections::HashSet<String>) -> bool {
+/// show (`shown`). The scan of `html_tail.rs` asks the same question, so that
+/// both read the same text in a mail.
+pub(crate) fn hides(inner: &str, shown: &std::collections::HashSet<String>) -> bool {
     let Some(style) = crate::links::attribute(inner, "style") else { return false };
     crate::css::hides(&decode_entities(&style))
         && !crate::links::attribute(inner, "class").is_some_and(|c| c.split_whitespace().any(|c| shown.contains(c)))

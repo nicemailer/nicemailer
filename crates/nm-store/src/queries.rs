@@ -1056,11 +1056,10 @@ impl Store {
                     -- The user's choice wins over the verdict, as on the
                     -- contacts screen (`list_contacts`).
                     coalesce(a.sender_kind_user, a.sender_kind),
-                    -- A person wrote it, for the identity block that may
-                    -- end their text (`clean::fold_identity_block`): the
-                    -- user's choice, the address's verdict, then the
-                    -- message's own.
-                    coalesce(a.sender_kind_user, a.sender_kind, m.sender_kind) IS 'person',
+                    -- A person or a robot wrote it, for the rules that find
+                    -- signatures (`present_thread`): the user's choice, the
+                    -- address's verdict, then the message's own.
+                    coalesce(a.sender_kind_user, a.sender_kind, m.sender_kind),
                     m.delivered_to, acct.address,
                     -- The tree of the thread (`tree.rs`).
                     m.message_id_hdr, m.in_reply_to,
@@ -1080,8 +1079,9 @@ impl Store {
         // The sender of each message (`address.id`), beside its view, to
         // read that sender's mails elsewhere (`signatures_elsewhere`).
         let mut senders: Vec<Option<i64>> = Vec::new();
-        // Whether a person wrote each message, beside it too.
-        let mut people: Vec<bool> = Vec::new();
+        // Whether a person or a robot wrote each message, beside it too
+        // (`None`: no verdict).
+        let mut kinds: Vec<Option<SenderKind>> = Vec::new();
         // Its delivery addresses and its archive account's address, beside
         // it too, for its alias once its recipients are read (`alias.rs`).
         let mut delivery: Vec<(Option<String>, Option<String>)> = Vec::new();
@@ -1096,7 +1096,7 @@ impl Store {
                     references: Vec::new(),
                     date: r.get(31)?,
                 };
-                Ok((h, r.get::<_, Option<i64>>(24)?, r.get::<_, bool>(26)?, (r.get::<_, Option<String>>(27)?, r.get::<_, Option<String>>(28)?), MessageView {
+                Ok((h, r.get::<_, Option<i64>>(24)?, r.get::<_, Option<String>>(26)?.as_deref().and_then(SenderKind::parse), (r.get::<_, Option<String>>(27)?, r.get::<_, Option<String>>(28)?), MessageView {
                     id: r.get(0)?,
                     folder_id: r.get(1)?,
                     folder_role: role_of(r.get(2)?),
@@ -1143,10 +1143,10 @@ impl Store {
                     draft_by_agent: r.get(32)?,
                 }))
             })?
-            .map(|row| row.map(|(h, sender, person, d, m)| {
+            .map(|row| row.map(|(h, sender, kind, d, m)| {
                 headers.push(h);
                 senders.push(sender);
-                people.push(person);
+                kinds.push(kind);
                 delivery.push(d);
                 m
             }))
@@ -1165,20 +1165,20 @@ impl Store {
         // behind, so the rows are put in the tree's order without cloning
         // them (a `MessageView` holds whole bodies).
         // The values kept beside each message follow it.
-        type Row = (MessageView, Option<i64>, bool, (Option<String>, Option<String>));
+        type Row = (MessageView, Option<i64>, Option<SenderKind>, (Option<String>, Option<String>));
         let mut slots: Vec<Option<Row>> = messages
             .into_iter()
             .zip(senders)
-            .zip(people)
+            .zip(kinds)
             .zip(delivery)
             .map(|(((m, s), p), d)| Some((m, s, p, d)))
             .collect();
-        (messages, senders, people, delivery) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        (messages, senders, kinds, delivery) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for &i in &tree.order {
             if let Some((m, s, p, d)) = slots[i].take() {
                 messages.push(m);
                 senders.push(s);
-                people.push(p);
+                kinds.push(p);
                 delivery.push(d);
             }
         }
@@ -1268,9 +1268,13 @@ impl Store {
                 m.body_html = Some(resolved);
             }
         }
-        let elsewhere = self.signatures_elsewhere(thread_id, &senders)?;
+        // Not read for robots: their repeated lines are no signature
+        // (`clean_thread_with`), and a newsletter has thousands of mails.
+        let people: Vec<Option<i64>> =
+            senders.iter().zip(&kinds).filter(|(_, k)| **k != Some(SenderKind::Robot)).map(|(s, _)| *s).collect();
+        let elsewhere = self.signatures_elsewhere(thread_id, &people)?;
         let elsewhere: Vec<(&str, &str)> = elsewhere.iter().map(|(a, t)| (a.as_str(), t.as_str())).collect();
-        present_thread(&mut messages, &people, &own_set, &elsewhere);
+        present_thread(&mut messages, &kinds, &own_set, &elsewhere);
         Ok((subject, messages))
     }
 
@@ -1705,21 +1709,24 @@ fn correspondent(mails: &[&ListMail], own: &BTreeSet<String>) -> Correspondent {
 /// are the whole point (`own`, the addresses of the mailbox).
 ///
 /// `elsewhere`: recent mails of the same senders outside the conversation
-/// (`signatures_elsewhere`), for their signatures. `people`: whether a
-/// person wrote each message, for the identity block at the end of their
-/// text (`clean::fold_identity_block`).
+/// (`signatures_elsewhere`), for their signatures. `kinds`: whether a person
+/// or a robot wrote each message (`None`: no verdict). The closing lines a
+/// sender repeats are no signature when it is a robot
+/// (`clean::clean_thread_with`), and only a person's text ends with an
+/// identity block (`clean::fold_identity_block`).
 fn present_thread(
     messages: &mut [MessageView],
-    people: &[bool],
+    kinds: &[Option<SenderKind>],
     own: &BTreeSet<String>,
     elsewhere: &[(&str, &str)],
 ) {
     let inputs: Vec<(Option<&str>, &str)> =
         messages.iter().map(|m| (m.from_addr.as_deref(), m.body_text.as_deref().unwrap_or(""))).collect();
+    let robots: Vec<bool> = kinds.iter().map(|k| *k == Some(SenderKind::Robot)).collect();
     // Folding works on the whole conversation at once: when it fails,
     // every message is shown whole, nothing folded (`unfolded`).
     let first = messages.first().map_or(0, |m| m.id);
-    let cleaned = guarded("folding", first, || crate::clean::clean_thread_with(&inputs, elsewhere))
+    let cleaned = guarded("folding", first, || crate::clean::clean_thread_with(&inputs, elsewhere, &robots))
         .unwrap_or_else(|| inputs.iter().map(|(_, text)| unfolded(text)).collect());
     let last = messages.len().saturating_sub(1);
     // A mail alone in its conversation has no previous message to compare
@@ -1733,7 +1740,7 @@ fn present_thread(
         // The identity block that ends a person's text, last of the rules
         // of signatures (`ui.md`, "Bloc d'identité en fin de texte"). Never
         // on a robot's mail: there the same rule finds the content itself.
-        if people.get(i).copied().unwrap_or(false)
+        if kinds.get(i).copied().flatten() == Some(SenderKind::Person)
             && let Some(name) = m.from_name.as_deref()
         {
             let sender =

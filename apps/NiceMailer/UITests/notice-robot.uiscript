@@ -1,0 +1,27 @@
+# A bank sends a notice for each transfer received: two of them differ by the
+# amount and the payer, in the middle, and share all that follows. The lines
+# a robot repeats are no signature, so nothing is hidden (clean.rs,
+# clean_thread_with; docs/thread-display.md). The HTML begins with a hidden
+# copy of the mail: before, the mark of the signature fell in it and the
+# whole mail was hidden, and the text view stopped at the payer.
+# (fixtures/notice-robot.mbox and .config.toml: clean, in HTML.)
+expect theme = clean
+key @
+type fixture
+key ret
+key ;
+key a
+expect selected_subject ~ virement de 120,00 EUR
+expect body_format = html
+expect html_text ~ Bonjour Jean,
+expect html_text ~ MME ALICE MARTIN
+expect html_text ~ Compte principal
+expect html_text ~ Ajouter un justificatif
+snap notice-robot-html
+click format:text
+expect body_format = text
+expect reader_text ~ MME ALICE MARTIN
+expect reader_text ~ Compte principal
+expect reader_text ~ Ajouter un justificatif
+expect reader_text !~ ··· signature
+snap notice-robot-text

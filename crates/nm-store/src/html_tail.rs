@@ -19,6 +19,12 @@
 //! bytes is enough, without building a tree (about a millisecond per
 //! megabyte).
 //!
+//! The parts a mail hides (`display: none` and the like, in a `style`
+//! attribute) are not read, as in the text made from the HTML
+//! (`html_text.rs`). Some notices begin with a hidden copy of their content:
+//! the mark fell in that copy, and hid the whole mail shown under it
+//! (nicemailer://m/a06b3e9b2e17).
+//!
 //! A mail cannot forge the marker: the sanitizer drops every `data-`
 //! attribute, and the core adds this one after it.
 
@@ -56,6 +62,8 @@ struct Open {
     tag_at: usize,
     /// Length of the normalized text before it.
     text_at: usize,
+    /// The mail hides it, or an element around it.
+    hidden: bool,
 }
 
 /// The HTML with `data-nm-tail` on the element that begins with
@@ -125,7 +133,7 @@ pub fn around_block<'a>(html: &'a str, block: &str) -> Option<&'a str> {
     Some(&html[start.min(stop)..stop])
 }
 
-/// The normalized text of `html`, and, when `stop` is given, the elements
+/// The normalized text `html` shows (hidden elements left out), and, when `stop` is given, the elements
 /// open when that text reaches `stop` bytes, outermost first (`None` if it
 /// never does). `runs`, when given, receives the runs of text that give
 /// some of it (`around_block`).
@@ -133,6 +141,7 @@ fn scan(html: &str, stop: Option<usize>, mut runs: Option<&mut Vec<Run>>) -> (St
     let bytes = html.as_bytes();
     let mut text = String::new();
     let mut stack: Vec<Open> = Vec::new();
+    let shown = crate::html_text::shown_classes(html);
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'<' {
@@ -161,7 +170,8 @@ fn scan(html: &str, stop: Option<usize>, mut runs: Option<&mut Vec<Run>>) -> (St
                     continue;
                 }
                 if !name.is_empty() && !VOID.contains(&name.as_str()) && !tag.ends_with('/') {
-                    stack.push(Open { name, tag_at: i, text_at: text.len() });
+                    let hidden = stack.last().is_some_and(|o| o.hidden) || crate::html_text::hides(tag, &shown);
+                    stack.push(Open { name, tag_at: i, text_at: text.len(), hidden });
                 }
             }
             i = end;
@@ -169,6 +179,10 @@ fn scan(html: &str, stop: Option<usize>, mut runs: Option<&mut Vec<Run>>) -> (St
         }
         // Text up to the next tag.
         let next = html[i..].find('<').map_or(bytes.len(), |p| i + p);
+        if stack.last().is_some_and(|o| o.hidden) {
+            i = next;
+            continue;
+        }
         let text_from = text.len();
         for c in decode(&html[i..next]).chars() {
             if !c.is_alphanumeric() {
@@ -305,6 +319,21 @@ mod tests {
         assert_eq!(mark_tail("<div>Merci</div><div>Le 2, P a écrit :</div>", "Le 2, P a écrit :", "Merci"), None);
         let after = "<div>On July 23, 2026, \"Tremble\" &lt;tremble@example.org&gt; wrote:</div><blockquote>Coucou</blockquote><div>Ma vraie réponse est ici, sous la citation.</div>";
         assert_eq!(mark_tail(after, ATTRIBUTION, "Ma vraie réponse est ici, sous la citation."), None);
+    }
+
+    /// A mail that begins with a hidden copy of itself: the mark goes in the
+    /// part shown, not in the copy, which would hide all that follows.
+    #[test]
+    fn the_hidden_copy_of_a_mail_is_not_marked() {
+        let body = "<div>Super bravo Lucille</div><div>On July 23, 2026, \"Tremble\" &lt;tremble@example.org&gt; wrote:</div>";
+        let copy = format!("<table style=\"display:none;max-height:0\"><tr><td>{body}</td></tr></table>");
+        let marked = mark_tail(&format!("{copy}<div>{body}</div>"), ATTRIBUTION, "Super bravo Lucille").unwrap();
+        assert_eq!(marked, format!("{copy}<div>{}</div>", body.replace("<div>On", "<div data-nm-tail>On")));
+        // Nothing but the hidden copy holds it: nothing is marked.
+        assert_eq!(mark_tail(&format!("{copy}<div>Super bravo Lucille</div>"), ATTRIBUTION, "Super bravo Lucille"), None);
+        // A part the mail's sheet shows again is read.
+        let shown = format!("<style>.show{{display:block!important}}</style><div class=\"show\" style=\"display:none\">{body}</div>");
+        assert!(mark_tail(&shown, ATTRIBUTION, "Super bravo Lucille").is_some());
     }
 
     #[test]

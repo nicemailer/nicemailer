@@ -1,0 +1,82 @@
+From support Tue Dec  1 08:00:00 2026
+From: Banque Exemple <support@banque.example>
+To: me@example.com
+Subject: Vous avez reçu un virement de 80,00 EUR
+Date: Tue, 01 Dec 2026 08:00:00 +0100
+Message-ID: <virement1@banque.example>
+Auto-Submitted: auto-generated
+Precedence: bulk
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="V1"
+
+--V1
+Content-Type: text/plain; charset=utf-8
+
+SCI LES TILLEULS
+
+Vous avez reçu un virement
+
+Bonjour Jean,
+
+Vous venez de recevoir un nouveau virement :
+
+Montant : 80,00 EUR
+Depuis : M. PAUL DUPUIS
+Compte : Compte principal
+
+Vous pouvez ajouter un justificatif à ce virement pour gagner du temps.
+
+Ajouter un justificatif
+
+Merci,
+L'équipe Banque Exemple
+
+Banque Exemple SA,
+12 rue des Lilas, 75010 Paris
+--V1
+Content-Type: text/html; charset=utf-8
+
+<table style="display:none;width:0px;max-height:0px;overflow:hidden"><tbody><tr><td><p>Bonjour Jean,</p><p>Vous venez de recevoir un nouveau virement :</p><table><tbody><tr><td>Montant : </td><td>80,00 EUR</td></tr><tr><td>Depuis : </td><td>M. PAUL DUPUIS</td></tr><tr><td>Compte : </td><td>Compte principal</td></tr></tbody></table><p>Vous pouvez ajouter un justificatif à ce virement pour gagner du temps.</p><p><a href="https://banque.example/justificatif">Ajouter un justificatif</a></p></td></tr></tbody></table><div>SCI LES TILLEULS</div><h1>Vous avez reçu un virement</h1><p>Bonjour Jean,</p><p>Vous venez de recevoir un nouveau virement :</p><table><tbody><tr><td>Montant : </td><td>80,00 EUR</td></tr><tr><td>Depuis : </td><td>M. PAUL DUPUIS</td></tr><tr><td>Compte : </td><td>Compte principal</td></tr></tbody></table><p>Vous pouvez ajouter un justificatif à ce virement pour gagner du temps.</p><p><a href="https://banque.example/justificatif">Ajouter un justificatif</a></p><p>Merci,<br>L'équipe Banque Exemple</p><p>Banque Exemple SA,<br>12 rue des Lilas, 75010 Paris</p>
+--V1--
+
+From support Wed Dec  2 08:00:00 2026
+From: Banque Exemple <support@banque.example>
+To: me@example.com
+Subject: Vous avez reçu un virement de 120,00 EUR
+Date: Wed, 02 Dec 2026 08:00:00 +0100
+Message-ID: <virement2@banque.example>
+Auto-Submitted: auto-generated
+Precedence: bulk
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="V2"
+
+--V2
+Content-Type: text/plain; charset=utf-8
+
+SCI LES TILLEULS
+
+Vous avez reçu un virement
+
+Bonjour Jean,
+
+Vous venez de recevoir un nouveau virement :
+
+Montant : 120,00 EUR
+Depuis : MME ALICE MARTIN
+Compte : Compte principal
+
+Vous pouvez ajouter un justificatif à ce virement pour gagner du temps.
+
+Ajouter un justificatif
+
+Merci,
+L'équipe Banque Exemple
+
+Banque Exemple SA,
+12 rue des Lilas, 75010 Paris
+--V2
+Content-Type: text/html; charset=utf-8
+
+<table style="display:none;width:0px;max-height:0px;overflow:hidden"><tbody><tr><td><p>Bonjour Jean,</p><p>Vous venez de recevoir un nouveau virement :</p><table><tbody><tr><td>Montant : </td><td>120,00 EUR</td></tr><tr><td>Depuis : </td><td>MME ALICE MARTIN</td></tr><tr><td>Compte : </td><td>Compte principal</td></tr></tbody></table><p>Vous pouvez ajouter un justificatif à ce virement pour gagner du temps.</p><p><a href="https://banque.example/justificatif">Ajouter un justificatif</a></p></td></tr></tbody></table><div>SCI LES TILLEULS</div><h1>Vous avez reçu un virement</h1><p>Bonjour Jean,</p><p>Vous venez de recevoir un nouveau virement :</p><table><tbody><tr><td>Montant : </td><td>120,00 EUR</td></tr><tr><td>Depuis : </td><td>MME ALICE MARTIN</td></tr><tr><td>Compte : </td><td>Compte principal</td></tr></tbody></table><p>Vous pouvez ajouter un justificatif à ce virement pour gagner du temps.</p><p><a href="https://banque.example/justificatif">Ajouter un justificatif</a></p><p>Merci,<br>L'équipe Banque Exemple</p><p>Banque Exemple SA,<br>12 rue des Lilas, 75010 Paris</p>
+--V2--
+
