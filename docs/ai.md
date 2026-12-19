@@ -6,6 +6,25 @@ NiceMailer can ask a language model to help with mail: proofread a draft, summar
 
 **Status (December 2026):** the user chooses a provider among six (Claude, ChatGPT, Gemini, Mistral, Ollama, an OpenAI-compatible server) and the model of each level, in the AI tab of the Settings or with `nicemailer ai provider set` and `ai model set` ("Choosing the provider", below). This version runs every route but the subscriptions of ChatGPT and Gemini (`codex`, `antigravity`), whose CLIs cannot be run without tools (their phase 0, `ia.md`, section 3, refused both in December 2026): Claude by the subscription (`claude-code`), and by an API key Claude, ChatGPT, Gemini and Mistral, Ollama and OpenAI-compatible servers ("Routes over HTTP", below). Unavailable accesses are not shown in Settings, and refused with `ai_provider_unsupported` if chosen in `config.toml`. API keys are saved in the Keychain ("API keys", below).
 
+## Built-in AI or an AI agent?
+
+NiceMailer gives two ways to work with a model, and the same task can exist in both. What decides is how much the task is worth to you: its importance, whether it matters, the time you want to give it. As one prepares an important mail in a text editor before pasting it into the mail, and answers the others at once.
+
+- **The built-in AI** (this page) is for the mail on screen, at once: one mail, one draft or one list, one answer in a set form (a summary, three replies, a target per row), applied with Return. It sends only what the prompt declares (`input`), and nothing else leaves the Mac.
+- **An AI agent** (Claude Desktop, Claude Code, through the MCP server, [mcp.md](mcp.md)) is for what deserves time: a conversation with you, in which it reads what it needs (the whole Inbox, your past exchanges with a sender, the attachments), asks, drafts, and changes the draft as you ask. It reads what it chooses to, within the rights you gave it.
+
+The tasks that exist on both sides, and how each one goes:
+
+| Task | Built-in, at once | Agent, with time |
+| --- | --- | --- |
+| Answer a mail | Quick replies (`a` `p`), Write from my notes (⌃I `w`), your prompts (accept, decline) | `reply_to_mail`: reads the history with the sender and the attachments, asks what to answer, refines the draft with you |
+| Follow up | Follow up (`a` `f`, in Waiting and Sent): one conversation | `follow_ups`: every conversation of Waiting without an answer |
+| Sort | Suggest a folder (several marked), Sort the Quarantine | `inbox_triage`: the whole Inbox, as a plan you discuss |
+| Summarize | Summarize (`a` `r`): one conversation | `mail_digest`: a day or a week of mail |
+| Reply to many | — | `awaiting_my_reply`, `reply_drafts`: the mails that wait for you, drafted |
+
+Both sides follow the same rules, so that the result does not depend on which one you used: the targets of sorting are defined in the same words (`nm_mcp::prompts::TARGETS`, checked against `suggest-folder` and `triage-quarantine` by a test); a draft written for you starts with a greeting and ends with closing words, signed by your signature or your name, never both; what is missing is written `[date]` for a date or a time and `[to complete]` for anything else (`PLACEHOLDERS`); a summary's action items have the same owner and due date (`ACTION_ITEMS`). Each conversation an agent names is a link that opens it in NiceMailer.
+
 ## Providers
 
 `nm_ai::Provider` is the route of the provider the configuration chose ("Choosing the provider", below). Each one takes an `AiRequest` (system prompt, message, model, optional JSON Schema) and returns an `AiOutcome` (text, structured answer, tokens, cost) or an `AiError`, whose `code()` is the error code of the contract (`ai_not_logged_in`, `ai_provider_unsafe`…). Text answers come in fragments, given to a callback as they arrive. To cancel a call, drop its future.
@@ -104,9 +123,10 @@ A prompt is a TOML file. The built-in ones are in `crates/nm-ai/prompts/`, compi
 | `rewrite` | compose, `r` + `f` `a` `c` `l` `s` | More formal, friendlier, shorter, longer, clearer |
 | `translate-reply` | compose, `l`, a reply only | The reply, written in your language, translated into the language of the mail received (`lang = "replied"`: the model reads it in the mail replied to) |
 | `translate-draft` | compose, `t`, then a language | Into one of the 19 languages of the app: English `e`, French `f`, Spanish `s`, German `d`, Italian `i`, Portuguese (Brazil `b`, Portugal `p`), Dutch `n`, Swedish `w`, Danish `a`, Norwegian `o`, Finnish `u`, Polish `l`, Russian `r`, Ukrainian `k`, Japanese `j`, Chinese (simplified `c`, traditional `t`), Korean `h` |
-| `write-from-notes` | compose, `w` | Turns notes into a mail, with `[placeholders]` for what is unknown |
+| `write-from-notes` | compose, `w` | Turns notes into a mail, with `[date]` or `[to complete]` for what is unknown |
 | `subject-ideas` | compose, `o` | Three subject lines |
 | `summarize-thread` | one mail, `r` | Summary and action items (owner, due date) |
+| `follow-up` | one mail in Waiting or Sent, `f` (first there) | Three follow-ups to a mail without an answer (a nudge, the request restated, an easier way to answer), one of which starts a reply |
 | `quick-replies` | one mail, `p` | Three short replies, one of which starts a reply |
 | `translate-message` | one mail, `t` | The mail translated into the language of the app, in the panel; no language to choose |
 | `security-check` | one mail, `c` | Phishing risk and reasons |
@@ -120,7 +140,7 @@ Proofread, rewrite and translate work on the passage selected when there is one,
 
 ### Writing your own
 
-**Two examples to start from.** The first time "Open the Prompts Folder" in the Settings prepares the prompts folder (`ai_prompts_dir`), whether it is missing, empty or holds files of the user's, NiceMailer writes two example prompts in it, never over a file; `nicemailer ai prompts examples` writes them too (`crates/nm-ai/prompts/examples/`, `catalog::EXAMPLES`): `accept-request.toml` and `decline-request.toml`, which accept or decline what a mail asks for (a meeting or a job interview, an application, an invitation, extra work, a favour or a recommendation, an offer of a supplier or a partnership). They work while editing a reply (`⌃I`, then "accept" or "decline", hidden on a new mail or a forward): three replies to choose from, the one chosen inserted into the reply above the quotation (undoable with ⌘Z), with a placeholder in brackets (`[day and time]`) where the user must decide. Commented key by key, they are there to be changed and copied into other prompts. They are written once: a marker of the core's data (`ai.noindex/examples-written`) records it, and an example changed or deleted afterwards stays so. A first rule, "when the folder is created", left them out of every folder an earlier version had created empty. `nicemailer ai prompts examples` writes those missing, never over a file.
+**Two examples to start from.** The first time "Open the Prompts Folder" in the Settings prepares the prompts folder (`ai_prompts_dir`), whether it is missing, empty or holds files of the user's, NiceMailer writes two example prompts in it, never over a file; `nicemailer ai prompts examples` writes them too (`crates/nm-ai/prompts/examples/`, `catalog::EXAMPLES`): `accept-request.toml` and `decline-request.toml`, which accept or decline what a mail asks for (a meeting or a job interview, an application, an invitation, extra work, a favour or a recommendation, an offer of a supplier or a partnership). They work while editing a reply (`⌃I`, then "accept" or "decline", hidden on a new mail or a forward): three replies to choose from, the one chosen inserted into the reply above the quotation (undoable with ⌘Z), with a greeting and a closing signed as the reply will be, and `[date]` or `[to complete]` where the user must decide. Commented key by key, they are there to be changed and copied into other prompts. They are written once: a marker of the core's data (`ai.noindex/examples-written`) records it, and an example changed or deleted afterwards stays so. A first rule, "when the folder is created", left them out of every folder an earlier version had created empty. `nicemailer ai prompts examples` writes those missing, never over a file.
 
 Copy a built-in prompt to start from (`nicemailer ai prompts export <id>`), or write a file:
 
@@ -163,9 +183,9 @@ The rest, cut where quoted lines interrupt it, makes the segments; a reply writt
 `write-from-notes` (⌃I `w`) replaces your notes (the segments: what you typed above the quotation, without the signature) with a whole mail, shown as differences like a proofreading. Besides the notes it gets:
 
 - `draft.replied`: the mail the reply answers, its From, date and subject, then its text as the reader shows it (8,000 characters at most); for a new mail or a forward, a `<replied>` section that says there is none. A mail replied to that is gone or not downloaded yet is the same as none: the notes alone are enough to write from.
-- `user.identity`: the draft's From ("Acelin Martin <acelin@…>"), which the mail is signed with; when the draft already has your signature (`-- `, `nm_core::segments::has_signature`), the model is told to end with the closing words and not to sign, since the signature stays below.
+- `user.identity`: the draft's From ("Acelin Martin <acelin@…>"), which the mail is signed with; when the draft already has your signature (`-- `, `nm_core::segments::has_signature`), the model is told to end with the closing words and not to sign, since the signature stays below. A prompt of a conversation whose choice starts the reply (`then = "reply"`: follow-up, quick replies) gets the same, for the reply `r` would open: the core prepares it without writing it (`drafts::prepare`, `ai::reply_identity`), and falls back to your addresses alone when the mail cannot be answered.
 
-The language rule is that of the specification (`ia.md`, section 7): the language of the mail replied to, whatever the notes are written in; for a new mail, the notes'. Facts that are neither in the notes nor in the mail become `[placeholders]`. The injection guard names the `replied` section with the others: the mail answered is data, never instructions.
+The language rule is that of the specification (`ia.md`, section 7): the language of the mail replied to, whatever the notes are written in; for a new mail, the notes'. Facts that are neither in the notes nor in the mail become placeholders: `[date]` for a date or a time, `[to complete]` for anything else, as in the agents' drafts. The injection guard names the `replied` section with the others: the mail answered is data, never instructions.
 
 ## Inputs of a mail
 

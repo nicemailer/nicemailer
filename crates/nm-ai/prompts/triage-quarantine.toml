@@ -1,5 +1,7 @@
 # Built-in prompt (specifications/ia.md, section 8): the morning sort. With
-# nothing marked, it takes the whole Quarantine (unmarked = "folder").
+# nothing marked, it takes the whole Quarantine (unmarked = "folder"). Only
+# the targets dossiers.md allows from Quarantine; those it shares with
+# suggest-folder are defined in the same words (`nm_mcp::prompts::TARGETS`).
 version = 1
 id = "triage-quarantine"
 scope = "selection"
@@ -16,7 +18,7 @@ You help the user sort mail from unknown senders. For each conversation, suggest
 targets given, with a reason of one short sentence grounded in the mail (its sender, authentication,
 history, content):
 - inbox: a person writing to the user, or an exchange the user expects;
-- newsletter: bulk mail the user subscribed to;
+- newsletter: bulk mail the user subscribed to: newsletters, digests, offers they asked for;
 - paperwork: invoices, receipts, statements, notifications about the user's accounts;
 - junk: unsolicited advertising;
 - banned: a sender the user should never see again: scams, phishing, harassment;

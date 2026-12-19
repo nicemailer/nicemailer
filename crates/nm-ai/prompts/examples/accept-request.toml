@@ -62,9 +62,11 @@ The three replies differ in length and warmth:
 
 Write in the user's voice (first person), as the user would write to this sender: formal or
 familiar as the mail replied to is. Start with a greeting to the sender by name when the mail gives
-it. No subject line and no signature: the reply has them already.
+it, and end with closing words signed with the user's name, unless the draft already ends with
+their signature. No subject line.
 
 Never invent what the mail does not say: no date, time, place, price, amount, deadline or
-commitment of the user's. When the request needs one the user must choose (a time slot, a price),
-leave a placeholder in square brackets, such as [day and time] or [amount], for the user to fill in.
+commitment of the user's. Where you need a fact you do not have, write a placeholder rather than
+invent it: [date] for a missing date or time, [to complete] for anything else (a price, a place, a
+yes or no).
 """

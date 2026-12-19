@@ -138,6 +138,12 @@ pub const BUILTIN: &[(&str, &str)] = &[
         "subject-ideas.toml",
         include_str!("../prompts/subject-ideas.toml"),
     ),
+    // A conversation that waits for an answer (Waiting, Sent): the
+    // follow-up first, what such a folder is for; offered nowhere else.
+    (
+        "follow-up.toml",
+        include_str!("../prompts/follow-up.toml"),
+    ),
     (
         "summarize-thread.toml",
         include_str!("../prompts/summarize-thread.toml"),

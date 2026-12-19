@@ -645,6 +645,31 @@ fn a_quick_reply_is_chosen_and_given_back() {
     assert_eq!(row(dir.path(), id).1.as_deref(), Some("accepted"));
 }
 
+/// A follow-up (`follow-up`): offered in Waiting and Sent only, chosen
+/// like a quick reply. Its `user.identity` is the reply it starts, as for a
+/// draft: its From, and no "without signing" when that reply has no
+/// signature, so that the model signs it with the name.
+#[test]
+fn a_follow_up_is_offered_where_mail_waits_and_signed_as_the_reply_will_be() {
+    let dir = tempfile::tempdir().unwrap();
+    let answers = json!({"follow-up": "{\"choices\": [\"Bonjour Alice, avez-vous pu regarder ?\", \"Bonjour Alice, il me faut [date].\", \"Bonjour Alice, un appel ?\"]}"});
+    let (_core, mut c, visit, _) = mail_core(dir.path(), answers);
+    let offered = |c: &mut Client, folder: &str| -> bool {
+        let menu = c.call("ai_list_prompts", json!({"screen": "mail", "folder": folder, "lang": "fr"})).unwrap();
+        menu.as_array().unwrap().iter().any(|p| p["id"] == "follow-up" && p["available"] == true)
+    };
+    assert!(offered(&mut c, "waiting") && offered(&mut c, "sent"));
+    assert!(!offered(&mut c, "inbox") && !offered(&mut c, "quarantine"));
+    let (id, p) = run_mail(&mut c, "follow-up", visit, None);
+    assert_eq!((p["kind"].clone(), p["then"].clone()), (json!("choices"), json!("reply")));
+    let input = sent(dir.path(), id);
+    assert!(input.contains("<user>\nThe user writes from: me@hey.example"), "{input}");
+    assert!(!input.contains("without signing"), "the reply has no signature: {input}");
+    // `choice` counts from 0: the second follow-up.
+    let a = c.call("ai_apply", json!({"run_id": id, "choice": 1})).unwrap();
+    assert_eq!(a["text"], "Bonjour Alice, il me faut [date].");
+}
+
 #[test]
 fn the_appointments_of_a_mail_are_saved_one_by_one_as_calendar_files() {
     let dir = tempfile::tempdir().unwrap();

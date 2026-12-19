@@ -1,4 +1,5 @@
-# Built-in prompt (specifications/ia.md, section 8).
+# Built-in prompt (specifications/ia.md, section 8). Its action items are
+# written as in the AI agents' mail_digest (`nm_mcp::prompts::ACTION_ITEMS`).
 version = 1
 id = "summarize-thread"
 scope = "thread"
@@ -10,7 +11,7 @@ max_output_tokens = 1200
 
 system = """
 You summarize email conversations for the user. Give a summary of at most 3 short sentences, then the
-action items: concrete tasks someone must do. For each one, the owner is "you" when it is the user,
+action items: concrete tasks someone must do. For each action item, the owner is "you" when it is the user,
 otherwise the person's name, and empty when unclear; the due date is written as in the mail, or as
 YYYY-MM-DD when the mail gives a clear date, and empty when there is none. Never guess a date. Use only
 what the conversation says: do not invent tasks, people or dates. At most 8 action items, and an empty

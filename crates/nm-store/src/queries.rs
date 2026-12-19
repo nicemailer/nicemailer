@@ -26,7 +26,7 @@ type ListRow = (i64, String, i64, i64, i64, i64, Option<String>, i64, Option<Str
 /// details of a list row (`thread_summary`). Found through
 /// `idx_message_thread (thread_id, …)`; the sort is of a handful of rows.
 const THREAD_MESSAGES: &str = "SELECT m.from_name, m.from_addr, m.snippet, m.has_attachments, f.role, m.id, m.sender_kind,
-            m.delivered_to, acct.address
+            m.delivered_to, acct.address, m.link_key
        FROM message m JOIN folder f ON f.id = m.folder_id
        JOIN account acct ON acct.id = m.account_id
       WHERE m.thread_id = ?1
@@ -767,6 +767,7 @@ impl Store {
                     kind: r.get::<_, Option<String>>(6)?.as_deref().and_then(SenderKind::parse),
                     delivered_to: r.get(7)?,
                     account_address: r.get(8)?,
+                    link_key: r.get(9)?,
                 })
             })?
             .collect::<std::result::Result<_, _>>()?;
@@ -877,6 +878,17 @@ impl Store {
             _ => None,
         };
 
+        // The mail a click on the row opens: the latest counted one that is
+        // not a draft, since a draft is not what the conversation says; the
+        // latest draft when it holds only drafts.
+        let link = counted
+            .iter()
+            .rev()
+            .find(|m| m.role != Some(FolderRole::Drafts))
+            .or(counted.last())
+            .map(|m| nm_api::deep_link::url(m.id, m.link_key))
+            .unwrap_or_default();
+
         // Rust note: `subject` alone is shorthand for `subject: subject`.
         Ok(ThreadSummary {
             id: thread_id,
@@ -901,6 +913,7 @@ impl Store {
             alias,
             has_draft,
             draft_by_agent,
+            link,
         })
     }
 
@@ -1626,6 +1639,9 @@ struct ListMail {
     delivered_to: Option<String>,
     /// The address of the mail's account, for an archive account.
     account_address: Option<String>,
+    /// `message.link_key`, the key of the mail's link (`link_key.rs`);
+    /// `None` for a mail without `Message-ID` whose body is not downloaded.
+    link_key: Option<i64>,
 }
 
 /// What a list shows of a person: their name, else their address; a
@@ -2457,6 +2473,7 @@ mod correspondent_tests {
             kind: None,
             delivered_to: None,
             account_address: None,
+            link_key: None,
         }
     }
 

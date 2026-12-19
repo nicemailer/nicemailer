@@ -191,6 +191,9 @@ pub fn conversation_row(t: &ThreadSummary, folders: &[FolderView], accounts: &[A
         .opt("account", account)
         .opt("snippet", t.snippet.clone())
         .val("tags", json!(t.tags))
+        // The way back to the app from an agent's answer (`prompts.rs`,
+        // `RULES`); omitted when empty, from a core older than the field.
+        .opt("link", (!t.link.is_empty()).then(|| t.link.clone()))
         .done()
 }
 

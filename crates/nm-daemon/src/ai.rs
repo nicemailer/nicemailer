@@ -1193,12 +1193,40 @@ async fn mail_inputs(
                 let lines = with_reader(core, move |st| sender_history(st, &addr)).await?;
                 nm_ai::message::sender_history(&lines)
             }
+            // A prompt whose choice starts the reply (`then = "reply"`, the
+            // quick replies, the follow-ups): the user as that reply will
+            // be written, its From and whether it starts with a signature,
+            // so that the text is signed as `write-from-notes` signs it.
+            Input::UserIdentity if prompt.then == Some(nm_ai::prompt::Then::Reply) => match reply_identity(core, message.id).await {
+                Some((from, signed)) => nm_ai::message::draft_identity(&from, signed),
+                None => nm_ai::message::identity(&own),
+            },
             Input::UserIdentity => nm_ai::message::identity(&own),
             _ => unreachable!("`available` lets only these inputs through"),
         });
     }
     let target_json = serde_json::json!({ "thread": thread_id, "message": message.id }).to_string();
     Ok((sections.join("\n\n"), Target::Mail { message: message.id, sender: message.from_addr.clone() }, target_json, findings))
+}
+
+/// The From of the reply the client starts with a chosen text (`r` on the
+/// mail `message`, `AppModel.replyWith`), and whether it starts with the
+/// user's signature, from the reply the core proposes without writing it
+/// (`drafts::prepare`, the same rules as the reply written later). `None`
+/// when that mail cannot be answered (an archive account without one that
+/// sends): the prompt then gets the user's addresses alone.
+async fn reply_identity(core: &Arc<Core>, message: i64) -> Option<(String, bool)> {
+    let params = nm_api::CreateDraftParams {
+        kind: nm_api::DraftKind::ReplyAll,
+        reply_to: Some(message),
+        account: None,
+        // Only the signature is looked at: the quotation's line is not.
+        quote_header: String::new(),
+        body: None,
+        body_format: None,
+    };
+    let d = crate::drafts::prepare(core, params, nm_core::Source::App).await.ok()?.draft;
+    Some((label(d.from.name.as_deref(), Some(&d.from.addr)), nm_core::segments::has_signature(&d.body)))
 }
 
 /// The user's addresses: those of `accounts.toml`, and those of the

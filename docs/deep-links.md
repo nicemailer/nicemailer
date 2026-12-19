@@ -31,7 +31,7 @@ Obsidian opens links of other apps through macOS, which needs NiceMailer to be i
 
 ## For AI agents
 
-The MCP server (`docs/mcp.md`) gives each message its `link`, so that an agent can point back at a mail in what it writes. `get_message` also takes a `link` instead of `message_id`: paste a link from a note into the conversation, and the agent reads that mail.
+The MCP server (`docs/mcp.md`) gives each message its `link`, and each row of `list_conversations` the link of its latest mail that is not a draft (`ThreadSummary::link`), so that an agent can point back at a mail in what it writes. `get_message` also takes a `link` instead of `message_id`: paste a link from a note into the conversation, and the agent reads that mail. Where the client does not make the link clickable (Claude Desktop), ask the agent to open the mail: its tool `open_message` opens the link for you.
 
 ## In calendar events
 

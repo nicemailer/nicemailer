@@ -13,7 +13,9 @@
 //! the standard error); the SDK brings a tree of dependencies and macros
 //! for schemas we write by hand anyway, and its API is still moving (3.x
 //! in November 2026, after 0.x versions). Should we need more of MCP
-//! (resources, sampling), the question can be asked again.
+//! (resources, sampling), the question can be asked again. The prompts
+//! (`prompts/list`, `prompts/get`, `prompts.rs`) were added the same way, in
+//! a few lines.
 //!
 //! # Versions
 //!
@@ -31,6 +33,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 
+use crate::prompts;
+use crate::time;
 use crate::tools::{self, Tools};
 
 /// The versions of MCP this server speaks, newest first.
@@ -160,7 +164,9 @@ fn handle(shared: &Arc<Shared>, msg: Value) {
                 &id,
                 json!({
                     "protocolVersion": version,
-                    "capabilities": {"tools": {"listChanged": false}},
+                    // The prompts never change while the server runs:
+                    // they are in the binary.
+                    "capabilities": {"tools": {"listChanged": false}, "prompts": {"listChanged": false}},
                     "serverInfo": {"name": "nicemailer", "title": "NiceMailer", "version": env!("CARGO_PKG_VERSION")},
                     "instructions": tools::instructions(),
                 }),
@@ -173,8 +179,31 @@ fn handle(shared: &Arc<Shared>, msg: Value) {
             shared.reply(&id, json!({"tools": list}));
         }
         "tools/call" => call(shared, id, params),
-        // No resources, prompts or completions: not announced in the
-        // capabilities, so a client should not ask.
+        // The prompts are text written here, without the core: answered at
+        // once, in the reading loop. Six of them: no pagination.
+        "prompts/list" => {
+            let list: Vec<Value> = prompts::PROMPTS.iter().map(prompts::Prompt::to_json).collect();
+            shared.reply(&id, json!({"prompts": list}));
+        }
+        "prompts/get" => {
+            let Some(name) = params.get("name").and_then(Value::as_str) else {
+                shared.error(&id, INVALID_PARAMS, "prompts/get needs the name of a prompt");
+                return;
+            };
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+            let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+            // The user fills the arguments, not the model: a protocol
+            // error, which the client shows them (`mcp.md`, section 17).
+            match prompts::get(name, &arguments, now, time::local_offset(now)) {
+                Ok(v) => shared.reply(&id, v),
+                Err(e) => {
+                    eprintln!("nicemailer-mcp: prompts/get {name}: {e}");
+                    shared.error(&id, INVALID_PARAMS, &e);
+                }
+            }
+        }
+        // No resources nor completions: not announced in the capabilities,
+        // so a client should not ask.
         other => shared.error(&id, METHOD_NOT_FOUND, &format!("method not found: {other}")),
     }
 }

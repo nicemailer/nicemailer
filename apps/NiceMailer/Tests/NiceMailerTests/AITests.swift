@@ -403,7 +403,15 @@ final class AIFakeState: @unchecked Sendable {
          "source": "builtin", "available": true],
         ["id": "contact", "key": "v", "label": "Contact card", "scope": "message", "output": "contact", "variants": [],
          "source": "builtin", "available": true],
+        // Offered by the core in Waiting and Sent only (`folders`); the
+        // fake lists it everywhere, the app only shows what it is given.
+        ["id": "follow-up", "key": "f", "label": "Follow up", "scope": "thread", "output": "choices", "variants": [],
+         "source": "builtin", "available": true],
     ]
+
+    /// The follow-ups the fake proposes: a greeting, a closing and its
+    /// placeholder, as the prompt asks (`follow-up.toml`).
+    static let followUps = ["Bonjour Alice,\n\nAvez-vous pu regarder ?\n\nBien à vous,", "Bonjour Alice,\n\nIl me faudrait une réponse avant [date].\n\nBien à vous,"]
 
     /// The prompts of an attachment.
     static let attachmentPrompts: [[String: Any]] = [
@@ -476,6 +484,7 @@ final class AIFakeState: @unchecked Sendable {
             case "summarize-thread": ["kind": "summary", "summary": "Alice attend jeudi.",
                                       "actions": [["task": "Apporter les clés", "owner": "you", "due": "jeudi"]]]
             case "quick-replies": ["kind": "choices", "items": ["C'est noté !", "On peut décaler ?"], "then": "reply"]
+            case "follow-up": ["kind": "choices", "items": Self.followUps, "then": "reply"]
             case "alternatives": ["kind": "choices", "items": ["viens", "passe"], "then": "replace"]
             case "dates": ["kind": "events", "items": Self.events]
             case "contact": ["kind": "contact", "card": Self.card]
@@ -491,6 +500,8 @@ final class AIFakeState: @unchecked Sendable {
         case "ai_apply" where locked({ _lastPrompt }) == "contact":
             return ["draft": NSNull(), "text": NSNull(),
                     "contact": ["filename": "Alice Martin.vcf", "content": "BEGIN:VCARD\r\nFN:Alice Martin\r\nEND:VCARD\r\n"]] as [String: Any]
+        case "ai_apply" where locked({ _lastPrompt }) == "follow-up":
+            return ["draft": NSNull(), "text": Self.followUps[params["choice"] as? Int ?? 0]] as [String: Any]
         case "ai_apply" where locked({ _lastPrompt }) == "quick-replies":
             let items = ["C'est noté !", "On peut décaler ?"]
             return ["draft": NSNull(), "text": items[params["choice"] as? Int ?? 0]] as [String: Any]
@@ -1254,6 +1265,26 @@ final class AIControllerTests {
         #expect(model.composer?.body.hasPrefix("On peut décaler ?\n\nOn Nov 7") == true, "\(model.composer?.body ?? "")")
         #expect(editor.loads.last?.cursor == "On peut décaler ?".utf16.count)
         #expect(model.composer?.isDirty == true)
+    }
+
+    /// A follow-up (`follow-up`, `a` `f`) is a list of choices that starts
+    /// the reply, as a quick reply: the same path, its own text, the
+    /// placeholder kept for the user to fill in.
+    @Test func aFollowUpStartsTheReplyWithIt() async {
+        press("a")
+        _ = await eventually { self.paletteOpen }
+        choose("f")
+        _ = await eventually { self.model.aiRun?.runId == 7 }
+        event("AiDone", ["run_id": .int(7)])
+        _ = await eventually { if case .proposal? = self.model.aiRun?.phase { true } else { false } }
+        press("2")
+        _ = await eventually { self.model.composer?.body.hasPrefix("Bonjour Alice,") == true }
+        #expect(core.calls("ai_apply").last?["choice"] as? Int == 1)
+        #expect(model.aiRun == nil)
+        #expect(core.calls("prepare_draft").count == 1)
+        let body = model.composer?.body ?? ""
+        #expect(body.hasPrefix(AIFakeState.followUps[1] + "\n\nOn Nov 7"), "\(body)")
+        #expect(body.contains("[date]"))
     }
 
     @Test func aSuggestionShowsAndReturnMovesThere() async throws {

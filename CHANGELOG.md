@@ -16,12 +16,19 @@ How to write it:
 
 ### Added
 
+- **AI:** Follow up (`a` `f`, first in Waiting and Sent) writes three follow-ups to a mail that got no answer, signed as your reply will be; the one you choose starts the reply.
 - **AI:** After sorting the Quarantine, press ⌘A then Return to apply every suggestion at once (the status bar says so), or unmark a few first to leave them out. One `z` puts the whole sorting back.
 - **Reading:** A reply not sent yet is marked Draft in its conversation, with buttons to continue it or discard it, and Return opens it. The list shows an icon before the subject of a conversation with a reply started: the Drafts icon for yours, sparkles for one your AI agent wrote.
+- **AI agents:** NiceMailer gives your AI agent ready-made requests: sort my Inbox, what waits for my reply, follow-ups to send, summary of my mail, draft the replies of Todo, answer a mail that matters. Pick them in Claude Desktop from the "+" menu, or type `/mcp__nicemailer__` in Claude Code. They follow the rules of NiceMailer's own AI (the same folders, `[date]` and `[to complete]` for what is missing), and every conversation they name is numbered and linked: click the link, or say "open 4" where links cannot be clicked, as in Claude Desktop, and NiceMailer shows it. "Built-in AI or an AI agent?" in the documentation says which to use for what.
 - **AI agents:** A reply your AI agent wrote says "Written by an AI agent" next to its buttons, in the conversation, so that you read it before sending it.
+
+### Changed
+
+- **AI:** The example prompts that accept or decline a request write a greeting and a closing signed with your name, unless your signature already signs the reply, and `[date]` or `[to complete]` for what you must fill in. Examples already in your prompts folder stay as they are.
 
 ### Fixed
 
+- **AI agents:** A new mail your AI agent drafts now has your signature, as in the app, and a draft from an address without a signature is signed with your name instead of not at all.
 - **Reading:** A reply written elsewhere (by your AI agent, for instance) now appears at once in the open conversation, instead of only once you open it again.
 
 ## 0.4.4 — 2026-12-16

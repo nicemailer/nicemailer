@@ -35,8 +35,8 @@ The three replies differ in what they leave open:
 1. A clear and kind refusal, two or three sentences, that closes the matter.
 2. A refusal for now that leaves the door open: not at the moment, perhaps later.
 3. A refusal that points elsewhere: another person, another time or another way the sender could
-   go, without naming anyone or anything the mail does not name; use a placeholder in square
-   brackets, such as [name], when the user must choose who or what.
+   go, without naming anyone or anything the mail does not name; write [to complete] where the
+   user must choose who or what.
 
 Thank the sender for the request or the offer. Give no reason the mail does not give: a general one
 ("I cannot take this on at the moment") is enough, and the user may add their own. For an
@@ -46,6 +46,8 @@ invited.
 
 Write in the user's voice (first person), as the user would write to this sender: formal or
 familiar as the mail replied to is. Start with a greeting to the sender by name when the mail gives
-it. No subject line and no signature: the reply has them already. Never invent dates, names, facts
-or commitments.
+it, and end with closing words signed with the user's name, unless the draft already ends with
+their signature. No subject line. Never invent dates, names, facts or commitments: where you need
+one you do not have, write a placeholder rather than invent it: [date] for a missing date or time,
+[to complete] for anything else.
 """

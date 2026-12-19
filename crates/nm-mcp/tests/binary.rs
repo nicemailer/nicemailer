@@ -1,7 +1,8 @@
 //! The binary `nicemailer-mcp` as an MCP client starts it (`mcp.md`,
 //! section 12): nothing but the protocol on its standard output, whatever
-//! it is sent, its log on the standard error; and its commands for Claude
-//! Desktop's configuration, as the app runs them.
+//! it is sent, its log on the standard error; its prompts, without a core;
+//! and its commands for Claude Desktop's configuration, as the app runs
+//! them.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -30,6 +31,10 @@ fn nothing_but_the_protocol_is_written_on_the_standard_output() {
         "this is not JSON".to_string(),
         "[1, 2]".to_string(),
         json!({"jsonrpc": "2.0", "id": "s", "method": "prompts/list"}).to_string(),
+        // A prompt needs no core: its text comes back at once.
+        json!({"jsonrpc": "2.0", "id": 5, "method": "prompts/get", "params": {"name": "follow_ups", "arguments": {"older_than_days": "7"}}}).to_string(),
+        json!({"jsonrpc": "2.0", "id": 6, "method": "prompts/get", "params": {"name": "reply_to_mail", "arguments": {}}}).to_string(),
+        json!({"jsonrpc": "2.0", "id": "r", "method": "resources/list"}).to_string(),
         json!({"jsonrpc": "2.0", "id": 4, "method": "ping"}).to_string(),
     ];
     let mut stdin = child.stdin.take().unwrap();
@@ -64,16 +69,26 @@ fn nothing_but_the_protocol_is_written_on_the_standard_output() {
     }
     let by_id = |id: Value| lines.iter().find(|l| l["id"] == id).unwrap_or_else(|| panic!("no answer to {id}: {stdout}"));
     assert_eq!(by_id(json!(1))["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(by_id(json!(2))["result"]["tools"].as_array().unwrap().len(), 24);
+    assert_eq!(by_id(json!(2))["result"]["tools"].as_array().unwrap().len(), 25);
     assert_eq!(by_id(json!(3))["result"]["isError"], true);
-    assert_eq!(by_id(json!("s"))["error"]["code"], -32601);
+    assert_eq!(by_id(json!(1))["result"]["capabilities"]["prompts"], json!({"listChanged": false}));
+    let prompts = by_id(json!("s"))["result"]["prompts"].as_array().unwrap();
+    assert_eq!(prompts.len(), 6);
+    assert!(prompts.iter().any(|p| p["name"] == "awaiting_my_reply" && p["title"] == "What waits for my reply"), "{prompts:?}");
+    let follow_ups = &by_id(json!(5))["result"]["messages"][0];
+    assert_eq!(follow_ups["role"], "user");
+    assert!(follow_ups["content"]["text"].as_str().unwrap().contains("folder waiting"), "{follow_ups}");
+    assert_eq!(by_id(json!(6))["error"]["code"], -32602);
+    assert!(by_id(json!(6))["error"]["message"].as_str().unwrap().contains("the argument mail is required"));
+    assert_eq!(by_id(json!("r"))["error"]["code"], -32601);
     assert_eq!(by_id(json!(4))["result"], json!({}));
     // The two bad lines: answered with id null.
     assert_eq!(lines.iter().filter(|l| l["id"].is_null()).count(), 2, "{stdout}");
-    assert_eq!(lines.len(), 7);
+    assert_eq!(lines.len(), 10);
     // The log is on the standard error.
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.contains("initialize by t 1"), "{stderr}");
+    assert!(stderr.contains("prompts/get reply_to_mail: "), "{stderr}");
 }
 
 #[test]

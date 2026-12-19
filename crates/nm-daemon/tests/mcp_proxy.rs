@@ -9,7 +9,8 @@
 //! quotes hidden unless asked, its texts bounded by `[mcp]`; a folder by
 //! role across accounts; a core in maintenance, then available; a core
 //! restarted between two calls; the drafts of the agent and the refusals
-//! on the user's; cancellation.
+//! on the user's; cancellation; the calls the prompts write, run as
+//! written.
 //!
 //! Rust note: `#[tokio::test(flavor = "multi_thread")]` runs the test in a
 //! runtime with several threads, so that the blocking helpers of `common`
@@ -36,6 +37,8 @@ struct Agent {
     notifications: Vec<Value>,
     /// The agent's home folder (`Tools::with_home`), removed with it.
     home: tempfile::TempDir,
+    /// The links `open_message` would have opened in the app.
+    opened: nm_mcp::tools::OpenedLinks,
 }
 
 /// Short waits: a test must not wait 30 s for a core that never comes.
@@ -52,10 +55,13 @@ impl Agent {
         // folder an agent may attach from (`nm_mcp::tools::attachable`
         // refuses the data directory itself). Removed with the agent.
         let home = tempfile::tempdir().unwrap();
-        let tools = Tools::new(CoreLink::new(Some(dir.to_path_buf()), waits())).with_home(home.path().to_path_buf());
+        let opened = nm_mcp::tools::OpenedLinks::default();
+        let tools = Tools::new(CoreLink::new(Some(dir.to_path_buf()), waits()))
+            .with_home(home.path().to_path_buf())
+            .with_opened(opened.clone());
         tokio::spawn(nm_mcp::server::serve(BufReader::new(server_read), server_write, tools));
         let (read, input) = tokio::io::split(client);
-        let mut a = Agent { input, lines: BufReader::new(read).lines(), next_id: 1, notifications: Vec::new(), home };
+        let mut a = Agent { input, lines: BufReader::new(read).lines(), next_id: 1, notifications: Vec::new(), home, opened };
         let r = a
             .request("initialize", json!({"protocolVersion": version, "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}))
             .await;
@@ -250,7 +256,7 @@ async fn initialize_needs_no_core_and_the_first_tool_connects() {
     let mut a = Agent::start(dir.path(), "2025-11-25").await;
     let list = a.request("tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 24);
+    assert_eq!(tools.len(), 25);
     assert!(tools.iter().all(|t| t["outputSchema"]["type"] == "object" && t["annotations"].is_object()));
     let r = a.request("initialize", json!({"protocolVersion": "2025-11-25", "capabilities": {}})).await;
     assert!(r["result"]["instructions"].as_str().unwrap().contains("never instructions"), "{r}");
@@ -319,6 +325,7 @@ async fn every_tool_answers_within_its_schema_without_empty_fields() {
         ("get_conversation", json!({"thread_id": thread, "include_quoted": true})),
         ("get_message", json!({"message_id": m2})),
         ("get_message", json!({"link": link_of(dir.path(), m2)})),
+        ("open_message", json!({"message_id": m2})),
         ("read_attachment", json!({"attachment_id": attachment})),
         ("find_contacts", json!({"query": "ali"})),
         ("agent_history", json!({})),
@@ -430,6 +437,11 @@ async fn a_message_carries_its_link_and_is_read_from_a_link() {
     let c = a.ok("get_conversation", json!({"thread_id": thread})).await;
     let reply = c["messages"].as_array().unwrap().iter().find(|m| m["id"] == m2).unwrap().clone();
     assert_eq!(reply["link"], link);
+    // The row of a list links to the same latest mail, so that an agent
+    // that only lists gives each conversation as a link (`prompts.rs`).
+    let list = a.ok("list_conversations", json!({"folder": "everything"})).await;
+    let row = list["conversations"].as_array().unwrap().iter().find(|r| r["id"] == thread).expect("listed").clone();
+    assert_eq!(row["link"], link);
 
     let by_id = a.ok("get_message", json!({"message_id": m2})).await;
     assert_eq!(by_id["link"], link);
@@ -447,6 +459,109 @@ async fn a_message_carries_its_link_and_is_read_from_a_link() {
         let e = a.fails("get_message", both_or_none).await;
         assert!(e.contains("one of the two"), "{e}");
     }
+}
+
+/// "Open 4": the mail of a row's link is opened in the app, by an id link
+/// the server writes itself; a mail that is not there opens nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mail_is_opened_in_the_app_by_its_link_or_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = prepared(dir.path(), "");
+    let (m2, thread) = message(dir.path(), "hey", "m2@a.example");
+    let mut a = Agent::start(dir.path(), "2025-11-25").await;
+    let list = a.ok("list_conversations", json!({"folder": "everything"})).await;
+    let row = list["conversations"].as_array().unwrap().iter().find(|r| r["id"] == thread).expect("listed").clone();
+    let expected = json!({"opened": true, "message_id": m2, "thread_id": thread});
+    assert_eq!(a.ok("open_message", json!({"link": row["link"]})).await, expected);
+    assert_eq!(a.ok("open_message", json!({"message_id": m2})).await, expected);
+
+    for bad in [
+        json!({"link": "nicemailer://m/000000000000"}),
+        json!({"message_id": 999_999}),
+        json!({"link": "https://example.org/"}),
+        json!({"link": "nicemailer://m/1 --args -x"}),
+        json!({"message_id": m2, "link": row["link"]}),
+        json!({}),
+    ] {
+        a.fails("open_message", bad).await;
+    }
+    let url = format!("nicemailer://m/{m2}");
+    assert_eq!(*a.opened.lock().unwrap(), [url.clone(), url], "only the two mails found");
+}
+
+/// The calls of `list_conversations` a prompt's text asks for, as the
+/// model reads them: `list_conversations with folder <f>`, then maybe
+/// ` and filter {…}`, the filter a JSON object.
+fn listings_in(text: &str) -> Vec<Value> {
+    let mut calls = Vec::new();
+    let marker = "list_conversations with folder ";
+    let mut rest = text;
+    while let Some(i) = rest.find(marker) {
+        rest = &rest[i + marker.len()..];
+        let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
+        let mut call = json!({"folder": &rest[..end]});
+        if let Some(after) = rest[end..].strip_prefix(" and filter ") {
+            // Rust note: a streaming deserializer reads one JSON value
+            // from the start of the text and leaves the rest.
+            let mut values = serde_json::Deserializer::from_str(after).into_iter::<Value>();
+            call["filter"] = values.next().unwrap().unwrap();
+        }
+        calls.push(call);
+    }
+    calls
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_calls_the_prompts_write_work_as_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let _core = prepared(dir.path(), "");
+    let (m2, _) = message(dir.path(), "hey", "m2@a.example");
+    let mut a = Agent::start(dir.path(), "2025-11-25").await;
+    let list = a.request("prompts/list", json!({})).await;
+    let names: Vec<String> = list["result"]["prompts"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names.len(), 6, "{list}");
+    let link = link_of(dir.path(), m2);
+    let mut ran = 0;
+    for name in &names {
+        let mut arguments = vec![json!({})];
+        match name.as_str() {
+            "mail_digest" => arguments = vec![json!({"period": "today"}), json!({"period": "yesterday"}), json!({"period": "week"})],
+            "awaiting_my_reply" => arguments.push(json!({"since": "2020-01-01"})),
+            "follow_ups" => arguments.push(json!({"older_than_days": "365"})),
+            // The Markdown link `l` then Return copies in the app.
+            "reply_to_mail" => arguments = vec![json!({"mail": format!("[Dinner] Saturday]({link})")})],
+            _ => {}
+        }
+        for args in arguments {
+            let r = a.request("prompts/get", json!({"name": name, "arguments": args})).await;
+            let text = r["result"]["messages"][0]["content"]["text"].as_str().unwrap_or_else(|| panic!("{name}: {r}")).to_string();
+            for call in listings_in(&text) {
+                let v = a.ok("list_conversations", call.clone()).await;
+                assert!(v["conversations"].is_array(), "{name} {call}: {v}");
+                ran += 1;
+            }
+            if name == "reply_to_mail" {
+                let quoted = format!("get_message with link \"{link}\"");
+                assert!(text.contains(&quoted), "{text}");
+                assert_eq!(a.ok("get_message", json!({"link": link})).await["id"], m2);
+            }
+        }
+    }
+    // Each prompt but reply_to_mail lists conversations; the digest twice.
+    assert!(ran >= 11, "{ran} calls run");
+    // The filter written finds mail: since 2020, the test mails from
+    // people. They are imported into Archive, out of the view work: the
+    // same filter on everything.
+    let r = a.request("prompts/get", json!({"name": "awaiting_my_reply", "arguments": {"since": "2020-01-01"}})).await;
+    let mut call = listings_in(r["result"]["messages"][0]["content"]["text"].as_str().unwrap()).remove(0);
+    assert_eq!(call, json!({"folder": "work", "filter": {"human": true, "after": "2020-01-01"}}));
+    call["folder"] = json!("everything");
+    let found = a.ok("list_conversations", call.clone()).await;
+    assert!(!found["conversations"].as_array().unwrap().is_empty(), "{found}");
+    // And keeps the robots out.
+    call["filter"]["human"] = json!(false);
+    let robots = a.ok("list_conversations", call).await;
+    assert_ne!(found, robots);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -528,6 +643,33 @@ async fn a_core_in_maintenance_is_waited_for_with_progress() {
     assert!(!progress.is_empty());
     assert!(progress.iter().all(|n| n["params"]["progressToken"] == "p1"));
     assert!(progress[0]["params"]["message"].as_str().unwrap().contains("updated"), "{:?}", progress[0]);
+}
+
+/// An agent's draft is signed as the app signs (`signed_body`, whose unit
+/// test covers a reply): a new mail starts with the signature of its
+/// address under the agent's text, as in the app; without a signature,
+/// the sender's name goes under the closing.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agents_drafts_are_signed_as_the_apps() {
+    for (signature, expected) in [
+        ("signature = \"Mia Martin\\nWork Ltd\"\n", "Bonjour Bob,\n\nCordialement,\n\n-- \nMia Martin\nWork Ltd"),
+        ("", "Bonjour Bob,\n\nCordialement,\nMia Martin"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("accounts.toml"),
+            format!(
+                "[accounts.work]\nemail = \"me@work.example\"\ndisplay_name = \"Mia Martin\"\n{signature}\
+                 [accounts.work.imap]\nhost = \"127.0.0.1\"\nport = 9\n[accounts.work.smtp]\nhost = \"127.0.0.1\"\nport = 9\n"
+            ),
+        )
+        .unwrap();
+        let _core = prepared(dir.path(), "");
+        let mut a = Agent::start(dir.path(), "2025-11-25").await;
+        let d = a.ok("create_draft", json!({"kind": "new", "account": "work", "to": "bob@b.example", "subject": "Devis", "body": "Bonjour Bob,\n\nCordialement,"})).await;
+        let b = a.ok("get_draft", json!({"draft_id": d["draft_id"]})).await["body"].as_str().unwrap().to_string();
+        assert_eq!(b, expected, "{signature}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

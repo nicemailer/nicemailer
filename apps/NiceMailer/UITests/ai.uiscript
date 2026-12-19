@@ -14,7 +14,8 @@
 # starts the reply; `a` on the list alone offers the prompts of the row
 # under the cursor, and filing with several marked; in
 # Quarantine, `a` `s` sorts the folder, the rows show their target, Return
-# moves one there, ⌘A then Return applies them all and z undoes it.
+# moves one there, ⌘A then Return applies them all and z undoes it; in
+# Waiting, Follow up comes first and starts the reply.
 expect folder = Inbox
 # The fake mail's first conversation is a newer exchange; `j` goes down
 # to "La facture de mars", a single mail from Victor.
@@ -173,6 +174,8 @@ expect ai_placement = palette
 expect picker_first = Summarize
 expect picker_rows ~ Summarize | Quick replies
 expect picker_rows ~ Security check
+# Follow up is for a mail that waits for an answer: not in the Inbox.
+expect picker_rows !~ Follow up
 # A mail read: one translation, into the language of the app, no list
 # of languages.
 expect picker_rows ~ Translate this mail into my language
@@ -385,12 +388,32 @@ expect picker_rows ~ Decline
 type a
 key ret
 expect ai_state = proposal
-expect ai_result ~ 2. Gladly — I suggest [day and time].
+expect ai_result ~ 2. Gladly — I suggest [date].
 key 2
 expect ai_state = none
-expect compose_text ~ Gladly — I suggest [day and time].
+expect compose_text ~ Gladly — I suggest [date].
 expect compose_text ~ wrote:
 key cmd-z
 expect compose_text !~ Gladly
+key cmd-esc
+expect composing = false
+# Waiting: Follow up first in the menu of a mail, what the folder is for;
+# Return runs it, the follow-up chosen starts the reply with its
+# placeholder, above the quotation, as a quick reply does.
+key ;
+key w
+expect folder = Waiting
+key a
+expect ai_placement = palette
+expect picker_first = Follow up
+key ret
+expect ai_state = proposal
+expect ai_result ~ 2. Hello, I would need an answer before [date].
+snap ai-follow-up
+key 2
+expect ai_state = none
+expect composing = true
+expect compose_text ~ Hello, I would need an answer before [date]. Best regards,
+expect compose_text ~ wrote:
 key cmd-esc
 expect composing = false

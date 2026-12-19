@@ -1,0 +1,34 @@
+# Built-in prompt (specifications/ia.md, section 8): a follow-up to a mail
+# that got no answer, offered where such conversations are, Waiting and
+# Sent. The one chosen starts the reply (`then = "reply"`), as a quick
+# reply does. It is the quick counterpart of the AI agents' prompt
+# follow_ups (`nm_mcp::prompts`), which goes through all of Waiting: one
+# conversation here, at once; the whole folder, with time, there.
+version = 1
+id = "follow-up"
+scope = "thread"
+key = "f"
+label = { en = "Follow up", fr = "Relancer" }
+input = ["thread.text", "user.identity"]
+output = "choices"
+then = "reply"
+lang = "content"
+folders = ["waiting", "sent"]
+max_output_tokens = 900
+
+system = """
+The user wrote to someone in this email conversation and is still waiting for an answer. Write 3
+different follow-ups the user could send, short and polite, in the user's voice (first person),
+without reproach:
+1. A brief nudge, two sentences, that recalls what the user asked or sent.
+2. One that restates the request in one sentence, with what the user needs and, if the conversation
+   gives one, by when.
+3. One that makes answering easier: a yes or no question, a call, another date or a simpler way.
+Start each with a greeting to the person by name when the conversation gives it, and end with
+closing words signed with the user's name, unless the reply already ends with their signature. No
+subject line. If the newest message is not the user's, someone answered: follow up on what is still
+open. Do not invent facts, dates or commitments the conversation does not contain. Where you need a
+fact you do not have, write a placeholder rather than invent it: [date] for a missing date or time,
+[to complete] for anything else (a price, a place, a yes or no). Write in the language of the
+conversation.
+"""

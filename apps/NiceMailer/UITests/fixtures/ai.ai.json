@@ -11,5 +11,6 @@
   "triage-quarantine": "@each-thread newsletter",
   "suggest-folder": "@each-thread archive",
   "alternatives": "{\"choices\": [\"vendredi\", \"demain\", \"jeudi matin\"]}",
-  "accept-request": "{\"choices\": [\"Yes, with pleasure.\", \"Gladly — I suggest [day and time].\", \"Count me in for Thursday.\"]}"
+  "accept-request": "{\"choices\": [\"Yes, with pleasure.\", \"Gladly — I suggest [date].\", \"Count me in for Thursday.\"]}",
+  "follow-up": "{\"choices\": [\"Hello, did you have a look? Best regards,\", \"Hello, I would need an answer before [date]. Best regards,\", \"Hello, shall we talk about it on the phone? Best regards,\"]}"
 }

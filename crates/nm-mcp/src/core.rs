@@ -272,10 +272,6 @@ fn lasting(e: &RpcError) -> Option<String> {
     (!m.is_transient()).then(|| format!("NiceMailer cannot open its mailbox: {}. Ask the user to open NiceMailer", e.message))
 }
 
-/// `launchctl kickstart gui/<uid>/eu.nicemailer.core`: starts the core of
-/// the launch agent that NiceMailer.app registered. A failure (no agent:
-/// the app never opened, or turned off in System Settings) shows as the
-/// socket staying closed.
 /// Opens NiceMailer in the background (`open -g`: no window brought to the
 /// front, nothing if it runs already), so that the user sees an agent's
 /// request to send (`mcp.md`, section 6, step 2). `--background` keeps the
@@ -293,6 +289,28 @@ pub async fn open_app() {
     eprintln!("nicemailer-mcp: open -g -b eu.nicemailer.NiceMailer: {status:?}");
 }
 
+/// Shows a mail in NiceMailer, through its deep link (`docs/deep-links.md`),
+/// and brings the app to the front: unlike [`open_app`], the user asked to
+/// see it. `-b` names the app, so that no other program that declared the
+/// `nicemailer` scheme gets the link. Returns whether macOS took it.
+pub async fn open_link(url: &str) -> bool {
+    // Rust note: each argument goes to the program as it is, no shell
+    // reads it: nothing in `url` can be taken for a command.
+    let status = tokio::process::Command::new("/usr/bin/open")
+        .args(["-b", "eu.nicemailer.NiceMailer", url])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await;
+    eprintln!("nicemailer-mcp: open -b eu.nicemailer.NiceMailer <link>: {status:?}");
+    status.is_ok_and(|s| s.success())
+}
+
+/// `launchctl kickstart gui/<uid>/eu.nicemailer.core`: starts the core of
+/// the launch agent that NiceMailer.app registered. A failure (no agent:
+/// the app never opened, or turned off in System Settings) shows as the
+/// socket staying closed.
 async fn kickstart() {
     let target = format!("gui/{}/eu.nicemailer.core", unsafe { libc::getuid() });
     let status = tokio::process::Command::new("/bin/launchctl")

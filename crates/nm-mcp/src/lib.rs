@@ -9,6 +9,7 @@
 //!
 //! - `server`: MCP on the standard input and output;
 //! - `tools`: the tools, their schemas, the calls they make;
+//! - `prompts`: ways of working with the tools, for the user to pick;
 //! - `reduce`: the answers reduced from the views of the contract;
 //! - `core`: the connection to the core (lazy, started on demand,
 //!   maintenance);
@@ -20,6 +21,7 @@
 
 pub mod core;
 pub mod install;
+pub mod prompts;
 pub mod reduce;
 pub mod server;
 pub mod time;

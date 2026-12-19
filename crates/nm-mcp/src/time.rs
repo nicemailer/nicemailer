@@ -124,6 +124,18 @@ fn days_in_month(y: i64, m: i64) -> i64 {
     }
 }
 
+/// The local date (`2026-11-16`) `days` days before the day of the Unix
+/// time `t`, at the offset `offset` (seconds east of UTC): 0 is the day of
+/// `t`. Counted on the calendar, not by removing `days × 86,400` seconds
+/// from `t`, so that a change of summer time in between cannot move the
+/// answer by a day. A pure function, for the tests; the prompts give the
+/// offset of the Mac (`prompts.rs`).
+pub fn date_days_before(t: i64, days: i64, offset: i32) -> String {
+    let day = (t + i64::from(offset)).div_euclid(86_400) - days;
+    let (y, m, d) = civil_from_days(day);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 /// Days since 1970-01-01 of a date of the proleptic Gregorian calendar.
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
@@ -151,6 +163,26 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_date_some_days_before_is_counted_on_the_local_calendar() {
+        // 2026-11-16 08:42:00 UTC.
+        let t = 1_794_818_520;
+        assert_eq!(date_days_before(t, 0, 3600), "2026-11-16");
+        assert_eq!(date_days_before(t, 1, 3600), "2026-11-15");
+        assert_eq!(date_days_before(t, 16, 3600), "2026-10-31");
+        // Across a year, and a leap day.
+        assert_eq!(date_days_before(t, 320, 3600), "2025-12-31");
+        assert_eq!(date_days_before(1_709_208_000, 0, 0), "2024-02-29");
+        assert_eq!(date_days_before(1_709_208_000, -1, 0), "2024-03-01");
+        // 08:42 UTC is still the 15th, at 23:42, nine hours west of UTC,
+        // and the 16th, at 22:42, fourteen hours east.
+        assert_eq!(date_days_before(t, 0, -9 * 3600), "2026-11-15");
+        assert_eq!(date_days_before(t, 0, 14 * 3600), "2026-11-16");
+        // Just before and after local midnight.
+        assert_eq!(date_days_before(1_794_783_599, 0, 3600), "2026-11-15");
+        assert_eq!(date_days_before(1_794_783_600, 0, 3600), "2026-11-16");
+    }
 
     #[test]
     fn dates_are_written_with_their_offset() {

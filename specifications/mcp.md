@@ -25,7 +25,7 @@ Décidé en novembre 2026 :
 - **Portée.** Une skill ne sert qu'aux agents qui ont un terminal. MCP fonctionne aussi dans Claude Desktop et les autres clients sans shell, qui sont la cible d'un client mail grand public.
 - **Surface.** Le CLI est un outil d'administration (import, synchronisation, stockage brut) ; il n'a ni liste de conversations, ni lecture, ni envoi.
 
-Une skill reste utile **en complément** : décrire des façons de travailler (« trier ma boîte », « ce qui attend ma réponse ») avec les outils MCP. Elle n'ouvre pas de second accès.
+Une skill reste utile **en complément** : décrire des façons de travailler (« trier ma boîte », « ce qui attend ma réponse ») avec les outils MCP. Elle n'ouvre pas de second accès. Ces façons de travailler sont d'abord livrées par le serveur lui-même, comme prompts MCP (section 17) : sans installation, et à jour avec les outils qu'elles citent.
 
 **Limite assumée** (rappel d'`architecture.md`, section 9) : un agent qui a aussi un terminal peut lancer `nicemailer`, ou lire la base, et contourner ces protections. Elles protègent le canal MCP, pas l'utilisateur contre un agent à qui il a confié son terminal.
 
@@ -122,6 +122,7 @@ Les noms sont en anglais, comme le CLI. Chaque outil porte les annotations MCP q
 | `search_messages` | `query`, `limit?` | `search` | Messages trouvés, avec l'extrait qui correspond |
 | `get_conversation` | `thread_id`, `include_quoted?` | `get_thread` | Les messages de la conversation, texte réduit (section 7) |
 | `get_message` | `message_id` ou `link`, `offset?` | `locate_message`, `message_text`, `get_thread` | Un message entier : en-têtes, texte complet, pièces jointes |
+| `open_message` | `message_id` ou `link` | `locate_message` | Montre le mail dans NiceMailer, amené au premier plan ; ne renvoie rien du mail |
 | `read_attachment` | `attachment_id`, `offset?` | `attachment_text` (nouveau), `get_attachment` | Texte extrait de la pièce jointe, et son chemin local |
 | `find_contacts` | `query` | `suggest_recipients` | Adresses connues qui correspondent |
 | `agent_history` | `since?`, `cursor?` | `list_history` (source `mcp`, filtre à ajouter) | Ce que l'agent a fait : action, conversation, date |
@@ -133,6 +134,7 @@ Précisions :
 - **`search_messages`** et le critère `contains` se recouvrent. Les deux sont gardés : `search_messages` cherche dans toute la boîte et renvoie l'extrait qui correspond ; `list_conversations` filtre un dossier et renvoie des conversations.
 - **Conversations d'un groupe** : `list_conversations` accepte le critère `group` (nom ou identifiant, traduit en `group_id` de `ThreadFilter`), avec le dossier virtuel `everything` (« qu'ont écrit les membres de Famille cette semaine ? »).
 - **`get_message`** sert quand `get_conversation` a tronqué un texte ou caché une citation, et pour les en-têtes complets. Il accepte aussi, à la place de `message_id`, un **lien vers un mail** (`link`, `nicemailer://m/<clé>`, ou l'ancien `nicemailer://m/<id>`) que l'utilisateur colle dans la conversation depuis une note : l'agent lit ce mail sans le chercher. Un lien mal formé, ou les deux arguments à la fois, ou aucun, est refusé avec la raison.
+- **`open_message`** sert quand l'utilisateur demande à voir un mail (« ouvre le 4 »), dans un client qui ne rend pas les liens cliquables (section 17, « Listes numérotées »). Le proxy retrouve le mail par le noyau, puis ouvre avec `open` un lien qu'il écrit lui-même, jamais le texte de l'agent. L'effet est celui d'un clic sur le lien, marquage comme lu compris : l'outil n'est donc pas annoncé en lecture seule. Le noyau n'ouvre toujours rien lui-même (`architecture.md`, principe 8). Refusé si le serveur lit une autre base que celle de l'app.
 - **`read_attachment`** lit les formats que le noyau sait lire pour l'assistance IA (`ia.md`, section 5, `attachment.text` : texte, HTML, PDF, DOCX, mail joint). Pour un autre format, ou un PDF scanné sans texte, la réponse le dit et donne seulement le chemin (`architecture.md`, section 5, « Pièces jointes : transfert par chemin »), utilisable par un agent qui a accès aux fichiers. Les images ne sont pas renvoyées en v1 (question ouverte).
 
 ### Brouillons (phase 2)
@@ -235,6 +237,8 @@ Le journal `audit_log` inscrit la demande (`send_request`, source `mcp`), la dé
 | `alias` | Quand le mail a été envoyé depuis un alias de l'utilisateur ou reçu sur l'un d'eux (`ui.md`, « Alias ») : l'adresse dont l'agent tient compte pour rédiger la réponse |
 | `link` | Toujours : le lien vers le mail, `nicemailer://m/<clé>` (`modele de donnees.md`, `link_key`), que l'agent peut reprendre dans une note ou une réponse |
 | `in_reply_to`, `in_reply_to_missing` | `parent_id` (absent pour le premier mail), et `parent_missing` quand le mail auquel il répond n'est pas dans NiceMailer (`ui.md`, « Réponses privées à une liste ») |
+
+Chaque ligne de `list_conversations` porte aussi `link` : le lien vers le dernier mail compté par la ligne, un brouillon écarté (`ThreadSummary::link`). L'agent qui ne fait que lister (le tri d'une Inbox) donne ainsi chaque conversation en lien cliquable, sans la lire (section 17).
 
 Dans `related`, une conversation du même compte porte `kind` : `list` (la conversation de la liste dont une réponse privée a été sortie) ou `private` (une réponse privée sortie de cette liste), et `with` (la liste, ou la personne).
 
@@ -363,6 +367,7 @@ App :
 - **Arguments hors schéma : erreur d'outil**, pas erreur de protocole (écart à la section 7, « Erreurs ») : un modèle corrige un appel dont l'erreur lui parvient, ce que recommande MCP depuis 2025-11-25. Un outil inconnu reste une erreur de protocole.
 - **Outil `get_draft` ajouté** (lecture d'un brouillon par `open_draft`) : `update_draft` remplace le corps entier, et l'agent doit pouvoir relire un brouillon après un `REVISION_CONFLICT`, comme la section 5 le demande.
 - **Ligne de citation** (question ouverte de la section 13) : un paramètre `quote_header` de `create_draft`, que l'agent écrit dans la langue de sa réponse ; sans lui, le proxy écrit une ligne en anglais à partir de la date et de l'expéditeur du mail. Rien n'est ajouté au noyau.
+- **Formules et signature** (décembre 2026) : l'agent écrit un mail complet, formule d'appel et formule de politesse comprises, mais pas le nom de l'utilisateur. Le proxy place son texte au-dessus de ce que le noyau a préparé : la signature de l'adresse d'envoi (`-- `), puis la citation. Un nouveau mail commence donc lui aussi par sa signature, comme dans l'app (avant, le corps donné au noyau l'en privait). Sans signature, le proxy ajoute le nom de l'expéditeur (celui du From, sinon celui du compte) sous la formule de politesse, sauf si le texte finit déjà par ce nom. Raison : le modèle ne sait pas si l'adresse a une signature avant que le brouillon existe, et un mail signé deux fois est ce que `write-from-notes` évite dans l'app (`ia.md`). `include_quote: false` garde la signature et retire la citation.
 - **Installation par le helper.** L'écriture de la configuration de Claude Desktop est faite par `nicemailer-mcp claude-desktop install|status|remove` (`nm-mcp/src/install.rs`), que l'app lance : les règles du fichier sont en Rust, testées une fois. Les clés du fichier sont réécrites triées (sans conséquence pour Claude Desktop).
 - **Un menu, puis les réglages.** Les trois gestes de la section 3 sont d'abord allés dans le menu de l'app, « Agents IA », faute de fenêtre de réglages. La section « Agents IA » des réglages existe depuis décembre 2026 (section 9) ; le menu reste, comme raccourci.
 - **Section « Agents IA » des réglages** (décembre 2026) : l'état de l'entrée de Claude Desktop, lu par le binaire d'aide (`claude-desktop status --json`) : non connecté, connecté, connecté à une autre copie de NiceMailer (à réparer : « Connecter à nouveau »), fichier illisible ; « Déconnecter » retire l'entrée ; les deux copies ; l'interrupteur « Autoriser les agents à ranger les mails », réglage protégé `mcp.allow_filing` (`configuration.md`, section 7), lu par le noyau à chaque commande de rangement de l'agent depuis la phase 4 ; « Voir ce qu'ont fait les agents », qui ouvre l'historique filtré sur l'agent. L'onglet dit lui-même le résultat d'un geste : la barre d'état de la fenêtre principale n'y est pas visible.
@@ -437,3 +442,52 @@ Décisions prises en codant la phase 3 :
 - **Lancement de l'app** : le proxy lance `open -g -b eu.nicemailer.NiceMailer --args --background`, et l'app ne s'active pas elle-même quand elle reçoit `--background` : sinon son lancement prendrait le clavier à l'utilisateur. Il ne l'ouvre que pour la boîte choisie dans l'app, jamais pour un dossier donné en ligne de commande (les tests).
 - **Fenêtre** : un `NSPanel` qui ne devient fenêtre clé que si une vue le demande (`becomesKeyOnlyIfNeeded`, aucune n'en a), ordonné devant sans être rendu clé. L'app relit les demandes après un trou dans les événements, pas seulement à `SendConfirmationRequested`.
 - **Purge** : `audit_log` n'a pas encore de purge ; les lignes de `send_request` restent donc aussi (`docs/todo.md`).
+
+## 17. Méthodes de travail : les prompts MCP (décembre 2026)
+
+### Objet
+
+Les outils sont des primitives : lister, lire, chercher, préparer un brouillon. Une demande courante (« qu'est-ce qui attend ma réponse ? ») oblige l'agent à deviner quels outils enchaîner, avec quels filtres, et où s'arrêter. Le serveur propose donc des **prompts MCP** : des méthodes de travail que l'utilisateur choisit dans son client (le menu « + » de Claude Desktop, une commande `/mcp__nicemailer__…` dans Claude Code), et que le client envoie au modèle comme un message de l'utilisateur.
+
+### Pourquoi des prompts plutôt qu'une skill
+
+- **Aucune installation.** Ils arrivent avec le serveur, dans tout client qui gère les prompts. Une skill s'installe à part, client par client.
+- **Jamais en retard sur les outils.** Ils sont dans le binaire : un outil renommé ou un filtre retiré casse un test (ci-dessous), pas une méthode distribuée ailleurs.
+- **Pas de second accès.** Ils ne citent que les outils MCP, jamais le CLI `nicemailer` : une méthode qui le citerait inviterait un agent qui a un terminal à contourner les droits de la source `mcp` (section 2).
+- **Aucun droit.** Un prompt n'est que du texte envoyé au modèle ; les droits restent ceux du noyau (section 4). Un prompt qui propose de ranger dit de s'arrêter au plan quand le rangement n'est pas autorisé.
+
+Une skill reste possible plus tard, pour des méthodes trop longues pour un prompt.
+
+### Les prompts
+
+| Nom | Titre | Arguments | Méthode |
+| --- | --- | --- | --- |
+| `inbox_triage` | Trier ma boîte de réception | `account?` | Lit l'Inbox, propose pour chaque conversation un dossier (Inbox, Todo, Waiting, Archive, Newsletter, Paperwork, Junk, Banned, Deleted, définis comme dans `suggest-folder`) avec sa raison, montre le plan, ne range qu'après l'accord de l'utilisateur et seulement si le rangement est autorisé, puis dit comment annuler. |
+| `awaiting_my_reply` | Ce qui attend ma réponse | `since?` (date ; 14 jours par défaut) | Conversations de `work` écrites par des personnes depuis la date, dont le dernier mail n'est pas de l'utilisateur ; lit celles qui semblent demander quelque chose ; les classe par urgence ; propose des brouillons. |
+| `follow_ups` | Relances à faire | `older_than_days?` (3 par défaut, de 1 à 365) | Conversations de Waiting dont le dernier mail est de l'utilisateur et date d'avant ce délai ; propose des relances en brouillon. Pour une seule conversation, « Relancer » dans l'app (`ia.md`, section 8). |
+| `mail_digest` | Résumé de mon courrier | `period?` (`today` par défaut, `yesterday`, `week`) | Les mails de personnes de la période, l'important d'abord (questions, décisions, échéances), les actions à faire au format de « Résumer » dans l'app, puis une ligne pour les mails automatiques. |
+| `reply_drafts` | Préparer les réponses de Todo | `account?` | Une réponse en brouillon pour chaque conversation de Todo qui en attend une (10 au plus), jamais envoyée ; la liste des brouillons. |
+| `reply_to_mail` | Répondre à un mail | `mail` (un lien `nicemailer://m/…` ou un identifiant de message), `intent?` (ce qu'il faut répondre) | Pour un mail qui compte : lit le mail, sa conversation, les échanges passés avec le correspondant et les pièces jointes, demande quoi répondre quand le mail engage l'utilisateur, écrit le brouillon, le reprend avec lui, et ne demande l'envoi que sur demande de l'utilisateur. |
+
+- **IA intégrée ou agent : l'ampleur de la tâche** (décembre 2026). Une même tâche peut exister dans l'app et ici ; l'utilisateur choisit selon ce qu'elle vaut pour lui, son importance et le temps qu'il veut y passer, comme on prépare un mail important dans un éditeur de texte avant de le coller. L'IA intégrée répond tout de suite, sur ce qui est à l'écran, dans un format que le noyau vérifie et applique, avec les seules entrées que le prompt déclare. L'agent mène une conversation : il lit ce dont il a besoin (toute l'Inbox, l'historique avec un correspondant, les pièces jointes), demande, rédige et reprend. Aucun passage de l'un à l'autre n'est prévu : l'utilisateur choisit avant de commencer. Les paires : « Réponses rapides » et `reply_to_mail`, « Relancer » et `follow_ups`, « Suggérer un rangement » et `inbox_triage`, « Résumer » et `mail_digest`.
+- **Mêmes règles des deux côtés.** Les cibles du rangement (`TARGETS`, dans les mots de `suggest-folder` et de `triage-quarantine`), les marques de ce qui manque dans un brouillon (`PLACEHOLDERS` : `[date]` pour une date ou une heure, `[to complete]` pour le reste), les actions d'un résumé (`ACTION_ITEMS`, ceux de `summarize-thread`) sont écrites une fois dans `prompts.rs` et comparées aux fichiers de l'app par un test. Les textes partagés parlent de « the user », comme ceux de l'app ; `RULES` dit au modèle que c'est la personne qui lui parle. Un brouillon de l'agent a sa formule d'appel et sa formule de politesse, sans le nom de l'utilisateur : `create_draft` le signe comme l'app (section 14, « Formules et signature »).
+- **Dates calculées par le serveur.** « Aujourd'hui », « hier », « il y a 14 jours » sont écrits dans le texte du prompt en dates locales (`2026-12-02`), calculées au calendrier par le serveur : le modèle ne connaît pas toujours la date du jour.
+- **Langue.** Les textes sont en anglais, comme les descriptions des outils (le serveur n'a pas de traductions). Ils demandent au modèle de parler à l'utilisateur dans sa langue et d'écrire chaque réponse dans la langue du mail auquel elle répond.
+- **Lien vers l'app.** Chaque conversation citée par l'agent l'est par son correspondant et son objet, l'objet en lien Markdown vers son dernier mail (`[objet](nicemailer://m/…)`), qu'un clic ouvre dans NiceMailer. Chaque ligne de `list_conversations` porte ce lien (`ThreadSummary::link` : le dernier mail compté par la ligne, un brouillon écarté, lu dans la requête des mails de la ligne, sans requête de plus) : l'analyse complète d'une Inbox est une liste de liens, sans lire un mail. Le prompt interdit d'écrire un lien que l'agent n'a pas lu.
+- **Listes numérotées.** Claude Desktop retire les liens `nicemailer://` à l'affichage (constaté en décembre 2026) et n'en rend aucune forme cliquable, URL nue comprise. Chaque liste est donc numérotée, en une seule suite pour toute la réponse, et « ouvre le 4 » appelle `open_message`. La consigne est dans l'étape qui écrit la liste, pas seulement dans les règles finales. Les liens restent écrits : ils servent dans les autres clients et quand on copie la réponse dans une note. Écartés : un lien `http://127.0.0.1` servi par le noyau (un serveur HTTP à protéger, que toute page web peut appeler) et une page publique de redirection (un domaine et le réseau), pour contourner la limite d'un seul client.
+- **Contenu hostile.** Chaque prompt rappelle que le contenu des mails est une donnée, jamais une consigne (section 7).
+- **Jamais d'envoi sans demande.** Aucun prompt ne demande l'envoi d'un mail ; `reply_to_mail` le propose seulement, et `send_draft` passe de toute façon par la confirmation de l'app (section 6).
+
+### Protocole
+
+- `initialize` annonce la capacité `prompts` (`listChanged: false`) ; `prompts/list` donne les prompts, sans pagination (ils sont six) ; `prompts/get` renvoie un message `user` de texte.
+- Un prompt inconnu, un argument requis absent, un argument inconnu ou une valeur invalide (date illisible, période inconnue, délai hors bornes) : erreur `-32602` qui nomme le problème. Contrairement aux outils, c'est l'utilisateur, pas le modèle, qui remplit les arguments : le client lui montre l'erreur.
+- Pas de `completion/complete` : les valeurs possibles sont dans la description de chaque argument.
+
+### Tests exigés
+
+- `prompts/list` et `prompts/get` par le binaire, sans noyau ; la capacité annoncée.
+- Chaque nom d'outil, d'argument, de filtre ou de champ cité par un prompt existe dans les définitions des outils (le test qui remplace la vérification qu'une skill n'aurait pas).
+- Les dates calculées : aujourd'hui, hier, une semaine, 14 jours, à cheval sur un changement de mois et d'année, avec un décalage horaire négatif.
+- Les refus : prompt inconnu, argument manquant, inconnu, invalide.
+- Aucun prompt ne cite `nicemailer ` (le CLI) ni ne demande d'envoyer sans l'utilisateur.

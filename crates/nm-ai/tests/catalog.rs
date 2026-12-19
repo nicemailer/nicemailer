@@ -158,6 +158,24 @@ fn the_menus_of_the_spec() {
             "contact"
         ]
     );
+    // A conversation that waits for an answer (Waiting, Sent): the
+    // follow-up first, the agents' follow_ups for one conversation; it is
+    // offered nowhere else.
+    for folder in [FolderRole::Waiting, FolderRole::Sent] {
+        assert_eq!(
+            ids(Screen::Mail, folder),
+            [
+                "follow-up",
+                "summarize-thread",
+                "quick-replies",
+                "translate-message",
+                "security-check",
+                "dates",
+                "contact"
+            ],
+            "{folder:?}"
+        );
+    }
     // One mail in Quarantine: the sorting of the whole folder first, as it
     // takes the folder when nothing is marked, then the mail's prompts,
     // the security check included.
@@ -806,7 +824,11 @@ fn the_example_prompts_load_beside_the_builtin_ones() {
             assert!(!menu.contains(&id), "{id} not in the palette of a mail of {folder:?}: {menu:?}");
         }
         let system = p.system(None, "fr").unwrap();
+        // The placeholders of every draft written for the user, here and by
+        // an AI agent (`nm_mcp::prompts::PLACEHOLDERS`), and the closing.
         assert!(system.starts_with(&format!("TASK={id}")) && system.contains("placeholder"), "{system}");
+        assert!(system.contains("[date] for a missing date or time") && system.contains("[to complete] for anything else"), "{system}");
+        assert!(system.contains("unless the draft already ends with\ntheir signature"), "{system}");
     }
     // Every built-in prompt is still there: the examples add, they replace
     // none.

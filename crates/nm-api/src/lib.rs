@@ -2280,6 +2280,15 @@ pub struct ThreadSummary {
     /// list draws another icon for it. False without a draft.
     #[serde(default)]
     pub draft_by_agent: bool,
+    /// The link to the latest mail the row counts, `nicemailer://m/<key>`
+    /// (`docs/deep-links.md`), a draft left aside unless the conversation
+    /// holds only drafts: the mail a click on the row would open. It lets a
+    /// client that only lists (an AI agent going through the Inbox,
+    /// `specifications/mcp.md`, section 17) give each conversation as a
+    /// link, without reading it. Read in the query of the row's mails, at
+    /// no extra cost. Empty from an older core.
+    #[serde(default)]
+    pub link: String,
 }
 
 /// One page of a paginated list.

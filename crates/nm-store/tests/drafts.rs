@@ -793,6 +793,45 @@ fn a_conversation_with_a_draft_says_so_in_the_list() {
 }
 
 #[test]
+fn a_row_links_to_its_latest_mail_never_to_a_draft() {
+    // `ThreadSummary::link`: the link of the latest mail the row counts,
+    // so that an agent that only lists can give each conversation as a
+    // link (`specifications/mcp.md`, section 17); a reply not sent yet is
+    // not what the conversation says, so it is passed over.
+    let mut e = env();
+    let m1 = e.deliver("inbox", &alice("m1@a.example"));
+    let thread: i64 = e.int(&format!("SELECT thread_id FROM message WHERE id = {m1}"));
+    let row = |e: &Env| {
+        e.s.list_everything(None, None, 50, nm_api::ThreadSort::Received, &nm_api::ThreadFilter::default(), &[])
+            .unwrap()
+            .0
+            .into_iter()
+            .find(|t| t.id == thread)
+            .expect("listed")
+    };
+    let first = e.s.message_link(m1).unwrap();
+    assert!(first.starts_with("nicemailer://m/") && first.len() == "nicemailer://m/".len() + 12, "{first}");
+    assert_eq!(row(&e).link, first);
+    // A second mail of the exchange: the row now opens it.
+    let m2 = e.deliver(
+        "inbox",
+        "Message-ID: <m2@a.example>\r\nReferences: <root-m1@a.example> <m1@a.example>\r\nIn-Reply-To: <m1@a.example>\r\n\
+         From: Alice <alice@a.example>\r\nTo: Me <me@example.org>\r\nSubject: Re: Devis\r\n\
+         Date: Sun, 08 Nov 2026 10:12:00 +0100\r\n\r\nEt la suite.\r\n",
+    );
+    assert_eq!(e.int(&format!("SELECT thread_id FROM message WHERE id = {m2}")), thread, "one conversation");
+    let second = e.s.message_link(m2).unwrap();
+    assert_ne!(second, first);
+    assert_eq!(row(&e).link, second);
+    // A reply drafted after it, its copy in Drafts: still the mail received.
+    let d = e.reply(m2);
+    e.close(d.id);
+    let r = row(&e);
+    assert!(r.has_draft);
+    assert_eq!(r.link, second);
+}
+
+#[test]
 fn closing_twice_before_the_copy_leaves_one_copy_to_make() {
     let mut e = env();
     let m = e.deliver("inbox", &alice("m1@a.example"));
