@@ -7,13 +7,16 @@ import Sparkle
 ///
 /// Sparkle reads the feed of the releases (`SUFeedURL` of Info.plist, an
 /// `appcast.xml` signed with the EdDSA key whose public half is
-/// `SUPublicEDKey`), offers a newer version, downloads it, checks its
-/// signature, and replaces the bundle. What NiceMailer adds is the core:
-/// it runs on its own (a launch agent), from the bundle being replaced,
-/// and serves other clients (the CLI, an AI agent). So just before Sparkle
-/// installs, the app calls `prepare_update` (`AppModel.prepareUpdate`): the
-/// core stops serving and syncing, and stays alive in maintenance until it
-/// sees its program replaced, then leaves for launchd to start the new one.
+/// `SUPublicEDKey`), checks once a day without prompting
+/// (`SUEnableAutomaticChecks`), silently downloads a newer version in the
+/// background (`SUAutomaticallyUpdate`), verifies its signature, and installs
+/// it when the app quits (reminding the user after a week if the app has
+/// stayed open). What NiceMailer adds is the core: it runs on its own (a
+/// launch agent), from the bundle being replaced, and serves other clients
+/// (the CLI, an AI agent). So just before Sparkle installs, the app calls
+/// `prepare_update` (`AppModel.prepareUpdate`): the core stops serving and
+/// syncing, and stays alive in maintenance until it sees its program
+/// replaced, then leaves for launchd to start the new one.
 ///
 /// Two moments Sparkle installs at, two hooks:
 /// - "Install and Relaunch": Sparkle asks whether to postpone the relaunch
@@ -58,8 +61,10 @@ final class Updater: NSObject, SPUUpdaterDelegate {
         return !feed.isEmpty && !key.isEmpty
     }
 
-    /// Starts Sparkle once: it checks for updates in the background, as
-    /// the user allowed it to (it asks at the second launch).
+    /// Starts Sparkle once: it checks for updates once a day in the
+    /// background (`SUEnableAutomaticChecks`), downloads a newer version
+    /// silently (`SUAutomaticallyUpdate`), and installs it when the app
+    /// quits.
     @MainActor func start(model: AppModel) {
         self.model = model
         guard controller == nil,
@@ -71,6 +76,14 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     /// The menu "Check for Updates…".
     @MainActor func checkForUpdates() {
         controller?.checkForUpdates(nil)
+    }
+
+    /// Whether a Sparkle error only means the app is already up to date:
+    /// Sparkle reports that through `didAbortWithError` after a silent check
+    /// finds no newer version, which is not a failure. Pure function, tested.
+    nonisolated static func isNoUpdateError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == SUSparkleErrorDomain && nsError.code == Int(SUError.noUpdateError.rawValue)
     }
 
     // MARK: - SPUUpdaterDelegate
@@ -87,20 +100,29 @@ final class Updater: NSObject, SPUUpdaterDelegate {
         return true
     }
 
-    /// An update will be installed when the app quits: noted, for
-    /// `AppDelegate.applicationShouldTerminate`. False: Sparkle installs it
-    /// at quit by itself.
+    /// An update downloaded silently in the background will be installed when
+    /// the app quits: noted, for `AppDelegate.applicationShouldTerminate`.
+    /// False: Sparkle installs it at quit by itself and still reminds the
+    /// user after a week (`SUScheduledImpatientCheckInterval`) if the app
+    /// stays open.
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
                  immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
-        Task { @MainActor in self.installsOnQuit = true }
+        let version = item.displayVersionString
+        Task { @MainActor in
+            self.installsOnQuit = true
+            UpdaterLog.log.info("update \(version, privacy: .public) ready to install on quit")
+        }
         return false
     }
 
     /// The update failed (download, signature, installation): if the core
-    /// was prepared, it serves again.
+    /// was prepared, it serves again. A daily background check that finds no
+    /// newer version (`SUNoUpdateError`) is ignored for logging.
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
         Task { @MainActor in
-            UpdaterLog.log.error("update aborted: \(error.localizedDescription, privacy: .public)")
+            if !Self.isNoUpdateError(error) {
+                UpdaterLog.log.error("update aborted: \(error.localizedDescription, privacy: .public)")
+            }
             await self.model?.cancelUpdate()
         }
     }

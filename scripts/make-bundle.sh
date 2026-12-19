@@ -269,6 +269,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>SUFeedURL</key><string>${FEED_URL}</string>
   ${SPARKLE_KEY:+<key>SUPublicEDKey</key><string>${SPARKLE_KEY}</string>}
   <key>SUEnableAutomaticChecks</key><true/>
+  <key>SUAutomaticallyUpdate</key><true/>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

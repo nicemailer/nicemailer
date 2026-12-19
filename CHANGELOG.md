@@ -27,6 +27,7 @@ How to write it:
 
 - **Settings:** The AI and AI Agents tabs are now one, AI. It shows at a glance whether your provider is set up and which agents are connected; the key, the models and the test of the provider are behind "Configure…". The AI Agents menu of the app is gone: its three commands are in this tab.
 - **AI:** The example prompts that accept or decline a request write a greeting and a closing signed with your name, unless your signature already signs the reply, and `[date]` or `[to complete]` for what you must fill in. Examples already in your prompts folder stay as they are.
+- **Updates:** New versions are now downloaded silently in the background and installed automatically when you quit NiceMailer, without popping up an update window. **NiceMailer > Check for Updates…** still lets you check or install right away.
 
 ### Fixed
 

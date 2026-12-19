@@ -1,4 +1,5 @@
 import Foundation
+import Sparkle
 import Testing
 @testable import NiceMailer
 
@@ -157,6 +158,17 @@ struct MaintenanceTests {
         #expect(!Updater.isConfigured(info: ["SUFeedURL": "https://example.org/appcast.xml"], bundleURL: app, scripted: false))
         #expect(!Updater.isConfigured(info: ["SUFeedURL": "", "SUPublicEDKey": "abc="], bundleURL: app, scripted: false))
         #expect(!Updater.isConfigured(info: nil, bundleURL: app, scripted: false))
+    }
+
+    /// A daily silent check that finds no newer version (`SUNoUpdateError`) is
+    /// distinguished from real update errors so it is not logged as a failure.
+    @Test func noUpdateErrorIsRecognized() {
+        let upToDate = NSError(domain: SUSparkleErrorDomain, code: Int(SUError.noUpdateError.rawValue))
+        let downloadFailed = NSError(domain: SUSparkleErrorDomain, code: Int(SUError.downloadError.rawValue))
+        let otherDomain = NSError(domain: NSCocoaErrorDomain, code: Int(SUError.noUpdateError.rawValue))
+        #expect(Updater.isNoUpdateError(upToDate))
+        #expect(!Updater.isNoUpdateError(downloadFailed))
+        #expect(!Updater.isNoUpdateError(otherDomain))
     }
 
     /// A model without a core: preparing an update does not wait for an

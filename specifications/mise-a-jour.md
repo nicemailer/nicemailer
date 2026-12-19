@@ -21,7 +21,7 @@ Pendant une mise à jour ou une migration, le noyau est en **mode maintenance**.
 
 ## 3. Déroulement d'une mise à jour
 
-1. **Sparkle trouve une mise à jour** et l'utilisateur l'accepte (ou elle s'installe automatiquement, selon ses réglages).
+1. **Sparkle trouve une mise à jour** : par défaut, elle est téléchargée silencieusement en arrière-plan (`SUAutomaticallyUpdate`) pour s'installer à la fermeture de l'app (avec rappel après une semaine si l'app reste ouverte), ou l'utilisateur l'accepte depuis « Rechercher des mises à jour… ».
 2. **Avant l'installation**, l'app envoie la commande `prepare_update` au noyau. Le noyau :
    - passe en mode maintenance (raison `update`) ;
    - termine les transactions en cours et ferme les connexions IMAP ; les actions du spool restent en file (`queued`) ;
@@ -35,7 +35,7 @@ Pendant une mise à jour ou une migration, le noyau est en **mode maintenance**.
 
 **Mise à jour abandonnée** (échec du téléchargement, refus de l'utilisateur, plantage de l'app) : l'app envoie `cancel_update` si elle le peut. Sinon, le noyau sort de lui-même du mode maintenance après `core.update_timeout_secs` (900 s par défaut). Une app relancée qui trouve le noyau dans la maintenance d'une mise à jour qu'elle n'a pas préparée (même version qu'elle) l'annule aussitôt.
 
-**Réalisation.** `prepare_update` est envoyée au moment où Sparkle installe : juste avant le remplacement (« Installer et relancer », report de la relance par le délégué de Sparkle), ou à la fermeture de l'app (installation à la fermeture : la fermeture est retardée le temps de la réponse, 5 s au plus).
+**Réalisation.** `prepare_update` est envoyée au moment où Sparkle installe : juste avant le remplacement (« Installer et relancer », report de la relance par le délégué de Sparkle), ou à la fermeture de l'app (installation silencieuse à la fermeture : la fermeture est retardée le temps de la réponse, 8 s au plus).
 
 `prepare_update` et `cancel_update` ne sont acceptées que de l'app (vérification de signature, `architecture.md`, section 9).
 
