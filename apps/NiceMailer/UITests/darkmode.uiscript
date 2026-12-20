@@ -63,7 +63,7 @@ expect body_format = html
 expect html_styled_background = rgb(255, 255, 255)
 expect html_kept_background = rgb(4, 94, 88)
 snap dark-only-light
-# The probes measure a page as it loads: text, then HTML again.
+# The same page loaded in the dark appearance: text, then HTML again.
 appearance dark
 click format:text
 click format:html

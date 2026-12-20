@@ -1533,7 +1533,11 @@ private final class Runner {
         let (field, op) = (parts[0], parts[1])
         let wanted = parts.count == 3 ? parts[2] : ""
         let liveHTML = ["html_frame_width", "html_frame_scale", "html_overflow_x", "html_right_in_frame",
-                        "html_card_overflow", "html_body_color"].contains(field)
+                        "html_card_overflow", "html_body_color",
+                        // A page follows the appearance without being loaded
+                        // again, a moment after the switch.
+                        "dark_reader", "html_styled_background", "html_styled_color",
+                        "html_kept_background"].contains(field)
         let ok = await waitUntil(seconds: 5) {
             if liveHTML { UIScript.remeasureHTML?() }
             return Self.compare(self.state()[field] ?? "<unknown field>", op, wanted)
