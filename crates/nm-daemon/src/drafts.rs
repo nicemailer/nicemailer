@@ -15,9 +15,10 @@
 //! conversation, its Drafts folder); the account that sends queues the
 //! mail, sends it with its SMTP server and keeps it in its Sent folder.
 //!
-//! Sending is refused to agents (MCP) and to the web server in v1: a mail
-//! an agent asks to send must be confirmed in the app (`architecture.md`,
-//! section 9), which does not exist yet. The app, the TUI and the CLI may.
+//! The app, the TUI and the CLI may send; the web server is refused in v1.
+//! An agent (MCP) only asks: its `send_draft` becomes a request that the
+//! user accepts or refuses in the app (`send_requests.rs`,
+//! `architecture.md`, section 9).
 //!
 //! # The UI tests
 //!

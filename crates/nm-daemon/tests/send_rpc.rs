@@ -367,27 +367,39 @@ fn a_refused_login_gives_the_draft_back_until_the_smtp_password_is_saved() {
 
 #[test]
 #[ignore]
-fn an_agent_cannot_send() {
+fn an_agent_sending_waits_for_the_user() {
     let dir = tempfile::tempdir().unwrap();
     let user = new_user();
     let mut phone = Phone::open(FULL, &user);
+    phone.create("Sent");
     phone.deliver(&user, "g1", "");
     let (_core, _c) = core(dir.path(), FULL, &user, &starttls(), 0);
+    // The app's own connection: the only client that may answer.
+    let mut app = Client::connect_as(dir.path(), "app");
+    app.call("subscribe", json!({})).unwrap();
     let mut agent = Client::connect_as(dir.path(), "mcp");
     let m = message(dir.path(), "g1");
     // An agent writes drafts (`docs/mcp.md`, phase 2 of `mcp.md`): the user
-    // reviews them and sends them from NiceMailer. Until 16 November 2026
-    // it could not even create one, which this test checked.
+    // decides whether they leave.
     let d = agent.call("create_draft", json!({"reply_to": m, "quote_header": "x"})).unwrap()["draft"].clone();
-    // But it cannot send: refused with its reason, the draft left as it is.
-    let e = agent.call("send_draft", json!({"id": d["id"], "revision": d["revision"], "body": "Bonjour"})).unwrap_err();
-    assert_eq!((e["code"].as_i64(), e["data"]["reason"].as_str()), (Some(1007), Some("agent_cannot_send")), "{e}");
-    let state: String = db(dir.path()).query_row("SELECT state FROM draft WHERE id = ?1", [d["id"].as_i64().unwrap()], |r| r.get(0)).unwrap();
-    assert_eq!(state, "editing", "not queued for sending");
-    // And nothing reached the SMTP server.
-    let hdr: String = db(dir.path()).query_row("SELECT message_id_hdr FROM draft WHERE id = ?1", [d["id"].as_i64().unwrap()], |r| r.get(0)).unwrap();
+    // Its `send_draft` only asks (`docs/mcp.md`, "Sending"): no date of
+    // sending, the draft frozen until the user answers in the app.
+    let asked = agent.call("send_draft", json!({"id": d["id"], "revision": d["revision"], "body": "Bonjour"})).unwrap();
+    assert!(asked["request_id"].is_i64() && asked["send_at"].is_null(), "{asked}");
+    let (state, hdr): (String, String) = db(dir.path())
+        .query_row("SELECT state, message_id_hdr FROM draft WHERE id = ?1", [d["id"].as_i64().unwrap()], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(state, "awaiting_confirmation", "not queued for sending");
+    // It cannot answer in the user's place.
+    let e = agent.call("confirm_send", json!({"request_id": asked["request_id"], "accept": true})).unwrap_err();
+    assert_eq!(e["code"].as_i64(), Some(1007), "{e}");
+    // And nothing reached the SMTP server, although the undo delay is 0.
     std::thread::sleep(std::time::Duration::from_secs(2));
     assert!(received(SMTP_API, &hdr).is_empty());
+    // Accepted in the app: the mail leaves, once.
+    app.call("confirm_send", json!({"request_id": asked["request_id"], "accept": true})).unwrap();
+    app.event("DraftSent", 60);
+    assert_eq!(received(SMTP_API, &hdr).len(), 1);
 }
 
 /// Escape files the draft in Drafts, on the server too; a second version
