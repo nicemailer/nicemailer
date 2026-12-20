@@ -1062,6 +1062,15 @@ final class InterfaceController {
             return handleComposeKey(event, key: key, chain: chain, mods: mods)
         }
         let action = keymap.action(key, in: chain)
+        // ⌘⎋ abandons the draft under the reader's cursor, as it does in
+        // the editor: the key of the button Discard (`DraftMarks.tip`).
+        if action == nil, screen == .mail, overlay == .none, activeChoice == nil, model.aiRun == nil,
+           columns > 1 || reading, discardKeys.contains(key), let draft = draftUnderCursor {
+            model.flash = nil
+            model.lastError = nil
+            runDraftAction(.discard, messageId: draft)
+            return true
+        }
         // A menu of the user (`[menu.<name>]`), opened by its own key.
         let userMenu = action == nil && overlay == .none && activeChoice == nil ? keymap.userMenu(key, in: chain) : nil
         // A ⌘ key no context takes goes on to the menus of the app (⌘Q,
@@ -3128,6 +3137,24 @@ final class InterfaceController {
         guard let thread = model.openThread else { return nil }
         let m = readerState.current.flatMap { id in thread.messages.first { $0.id == id } } ?? thread.messages.last
         return m.flatMap { DraftMarks.isDraft($0) ? $0.id : nil }
+    }
+
+    /// The keys that abandon the draft under the reader's cursor: those of
+    /// `compose.abandon` in the editor (⌘⎋, or the user's), unless the mail
+    /// screen gives them another action, or the user a menu.
+    var discardKeys: [String] {
+        keymap.keys(.composeAbandon, in: [.compose]).filter {
+            keymap.action($0, in: mailChain) == nil && keymap.userMenu($0, in: mailChain) == nil
+        }
+    }
+
+    /// The tooltip of an action of a draft, with its key of the moment.
+    func draftTip(_ action: DraftMarks.Action, byAgent: Bool) -> String {
+        let key = switch action {
+        case .resume: keyLabel(.mailOpen)
+        case .discard: discardKeys.first.map(KeyChord.display) ?? ""
+        }
+        return DraftMarks.tip(action, byAgent: byAgent, key: key)
     }
 
     /// An action of a draft of the conversation (`DraftMarks.Action`): its

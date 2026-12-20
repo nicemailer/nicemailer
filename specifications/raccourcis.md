@@ -213,7 +213,7 @@ Les actions refusées en Quarantine sont une propriété du catalogue, **pas des
 | ----------------- | ------------------------ | ------------------------------------------------- |
 | `cmd-enter`       | `compose.send`           | envoyer                                           |
 | `cmd-shift-enter` | `compose.file_and_send`  | choisir où va la conversation, puis envoyer       |
-| `cmd-esc`         | `compose.abandon`        | abandonner le brouillon                           |
+| `cmd-esc`         | `compose.abandon`        | abandonner le brouillon (ouvert, ou sous le curseur du lecteur) |
 | `ctrl-i`          | `ai.compose_menu`        | menu IA de la réponse                             |
 | `cmd-shift-t`     | `compose.toggle_plain`   | texte seul ↔ mis en forme                         |
 | `cmd-shift-a`     | `compose.attach`         | joindre des fichiers                              |

@@ -104,6 +104,8 @@ Each action can be bound in its context and in the contexts under it (`goto.inbo
 | `ai_panel` | `ai.accept`, `ai.refuse`, `ai.copy`, `ai.confirm`, `ai.open`, `ai.next`, `ai.previous` |
 | `compose` | `compose.send`, `compose.file_and_send`, `compose.abandon`, `ai.compose_menu`, `compose.toggle_plain`, `compose.attach`, `compose.from`, `compose.filing`, `compose.bcc`, `compose.next_field`, `compose.previous_field`, `compose.paste`, `compose.paste_plain` |
 
+The keys of `compose.abandon` also abandon the draft under the reader's cursor, on the mail screen, unless that screen gives them another action ([thread-display.md](thread-display.md), "Drafts in a conversation").
+
 In Quarantine, the actions that would change a mail other than by moving or flagging it (`mail.toggle_seen`, `mail.mark_seen`, `picker.tag`, `picker.group`, the replies, the forward, `menu.save`) say why they do nothing, whatever their key.
 
 `move.<folder>` and `goto.<folder>` can be bound to a key of their own, outside their menu: a move is made only when the core allows it from the folder of the mail (the menu `m` shows only those), and a folder the current view does not have says so.

@@ -3234,7 +3234,10 @@ struct ReaderColumn: View {
             let actions = DraftMarks.actions(m)
             if !actions.isEmpty {
                 html += "<div class=\"draft-actions\">"
-                    + actions.map { "<a href=\"\(DraftMarks.link($0.action, messageId: m.id))\">\(esc($0.label))</a>" }.joined()
+                    + actions.map { action, label in
+                        let tip = controller.draftTip(action, byAgent: m.draftByAgent == true)
+                        return "<a href=\"\(DraftMarks.link(action, messageId: m.id))\" title=\"\(esc(tip))\">\(esc(label))</a>"
+                    }.joined()
                     // Who wrote it, on the line of the buttons, as in the
                     // text reader.
                     + (ThreadDisplay.origin(m).map { "<span class=\"m origin\">\(esc($0))</span>" } ?? "")
@@ -3398,7 +3401,8 @@ private struct TextReader: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let storage = NSTextStorage()
-        let lm = NSLayoutManager()
+        // Draws the border of the draft's buttons too (`DraftButtons`).
+        let lm = ButtonLayoutManager()
         let tc = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         tc.widthTracksTextView = true
         lm.addTextContainer(tc)
@@ -3480,6 +3484,8 @@ private struct TextReader: NSViewRepresentable {
         // Rebuild only when the content changes, so a redraw does not reset
         // the scroll position; a new thread starts at the top.
         let key = "\(blocks.hashValue)-\(TextSize.shared.size)-\(columns)-\(nameChars)-\(Look.attachmentRows)-\(Look.messageCards)"
+            // The keys named by the tooltips of the draft's buttons.
+            + "-\(controller.keyLabel(.mailOpen))-\(controller.discardKeys)"
         if coordinator.key == key { return }
         let sameThread = coordinator.threadId == threadId
         coordinator.key = key
@@ -3518,6 +3524,12 @@ private struct TextReader: NSViewRepresentable {
 
         deinit {
             if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
+
+        /// The address of a link is AppKit's tooltip when the text gives
+        /// none: not for the links of the app (`DraftMarks.shownTooltip`).
+        func textView(_ textView: NSTextView, willDisplayToolTip tooltip: String, forCharacterAt characterIndex: Int) -> String? {
+            DraftMarks.shownTooltip(tooltip)
         }
 
         /// Header and "···" links go to the controller; other links (URLs
@@ -3615,17 +3627,15 @@ private struct TextReader: NSViewRepresentable {
                 add(DraftMarks.badge, badgeAttrs, link: foldable ? "nm://fold/\(id)" : nil)
                 add("  ", small)
             case .draftActions(let id, let actions, let labels, let origin):
-                // The actions of the draft, one line of links in the accent
-                // colour, under its header (`InterfaceController.readerLink`).
-                let actionAttrs: [NSAttributedString.Key: Any] = [
-                    .font: Fonts.scaled(12, weight: .medium), .foregroundColor: NSColor(Palette.accentText),
-                ]
-                for (i, (action, label)) in zip(actions, labels).enumerated() {
-                    if i > 0 { add("   ·   ", small) }
-                    add(label, actionAttrs, link: DraftMarks.link(action, messageId: id))
+                // The actions of the draft, one line of buttons under its
+                // header, with who wrote it at the end (`DraftButtons`,
+                // `InterfaceController.readerLink`).
+                let buttons = zip(actions, labels).map { action, label in
+                    // Only a draft of an agent has an origin.
+                    (label: label, link: DraftMarks.link(action, messageId: id),
+                     tip: controller.draftTip(action, byAgent: origin != nil))
                 }
-                // Who wrote it, at the end of the line, muted as a note.
-                if let origin { add("      " + origin, small) }
+                out.append(DraftButtons.line(buttons, origin: origin, color: NSColor(Palette.accentText), muted: muted))
                 add("\n\n", small)
             case .header(let id, let folded, let title, let detail, let files, let address, let alert, let foldable, let icons):
                 let titleAttrs: [NSAttributedString.Key: Any] = [

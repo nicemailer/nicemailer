@@ -193927,115 +193927,567 @@
         }
       }
     },
-    "This draft was written elsewhere: delete it from Drafts": {
-      "comment": "Status bar: Discard on a draft another client wrote, which NiceMailer cannot abandon.",
+    "Draft deleted · z to restore it": {
+      "comment": "Status bar: Discard on a draft another client wrote, whose mail went to Deleted.",
       "localizations": {
         "da": {
           "stringUnit": {
             "state": "translated",
-            "value": "Denne kladde blev skrevet et andet sted: slet den fra Drafts"
+            "value": "Kladde slettet · z gendanner den"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dieser Entwurf wurde anderswo geschrieben: Lösche ihn in Drafts"
+            "value": "Entwurf gelöscht · z stellt ihn wieder her"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Este borrador se escribió en otro lugar: elimínalo de Drafts"
+            "value": "Borrador eliminado · z para restaurarlo"
           }
         },
         "fi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tämä luonnos kirjoitettiin muualla: poista se Drafts-kansiosta"
+            "value": "Luonnos poistettu · z palauttaa sen"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ce brouillon a été écrit ailleurs : supprimez-le depuis Drafts"
+            "value": "Brouillon supprimé · z pour le restaurer"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Questa bozza è stata scritta altrove: eliminala da Drafts"
+            "value": "Bozza eliminata · z per ripristinarla"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "この下書きは別の場所で書かれました：Draftsから削除してください"
+            "value": "下書きを削除しました · zで元に戻す"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 임시 보관 메일은 다른 곳에서 작성되었습니다: Drafts에서 삭제하세요"
+            "value": "임시 보관 메일을 삭제함 · z로 복원"
           }
         },
         "nb": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dette utkastet ble skrevet et annet sted: slett det fra Drafts"
+            "value": "Utkast slettet · z gjenoppretter det"
           }
         },
         "nl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dit concept is elders geschreven: verwijder het uit Drafts"
+            "value": "Concept verwijderd · z om het terug te zetten"
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ta wersja robocza powstała gdzie indziej: usuń ją z Drafts"
+            "value": "Usunięto wersję roboczą · z, aby ją przywrócić"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Este rascunho foi escrito em outro lugar: apague-o em Drafts"
+            "value": "Rascunho apagado · z para restaurá-lo"
           }
         },
         "pt-PT": {
           "stringUnit": {
             "state": "translated",
-            "value": "Este rascunho foi escrito noutro local: elimine-o em Drafts"
+            "value": "Rascunho eliminado · z para o restaurar"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Этот черновик написан в другом месте: удалите его из Drafts"
+            "value": "Черновик удалён · z восстанавливает его"
           }
         },
         "sv": {
           "stringUnit": {
             "state": "translated",
-            "value": "Det här utkastet skrevs någon annanstans: radera det från Drafts"
+            "value": "Utkastet raderat · z återställer det"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Цю чернетку написано деінде: видаліть її з Drafts"
+            "value": "Чернетку видалено · z відновлює її"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此草稿是在别处写的：请在 Drafts 中删除"
+            "value": "已删除草稿 · z 恢复"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此草稿是在別處寫的：請在 Drafts 中刪除"
+            "value": "已刪除草稿 · z 復原"
+          }
+        }
+      }
+    },
+    "Open the draft to go on writing it": {
+      "comment": "Tooltip of the button Continue of a draft.",
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrir le brouillon pour continuer à l'écrire"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entwurf öffnen, um weiterzuschreiben"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir el borrador para seguir escribiéndolo"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri la bozza per continuare a scriverla"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir o rascunho para continuar a escrevê-lo"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir o rascunho para continuar a escrevê-lo"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open het concept om verder te schrijven"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öppna utkastet för att fortsätta skriva"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Åbn kladden for at skrive videre"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Åpne utkastet for å skrive videre"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avaa luonnos ja jatka kirjoittamista"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otwórz wersję roboczą, aby pisać dalej"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть черновик, чтобы продолжить писать"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відкрити чернетку, щоб продовжити писати"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下書きを開いて続きを書く"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开草稿继续撰写"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打開草稿繼續撰寫"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "임시 보관 메일을 열어 이어서 쓰기"
+          }
+        }
+      }
+    },
+    "Open the draft to read it and correct it before sending": {
+      "comment": "Tooltip of the button Review of a draft an AI agent wrote.",
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrir le brouillon pour le relire et le corriger avant l'envoi"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entwurf öffnen, um ihn vor dem Senden zu lesen und zu korrigieren"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir el borrador para leerlo y corregirlo antes de enviarlo"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri la bozza per rileggerla e correggerla prima dell'invio"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir o rascunho para lê-lo e corrigi-lo antes de enviar"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir o rascunho para o ler e corrigir antes de enviar"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open het concept om het vóór verzending te lezen en te verbeteren"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öppna utkastet för att läsa och rätta det innan det skickas"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Åbn kladden for at læse og rette den, før den sendes"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Åpne utkastet for å lese og rette det før sending"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avaa luonnos, lue ja korjaa se ennen lähettämistä"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otwórz wersję roboczą, aby ją przeczytać i poprawić przed wysłaniem"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть черновик, чтобы прочитать и исправить его перед отправкой"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відкрити чернетку, щоб прочитати й виправити її перед надсиланням"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下書きを開き、送信前に読んで修正する"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开草稿，在发送前阅读并修改"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打開草稿，在傳送前閱讀並修改"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "임시 보관 메일을 열어 보내기 전에 읽고 고치기"
+          }
+        }
+      }
+    },
+    "Delete this draft, which is not sent": {
+      "comment": "Tooltip of the button Discard of a draft.",
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supprimer ce brouillon, sans l'envoyer"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diesen Entwurf löschen, ohne ihn zu senden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar este borrador sin enviarlo"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elimina questa bozza senza inviarla"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apagar este rascunho sem enviá-lo"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar este rascunho sem o enviar"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dit concept verwijderen zonder het te verzenden"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Radera utkastet utan att skicka det"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Slet kladden uden at sende den"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Slett utkastet uten å sende det"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Poista luonnos lähettämättä sitä"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usuń tę wersję roboczą bez wysyłania"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить этот черновик, не отправляя"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Видалити цю чернетку, не надсилаючи"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この下書きを送信せずに削除する"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除此草稿，不发送"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刪除此草稿，不傳送"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 임시 보관 메일을 보내지 않고 삭제"
+          }
+        }
+      }
+    },
+    "z to restore it": {
+      "comment": "End of the tooltip of the button Discard of a draft: the key z undoes it.",
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z pour le restaurer"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z stellt ihn wieder her"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z para restaurarlo"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z per ripristinarla"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z para restaurá-lo"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z para o restaurar"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z om het terug te zetten"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z återställer det"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z gendanner den"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z gjenoppretter det"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z palauttaa sen"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z, aby ją przywrócić"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z восстанавливает его"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z відновлює її"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "zで元に戻す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z 恢复"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z 復原"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z로 복원"
           }
         }
       }

@@ -2127,6 +2127,11 @@ private final class Runner {
                     return icons.map(\.label).joined(separator: " | ")
                 }.first
             } ?? "",
+            // The tooltips of the buttons of the last draft shown, " | "
+            // between, as both readers give them.
+            "reader_draft_tips": m.openThread?.messages.last(where: DraftMarks.isDraft).map { d in
+                DraftMarks.actions(d).map { c.draftTip($0.action, byAgent: d.draftByAgent == true) }.joined(separator: " | ")
+            } ?? "",
             "filters": m.attributes.chips.map(\.label).joined(separator: ", "),
             // Position of the first row of the open menu, in window
             // coordinates (origin bottom-left): where the menu is drawn.

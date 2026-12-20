@@ -21,12 +21,25 @@ expect composing = false
 # The badge, the text of the reply and its actions, in the conversation.
 expect reader_text ~ Merci, à jeudi.
 expect reader_text ~ Draft
-expect reader_text ~ Continue   ·   Discard
+expect reader_text ~ Continue
+expect reader_text ~ Discard
 expect reader_text !~ Send
 expect selected_has_draft = true
 # The user's draft: the icon of the folder Drafts.
 expect selected_draft_icon = square.and.pencil
 snap drafts-in-conversation
+# Their tooltips: what they do, and their keys.
+expect reader_draft_tips = Open the draft to go on writing it (↩) | Delete this draft, which is not sent (⌘esc) · z to restore it
+# The key of Discard, then z.
+key cmd-esc
+expect flash = Reply abandoned · z to restore it
+expect selected_has_draft = false
+key z
+expect composing = true
+expect compose_text ~ Merci, à jeudi.
+key esc
+expect composing = false
+expect selected_has_draft = true
 # Continue: the editor on the reply kept.
 click reader-draft-resume:0
 expect composing = true
@@ -50,7 +63,8 @@ expect selected_has_draft = true
 key ;
 key r
 expect folder = Drafts
-expect reader_text ~ Continue   ·   Discard
+expect reader_text ~ Continue
+expect reader_text ~ Discard
 click reader-draft-discard:0
 expect flash = Reply abandoned · z to restore it
 expect composing = false

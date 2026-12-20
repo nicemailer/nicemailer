@@ -21,7 +21,8 @@ expect reader_text ~ Written by an AI agent
 # A draft: its badge, and the agent's is reviewed before it is sent.
 expect reader_text ~ Draft
 # Who wrote it, on the line of its actions.
-expect reader_text ~ Review   ·   Discard      Written by an AI agent
+expect reader_text ~ Review
+expect reader_text ~ Discard
 expect reader_text !~ Continue
 # In the list, the AI icon, not the Drafts one.
 expect selected_has_draft = true

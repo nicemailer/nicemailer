@@ -117,6 +117,7 @@ pub(crate) fn is_destructive(m: &str) -> bool {
             | method::DELETE_GROUP
             | method::REMOVE_ACCOUNT
             | method::DISCARD_DRAFT
+            | method::DELETE_DRAFT_COPY
             | method::SEND_DRAFT
             | method::RAW_GC
     )
@@ -527,7 +528,7 @@ mod tests {
 
     #[test]
     fn deletions_moves_and_sends_are_destructive() {
-        for m in [method::MOVE_THREAD, method::MOVE_THREADS, method::DELETE_TAG, method::DELETE_GROUP, method::REMOVE_ACCOUNT, method::DISCARD_DRAFT, method::SEND_DRAFT, method::RAW_GC] {
+        for m in [method::MOVE_THREAD, method::MOVE_THREADS, method::DELETE_TAG, method::DELETE_GROUP, method::REMOVE_ACCOUNT, method::DISCARD_DRAFT, method::DELETE_DRAFT_COPY, method::SEND_DRAFT, method::RAW_GC] {
             assert!(is_destructive(m), "{m}");
         }
         for m in [method::LIST_FOLDERS, method::GET_THREAD, method::CREATE_DRAFT, method::HELLO] {

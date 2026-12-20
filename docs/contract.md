@@ -177,6 +177,7 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | `html_to_text` | The plain text of a formatted draft's HTML, and whether it had any formatting. | — |
 | `close_draft` | Tells the core the draft window closed, writes its copy in Drafts and announces it with its conversation (`MessageChanged`). | Used by `nicemailer ai run`. |
 | `discard_draft` | Abandons a draft and returns it, so that the client can restore it. | — |
+| `delete_draft_copy` | Puts one mail of Drafts in Deleted, alone, here and on the server: a draft written by another client, which `discard_draft` does not know. A mail that is not in Drafts is refused. Returns an undo token. Not allowed to the MCP agent. | — |
 | `send_draft` | Queues a draft for sending, after the undo delay (`sending.md`). From an AI agent, queues nothing: the draft waits for the user's confirmation and the result is a `request_id` (`mcp.md`). | — |
 | `cancel_send` | Cancels a send during the undo delay: the draft is editable again. People only, never an agent. | — |
 | `get_send_request` | Where an AI agent's send request stands: `pending`, `sent` (with `delivered` once the server took it), `refused`, `expired`, `failed` or `cancelled`. | — |

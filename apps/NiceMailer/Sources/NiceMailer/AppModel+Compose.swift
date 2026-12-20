@@ -696,8 +696,8 @@ extension AppModel {
                 "prepare_draft", ["kind": DraftKind.replyAll.rawValue, "reply_to": id, "quote_header": ""])
             guard r.reused else {
                 // A copy in Drafts without its draft (written by another
-                // client, on the phone): nothing NiceMailer can abandon.
-                flash = L("This draft was written elsewhere: delete it from Drafts")
+                // client, on the phone).
+                await deleteDraftCopy(m, client: client)
                 return
             }
             if r.draft.state == "sending" {
@@ -719,11 +719,31 @@ extension AppModel {
             } else {
                 flash = L("Reply abandoned")
             }
-        } catch let e as CoreClient.RPCError where e.reason == "draft_cannot_be_answered" {
-            // For an IMAP \Draft copy created by another client (no row in
-            // NiceMailer's `draft` table), `prepare_draft` refuses to reply
-            // to a draft (`draft_cannot_be_answered`) instead of returning `reused: false`.
-            flash = L("This draft was written elsewhere: delete it from Drafts")
+        } catch let e as CoreClient.RPCError where e.reason == "draft_cannot_be_answered"
+            || e.code == ComposeError.cannotSend || e.code == ComposeError.bodyPending {
+            // `prepare_draft` looks for the draft of NiceMailer first, and
+            // gives it back whatever else is missing. These errors come
+            // after, when it would start a reply (to a draft, without an
+            // account that sends, without the text of the mail): there is no
+            // draft of NiceMailer behind this copy.
+            await deleteDraftCopy(m, client: client)
+        } catch {
+            flash = Self.composeErrorFlash(error)
+        }
+    }
+
+    /// Discard on a draft NiceMailer has no row for (written on the phone,
+    /// or brought back from Deleted by `z`): its mail goes to Deleted, as
+    /// Delete in Drafts does, but alone; `z` brings it back.
+    private func deleteDraftCopy(_ m: MessageView, client: any CoreCalling) async {
+        let thread = openThread?.id
+        do {
+            let r: WorkflowResult = try await client.call("delete_draft_copy", ["message_id": m.id])
+            if let undo = r.undo {
+                pushUndo(UndoStep(tokens: [undo], label: L("move to %@", folderNames.name("deleted")),
+                                  threads: thread.map { [$0] } ?? []))
+            }
+            flash = L("Draft deleted · z to restore it")
         } catch {
             flash = Self.composeErrorFlash(error)
         }

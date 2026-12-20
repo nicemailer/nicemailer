@@ -81,6 +81,38 @@ impl Store {
     ) -> Result<Outcome> {
         // The checks first, before any write: a refusal changes nothing.
         let prepared = self.prepare_move(thread_id, target, from_folder_id, opts, source)?;
+        self.commit_move(&prepared, opts, source)
+    }
+
+    /// Puts one mail of Drafts in Deleted, alone (`ui.md`, "Brouillons dans
+    /// une conversation"): Discard in the reader on a draft written by
+    /// another client, which has no row of `draft` to abandon. The same
+    /// move as Delete in Drafts (here and on the server, undone by the
+    /// token), but the other drafts of the conversation stay: the button is
+    /// under one of them.
+    ///
+    /// A mail that is not in Drafts (any more) is refused: this command
+    /// deletes drafts, nothing else.
+    pub fn delete_draft_copy(&mut self, message_id: i64, source: Source) -> Result<Outcome> {
+        let (thread_id, folder_id): (i64, i64) = self
+            .conn
+            .query_row(
+                "SELECT m.thread_id, m.folder_id FROM message m JOIN folder f ON f.id = m.folder_id
+                  WHERE m.id = ?1 AND f.role = 'drafts' AND m.thread_id IS NOT NULL",
+                [message_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("draft message {message_id}")))?;
+        let opts = MoveOptions::default();
+        let mut prepared = self.prepare_move(thread_id, FolderRole::Deleted, Some(folder_id), opts, source)?;
+        prepared.only = Some(message_id);
+        self.commit_move(&prepared, opts, source)
+    }
+
+    /// Applies one move checked by `prepare_move`, in a transaction of its
+    /// own.
+    fn commit_move(&mut self, prepared: &PreparedMove, opts: MoveOptions, source: Source) -> Result<Outcome> {
         // From here on every statement goes through `tx`. If the function
         // returns early with an error (`?`), `tx` is dropped without commit
         // and SQLite rolls everything back automatically.
@@ -88,7 +120,7 @@ impl Store {
         let mark = audit_mark(&tx)?;
         let mut out = Outcome::default();
         let mut threads = BTreeSet::new();
-        let (decision, filed) = apply_move(&tx, &prepared, opts, source, &mut out, &mut threads)?;
+        let (decision, filed) = apply_move(&tx, prepared, opts, source, &mut out, &mut threads)?;
         out.decision = decision;
         out.filed = filed;
         // Recompute aggregates only if something actually changed.
@@ -236,7 +268,7 @@ impl Store {
             },
             None => None,
         };
-        Ok(PreparedMove { thread_id, target_id, from_folder_id, from_role, decision })
+        Ok(PreparedMove { thread_id, target_id, from_folder_id, from_role, only: None, decision })
     }
 }
 
@@ -246,6 +278,9 @@ struct PreparedMove {
     target_id: i64,
     from_folder_id: Option<i64>,
     from_role: Option<FolderRole>,
+    /// This mail alone moves, not the others the move would take
+    /// (`delete_draft_copy`).
+    only: Option<i64>,
     /// The decision on the sender: (target, address id, address, the mail
     /// that triggers it).
     decision: Option<(ScreeningTarget, i64, String, i64)>,
@@ -343,13 +378,14 @@ fn apply_move(
         let mut stmt = tx.prepare_cached(
             "SELECT m.id, m.folder_id FROM message m JOIN folder f ON f.id = m.folder_id
               WHERE m.thread_id = ?1 AND m.folder_id <> ?2
-                AND ((?10 AND f.role IN (?3, ?4, ?5, ?6, ?7, ?8)) OR m.folder_id = ?9)",
+                AND ((?10 AND f.role IN (?3, ?4, ?5, ?6, ?7, ?8)) OR m.folder_id = ?9)
+                AND (?11 IS NULL OR m.id = ?11)",
         )?;
         let rows = stmt
             .query_map(
                 params![
                     thread_id, target_id, scope[0], scope[1], scope[2], scope[3], scope[4], scope[5], from_folder,
-                    whole_conversation
+                    whole_conversation, p.only
                 ],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?

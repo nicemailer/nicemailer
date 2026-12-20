@@ -126,14 +126,62 @@ struct DraftMarksTests {
         #expect(L(in: "fr", "Review") == "Relire")
         #expect(L(in: "fr", "Discard") == "Abandonner")
         let languages = ["da", "de", "es", "fi", "it", "ja", "ko", "nb", "nl", "pl", "pt-BR", "pt-PT", "ru", "sv", "uk", "zh-Hans", "zh-Hant"]
-        for key in ["Continue", "Review", "Discard", "This draft was written elsewhere: delete it from Drafts"] {
+        for key in ["Continue", "Review", "Discard", "Draft deleted · z to restore it",
+                    "Open the draft to go on writing it", "Open the draft to read it and correct it before sending",
+                    "Delete this draft, which is not sent", "z to restore it"] {
             for language in languages {
                 #expect(L(in: language, key) != key, "\(key) in \(language)")
             }
         }
     }
 
+    @Test func theTooltipsSayWhatTheButtonsDoAndTheirKeys() {
+        #expect(controller.draftTip(.resume, byAgent: false) == L("Open the draft to go on writing it") + " (↩)")
+        #expect(controller.draftTip(.resume, byAgent: true)
+            == L("Open the draft to read it and correct it before sending") + " (↩)")
+        #expect(controller.draftTip(.discard, byAgent: false)
+            == L("Delete this draft, which is not sent") + " (⌘esc) · " + L("z to restore it"))
+        // No key: no empty parentheses.
+        #expect(DraftMarks.tip(.resume, byAgent: false, key: "") == L("Open the draft to go on writing it"))
+    }
+
+    @Test func theAddressesOfTheAppAreNeverTooltips() {
+        #expect(DraftMarks.shownTooltip("nm://draft/11/resume") == nil)
+        #expect(DraftMarks.shownTooltip("nm://fold/11") == nil)
+        #expect(DraftMarks.shownTooltip("https://example.org/") == "https://example.org/")
+        #expect(DraftMarks.shownTooltip(controller.draftTip(.discard, byAgent: false)) != nil)
+    }
+
     // MARK: - The actions
+
+    private func pressCommandEscape() -> Bool {
+        controller.handle(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: KeyCode.escape)!)
+    }
+
+    @Test func commandEscapeAbandonsTheDraftUnderTheCursor() async {
+        controller.columns = 2
+        #expect(pressCommandEscape())
+        _ = await eventually { model.flash == L("Reply abandoned · z to restore it") }
+        #expect(core.calls("discard_draft").map { $0["id"] as? Int } == [901])
+        #expect(model.composer == nil)
+    }
+
+    @Test func commandEscapeLeavesAReceivedMailAndAHiddenDraftAlone() {
+        controller.columns = 2
+        var s = controller.readerState
+        s.current = 10
+        controller.readerState = s
+        #expect(!pressCommandEscape())
+        // One column on the list: the draft is not on screen.
+        s.current = nil
+        controller.readerState = s
+        controller.columns = 1
+        controller.reading = false
+        #expect(!pressCommandEscape())
+        #expect(core.calls("prepare_draft").isEmpty)
+    }
 
     @Test func continueOpensTheDraftOfItsCopy() async {
         #expect(controller.readerLink(URL(string: "nm://draft/11/resume")!, command: false))
@@ -158,28 +206,46 @@ struct DraftMarksTests {
         #expect(model.undoStack.last?.restoreDraft == DiscardedDraft(replyTo: 10, body: "Merci, à jeudi.", account: 1))
     }
 
-    @Test func discardLeavesADraftItCannotFind() async {
-        // A copy in Drafts without a draft of NiceMailer (the phone's):
-        // the real core refuses `prepare_draft` with `draft_cannot_be_answered`.
+    /// A copy in Drafts without a draft of NiceMailer (the phone's): its
+    /// mail goes to Deleted, alone, and `z` undoes the move. The real core
+    /// refuses `prepare_draft` with `draft_cannot_be_answered`, or, before
+    /// it looks at the mail, because no account can send; or it proposes a
+    /// new reply (`reused: false`) when the copy has no `\Draft` flag.
+    @Test(arguments: ["draft_cannot_be_answered", "no_account_can_send", "body_pending", "not reused"])
+    func discardDeletesADraftWrittenElsewhere(answer: String) async {
         core.handler = { method, params in
-            if method == "prepare_draft" {
-                return CoreClient.RPCError(code: 1003, message: "a draft cannot be answered",
-                                           data: ["reason": "draft_cannot_be_answered"])
+            switch method {
+            case "prepare_draft":
+                let code = ["no_account_can_send": ComposeError.cannotSend, "body_pending": ComposeError.bodyPending][answer] ?? 1003
+                return answer == "not reused" ? Fixture.answer(method, params)
+                    : CoreClient.RPCError(code: code, message: answer, data: ["reason": answer])
+            case "delete_draft_copy":
+                return ["changed": 1, "moved": 1, "filed": 0, "decision": NSNull(), "undo": "5:5"]
+            default:
+                return DraftMarksTests.answer(method, params)
             }
-            return DraftMarksTests.answer(method, params)
         }
         #expect(controller.readerLink(URL(string: "nm://draft/11/discard")!, command: false))
         _ = await eventually { model.flash != nil }
-        #expect(model.flash == L("This draft was written elsewhere: delete it from Drafts"))
+        #expect(model.flash == L("Draft deleted · z to restore it"))
+        #expect(core.calls("delete_draft_copy").map { $0["message_id"] as? Int } == [11])
         #expect(core.calls("discard_draft").isEmpty)
-        // Also handled if `prepare_draft` returns `reused: false`.
-        model.flash = nil
+        #expect(model.undoStack.last?.tokens == ["5:5"])
+        await model.undoLast()
+        #expect(core.calls("undo").last?["token"] as? String == "5:5")
+    }
+
+    /// Another refusal (the core stopped, a method it does not know) says
+    /// why and deletes nothing.
+    @Test func anotherErrorOfDiscardDeletesNothing() async {
         core.handler = { method, params in
-            method == "prepare_draft" ? Fixture.answer(method, params) : DraftMarksTests.answer(method, params)
+            method == "prepare_draft" ? CoreClient.RPCError(code: -32603, message: "boom", data: [:])
+                : DraftMarksTests.answer(method, params)
         }
         #expect(controller.readerLink(URL(string: "nm://draft/11/discard")!, command: false))
         _ = await eventually { model.flash != nil }
-        #expect(model.flash == L("This draft was written elsewhere: delete it from Drafts"))
+        #expect(core.calls("delete_draft_copy").isEmpty)
+        #expect(model.undoStack.isEmpty)
     }
 
     @Test func discardWithoutParentDoesNotPushBrokenUndo() async {

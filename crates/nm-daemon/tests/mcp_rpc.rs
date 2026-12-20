@@ -46,6 +46,7 @@ fn an_agent_reads_and_is_refused_everything_else() {
         ("cancel_send", json!({"id": 1})),
         ("move_thread", json!({"thread_id": thread, "target": "deleted"})),
         ("move_threads", json!({"threads": [{"thread_id": thread}], "target": "banned"})),
+        ("delete_draft_copy", json!({"message_id": 1})),
         ("set_thread_seen", json!({"thread_id": thread, "seen": true})),
         ("set_thread_flagged", json!({"thread_id": thread, "flagged": true})),
         ("tag_thread", json!({"thread_id": thread, "name": "x"})),

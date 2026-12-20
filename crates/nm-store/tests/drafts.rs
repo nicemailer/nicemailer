@@ -1811,6 +1811,32 @@ fn a_draft_of_another_client_goes_to_deleted_alone() {
     assert_eq!(e.role_of(foreign), "drafts");
 }
 
+/// Discard in the reader on a draft of another client: that draft alone
+/// goes to Deleted, neither another draft of the conversation nor the mail
+/// it answers, and `z` brings it back.
+#[test]
+fn discarding_one_draft_of_another_client_leaves_the_others() {
+    let mut e = env();
+    let a = e.deliver("inbox", &alice("pd4@a.example"));
+    let draft = |id: &str| {
+        format!("Message-ID: <{id}@phone.example>\r\nIn-Reply-To: <pd4@a.example>\r\nReferences: <root-pd4@a.example> <pd4@a.example>\r\nFrom: {ME}\r\nTo: alice@a.example\r\nSubject: Re: Devis\r\n\r\nPas fini\r\n")
+    };
+    let one = e.deliver("drafts", &draft("one"));
+    let two = e.deliver("drafts", &draft("two"));
+    assert_eq!((thread_of(&e, one), thread_of(&e, two)), (thread_of(&e, a), thread_of(&e, a)));
+    let out = e.s.delete_draft_copy(one, Source::App).unwrap();
+    assert_eq!(out.moved, 1);
+    assert_eq!((e.role_of(one), e.role_of(two), e.role_of(a)), ("deleted".into(), "drafts".into(), "inbox".into()));
+    // On the server too, through the spool.
+    assert_eq!(e.queued("move"), 1);
+    // Already deleted, or not a draft: refused, nothing moves.
+    assert!(matches!(e.s.delete_draft_copy(one, Source::App), Err(StoreError::NotFound(_))));
+    assert!(matches!(e.s.delete_draft_copy(a, Source::App), Err(StoreError::NotFound(_))));
+    assert_eq!(e.role_of(a), "inbox");
+    e.s.undo(&out.undo.unwrap(), Source::App).unwrap();
+    assert_eq!(e.role_of(one), "drafts");
+}
+
 /// A draft of NiceMailer, closed and copied: its row of Drafts goes to
 /// Deleted with its text, and its row of `draft` goes, else the next
 /// closing would bring it back.

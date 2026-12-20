@@ -53,6 +53,28 @@ enum DraftMarks {
         return [(.resume, L("Continue")), (.discard, L("Discard"))]
     }
 
+    /// The tooltip of an action: what it does, and the key that does the
+    /// same, as shown (`⌘⎋`), left out when `key` is empty (no key runs it).
+    /// Without a tooltip of its own, AppKit shows the address of the link,
+    /// `nm://draft/…`.
+    static func tip(_ action: Action, byAgent: Bool, key: String) -> String {
+        let shortcut = key.isEmpty ? "" : " (\(key))"
+        switch action {
+        case .resume:
+            return (byAgent ? L("Open the draft to read it and correct it before sending") : L("Open the draft to go on writing it"))
+                + shortcut
+        case .discard:
+            return L("Delete this draft, which is not sent") + shortcut + " · " + L("z to restore it")
+        }
+    }
+
+    /// What AppKit may show as a tooltip in the text reader: the address
+    /// of a link of the app (`nm://fold/12`) says nothing to the user, and
+    /// is left out; the address of a link of the mail shows.
+    static func shownTooltip(_ proposed: String) -> String? {
+        proposed.hasPrefix("nm://") ? nil : proposed
+    }
+
     /// The link of an action, as both readers write it.
     static func link(_ action: Action, messageId: Int) -> String { "nm://draft/\(messageId)/\(action.rawValue)" }
 

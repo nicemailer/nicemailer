@@ -343,6 +343,9 @@ pub mod method {
     pub const CLOSE_DRAFT: &str = "close_draft";
     /// Abandons a draft; returns it, so that the client can restore it.
     pub const DISCARD_DRAFT: &str = "discard_draft";
+    /// Puts one mail of Drafts in Deleted, alone: Discard on a draft that
+    /// NiceMailer holds no `draft` row for (written by another client).
+    pub const DELETE_DRAFT_COPY: &str = "delete_draft_copy";
     /// Queues the draft for sending, after the undo delay (`reponse.md`,
     /// section 7).
     pub const SEND_DRAFT: &str = "send_draft";
@@ -2984,6 +2987,13 @@ pub struct CreateDraftParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DraftIdParams {
     pub id: i64,
+}
+
+/// Params of `delete_draft_copy`: a mail of Drafts, by the id of its
+/// message, not of a draft (it may have none).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeleteDraftCopyParams {
+    pub message_id: i64,
 }
 
 /// Params of `update_draft`. Each field left out stays as it is: the

@@ -59,3 +59,16 @@ key d
 expect folder = Deleted
 expect thread_count = 8
 snap deleted
+# A draft NiceMailer did not write (those of the fake mail, as the phone's):
+# Discard, under its header, puts it in Deleted; `z` brings it back.
+key ;
+key r
+expect folder = Drafts
+expect thread_count = 6
+expect reader_is_selected = true
+click reader-draft-discard:0
+expect flash = Draft deleted · z to restore it
+expect composing = false
+expect thread_count = 5
+key z
+expect thread_count = 6

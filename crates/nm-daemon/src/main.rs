@@ -2788,6 +2788,10 @@ async fn call(core: &Arc<Core>, source: Source, req: Request) -> Result<Value, R
             to_value(CommandResult { changed: 0 })
         }
         method::DISCARD_DRAFT => to_value(drafts::discard(core, params(req.params)?, source).await?),
+        method::DELETE_DRAFT_COPY => {
+            let p: nm_api::DeleteDraftCopyParams = params(req.params)?;
+            workflow(core, move |s| s.delete_draft_copy(p.message_id, source)).await
+        }
         method::SEND_DRAFT => to_value(drafts::send(core, params(req.params)?, source).await?),
         method::CANCEL_SEND => to_value(drafts::cancel(core, params(req.params)?, source).await?),
         method::GET_SEND_REQUEST => to_value(send_requests::get(core, params(req.params)?).await?),
