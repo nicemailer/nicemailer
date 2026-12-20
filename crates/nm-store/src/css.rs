@@ -618,11 +618,18 @@ fn declarations_hide(declarations: &[(String, String, bool)]) -> bool {
             .or_else(|| declarations.iter().rev().find(|(n, _, _)| n == name))
             .map(|(_, v, _)| v.as_str())
     };
-    let zero = |v: Option<&str>| v.is_some_and(|v| v.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%') == "0");
+    let zero = |v: Option<&str>| {
+        v.is_some_and(|v| v.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%').parse::<f64>().is_ok_and(|n| n == 0.0))
+    };
     value("display") == Some("none")
         || value("visibility") == Some("hidden")
         || zero(value("opacity"))
         || ((zero(value("max-height")) || zero(value("height"))) && value("overflow") == Some("hidden"))
+}
+
+/// Whether `haystack` contains `needle` (ASCII lower-case) ignoring ASCII case.
+fn contains_ascii_ignore_case(haystack: &str, needle: &[u8]) -> bool {
+    haystack.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
 }
 
 /// Whether a `style` attribute hides its element (`declarations_hide`):
@@ -630,6 +637,16 @@ fn declarations_hide(declarations: &[(String, String, bool)]) -> bool {
 /// (`html_text.rs`).
 pub fn hides(style: &str) -> bool {
     if style.len() > MAX_INLINE {
+        return false;
+    }
+    // Fast path: without CSS escapes (`\`), a hiding declaration must contain
+    // `none`, `hidden`, or `0` (case-insensitively), avoiding a full CSS
+    // parse on every benign `style="color:#333;font-size:14px"` attribute.
+    if !style.contains('\\')
+        && !style.contains('0')
+        && !contains_ascii_ignore_case(style, b"none")
+        && !contains_ascii_ignore_case(style, b"hidden")
+    {
         return false;
     }
     let mut parser = Parser::new(style);

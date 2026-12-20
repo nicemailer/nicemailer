@@ -1340,10 +1340,43 @@ final class AIControllerTests {
     }
 
     @Test func returnOnMarkedRowsWithoutSuggestionsKeepsItsOtherMeaning() async {
-        // No suggestion among the marked rows: Return is not taken.
-        model.marked = Set(model.threads.prefix(2).map(\.id))
+        // Marked rows without suggestions: never fall through to an unmarked
+        // cursor row that happens to have a suggestion.
+        ai.suggest = true
+        model.scheduleSuggestions()
+        _ = await eventually { !self.model.aiSuggestions.isEmpty }
+        let selected = model.threads[0].id
+        #expect(model.aiSuggestions[selected] != nil)
+        model.selectedThreadId = selected
+        model.marked = Set(model.threads.dropFirst().prefix(2).map(\.id))
         #expect(!model.acceptSuggestion())
         #expect(core.calls("move_threads").isEmpty)
+        #expect(core.moveCalls().isEmpty)
+    }
+
+    @Test func batchApplyKeepsErrorFlashOnFailureAndSelectionWhenNotMoved() async {
+        ai.suggestMany = true
+        model.scheduleSuggestions()
+        _ = await eventually { self.model.aiSuggestions.count == 3 }
+        let ids = model.threads.prefix(4).map(\.id)
+        // Select row 3 (which has NO suggestion) while marking rows 0..2:
+        // removing rows 0..2 must keep selection on row 3.
+        model.selectedThreadId = ids[3]
+        model.marked = Set(ids.prefix(3))
+        let orig = core.handler
+        core.handler = { method, params in
+            if method == "move_threads" {
+                return CoreClient.RPCError(code: -32000, message: "disk full", data: [:])
+            }
+            return orig(method, params)
+        }
+        #expect(model.acceptSuggestion())
+        #expect(model.selectedThreadId == ids[3])
+        _ = await eventually { self.model.lastError != nil }
+        // Nothing moved before the error: optimistic flash is cleared (not "")
+        // and the error is recorded in `lastError`.
+        #expect(model.flash == nil)
+        #expect(model.lastError?.contains("disk full") == true)
     }
 
     @Test func theSuggestionsAreGroupedByTargetInTheOrderOfTheList() {
@@ -1363,6 +1396,11 @@ final class AIControllerTests {
                 == L("AI: %@ applies %lld suggestions · %@", "↩", 3, "Newsletter 2 · Deleted 1"))
         #expect(L(in: "fr", "AI: %@ applies %lld suggestions · %@", "↩", 3, "Newsletter 2")
                 == "IA : ↩ applique 3 suggestions · Newsletter 2")
+        // Singular pluralization: 1 suggestion (not "1 suggestions") in EN & FR.
+        #expect(L(in: "en", "AI: %@ applies %lld suggestions · %@", "↩", 1, "Newsletter 1")
+                == "AI: ↩ applies 1 suggestion · Newsletter 1")
+        #expect(L(in: "fr", "AI: %@ applies %lld suggestions · %@", "↩", 1, "Newsletter 1")
+                == "IA : ↩ applique 1 suggestion · Newsletter 1")
         // Those left because their sender may be spoofed, said too.
         #expect(AI.appliedFlash([("archive", 4)], names: .english, suspects: 2)
                 == L("Applied: %@", "Archive 4") + " · " + L("%lld to check (spoofing)", 2) + " · " + L("z: undo"))

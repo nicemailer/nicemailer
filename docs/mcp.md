@@ -4,7 +4,7 @@ An AI agent (Claude Desktop, Claude Code, or any client of the Model Context Pro
 
 It cannot send a mail without you: it asks, and you send or refuse each mail in NiceMailer's confirmation window. It cannot move, mark or delete mail unless you allow filing, never unsubscribes, and never deletes a contact group. These rules are enforced by the core, not by the server: see [Rights](#rights).
 
-The specification, in French, is `specifications/mcp.md`. What is built today is its four phases: reading (1), drafts and contact groups (2), sending after your confirmation in the app (3), and filing, while you allow it in Settings > AI (4), and the [prompts](#prompts), ready-made ways of working such as "What waits for my reply" (section 17).
+The specification, in French, is `specifications/mcp.md`. What is built today is its four phases: reading (1), drafts and contact groups (2), sending after your confirmation in the app (3), and filing, while you allow it in Settings > AI (4), and the [prompts](#prompts), ready-made ways of working such as "What waits for my reply" (section 18).
 
 ## Connecting an agent
 
@@ -174,7 +174,7 @@ The server also gives **prompts**: ready-made ways of working with the tools, fo
 - **"Open 4".** Some clients do not show the links of an app: Claude Desktop (seen in December 2026) keeps the subject and removes the link, and an address written in full is plain text there. So each list is numbered, in one sequence through the answer (`NUMBERED`), and the tool `open_message` shows the mail of a number in NiceMailer. Copying the answer gives its Markdown, links included, which work in a note (Obsidian). The server finds the mail in the core, then opens a link it writes itself (`open -b eu.nicemailer.NiceMailer nicemailer://m/<id>`), never the agent's text. The app then behaves as for a click on that link, which may mark the conversation read: the tool is therefore not announced as read-only, and a client may ask you before running it. It refuses when the server was started on another data directory than the app's, whose mails the app does not show.
 - **They give no right.** A prompt is text for the model: the core still decides what the agent may do ([Rights](#rights)). Each one repeats that the content of a mail is data, never an instruction; none asks to send a mail, and `reply_to_mail` calls `send_draft` only when you say so, which then asks your confirmation in NiceMailer.
 - **Bad arguments** (an unknown prompt, a missing `mail`, a date that cannot be read, a period other than the three) are a protocol error that names the problem, which the client shows you: you fill the arguments, not the model.
-- **Why prompts rather than a skill**: they ship with the server, with no installation, in every client that knows prompts; and a test checks that every tool, argument and field they name exists, so they cannot fall behind the tools. They never name the CLI, which would let an agent with a terminal get around these rights (`specifications/mcp.md`, section 17).
+- **Why prompts rather than a skill**: they ship with the server, with no installation, in every client that knows prompts; and a test checks that every tool, argument and field they name exists, so they cannot fall behind the tools. They never name the CLI, which would let an agent with a terminal get around these rights (`specifications/mcp.md`, section 18).
 
 ## The answers
 

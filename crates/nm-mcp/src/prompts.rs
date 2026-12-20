@@ -1,4 +1,4 @@
-//! The prompts of the server (`specifications/mcp.md`, section 17): ways
+//! The prompts of the server (`specifications/mcp.md`, section 18): ways
 //! of working with the tools, which the user picks in their client (the
 //! "+" menu of Claude Desktop, `/mcp__nicemailer__awaiting_my_reply` in
 //! Claude Code) and the client sends to the model as a message of the user.
@@ -218,6 +218,10 @@ fn arguments_of(prompt: &Prompt, given: &Value) -> Result<Map<String, Value>, St
             let names: Vec<&str> = prompt.arguments.iter().map(|a| a.name).collect();
             return Err(format!("{}: unknown argument {k} (it takes {})", prompt.name, names.join(", ")));
         }
+        // Treat JSON `null` as absent, like a blank string from a form.
+        if v.is_null() {
+            continue;
+        }
         let Some(s) = v.as_str() else {
             return Err(format!("{k}: a string is expected"));
         };
@@ -262,7 +266,7 @@ with. If filing is not allowed, tell me where to allow it in NiceMailer and stop
         ),
         "awaiting_my_reply" => {
             let since = match arg("since") {
-                Some(s) => date(s, "since")?,
+                Some(s) => date(s, "since", offset)?,
                 None => time::date_days_before(now, 14, offset),
             };
             format!(
@@ -328,7 +332,7 @@ number and the few that matter (a delivery, a payment, a security alert), withou
         }
         "reply_drafts" => format!(
             "Draft replies to the conversations of my Todo folder.\n\n\
-1. {find_account}all list_conversations with folder todo{account}.\n\
+1. {find_account}all list_conversations with folder todo{account}, following next_cursor, at most 200.\n\
 2. Read each with get_conversation, and keep those that wait for a written answer from me, at most 10, the oldest first. \
 Skip those where the last mail is mine (last_from_me) or where I must act rather than write.\n\
 3. For each, draft a reply with create_draft (kind reply_sender, or reply_all when others are in the exchange, \
@@ -339,7 +343,7 @@ review and send them in NiceMailer.",
         ),
         "reply_to_mail" => {
             let mail = arg("mail").expect("required: checked by arguments_of");
-            let read = if let Ok(id) = mail.parse::<i64>() {
+            let read = if let Some(id) = mail.parse::<i64>().ok().filter(|&id| id > 0) {
                 format!("get_message with message_id {id}")
             } else if let Some(link) = link_in(mail) {
                 format!("get_message with link \"{link}\"")
@@ -355,7 +359,7 @@ a date, a price, a promise), with what you found that helps me decide; otherwise
                     .to_string(),
             };
             // The mail that matters, with time (`specifications/mcp.md`,
-            // section 17): what the quick replies of the app do not read,
+            // section 18): what the quick replies of the app do not read,
             // the history with the sender and the attachments.
             format!(
                 "Help me answer one mail that matters.\n\n\
@@ -378,21 +382,34 @@ to send it: NiceMailer then asks me to confirm.",
 
 /// The NiceMailer link in what the user pasted: the bare URL, or the
 /// Markdown link the panel of links copies (`[Subject](nicemailer://m/…)`,
-/// `docs/deep-links.md`), whose subject may itself hold brackets. `None`
-/// when there is no link to a mail in it.
+/// `docs/deep-links.md`), whose subject may itself hold brackets — or even
+/// an attacker-controlled `nicemailer://` string. Scanning right-to-left
+/// picks the real URL at the end of the Markdown link rather than a fake
+/// one in the subject, and matching ASCII-case-insensitively agrees with
+/// `nm_api::deep_link::parse_url`. `None` when no valid link is found.
 fn link_in(pasted: &str) -> Option<&str> {
-    let start = pasted.find("nicemailer://")?;
-    let rest = &pasted[start..];
-    let end = rest.find(|c: char| c == ')' || c == '>' || c.is_whitespace()).unwrap_or(rest.len());
-    let link = &rest[..end];
-    nm_api::deep_link::parse_url(link).map(|_| link)
+    // Rust note: `to_ascii_lowercase` never changes UTF-8 byte lengths or
+    // boundaries, so byte offsets in `lower` are valid indices into `pasted`.
+    let lower = pasted.to_ascii_lowercase();
+    let mut cursor = lower.len();
+    while let Some(start) = lower[..cursor].rfind("nicemailer://") {
+        let rest = &pasted[start..];
+        let end = rest.find(|c: char| c == ')' || c == '>' || c.is_whitespace()).unwrap_or(rest.len());
+        let link = &rest[..end];
+        if nm_api::deep_link::parse_url(link).is_some() {
+            return Some(link);
+        }
+        cursor = start;
+    }
+    None
 }
 
-/// A date given by the user, as the tools read it (`time::parse`), written
-/// back as the local date: the text the model reads is always `2026-11-16`.
-fn date(s: &str, name: &str) -> Result<String, String> {
-    let t = time::parse(s).map_err(|e| format!("{name}: {e}"))?;
-    Ok(time::date_days_before(t, 0, time::local_offset(t)))
+/// A date given by the user, parsed and formatted at the offset `offset`
+/// (never the host machine's timezone), so the text the model reads is
+/// always `2026-11-16` and deterministic in tests and across DST transitions.
+fn date(s: &str, name: &str, offset: i32) -> Result<String, String> {
+    let t = time::parse_with(s, |_| offset).map_err(|e| format!("{name}: {e}"))?;
+    Ok(time::date_days_before(t, 0, offset))
 }
 
 #[cfg(test)]
@@ -548,8 +565,9 @@ mod tests {
         assert!(one.contains("1. Call mailbox_overview and find the account \"me@example.org\""), "{one}");
         assert!(one.contains("Then call list_conversations with folder inbox and the account key you found, following"), "{one}");
         assert!(text("inbox_triage", json!({})).contains("1. Call list_conversations with folder inbox, following"));
-        // An empty field of a form: absent.
-        assert!(text("reply_drafts", json!({"account": "  "})).contains("1. Call list_conversations with folder todo.\n"));
+        // An empty field of a form (or JSON null): absent.
+        assert!(text("reply_drafts", json!({"account": "  "})).contains("1. Call list_conversations with folder todo, following next_cursor, at most 200.\n"));
+        assert!(text("reply_drafts", json!({"account": null})).contains("1. Call list_conversations with folder todo, following next_cursor, at most 200.\n"));
         assert!(text("reply_to_mail", json!({"mail": "42"})).contains("get_message with message_id 42"));
         let link = text("reply_to_mail", json!({"mail": "nicemailer://m/0123456789ab", "intent": "accept for Tuesday"}));
         assert!(link.contains("get_message with link \"nicemailer://m/0123456789ab\""), "{link}");
@@ -557,8 +575,22 @@ mod tests {
         // The Markdown link `l` then Return copies, brackets in its subject.
         let md = text("reply_to_mail", json!({"mail": "[\\[Club\\] Meeting (Tuesday)](nicemailer://m/0123456789ab)"}));
         assert!(md.contains("get_message with link \"nicemailer://m/0123456789ab\""), "{md}");
+        // Untrusted subject carrying a spoofed or broken nicemailer:// URL:
+        // the real URL at the end of the Markdown link wins.
+        let spoofed = text("reply_to_mail", json!({"mail": "[See nicemailer://m/aaaaaaaaaaaa](nicemailer://m/0123456789ab)"}));
+        assert!(spoofed.contains("get_message with link \"nicemailer://m/0123456789ab\""), "{spoofed}");
+        let broken_subject = text("reply_to_mail", json!({"mail": "[See nicemailer://invalid](nicemailer://m/0123456789ab)"}));
+        assert!(broken_subject.contains("get_message with link \"nicemailer://m/0123456789ab\""), "{broken_subject}");
+        // Case-insensitive scheme and prefix, matching `deep_link::parse_url`.
+        let upper = text("reply_to_mail", json!({"mail": "NiceMailer://M/0123456789AB"}));
+        assert!(upper.contains("get_message with link \"NiceMailer://M/0123456789AB\""), "{upper}");
         let angle = text("reply_to_mail", json!({"mail": "<nicemailer://m/0123456789ab>"}));
         assert!(angle.contains("link \"nicemailer://m/0123456789ab\""), "{angle}");
+        // `since` with an explicit UTC offset obeys the prompt's `offset`
+        // (UTC-1 shifts 2026-11-30T00:30:00Z to 2026-11-29).
+        let west = get("awaiting_my_reply", &json!({"since": "2026-11-30T00:30:00Z"}), NOW, -3600).unwrap();
+        let west_text = west["messages"][0]["content"]["text"].as_str().unwrap();
+        assert!(west_text.contains("\"after\": \"2026-11-29\""), "{west_text}");
     }
 
     #[test]
@@ -567,6 +599,9 @@ mod tests {
         assert!(err("sort_everything", json!({})).contains("unknown prompt: sort_everything (there are inbox_triage,"));
         assert!(err("reply_to_mail", json!({})).contains("the argument mail is required"));
         assert!(err("reply_to_mail", json!({"mail": ""})).contains("the argument mail is required"));
+        assert!(err("reply_to_mail", json!({"mail": null})).contains("the argument mail is required"));
+        assert!(err("reply_to_mail", json!({"mail": "0"})).contains("mail: a link to a NiceMailer mail"));
+        assert!(err("reply_to_mail", json!({"mail": "-5"})).contains("mail: a link to a NiceMailer mail"));
         assert!(err("reply_to_mail", json!({"mail": "the mail of Alice"})).contains("mail: a link to a NiceMailer mail"));
         assert!(err("reply_to_mail", json!({"mail": "nicemailer://m/xyz"})).contains("mail: a link to a NiceMailer mail"));
         assert!(err("inbox_triage", json!({"acount": "x"})).contains("unknown argument acount (it takes account)"));

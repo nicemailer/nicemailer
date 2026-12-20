@@ -444,7 +444,11 @@ extension AppModel {
     /// display asked for, or nil when it was refused.
     @discardableResult
     func toggleRemoteImages() -> String? {
-        guard bodyFormat == "images" else {
+        // Under `reader.images = "local"`, a thread whose latest message is
+        // plain text can open in `"images"` for local previews while an
+        // earlier HTML message still has waiting remote images: `i` loads
+        // those remaining images instead of leaving `"images"` mode.
+        guard bodyFormat == "images", !(imagesNeedAsking && remoteImagesOnce != openThread?.id) else {
             return setBodyFormat("images") ? "images" : nil
         }
         let back = Self.formatAfterImages(before: formatBeforeImages, thread: openThread?.id,
@@ -509,7 +513,7 @@ extension AppModel {
         case .local: !thread.messages.contains(where: RemoteImages.offered)
         case .all: true
         }
-        let once = format == "images" && (mine ? imagesNeedAsking : m.authResult != "pass" && !allowed)
+        let once = format == "images" && ((mine || bodyFormat == "images") ? imagesNeedAsking : m.authResult != "pass" && !allowed)
         Task {
             do {
                 let _: CommandResult = try await client.call("set_body_format", ["addr": addr, "format": format])

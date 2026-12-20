@@ -1477,10 +1477,6 @@ private final class Runner {
 
     // MARK: Checks
 
-    /// An agent's sending, as `nicemailer-mcp` makes it (`docs/mcp.md`,
-    /// "Sending"): its reply written, a file staged in `incoming.noindex`
-    /// and attached with its origin, then `send_draft`. Returns the id of
-    /// the request.
     /// The client `mcp` of the scenario's agent, connected once.
     func agentClient() async throws -> CoreClient {
         if let agent { return agent }
@@ -1503,6 +1499,10 @@ private final class Runner {
         let _: CommandResult = try await c.call("close_draft", ["id": d.draft.id])
     }
 
+    /// An agent's sending, as `nicemailer-mcp` makes it (`docs/mcp.md`,
+    /// "Sending"): its reply written, a file staged in `incoming.noindex`
+    /// and attached with its origin, then `send_draft`. Returns the id of
+    /// the request.
     func playAgentSending(thread: Int, file: String?) async throws -> Int {
         let c = try await agentClient()
         let t: ThreadView = try await c.call("get_thread", ["thread_id": thread])

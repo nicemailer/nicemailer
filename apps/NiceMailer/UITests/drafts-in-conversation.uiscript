@@ -45,3 +45,12 @@ expect composing = true
 expect compose_text ~ Merci, à jeudi.
 key esc
 expect selected_has_draft = true
+# In the Drafts folder itself, Discard is still clickable (not swallowed by
+# click-to-edit) and abandons the draft without reopening the editor.
+key ;
+key r
+expect folder = Drafts
+expect reader_text ~ Continue   ·   Discard
+click reader-draft-discard:0
+expect flash = Reply abandoned · z to restore it
+expect composing = false

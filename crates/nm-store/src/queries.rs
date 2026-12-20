@@ -1065,8 +1065,8 @@ impl Store {
                     m.message_id_hdr, m.in_reply_to,
                     min(coalesce(m.date_sent, m.date_received), m.date_received),
                     -- The copy in Drafts of a draft an agent wrote
-                    -- (`idx_draft_message`: one lookup per message).
-                    EXISTS (SELECT 1 FROM draft d WHERE d.message_id = m.id AND d.created_by = 'mcp')
+                    -- (only checked for Drafts rows, via `idx_draft_message`).
+                    f.role = 'drafts' AND EXISTS (SELECT 1 FROM draft d WHERE d.message_id = m.id AND d.created_by = 'mcp')
                FROM message m
                JOIN folder f ON f.id = m.folder_id
                JOIN account acct ON acct.id = m.account_id
@@ -1283,11 +1283,11 @@ impl Store {
     /// the sender's words when the sender writes once in the conversation
     /// (`clean::clean_thread_with`, `docs/thread-display.md`).
     ///
-    /// The latest `SIGNATURE_SAMPLES` mails with a body of each sender:
-    /// one may be a short answer without signature, or signed otherwise.
-    /// Read through the index on `from_address_id`; a sender of thousands
-    /// of mails (a newsletter) costs a sort of their rows, a few
-    /// milliseconds at most.
+    /// The latest `SIGNATURE_SAMPLES` mails with a body of each non-robot
+    /// sender: one may be a short answer without signature, or signed
+    /// otherwise. Read through `idx_message_from_address (from_address_id,
+    /// date_received)`. Robots (newsletters, automated notices) are skipped
+    /// by the caller.
     fn signatures_elsewhere(&self, thread_id: i64, senders: &[Option<i64>]) -> Result<Vec<(String, String)>> {
         const SIGNATURE_SAMPLES: i64 = 3;
         let mut stmt = self.conn.prepare_cached(

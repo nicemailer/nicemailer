@@ -193,7 +193,7 @@ fn handle(shared: &Arc<Shared>, msg: Value) {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
             let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
             // The user fills the arguments, not the model: a protocol
-            // error, which the client shows them (`mcp.md`, section 17).
+            // error, which the client shows them (`mcp.md`, section 18).
             match prompts::get(name, &arguments, now, time::local_offset(now)) {
                 Ok(v) => shared.reply(&id, v),
                 Err(e) => {

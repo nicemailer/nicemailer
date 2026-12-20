@@ -279,6 +279,13 @@ pub async fn prepare(core: &Arc<Core>, p: CreateDraftParams, source: Source) -> 
         return Ok(CreateDraftResult { draft, reused: false, warning: None });
     }
     let (reply_to, account_id) = mail_account(core, p.reply_to).await?;
+    // Resuming or discarding an existing draft needs no SMTP server: return
+    // it directly before checking `sending_for`.
+    if p.kind != DraftKind::Forward
+        && let Some(draft) = with_reader(core, move |st| st.find_existing_draft(reply_to)).await?
+    {
+        return Ok(CreateDraftResult { draft, reused: true, warning: None });
+    }
     let sending = sending_for(core, account_id).await?;
     let raw = core.raw.clone();
     let result = with_reader(core, move |st| match p.kind {

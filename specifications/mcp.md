@@ -25,7 +25,7 @@ Décidé en novembre 2026 :
 - **Portée.** Une skill ne sert qu'aux agents qui ont un terminal. MCP fonctionne aussi dans Claude Desktop et les autres clients sans shell, qui sont la cible d'un client mail grand public.
 - **Surface.** Le CLI est un outil d'administration (import, synchronisation, stockage brut) ; il n'a ni liste de conversations, ni lecture, ni envoi.
 
-Une skill reste utile **en complément** : décrire des façons de travailler (« trier ma boîte », « ce qui attend ma réponse ») avec les outils MCP. Elle n'ouvre pas de second accès. Ces façons de travailler sont d'abord livrées par le serveur lui-même, comme prompts MCP (section 17) : sans installation, et à jour avec les outils qu'elles citent.
+Une skill reste utile **en complément** : décrire des façons de travailler (« trier ma boîte », « ce qui attend ma réponse ») avec les outils MCP. Elle n'ouvre pas de second accès. Ces façons de travailler sont d'abord livrées par le serveur lui-même, comme prompts MCP (section 18) : sans installation, et à jour avec les outils qu'elles citent.
 
 **Limite assumée** (rappel d'`architecture.md`, section 9) : un agent qui a aussi un terminal peut lancer `nicemailer`, ou lire la base, et contourner ces protections. Elles protègent le canal MCP, pas l'utilisateur contre un agent à qui il a confié son terminal.
 
@@ -134,7 +134,7 @@ Précisions :
 - **`search_messages`** et le critère `contains` se recouvrent. Les deux sont gardés : `search_messages` cherche dans toute la boîte et renvoie l'extrait qui correspond ; `list_conversations` filtre un dossier et renvoie des conversations.
 - **Conversations d'un groupe** : `list_conversations` accepte le critère `group` (nom ou identifiant, traduit en `group_id` de `ThreadFilter`), avec le dossier virtuel `everything` (« qu'ont écrit les membres de Famille cette semaine ? »).
 - **`get_message`** sert quand `get_conversation` a tronqué un texte ou caché une citation, et pour les en-têtes complets. Il accepte aussi, à la place de `message_id`, un **lien vers un mail** (`link`, `nicemailer://m/<clé>`, ou l'ancien `nicemailer://m/<id>`) que l'utilisateur colle dans la conversation depuis une note : l'agent lit ce mail sans le chercher. Un lien mal formé, ou les deux arguments à la fois, ou aucun, est refusé avec la raison.
-- **`open_message`** sert quand l'utilisateur demande à voir un mail (« ouvre le 4 »), dans un client qui ne rend pas les liens cliquables (section 17, « Listes numérotées »). Le proxy retrouve le mail par le noyau, puis ouvre avec `open` un lien qu'il écrit lui-même, jamais le texte de l'agent. L'effet est celui d'un clic sur le lien, marquage comme lu compris : l'outil n'est donc pas annoncé en lecture seule. Le noyau n'ouvre toujours rien lui-même (`architecture.md`, principe 8). Refusé si le serveur lit une autre base que celle de l'app.
+- **`open_message`** sert quand l'utilisateur demande à voir un mail (« ouvre le 4 »), dans un client qui ne rend pas les liens cliquables (section 18, « Listes numérotées »). Le proxy retrouve le mail par le noyau, puis ouvre avec `open` un lien qu'il écrit lui-même, jamais le texte de l'agent. L'effet est celui d'un clic sur le lien, marquage comme lu compris : l'outil n'est donc pas annoncé en lecture seule. Le noyau n'ouvre toujours rien lui-même (`architecture.md`, principe 8). Refusé si le serveur lit une autre base que celle de l'app.
 - **`read_attachment`** lit les formats que le noyau sait lire pour l'assistance IA (`ia.md`, section 5, `attachment.text` : texte, HTML, PDF, DOCX, mail joint). Pour un autre format, ou un PDF scanné sans texte, la réponse le dit et donne seulement le chemin (`architecture.md`, section 5, « Pièces jointes : transfert par chemin »), utilisable par un agent qui a accès aux fichiers. Les images ne sont pas renvoyées en v1 (question ouverte).
 
 ### Brouillons (phase 2)
@@ -238,7 +238,7 @@ Le journal `audit_log` inscrit la demande (`send_request`, source `mcp`), la dé
 | `link` | Toujours : le lien vers le mail, `nicemailer://m/<clé>` (`modele de donnees.md`, `link_key`), que l'agent peut reprendre dans une note ou une réponse |
 | `in_reply_to`, `in_reply_to_missing` | `parent_id` (absent pour le premier mail), et `parent_missing` quand le mail auquel il répond n'est pas dans NiceMailer (`ui.md`, « Réponses privées à une liste ») |
 
-Chaque ligne de `list_conversations` porte aussi `link` : le lien vers le dernier mail compté par la ligne, un brouillon écarté (`ThreadSummary::link`). L'agent qui ne fait que lister (le tri d'une Inbox) donne ainsi chaque conversation en lien cliquable, sans la lire (section 17).
+Chaque ligne de `list_conversations` porte aussi `link` : le lien vers le dernier mail compté par la ligne, un brouillon écarté (`ThreadSummary::link`). L'agent qui ne fait que lister (le tri d'une Inbox) donne ainsi chaque conversation en lien cliquable, sans la lire (section 18).
 
 Dans `related`, une conversation du même compte porte `kind` : `list` (la conversation de la liste dont une réponse privée a été sortie) ou `private` (une réponse privée sortie de cette liste), et `with` (la liste, ou la personne).
 
@@ -443,7 +443,7 @@ Décisions prises en codant la phase 3 :
 - **Fenêtre** : un `NSPanel` qui ne devient fenêtre clé que si une vue le demande (`becomesKeyOnlyIfNeeded`, aucune n'en a), ordonné devant sans être rendu clé. L'app relit les demandes après un trou dans les événements, pas seulement à `SendConfirmationRequested`.
 - **Purge** : `audit_log` n'a pas encore de purge ; les lignes de `send_request` restent donc aussi (`docs/todo.md`).
 
-## 17. Méthodes de travail : les prompts MCP (décembre 2026)
+## 18. Méthodes de travail : les prompts MCP (décembre 2026)
 
 ### Objet
 

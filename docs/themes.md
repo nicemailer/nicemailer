@@ -125,7 +125,7 @@ Without `extends`, the parent is the default theme, clean, with a warning. A the
 - a file that sets nothing (the one the core created, never touched) goes to the Trash;
 - a file that sets values becomes `clean-perso.toml`, shown as « Clean (perso) », which extends clean; the themes that extended clean extend it instead, and if `ui.theme` named clean it names the new theme. Nothing looks different, and the app says once what happened (`notices` of `theme_get`). A file that was refused stays refused under its new name.
 
-A theme holds data only: no code, no image, no font, no address to load. A theme someone sends you can be put in the folder without risk.
+A theme holds data only: no code, no image, no font, no address to load. Import a theme received from someone through Preferences (rather than copying it into `themes/` by hand) so that `reader.images = "all"` is reset to `on_demand`.
 
 ## Writing a value
 

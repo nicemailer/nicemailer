@@ -140,14 +140,19 @@ struct AgentSetup {
         }
     }
 
-    /// What Settings says of a gesture.
-    static func message(_ o: Outcome) -> String {
+    /// What Settings says of a gesture. `disconnecting` switches the failure
+    /// phrasing so a failed Disconnect does not claim Claude Desktop "could
+    /// not be connected".
+    static func message(_ o: Outcome, disconnecting: Bool = false) -> String {
         switch o {
         case .added, .updated: return L("NiceMailer is connected to Claude Desktop: restart Claude Desktop to use it")
         case .unchanged: return L("NiceMailer is already connected to Claude Desktop")
         case .notInstalled: return ""
         case .removed: return L("NiceMailer is disconnected from Claude Desktop: restart Claude Desktop")
-        case .failed(let reason): return L("Claude Desktop could not be connected: %@", reason)
+        case .failed(let reason):
+            return disconnecting
+                ? L("Claude Desktop could not be disconnected: %@", reason)
+                : L("Claude Desktop could not be connected: %@", reason)
         }
     }
 

@@ -2284,7 +2284,7 @@ pub struct ThreadSummary {
     /// (`docs/deep-links.md`), a draft left aside unless the conversation
     /// holds only drafts: the mail a click on the row would open. It lets a
     /// client that only lists (an AI agent going through the Inbox,
-    /// `specifications/mcp.md`, section 17) give each conversation as a
+    /// `specifications/mcp.md`, section 18) give each conversation as a
     /// link, without reading it. Read in the query of the row's mails, at
     /// no extra cost. Empty from an older core.
     #[serde(default)]
@@ -4587,6 +4587,7 @@ pub struct ThemeReader {
     /// `on_demand`, `local` or `all`: which images of a received mail show
     /// by themselves when nothing is remembered for its sender: none, those
     /// the mail carries, or the remote ones too.
+    #[serde(default = "default_reader_images")]
     pub images: String,
     /// The smallest text of a mail in HTML, in points for a 12 pt text,
     /// grown with the text size as the whole page is; 0: no minimum.
@@ -4610,6 +4611,10 @@ pub struct ThemeReader {
     /// conversation with a private title takes the big line of the
     /// reader, the other going small above it.
     pub title_text: String,
+}
+
+fn default_reader_images() -> String {
+    "on_demand".into()
 }
 
 /// `[motion]` of a theme (section 6.4), in milliseconds.

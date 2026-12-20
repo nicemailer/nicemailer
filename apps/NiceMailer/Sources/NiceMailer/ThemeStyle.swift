@@ -147,6 +147,23 @@ struct ThemeView: Decodable, Equatable {
         /// with a private title takes the big line of the reader
         /// (`ReaderTitleBar.Titles`).
         let titleText: String
+
+        enum CodingKeys: String, CodingKey {
+            case bodyFormat, images, htmlMinFontSize, transparentBackground
+            case titleActions, titleButtonSize, titleButtonVisibility, titleText
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            bodyFormat = try c.decode(String.self, forKey: .bodyFormat)
+            images = try c.decodeIfPresent(String.self, forKey: .images) ?? "on_demand"
+            htmlMinFontSize = try c.decode(Int.self, forKey: .htmlMinFontSize)
+            transparentBackground = try c.decode(String.self, forKey: .transparentBackground)
+            titleActions = try c.decode([String].self, forKey: .titleActions)
+            titleButtonSize = try c.decode(String.self, forKey: .titleButtonSize)
+            titleButtonVisibility = try c.decode(String.self, forKey: .titleButtonVisibility)
+            titleText = try c.decode(String.self, forKey: .titleText)
+        }
     }
 
     /// `[motion]` (section 6.4), in milliseconds.

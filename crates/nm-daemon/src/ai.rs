@@ -1195,10 +1195,11 @@ async fn mail_inputs(
             }
             // A prompt whose choice starts the reply (`then = "reply"`, the
             // quick replies, the follow-ups): the user as that reply will
-            // be written, its From and whether it starts with a signature,
-            // so that the text is signed as `write-from-notes` signs it.
+            // be written, its From and whether it starts with a signature.
+            // Uses `reply_identity` (factual, no closing-words command) so
+            // `follow-up` omits the name while `quick-replies` keeps no closing.
             Input::UserIdentity if prompt.then == Some(nm_ai::prompt::Then::Reply) => match reply_identity(core, message.id).await {
-                Some((from, signed)) => nm_ai::message::draft_identity(&from, signed),
+                Some((from, signed)) => nm_ai::message::reply_identity(&from, signed),
                 None => nm_ai::message::identity(&own),
             },
             Input::UserIdentity => nm_ai::message::identity(&own),
@@ -1226,7 +1227,12 @@ async fn reply_identity(core: &Arc<Core>, message: i64) -> Option<(String, bool)
         body_format: None,
     };
     let d = crate::drafts::prepare(core, params, nm_core::Source::App).await.ok()?.draft;
-    Some((label(d.from.name.as_deref(), Some(&d.from.addr)), nm_core::segments::has_signature(&d.body)))
+    let signed = if d.body_format == "html" {
+        nm_store::mail_html::ai_view(&d.body).signature
+    } else {
+        nm_core::segments::has_signature(&d.body)
+    };
+    Some((label(d.from.name.as_deref(), Some(&d.from.addr)), signed))
 }
 
 /// The user's addresses: those of `accounts.toml`, and those of the

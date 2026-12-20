@@ -477,11 +477,32 @@ struct AISettingsTests {
         core.handler = orig
         await settings.setText(provider: "ollama", "url", "http://nas.example:11434")
         #expect(written().last == "ollama.url=http://nas.example:11434")
-        // Cleanup clears draftKey and replacingKey.
+        // Cleanup clears draftKey, replacingKey and pendingEdits.
         settings.draftKey = "sk-transient"
         settings.replacingKey = true
+        settings.pendingEdits["ollama.url"] = ("ollama", "url", "http://half-typed")
         settings.cleanup()
-        #expect(settings.draftKey.isEmpty && !settings.replacingKey)
+        #expect(settings.draftKey.isEmpty && !settings.replacingKey && settings.pendingEdits.isEmpty)
+    }
+
+    @Test func finishConfiguringFlushesPendingEditsBeforeTestingAndCancelDiscardsThem() async {
+        state.provider = "openai-compatible"
+        await settings.load()
+        settings.configuring = true
+        // Cancel (Escape) discards pending edits without calling config_set_ai.
+        settings.pendingEdits["openai-compatible.url"] = ("openai-compatible", "url", "http://abandoned")
+        settings.cancelConfiguring()
+        #expect(!settings.configuring && settings.pendingEdits.isEmpty)
+        #expect(!written().contains("openai-compatible.url=http://abandoned"))
+
+        // Done flushes pending text edits BEFORE saving the key and testing.
+        settings.configuring = true
+        settings.pendingEdits["openai-compatible.url"] = ("openai-compatible", "url", "https://api.example/v1")
+        settings.draftKey = "sk-new-key-9999"
+        await settings.finishConfiguring()
+        #expect(!settings.configuring && settings.pendingEdits.isEmpty)
+        #expect(written().contains("openai-compatible.url=https://api.example/v1"))
+        #expect(settings.testResult != nil)
     }
 
     /// `AiStatusChanged` (a setting changed by the CLI or by hand in

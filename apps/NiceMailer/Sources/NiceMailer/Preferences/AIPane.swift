@@ -111,6 +111,12 @@ final class AISettings {
     var replacingKey = false
     /// The sheet "Configure…" is open.
     var configuring = false
+    /// Unsubmitted edits in `CommittedField`s inside the provider sheet,
+    /// keyed by `"<provider>.<key>"`. Flushed explicitly by
+    /// `finishConfiguring()` before `storeKey` / `test()` so there is no
+    /// race with `.onDisappear`, and discarded by `cancelConfiguring()` /
+    /// `cleanup()` so Escape never saves half-typed text.
+    @ObservationIgnored var pendingEdits: [String: (provider: String, key: String, value: String)] = [:]
     /// The prompts folder opened, in UI script mode (no Finder there).
     private(set) var openedPromptsFolder: String?
 
@@ -230,6 +236,7 @@ final class AISettings {
         // so clicking Test on CLI never saves an abandoned API key.
         draftKey = ""
         replacingKey = false
+        pendingEdits.removeAll()
         modelsError = nil
         lastModelsKey = nil
         await set([("\(p.id).access", access.access)])
@@ -288,11 +295,18 @@ final class AISettings {
         return true
     }
 
-    /// "Done" in the sheet: a key typed but not sent is saved first, so
-    /// that closing never loses it. The sheet closes as soon as the core
-    /// has the key; the test that follows, slower, shows its result in the
-    /// tab. A key the core refuses keeps the sheet open, with the reason.
+    /// "Done" in the sheet: any unsubmitted text edits are saved first, then
+    /// a key typed but not sent is saved, so that closing never loses them
+    /// and the test that follows runs against the new settings. The sheet
+    /// closes as soon as the core has the key; the test that follows, slower,
+    /// shows its result in the tab. A key the core refuses keeps the sheet
+    /// open, with the reason.
     func finishConfiguring() async {
+        let edits = Array(pendingEdits.values)
+        pendingEdits.removeAll()
+        for e in edits {
+            await setText(provider: e.provider, e.key, e.value)
+        }
         let typed = !draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard typed, status?.active.map(Self.takesKey) == true else { return cancelConfiguring() }
         guard await storeKey(draftKey) else { return }
@@ -301,11 +315,12 @@ final class AISettings {
         await loadModels()
     }
 
-    /// Escape in the sheet: closed, a key typed but not sent forgotten. The
-    /// other changes are applied as they are made: nothing to undo.
+    /// Escape in the sheet: closed, a key or text field half typed forgotten.
+    /// Changes already committed stay applied.
     func cancelConfiguring() {
         draftKey = ""
         replacingKey = false
+        pendingEdits.removeAll()
         configuring = false
     }
 
@@ -367,6 +382,7 @@ final class AISettings {
         configuring = false
         draftKey = ""
         replacingKey = false
+        pendingEdits.removeAll()
         testGeneration += 1
         modelsGeneration += 1
         loadGeneration += 1
@@ -785,9 +801,8 @@ struct AIProviderSheet: View {
             let pid = p.id
             if p.access == "cli", p.available {
                 HStack {
-                    CommittedField(label: L("Program"), prompt: L("Found automatically"), value: p.path ?? "", target: "prefs-ai-path") {
-                        await settings.setText(provider: pid, "path", $0)
-                    }
+                    CommittedField(label: L("Program"), prompt: L("Found automatically"), value: p.path ?? "", target: "prefs-ai-path",
+                                   settings: settings, provider: pid, settingKey: "path")
                     .id(pid)
                     Button(L("Choose…")) { choosePath() }
                         .uiTarget("prefs-ai-path-choose")
@@ -797,16 +812,14 @@ struct AIProviderSheet: View {
                 KeyRows(provider: p, settings: settings)
             }
             if p.id == "openai-compatible" {
-                CommittedField(label: L("Name"), prompt: L("OpenAI-compatible"), value: p.name ?? "", target: "prefs-ai-name") {
-                    await settings.setText(provider: pid, "name", $0)
-                }
+                CommittedField(label: L("Name"), prompt: L("OpenAI-compatible"), value: p.name ?? "", target: "prefs-ai-name",
+                               settings: settings, provider: pid, settingKey: "name")
                 .id(pid)
             }
             if p.id == "ollama" || p.id == "openai-compatible" {
                 CommittedField(label: L("Address"), prompt: p.id == "ollama" ? "http://localhost:11434" : "http://localhost:1234/v1",
-                               value: p.url ?? "", target: "prefs-ai-url") {
-                    await settings.setText(provider: pid, "url", $0)
-                }
+                               value: p.url ?? "", target: "prefs-ai-url",
+                               settings: settings, provider: pid, settingKey: "url")
                 .id(pid)
                 if AISettings.inClear(p.url ?? "") { ClearTextWarning() }
             }
@@ -820,19 +833,16 @@ struct AIProviderSheet: View {
         let pid = p.id
         return Section {
             CommittedField(label: L("Fast"), prompt: p.defaultModels.fast ?? p.models.default ?? L("The standard model"),
-                           value: p.models.fast ?? "", target: "prefs-ai-model-fast", choices: settings.models?.models ?? []) {
-                await settings.setText(provider: pid, "models.fast", $0)
-            }
+                           value: p.models.fast ?? "", target: "prefs-ai-model-fast", choices: settings.models?.models ?? [],
+                           settings: settings, provider: pid, settingKey: "models.fast")
             .id(pid)
             CommittedField(label: L("Standard"), prompt: p.defaultModels.default ?? L("Required"),
-                           value: p.models.default ?? "", target: "prefs-ai-model-default", choices: settings.models?.models ?? []) {
-                await settings.setText(provider: pid, "models.default", $0)
-            }
+                           value: p.models.default ?? "", target: "prefs-ai-model-default", choices: settings.models?.models ?? [],
+                           settings: settings, provider: pid, settingKey: "models.default")
             .id(pid)
             CommittedField(label: L("Powerful"), prompt: p.defaultModels.high ?? p.models.default ?? L("The standard model"),
-                           value: p.models.high ?? "", target: "prefs-ai-model-high", choices: settings.models?.models ?? []) {
-                await settings.setText(provider: pid, "models.high", $0)
-            }
+                           value: p.models.high ?? "", target: "prefs-ai-model-high", choices: settings.models?.models ?? [],
+                           settings: settings, provider: pid, settingKey: "models.high")
             .id(pid)
             if let err = settings.modelsError {
                 Text(err).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -974,9 +984,18 @@ private struct CommittedField: View {
     /// The models a menu next to the field offers (`ai_models`); none: no
     /// menu. The field still takes a model not listed.
     var choices: [AIModelList.Model] = []
-    let commit: (String) async -> Void
+    let settings: AISettings
+    let provider: String
+    let settingKey: String
     @State private var text = ""
     @FocusState private var focused: Bool
+
+    private var editKey: String { "\(provider).\(settingKey)" }
+
+    private func send(_ current: String) {
+        settings.pendingEdits.removeValue(forKey: editKey)
+        Task { await settings.setText(provider: provider, settingKey, current) }
+    }
 
     var body: some View {
         if choices.isEmpty {
@@ -991,7 +1010,7 @@ private struct CommittedField: View {
                         ForEach(choices, id: \.self) { m in
                             Button(m.name.map { "\($0) (\(m.id))" } ?? m.id) {
                                 text = m.id
-                                Task { await commit(m.id) }
+                                send(m.id)
                             }
                         }
                     } label: {
@@ -1010,15 +1029,24 @@ private struct CommittedField: View {
     private var field: some View {
         TextField(label, text: $text, prompt: Text(verbatim: prompt))
             .focused($focused)
-            .onSubmit { Task { await commit(text) } }
+            .onSubmit { send(text) }
             // Left without Return: sent too.
-            .onChange(of: focused) { _, now in if !now { Task { await commit(text) } } }
+            .onChange(of: focused) { _, now in if !now { send(text) } }
             // The core's value, at first and when it changes elsewhere.
             .onAppear { text = value }
-            .onChange(of: value) { _, v in text = v }
-            // Gone with a text not sent: "Done" clicked while typing (a
-            // button does not take the focus on the Mac).
-            .onDisappear { if text != value { Task { await commit(text) } } }
+            .onChange(of: value) { _, v in
+                text = v
+                settings.pendingEdits.removeValue(forKey: editKey)
+            }
+            // Track unsubmitted typing so "Done" flushes it before testing
+            // and Escape drops it cleanly without racing `.onDisappear`.
+            .onChange(of: text) { _, t in
+                if t != value {
+                    settings.pendingEdits[editKey] = (provider, settingKey, t)
+                } else {
+                    settings.pendingEdits.removeValue(forKey: editKey)
+                }
+            }
             .uiTarget(target)
     }
 }

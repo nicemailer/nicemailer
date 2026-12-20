@@ -292,6 +292,9 @@ extension AppModel {
                 acceptSuggestions(groups)
                 return true
             }
+            // Rows are marked, none of them has a suggestion: never silently
+            // act on an unmarked row under the cursor.
+            return false
         }
         guard let s = selectedSuggestion, let t = selectedThread else { return false }
         moveTargets(to: s.target, only: [t])
@@ -317,17 +320,24 @@ extension AppModel {
         let ids = Set(allowed.flatMap { $0.threads.map(\.id) })
         let mayStay = allowed.contains { g in g.threads.contains { t in AppModel.moveMayKeepRow(from: folders.first { $0.id == t.folderId }?.role) } }
         if listFilter == nil && !mayStay {
+            let selectedRemoved = selectedThreadId.map(ids.contains) == true
             let index = threads.firstIndex { $0.id == selectedThreadId } ?? 0
             threads.removeAll { ids.contains($0.id) }
-            selectedThreadId = threads.isEmpty ? nil : threads[min(index, threads.count - 1)].id
+            if selectedRemoved {
+                selectedThreadId = threads.isEmpty ? nil : threads[min(index, threads.count - 1)].id
+            }
         }
         marked.subtract(ids)
         flash = AI.appliedFlash(allowed.map { ($0.target, $0.threads.count) }, names: folderNames)
-        Task {
+        let previous = pendingBatchUndo
+        pendingBatchUndo = Task {
+            if let previous { await previous.value }
+            defer { pendingBatchUndo = nil }
             var tokens: [String] = []
             var moved: [Int] = []
             var counts: [(target: String, count: Int)] = []
             var refused = false
+            var failed = false
             var suspects = 0
             for g in allowed {
                 let items: [[String: Any]] = g.threads.map { ["thread_id": $0.id, "from_folder_id": $0.folderId] }
@@ -345,7 +355,7 @@ extension AppModel {
                 } catch {
                     // The groups before stay moved, and undone together.
                     report(error)
-                    refused = true
+                    failed = true
                     break
                 }
             }
@@ -355,11 +365,17 @@ extension AppModel {
             // What the core really moved, and how many it left because
             // their sender may be spoofed (the first is asked about, in
             // the panel; the others stay in their folder, as after a
-            // grouped move by a key).
-            if refused {
-                flash = AI.appliedFlash(counts, names: folderNames, suspects: suspects)
+            // grouped move by a key). On an RPC error (`failed`), clear the
+            // optimistic flash if nothing moved, or show only what moved so
+            // `lastError` is never shadowed by a false or empty flash.
+            if failed {
+                let summary = AI.appliedFlash(counts, names: folderNames, suspects: suspects)
+                flash = summary.isEmpty ? nil : summary
+            } else if refused {
+                let summary = AI.appliedFlash(counts, names: folderNames, suspects: suspects)
+                flash = summary.isEmpty ? nil : summary
             }
-            if listFilter != nil || refused || mayStay { await reloadThreads(keepDepth: true) }
+            if listFilter != nil || refused || failed || mayStay { await reloadThreads(keepDepth: true) }
             if let s = suspectMove, threads.contains(where: { $0.id == s.threadId }) { selectedThreadId = s.threadId }
         }
     }

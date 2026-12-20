@@ -160,14 +160,81 @@ struct DraftMarksTests {
 
     @Test func discardLeavesADraftItCannotFind() async {
         // A copy in Drafts without a draft of NiceMailer (the phone's):
-        // `prepare_draft` proposes a new reply instead of giving it back.
+        // the real core refuses `prepare_draft` with `draft_cannot_be_answered`.
+        core.handler = { method, params in
+            if method == "prepare_draft" {
+                return CoreClient.RPCError(code: 1003, message: "a draft cannot be answered",
+                                           data: ["reason": "draft_cannot_be_answered"])
+            }
+            return DraftMarksTests.answer(method, params)
+        }
+        #expect(controller.readerLink(URL(string: "nm://draft/11/discard")!, command: false))
+        _ = await eventually { model.flash != nil }
+        #expect(model.flash == L("This draft was written elsewhere: delete it from Drafts"))
+        #expect(core.calls("discard_draft").isEmpty)
+        // Also handled if `prepare_draft` returns `reused: false`.
+        model.flash = nil
         core.handler = { method, params in
             method == "prepare_draft" ? Fixture.answer(method, params) : DraftMarksTests.answer(method, params)
         }
         #expect(controller.readerLink(URL(string: "nm://draft/11/discard")!, command: false))
         _ = await eventually { model.flash != nil }
         #expect(model.flash == L("This draft was written elsewhere: delete it from Drafts"))
-        #expect(core.calls("discard_draft").isEmpty)
+    }
+
+    @Test func discardWithoutParentDoesNotPushBrokenUndo() async {
+        // A reply/forward whose parent message was deleted (`reply_to` and `forward_of` nil):
+        // still abandoned, with no restore undo step pushed.
+        core.handler = { method, params in
+            if method == "prepare_draft" {
+                var d = Fixture.draft(replyTo: 10, body: "Orphan")
+                d["reply_to"] = NSNull()
+                return ["draft": d, "reused": true]
+            }
+            return DraftMarksTests.answer(method, params)
+        }
+        #expect(controller.readerLink(URL(string: "nm://draft/11/discard")!, command: false))
+        _ = await eventually { model.flash == L("Reply abandoned") }
+        #expect(model.undoStack.isEmpty)
+    }
+
+    @Test func returnInDraftsFolderTargetsTheDraftCopyDirectly() async {
+        // In the Drafts folder, Return (and click) passes the draft's own
+        // message id (11) to `prepare_draft` rather than the earlier received
+        // mail (10), so forwards and multi-message threads resume instead of
+        // creating a new reply.
+        let draftsCore = FakeCore { method, params in
+            if method == "list_folders" {
+                var folders = Fixture.folders
+                folders.append(Fixture.folder(6, "drafts", "Drafts", "R", targets: ["deleted"]))
+                return ["items": folders, "as_of": Fixture.position]
+            }
+            if method == "list_threads" {
+                let f = (params["folder_ids"] as? [Int])?.first ?? params["folder_id"] as? Int ?? 1
+                if f == 6 {
+                    return ["items": [Fixture.thread(1, folder: 6)], "next_cursor": NSNull(), "as_of": Fixture.position]
+                }
+            }
+            return DraftMarksTests.answer(method, params)
+        }
+        let m = AppModel()
+        let c = InterfaceController(model: m, defaults: TestDefaults.make(), textSize: TextSize())
+        await m.attach(draftsCore)
+        _ = await eventually { m.openThread != nil }
+        func press(_ chars: String, keyCode: UInt16 = 0) {
+            let e = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode)!
+            _ = c.handle(e)
+        }
+        press(";"); press("r")
+        #expect(await eventually { m.currentRole == "drafts" && m.openThread?.messages.count == 2 })
+        var s = c.readerState
+        s.current = nil
+        c.readerState = s
+        press("\r", keyCode: KeyCode.returnKey)
+        #expect(await eventually { m.composer != nil })
+        #expect(draftsCore.calls("prepare_draft").last?["reply_to"] as? Int == 11)
     }
 
     @Test func returnOnTheDraftReopensIt() async {

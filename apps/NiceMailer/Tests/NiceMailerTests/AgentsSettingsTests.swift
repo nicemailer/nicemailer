@@ -68,4 +68,29 @@ struct AgentsSettingsTests {
         await settings.load()
         #expect(settings.allowFiling == false)
     }
+
+    @Test func disconnectReportsDisconnectFailureAndClearsMessageWhenAbsent() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("agents-settings-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("nicemailer-mcp")
+        // First: `remove` fails -> message says "could not be disconnected".
+        try """
+        #!/bin/sh
+        if [ "$2" = "remove" ]; then printf '{"outcome":"error","message":"denied"}'; else printf '{"outcome":"configured"}'; fi
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let setup = AgentSetup(helper: script, desktopConfig: dir.appendingPathComponent("claude.json"))
+        let settings = AgentsSettings(client: core, setup: setup)
+        await settings.disconnectDesktop()
+        #expect(settings.message == L("Claude Desktop could not be disconnected: %@", "denied"))
+
+        // Second: `remove` returns `absent` -> message is nil (no empty Form row).
+        try """
+        #!/bin/sh
+        if [ "$2" = "remove" ]; then printf '{"outcome":"absent"}'; else printf '{"outcome":"absent"}'; fi
+        """.write(to: script, atomically: true, encoding: .utf8)
+        await settings.disconnectDesktop()
+        #expect(settings.message == nil)
+    }
 }

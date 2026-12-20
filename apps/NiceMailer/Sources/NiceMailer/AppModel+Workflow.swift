@@ -113,6 +113,9 @@ extension AppModel {
     /// core only puts back what is still where the command left it.
     func undoLast() async {
         guard let client = core else { return }
+        // If a multi-target AI suggestion batch is still finishing, wait for
+        // its undo step before popping so `z` undoes the batch, not what came before.
+        if let pending = pendingBatchUndo { await pending.value }
         guard let step = undoStack.popLast() else {
             flash = L("Nothing to undo")
             return

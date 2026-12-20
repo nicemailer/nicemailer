@@ -688,7 +688,9 @@ extension AppModel {
     /// `prepare_draft` gives back (`reused`), never a new proposal.
     func discardDraft(ofMessage id: Int) async {
         guard composer == nil, let client = core,
-              let m = openThread?.messages.first(where: { $0.id == id }), DraftMarks.isDraft(m) else { return }
+              let m = openThread?.messages.first(where: { $0.id == id }), DraftMarks.isDraft(m),
+              discardingDrafts.insert(id).inserted else { return }
+        defer { discardingDrafts.remove(id) }
         do {
             let r: CreateDraftResult = try await client.call(
                 "prepare_draft", ["kind": DraftKind.replyAll.rawValue, "reply_to": id, "quote_header": ""])
@@ -708,11 +710,20 @@ extension AppModel {
             }
             let _: DraftView = try await client.call("discard_draft", ["id": r.draft.id])
             let kind: DraftKind = r.draft.kind == "forward" ? .forward : r.draft.kind == "new" ? .new : .replyAll
-            let gone = DiscardedDraft(replyTo: r.draft.replyTo ?? r.draft.forwardOf, body: r.draft.body, kind: kind,
-                                      format: r.draft.bodyFormat == "html" ? .html : .text,
-                                      account: kind == .new ? r.draft.sendAccountId : r.draft.accountId)
-            pushUndo(UndoStep(tokens: [], label: L("reply abandoned"), restoreDraft: gone))
-            flash = L("Reply abandoned · z to restore it")
+            if r.draft.replyTo != nil || r.draft.forwardOf != nil || kind == .new {
+                let gone = DiscardedDraft(replyTo: r.draft.replyTo ?? r.draft.forwardOf, body: r.draft.body, kind: kind,
+                                          format: r.draft.bodyFormat == "html" ? .html : .text,
+                                          account: kind == .new ? r.draft.sendAccountId : r.draft.accountId)
+                pushUndo(UndoStep(tokens: [], label: L("reply abandoned"), restoreDraft: gone))
+                flash = L("Reply abandoned · z to restore it")
+            } else {
+                flash = L("Reply abandoned")
+            }
+        } catch let e as CoreClient.RPCError where e.reason == "draft_cannot_be_answered" {
+            // For an IMAP \Draft copy created by another client (no row in
+            // NiceMailer's `draft` table), `prepare_draft` refuses to reply
+            // to a draft (`draft_cannot_be_answered`) instead of returning `reused: false`.
+            flash = L("This draft was written elsewhere: delete it from Drafts")
         } catch {
             flash = Self.composeErrorFlash(error)
         }

@@ -3367,4 +3367,38 @@ struct InterfaceControllerTests {
         model.attributes = ThreadFilter()
         #expect(await eventually { model.selectedThreadId == 1 })
     }
+
+    @Test func iLoadsWaitingRemoteImagesUnderLocalPolicyWhenLatestMessageIsPlainText() async {
+        // Under `reader.images = "local"`, a thread whose earlier message has
+        // both a PDF preview and remote images while the latest message is
+        // plain text opens in `"images"` for previews with remote images still
+        // waiting: pressing `i` loads those remote images rather than dropping
+        // back to `"text"`.
+        model.theme = themeShowing(images: "local")
+        core.handler = { method, params in
+            guard method == "get_thread", params["thread_id"] as? Int == 2 else { return Fixture.answer(method, params) }
+            var thread = Fixture.threadView(2)
+            var first = (thread["messages"] as! [[String: Any]])[0]
+            first["id"] = 21
+            first["body_html"] = "<p><img src=\"nm-remote:https://a.example/x.png\"></p>"
+            first["has_remote_content"] = true
+            first["has_attachments"] = true
+            first["attachments"] = [[
+                "id": 1, "filename": "doc.pdf", "mime_type": "application/pdf", "size": 100_000, "small": false,
+            ]]
+            var second = (thread["messages"] as! [[String: Any]])[0]
+            second["id"] = 22
+            second["body_html"] = NSNull()
+            second["has_remote_content"] = false
+            second["attachments"] = []
+            thread["messages"] = [first, second]
+            return thread
+        }
+        model.selectedThreadId = 2
+        #expect(await eventually { model.openThread?.id == 2 })
+        #expect(model.bodyFormat == "images")
+        #expect(model.remoteImagesOnce != 2)
+        #expect(model.toggleRemoteImages() == "images")
+        #expect(await eventually { model.bodyFormat == "images" && model.remoteImagesOnce == 2 })
+    }
 }

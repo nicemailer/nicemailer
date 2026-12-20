@@ -61,8 +61,8 @@ pub struct Converted {
 const MAX_PREVIEW: usize = 300;
 
 /// Elements without content: never "closed", so they cannot start a
-/// hidden region.
-const VOID: [&str; 14] = ["br", "img", "hr", "input", "meta", "link", "wbr", "col", "area", "base", "source", "track", "embed", "param"];
+/// hidden region (shared with `html_tail.rs`).
+use crate::html_tail::VOID;
 
 /// Converts HTML to plain text (see the module documentation).
 pub fn html_to_text(html: &str) -> String {
@@ -283,9 +283,9 @@ fn run(html: &str, hiding: Option<&std::collections::HashSet<String>>) -> Pass {
 }
 
 /// Advances past the matching closing tag `</name...>` of a raw-text element
-/// (`script`, `style`, `title`), case-insensitively, or to `bytes.len()` if
-/// unclosed.
-fn find_closing_tag(bytes: &[u8], name: &[u8], from: usize) -> usize {
+/// (`script`, `style`, `title`, `textarea`), case-insensitively, or to
+/// `bytes.len()` if unclosed.
+pub(crate) fn find_closing_tag(bytes: &[u8], name: &[u8], from: usize) -> usize {
     let mut pos = from;
     let needle_len = 2 + name.len();
     while pos + needle_len <= bytes.len() {
@@ -342,13 +342,14 @@ fn tidy(text: &str) -> String {
 }
 
 /// Decodes HTML entities: numeric ones and every named one of HTML5.
-/// Unknown entities are left as written.
+/// Unknown entities are left as written. Borrows without allocating when
+/// there is no `&` in `s`.
 ///
 /// Also used on the text part of a mail without HTML whose sender wrote
 /// entities in it (`ingest.rs`).
-pub(crate) fn decode_entities(s: &str) -> String {
+pub(crate) fn decode_entities(s: &str) -> std::borrow::Cow<'_, str> {
     if !s.contains('&') {
-        return s.to_string();
+        return std::borrow::Cow::Borrowed(s);
     }
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -369,7 +370,7 @@ pub(crate) fn decode_entities(s: &str) -> String {
         }
     }
     out.push_str(rest);
-    out
+    std::borrow::Cow::Owned(out)
 }
 
 /// An HTML whose entities were encoded twice by its sender ("Zoom
@@ -427,12 +428,12 @@ pub fn decode_all_entities(text: &str) -> std::borrow::Cow<'_, str> {
     if !has_entity(text) {
         return std::borrow::Cow::Borrowed(text);
     }
-    let mut out = decode_entities(text);
+    let mut out = decode_entities(text).into_owned();
     for _ in 0..2 {
         if !has_entity(&out) {
             break;
         }
-        out = decode_entities(&out);
+        out = decode_entities(&out).into_owned();
     }
     std::borrow::Cow::Owned(out)
 }

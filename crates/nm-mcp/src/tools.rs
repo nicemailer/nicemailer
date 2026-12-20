@@ -1414,18 +1414,31 @@ impl Tools {
         let quote_header = params["quote_header"].as_str().map(str::to_string);
         let created: nm_api::CreateDraftResult = self.change(method::CREATE_DRAFT, params, progress).await?;
         let d = created.draft;
+        // One draft per mail: if the agent already started one (e.g. a retry),
+        // refuse instead of prepending a second body onto the existing draft.
+        if created.reused {
+            return Err(ToolError::new(format!(
+                "a draft already exists for this message (draft_id {}); read it with get_draft and change it with update_draft",
+                d.id
+            )));
+        }
         // What the core prepared: the sender's signature, then for a reply
         // or a forward the quotation, without it when the agent asked so.
-        let prepared = if a.include_quote.unwrap_or(true) { d.body.as_str() } else { without_quote(&d.body, quote_header.as_deref()) };
+        // A new mail has no quotation, so `include_quote: false` still keeps
+        // its signature.
+        let own_prefix = if a.kind == DraftKind::New { d.body.as_str() } else { before_quote(&d.body, quote_header.as_deref()) };
+        let prepared = if a.kind == DraftKind::New || a.include_quote.unwrap_or(true) { d.body.as_str() } else { own_prefix };
         // The agent's text above it, as the user types above it in the
         // app, signed as the app signs (`signed_body`): with the name of
         // the From, else of the account that sends, the list of accounts
-        // read only for a sender without a name.
+        // read only for a sender without a name. Check only `own_prefix`
+        // for a signature so a `-- ` inside a forwarded mail never hides
+        // the absence of the user's own signature.
         let name = match d.from.name.clone().filter(|n| !n.trim().is_empty()) {
             Some(n) => Some(n),
             None => self.accounts(progress).await?.into_iter().find(|x| x.id == d.send_account_id).and_then(|x| x.display_name),
         };
-        fields.insert("body".into(), json!(signed_body(&a.body, prepared, name.as_deref())));
+        fields.insert("body".into(), json!(signed_body_for(&a.body, prepared, own_prefix, name.as_deref())));
         self.save(&d, fields, progress).await?;
         let d = self.draft_view(d.id, progress).await?;
         let mut v = reduce::draft(&d, false, b.message_chars);
@@ -1943,9 +1956,17 @@ fn mime_type(filename: &str) -> Option<&'static str> {
 /// a mail signed twice ("Alice" over a signature "Alice Martin") is what
 /// `write-from-notes` avoids in the app too (`docs/ai.md`).
 pub fn signed_body(text: &str, prepared: &str, name: Option<&str>) -> String {
+    signed_body_for(text, prepared, prepared, name)
+}
+
+/// [`signed_body`], checking `own_prefix` alone for an existing `-- `
+/// signature. On a forward, `prepared` holds the forwarded mail unquoted,
+/// which may carry its original sender's `-- ` signature; only the prefix
+/// before the quotation/forward header belongs to the user's account.
+fn signed_body_for(text: &str, prepared: &str, own_prefix: &str, name: Option<&str>) -> String {
     let mut out = text.trim_end().to_string();
     let name = name.map(str::trim).filter(|n| !n.is_empty());
-    if let Some(n) = name.filter(|_| !nm_core::segments::has_signature(prepared)) {
+    if let Some(n) = name.filter(|_| !nm_core::segments::has_signature(own_prefix)) {
         // Not twice: a text already ending with the name keeps it alone.
         if !out.lines().last().is_some_and(|l| l.trim() == n) {
             out = format!("{out}\n{n}");
@@ -1955,15 +1976,18 @@ pub fn signed_body(text: &str, prepared: &str, name: Option<&str>) -> String {
     if prepared.is_empty() { out } else { format!("{out}\n\n{prepared}") }
 }
 
-/// What the core prepared, without the quotation (`include_quote: false`):
-/// the text before the line that introduces it, which is the signature
-/// alone when there is one. Without that line found, nothing is kept, as
-/// before signatures were kept for the agent.
-fn without_quote<'a>(prepared: &'a str, quote_header: Option<&str>) -> &'a str {
-    match quote_header.and_then(|h| prepared.find(h)) {
-        Some(at) => &prepared[..at],
-        None => "",
+/// What the core prepared before the quotation or forward header: the
+/// sender's signature alone when there is one. Ignores an empty header
+/// (`""` would otherwise match byte 0 and drop the signature) and falls
+/// back to the start of the `>` quotation when the header is missing.
+fn before_quote<'a>(prepared: &'a str, quote_header: Option<&str>) -> &'a str {
+    if let Some(at) = quote_header.filter(|h| !h.is_empty()).and_then(|h| prepared.find(h)) {
+        return &prepared[..at];
     }
+    if let Some(at) = nm_core::segments::quoted_part_start(prepared) {
+        return &prepared[..at];
+    }
+    ""
 }
 
 /// "On 16 Nov 2026 at 09:42, Alice <alice@example.com> wrote:", at local
@@ -2260,10 +2284,31 @@ mod tests {
         assert_eq!(signed_body("Merci,", "", Some("  ")), "Merci,");
         // A new mail: the signature the core started it with, below.
         assert_eq!(signed_body("Merci,", "\n\n-- \nMe", Some("Mia")), "Merci,\n\n-- \nMe");
-        // Without the quotation: the signature alone is kept, or nothing.
-        assert_eq!(without_quote(signed, Some("On 16 Nov 2026 at 09:42, Alice wrote:")), "\n\n-- \nMe\nWork Ltd\n\n");
-        assert_eq!(without_quote(signed, Some("Le 16 nov.")), "");
-        assert_eq!(without_quote(signed, None), "");
+        // Without the quotation: the signature alone is kept, even if the
+        // quote header is empty or absent (the core then writes `> ...`
+        // directly after the signature, and `quoted_part_start` finds it).
+        assert_eq!(before_quote(signed, Some("On 16 Nov 2026 at 09:42, Alice wrote:")), "\n\n-- \nMe\nWork Ltd\n\n");
+        let signed_no_header = "\n\n-- \nMe\nWork Ltd\n\n> Jeudi ?";
+        assert_eq!(before_quote(signed_no_header, Some("")), "\n\n-- \nMe\nWork Ltd\n\n");
+        assert_eq!(before_quote(signed_no_header, None), "\n\n-- \nMe\nWork Ltd\n\n");
+        assert_eq!(before_quote("\n\nNo quote here", Some("Le 16 nov.")), "");
+        // Forward whose original mail contains a `-- ` signature: when the
+        // user has no signature, `own_prefix` before the forward header has
+        // none, so the user's name is still added.
+        let forward_header = "On 16 Nov 2026 at 09:42, Bob wrote:";
+        let forward_unsig = format!("\n\n{forward_header}\n\nHi\n-- \nBob");
+        let own = before_quote(&forward_unsig, Some(forward_header));
+        assert_eq!(
+            signed_body_for("FYI,\n", &forward_unsig, own, Some("Mia Martin")),
+            format!("FYI,\nMia Martin\n\n{forward_header}\n\nHi\n-- \nBob")
+        );
+        // Forward when the user DOES have a signature: name is not duplicated.
+        let forward_sig = format!("\n\n-- \nMe\n\n{forward_header}\n\nHi\n-- \nBob");
+        let own_sig = before_quote(&forward_sig, Some(forward_header));
+        assert_eq!(
+            signed_body_for("FYI,\n", &forward_sig, own_sig, Some("Mia Martin")),
+            format!("FYI,\n\n-- \nMe\n\n{forward_header}\n\nHi\n-- \nBob")
+        );
     }
 
     #[test]

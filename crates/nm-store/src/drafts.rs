@@ -763,6 +763,12 @@ impl Store {
         id.map(|id| draft_view(&self.conn, id)).transpose()
     }
 
+    /// An existing draft matching `reply_to` either as the answered message
+    /// (`reply_to_message_id`) or as the draft's own copy in Drafts (`message_id`).
+    pub fn find_existing_draft(&self, reply_to: i64) -> Result<Option<DraftView>> {
+        existing_reply(&self.conn, reply_to)?.map(|id| draft_view(&self.conn, id)).transpose()
+    }
+
     /// Saves the body typed. `revision` must be the draft's current one
     /// (`RevisionConflict` otherwise); a body unchanged changes nothing.
     /// Returns the new revision.

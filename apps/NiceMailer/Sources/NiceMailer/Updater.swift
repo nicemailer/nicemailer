@@ -32,22 +32,22 @@ import Sparkle
 /// the core leaves the maintenance after `core.update_timeout_secs`, or at
 /// the next launch of the app (`AppModel.connect`).
 ///
-/// Swift note: Sparkle calls its delegate on the main thread, from
-/// Objective-C. The class is not `@MainActor` (the protocol's methods are
-/// not), so each method hops to the main actor explicitly to reach the
-/// model.
+/// Swift note: `SPUUpdaterDelegate` is `@MainActor` (`NS_SWIFT_UI_ACTOR` in
+/// Sparkle 2), so Sparkle invokes every delegate method on the main actor;
+/// pure helpers tested off-actor are marked `nonisolated`.
+@MainActor
 final class Updater: NSObject, SPUUpdaterDelegate {
     /// The one updater of the app.
-    @MainActor static let shared = Updater()
+    static let shared = Updater()
 
     /// The model, to prepare the core; set by `start`.
-    @MainActor private(set) weak var model: AppModel?
-    @MainActor private var controller: SPUStandardUpdaterController?
+    private(set) weak var model: AppModel?
+    private var controller: SPUStandardUpdaterController?
     /// Sparkle will install the update downloaded when the app quits.
-    @MainActor private(set) var installsOnQuit = false
+    private(set) var installsOnQuit = false
 
     /// Whether "Check for Updates…" can be used: Sparkle started.
-    @MainActor var canCheck: Bool { controller != nil }
+    var canCheck: Bool { controller != nil }
 
     /// Whether this app can update itself: an app bundle (not `swift run`)
     /// whose Info.plist names a feed and the public key that signs it, and
@@ -65,7 +65,7 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     /// background (`SUEnableAutomaticChecks`), downloads a newer version
     /// silently (`SUAutomaticallyUpdate`), and installs it when the app
     /// quits.
-    @MainActor func start(model: AppModel) {
+    func start(model: AppModel) {
         self.model = model
         guard controller == nil,
               Self.isConfigured(info: Bundle.main.infoDictionary, bundleURL: Bundle.main.bundleURL, scripted: UIScript.isActive)
@@ -74,16 +74,19 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     }
 
     /// The menu "Check for Updates…".
-    @MainActor func checkForUpdates() {
+    func checkForUpdates() {
         controller?.checkForUpdates(nil)
     }
 
-    /// Whether a Sparkle error only means the app is already up to date:
-    /// Sparkle reports that through `didAbortWithError` after a silent check
-    /// finds no newer version, which is not a failure. Pure function, tested.
+    /// Whether a Sparkle error only means the app is already up to date (or
+    /// the user canceled admin authorization): Sparkle reports `noUpdateError`
+    /// through `didAbortWithError` after a silent check finds no newer
+    /// version, which is not a failure. Pure function, tested.
     nonisolated static func isNoUpdateError(_ error: Error) -> Bool {
         let nsError = error as NSError
-        return nsError.domain == SUSparkleErrorDomain && nsError.code == Int(SUError.noUpdateError.rawValue)
+        guard nsError.domain == SUSparkleErrorDomain else { return false }
+        return nsError.code == Int(SUError.noUpdateError.rawValue)
+            || nsError.code == Int(SUError.installationCanceledError.rawValue)
     }
 
     // MARK: - SPUUpdaterDelegate
@@ -93,7 +96,7 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     /// relaunch until `installHandler` is called.
     func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
                  untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
-        Task { @MainActor in
+        Task {
             await self.model?.prepareUpdate()
             installHandler()
         }
@@ -101,17 +104,15 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     }
 
     /// An update downloaded silently in the background will be installed when
-    /// the app quits: noted, for `AppDelegate.applicationShouldTerminate`.
+    /// the app quits: noted synchronously for `AppDelegate.applicationShouldTerminate`.
     /// False: Sparkle installs it at quit by itself and still reminds the
     /// user after a week (`SUScheduledImpatientCheckInterval`) if the app
     /// stays open.
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
                  immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
+        installsOnQuit = true
         let version = item.displayVersionString
-        Task { @MainActor in
-            self.installsOnQuit = true
-            UpdaterLog.log.info("update \(version, privacy: .public) ready to install on quit")
-        }
+        UpdaterLog.log.info("update \(version, privacy: .public) ready to install on quit")
         return false
     }
 
@@ -119,10 +120,10 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     /// was prepared, it serves again. A daily background check that finds no
     /// newer version (`SUNoUpdateError`) is ignored for logging.
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
-        Task { @MainActor in
-            if !Self.isNoUpdateError(error) {
-                UpdaterLog.log.error("update aborted: \(error.localizedDescription, privacy: .public)")
-            }
+        if !Self.isNoUpdateError(error) {
+            UpdaterLog.log.error("update aborted: \(error.localizedDescription, privacy: .public)")
+        }
+        Task {
             await self.model?.cancelUpdate()
         }
     }

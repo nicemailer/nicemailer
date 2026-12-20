@@ -172,6 +172,13 @@ final class AppModel {
     /// What `z` undoes, most recent last: moves and decisions of this
     /// session (`AppModel+Workflow.swift`).
     var undoStack: [UndoStep] = []
+    /// An in-flight multi-target AI suggestion batch whose undo step has not
+    /// been pushed yet; `undoLast()` awaits it so `z` never pops an earlier
+    /// unrelated step while the batch is still running.
+    @ObservationIgnored var pendingBatchUndo: Task<Void, Never>?
+    /// Message IDs of drafts currently being discarded (`discardDraft`),
+    /// preventing duplicate RPC calls from a double-click on Discard.
+    @ObservationIgnored var discardingDrafts: Set<Int> = []
     /// A move refused until the user confirms it: its sender's mail is
     /// suspected of spoofing (`authentification-expediteur.md`, section 5).
     var suspectMove: SuspectMove?
@@ -1425,6 +1432,9 @@ final class AppModel {
         // the next one.
         composer = nil
         undoStack = []
+        pendingBatchUndo?.cancel()
+        pendingBatchUndo = nil
+        discardingDrafts = []
         sending = [:]
         threads = []
         folders = []

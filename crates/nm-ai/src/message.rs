@@ -147,6 +147,9 @@ mod tests {
         assert!(replied(Some(&long)).ends_with("[…]\n</replied>"));
         assert_eq!(draft_identity("Me <me@x.fr>", false), "<user>\nThe user writes from: Me <me@x.fr>\n</user>");
         assert!(draft_identity("Me <me@x.fr>", true).contains("without signing"));
+        assert_eq!(reply_identity("Me <me@x.fr>", false), "<user>\nThe user writes from: Me <me@x.fr>\n</user>");
+        assert!(reply_identity("Me <me@x.fr>", true).contains("reply already ends with the user's signature"));
+        assert!(!reply_identity("Me <me@x.fr>", true).contains("closing words"));
     }
 
     #[test]
@@ -389,6 +392,19 @@ pub fn draft_identity(from: &str, signed: bool) -> String {
             "\nThe draft already ends with the user's signature, kept below your text: end with the closing \
              words, without signing.",
         );
+    }
+    section("user", &text)
+}
+
+/// `user.identity` of a mail prompt whose choice starts a reply
+/// (`then = "reply"`, such as `follow-up` or `quick-replies`). States the
+/// fact that the reply carries a signature without commanding closing words,
+/// so each prompt's own system text decides whether to write a closing
+/// (`follow-up` does; `quick-replies` explicitly forbids greetings/closings).
+pub fn reply_identity(from: &str, signed: bool) -> String {
+    let mut text = format!("The user writes from: {from}");
+    if signed {
+        text.push_str("\nThe reply already ends with the user's signature, kept below your text.");
     }
     section("user", &text)
 }

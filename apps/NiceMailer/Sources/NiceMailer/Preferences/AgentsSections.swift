@@ -81,7 +81,8 @@ final class AgentsSettings {
     func connectDesktop() async {
         guard let setup else { return }
         working = true
-        message = AgentSetup.message(await setup.connectClaudeDesktop(repair: false))
+        let msg = AgentSetup.message(await setup.connectClaudeDesktop(repair: false))
+        message = msg.isEmpty ? nil : msg
         desktop = await setup.claudeDesktopState()
         working = false
     }
@@ -91,7 +92,8 @@ final class AgentsSettings {
     func disconnectDesktop() async {
         guard let setup else { return }
         working = true
-        message = AgentSetup.message(await setup.disconnectClaudeDesktop())
+        let msg = AgentSetup.message(await setup.disconnectClaudeDesktop(), disconnecting: true)
+        message = msg.isEmpty ? nil : msg
         desktop = await setup.claudeDesktopState()
         working = false
     }
@@ -191,7 +193,7 @@ struct AgentsSections: View {
             Button(L("Copy MCP Configuration")) { settings.copyConfiguration() }
                 .uiTarget("prefs-agents-config")
         }
-        if let m = settings.message {
+        if let m = settings.message, !m.isEmpty {
             Text(m).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }

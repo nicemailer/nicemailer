@@ -58,7 +58,7 @@ struct RemoteImagesTests {
         pdf.small = false
         func mail(remote: Bool, file: Bool, choice: String? = nil) -> MessageView {
             MessageView(
-                id: 1, folderId: 1, folderRole: "inbox", subject: "S", fromName: "A", fromAddr: "a@x.org",
+                id: 1, folderId: 1, folderRole: "inbox", subject: "S", fromName: "A", fromAddr: "a@example.org",
                 to: [], cc: [], dateSent: nil, dateReceived: 1_700_000_000, bodyText: "x", isSeen: true,
                 isFlagged: false, isAnswered: false, hasAttachments: file, authResult: "unknown", bodyHtml: "<p>x</p>",
                 hasRemoteContent: remote, fromBodyFormat: choice, segments: [], onlyQuotes: false, expanded: true,

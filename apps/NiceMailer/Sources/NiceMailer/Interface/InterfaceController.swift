@@ -1236,9 +1236,15 @@ final class InterfaceController {
             // A conversation the AI suggested a target for: Return moves it
             // there (`ia.md`, section 11, "Quarantine").
             if model.acceptSuggestion() { return true }
-            // In Drafts, Return reopens the draft, as `r` does.
+            // In Drafts, Return reopens the draft copy directly (passing its
+            // own message id so replies, forwards and new mails all resume
+            // instead of starting a new reply to an earlier received mail).
             if model.currentRole == "drafts" {
-                startReply()
+                if let draft = draftUnderCursor ?? model.openThread?.messages.last(where: DraftMarks.isDraft)?.id {
+                    runDraftAction(.resume, messageId: draft)
+                } else {
+                    startReply()
+                }
                 return true
             }
             // Elsewhere too, on a draft of the conversation shown: the
@@ -3147,7 +3153,11 @@ final class InterfaceController {
     /// A click on the draft shown in Drafts: reopened, as Return does.
     func clickDraftReader() {
         guard readerEditsDraft else { return }
-        startReply()
+        if let draft = draftUnderCursor ?? model.openThread?.messages.last(where: DraftMarks.isDraft)?.id {
+            runDraftAction(.resume, messageId: draft)
+        } else {
+            startReply()
+        }
     }
 
     /// `r`: the reply to all to the mail under the reader's cursor. One

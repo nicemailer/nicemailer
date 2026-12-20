@@ -843,10 +843,6 @@ impl ThemeSet {
         if layer.extends.is_none() && is_builtin(&stem) {
             text = set_top(&text, "extends", &stem).map_err(EditError::ImportInvalid)?;
         }
-        if layer.values.get("reader.images") == Some(&Value::Text("all".into())) {
-            let key = key_of("reader.images")?;
-            text = set_values(&text, &[(key, Value::Text("on_demand".into()))]).map_err(EditError::ImportInvalid)?;
-        }
         let wanted = layer.display_name.map(|(n, _)| n).unwrap_or_else(|| {
             let s = stem.trim();
             if s.is_empty() { "Imported theme".to_string() } else { s.chars().take(MAX_DISPLAY_NAME).collect() }
@@ -855,13 +851,35 @@ impl ThemeSet {
             (1..).map(|n| numbered(&wanted, n)).find(|s| self.name_owner(s, None).is_none()).expect("an infinite range finds a free name");
         text = set_top(&text, "name", &shown).map_err(EditError::ImportInvalid)?;
         let name = self.free_file_name(&file_name_base(&shown));
-        if let Err(p) = self.check(&name, &text) {
+        // Validate before checking the resolved `reader.images`: an imported
+        // theme must never resolve to `"all"`, whether it set `reader.images =
+        // "all"` directly or omitted it while extending a local theme that did.
+        let mut resolved_all = layer.values.get("reader.images") == Some(&Value::Text("all".into()));
+        let check = self.check(&name, &text);
+        if let Err(p) = check {
             if p.key.as_deref() == Some("extends")
                 && let Some(parent) = p.message.strip_prefix("no theme named ")
             {
                 return Err(EditError::Unknown(parent.to_string()));
             }
             return Err(EditError::ImportInvalid(located(&p)));
+        }
+        if !resolved_all && layer.values.get("reader.images").is_none() {
+            let parent = layer
+                .extends
+                .as_ref()
+                .map(|(s, _)| s.as_str())
+                .unwrap_or(if is_builtin(&stem) { stem.as_str() } else { DEFAULT_THEME });
+            if let Ok(r) = self.resolve(parent)
+                && r.values.get("reader.images") == Some(&Value::Text("all".into()))
+            {
+                resolved_all = true;
+            }
+        }
+        if resolved_all {
+            let key = key_of("reader.images")?;
+            text = set_values(&text, &[(key, Value::Text("on_demand".into()))]).map_err(EditError::ImportInvalid)?;
+            self.check(&name, &text).map_err(|p| EditError::ImportInvalid(located(&p)))?;
         }
         self.create_file(&name, &text)?;
         Ok((name.clone(), self.reload(false)))

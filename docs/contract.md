@@ -175,7 +175,7 @@ A dedicated command prints readable output, asks for confirmation when needed an
 | `list_senders` | The addresses a mail can be sent from (accounts with `[smtp]`, not read-only). | — |
 | `compose_formats` | The fixed lists of the formatted mode (fonts, sizes, colours) and the mode a new draft starts in (`editor.md`). | — |
 | `html_to_text` | The plain text of a formatted draft's HTML, and whether it had any formatting. | — |
-| `close_draft` | Tells the core the draft window closed. | Used by `nicemailer ai run`. |
+| `close_draft` | Tells the core the draft window closed, writes its copy in Drafts and announces it with its conversation (`MessageChanged`). | Used by `nicemailer ai run`. |
 | `discard_draft` | Abandons a draft and returns it, so that the client can restore it. | — |
 | `send_draft` | Queues a draft for sending, after the undo delay (`sending.md`). From an AI agent, queues nothing: the draft waits for the user's confirmation and the result is a `request_id` (`mcp.md`). | — |
 | `cancel_send` | Cancels a send during the undo delay: the draft is editable again. People only, never an agent. | — |

@@ -164,9 +164,11 @@ struct MaintenanceTests {
     /// distinguished from real update errors so it is not logged as a failure.
     @Test func noUpdateErrorIsRecognized() {
         let upToDate = NSError(domain: SUSparkleErrorDomain, code: Int(SUError.noUpdateError.rawValue))
+        let canceled = NSError(domain: SUSparkleErrorDomain, code: Int(SUError.installationCanceledError.rawValue))
         let downloadFailed = NSError(domain: SUSparkleErrorDomain, code: Int(SUError.downloadError.rawValue))
         let otherDomain = NSError(domain: NSCocoaErrorDomain, code: Int(SUError.noUpdateError.rawValue))
         #expect(Updater.isNoUpdateError(upToDate))
+        #expect(Updater.isNoUpdateError(canceled))
         #expect(!Updater.isNoUpdateError(downloadFailed))
         #expect(!Updater.isNoUpdateError(otherDomain))
     }

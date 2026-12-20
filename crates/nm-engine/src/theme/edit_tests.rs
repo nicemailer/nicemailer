@@ -504,9 +504,24 @@ fn importing_checks_the_file() {
     assert_eq!(name, "regular-2");
     // Without extends nor a known name: the default theme, with a warning.
     // Remote images loaded by themselves are the user's own choice: an
-    // imported theme never brings them; the local ones, yes.
+    // imported theme never brings them (even via dotted/inline TOML or by
+    // extending a local theme that has `"all"`), and the file on disk does
+    // not keep `"all"`; the local ones, yes.
     let (name, _) = set.import("[reader]\nimages = \"all\"\n", "nosy.toml").unwrap();
     assert_eq!(set.resolve(&name).unwrap().values["reader.images"], Value::Text("on_demand".into()));
+    assert!(!d.read(&name).contains("\"all\""));
+    let (dotted, _) = set.import("reader.images = \"all\"\n", "dotted.toml").unwrap();
+    assert_eq!(set.resolve(&dotted).unwrap().values["reader.images"], Value::Text("on_demand".into()));
+    assert!(!d.read(&dotted).contains("\"all\""));
+    let (inline, _) = set.import("reader = { images = \"all\" }\n", "inline.toml").unwrap();
+    assert_eq!(set.resolve(&inline).unwrap().values["reader.images"], Value::Text("on_demand".into()));
+    assert!(!d.read(&inline).contains("\"all\""));
+    // A local user theme with `"all"`, extended by an imported theme that
+    // omits `reader.images`: the import still resolves to `"on_demand"`.
+    d.write("local-all", "extends = \"clean\"\n[reader]\nimages = \"all\"\n");
+    set.reload(false);
+    let (child, _) = set.import("extends = \"local-all\"\n[layout]\nzebra = true\n", "child.toml").unwrap();
+    assert_eq!(set.resolve(&child).unwrap().values["reader.images"], Value::Text("on_demand".into()));
     let (name, _) = set.import("[reader]\nimages = \"local\"\n", "photos.toml").unwrap();
     assert_eq!(set.resolve(&name).unwrap().values["reader.images"], Value::Text("local".into()));
     let (name, _) = set.import("[layout]\nzebra = true\n", "Ma Couleur.toml").unwrap();

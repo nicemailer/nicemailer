@@ -86,8 +86,8 @@ struct NiceMailerApp: App {
             CommandGroup(replacing: .appInfo) {
                 Button(AboutPanel.menuTitle) { AboutPanel.show() }
             }
-            // The updates, the mailbox and the AI agents, in the app's menu,
-            // after "About". The core is stopped and started from the CLI
+            // Updates and mailbox commands, in the app's menu, after "About".
+            // The core is stopped and started from the CLI
             // (`nicemailer core`, `docs/app-bundle.md`).
             CommandGroup(after: .appInfo) {
                 // Sparkle's check, at once (`Updater`); disabled in a build

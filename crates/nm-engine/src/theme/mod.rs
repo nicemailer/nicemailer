@@ -32,8 +32,9 @@
 //! files through it ([`edit`], `themes.md`, section 12).
 //!
 //! A theme is data only (`themes.md`, section 2): nothing here reads a path
-//! or an address a file gives, so a theme received from someone can be put
-//! in the directory without risk.
+//! or an address a file gives. Received themes should be imported through
+//! `theme_import` (not dropped directly into the directory), which also
+//! resets `reader.images = "all"` back to `on_demand`.
 //!
 //! Speed: a theme is a few dozen lines, read only when a file of the
 //! directory changes; the app turns the result into its own values once.

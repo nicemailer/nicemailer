@@ -668,6 +668,48 @@ fn a_follow_up_is_offered_where_mail_waits_and_signed_as_the_reply_will_be() {
     // `choice` counts from 0: the second follow-up.
     let a = c.call("ai_apply", json!({"run_id": id, "choice": 1})).unwrap();
     assert_eq!(a["text"], "Bonjour Alice, il me faut [date].");
+
+    // With a configured account signature: `reply_identity` states the fact
+    // that the reply ends with the user's signature, without commanding
+    // closing words (which would contradict `quick-replies`).
+    // Start without `NICEMAILER_FAKE_NETWORK` so archive account `hey` sends
+    // through `[accounts.work]`, which carries the configured signature.
+    let dir_sig = tempfile::tempdir().unwrap();
+    std::fs::write(dir_sig.path().join("config.toml"), "[ai]\nenabled = true\n").unwrap();
+    std::fs::write(
+        dir_sig.path().join("accounts.toml"),
+        "[accounts.work]\nemail = \"me@hey.example\"\ndisplay_name = \"Mia Martin\"\nsignature = \"Mia Martin\\nWork Ltd\"\n\
+         [accounts.work.imap]\nhost = \"127.0.0.1\"\nport = 9\n[accounts.work.smtp]\nhost = \"127.0.0.1\"\nport = 9\n",
+    )
+    .unwrap();
+    let answers_sig = json!({
+        "follow-up": "{\"choices\": [\"Bonjour Alice,\", \"Un mot\", \"Appel ?\"]}",
+        "quick-replies": "{\"choices\": [\"Oui\", \"Non\", \"Peut-être\"]}"
+    });
+    let ans_path = dir_sig.path().join("answers.json");
+    std::fs::write(&ans_path, answers_sig.to_string()).unwrap();
+    let _core_sig = start_with(dir_sig.path(), &[("NICEMAILER_FAKE_AI", ans_path.to_str().unwrap())]);
+    let mut c_sig = Client::connect_as(dir_sig.path(), "app");
+    let mbox_sig = dir_sig.path().join("mail.mbox");
+    std::fs::write(&mbox_sig, CONVERSATION).unwrap();
+    c_sig.call("subscribe", json!({})).unwrap();
+    c_sig.call("import_mbox", json!({"path": mbox_sig.to_str().unwrap(), "account": "hey", "address": "me@hey.example"})).unwrap();
+    c_sig.event("ImportFinished", 30);
+    let visit_sig: i64 = nm_store::rusqlite::Connection::open_with_flags(
+        dir_sig.path().join("nicemailer.db"),
+        nm_store::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap()
+    .query_row("SELECT thread_id FROM message WHERE message_id_hdr = 'v1@a.example'", [], |r| r.get(0))
+    .unwrap();
+    let (fid, _) = run_mail(&mut c_sig, "follow-up", visit_sig, None);
+    let finput = sent(dir_sig.path(), fid);
+    assert!(finput.contains("The reply already ends with the user's signature, kept below your text."), "{finput}");
+    assert!(!finput.contains("end with the closing words"), "{finput}");
+    let (qid, _) = run_mail(&mut c_sig, "quick-replies", visit_sig, None);
+    let qinput = sent(dir_sig.path(), qid);
+    assert!(qinput.contains("The reply already ends with the user's signature, kept below your text."), "{qinput}");
+    assert!(!qinput.contains("end with the closing words"), "{qinput}");
 }
 
 #[test]

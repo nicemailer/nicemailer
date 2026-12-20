@@ -337,7 +337,7 @@ pub fn anchors(html: &str) -> Vec<Anchor> {
                 _ => (false, false),
             };
             out.push(Anchor {
-                href: crate::html_text::decode_entities(&href),
+                href: crate::html_text::decode_entities(&href).into_owned(),
                 text: collapse(&crate::html_text::decode_entities(&strip_tags(inner))),
                 touches_previous,
                 space_before,
@@ -366,7 +366,7 @@ fn visible(html: &str) -> String {
             _ => {}
         }
     }
-    crate::html_text::decode_entities(&out)
+    crate::html_text::decode_entities(&out).into_owned()
 }
 
 /// The addresses written in a plain text: `http://…`, `https://…` and

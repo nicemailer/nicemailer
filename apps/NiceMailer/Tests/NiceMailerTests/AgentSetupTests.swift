@@ -40,7 +40,11 @@ struct AgentSetupTests {
         // In the language of the Mac running the tests.
         #expect(AgentSetup.message(.added) == L("NiceMailer is connected to Claude Desktop: restart Claude Desktop to use it"))
         #expect(AgentSetup.message(.updated) == AgentSetup.message(.added))
-        #expect(AgentSetup.message(.failed("no folder")).hasSuffix("no folder"))
+        #expect(AgentSetup.message(.failed("no folder")) == L("Claude Desktop could not be connected: %@", "no folder"))
+        #expect(AgentSetup.message(.failed("no folder"), disconnecting: true)
+                == L("Claude Desktop could not be disconnected: %@", "no folder"))
+        #expect(L(in: "fr", "Claude Desktop could not be disconnected: %@", "erreur")
+                == "Impossible de déconnecter Claude Desktop : erreur")
         #expect(AgentSetup.message(.notInstalled).isEmpty)
     }
 

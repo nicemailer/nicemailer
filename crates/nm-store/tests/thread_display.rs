@@ -546,6 +546,43 @@ fn a_signature_is_hidden_in_the_part_shown_not_in_a_hidden_copy() {
     assert!(mark > html.find("<h1").unwrap(), "{html}");
 }
 
+#[test]
+fn user_sender_kind_override_switches_repeated_line_folding() {
+    // Importing `NOTICE_ROBOT` (automatic bank notices): initially classified
+    // as robot, so repeated lines stay visible; overriding the address to
+    // Person re-enables folding, and overriding back to Robot hides nothing.
+    let dir = tempfile::tempdir().unwrap();
+    let raw = RawStore::open(dir.path()).unwrap();
+    let path = dir.path().join("n.mbox");
+    std::fs::write(&path, NOTICE_ROBOT).unwrap();
+    let store = Mutex::new(Store::open_in_memory().unwrap());
+    let opts = ImportOptions {
+        path,
+        account: "a".into(),
+        address: "me@example.org".into(),
+        mark_correspondents: false,
+        source: Source::Cli,
+        batch_size: 10,
+        lock_budget: nm_store::import::LOCK_BUDGET,
+    };
+    import_mbox(&store, &raw, &opts, &mut |_, _, _| {}).unwrap();
+    let mut store = store.into_inner().unwrap();
+    let (tid, addr_id): (i64, i64) = store
+        .conn()
+        .query_row("SELECT thread_id, from_address_id FROM message ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    let (_, msgs) = store.get_thread(tid, &[]).unwrap();
+    assert_eq!(kinds(&msgs[0]), vec![("text", false)]);
+
+    store.set_sender_kind(addr_id, Some(nm_core::SenderKind::Person), Source::App).unwrap();
+    let (_, msgs) = store.get_thread(tid, &[]).unwrap();
+    assert_eq!(kinds(&msgs[0]), vec![("text", false), ("signature", true)]);
+
+    store.set_sender_kind(addr_id, Some(nm_core::SenderKind::Robot), Source::App).unwrap();
+    let (_, msgs) = store.get_thread(tid, &[]).unwrap();
+    assert_eq!(kinds(&msgs[0]), vec![("text", false)]);
+}
+
 /// The first mail of a correspondent, signed by an identity block that no
 /// other rule finds (`clean::fold_identity_block`, `ui.md`, "Bloc
 /// d'identité en fin de texte"): the text part, as Apple Mail writes it,

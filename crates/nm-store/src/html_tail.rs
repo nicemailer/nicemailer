@@ -82,7 +82,9 @@ pub fn mark_tail(html: &str, attribution: &str, visible: &str) -> Option<String>
     if target.chars().count() < MIN_ATTRIBUTION {
         return None;
     }
-    let text = scan(html, None, None).0;
+    // Parse the `<style>` blocks once and share the result across both scans.
+    let shown_classes = crate::html_text::shown_classes(html);
+    let text = scan(html, &shown_classes, None, None).0;
     // Rust note: `find` on a `String` returns a byte offset; the scan
     // counts bytes of the normalized text the same way, so both agree.
     let at = text.find(&target)?;
@@ -94,7 +96,7 @@ pub fn mark_tail(html: &str, attribution: &str, visible: &str) -> Option<String>
     if !text[..at].contains(&check) {
         return None;
     }
-    let (_, open) = scan(html, Some(at), None);
+    let (_, open) = scan(html, &shown_classes, Some(at), None);
     // The outermost open element whose text begins at the attribution:
     // the attribution's own `<div>`, or a `<blockquote>` that starts with
     // it, not a wrapper that holds the sender's words too.
@@ -119,8 +121,9 @@ pub fn around_block<'a>(html: &'a str, block: &str) -> Option<&'a str> {
     if target.chars().count() < MIN_ATTRIBUTION {
         return None;
     }
+    let shown_classes = crate::html_text::shown_classes(html);
     let mut runs = Vec::new();
-    let text = scan(html, None, Some(&mut runs)).0;
+    let text = scan(html, &shown_classes, None, Some(&mut runs)).0;
     let at = text.find(&target)?;
     let end = at + target.len();
     // The run that holds the byte `p` of the normalized text.
@@ -137,14 +140,31 @@ pub fn around_block<'a>(html: &'a str, block: &str) -> Option<&'a str> {
 /// open when that text reaches `stop` bytes, outermost first (`None` if it
 /// never does). `runs`, when given, receives the runs of text that give
 /// some of it (`around_block`).
-fn scan(html: &str, stop: Option<usize>, mut runs: Option<&mut Vec<Run>>) -> (String, Option<Vec<Open>>) {
+fn scan(
+    html: &str,
+    shown: &std::collections::HashSet<String>,
+    stop: Option<usize>,
+    mut runs: Option<&mut Vec<Run>>,
+) -> (String, Option<Vec<Open>>) {
     let bytes = html.as_bytes();
     let mut text = String::new();
     let mut stack: Vec<Open> = Vec::new();
-    let shown = crate::html_text::shown_classes(html);
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'<' {
+            // Comments (`<!-- ... -->`, including empty `<!-->` / `<!--->`):
+            // handled directly so a `>` inside a comment cannot leak into text.
+            if html[i..].starts_with("<!--") {
+                let after = &bytes[i + 4..];
+                i = if after.starts_with(b">") {
+                    i + 5
+                } else if after.starts_with(b"->") {
+                    i + 6
+                } else {
+                    html[i + 4..].find("-->").map_or(bytes.len(), |e| i + 4 + e + 3)
+                };
+                continue;
+            }
             let end = tag_end(bytes, i);
             // Only strip the closing `>` when the tag actually ended with one;
             // an unclosed tag ending in a multi-byte UTF-8 character (`"<é"`)
@@ -163,14 +183,12 @@ fn scan(html: &str, stop: Option<usize>, mut runs: Option<&mut Vec<Run>>) -> (St
                     .collect::<String>()
                     .to_ascii_lowercase();
                 if RAW.contains(&name.as_str()) {
-                    // Skip to its closing tag: its content is not text.
-                    // The serializer writes tag names in lower case.
-                    let close = format!("</{name}");
-                    i = html[end..].find(&close).map_or(bytes.len(), |p| end + p);
+                    // Skip past its closing tag case-insensitively: its content is not text.
+                    i = crate::html_text::find_closing_tag(bytes, name.as_bytes(), end);
                     continue;
                 }
                 if !name.is_empty() && !VOID.contains(&name.as_str()) && !tag.ends_with('/') {
-                    let hidden = stack.last().is_some_and(|o| o.hidden) || crate::html_text::hides(tag, &shown);
+                    let hidden = stack.last().is_some_and(|o| o.hidden) || crate::html_text::hides(tag, shown);
                     stack.push(Open { name, tag_at: i, text_at: text.len(), hidden });
                 }
             }
@@ -334,6 +352,20 @@ mod tests {
         // A part the mail's sheet shows again is read.
         let shown = format!("<style>.show{{display:block!important}}</style><div class=\"show\" style=\"display:none\">{body}</div>");
         assert!(mark_tail(&shown, ATTRIBUTION, "Super bravo Lucille").is_some());
+        // Other hiding CSS forms (`visibility:hidden`, `opacity:0`, `opacity:0.0`),
+        // nested elements, comments containing `>`, and uppercase `<STYLE>` are all skipped.
+        let hidden_vis = format!("<div style=\"visibility:hidden\"><span>{body}</span></div>");
+        assert_eq!(mark_tail(&format!("{hidden_vis}<div>{body}</div>"), ATTRIBUTION, "Super bravo Lucille"),
+            Some(format!("{hidden_vis}<div>{}</div>", body.replace("<div>On", "<div data-nm-tail>On"))));
+        let hidden_op = format!("<div style=\"opacity:0.0\">{body}</div>");
+        assert_eq!(mark_tail(&format!("{hidden_op}<div>{body}</div>"), ATTRIBUTION, "Super bravo Lucille"),
+            Some(format!("{hidden_op}<div>{}</div>", body.replace("<div>On", "<div data-nm-tail>On"))));
+        let comment_and_style = format!("<!-- a > b --><STYLE>.x{{color:red}}</STYLE><div>{body}</div>");
+        assert!(mark_tail(&comment_and_style, ATTRIBUTION, "Super bravo Lucille").unwrap().contains("<div data-nm-tail>On"));
+        // `around_block` also skips hidden copies, returning the visible signature markup.
+        let with_hidden_sig = "<div style=\"display:none\">Alice Martin<br>Architecte</div><p>Merci.</p><p><img src=\"cid:logo\">Alice Martin<br>Architecte</p>";
+        let around = around_block(with_hidden_sig, "Alice Martin\nArchitecte").unwrap();
+        assert!(around.contains("cid:logo") && !around.contains("display:none"), "{around}");
     }
 
     #[test]

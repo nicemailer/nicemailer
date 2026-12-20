@@ -787,16 +787,34 @@ fn a_conversation_with_a_draft_says_so_in_the_list() {
     e.close(d.id);
     let r = row(&e);
     assert!(r.has_draft && r.draft_by_agent);
+    // A thread holding BOTH a human draft and an agent draft: agent icon wins,
+    // and discarding the agent draft leaves `has_draft == true, draft_by_agent == false`.
+    let m2 = e.deliver(
+        "inbox",
+        "Message-ID: <m2@a.example>\r\nReferences: <m1@a.example>\r\nIn-Reply-To: <m1@a.example>\r\n\
+         From: Alice <alice@a.example>\r\nTo: Me <me@example.org>\r\nSubject: Re: Devis\r\n\
+         Date: Sun, 08 Nov 2026 10:12:00 +0100\r\n\r\nSuite.\r\n",
+    );
+    let human = e.reply(m2);
+    e.close(human.id);
+    let r = row(&e);
+    assert!(r.has_draft && r.draft_by_agent);
     e.s.discard_draft(d.id, Source::App).unwrap();
     let r = row(&e);
-    assert!(!r.has_draft && !r.draft_by_agent);
+    assert!(r.has_draft && !r.draft_by_agent);
+    // Once the draft copy has reached the server, deleting it from Drafts
+    // moves it to Deleted and clears `has_draft`.
+    let a = e.s.draft_work_claim(e.acc).unwrap()[0].action_id();
+    e.s.draft_appended(a, Some(9)).unwrap();
+    e.s.move_thread(thread, FolderRole::Deleted, Some(folder(&e.s, "drafts")), Default::default(), Source::App).unwrap();
+    assert!(!row(&e).has_draft);
 }
 
 #[test]
 fn a_row_links_to_its_latest_mail_never_to_a_draft() {
     // `ThreadSummary::link`: the link of the latest mail the row counts,
     // so that an agent that only lists can give each conversation as a
-    // link (`specifications/mcp.md`, section 17); a reply not sent yet is
+    // link (`specifications/mcp.md`, section 18); a reply not sent yet is
     // not what the conversation says, so it is passed over.
     let mut e = env();
     let m1 = e.deliver("inbox", &alice("m1@a.example"));
@@ -829,6 +847,21 @@ fn a_row_links_to_its_latest_mail_never_to_a_draft() {
     let r = row(&e);
     assert!(r.has_draft);
     assert_eq!(r.link, second);
+    // A draft-only conversation (new mail, no received message): falls back
+    // to the draft copy's own link.
+    let new_draft = e.s.create_new_draft(e.acc, &e.ids, Some("Bonjour"), Source::App).unwrap();
+    e.close(new_draft.id);
+    let draft_msg: i64 = e.s.conn().query_row("SELECT message_id FROM draft WHERE id = ?1", [new_draft.id], |r| r.get(0)).unwrap();
+    let draft_thread: i64 = e.int(&format!("SELECT thread_id FROM message WHERE id = {draft_msg}"));
+    let draft_row = e
+        .s
+        .list_everything(None, None, 50, nm_api::ThreadSort::Received, &nm_api::ThreadFilter::default(), &[])
+        .unwrap()
+        .0
+        .into_iter()
+        .find(|t| t.id == draft_thread)
+        .expect("draft-only thread listed");
+    assert_eq!(draft_row.link, e.s.message_link(draft_msg).unwrap());
 }
 
 #[test]

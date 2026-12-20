@@ -669,6 +669,10 @@ async fn the_agents_drafts_are_signed_as_the_apps() {
         let d = a.ok("create_draft", json!({"kind": "new", "account": "work", "to": "bob@b.example", "subject": "Devis", "body": "Bonjour Bob,\n\nCordialement,"})).await;
         let b = a.ok("get_draft", json!({"draft_id": d["draft_id"]})).await["body"].as_str().unwrap().to_string();
         assert_eq!(b, expected, "{signature}");
+        // `include_quote: false` on a new mail must still keep the signature.
+        let d2 = a.ok("create_draft", json!({"kind": "new", "account": "work", "to": "bob@b.example", "subject": "Devis 2", "body": "Bonjour Bob,\n\nCordialement,", "include_quote": false})).await;
+        let b2 = a.ok("get_draft", json!({"draft_id": d2["draft_id"]})).await["body"].as_str().unwrap().to_string();
+        assert_eq!(b2, expected, "include_quote=false on new mail: {signature}");
     }
 }
 
@@ -699,6 +703,12 @@ async fn the_agent_drafts_its_replies_and_leaves_the_users_alone() {
     assert!(body.starts_with("Oui, jeudi.\n\nOn 24 Jun 2020 at "), "{body}");
     assert!(body.contains("Alice <alice@a.example> wrote:") && body.contains("Alors, jeudi ?"), "{body}");
     assert_eq!(fixtures::draft_sources(dir.path(), id.as_i64().unwrap()), ("mcp".into(), "mcp".into()));
+    // Calling `create_draft` again for the same mail does not stack a second
+    // body onto the existing draft: it tells the agent to use `update_draft`.
+    let dup = a.fails("create_draft", json!({"kind": "reply_all", "reply_to_message_id": m2, "body": "Autre texte."})).await;
+    assert!(dup.contains("already exists") && dup.contains("update_draft"), "{dup}");
+    let after_dup = a.ok("get_draft", json!({"draft_id": id})).await;
+    assert_eq!(after_dup["body"].as_str().unwrap(), body, "reused draft body must stay untouched");
     // Changed, a file attached: still its own.
     let u = a.ok("update_draft", json!({"draft_id": id, "body": "Oui, jeudi à 10 h.", "cc": "Bob <bob@b.example>"})).await;
     assert_eq!(u["cc"], json!(["Bob <bob@b.example>"]));

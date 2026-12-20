@@ -2441,53 +2441,6 @@ private struct ThreadRow: View {
 
 // MARK: - Reader
 
-/// The layer over the draft shown in Drafts (`ReaderColumn`): a click
-/// reopens the draft to be edited. The pointer is the text cursor, as over
-/// a field one can type in, and the tooltip names the click and the key.
-///
-/// Swift note: `NSCursor.push()` / `pop()` keep a stack of cursors;
-/// `onHover` pushes the text cursor when the pointer enters and pops it
-/// when it leaves, so the cursor of the rest of the window comes back.
-/// The click itself removes the layer (the draft is reopened, the reader
-/// becomes the reply) while the pointer is still over it, and SwiftUI does
-/// not promise an `onHover(false)` then: `pushed` remembers the push so
-/// that `onDisappear` pops it, and never pops a cursor it did not push.
-/// (`.pointerStyle` would do all this, from macOS 15; the app runs on 14.)
-private struct DraftClickLayer: View {
-    /// Return, as the keymap names it.
-    let key: String
-    let edit: () -> Void
-    /// Swift note: `@State` is storage SwiftUI keeps for this view while it
-    /// stays on screen, unlike a plain property, rebuilt with the view.
-    @State private var pushed = false
-
-    var body: some View {
-        Color.clear
-            .contentShape(Rectangle())
-            .onHover { inside in
-                if inside, !pushed {
-                    NSCursor.iBeam.push()
-                    pushed = true
-                } else if !inside, pushed {
-                    NSCursor.pop()
-                    pushed = false
-                }
-            }
-            .onDisappear {
-                if pushed {
-                    NSCursor.pop()
-                    pushed = false
-                }
-            }
-            .help(L("Click to edit the draft (%@)", key))
-            .accessibilityElement()
-            .accessibilityLabel(L("Edit the draft"))
-            .accessibilityAddTraits(.isButton)
-            .onTapGesture(perform: edit)
-            .uiTarget("reader-draft")
-    }
-}
-
 
 /// The title line of the reader: the subject, then the controls of the
 /// mail (unsubscribe, blocked pixels, text | html | images, folder).
@@ -2852,15 +2805,11 @@ struct ReaderColumn: View {
                         TextReader(blocks: blocks, threadId: thread.id, controller: controller)
                     }
                 }
-                // In Drafts, a click on the draft reopens it to be edited,
-                // as Return does (`InterfaceController.readerEditsDraft`).
-                // The text view and the web view keep their clicks for
-                // selecting: a transparent layer over them takes the click
-                // instead, with the text cursor and a tooltip that say the
-                // draft can be edited.
-                .overlay {
+                // Record the reader's frame for `click reader:draft` in Drafts
+                // without overlaying the reader (so Continue / Discard stay clickable).
+                .background {
                     if controller.readerEditsDraft {
-                        DraftClickLayer(key: controller.keyLabel(.mailOpen)) { controller.clickDraftReader() }
+                        Color.clear.uiTarget("reader-draft")
                     }
                 }
             }
@@ -3409,29 +3358,75 @@ struct ReaderColumn: View {
 /// Swift note: `NSViewRepresentable` wraps an AppKit view for SwiftUI;
 /// `makeNSView` builds it once, `updateNSView` refreshes it when the data
 /// changes.
+/// Text view of `TextReader`: in Drafts (`editsDraft`), a click outside a
+/// link reopens the draft (`onDraftClick`), while Continue / Review / Discard
+/// and fold links keep working normally. Overriding `mouseDown` works both for
+/// real pointer clicks and for `UIScript.click`'s direct `mouseDown` dispatch.
+private final class ReaderTextView: NSTextView {
+    var editsDraft = false
+    var onDraftClick: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        if editsDraft, !clickHitsLink(event) {
+            onDraftClick?()
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    private func clickHitsLink(_ event: NSEvent) -> Bool {
+        guard let lm = layoutManager, let tc = textContainer, let storage = textStorage, storage.length > 0 else {
+            return false
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        let origin = textContainerOrigin
+        let local = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
+        let glyph = lm.glyphIndex(for: local, in: tc)
+        guard glyph < lm.numberOfGlyphs else { return false }
+        let rect = lm.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: tc)
+        guard rect.contains(local) else { return false }
+        let char = lm.characterIndexForGlyph(at: glyph)
+        guard char < storage.length else { return false }
+        return storage.attribute(.link, at: char, effectiveRange: nil) != nil
+    }
+}
+
 private struct TextReader: NSViewRepresentable {
     let blocks: [ThreadDisplay.Block]
     let threadId: Int
     let controller: InterfaceController
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
+        let storage = NSTextStorage()
+        let lm = NSLayoutManager()
+        let tc = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        tc.widthTracksTextView = true
+        lm.addTextContainer(tc)
+        storage.addLayoutManager(lm)
+        let text = ReaderTextView(frame: .zero, textContainer: tc)
+        text.isEditable = false
+        text.isSelectable = true
+        text.isVerticallyResizable = true
+        text.isHorizontallyResizable = false
+        text.autoresizingMask = [.width]
+        text.drawsBackground = false
+        text.textContainerInset = NSSize(width: Look.readerSideMargin, height: 12)
+        // No extra room inside the container (AppKit's default is 5 pt
+        // on each side): the text starts at the inset, where the
+        // subject of the title starts (`Look.readerColumnSide`).
+        text.textContainer?.lineFragmentPadding = 0
+        text.delegate = context.coordinator
+        // Links keep the colors given below: no blue, no underline.
+        text.linkTextAttributes = [.cursor: NSCursor.pointingHand]
+        let coordinator = context.coordinator
+        text.onDraftClick = { [weak coordinator] in coordinator?.controller?.clickDraftReader() }
+
+        let scroll = NSScrollView()
+        scroll.documentView = text
         // The theme's scroll bars (`layout.scrollers`): none in geek.
         Look.applyScrollers(to: scroll)
         scroll.hasHorizontalScroller = false
         scroll.drawsBackground = false
-        if let text = scroll.documentView as? NSTextView {
-            text.isEditable = false
-            text.drawsBackground = false
-            text.textContainerInset = NSSize(width: Look.readerSideMargin, height: 12)
-            // No extra room inside the container (AppKit's default is 5 pt
-            // on each side): the text starts at the inset, where the
-            // subject of the title starts (`Look.readerColumnSide`).
-            text.textContainer?.lineFragmentPadding = 0
-            text.delegate = context.coordinator
-            // Links keep the colors given below: no blue, no underline.
-            text.linkTextAttributes = [.cursor: NSCursor.pointingHand]
-        }
         // The tiles depend on the width (columns, names): lay the text out
         // again when the reader is resized (window, columns, list width).
         scroll.contentView.postsFrameChangedNotifications = true
@@ -3446,6 +3441,10 @@ private struct TextReader: NSViewRepresentable {
         // weak reference to the scroll view, to rebuild on resize.
         context.coordinator.rebuild = { [weak scroll] in
             if let scroll { refresh(scroll, context.coordinator) }
+        }
+        if let text = scroll.documentView as? ReaderTextView {
+            text.editsDraft = controller.readerEditsDraft
+            text.toolTip = controller.readerEditsDraft ? L("Click to edit the draft (%@)", controller.keyLabel(.mailOpen)) : nil
         }
         refresh(scroll, context.coordinator)
     }
@@ -3918,6 +3917,9 @@ private struct HTMLReader: NSViewRepresentable {
         config.setURLSchemeHandler(context.coordinator.previews, forURLScheme: AttachmentPreviews.scheme)
         // Nothing in the page's own storage outlives the page.
         config.websiteDataStore = .nonPersistent()
+        // In Drafts, a click outside a link or `<summary>` reopens the draft
+        // while keeping Continue / Review / Discard links clickable.
+        config.userContentController.add(context.coordinator, contentWorld: .defaultClient, name: "nmDraftClick")
         let view = WKWebView(frame: .zero, configuration: config)
         view.pageZoom = zoom
         view.navigationDelegate = context.coordinator
@@ -3926,8 +3928,13 @@ private struct HTMLReader: NSViewRepresentable {
         return view
     }
 
+    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
+        view.configuration.userContentController.removeScriptMessageHandler(forName: "nmDraftClick", contentWorld: .defaultClient)
+    }
+
     func updateNSView(_ view: WKWebView, context: Context) {
         let c = context.coordinator
+        view.toolTip = controller.readerEditsDraft ? L("Click to edit the draft (%@)", controller.keyLabel(.mailOpen)) : nil
         // ⌘+ ⌘−: the same page, zoomed.
         if view.pageZoom != zoom { view.pageZoom = zoom }
         guard c.html != html || c.images.allowed != allowedImages || c.inline.allowed != inlineImages
@@ -3941,6 +3948,15 @@ private struct HTMLReader: NSViewRepresentable {
         scripts.addUserScript(MailFrame.fitUserScript())
         // The white or pale sheets of the mails let the theme show.
         scripts.addUserScript(MailBackground.userScript())
+        scripts.addUserScript(WKUserScript(
+            source: """
+            document.addEventListener('click', e => {
+                if (e.target && e.target.closest && e.target.closest('a, summary')) return;
+                window.webkit.messageHandlers.nmDraftClick.postMessage(null);
+            });
+            """,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
+        ))
         if darkMode, let script = DarkMode.userScript() { scripts.addUserScript(script) }
         if UIScript.isActive { UIScript.remeasureHTML = nil }
         c.html = html
@@ -3971,9 +3987,13 @@ private struct HTMLReader: NSViewRepresentable {
         return c
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var html = ""
         weak var controller: InterfaceController?
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            MainActor.assumeIsolated { controller?.clickDraftReader() }
+        }
         /// The handler of `nm-remote:` sources; kept by the coordinator,
         /// which lives as long as the web view.
         let images = MainActor.assumeIsolated { RemoteImageLoader() }
