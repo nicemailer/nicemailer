@@ -3352,15 +3352,6 @@ struct ReaderColumn: View {
     }
 }
 
-/// Text reader: an AppKit text view, fast with long mails and selectable,
-/// without scroll bars. It draws the blocks of `ThreadDisplay`: headers and
-/// "···" lines are links (`nm:` scheme) handled by the controller. The
-/// controller keeps the scroll view to scroll it from the keyboard (space,
-/// shift-space, ctrl-f, ctrl-b, S).
-///
-/// Swift note: `NSViewRepresentable` wraps an AppKit view for SwiftUI;
-/// `makeNSView` builds it once, `updateNSView` refreshes it when the data
-/// changes.
 /// Text view of `TextReader`: in Drafts (`editsDraft`), a click outside a
 /// link reopens the draft (`onDraftClick`), while Continue / Review / Discard
 /// and fold links keep working normally. Overriding `mouseDown` works both for
@@ -3375,6 +3366,21 @@ private final class ReaderTextView: NSTextView {
             return
         }
         super.mouseDown(with: event)
+    }
+
+    /// A reader at the very top stays there when its text is laid out: as it
+    /// grows, AppKit scrolls to show the line of the selection, the first
+    /// one, at the top of the pane, and the margin above it goes out of
+    /// sight. Further down, AppKit's own rule stands: it keeps the lines in
+    /// view when the width changes.
+    override func setFrameSize(_ newSize: NSSize) {
+        let clip = enclosingScrollView?.contentView
+        let atTop = clip.map { $0.bounds.origin.y <= 0 } ?? false
+        super.setFrameSize(newSize)
+        if atTop, let clip, clip.bounds.origin.y > 0 {
+            clip.scroll(to: .zero)
+            enclosingScrollView?.reflectScrolledClipView(clip)
+        }
     }
 
     private func clickHitsLink(_ event: NSEvent) -> Bool {
@@ -3394,6 +3400,15 @@ private final class ReaderTextView: NSTextView {
     }
 }
 
+/// Text reader: an AppKit text view, fast with long mails and selectable,
+/// without scroll bars. It draws the blocks of `ThreadDisplay`: headers and
+/// "···" lines are links (`nm:` scheme) handled by the controller. The
+/// controller keeps the scroll view to scroll it from the keyboard (space,
+/// shift-space, ctrl-f, ctrl-b, S).
+///
+/// Swift note: `NSViewRepresentable` wraps an AppKit view for SwiftUI;
+/// `makeNSView` builds it once, `updateNSView` refreshes it when the data
+/// changes.
 private struct TextReader: NSViewRepresentable {
     let blocks: [ThreadDisplay.Block]
     let threadId: Int
@@ -3410,6 +3425,11 @@ private struct TextReader: NSViewRepresentable {
         let text = ReaderTextView(frame: .zero, textContainer: tc)
         text.isEditable = false
         text.isSelectable = true
+        // A text view never grows past `maxSize`, which starts as the size of
+        // its frame, here zero (`NSTextView.scrollableTextView()` raises it,
+        // a view built by hand must): without this the view stays as tall as
+        // the pane and a long mail does not scroll.
+        text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         text.isVerticallyResizable = true
         text.isHorizontallyResizable = false
         text.autoresizingMask = [.width]
@@ -3492,7 +3512,13 @@ private struct TextReader: NSViewRepresentable {
         coordinator.threadId = threadId
         let (string, kinds) = attributed(blocks, columns: columns, nameChars: nameChars)
         text.textStorage?.setAttributedString(string)
-        if !sameThread { text.scrollToBeginningOfDocument(nil) }
+        // To the very top, not `scrollToBeginningOfDocument`: that one shows
+        // the first line and may leave the margin above it out of sight, as
+        // the layout that follows may (`ReaderTextView.setFrameSize`).
+        if !sameThread {
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
         measure(text, kinds: kinds)
         // UI scripts: the positions of the reader's links are measured
         // again just before a click, the reader may have moved since (the
@@ -4045,6 +4071,13 @@ private struct HTMLReader: NSViewRepresentable {
             UIScript.remeasureHTML = { [weak webView] in
                 if let webView { Self.measureHTML(webView) }
             }
+        }
+
+        /// Queries the loaded HTML page in UI script mode (`UIScript.html`);
+        /// also called via `UIScript.remeasureHTML` while a scenario waits for
+        /// what changes without a load: a window resize, the appearance.
+        @MainActor
+        private static func measureHTML(_ webView: WKWebView) {
             // Dark Reader, in its own world: whether it is on, and the
             // requests it asked for (refused).
             webView.evaluateJavaScript(
@@ -4058,12 +4091,6 @@ private struct HTMLReader: NSViewRepresentable {
                     UIScript.darkReaderFetches = parts.count > 1 ? String(parts[1]) : ""
                 }
             }
-        }
-
-        /// Queries the loaded HTML page in UI script mode (`UIScript.html`);
-        /// also called via `UIScript.remeasureHTML` after a live window resize.
-        @MainActor
-        private static func measureHTML(_ webView: WKWebView) {
             // The messages are in shadow roots (`MailFrame`): each query
             // looks in the page and in every frame.
             let js = """
