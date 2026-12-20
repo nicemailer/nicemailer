@@ -14,20 +14,24 @@ How to write it:
 
 ## Unreleased
 
+## 0.4.5 — 2026-12-20
+
+NiceMailer works more closely with AI, its own and your agent's: it writes follow-ups to mails that got no answer, applies all its suggestions for the Quarantine at once, and gives your AI agent ready-made requests. Replies not sent yet now show in their conversation, and new versions install by themselves when you quit.
+
 ### Added
 
-- **AI:** Follow up (`a` `f`, first in Waiting and Sent) writes three follow-ups to a mail that got no answer, signed as your reply will be; the one you choose starts the reply.
 - **AI:** After sorting the Quarantine, press ⌘A then Return to apply every suggestion at once (the status bar says so), or unmark a few first to leave them out. One `z` puts the whole sorting back.
-- **Reading:** A reply not sent yet is marked Draft in its conversation, with buttons to continue it or discard it, and Return opens it, ⌘⎋ discards it. Discarding also works on a draft written elsewhere, on your phone for instance: it goes to Deleted, and `z` brings it back. The list shows an icon before the subject of a conversation with a reply started: the Drafts icon for yours, sparkles for one your AI agent wrote.
 - **AI agents:** NiceMailer gives your AI agent ready-made requests: sort my Inbox, what waits for my reply, follow-ups to send, summary of my mail, draft the replies of Todo, answer a mail that matters. Pick them in Claude Desktop from the "+" menu, or type `/mcp__nicemailer__` in Claude Code. They follow the rules of NiceMailer's own AI (the same folders, `[date]` and `[to complete]` for what is missing), and every conversation they name is numbered and linked: click the link, or say "open 4" where links cannot be clicked, as in Claude Desktop, and NiceMailer shows it. "Built-in AI or an AI agent?" in the documentation says which to use for what.
 - **AI agents:** A reply your AI agent wrote says "Written by an AI agent" next to its buttons, in the conversation, so that you read it before sending it.
+- **AI:** Follow up (`a` `f`, first in Waiting and Sent) writes three follow-ups to a mail that got no answer, signed as your reply will be; the one you choose starts the reply.
+- **Reading:** A reply not sent yet is marked Draft in its conversation, with buttons to continue it or discard it, and Return opens it, ⌘⎋ discards it. Discarding also works on a draft written elsewhere, on your phone for instance: it goes to Deleted, and `z` brings it back. The list shows an icon before the subject of a conversation with a reply started: the Drafts icon for yours, sparkles for one your AI agent wrote.
 - **Themes:** "Show the images", in the reader section of the theme editor, chooses which images of a mail show without pressing `i`: none (as until now), the attached images and documents, or all images. The last one tells the senders when you open their mails, and the editor warns you.
 
 ### Changed
 
 - **Settings:** The AI and AI Agents tabs are now one, AI. It shows at a glance whether your provider is set up and which agents are connected; the key, the models and the test of the provider are behind "Configure…". The AI Agents menu of the app is gone: its three commands are in this tab.
-- **AI:** The example prompts that accept or decline a request write a greeting and a closing signed with your name, unless your signature already signs the reply, and `[date]` or `[to complete]` for what you must fill in. Examples already in your prompts folder stay as they are.
 - **Updates:** New versions are now downloaded silently in the background and installed automatically when you quit NiceMailer, without popping up an update window. **NiceMailer > Check for Updates…** still lets you check or install right away.
+- **AI:** The example prompts that accept or decline a request write a greeting and a closing signed with your name, unless your signature already signs the reply, and `[date]` or `[to complete]` for what you must fill in. Examples already in your prompts folder stay as they are.
 
 ### Fixed
 
