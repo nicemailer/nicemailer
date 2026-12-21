@@ -321,29 +321,53 @@ final class UIScriptSetupCore: CoreCalling, @unchecked Sendable {
             throw CoreClient.RPCError(code: 1009, message: "the server refused the login: [AUTHENTICATIONFAILED] Invalid credentials (\(host))",
                                       data: ["reason": "imap_auth_refused", "server_text": "[AUTHENTICATIONFAILED] Invalid credentials (\(host))"])
         }
-        let big = domain(p) == "known.test"
-        // The folders of the server, with the role the core would propose.
-        let folders: [(String, String?)] = big
-            ? [("INBOX", "inbox"), ("Archive", "archive"), ("Drafts", "drafts"), ("Junk", "junk"), ("Sent", "sent"), ("Trash", "deleted")]
-            : [("INBOX", "inbox"), ("Drafts", "drafts"), ("Sent", "sent")]
+        let d = domain(p)
+        let big = d == "known.test"
+        // The folders of the server, with proposed role, message count, and
+        // optional size in bytes (`STATUS=SIZE`). `known.test` simulates a
+        // server with per-folder sizes; `hosted.test` simulates a server with
+        // `GETQUOTAROOT` only; `look.test` reports message counts only.
+        let folders: [(name: String, role: String?, messages: Int, sizeBytes: Int64?)] = big
+            ? [
+                ("INBOX", "inbox", 18_052, 3_200_000_000),
+                ("Archive", "archive", 19_410, 3_900_000_000),
+                ("Drafts", "drafts", 12, 1_400_000),
+                ("Junk", "junk", 46, 2_100_000),
+                ("Sent", "sent", 4_120, 1_100_000_000),
+                ("Trash", "deleted", 180, 85_000_000),
+            ]
+            : [
+                ("INBOX", "inbox", 40, nil),
+                ("Drafts", "drafts", 2, nil),
+                ("Sent", "sent", 15, nil),
+            ]
         let english = ["inbox": "INBOX", "todo": "Todo", "waiting": "Waiting", "archive": "Archive", "sent": "Sent", "drafts": "Drafts",
                        "newsletter": "Newsletter", "paperwork": "Paperwork", "quarantine": "Quarantine", "deleted": "Deleted", "junk": "Junk", "banned": "Banned"]
         let order = ["inbox", "todo", "waiting", "archive", "sent", "drafts", "newsletter", "paperwork", "quarantine", "deleted", "junk", "banned"]
         let roles: [[String: Any]] = order.map { role in
-            let found = folders.first { $0.1 == role }?.0
+            let found = folders.first { $0.role == role }?.name
             return ["role": role, "path": found ?? english[role]!, "exists": found != nil]
         }
         // The mailbox of `shared.test` shares its settings already.
-        let shared: Any = domain(p) == "shared.test"
+        let shared: Any = d == "shared.test"
             ? ["authors": ["alice", "bob"], "entries": 42, "newer_format": false] as [String: Any]
+            : NSNull()
+        let quota: Any = d == "hosted.test"
+            ? ["used_bytes": 120_000_000, "limit_bytes": 5_000_000_000] as [String: Any]
             : NSNull()
         return [
             "shared": shared,
             "probe": ["server": "x", "security": "tls", "capabilities_before_login": [String](), "capabilities": [String](), "enabled": [String](),
-                      "namespace": NSNull(), "connect_ms": 1, "login_ms": 1, "list_ms": 1,
-                      "folders": folders.map { ["name": $0.0, "delimiter": "/", "attributes": [String](), "selectable": true,
-                                                "proposed_role": $0.1 ?? NSNull(), "role_from": $0.1 == nil ? NSNull() : "name" as Any,
-                                                "messages": NSNull(), "unseen": NSNull()] as [String: Any] }],
+                      "namespace": NSNull(), "quota": quota, "connect_ms": 1, "login_ms": 1, "list_ms": 1,
+                      "folders": folders.map { f in
+                          var row: [String: Any] = [
+                              "name": f.name, "delimiter": "/", "attributes": [String](), "selectable": true,
+                              "proposed_role": f.role ?? NSNull(), "role_from": f.role == nil ? NSNull() : "name" as Any,
+                              "messages": f.messages, "unseen": f.name == "INBOX" ? (big ? 3_921 : 2) : 0,
+                          ]
+                          if let sz = f.sizeBytes { row["size_bytes"] = sz }
+                          return row
+                      }],
             "roles": roles,
             "inbox_messages": big ? 18052 : 40, "inbox_unseen": big ? 3921 : 2, "inbox_uidnext": 20000,
             "correspondents": big ? 284 : 3, "offer_archive": big,
@@ -433,14 +457,14 @@ extension UIScriptSetupCore {
             syncPasses[id] = passes
             let now = Int(Date().timeIntervalSince1970)
             let folders: [[String: Any]] = [
-                ["folder_id": id * 100 + 1, "path": "INBOX", "role": "inbox", "messages": 42, "bodies_missing": 0, "last_sync": now - 15, "missing_on_server": false],
-                ["folder_id": id * 100 + 2, "path": "Todo", "role": "todo", "messages": 5, "bodies_missing": 0, "last_sync": now - 15, "missing_on_server": false],
-                ["folder_id": id * 100 + 3, "path": "Waiting", "role": "waiting", "messages": 3, "bodies_missing": 0, "last_sync": now - 15, "missing_on_server": false],
-                ["folder_id": id * 100 + 4, "path": "Archives", "role": "archive", "messages": 1240, "bodies_missing": 2, "last_sync": now - 120, "missing_on_server": false],
-                ["folder_id": id * 100 + 5, "path": "Sent Items", "role": "sent", "messages": 310, "bodies_missing": 0, "last_sync": now - 15, "missing_on_server": false],
-                ["folder_id": id * 100 + 6, "path": "Drafts", "role": "drafts", "messages": 1, "bodies_missing": 0, "last_sync": now - 15, "missing_on_server": false],
-                ["folder_id": id * 100 + 7, "path": "Quarantine", "role": "quarantine", "messages": 8, "bodies_missing": 0, "last_sync": now - 15, "missing_on_server": false],
-                ["folder_id": id * 100 + 8, "path": "Old Junk", "role": "junk", "messages": 14, "bodies_missing": 0, "last_sync": NSNull(), "missing_on_server": true],
+                ["folder_id": id * 100 + 1, "path": "INBOX", "role": "inbox", "messages": 42, "bodies_missing": 0, "disk_bytes": 18_400_000, "last_sync": now - 15, "missing_on_server": false],
+                ["folder_id": id * 100 + 2, "path": "Todo", "role": "todo", "messages": 5, "bodies_missing": 0, "disk_bytes": 1_200_000, "last_sync": now - 15, "missing_on_server": false],
+                ["folder_id": id * 100 + 3, "path": "Waiting", "role": "waiting", "messages": 3, "bodies_missing": 0, "disk_bytes": 650_000, "last_sync": now - 15, "missing_on_server": false],
+                ["folder_id": id * 100 + 4, "path": "Archives", "role": "archive", "messages": 1240, "bodies_missing": 2, "disk_bytes": 412_000_000, "last_sync": now - 120, "missing_on_server": false],
+                ["folder_id": id * 100 + 5, "path": "Sent Items", "role": "sent", "messages": 310, "bodies_missing": 0, "disk_bytes": 96_500_000, "last_sync": now - 15, "missing_on_server": false],
+                ["folder_id": id * 100 + 6, "path": "Drafts", "role": "drafts", "messages": 1, "bodies_missing": 0, "disk_bytes": 140_000, "last_sync": now - 15, "missing_on_server": false],
+                ["folder_id": id * 100 + 7, "path": "Quarantine", "role": "quarantine", "messages": 8, "bodies_missing": 0, "disk_bytes": 2_100_000, "last_sync": now - 15, "missing_on_server": false],
+                ["folder_id": id * 100 + 8, "path": "Old Junk", "role": "junk", "messages": 14, "bodies_missing": 0, "disk_bytes": 4_300_000, "last_sync": NSNull(), "missing_on_server": true],
             ]
             return [
                 "account_id": id,
@@ -460,6 +484,7 @@ extension UIScriptSetupCore {
                 "initial_archive_error": NSNull(),
                 "authserv_id": "mx.look.test",
                 "bodies_size_differs": 0,
+                "disk_bytes": 535_290_000,
                 "folders": folders,
             ]
         }

@@ -14,6 +14,11 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **Accounts:** Before adding a new IMAP account, Settings now shows an "On this Mac" section with the mailbox's message count, server volume (via IMAP `STATUS=SIZE` or `QUOTA`), estimated compressed size on disk, available space on this Mac (with a warning when space is tight), and a collapsible per-folder breakdown.
+- **Accounts:** The Synchronization status sheet (and `nicemailer sync status`) now shows the compressed disk space used on this Mac, both per folder and deduplicated for the account.
+
 ### Changed
 
 - **Accounts:** When an IMAP or SMTP server must be entered manually while adding an account, the user name field is now prefilled with the email address instead of being left empty.

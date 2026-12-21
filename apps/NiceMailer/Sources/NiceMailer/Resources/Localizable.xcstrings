@@ -201153,6 +201153,1820 @@
           }
         }
       }
+    },
+    "On this Mac": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sur ce Mac"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auf diesem Mac"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En este Mac"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Su questo Mac"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neste Mac"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neste Mac"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Op deze Mac"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "På den här datorn"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "På denne Mac"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "På denne Mac-en"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tässä Macissa"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Na tym Macu"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На этом Mac"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На цьому Mac"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このMac上"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台 Mac 上"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在這部 Mac 上"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Mac에서"
+          }
+        }
+      }
+    },
+    "Mails in the mailbox": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mails dans la boîte"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E-Mails im Postfach"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Correos en el buzón"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Email nella casella"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E-mails na caixa"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E-mails na caixa"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E-mails in de mailbox"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mejl i brevlådan"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mails i postkassen"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E-poster i postkassen"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sähköpostit postilaatikossa"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wiadomości w skrzynce"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Писем в ящике"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Листів у скриньці"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メールボックス内のメール"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "邮箱中的邮件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "信箱中的郵件"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메일함의 메일"
+          }
+        }
+      }
+    },
+    "Volume on the server": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volume sur le serveur"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volumen auf dem Server"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volumen en el servidor"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volume sul server"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volume no servidor"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volume no servidor"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volume op de server"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volym på servern"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volumen på serveren"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volum på tjeneren"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Koko palvelimella"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rozmiar na serwerze"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Объем на сервере"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обсяг на сервері"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サーバー上の容量"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器上的大小"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "伺服器上的大小"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "서버의 용량"
+          }
+        }
+      }
+    },
+    "Used space on the server": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espace utilisé sur le serveur"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Belegter Speicher auf dem Server"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espacio usado en el servidor"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spazio utilizzato sul server"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espaço usado no servidor"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espaço utilizado no servidor"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gebruikte ruimte op de server"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Använt utrymme på servern"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Brugt plads på serveren"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Brukt plass på tjeneren"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Käytetty tila palvelimella"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zajęte miejsce na serwerze"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Занято на сервере"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Використано на сервері"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サーバー上の使用容量"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器已用空间"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "伺服器已用空間"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "서버 사용 공간"
+          }
+        }
+      }
+    },
+    "Used space (Google account)": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espace utilisé (compte Google)"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Belegter Speicher (Google-Konto)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espacio usado (cuenta de Google)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spazio utilizzato (account Google)"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espaço usado (conta Google)"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espaço utilizado (conta Google)"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gebruikte ruimte (Google-account)"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Använt utrymme (Google-konto)"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Brugt plads (Google-konto)"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Brukt plass (Google-konto)"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Käytetty tila (Google-tili)"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zajęte miejsce (konto Google)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Занято (аккаунт Google)"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Використано (обліковий запис Google)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用容量（Googleアカウント）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已用空间（Google 账号）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已用空間（Google 帳號）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사용 공간(Google 계정)"
+          }
+        }
+      }
+    },
+    "Estimated on this Mac (compressed)": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimation sur ce Mac (compressé)"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geschätzt auf diesem Mac (komprimiert)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimado en este Mac (comprimido)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stimato su questo Mac (compresso)"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimado neste Mac (comprimido)"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimado neste Mac (comprimido)"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geschat op deze Mac (gecomprimeerd)"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uppskattat på denna Mac (komprimerat)"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anslået på denne Mac (komprimeret)"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anslått på denne Mac-en (komprimert)"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arvio tässä Macissa (pakattuna)"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Szacunkowo na tym Macu (po kompresji)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Оценка на этом Mac (со сжатием)"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Оцінка на цьому Mac (зі стисненням)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このMac上での見込み（圧縮後）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台 Mac 上的预计占用（压缩后）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在這部 Mac 上的預估佔用（壓縮後）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Mac 예상 용량(압축 후)"
+          }
+        }
+      }
+    },
+    "Available space on this Mac": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espace disponible sur ce Mac"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verfügbarer Speicher auf diesem Mac"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espacio disponible en este Mac"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spazio disponibile su questo Mac"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espaço disponível neste Mac"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espaço disponível neste Mac"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beschikbare ruimte op deze Mac"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tillgängligt utrymme på denna Mac"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tilgængelig plads på denne Mac"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ledig plass på denne Mac-en"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Käytettävissä oleva tila tässä Macissa"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dostępne miejsce na tym Macu"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Свободно на этом Mac"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вільне місце на цьому Mac"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このMacの空き容量"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 Mac 上的可用空间"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這部 Mac 上的可用空間"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Mac의 사용 가능한 공간"
+          }
+        }
+      }
+    },
+    "Free space on this Mac may not be enough to download the whole mailbox. Consider freeing up space before adding this account.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L'espace disponible sur ce Mac risque d'être insuffisant pour télécharger toute la boîte. Pensez à libérer de l'espace avant d'ajouter ce compte."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der freie Speicher auf diesem Mac reicht möglicherweise nicht aus, um das gesamte Postfach herunterzuladen. Geben Sie vor dem Hinzufügen dieses Kontos Speicherplatz frei."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El espacio libre en este Mac puede no ser suficiente para descargar todo el buzón. Libera espacio antes de añadir esta cuenta."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo spazio disponibile su questo Mac potrebbe non bastare per scaricare l'intera casella. Valuta di liberare spazio prima di aggiungere questo account."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O espaço livre neste Mac pode não ser suficiente para baixar toda a caixa. Considere liberar espaço antes de adicionar esta conta."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O espaço livre neste Mac pode não ser suficiente para descarregar toda a caixa. Considere libertar espaço antes de adicionar esta conta."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De vrije ruimte op deze Mac is mogelijk niet voldoende om de hele mailbox te downloaden. Overweeg ruimte vrij te maken voordat je dit account toevoegt."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Det lediga utrymmet på den här Mac-datorn kanske inte räcker för att hämta hela brevlådan. Frigör gärna utrymme innan du lägger till kontot."
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Den ledige plads på denne Mac er muligvis ikke nok til at hente hele postkassen. Overvej at frigøre plads, før du tilføjer denne konto."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ledig plass på denne Mac-en er kanskje ikke nok til å laste ned hele postkassen. Vurder å frigjøre plass før du legger til kontoen."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tämän Macin vapaa tila ei ehkä riitä koko postilaatikon lataamiseen. Vapauta tilaa ennen tilin lisäämistä."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wolne miejsce na tym Macu może nie wystarczyć na pobranie całej skrzynki. Zwolnij miejsce przed dodaniem tego konta."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Свободного места на этом Mac может не хватить для загрузки всего ящика. Освободите место перед добавлением аккаунта."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вільного місця на цьому Mac може не вистачити для завантаження всієї скриньки. Звільніть місце перед додаванням облікового запису."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このMacの空き容量ではメールボックス全体をダウンロードできない可能性があります。アカウントを追加する前に空き容量を確保してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 Mac 上的可用空间可能不足以下载整个邮箱。建议先释放一些空间，再添加此账号。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這部 Mac 上的可用空間可能不足以下載整個信箱。建議先釋放一些空間，再加入此帳號。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Mac의 여유 공간이 전체 메일함을 다운로드하기에 부족할 수 있습니다. 계정을 추가하기 전에 공간을 확보하세요."
+          }
+        }
+      }
+    },
+    "Breakdown by folder (%lld folders)": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Breakdown by folder (%lld folder)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Breakdown by folder (%lld folders)"
+                }
+              }
+            }
+          }
+        },
+        "fr": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Détail par dossier (%lld dossier)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Détail par dossier (%lld dossiers)"
+                }
+              }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Aufschlüsselung nach Ordner (%lld Ordner)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Aufschlüsselung nach Ordner (%lld Ordner)"
+                }
+              }
+            }
+          }
+        },
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Detalle por carpeta (%lld carpeta)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Detalle por carpeta (%lld carpetas)"
+                }
+              }
+            }
+          }
+        },
+        "it": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Dettaglio per cartella (%lld cartella)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Dettaglio per cartella (%lld cartelle)"
+                }
+              }
+            }
+          }
+        },
+        "pt-BR": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Detalhes por pasta (%lld pasta)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Detalhes por pasta (%lld pastas)"
+                }
+              }
+            }
+          }
+        },
+        "pt-PT": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Detalhe por pasta (%lld pasta)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Detalhe por pasta (%lld pastas)"
+                }
+              }
+            }
+          }
+        },
+        "nl": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Overzicht per map (%lld map)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Overzicht per map (%lld mappen)"
+                }
+              }
+            }
+          }
+        },
+        "sv": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Fördelning per mapp (%lld mapp)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Fördelning per mapp (%lld mappar)"
+                }
+              }
+            }
+          }
+        },
+        "da": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Fordeling pr. mappe (%lld mappe)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Fordeling pr. mappe (%lld mapper)"
+                }
+              }
+            }
+          }
+        },
+        "nb": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Fordeling per mappe (%lld mappe)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Fordeling per mappe (%lld mapper)"
+                }
+              }
+            }
+          }
+        },
+        "fi": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Erittely kansioittain (%lld kansio)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Erittely kansioittain (%lld kansiota)"
+                }
+              }
+            }
+          }
+        },
+        "pl": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Podział według folderów (%lld folder)"
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Podział według folderów (%lld foldery)"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Podział według folderów (%lld folderów)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Podział według folderów (%lld folderu)"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "По папкам (%lld папка)"
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "По папкам (%lld папки)"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "По папкам (%lld папок)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "По папкам (%lld папки)"
+                }
+              }
+            }
+          }
+        },
+        "uk": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "За папками (%lld папка)"
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "За папками (%lld папки)"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "За папками (%lld папок)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "За папками (%lld папки)"
+                }
+              }
+            }
+          }
+        },
+        "ja": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "フォルダー別の内訳（%lld個）"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "按文件夹查看明细（%lld 个文件夹）"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hant": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "依資料夾檢視明細（%lld 個資料夾）"
+                }
+              }
+            }
+          }
+        },
+        "ko": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "폴더별 세부 정보(%lld개 폴더)"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "This server does not report total volume before downloading. NiceMailer compresses mails on disk (~40% smaller) and stores each mail only once. Downloading runs in the background without blocking the app.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ce serveur n'indique pas le volume total avant le téléchargement. NiceMailer compresse les mails sur le disque (~40 % d'économie) et ne stocke chaque mail qu'une seule fois. Le téléchargement se fait en arrière-plan sans bloquer l'application."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieser Server meldet das Gesamtvolumen vor dem Herunterladen nicht. NiceMailer komprimiert E-Mails auf der Festplatte (~40 % kleiner) und speichert jede E-Mail nur einmal. Das Herunterladen läuft im Hintergrund, ohne die App zu blockieren."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este servidor no indica el volumen total antes de descargar. NiceMailer comprime los correos en el disco (~40 % menos) y guarda cada correo una sola vez. La descarga se realiza en segundo plano sin bloquear la app."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questo server non comunica il volume totale prima del download. NiceMailer comprime le email su disco (~40% in meno) e salva ogni email una sola volta. Il download avviene in background senza bloccare l'app."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este servidor não informa o volume total antes do download. O NiceMailer comprime os e-mails no disco (~40% menor) e armazena cada e-mail apenas uma vez. O download ocorre em segundo plano sem travar o app."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este servidor não indica o volume total antes da transferência. O NiceMailer comprime os e-mails no disco (~40% menor) e guarda cada e-mail apenas uma vez. A transferência decorre em segundo plano sem bloquear a aplicação."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deze server meldt het totale volume niet vóór het downloaden. NiceMailer comprimeert e-mails op schijf (~40% kleiner) en slaat elke e-mail maar één keer op. Downloaden gebeurt op de achtergrond zonder de app te blokkeren."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Den här servern anger inte den totala volymen före hämtning. NiceMailer komprimerar mejl på disken (~40 % mindre) och lagrar varje mejl bara en gång. Hämtningen sker i bakgrunden utan att låsa appen."
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Denne server oplyser ikke det samlede volumen før hentning. NiceMailer komprimerer mails på disken (~40 % mindre) og gemmer hver mail kun én gang. Hentning sker i baggrunden uden at blokere appen."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Denne tjeneren oppgir ikke totalt volum før nedlasting. NiceMailer komprimerer e-poster på disken (~40 % mindre) og lagrer hver e-post bare én gang. Nedlastingen kjører i bakgrunnen uten å blokkere appen."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tämä palvelin ei ilmoita kokonaiskokoa ennen latausta. NiceMailer pakkaa viestit levyllä (~40 % pienemmäksi) ja tallentaa kunkin viestin vain kerran. Lataus tapahtuu taustalla estämättä sovelluksen käyttöä."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ten serwer nie podaje całkowitego rozmiaru przed pobraniem. NiceMailer kompresuje wiadomości na dysku (~40% mniej) i przechowuje każdą wiadomość tylko raz. Pobieranie odbywa się w tle i nie blokuje aplikacji."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот сервер не сообщает общий объем до загрузки. NiceMailer сжимает письма на диске (примерно на 40% меньше) и хранит каждое письмо в одном экземпляре. Загрузка идет в фоне и не блокирует приложение."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Цей сервер не повідомляє загальний обсяг до завантаження. NiceMailer стискає листи на диску (~40% менше) і зберігає кожен лист лише раз. Завантаження відбувається у фоні без блокування програми."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このサーバーはダウンロード前に合計容量を通知しません。NiceMailerはメールをディスク上で圧縮し（約40%削減）、同じメールは1度だけ保存します。ダウンロードはバックグラウンドで行われ、アプリを妨げません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此服务器在下载前不提供总容量信息。NiceMailer 会在磁盘上压缩邮件（约节省 40%），每封邮件只存储一次。下载在后台进行，不会阻塞应用。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此伺服器在下載前不提供總容量資訊。NiceMailer 會在磁碟上壓縮郵件（約節省 40%），每封郵件只儲存一次。下載在背景執行，不會阻塞應用程式。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 서버는 다운로드 전에 전체 용량을 알려 주지 않습니다. NiceMailer는 디스크에서 메일을 압축하고(약 40% 절감) 각 메일을 한 번만 저장합니다. 다운로드는 앱을 방해하지 않고 백그라운드에서 진행됩니다."
+          }
+        }
+      }
+    },
+    "Google's quota can include Drive and Photos, so space used by mail on this Mac is usually smaller. NiceMailer compresses mails on disk and stores each mail only once.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le quota annoncé par Google peut inclure Drive et Photos : l'espace occupé par vos mails sur ce Mac sera généralement inférieur. NiceMailer compresse les mails sur le disque et ne stocke chaque mail qu'une seule fois."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Google-Kontingent kann Drive und Fotos einschließen, sodass der Speicherbedarf für E-Mails auf diesem Mac meist geringer ist. NiceMailer komprimiert E-Mails auf der Festplatte und speichert jede E-Mail nur einmal."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La cuota de Google puede incluir Drive y Fotos, por lo que el espacio usado por el correo en este Mac suele ser menor. NiceMailer comprime los correos en el disco y guarda cada correo una sola vez."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La quota di Google può includere Drive e Foto, quindi lo spazio occupato dalle email su questo Mac è in genere inferiore. NiceMailer comprime le email su disco e salva ogni email una sola volta."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A cota do Google pode incluir Drive e Fotos, então o espaço usado pelos e-mails neste Mac costuma ser menor. O NiceMailer comprime os e-mails no disco e armazena cada e-mail apenas uma vez."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A quota da Google pode incluir o Drive e o Fotos, pelo que o espaço ocupado pelo e-mail neste Mac é normalmente menor. O NiceMailer comprime os e-mails no disco e guarda cada e-mail apenas uma vez."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Het Google-quotum kan Drive en Foto's bevatten, waardoor de ruimte voor e-mail op deze Mac meestal kleiner is. NiceMailer comprimeert e-mails op schijf en slaat elke e-mail maar één keer op."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Googles kvot kan inkludera Drive och Foton, så utrymmet för mejl på den här Mac-datorn är vanligtvis mindre. NiceMailer komprimerar mejl på disken och lagrar varje mejl bara en gång."
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Googles kvote kan inkludere Drev og Fotos, så pladsen brugt af mail på denne Mac er normalt mindre. NiceMailer komprimerer mails på disken og gemmer hver mail kun én gang."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Googles kvote kan inkludere Disk og Foto, så plassen brukt av e-post på denne Mac-en er vanligvis mindre. NiceMailer komprimerer e-poster på disken og lagrer hver e-post bare én gang."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Googlen kiintiö voi sisältää Driven ja Kuvat, joten sähköpostin viemä tila tässä Macissa on yleensä pienempi. NiceMailer pakkaa viestit levyllä ja tallentaa kunkin viestin vain kerran."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Limit Google może obejmować Dysk i Zdjęcia, więc miejsce zajmowane przez pocztę na tym Macu jest zwykle mniejsze. NiceMailer kompresuje wiadomości na dysku i przechowuje każdą wiadomość tylko raz."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Квота Google может включать Диск и Фото, поэтому почта на этом Mac обычно занимает меньше места. NiceMailer сжимает письма на диске и хранит каждое письмо в одном экземпляре."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Квота Google може включати Диск і Фото, тому пошта на цьому Mac зазвичай займає менше місця. NiceMailer стискає листи на диску і зберігає кожен лист лише раз."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Googleの容量にはドライブやフォトが含まれる場合があるため、このMac上でメールが占める容量は通常より小さくなります。NiceMailerはメールを圧縮し、同じメールは1度だけ保存します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google 的配额可能包含云端硬盘和相册，因此邮件在这台 Mac 上实际占用的空间通常更小。NiceMailer 会在磁盘上压缩邮件，每封邮件只存储一次。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google 的配額可能包含雲端硬碟和相簿，因此郵件在這部 Mac 上實際佔用的空間通常更小。NiceMailer 會在磁碟上壓縮郵件，每封郵件只儲存一次。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google 할당량에는 드라이브와 포토가 포함될 수 있으므로 이 Mac에서 메일이 차지하는 공간은 보통 더 적습니다. NiceMailer는 메일을 디스크에 압축하여 각 메일을 한 번만 저장합니다."
+          }
+        }
+      }
+    },
+    "Mails are compressed on disk and stored only once even if they appear in several folders. Downloading runs in the background without blocking the app.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les mails sont compressés sur le disque et stockés une seule fois même s'ils apparaissent dans plusieurs dossiers. Le téléchargement se fait en arrière-plan sans bloquer l'application."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E-Mails werden auf der Festplatte komprimiert und nur einmal gespeichert, auch wenn sie in mehreren Ordnern erscheinen. Das Herunterladen läuft im Hintergrund, ohne die App zu blockieren."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los correos se comprimen en el disco y se guardan una sola vez aunque aparezcan en varias carpetas. La descarga se realiza en segundo plano sin bloquear la app."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le email vengono compresse su disco e salvate una sola volta anche se compaiono in più cartelle. Il download avviene in background senza bloccare l'app."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os e-mails são comprimidos no disco e armazenados apenas uma vez, mesmo que apareçam em várias pastas. O download ocorre em segundo plano sem travar o app."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os e-mails são comprimidos no disco e guardados apenas uma vez, mesmo que apareçam em várias pastas. A transferência decorre em segundo plano sem bloquear a aplicação."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E-mails worden op schijf gecomprimeerd en slechts één keer opgeslagen, ook als ze in meerdere mappen staan. Downloaden gebeurt op de achtergrond zonder de app te blokkeren."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mejl komprimeras på disken och lagras bara en gång även om de finns i flera mappar. Hämtningen sker i bakgrunden utan att låsa appen."
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mails komprimeres på disken og gemmes kun én gang, selv om de vises i flere mapper. Hentning sker i baggrunden uden at blokere appen."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E-poster komprimeres på disken og lagres bare én gang selv om de vises i flere mapper. Nedlastingen kjører i bakgrunnen uten å blokkere appen."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Viestit pakataan levyllä ja tallennetaan vain kerran, vaikka ne näkyisivät useissa kansioissa. Lataus tapahtuu taustalla estämättä sovelluksen käyttöä."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wiadomości są kompresowane na dysku i przechowywane tylko raz, nawet jeśli występują w kilku folderach. Pobieranie odbywa się w tle i nie blokuje aplikacji."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Письма сжимаются на диске и хранятся в одном экземпляре, даже если находятся в нескольких папках. Загрузка идет в фоне и не блокирует приложение."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Листи стискаються на диску і зберігаються лише раз, навіть якщо вони є в кількох папках. Завантаження відбувається у фоні без блокування програми."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メールはディスク上で圧縮され、複数のフォルダーにあっても1度だけ保存されます。ダウンロードはバックグラウンドで行われ、アプリを妨げません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "邮件会在磁盘上压缩，即使出现在多个文件夹中也只存储一次。下载在后台进行，不会阻塞应用。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "郵件會在磁碟上壓縮，即使出現在多個資料夾中也只儲存一次。下載在背景執行，不會阻塞應用程式。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메일은 디스크에서 압축되며 여러 폴더에 나타나더라도 한 번만 저장됩니다. 다운로드는 앱을 방해하지 않고 백그라운드에서 진행됩니다."
+          }
+        }
+      }
+    },
+    "Disk usage": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volume sur disque"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speicherbedarf"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espacio en disco"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spazio su disco"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uso de disco"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espaço em disco"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schijfgebruik"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diskanvändning"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diskplads"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diskbruk"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Levytilan käyttö"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Miejsce na dysku"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Место на диске"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Місце на диску"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ディスク使用量"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "磁盘占用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "磁碟佔用"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "디스크 사용량"
+          }
+        }
+      }
+    },
+    "On disk": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sur disque"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auf Festplatte"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En disco"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Su disco"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Em disco"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Em disco"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Op schijf"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "På disk"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "På disk"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "På disk"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Levyllä"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Na dysku"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На диске"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На диску"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ディスク"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "磁盘占用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "磁碟佔用"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "디스크"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

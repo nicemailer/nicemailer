@@ -194,6 +194,17 @@ pub struct MailboxStatus {
     pub unseen: Option<u32>,
     /// With CONDSTORE only.
     pub highest_modseq: Option<u64>,
+    /// Total size of the mailbox in bytes (`STATUS=SIZE`, RFC 8438 / IMAP4rev2).
+    pub size: Option<u64>,
+}
+
+/// Storage quota of a mailbox root (`QUOTA`, RFC 2087 / RFC 9208),
+/// converted from KiB (units of 1024 octets) to bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Quota {
+    pub used_bytes: u64,
+    /// `None` when the server reports 0 (unlimited).
+    pub limit_bytes: Option<u64>,
 }
 
 /// A set of UIDs, as ranges sorted and merged: `1:5,7,9:12`.

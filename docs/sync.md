@@ -184,7 +184,7 @@ Archive                    1 on the server,       1 here,       1 raw files chec
 Same on both sides (0.1 s)
 ```
 
-`sync_status` gives, per account: `state` (`connecting`, `syncing`, `idle`, `waiting`, `auth_failed`, `stopped`), `error`, `mode` (`qresync`, `condstore`, `none`), `last_pass`, `passes` (count since the core started), `next_retry`, `bodies_missing`, `bodies_size_differs`, and per folder its counters, its last synchronization and whether the server still lists it.
+`sync_status` gives, per account: `state` (`connecting`, `syncing`, `idle`, `waiting`, `auth_failed`, `stopped`), `error`, `mode` (`qresync`, `condstore`, `none`), `last_pass`, `passes` (count since the core started), `next_retry`, `bodies_missing`, `bodies_size_differs`, `disk_bytes` (compressed disk space used by the account's downloaded raw messages, deduplicated across folders), and per folder its counters, compressed disk space (`disk_bytes`), its last synchronization and whether the server still lists it.
 
 ### Progress
 

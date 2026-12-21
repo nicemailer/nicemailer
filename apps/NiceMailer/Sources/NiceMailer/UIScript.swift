@@ -245,6 +245,7 @@ enum UIScript {
     /// script mode).
     static func preferencesOpened(list: AccountsList, setup: AccountSetup) {
         guard isActive else { return }
+        setup.availableDiskBytes = { 142_300_000_000 }
         preferencesList = list
         preferencesSetup = setup
     }
@@ -2751,6 +2752,18 @@ private final class Runner {
             "setup_calls": (UIScript.setupCore?.calls ?? []).joined(separator: " | "),
             "setup_opened": (UIScript.setupCore?.opened ?? []).joined(separator: " | "),
             "setup_look_only": "\(s.plan?.lookOnly == true)",
+            "setup_storage_messages": s.storage?.totalMessages.map(String.init) ?? "",
+            "setup_storage_source": {
+                guard let storage = s.storage else { return "" }
+                switch storage.serverVolume {
+                case .byFolder: return "folders"
+                case .quota(_, _, true): return "google-quota"
+                case .quota(_, _, false): return "quota"
+                case nil: return "none"
+                }
+            }(),
+            "setup_storage_folders": (s.storage?.folders ?? []).map(\.name).joined(separator: ","),
+            "setup_storage_tight": "\(s.storage?.diskSpaceTight == true)",
             "setup_created": s.plan?.created.joined(separator: ",") ?? "",
             "setup_roles": roles(s.plan),
             "activation_plan": "\(act?.plan != nil)",
@@ -2811,6 +2824,10 @@ private final class Runner {
             "sync_status_passes": syncStatus?.status.map { "\($0.passes)" } ?? "",
             "sync_status_folders": syncStatus?.status.map {
                 SyncStatusDisplay.sortedFolders($0.folders).map { "\($0.role)=\($0.path)" }.joined(separator: ",")
+            } ?? "",
+            "sync_status_disk": syncStatus?.status?.diskBytes.map(String.init) ?? "",
+            "sync_status_folder_disk": syncStatus?.status.map {
+                SyncStatusDisplay.sortedFolders($0.folders).map { "\($0.role)=\($0.diskBytes ?? 0)" }.joined(separator: ",")
             } ?? "",
             "sync_status_error": syncStatus?.error ?? "",
         ]

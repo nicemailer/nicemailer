@@ -4153,11 +4153,23 @@ pub struct ProbeReport {
     /// Prefix and separator of the personal namespace, if the server
     /// announces NAMESPACE.
     pub namespace: Option<ProbeNamespace>,
+    /// Storage quota of the mailbox (`GETQUOTAROOT INBOX`), if the server
+    /// announces `QUOTA`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<ProbeQuota>,
     pub folders: Vec<ProbeFolder>,
     /// Milliseconds to connect (TLS included), to log in, to list.
     pub connect_ms: u64,
     pub login_ms: u64,
     pub list_ms: u64,
+}
+
+/// Account storage quota from `GETQUOTAROOT INBOX` (`QUOTA`, RFC 2087 / 9208).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeQuota {
+    pub used_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4185,6 +4197,10 @@ pub struct ProbeFolder {
     /// From STATUS, when the server answered it.
     pub messages: Option<u32>,
     pub unseen: Option<u32>,
+    /// Total size of the folder in bytes, from `STATUS (SIZE)` (`STATUS=SIZE`
+    /// or `IMAP4rev2`) when announced by the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
 }
 
 /// Params of `set_account_order`: these accounts first, in this order;
@@ -5417,6 +5433,10 @@ pub struct AccountSync {
     /// step 2). Exchange Online does it for most mail: a count, not an
     /// error.
     pub bodies_size_differs: u64,
+    /// Compressed disk space (`raw_blob.stored_size`) used by this account's
+    /// downloaded raw messages, deduplicated across folders, in bytes.
+    #[serde(default)]
+    pub disk_bytes: u64,
     pub folders: Vec<FolderSync>,
 }
 
@@ -5428,6 +5448,10 @@ pub struct FolderSync {
     pub role: String,
     pub messages: u64,
     pub bodies_missing: u64,
+    /// Compressed disk space (`raw_blob.stored_size`) used by this folder's
+    /// downloaded raw messages, deduplicated within the folder, in bytes.
+    #[serde(default)]
+    pub disk_bytes: u64,
     /// End of its last synchronization, Unix seconds.
     pub last_sync: Option<i64>,
     /// The server no longer lists it: kept with its mail, not synchronized.

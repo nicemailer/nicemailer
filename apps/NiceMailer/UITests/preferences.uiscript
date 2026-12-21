@@ -51,11 +51,15 @@ expect setup_imap_user = pierre@hosted.test
 expect setup_imap_reason ~ mx.hosted.test
 expect prefs_focus = prefs-imap-host
 snap preferences-imap
-# The guess is right: "On the server" says what will be created, and
-# nothing is added yet.
+# The guess is right: "On the server" and "On this Mac" (with quota from
+# `hosted.test`) appear, and nothing is added yet.
 click prefs:add
 expect setup_sections = imap,server
 expect setup_look_only = false
+expect setup_storage_messages = 57
+expect setup_storage_source = quota
+expect setup_storage_folders = INBOX,Sent,Drafts
+expect setup_storage_tight = false
 expect setup_created = Todo,Waiting,Archive,Newsletter,Paperwork,Quarantine,Deleted,Junk,Banned
 expect setup_roles ~ sent=Sent,drafts=Drafts
 expect setup_calls !~ add_account
@@ -101,12 +105,19 @@ key ret
 expect setup_smtp_password_reason ~ refused this password too
 type smtp-pw
 key ret
-# A big Inbox: the import screen, every box checked, under "On the
-# server"; Archive, Sent, Drafts, Trash and Junk found.
+# A big Inbox: "On this Mac" (per-folder sizes from STATUS=SIZE) and the
+# import screen, every box checked, under "On the server"; Archive, Sent,
+# Drafts, Trash and Junk found.
 expect setup_sections = smtp-password,server,import
+expect setup_storage_messages = 41820
+expect setup_storage_source = folders
+expect setup_storage_folders = Archive,INBOX,Sent,Trash,Junk,Drafts
+expect setup_storage_tight = false
 expect setup_created = Todo,Waiting,Newsletter,Paperwork,Quarantine,Banned
 expect setup_roles ~ deleted=Trash
 snap preferences-import
+click prefs:storage-folders
+snap preferences-storage-expanded
 click prefs:archive-unread right
 # Also uncheck correspondents so `known` can run the one-time action later
 # from its Settings page.
@@ -138,13 +149,16 @@ click prefs:add
 expect setup_added ~ pierre@nosmtp.test added
 expect prefs_accounts = perso,fixture,hosted,known,nosmtp
 
-# Only looked at: nothing created, nothing archived, read-only.
+# Only looked at: nothing created, nothing archived, read-only; "On this Mac"
+# stays shown with counts (look.test reports no sizes or quota).
 click prefs:email
 type pierre@look.test
 click prefs:password
 type secret
 click prefs:add
 expect setup_sections = server
+expect setup_storage_messages = 57
+expect setup_storage_source = none
 click prefs:look-only right
 expect setup_look_only = true
 expect setup_created =

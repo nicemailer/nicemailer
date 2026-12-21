@@ -1245,7 +1245,11 @@ enum Format {
     /// takes no locale: it writes the units of the process's language,
     /// English for the app run as a bare executable.
     static func bytes(_ n: Int, locale: Locale = uiLocale) -> String {
-        Int64(n).formatted(.byteCount(style: .file).locale(locale))
+        bytes(Int64(n), locale: locale)
+    }
+
+    static func bytes(_ n: Int64, locale: Locale = uiLocale) -> String {
+        n.formatted(.byteCount(style: .file).locale(locale))
     }
 
     /// Subject of a mail quoted in a status message ("“Devis toiture” moved

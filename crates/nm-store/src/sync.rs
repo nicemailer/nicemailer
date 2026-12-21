@@ -904,6 +904,46 @@ impl Store {
         Ok(out)
     }
 
+    /// Compressed disk space (`raw_blob.stored_size`) used by an account's
+    /// synchronized role folders: `(total_deduplicated_bytes, by_folder_id)`.
+    ///
+    /// Deduplicating by `raw_hash` within each folder and across the account
+    /// matches `raw.noindex` on disk, where identical raw messages are stored
+    /// once even if present in several folders.
+    pub fn account_disk_usage(&self, account_id: i64) -> Result<(u64, HashMap<i64, u64>)> {
+        let mut stmt = self.conn.prepare(
+            "SELECT d.folder_id, COALESCE(SUM(rb.stored_size), 0)
+               FROM (
+                 SELECT DISTINCT m.folder_id, m.raw_hash
+                   FROM folder f
+                   JOIN message m ON m.folder_id = f.id
+                  WHERE f.account_id = ?1 AND f.role IS NOT NULL AND f.role <> 'config'
+                    AND m.raw_hash IS NOT NULL
+               ) d
+               JOIN raw_blob rb ON rb.hash = d.raw_hash
+              GROUP BY d.folder_id",
+        )?;
+        let mut by_folder = HashMap::new();
+        for row in stmt.query_map([account_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+            let (fid, bytes) = row?;
+            by_folder.insert(fid, bytes.max(0) as u64);
+        }
+        let total: i64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(rb.stored_size), 0)
+               FROM (
+                 SELECT DISTINCT m.raw_hash
+                   FROM folder f
+                   JOIN message m ON m.folder_id = f.id
+                  WHERE f.account_id = ?1 AND f.role IS NOT NULL AND f.role <> 'config'
+                    AND m.raw_hash IS NOT NULL
+               ) d
+               JOIN raw_blob rb ON rb.hash = d.raw_hash",
+            [account_id],
+            |r| r.get(0),
+        )?;
+        Ok((total.max(0) as u64, by_folder))
+    }
+
     /// The messages of a thread still without body, with their account:
     /// opened by the user, they are downloaded first.
     pub fn thread_bodies_missing(&self, thread_id: i64) -> Result<Vec<(i64, i64)>> {

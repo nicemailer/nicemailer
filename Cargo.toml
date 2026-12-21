@@ -70,7 +70,7 @@ core-foundation = "0.10"
 # IMAP client of nm-proto (`nm-proto/src/imap/`). imap-codec parses the
 # server's responses; it is an alpha, pinned to the exact version tried in
 # phase 0 (`plan-imap.md`, section 2), and only `nm-proto::imap` sees its types.
-imap-codec = { version = "=2.0.0-alpha.10", features = ["ext_condstore_qresync", "ext_id", "ext_namespace", "starttls"] }
+imap-codec = { version = "=2.0.0-alpha.10", features = ["ext_condstore_qresync", "ext_id", "ext_namespace", "ext_status_size", "quirk_excessive_space_quota_resource", "starttls"] }
 # TLS of the IMAP connections: rustls on tokio, with the ring provider
 # already built for ureq, and certificates checked by macOS's own trust
 # settings (rustls-platform-verifier), plus an optional authority per account.

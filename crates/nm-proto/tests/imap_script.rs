@@ -945,3 +945,59 @@ async fn giant_copyuid_range_does_not_exhaust_memory() {
     drop(s);
     task.await.unwrap();
 }
+
+#[tokio::test]
+async fn list_with_status_sizes_requests_size_only_when_supported() {
+    let (c, task) = server(
+        "S: * PREAUTH [CAPABILITY IMAP4rev1 LIST-EXTENDED LIST-STATUS STATUS=SIZE CONDSTORE] hi
+         C: N1 LIST \"\" \"*\" RETURN (STATUS (MESSAGES UIDNEXT UIDVALIDITY UNSEEN HIGHESTMODSEQ SIZE))
+         S: * LIST () \"/\" \"INBOX\"
+         S: * STATUS \"INBOX\" (MESSAGES 42 UIDNEXT 100 UIDVALIDITY 1 UNSEEN 3 HIGHESTMODSEQ 9 SIZE 1048576)
+         S: * LIST () \"/\" \"Archive\"
+         S: * STATUS \"Archive\" (MESSAGES 10 UIDNEXT 11 UIDVALIDITY 2 UNSEEN 0 HIGHESTMODSEQ 4 SIZE 204800)
+         S: N1 OK done
+         C: N2 STATUS INBOX (MESSAGES UIDNEXT UIDVALIDITY UNSEEN HIGHESTMODSEQ SIZE)
+         S: * STATUS \"INBOX\" (MESSAGES 42 UIDNEXT 100 UIDVALIDITY 1 UNSEEN 3 HIGHESTMODSEQ 9 SIZE 1048576)
+         S: N2 OK done",
+    );
+    let mut s = Session::over(c, timeouts()).await.unwrap();
+    let listed = s.list_with_status_sizes().await.unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].1.as_ref().and_then(|st| st.size), Some(1_048_576));
+    assert_eq!(listed[1].1.as_ref().and_then(|st| st.size), Some(204_800));
+    let st = s.status_with_size(&MailboxName::inbox()).await.unwrap();
+    assert_eq!(st.size, Some(1_048_576));
+    drop(s);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn quota_root_parses_storage_in_bytes_and_handles_unlimited() {
+    let (c, task) = server(
+        "S: * PREAUTH [CAPABILITY IMAP4rev1 QUOTA] hi
+         C: N1 GETQUOTAROOT INBOX
+         S: * QUOTAROOT \"INBOX\" \"\"
+         S: * QUOTA \"\" (STORAGE 1024 51200 MESSAGE 42 10000)
+         S: N1 OK done
+         C: N2 GETQUOTAROOT Archive
+         S: * QUOTAROOT \"Archive\" \"\"
+         S: * QUOTA \"\" (STORAGE 2048 0)
+         S: N2 OK done",
+    );
+    let mut s = Session::over(c, timeouts()).await.unwrap();
+    let q1 = s.quota_root(&MailboxName::inbox()).await.unwrap().unwrap();
+    assert_eq!(q1, Quota { used_bytes: 1_048_576, limit_bytes: Some(52_428_800) });
+    let q2 = s.quota_root(&MailboxName::new("Archive")).await.unwrap().unwrap();
+    assert_eq!(q2, Quota { used_bytes: 2_097_152, limit_bytes: None });
+    drop(s);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn quota_root_returns_unsupported_without_capability() {
+    let (c, task) = server("S: * PREAUTH [CAPABILITY IMAP4rev1] hi");
+    let mut s = Session::over(c, timeouts()).await.unwrap();
+    assert!(matches!(s.quota_root(&MailboxName::inbox()).await, Err(ImapError::Unsupported("QUOTA"))));
+    drop(s);
+    task.await.unwrap();
+}

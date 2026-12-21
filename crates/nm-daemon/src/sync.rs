@@ -104,6 +104,8 @@ pub async fn status(core: &Arc<Core>, p: SyncAccountParams) -> Result<SyncStatus
         core2.readers.read(|s| {
             for a in &mut accounts {
                 let missing: BTreeSet<String> = a.folders.iter().filter(|f| f.missing_on_server).map(|f| f.path.clone()).collect();
+                let (disk_bytes, folder_disk) = s.account_disk_usage(a.account_id)?;
+                a.disk_bytes = disk_bytes;
                 a.folders = s
                     .account_sync_folders(a.account_id)?
                     .into_iter()
@@ -114,6 +116,7 @@ pub async fn status(core: &Arc<Core>, p: SyncAccountParams) -> Result<SyncStatus
                         role: f.role,
                         messages: f.messages as u64,
                         bodies_missing: bodies,
+                        disk_bytes: folder_disk.get(&f.id).copied().unwrap_or(0),
                         last_sync: last,
                     })
                     .collect();

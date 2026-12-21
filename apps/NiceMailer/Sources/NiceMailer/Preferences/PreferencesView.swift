@@ -1298,6 +1298,9 @@ struct AddAccountForm: View {
                     if setup.plan != nil {
                         ServerPlanSection(plan: planBinding, lookOnlyOffered: true).id(AccountSetup.Section.server)
                     }
+                    if setup.plan != nil, let storage = setup.storage {
+                        LocalStorageSection(storage: storage)
+                    }
                     // Right under "On the server": whether the account
                     // shares its settings is part of what it will do there.
                     if setup.plan?.lookOnly == false { sharingSection }
@@ -1532,6 +1535,128 @@ struct ServerPlanSection: View {
             }
         } header: {
             Text(L("On the server"))
+        }
+    }
+}
+
+/// "On this Mac": what the account will store locally (message counts,
+/// server volume from `STATUS=SIZE` or `GETQUOTAROOT`, compressed estimate
+/// and free space on this Mac), shown systematically alongside "On the
+/// server" so the user knows the disk footprint before downloading starts.
+struct LocalStorageSection: View {
+    let storage: MailboxStorage
+    @State private var foldersExpanded = false
+
+    var body: some View {
+        Section {
+            if let total = storage.totalMessages {
+                LabeledContent(L("Mails in the mailbox")) {
+                    Text(total.formatted(.number.locale(uiLocale)))
+                        .monospacedDigit()
+                }
+            }
+            if let volume = storage.serverVolume {
+                switch volume {
+                case .byFolder(let bytes):
+                    LabeledContent(L("Volume on the server")) {
+                        Text(Format.bytes(bytes)).monospacedDigit()
+                    }
+                case .quota(let used, let limit, let shared):
+                    LabeledContent(shared ? L("Used space (Google account)") : L("Used space on the server")) {
+                        Text(limit.map { "\(Format.bytes(used)) / \(Format.bytes($0))" } ?? Format.bytes(used))
+                            .monospacedDigit()
+                    }
+                }
+                if let estimated = storage.estimatedMacBytes {
+                    LabeledContent(L("Estimated on this Mac (compressed)")) {
+                        Text("~\(Format.bytes(estimated))").monospacedDigit()
+                    }
+                }
+            }
+            if let available = storage.availableDiskBytes {
+                LabeledContent {
+                    HStack(spacing: 4) {
+                        if storage.diskSpaceTight {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                        }
+                        Text(Format.bytes(available))
+                            .monospacedDigit()
+                            .foregroundStyle(storage.diskSpaceTight ? Color.orange : Color.secondary)
+                    }
+                } label: {
+                    Text(L("Available space on this Mac"))
+                }
+                if storage.diskSpaceTight {
+                    Text(L("Free space on this Mac may not be enough to download the whole mailbox. Consider freeing up space before adding this account."))
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .uiTarget("prefs-storage-warning")
+                }
+            }
+            if !storage.folders.isEmpty {
+                // Full-row button instead of SwiftUI's grouped `DisclosureGroup`,
+                // whose hit target on macOS is only the small leading chevron.
+                Button {
+                    foldersExpanded.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: foldersExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 10)
+                        Text(L("Breakdown by folder (%lld folders)", storage.folders.count))
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .uiTarget("prefs-storage-folders")
+                if foldersExpanded {
+                    ForEach(storage.folders) { folder in
+                        HStack(spacing: 8) {
+                            Text(folder.name)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 8)
+                            if let count = folder.messages {
+                                Text(L("%lld mails", count))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                            if let size = folder.sizeBytes {
+                                Text(Format.bytes(size))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                    .frame(minWidth: 68, alignment: .trailing)
+                            }
+                        }
+                        .font(.callout)
+                        .padding(.leading, 16)
+                    }
+                }
+            }
+        } header: {
+            Text(L("On this Mac"))
+        } footer: {
+            Text(footerText)
+                .font(.caption).foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .uiTarget("prefs-storage")
+    }
+
+    private var footerText: String {
+        switch storage.serverVolume {
+        case nil:
+            return L("This server does not report total volume before downloading. NiceMailer compresses mails on disk (~40% smaller) and stores each mail only once. Downloading runs in the background without blocking the app.")
+        case .quota(_, _, true):
+            return L("Google's quota can include Drive and Photos, so space used by mail on this Mac is usually smaller. NiceMailer compresses mails on disk and stores each mail only once.")
+        case .byFolder, .quota(_, _, false):
+            return L("Mails are compressed on disk and stored only once even if they appear in several folders. Downloading runs in the background without blocking the app.")
         }
     }
 }

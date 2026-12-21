@@ -105,11 +105,26 @@ struct ServerFolder: Decodable, Equatable {
     let name: String
     /// `false`: a node of the hierarchy that holds no mail.
     let selectable: Bool
+    /// Attributes as the server sent them (`\All`, `\Sent`…); optional for
+    /// older cores or minimal fixtures.
+    var attributes: [String]? = nil
+    /// Message counters from `STATUS` / `LIST-STATUS`.
+    var messages: Int? = nil
+    var unseen: Int? = nil
+    /// Total size of the folder in bytes (`STATUS=SIZE` / `IMAP4rev2`).
+    var sizeBytes: Int64? = nil
 }
 
-/// The probe of the server (`ProbeReport`): only its folders are read here.
+/// Account storage quota from `GETQUOTAROOT INBOX` (`ProbeQuota`).
+struct ServerQuota: Decodable, Equatable {
+    let usedBytes: Int64
+    var limitBytes: Int64? = nil
+}
+
+/// The probe of the server (`ProbeReport`): its folders and optional quota.
 struct ServerProbe: Decodable, Equatable {
     let folders: [ServerFolder]
+    var quota: ServerQuota? = nil
 }
 
 /// The folder a workflow role would get (`RolePlan`).
@@ -410,6 +425,123 @@ struct ServerPlan: Equatable {
     }
 }
 
+/// What adding a new account will store on this Mac: message counts per
+/// folder, server volume (from `STATUS=SIZE` or `GETQUOTAROOT`), estimated
+/// compressed size on disk, and comparison against free space on this Mac.
+///
+/// Built from `ServerProbe` alone (zero `EXAMINE` / `FETCH` commands) so the
+/// connection check stays fast while reassuring the user about disk usage.
+struct MailboxStorage: Equatable {
+    /// Ratio applied to the server's volume for NiceMailer's zstd-compressed,
+    /// deduplicated raw store (`stockage-brut.md` measured 55–59 % at level 9).
+    static let compressionRatio: Double = 0.60
+    /// Warn when the estimated import leaves less than 5 GB free or takes
+    /// at least half of the Mac's remaining free space.
+    static let minFreeMarginBytes: Int64 = 5_000_000_000
+    static let tightSpaceFraction: Double = 0.50
+
+    struct FolderEntry: Equatable, Identifiable {
+        let name: String
+        let messages: Int?
+        let sizeBytes: Int64?
+        var id: String { name }
+    }
+
+    enum Volume: Equatable {
+        /// Exact sum of folder sizes from `STATUS (SIZE)` (`STATUS=SIZE` / `IMAP4rev2`).
+        case byFolder(Int64)
+        /// Account quota from `GETQUOTAROOT INBOX`. `sharedWithOtherServices`
+        /// is true for Google/Gmail, where the quota can include Drive and Photos.
+        case quota(used: Int64, limit: Int64?, sharedWithOtherServices: Bool)
+
+        var bytes: Int64 {
+            switch self {
+            case .byFolder(let b): b
+            case .quota(let used, _, _): used
+            }
+        }
+    }
+
+    let folders: [FolderEntry]
+    let totalMessages: Int?
+    let serverVolume: Volume?
+    let availableDiskBytes: Int64?
+
+    /// Estimated space on this Mac after zstd compression and deduplication.
+    var estimatedMacBytes: Int64? {
+        guard let bytes = serverVolume?.bytes else { return nil }
+        guard bytes > 0 else { return 0 }
+        return max(1, Int64((Double(bytes) * Self.compressionRatio).rounded()))
+    }
+
+    /// `true` when the estimated volume risks filling this Mac's disk.
+    var diskSpaceTight: Bool {
+        guard let estimated = estimatedMacBytes, estimated > 0,
+              let available = availableDiskBytes else { return false }
+        if estimated >= available { return true }
+        if available - estimated < Self.minFreeMarginBytes { return true }
+        return Double(estimated) >= Double(available) * Self.tightSpaceFraction
+    }
+
+    init(probe: ServerProbe, providerId: String? = nil, imapHost: String? = nil,
+         availableDiskBytes: Int64? = Self.macAvailableDiskBytes()) {
+        let selectable = probe.folders.filter(\.selectable)
+        let hasAnySize = selectable.contains { $0.sizeBytes != nil }
+        self.folders = selectable
+            .map { FolderEntry(name: $0.name, messages: $0.messages, sizeBytes: $0.sizeBytes) }
+            .sorted { a, b in
+                if hasAnySize {
+                    let sa = a.sizeBytes ?? -1, sb = b.sizeBytes ?? -1
+                    if sa != sb { return sa > sb }
+                }
+                let ma = a.messages ?? -1, mb = b.messages ?? -1
+                if ma != mb { return ma > mb }
+                return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+            }
+
+        // Avoid double-counting on servers with an `\All` folder (Gmail):
+        // `[Gmail]/All Mail` holds every folder except `\Junk` and `\Trash`.
+        func hasAttr(_ f: ServerFolder, _ target: String) -> Bool {
+            f.attributes?.contains { $0.caseInsensitiveCompare(target) == .orderedSame } == true
+        }
+        let countingSet: [ServerFolder]
+        if let allFolder = selectable.first(where: { hasAttr($0, "\\All") }) {
+            let extra = selectable.filter { $0.name != allFolder.name && (hasAttr($0, "\\Junk") || hasAttr($0, "\\Trash")) }
+            countingSet = [allFolder] + extra
+        } else {
+            countingSet = selectable
+        }
+
+        let countedMessages = countingSet.compactMap(\.messages)
+        self.totalMessages = countedMessages.isEmpty ? nil : countedMessages.reduce(0, +)
+
+        let countedSizes = countingSet.compactMap(\.sizeBytes)
+        if !countedSizes.isEmpty {
+            self.serverVolume = .byFolder(countedSizes.reduce(0, +))
+        } else if let q = probe.quota {
+            let host = (imapHost ?? "").lowercased()
+            let isGoogle = providerId == "googlemail.com"
+                || host == "imap.gmail.com" || host == "imap.googlemail.com"
+                || host.hasSuffix(".gmail.com") || host.hasSuffix(".googlemail.com")
+            self.serverVolume = .quota(used: q.usedBytes, limit: q.limitBytes, sharedWithOtherServices: isGoogle)
+        } else {
+            self.serverVolume = nil
+        }
+        self.availableDiskBytes = availableDiskBytes
+    }
+
+    /// Free space on the volume holding this Mac's home directory, in bytes.
+    nonisolated static func macAvailableDiskBytes() -> Int64? {
+        let url = URL(fileURLWithPath: NSHomeDirectory())
+        let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
+        guard let values = try? url.resourceValues(forKeys: keys) else { return nil }
+        if let important = values.volumeAvailableCapacityForImportantUsage, important >= 0 {
+            return important
+        }
+        return values.volumeAvailableCapacity.map { Int64($0) }
+    }
+}
+
 // MARK: - The flow
 
 /// The account being added, and where its creation stands.
@@ -486,6 +618,13 @@ final class AccountSetup {
     /// "On the server": shown once the servers work, before anything is
     /// written. `nil` until then.
     var plan: ServerPlan?
+    /// "On this Mac": message counts, server volume (from `STATUS=SIZE` or
+    /// `GETQUOTAROOT`), compressed estimate and free space on this Mac;
+    /// shown alongside `plan` (including when only looking).
+    private(set) var storage: MailboxStorage?
+    /// Injectable free-disk-space provider so unit tests and UI scenarios stay
+    /// deterministic and independent of the host Mac's disk.
+    @ObservationIgnored var availableDiskBytes: () -> Int64? = MailboxStorage.macAvailableDiskBytes
 
     /// Share the settings of the mailbox with the other Macs
     /// (`config_sync`): chosen under "On the server", off by default; on,
@@ -588,6 +727,7 @@ final class AccountSetup {
         if step <= .imapTest {
             test = nil
             plan = nil
+            storage = nil
             shareSettings = false
         }
         if step <= .smtp {
@@ -725,11 +865,17 @@ final class AccountSetup {
             }
         }
 
-        // 6. "On the server": what the account will change there, always
-        // shown once before anything is written; the user adds the
-        // account from it.
+        // 6. "On the server" and "On this Mac": what the account will change
+        // there and what it will store locally, always shown once before
+        // anything is written; the user adds the account from it.
         guard let plan else {
             plan = ServerPlan(t)
+            storage = MailboxStorage(
+                probe: t.probe,
+                providerId: d.provider?.id,
+                imapHost: imap.host,
+                availableDiskBytes: availableDiskBytes()
+            )
             // A shared mailbox: the switch shows it on.
             if t.shared != nil { shareSettings = true }
             errorField = nil

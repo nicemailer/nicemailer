@@ -35,6 +35,8 @@ expect sync_status_state = idle
 expect sync_status_mode = QRESYNC
 expect sync_status_passes = 1
 expect sync_status_folders = inbox=INBOX,todo=Todo,waiting=Waiting,archive=Archives,sent=Sent Items,drafts=Drafts,quarantine=Quarantine,junk=Old Junk
+expect sync_status_disk = 535290000
+expect sync_status_folder_disk = inbox=18400000,todo=1200000,waiting=650000,archive=412000000,sent=96500000,drafts=140000,quarantine=2100000,junk=4300000
 expect sync_status_error =
 snap sync-status-sheet
 

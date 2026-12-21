@@ -87,7 +87,9 @@ pub(crate) enum Data_ {
     Enabled(Vec<String>),
     Vanished { earlier: bool, uids: UidSet },
     Namespace(Namespaces),
-    /// Data NiceMailer does not use (ID, QUOTA, LSUB…).
+    /// Storage quota (`QUOTA`, RFC 2087 / 9208).
+    Quota(Quota),
+    /// Data NiceMailer does not use (ID, LSUB, QUOTAROOT…).
     Other,
 }
 
@@ -239,6 +241,7 @@ fn data(d: Data<'_>) -> Data_ {
                     StatusDataItem::UidValidity(n) => s.uid_validity = Some(n.get()),
                     StatusDataItem::Unseen(n) => s.unseen = Some(*n),
                     StatusDataItem::HighestModSeq(n) => s.highest_modseq = Some(*n),
+                    StatusDataItem::Size(n) => s.size = Some(*n),
                     _ => {}
                 }
             }
@@ -257,6 +260,18 @@ fn data(d: Data<'_>) -> Data_ {
             other: other.iter().map(namespace).collect(),
             shared: shared.iter().map(namespace).collect(),
         }),
+        Data::Quota { quotas, .. } => quotas
+            .as_ref()
+            .iter()
+            .find(|q| matches!(q.resource, imap_codec::imap_types::extensions::quota::Resource::Storage))
+            .map(|q| {
+                // RFC 2087 / 9208: STORAGE usage and limit are in units of 1024 octets (KiB).
+                Data_::Quota(Quota {
+                    used_bytes: q.usage.saturating_mul(1024),
+                    limit_bytes: (q.limit > 0).then(|| q.limit.saturating_mul(1024)),
+                })
+            })
+            .unwrap_or(Data_::Other),
         _ => Data_::Other,
     }
 }

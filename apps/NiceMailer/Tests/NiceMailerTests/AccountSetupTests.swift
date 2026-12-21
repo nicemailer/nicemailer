@@ -534,6 +534,72 @@ struct AccountSetupTests {
         #expect(setup.plan != nil, "the plan kept, to try again")
         #expect(setup.email == "pierre@toto.fr" && setup.added == nil)
     }
+
+    // MARK: On this Mac (storage summary)
+
+    @Test func storageUsesFolderSizesAndSortsLargestFirst() {
+        let probe = ServerProbe(folders: [
+            ServerFolder(name: "Drafts", selectable: true, messages: 12, sizeBytes: 1_400_000),
+            ServerFolder(name: "NonSelectable", selectable: false, messages: 99, sizeBytes: 999_999),
+            ServerFolder(name: "INBOX", selectable: true, messages: 18_052, sizeBytes: 3_200_000_000),
+            ServerFolder(name: "Archive", selectable: true, messages: 19_410, sizeBytes: 3_900_000_000),
+        ], quota: ServerQuota(usedBytes: 9_000_000_000, limitBytes: 50_000_000_000))
+        let s = MailboxStorage(probe: probe, availableDiskBytes: 100_000_000_000)
+        // Non-selectable nodes are ignored; folders sorted by size descending.
+        #expect(s.folders.map(\.name) == ["Archive", "INBOX", "Drafts"])
+        #expect(s.totalMessages == 37_474)
+        // Per-folder STATUS=SIZE wins over QUOTA.
+        #expect(s.serverVolume == .byFolder(7_101_400_000))
+        #expect(s.estimatedMacBytes == Int64((7_101_400_000.0 * 0.60).rounded()))
+        #expect(!s.diskSpaceTight)
+    }
+
+    @Test func storageFallsBackToQuotaAndDetectsGoogleSharedQuota() {
+        let probe = ServerProbe(folders: [
+            ServerFolder(name: "INBOX", selectable: true, messages: 500),
+            ServerFolder(name: "[Gmail]/All Mail", selectable: true, attributes: ["\\All"], messages: 12_000),
+            ServerFolder(name: "[Gmail]/Spam", selectable: true, attributes: ["\\Junk"], messages: 40),
+            ServerFolder(name: "[Gmail]/Trash", selectable: true, attributes: ["\\Trash"], messages: 60),
+            ServerFolder(name: "Work", selectable: true, messages: 800),
+        ], quota: ServerQuota(usedBytes: 10_000_000_000, limitBytes: 15_000_000_000))
+        let s = MailboxStorage(probe: probe, providerId: "googlemail.com", imapHost: "imap.gmail.com",
+                               availableDiskBytes: 200_000_000_000)
+        // `\All` avoids double-counting INBOX and labels, while still adding `\Junk` and `\Trash`.
+        #expect(s.totalMessages == 12_100)
+        #expect(s.folders.map(\.name) == ["[Gmail]/All Mail", "Work", "INBOX", "[Gmail]/Trash", "[Gmail]/Spam"])
+        #expect(s.serverVolume == .quota(used: 10_000_000_000, limit: 15_000_000_000, sharedWithOtherServices: true))
+        #expect(s.estimatedMacBytes == 6_000_000_000)
+        #expect(!s.diskSpaceTight)
+    }
+
+    @Test func storageHandlesMissingSizesAndWarnsWhenDiskSpaceIsTight() {
+        let noSizes = MailboxStorage(
+            probe: ServerProbe(folders: [ServerFolder(name: "INBOX", selectable: true, messages: 40)]),
+            availableDiskBytes: 1_000_000_000
+        )
+        #expect(noSizes.totalMessages == 40)
+        #expect(noSizes.serverVolume == nil)
+        #expect(noSizes.estimatedMacBytes == nil)
+        #expect(!noSizes.diskSpaceTight)
+
+        // Estimated 12 GB on a 15 GB free disk leaves only 3 GB (< 5 GB margin): tight!
+        let tight = MailboxStorage(
+            probe: ServerProbe(folders: [ServerFolder(name: "INBOX", selectable: true, messages: 50_000, sizeBytes: 20_000_000_000)]),
+            availableDiskBytes: 15_000_000_000
+        )
+        #expect(tight.estimatedMacBytes == 12_000_000_000)
+        #expect(tight.diskSpaceTight)
+    }
+
+    @Test func storageIsPreparedWithThePlanAndKeptWhenOnlyLooking() async {
+        setup.availableDiskBytes = { 100_000_000_000 }
+        fill()
+        await setup.submit()
+        #expect(setup.plan != nil && setup.storage != nil)
+        #expect(setup.storage?.availableDiskBytes == 100_000_000_000)
+        setup.plan?.lookOnly = true
+        #expect(setup.storage != nil, "On this Mac stays available even when only looking")
+    }
 }
 
 /// The accounts of the Preferences and their order.

@@ -9,9 +9,9 @@
 
 use std::time::Instant;
 
-use nm_api::{ProbeFolder, ProbeNamespace, ProbeReport};
+use nm_api::{ProbeFolder, ProbeNamespace, ProbeQuota, ProbeReport};
 use nm_core::secret::SecretString;
-use nm_proto::imap::{ImapError, ListEntry, MailboxStatus, Security, ServerSpec, Session, Timeouts};
+use nm_proto::imap::{ImapError, ListEntry, MailboxName, MailboxStatus, Security, ServerSpec, Session, Timeouts};
 
 use crate::config::{self, AccountConfig};
 use crate::folders::propose_roles;
@@ -90,14 +90,14 @@ pub(crate) async fn probe_open(
 
     let started = Instant::now();
     let listed: Vec<(ListEntry, Option<MailboxStatus>)> = if s.capabilities().has("LIST-STATUS") {
-        s.list_with_status().await?
+        s.list_with_status_sizes().await?
     } else {
         let entries = s.list().await?;
         let mut out = Vec::with_capacity(entries.len());
         let ask = entries.len() <= MAX_STATUS;
         for e in entries {
             let status = if ask && e.selectable() {
-                match s.status(&e.name).await {
+                match s.status_with_size(&e.name).await {
                     Ok(st) => Some(st),
                     Err(err) if err.is_fatal() => return Err(err),
                     Err(_) => None,
@@ -110,6 +110,19 @@ pub(crate) async fn probe_open(
         out
     };
     let list_ms = started.elapsed().as_millis() as u64;
+    // Storage quota (`GETQUOTAROOT INBOX`), one optional round trip when the
+    // server announces `QUOTA` (RFC 2087 / 9208). A server refusing it (e.g.
+    // an account without a quota root) never fails the probe.
+    let quota = if s.capabilities().has("QUOTA") {
+        match s.quota_root(&MailboxName::inbox()).await {
+            Ok(Some(q)) => Some(ProbeQuota { used_bytes: q.used_bytes, limit_bytes: q.limit_bytes }),
+            Ok(None) => None,
+            Err(e) if e.is_fatal() => return Err(e),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
     let capabilities: Vec<String> = s.capabilities().names().map(str::to_string).collect();
 
     let entries: Vec<ListEntry> = listed.iter().map(|(e, _)| e.clone()).collect();
@@ -126,6 +139,7 @@ pub(crate) async fn probe_open(
             role_from: role.map(|(_, from)| from.as_str().to_string()),
             messages: st.as_ref().and_then(|s| s.messages),
             unseen: st.as_ref().and_then(|s| s.unseen),
+            size_bytes: st.as_ref().and_then(|s| s.size),
         })
         .collect();
     // INBOX first, then by name: the order servers list in varies.
@@ -143,6 +157,7 @@ pub(crate) async fn probe_open(
         capabilities,
         enabled,
         namespace: namespace.map(|n| ProbeNamespace { prefix: n.prefix, delimiter: n.delimiter.map(String::from) }),
+        quota,
         folders,
         connect_ms,
         login_ms,

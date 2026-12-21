@@ -55,6 +55,10 @@ struct AccountSyncStatus: Decodable, Equatable {
     var authservId: String? = nil
     /// Bodies stored since core startup whose size differed from `RFC822.SIZE`.
     let bodiesSizeDiffers: Int
+    /// Total compressed disk space (`raw_blob.stored_size`) used by this
+    /// account's downloaded raw messages, deduplicated across folders, in bytes.
+    /// Optional so older cores without `disk_bytes` still decode cleanly.
+    var diskBytes: Int64? = nil
     let folders: [FolderSyncStatus]
 }
 
@@ -68,6 +72,9 @@ struct FolderSyncStatus: Decodable, Equatable, Identifiable {
     let role: String
     let messages: Int
     let bodiesMissing: Int
+    /// Compressed disk space (`raw_blob.stored_size`) used by this folder's
+    /// downloaded raw messages, in bytes. Optional for older cores.
+    var diskBytes: Int64? = nil
     /// End of its last synchronization, Unix seconds.
     var lastSync: Int? = nil
     /// The server no longer lists it: kept with its mail, not synchronized.
@@ -347,7 +354,7 @@ struct AccountSyncStatusSheet: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
         }
-        .frame(width: 660, height: 500)
+        .frame(width: 740, height: 520)
         .uiTarget("prefs-sync-status-sheet")
     }
 
@@ -361,6 +368,9 @@ struct AccountSyncStatusSheet: View {
             }
             summaryRow(L("Changes to send"), value: s.actionsPending.formatted())
             summaryRow(L("Bodies left to download"), value: bodiesText(s))
+            if let disk = s.diskBytes {
+                summaryRow(L("Disk usage"), value: Format.bytes(disk))
+            }
             if let archive = s.initialArchive {
                 summaryRow(L("Initial archiving"), value: SyncStatusDisplay.initialArchiveLabel(archive, error: s.initialArchiveError))
             }
@@ -441,6 +451,8 @@ struct AccountSyncStatusSheet: View {
                 .frame(width: 64, alignment: .trailing)
             Text(L("No body"))
                 .frame(width: 64, alignment: .trailing)
+            Text(L("On disk"))
+                .frame(width: 76, alignment: .trailing)
             Text(L("Last sync"))
                 .frame(width: 145, alignment: .trailing)
         }
@@ -470,6 +482,10 @@ struct AccountSyncStatusSheet: View {
                 .font(.callout.monospacedDigit())
                 .foregroundStyle(f.bodiesMissing > 0 ? .primary : .secondary)
                 .frame(width: 64, alignment: .trailing)
+            Text(f.diskBytes.map { Format.bytes($0) } ?? "—")
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 76, alignment: .trailing)
             Text(SyncStatusDisplay.folderLastSync(f))
                 .font(.callout)
                 .foregroundStyle(f.missingOnServer ? Color.red : Color.secondary)

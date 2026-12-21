@@ -411,12 +411,30 @@ fn print_sync_status(st: &nm_api::SyncStatus) {
         } else {
             String::new()
         });
+        println!("  disk usage: {}", format_bytes(a.disk_bytes));
         let width = a.folders.iter().map(|f| f.path.chars().count()).max().unwrap_or(0).clamp(6, 40);
-        println!("  {:<width$}  {:<11}  {:>8}  {:>9}  last sync", "folder", "role", "messages", "no body");
+        println!("  {:<width$}  {:<11}  {:>8}  {:>9}  {:>10}  last sync", "folder", "role", "messages", "no body", "on disk");
         for f in &a.folders {
             let last = if f.missing_on_server { "no longer on the server".to_string() } else { when(f.last_sync) };
-            println!("  {:<width$}  {:<11}  {:>8}  {:>9}  {last}", f.path, f.role, f.messages, f.bodies_missing);
+            println!("  {:<width$}  {:<11}  {:>8}  {:>9}  {:>10}  {last}", f.path, f.role, f.messages, f.bodies_missing, format_bytes(f.disk_bytes));
         }
+    }
+}
+
+/// Human-readable decimal byte count for CLI tables (`print_sync_status`).
+fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1_000.0;
+    const MB: f64 = 1_000_000.0;
+    const GB: f64 = 1_000_000_000.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
     }
 }
 
@@ -774,9 +792,20 @@ fn print_probe(r: &nm_api::ProbeReport) {
     if let Some(ns) = &r.namespace {
         println!("Namespace:    prefix {:?}, separator {}", ns.prefix, ns.delimiter.as_deref().unwrap_or("none"));
     }
+    if let Some(q) = &r.quota {
+        match q.limit_bytes {
+            Some(limit) => println!("Quota:        {} / {} bytes", q.used_bytes, limit),
+            None => println!("Quota:        {} bytes used", q.used_bytes),
+        }
+    }
     println!();
     let width = r.folders.iter().map(|f| f.name.chars().count()).max().unwrap_or(0).clamp(6, 40);
-    println!("{:<width$}  {:<24}  {:>8}  {:>7}  attributes", "folder", "proposed role", "messages", "unread");
+    let has_sizes = r.folders.iter().any(|f| f.size_bytes.is_some());
+    if has_sizes {
+        println!("{:<width$}  {:<24}  {:>8}  {:>7}  {:>12}  attributes", "folder", "proposed role", "messages", "unread", "bytes");
+    } else {
+        println!("{:<width$}  {:<24}  {:>8}  {:>7}  attributes", "folder", "proposed role", "messages", "unread");
+    }
     for f in &r.folders {
         let role = match (&f.proposed_role, &f.role_from) {
             (Some(role), Some(from)) if from != "inbox" => format!("{role} ({from})"),
@@ -785,7 +814,12 @@ fn print_probe(r: &nm_api::ProbeReport) {
             _ => "-".to_string(),
         };
         let n = |v: Option<u32>| v.map(|v| v.to_string()).unwrap_or_else(|| "-".into());
-        println!("{:<width$}  {:<24}  {:>8}  {:>7}  {}", f.name, role, n(f.messages), n(f.unseen), f.attributes.join(" "));
+        if has_sizes {
+            let sz = f.size_bytes.map(|v| v.to_string()).unwrap_or_else(|| "-".into());
+            println!("{:<width$}  {:<24}  {:>8}  {:>7}  {:>12}  {}", f.name, role, n(f.messages), n(f.unseen), sz, f.attributes.join(" "));
+        } else {
+            println!("{:<width$}  {:<24}  {:>8}  {:>7}  {}", f.name, role, n(f.messages), n(f.unseen), f.attributes.join(" "));
+        }
     }
 }
 

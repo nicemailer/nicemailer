@@ -846,6 +846,31 @@ impl Session {
         Ok(found)
     }
 
+    /// `GETQUOTAROOT` (RFC 2087 / 9208), if the server announces `QUOTA`.
+    /// Returns the `STORAGE` usage (and limit, if non-zero) in bytes, or
+    /// `None` when the server answered without a `STORAGE` resource.
+    pub async fn quota_root(&mut self, mailbox: &MailboxName) -> Result<Option<Quota>> {
+        self.need_auth()?;
+        if !self.caps.has("QUOTA") {
+            return Err(ImapError::Unsupported("QUOTA"));
+        }
+        let (_, untagged) = self.exec(Command::new("GETQUOTAROOT").astring(&mailbox.raw)).await?;
+        let mut found = None;
+        let mut rest = Vec::new();
+        for u in untagged {
+            match u {
+                Untagged::Data(Data_::Quota(q)) => {
+                    if found.is_none() {
+                        found = Some(q);
+                    }
+                }
+                other => rest.push(other),
+            }
+        }
+        self.absorb(rest);
+        Ok(found)
+    }
+
     /// `NOOP`: lets the server report what changed, and checks that the
     /// connection is alive.
     pub async fn noop(&mut self) -> Result<()> {
@@ -871,7 +896,7 @@ impl Session {
     /// `LIST "" "*"`: every mailbox, with its special use (RFC 6154) when
     /// the server announces SPECIAL-USE.
     pub async fn list(&mut self) -> Result<Vec<ListEntry>> {
-        Ok(self.list_inner(false).await?.into_iter().map(|(e, _)| e).collect())
+        Ok(self.list_inner(false, false).await?.into_iter().map(|(e, _)| e).collect())
     }
 
     /// `LIST` with the STATUS of each mailbox in the same answer
@@ -880,10 +905,21 @@ impl Session {
         if !self.caps.has("LIST-STATUS") {
             return Err(ImapError::Unsupported("LIST-STATUS"));
         }
-        self.list_inner(true).await
+        self.list_inner(true, false).await
     }
 
-    async fn list_inner(&mut self, status: bool) -> Result<Vec<(ListEntry, Option<MailboxStatus>)>> {
+    /// Like [`Session::list_with_status`], also asking for `SIZE` in the same
+    /// `STATUS` response when the server announces `STATUS=SIZE` (RFC 8438)
+    /// or `IMAP4rev2` (RFC 9051). Used by probing/onboarding so routine sync
+    /// passes do not pay any server-side cost for size computation.
+    pub async fn list_with_status_sizes(&mut self) -> Result<Vec<(ListEntry, Option<MailboxStatus>)>> {
+        if !self.caps.has("LIST-STATUS") {
+            return Err(ImapError::Unsupported("LIST-STATUS"));
+        }
+        self.list_inner(true, true).await
+    }
+
+    async fn list_inner(&mut self, status: bool, include_size: bool) -> Result<Vec<(ListEntry, Option<MailboxStatus>)>> {
         self.need_auth()?;
         let mut cmd = Command::new("LIST").string(b"").raw("\"*\"");
         let mut returns = Vec::new();
@@ -894,7 +930,7 @@ impl Session {
             returns.push("SPECIAL-USE".to_string());
         }
         if status {
-            returns.push(format!("STATUS ({})", self.status_items()));
+            returns.push(format!("STATUS ({})", self.status_items(include_size)));
         }
         if !returns.is_empty() {
             cmd = cmd.raw(&format!("RETURN ({})", returns.join(" ")));
@@ -921,19 +957,33 @@ impl Session {
         Ok(entries)
     }
 
-    /// The items asked by `STATUS`: HIGHESTMODSEQ with CONDSTORE only.
-    fn status_items(&self) -> &'static str {
-        if self.caps.has("CONDSTORE") || self.caps.has("QRESYNC") {
-            "MESSAGES UIDNEXT UIDVALIDITY UNSEEN HIGHESTMODSEQ"
-        } else {
-            "MESSAGES UIDNEXT UIDVALIDITY UNSEEN"
+    /// The items asked by `STATUS`: HIGHESTMODSEQ with CONDSTORE only, and
+    /// `SIZE` when requested and supported (`STATUS=SIZE` or `IMAP4rev2`).
+    fn status_items(&self, include_size: bool) -> &'static str {
+        let condstore = self.caps.has("CONDSTORE") || self.caps.has("QRESYNC");
+        let size = include_size && (self.caps.has("STATUS=SIZE") || self.caps.has("IMAP4REV2"));
+        match (condstore, size) {
+            (true, true) => "MESSAGES UIDNEXT UIDVALIDITY UNSEEN HIGHESTMODSEQ SIZE",
+            (true, false) => "MESSAGES UIDNEXT UIDVALIDITY UNSEEN HIGHESTMODSEQ",
+            (false, true) => "MESSAGES UIDNEXT UIDVALIDITY UNSEEN SIZE",
+            (false, false) => "MESSAGES UIDNEXT UIDVALIDITY UNSEEN",
         }
     }
 
     /// `STATUS`: the counters of a mailbox without selecting it.
     pub async fn status(&mut self, mailbox: &MailboxName) -> Result<MailboxStatus> {
+        self.status_inner(mailbox, false).await
+    }
+
+    /// Like [`Session::status`], also asking for `SIZE` when the server
+    /// announces `STATUS=SIZE` or `IMAP4rev2`.
+    pub async fn status_with_size(&mut self, mailbox: &MailboxName) -> Result<MailboxStatus> {
+        self.status_inner(mailbox, true).await
+    }
+
+    async fn status_inner(&mut self, mailbox: &MailboxName, include_size: bool) -> Result<MailboxStatus> {
         self.need_auth()?;
-        let items = self.status_items();
+        let items = self.status_items(include_size);
         let cmd = Command::new("STATUS").astring(&mailbox.raw).raw(&format!("({items})"));
         let (_, untagged) = self.exec(cmd).await?;
         let mut found = None;

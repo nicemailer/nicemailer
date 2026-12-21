@@ -28,14 +28,15 @@ struct AccountSyncStatusTests {
         initialArchiveError: String? = nil,
         authservId: String? = "mx.example.org",
         bodiesSizeDiffers: Int = 0,
+        diskBytes: Int64? = 12_500_000,
         folders: [[String: Any]]? = nil
     ) -> [String: Any] {
         let defaultFolders: [[String: Any]] = [
-            ["folder_id": 10, "path": "Sent Items", "role": "sent", "messages": 120, "bodies_missing": 0, "last_sync": 1_765_000_000, "missing_on_server": false],
-            ["folder_id": 11, "path": "INBOX", "role": "inbox", "messages": 42, "bodies_missing": 2, "last_sync": 1_765_000_000, "missing_on_server": false],
-            ["folder_id": 12, "path": "Old Junk", "role": "junk", "messages": 5, "bodies_missing": 0, "last_sync": NSNull(), "missing_on_server": true],
+            ["folder_id": 10, "path": "Sent Items", "role": "sent", "messages": 120, "bodies_missing": 0, "disk_bytes": 9_000_000, "last_sync": 1_765_000_000, "missing_on_server": false],
+            ["folder_id": 11, "path": "INBOX", "role": "inbox", "messages": 42, "bodies_missing": 2, "disk_bytes": 3_400_000, "last_sync": 1_765_000_000, "missing_on_server": false],
+            ["folder_id": 12, "path": "Old Junk", "role": "junk", "messages": 5, "bodies_missing": 0, "disk_bytes": 100_000, "last_sync": NSNull(), "missing_on_server": true],
         ]
-        return [
+        var obj: [String: Any] = [
             "account_id": accountId,
             "key": key,
             "read_only": readOnly,
@@ -55,6 +56,8 @@ struct AccountSyncStatusTests {
             "bodies_size_differs": bodiesSizeDiffers,
             "folders": folders ?? defaultFolders,
         ]
+        if let diskBytes { obj["disk_bytes"] = diskBytes }
+        return obj
     }
 
     func account(key: String = "perso", email: String = "alex@example.org") throws -> AccountInfo {
@@ -98,9 +101,22 @@ struct AccountSyncStatusTests {
         #expect(a.initialArchiveError == "NO Archive")
         #expect(a.authservId == "mx.example.org")
         #expect(a.bodiesSizeDiffers == 4)
+        #expect(a.diskBytes == 12_500_000)
         #expect(a.folders.count == 3)
+        #expect(a.folders[0].diskBytes == 9_000_000)
+        #expect(a.folders[1].diskBytes == 3_400_000)
+        #expect(a.folders[2].diskBytes == 100_000)
         #expect(a.folders[2].missingOnServer == true)
         #expect(a.folders[2].lastSync == nil)
+
+        // Older cores that omit `disk_bytes` still decode cleanly.
+        let olderPayload = Self.accountSyncJSON(
+            diskBytes: nil,
+            folders: [["folder_id": 1, "path": "INBOX", "role": "inbox", "messages": 1, "bodies_missing": 0, "last_sync": 100, "missing_on_server": false]]
+        )
+        let olderData = try JSONSerialization.data(withJSONObject: ["accounts": [olderPayload]])
+        let older = try #require(try CoreClient.decoder.decode(SyncStatusResponse.self, from: olderData).accounts.first)
+        #expect(older.diskBytes == nil && older.folders[0].diskBytes == nil)
     }
 
     // MARK: Formatting (pure functions)

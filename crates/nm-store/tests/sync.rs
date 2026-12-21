@@ -390,3 +390,38 @@ fn the_pace_learnt_from_a_server_is_kept_and_can_be_forgotten() {
     // An unknown account: nothing, not an error.
     assert_eq!(s.account_login_pace(9_999).unwrap(), nm_store::sync::LoginPaceRow::default());
 }
+
+#[test]
+fn account_disk_usage_sums_stored_size_per_folder_and_deduplicates_shared_blobs() {
+    let (mut s, acc, inbox, archive, mut ins) = with_one_mail();
+    // Insert two messages in Archive; one shares the same raw_blob hash as Inbox's message.
+    s.insert_arrivals(&mut ins, acc, archive, &[arrival(1, "a@x", 1, &[]), arrival(2, "b@x", 1, &[])], &mut BTreeMap::new(), &Reception::plain(false))
+        .unwrap();
+    // Before any raw_blob is linked, disk usage is 0.
+    let (total, by_folder) = s.account_disk_usage(acc).unwrap();
+    assert_eq!(total, 0);
+    assert!(by_folder.is_empty());
+
+    // Link two raw blobs: shared_hash (1000 bytes stored) in both Inbox (uid 7) and Archive (uid 1),
+    // and unique_hash (2500 bytes stored) in Archive (uid 2).
+    let shared_hash = vec![1u8; 32];
+    let unique_hash = vec![2u8; 32];
+    s.conn()
+        .execute("INSERT INTO raw_blob (hash, size, stored_size) VALUES (?1, 2000, 1000), (?2, 4000, 2500)", rusqlite::params![shared_hash, unique_hash])
+        .unwrap();
+    s.conn()
+        .execute("UPDATE message SET raw_hash = ?1, body_state = 1 WHERE folder_id = ?2 AND uid = 7", rusqlite::params![shared_hash, inbox])
+        .unwrap();
+    s.conn()
+        .execute("UPDATE message SET raw_hash = ?1, body_state = 1 WHERE folder_id = ?2 AND uid = 1", rusqlite::params![shared_hash, archive])
+        .unwrap();
+    s.conn()
+        .execute("UPDATE message SET raw_hash = ?1, body_state = 1 WHERE folder_id = ?2 AND uid = 2", rusqlite::params![unique_hash, archive])
+        .unwrap();
+
+    let (total, by_folder) = s.account_disk_usage(acc).unwrap();
+    assert_eq!(by_folder.get(&inbox).copied(), Some(1000));
+    assert_eq!(by_folder.get(&archive).copied(), Some(3500));
+    // Account total deduplicates `shared_hash` across Inbox and Archive: 1000 + 2500 = 3500.
+    assert_eq!(total, 3500);
+}
