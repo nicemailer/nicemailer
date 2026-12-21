@@ -200,6 +200,7 @@ struct AccountSetupTests {
         #expect(methods() == ["discover_account"])
         #expect(setup.imapServer?.host == "imap.toto.fr")
         #expect(setup.imapServer?.port == "993")
+        #expect(setup.imapServer?.username == "pierre@toto.fr")
         #expect(setup.imapReason?.contains("mx.hosting.example") == true)
         #expect(setup.errorField == .imapHost)
 
@@ -210,7 +211,9 @@ struct AccountSetupTests {
         await confirmPlan()
         #expect(methods() == ["discover_account", "discover_account", "test_account", "test_smtp", "add_account"])
         #expect((core.calls("discover_account")[1]["imap"] as? [String: Any])?["host"] as? String == "mail.hosting.example")
+        #expect((core.calls("discover_account")[1]["imap"] as? [String: Any])?["username"] as? String == "pierre@toto.fr")
         #expect((core.calls("add_account")[0]["imap"] as? [String: Any])?["host"] as? String == "mail.hosting.example")
+        #expect((core.calls("add_account")[0]["imap"] as? [String: Any])?["username"] as? String == "pierre@toto.fr")
         #expect((core.calls("add_account")[0]["smtp"] as? [String: Any])?["host"] as? String == "smtp.given.fr")
     }
 
@@ -258,9 +261,26 @@ struct AccountSetupTests {
                                           data: ["reason": "imap_unreachable", "server_text": "cannot connect to imap.toto.fr:993"])
         fill()
         await setup.submit()
-        #expect(setup.imapServer == ServerFields(host: "imap.toto.fr", port: 993, security: "tls"))
+        #expect(setup.imapServer == ServerFields(host: "imap.toto.fr", port: 993, security: "tls", username: "pierre@toto.fr"))
         #expect(setup.imapReason?.contains("cannot connect") == true)
         #expect(setup.errorField == .imapHost)
+    }
+
+    @Test func serverFieldsPrefillTheAddressUnlessTheServerAlreadyNamesAUser() {
+        let withoutUser = ServerParams(host: "imap.toto.fr", port: 993, security: "tls", username: nil)
+        #expect(ServerFields(withoutUser, defaultUsername: "pierre@toto.fr").username == "pierre@toto.fr")
+
+        // A provider whose login is not the address keeps its own user name.
+        let withUser = ServerParams(host: "imap.toto.fr", port: 993, security: "tls", username: "pierre")
+        #expect(ServerFields(withUser, defaultUsername: "pierre@toto.fr").username == "pierre")
+
+        // Replacing or clearing the prefilled user name updates `params`.
+        var fields = ServerFields.guess("imap", domain: "toto.fr", port: 993, username: "pierre@toto.fr")
+        #expect(fields.params?.username == "pierre@toto.fr")
+        fields.username = "custom-login"
+        #expect(fields.params?.username == "custom-login")
+        fields.username = "   "
+        #expect(fields.params?.username == nil)
     }
 
     @Test func aWrongPortIsRefusedBeforeAnything() async {
@@ -345,7 +365,7 @@ struct AccountSetupTests {
         script.discovery = Self.discovery(smtp: [])
         fill()
         await setup.submit()
-        #expect(setup.smtpServer == ServerFields(host: "smtp.toto.fr", port: 465, security: "tls"))
+        #expect(setup.smtpServer == ServerFields(host: "smtp.toto.fr", port: 465, security: "tls", username: "pierre@toto.fr"))
         #expect(setup.errorField == .smtpHost)
         #expect(core.calls("test_smtp").isEmpty)
 
@@ -364,6 +384,7 @@ struct AccountSetupTests {
         fill()
         await setup.submit()
         #expect(setup.smtpServer?.host == "smtp.toto.fr")
+        #expect(setup.smtpServer?.username == "pierre@toto.fr")
         #expect(setup.smtpReason?.contains("cannot connect") == true)
         setup.smtpServer?.host = "smtp.other.fr"
         await setup.submit()
@@ -371,6 +392,7 @@ struct AccountSetupTests {
         let tried = core.calls("test_smtp").last!["candidates"] as? [[String: Any]]
         #expect(tried?.first?["origin"] as? String == "given")
         #expect((core.calls("add_account")[0]["smtp"] as? [String: Any])?["host"] as? String == "smtp.other.fr")
+        #expect((core.calls("add_account")[0]["smtp"] as? [String: Any])?["username"] as? String == "pierre@toto.fr")
     }
 
     @Test func eachSMTPReportIsReadAsTheFlowNeeds() {

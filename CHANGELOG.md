@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+### Changed
+
+- **Accounts:** When an IMAP or SMTP server must be entered manually while adding an account, the user name field is now prefilled with the email address instead of being left empty.
+
 ## 0.4.5 — 2026-12-20
 
 NiceMailer works more closely with AI, its own and your agent's: it writes follow-ups to mails that got no answer, applies all its suggestions for the Quarantine at once, and gives your AI agent ready-made requests. Replies not sent yet now show in their conversation, and new versions install by themselves when you quit.

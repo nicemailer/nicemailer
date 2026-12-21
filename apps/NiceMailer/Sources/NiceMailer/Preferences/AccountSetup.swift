@@ -267,7 +267,10 @@ struct ServerFields: Equatable {
     var port: String
     /// `tls` or `starttls`: `none` is for the loopback only, never offered.
     var security: String
-    /// Empty: the address.
+    /// Prefilled with the account's address when the section appears (most
+    /// servers log in with it, so keeping it takes nothing and replacing it
+    /// is easier than typing the address twice); leaving it empty still
+    /// falls back to the address in the core.
     var username: String = ""
 
     init(host: String, port: Int, security: String, username: String = "") {
@@ -277,8 +280,9 @@ struct ServerFields: Equatable {
         self.username = username
     }
 
-    init(_ p: ServerParams) {
-        self.init(host: p.host, port: p.port, security: p.security, username: p.username ?? "")
+    init(_ p: ServerParams, defaultUsername: String = "") {
+        let user = p.username.flatMap { $0.isEmpty ? nil : $0 } ?? defaultUsername
+        self.init(host: p.host, port: p.port, security: p.security, username: user)
     }
 
     /// The server, or `nil` when the host is empty or the port is not a
@@ -291,9 +295,10 @@ struct ServerFields: Equatable {
     }
 
     /// The guess shown when the user must give a server: `imap.` or
-    /// `smtp.` before the domain, on the port of TLS.
-    static func guess(_ prefix: String, domain: String, port: Int) -> ServerFields {
-        ServerFields(host: domain.isEmpty ? "" : "\(prefix).\(domain)", port: port, security: "tls")
+    /// `smtp.` before the domain, on the port of TLS, with `username`
+    /// (typically the account's address) already filled in.
+    static func guess(_ prefix: String, domain: String, port: Int, username: String = "") -> ServerFields {
+        ServerFields(host: domain.isEmpty ? "" : "\(prefix).\(domain)", port: port, security: "tls", username: username)
     }
 }
 
@@ -664,7 +669,7 @@ final class AccountSetup {
         } else if let found = d.imap?.server, d.provider?.imapUnsupported != true {
             imap = found
         } else {
-            showIMAP(ServerFields.guess("imap", domain: d.domain, port: 993), Self.whyNoIMAP(d))
+            showIMAP(ServerFields.guess("imap", domain: d.domain, port: 993, username: email), Self.whyNoIMAP(d))
             return
         }
 
@@ -703,7 +708,7 @@ final class AccountSetup {
                 }
                 return stop(.password, refused)
             } catch let e as CoreClient.RPCError where e.reason == "imap_unreachable" {
-                showIMAP(imapServer ?? ServerFields(imap), L("NiceMailer could not connect to %@: %@. Check the IMAP server.", imap.host, e.data["server_text"] ?? ""))
+                showIMAP(imapServer ?? ServerFields(imap, defaultUsername: email), L("NiceMailer could not connect to %@: %@. Check the IMAP server.", imap.host, e.data["server_text"] ?? ""))
                 return
             } catch {
                 return stop(.email, Self.message(error))
@@ -892,7 +897,7 @@ final class AccountSetup {
             candidates = d.smtp
         }
         if candidates.isEmpty {
-            showSMTP(ServerFields.guess("smtp", domain: d.domain, port: 465),
+            showSMTP(ServerFields.guess("smtp", domain: d.domain, port: 465, username: email),
                      L("NiceMailer found no server to send mail from %@. Give the SMTP server, or add the account without sending for now.", email))
             return false
         }
@@ -921,7 +926,7 @@ final class AccountSetup {
             askSMTPPassword(Self.smtpPasswordMessage(why, server: c.server.host, imap: imap.host))
             return false
         case .noServer(let detail):
-            showSMTP(smtpServer ?? candidates.first.map { ServerFields($0.server) } ?? ServerFields.guess("smtp", domain: d.domain, port: 465),
+            showSMTP(smtpServer ?? candidates.first.map { ServerFields($0.server, defaultUsername: email) } ?? ServerFields.guess("smtp", domain: d.domain, port: 465, username: email),
                      L("No server to send mail worked (%@). Check the SMTP server, or add the account without sending for now.", detail))
             return false
         }

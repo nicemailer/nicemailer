@@ -47,6 +47,7 @@ expect setup_sections =
 click prefs:add
 expect setup_sections = imap
 expect setup_imap_host = imap.hosted.test
+expect setup_imap_user = pierre@hosted.test
 expect setup_imap_reason ~ mx.hosted.test
 expect prefs_focus = prefs-imap-host
 snap preferences-imap
@@ -126,7 +127,10 @@ click prefs:password
 type secret
 click prefs:add
 expect setup_sections = smtp
+expect setup_smtp_host = smtp.nosmtp.test
+expect setup_smtp_user = pierre@nosmtp.test
 expect setup_smtp_reason ~ cannot connect to smtp.nosmtp.test
+snap preferences-smtp
 click prefs:send-later right
 click prefs:add
 expect setup_sections = smtp,server
