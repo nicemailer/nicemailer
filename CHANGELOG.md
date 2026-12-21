@@ -14,16 +14,20 @@ How to write it:
 
 ## Unreleased
 
+## 0.4.6 — 2026-12-21
+
+Adding an IMAP account now shows how much space the mailbox will take on your Mac, and Synchronization status reports the disk space used by each folder. Text zoom is remembered across restarts, manual account setup prefills your email address as the user name, and saving or opening an attachment reuses an identical file already in your downloads folder.
+
 ### Added
 
-- **Accounts:** Before adding a new IMAP account, Settings now shows an "On this Mac" section with the mailbox's message count, server volume (via IMAP `STATUS=SIZE` or `QUOTA`), estimated compressed size on disk, available space on this Mac (with a warning when space is tight), and a collapsible per-folder breakdown.
+- **Accounts:** Before adding a new IMAP account, Settings now shows an "On this Mac" section with the mailbox's message count, server volume, estimated compressed size on disk, available space on this Mac (with a warning when space is tight), and a collapsible per-folder breakdown.
 - **Accounts:** The Synchronization status sheet (and `nicemailer sync status`) now shows the compressed disk space used on this Mac, both per folder and deduplicated for the account.
 
 ### Changed
 
-- **Accounts:** When an IMAP or SMTP server must be entered manually while adding an account, the user name field is now prefilled with the email address instead of being left empty.
 - **Display:** Text zoom changed with ⌘+ / ⌘− (or the View menu and Settings > Appearance) is now remembered across restarts; ⌘0 or editing `ui.text_size` / `ui.status_bar_text_size` in `config.toml` resets it.
 - **Attachments:** Downloading or opening an attachment checks whether an identical file (same name, MIME type and SHA-256) is already in the downloads folder: downloading reports it is already downloaded instead of creating duplicate copies, and opening opens the existing copy directly.
+- **Accounts:** When an IMAP or SMTP server must be entered manually while adding an account, the user name field is now prefilled with the email address instead of being left empty.
 
 ## 0.4.5 — 2026-12-20
 
