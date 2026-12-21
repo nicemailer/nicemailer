@@ -1337,44 +1337,61 @@ struct InterfaceControllerTests {
         #expect(controller.pickerEntries(.links).count == 1)
     }
 
-    @Test func choosingAFileSavesItWithoutOverwriting() async throws {
+    @Test func choosingAFileSavesItWithoutOverwritingOrDuplicating() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nicemailer-save-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
         model.exportDirectory = dir.path
         await openThreadWithFiles()
         press("l"); type("devis"); press("ret")
-        #expect(await eventually { FileManager.default.fileExists(atPath: dir.appendingPathComponent("devis.pdf").path) })
+        let first = dir.appendingPathComponent("devis.pdf")
+        #expect(await eventually { FileManager.default.fileExists(atPath: first.path) })
         #expect(core.calls("get_attachment").first?["attachment_id"] as? Int == 41)
         // The user's copy is writable, unlike the core's: its permissions
         // are set a moment after the copy appears.
-        let mode = { (try? FileManager.default.attributesOfItem(atPath: dir.appendingPathComponent("devis.pdf").path))?[.posixPermissions] as? Int }
+        let mode = { (try? FileManager.default.attributesOfItem(atPath: first.path))?[.posixPermissions] as? Int }
         #expect(await eventually { mode() == 0o644 })
         // Said once the copy is done, a moment after the file appears.
-        #expect(await eventually { model.flash?.contains("devis.pdf") == true })
-        // A second save: "devis (2).pdf".
+        let place = FileManager.default.displayName(atPath: dir.path)
+        #expect(await eventually { model.flash == L("%@ saved to %@", "devis.pdf", place) })
+        // A second save of the same file does not create a duplicate and says so.
+        press("l"); type("devis"); press("ret")
+        #expect(await eventually { model.flash == L("%@ is already downloaded in %@", "devis.pdf", place) })
+        #expect(saved(dir) == ["devis.pdf"])
+        // If the file on disk differs (different SHA-256), it is never overwritten: "devis (2).pdf".
+        try Data("edited by user".utf8).write(to: first)
         press("l"); type("devis"); press("ret")
         #expect(await eventually { FileManager.default.fileExists(atPath: dir.appendingPathComponent("devis (2).pdf").path) })
     }
 
-    @Test func commandReturnOnAFileSavesItThenOpensTheSavedCopy() async throws {
+    @Test func commandReturnOnAFileSavesItThenReusesAndOpensTheExistingCopy() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nicemailer-open-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
         model.exportDirectory = dir.path
+        let place = FileManager.default.displayName(atPath: dir.path)
         // Records what would be opened (no app is launched by the tests).
         var opened: [URL] = []
         model.openFile = { opened.append($0) }
         await openThreadWithFiles()
         press("l"); type("devis"); press("cmd-ret")
         #expect(controller.overlay == .none)
-        let saved = dir.appendingPathComponent("devis.pdf")
+        let savedPath = dir.appendingPathComponent("devis.pdf")
         #expect(await eventually { opened.count == 1 })
         // The copy in Downloads is opened, not the core's own file.
-        #expect(opened.first?.path == saved.path)
-        #expect(FileManager.default.fileExists(atPath: saved.path))
-        // Return alone saves without opening.
+        #expect(opened.first?.path == savedPath.path)
+        #expect(FileManager.default.fileExists(atPath: savedPath.path))
+        // Pressing ⌘-Return again opens the copy already on disk without duplicating it.
+        press("l"); type("devis"); press("cmd-ret")
+        #expect(await eventually { opened.count == 2 })
+        #expect(opened.last?.path == savedPath.path)
+        #expect(saved(dir) == ["devis.pdf"])
+        #expect(await eventually { model.flash == L("%@ opened from %@", "devis.pdf", place) })
+        // Return alone says it is already downloaded, without opening or duplicating.
         press("l"); type("devis"); press("ret")
-        #expect(await eventually { FileManager.default.fileExists(atPath: dir.appendingPathComponent("devis (2).pdf").path) })
-        #expect(opened.count == 1)
+        #expect(await eventually { model.flash == L("%@ is already downloaded in %@", "devis.pdf", place) })
+        #expect(saved(dir) == ["devis.pdf"])
+        #expect(opened.count == 2)
     }
 
     @Test func aTileLinkSavesTheFile() async throws {
@@ -2462,10 +2479,11 @@ struct InterfaceControllerTests {
         press("s"); press("a")
         #expect(await eventually { model.flash == L("No attachment to save") })
         #expect(saved(dir).count == 3)
-        // ctrl-j back to 22, chosen this time: its files again.
+        // ctrl-j back to 22, chosen this time: its non-graphic files (already on disk, not duplicated).
         press("ctrl-j")
         press("s"); press("g")
-        #expect(await eventually { saved(dir).count == 5 })
+        #expect(await eventually { model.flash == L("%lld attachments already downloaded in %@", 2, dir.lastPathComponent) })
+        #expect(saved(dir).count == 3)
     }
 
     @Test func theExportedMessageIsTheReadersElseTheLatest() throws {
@@ -2540,9 +2558,15 @@ struct InterfaceControllerTests {
         press("s"); press("a")
         #expect(await eventually { saved(dir) == ["attachment-43", "devis.pdf", "logo.png", "notes.txt", "photo.jpg"] })
         #expect(core.calls("get_thread").contains { $0["thread_id"] as? Int == 6 })
-        // sg on the same marks: no graphics, and nothing overwritten.
+        // sg on the same marks: no graphics, and identical files already there are not duplicated.
         press("s"); press("g")
-        #expect(await eventually { saved(dir).contains("notes (2).txt") && saved(dir).contains("devis (2).pdf") })
+        #expect(await eventually { model.flash == L("%lld attachments already downloaded in %@", 3, dir.lastPathComponent) })
+        #expect(saved(dir) == ["attachment-43", "devis.pdf", "logo.png", "notes.txt", "photo.jpg"])
+        // If one file on disk changed, sg saves a fresh numbered copy of it and reports the mix.
+        try Data("modified".utf8).write(to: dir.appendingPathComponent("notes.txt"))
+        press("s"); press("g")
+        #expect(await eventually { saved(dir).contains("notes (2).txt") })
+        #expect(await eventually { model.flash == L("%lld attachments saved to %@, %lld already downloaded", 1, dir.lastPathComponent, 2) })
         #expect(!saved(dir).contains("logo (2).png") && !saved(dir).contains("photo (2).jpg"))
     }
 

@@ -118,6 +118,54 @@ struct AttachmentDisplayTests {
         #expect(free("notes") == "/d/notes (2)")
     }
 
+    @Test func copyOrReuseReusesIdenticalFilesAndNumbersDifferentOnes() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("nicemailer-copy-\(UUID().uuidString)")
+        let srcDir = root.appendingPathComponent("src")
+        let dstDir = root.appendingPathComponent("dst")
+        try fm.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let pdfA = srcDir.appendingPathComponent("a.pdf")
+        let pdfB = srcDir.appendingPathComponent("b.pdf")
+        try Data("PDF content A".utf8).write(to: pdfA)
+        try Data("PDF content B".utf8).write(to: pdfB)
+
+        // First copy: written fresh.
+        let r1 = try AttachmentDisplay.copyOrReuse(from: pdfA, into: dstDir, name: "devis.pdf", mimeType: "application/pdf")
+        #expect(r1 == AttachmentDisplay.SavedAttachment(url: dstDir.appendingPathComponent("devis.pdf"), alreadyPresent: false))
+        #expect(AttachmentDisplay.readMimeType(of: r1.url) == "application/pdf")
+
+        // Same content, name and MIME type (case/params normalized): reused, no duplicate created.
+        let r2 = try AttachmentDisplay.copyOrReuse(from: pdfA, into: dstDir, name: "devis.pdf", mimeType: "Application/PDF; name=devis.pdf")
+        #expect(r2 == AttachmentDisplay.SavedAttachment(url: dstDir.appendingPathComponent("devis.pdf"), alreadyPresent: true))
+        #expect(try fm.contentsOfDirectory(atPath: dstDir.path) == ["devis.pdf"])
+
+        // Same name, different SHA-256: never overwritten, saved as "devis (2).pdf".
+        let r3 = try AttachmentDisplay.copyOrReuse(from: pdfB, into: dstDir, name: "devis.pdf", mimeType: "application/pdf")
+        #expect(r3 == AttachmentDisplay.SavedAttachment(url: dstDir.appendingPathComponent("devis (2).pdf"), alreadyPresent: false))
+
+        // Re-requesting pdfB reuses "devis (2).pdf" instead of creating "devis (3).pdf".
+        let r4 = try AttachmentDisplay.copyOrReuse(from: pdfB, into: dstDir, name: "devis.pdf", mimeType: "application/pdf")
+        #expect(r4 == AttachmentDisplay.SavedAttachment(url: dstDir.appendingPathComponent("devis (2).pdf"), alreadyPresent: true))
+        #expect(try fm.contentsOfDirectory(atPath: dstDir.path).sorted() == ["devis (2).pdf", "devis.pdf"])
+
+        // Same content and name, different MIME type: not reused, numbered copy created.
+        let r5 = try AttachmentDisplay.copyOrReuse(from: pdfA, into: dstDir, name: "devis.pdf", mimeType: "text/plain")
+        #expect(r5 == AttachmentDisplay.SavedAttachment(url: dstDir.appendingPathComponent("devis (3).pdf"), alreadyPresent: false))
+
+        // An identical file already on disk without NiceMailer's xattr (e.g. saved by Safari)
+        // matches by extension-derived UTType + SHA-256.
+        let extDir = root.appendingPathComponent("external")
+        try fm.createDirectory(at: extDir, withIntermediateDirectories: true)
+        try Data("PDF content A".utf8).write(to: extDir.appendingPathComponent("devis.pdf"))
+        let r6 = try AttachmentDisplay.copyOrReuse(from: pdfA, into: extDir, name: "devis.pdf", mimeType: "application/pdf")
+        #expect(r6 == AttachmentDisplay.SavedAttachment(url: extDir.appendingPathComponent("devis.pdf"), alreadyPresent: true))
+        // A different declared MIME type does not match that external PDF.
+        let r7 = try AttachmentDisplay.copyOrReuse(from: pdfA, into: extDir, name: "devis.pdf", mimeType: "text/html")
+        #expect(r7 == AttachmentDisplay.SavedAttachment(url: extDir.appendingPathComponent("devis (2).pdf"), alreadyPresent: false))
+    }
+
     // MARK: Blocks of the reader
 
     func thread(expanded: Bool, files: [AttachmentView]) -> ThreadView {

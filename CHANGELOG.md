@@ -18,6 +18,7 @@ How to write it:
 
 - **Accounts:** When an IMAP or SMTP server must be entered manually while adding an account, the user name field is now prefilled with the email address instead of being left empty.
 - **Display:** Text zoom changed with ⌘+ / ⌘− (or the View menu and Settings > Appearance) is now remembered across restarts; ⌘0 or editing `ui.text_size` / `ui.status_bar_text_size` in `config.toml` resets it.
+- **Attachments:** Downloading or opening an attachment checks whether an identical file (same name, MIME type and SHA-256) is already in the downloads folder: downloading reports it is already downloaded instead of creating duplicate copies, and opening opens the existing copy directly.
 
 ## 0.4.5 — 2026-12-20
 

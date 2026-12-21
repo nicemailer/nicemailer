@@ -73,10 +73,10 @@ click files:0 cmd
 click files:1 cmd
 expect files_marked_count = 2
 contextmenu files:1 save
-expect flash ~ 2 files saved
+expect flash ~ 2 files already downloaded
 click files:0 cmd
 expect files_marked_count = 1
 contextmenu files:0 save
 expect flash ~ budget
-expect flash !~ files saved
+expect flash !~ files already downloaded
 key esc

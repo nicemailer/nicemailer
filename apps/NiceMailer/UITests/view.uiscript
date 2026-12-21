@@ -135,13 +135,19 @@ type budget
 key ret
 expect export_files = 3
 expect flash ~ budget.xlsx
-# ⌘-Return saves the file, then opens the saved copy (devis.pdf is taken).
+# ⌘-Return on a file already downloaded opens the existing copy without duplicating it.
 key l
 type devis
 key cmd-ret
-expect export_files = 4
-expect opened_file = devis (2).pdf
+expect export_files = 3
+expect opened_file = devis.pdf
 expect flash ~ opened
+# Return on the same file says it is already downloaded without duplicating it.
+key l
+type devis
+key ret
+expect export_files = 3
+expect flash ~ already downloaded
 # Unsubscribe: the newsletter's List-Unsubscribe header allows one click;
 # the core does it (no request in UI tests) and the button gives way to
 # "unsubscribed".
@@ -213,7 +219,7 @@ expect pasteboard ~ Ligne 300 du long mail
 expect pasteboard ~ Se désabonner
 expect pasteboard_lines = 307
 expect flash ~ copied to the clipboard
-expect export_files = 4
+expect export_files = 3
 # ctrl-d moves the list, not the mail.
 key ctrl-d
 expect reader_offset = 0
@@ -221,24 +227,24 @@ expect selected_subject != Un long mail
 # Saving the mail (to the test export directory).
 key s
 key e
-expect export_files = 5
+expect export_files = 4
 key s
 key t
-expect export_files = 6
+expect export_files = 5
 key s
 key m
-expect export_files = 7
+expect export_files = 6
 # The capitals save, then open the file in front (recorded only in UI
 # script mode). The menu says so on the row, muted.
 key s
 snap save-menu
 key T
-expect export_files = 8
+expect export_files = 7
 expect opened_file ~ .txt
 expect flash ~ Saved and opened
 key s
 key M
-expect export_files = 9
+expect export_files = 8
 expect opened_file ~ .md
 # ⌘-Return on a highlighted row (the third, "as text file", after "to
 # clipboard" and "as .eml file"): the same.
@@ -247,39 +253,42 @@ key down
 key down
 key down
 key cmd-ret
-expect export_files = 10
+expect export_files = 9
 expect opened_file ~ .txt
 # sa / sg: the attachments of the mail under the cursor (the newsletter:
-# three files, one of them a graphic), then of every marked mail.
+# three files already downloaded above, one of them a graphic), then of
+# every marked mail — identical files on disk are not duplicated.
 click thread:0
 expect selected_subject = La lettre de novembre
 key s
 key a
-expect export_files = 13
-expect flash ~ 3 attachments saved
+expect export_files = 9
+expect flash ~ 3 attachments already downloaded
 key s
 key g
-expect export_files = 15
+expect export_files = 9
+expect flash ~ 2 attachments already downloaded
 key J
 expect marked_count = 2
 key s
 key a
-expect export_files = 18
+expect export_files = 9
+expect flash ~ 3 attachments already downloaded
 # se also saves the latest mail of every marked conversation.
 key s
 key e
-expect export_files = 20
+expect export_files = 11
 expect flash ~ 2 mails saved
 # sp: a PDF of the latest mail of every marked conversation, read by the
 # core from the raw message; sP saves them again, never over the first
 # ones, and opens them.
 key s
 key p
-expect export_files = 22
+expect export_files = 13
 expect flash ~ 2 mails saved
 key s
 key P
-expect export_files = 24
+expect export_files = 15
 expect opened_file ~ (2).pdf
 expect flash ~ opened
 # si, the last row of the menu: the PDF with the technical information
@@ -287,11 +296,11 @@ expect flash ~ opened
 key s
 expect menu_rows ~ i As PDF with technical information
 key i
-expect export_files = 26
+expect export_files = 17
 expect flash ~ 2 mails saved
 key s
 key I
-expect export_files = 28
+expect export_files = 19
 expect opened_file ~ (4).pdf
 expect flash ~ opened
 key esc

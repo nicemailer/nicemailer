@@ -1,4 +1,6 @@
 import AppKit
+import CryptoKit
+import Darwin
 import UniformTypeIdentifiers
 
 /// How attachments are presented (`ui.md`, "Pièces jointes"): at the foot
@@ -165,6 +167,139 @@ enum AttachmentDisplay {
         while true {
             let candidate = dir.appendingPathComponent(ext.isEmpty ? "\(stem) (\(n))" : "\(stem) (\(n)).\(ext)")
             if !exists(candidate) { return candidate }
+            n += 1
+        }
+    }
+
+    /// Result of saving an attachment into `ui.export_directory`.
+    struct SavedAttachment: Equatable, Sendable {
+        let url: URL
+        /// `true` when a file with the same name, MIME type and SHA-256 was
+        /// already present on disk and reused without copying again.
+        let alreadyPresent: Bool
+    }
+
+    /// Extended attribute written onto copied attachments to remember their
+    /// declared MIME type even when the filename has no extension or uses a
+    /// generic/custom type.
+    static let mimeTypeAttr = "org.nicemailer.mime-type"
+
+    /// Strips parameters (`; charset=…`) and lowercases a MIME type so
+    /// comparisons are consistent.
+    static func normalizedMimeType(_ mimeType: String) -> String {
+        mimeType.split(separator: ";", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+    }
+
+    /// Streams `url` in 64 KB chunks and returns its SHA-256 digest without
+    /// loading large attachments wholly into memory.
+    static func sha256(of url: URL) throws -> SHA256Digest {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = try handle.read(upToCount: 65_536) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize()
+    }
+
+    /// Records the attachment's normalized MIME type as an extended attribute
+    /// (best-effort: silently skipped on filesystems without xattr support).
+    static func writeMimeType(_ mimeType: String, to url: URL) {
+        let normalized = normalizedMimeType(mimeType)
+        guard !normalized.isEmpty else { return }
+        let bytes = Array(normalized.utf8)
+        _ = setxattr(url.path, mimeTypeAttr, bytes, bytes.count, 0, 0)
+    }
+
+    /// Reads the MIME type extended attribute written by NiceMailer, if any.
+    static func readMimeType(of url: URL) -> String? {
+        let len = getxattr(url.path, mimeTypeAttr, nil, 0, 0, 0)
+        guard len > 0 else { return nil }
+        var buf = [UInt8](repeating: 0, count: len)
+        let read = getxattr(url.path, mimeTypeAttr, &buf, len, 0, 0)
+        guard read == len else { return nil }
+        return String(bytes: buf, encoding: .utf8)
+    }
+
+    /// Whether an existing file on disk matches `expectedMimeType` for an
+    /// attachment named `filename`.
+    ///
+    /// If NiceMailer previously saved the file, its `org.nicemailer.mime-type`
+    /// xattr is compared directly. Otherwise (a file saved by another app or
+    /// earlier version), macOS's `UTType` for the file on disk is checked
+    /// against `expectedMimeType` (falling back to the filename's type only
+    /// when the sender gave the generic `application/octet-stream`).
+    static func mimeTypeMatches(candidate: URL, expectedMimeType: String, filename: String) -> Bool {
+        let expected = normalizedMimeType(expectedMimeType)
+        if let recorded = readMimeType(of: candidate) {
+            return normalizedMimeType(recorded) == expected
+        }
+        let candidateType = (try? candidate.resourceValues(forKeys: [.contentTypeKey]))?.contentType
+            ?? UTType(filenameExtension: candidate.pathExtension)
+        guard let candidateType else { return false }
+        if expected.isEmpty || expected == "application/octet-stream" {
+            let fallback = contentType(mimeType: expected, filename: filename)
+            if fallback == .data {
+                return candidateType == .data || candidateType.isDynamic
+            }
+            return candidateType == fallback
+        }
+        if candidateType.tags[.mimeType]?.contains(where: { $0.lowercased() == expected }) == true {
+            return true
+        }
+        if let expectedType = UTType(mimeType: expected), !expectedType.isDynamic {
+            return candidateType == expectedType
+        }
+        return false
+    }
+
+    /// Copies `source` into `dir` under `name` (or `name (2)…` if a different
+    /// file already occupies that name), or reuses an existing file in `dir`
+    /// when it already has the same name (or numbered variant), MIME type and
+    /// SHA-256 digest (`ui.md`).
+    ///
+    /// Size and MIME type are checked before hashing, and `source` is hashed
+    /// lazily at most once, so saving a new file performs zero hashing.
+    static func copyOrReuse(from source: URL, into dir: URL, name: String, mimeType: String) throws -> SavedAttachment {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let sourceSize = (try fm.attributesOfItem(atPath: source.path)[.size] as? NSNumber)?.int64Value
+        var sourceHash: SHA256Digest?
+
+        let ext = (name as NSString).pathExtension
+        let stem = (name as NSString).deletingPathExtension
+        var n = 1
+        while true {
+            let candidateName = n == 1 ? name : (ext.isEmpty ? "\(stem) (\(n))" : "\(stem) (\(n)).\(ext)")
+            let candidate = dir.appendingPathComponent(candidateName)
+            if !fm.fileExists(atPath: candidate.path) {
+                try fm.copyItem(at: source, to: candidate)
+                // The core's copy is read-only; the user's is not. The
+                // quarantine attribute is kept by the copy.
+                try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: candidate.path)
+                writeMimeType(mimeType, to: candidate)
+                return SavedAttachment(url: candidate, alreadyPresent: false)
+            }
+            if let attrs = try? fm.attributesOfItem(atPath: candidate.path),
+               attrs[.type] as? FileAttributeType == .typeRegular,
+               let candidateSize = (attrs[.size] as? NSNumber)?.int64Value,
+               candidateSize == sourceSize,
+               mimeTypeMatches(candidate: candidate, expectedMimeType: mimeType, filename: name) {
+                let expectedHash: SHA256Digest
+                if let cached = sourceHash {
+                    expectedHash = cached
+                } else {
+                    expectedHash = try sha256(of: source)
+                    sourceHash = expectedHash
+                }
+                if let candidateHash = try? sha256(of: candidate), candidateHash == expectedHash {
+                    return SavedAttachment(url: candidate, alreadyPresent: true)
+                }
+            }
             n += 1
         }
     }

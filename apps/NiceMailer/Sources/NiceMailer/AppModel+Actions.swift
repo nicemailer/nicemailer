@@ -802,23 +802,31 @@ extension AppModel {
     }
 
     /// Saves the attachment `id` of the open thread to `exportDirectory`
-    /// (~/Downloads by default), never overwriting a file ("devis (2).pdf"),
-    /// then opens the saved copy with its default app if `action` says so. The core extracts
-    /// the file from the raw message and gives its path
-    /// (`architecture.md`, section 5); the app copies or opens it.
+    /// (~/Downloads by default), reusing an existing copy when one with the
+    /// same name, MIME type and SHA-256 is already there (and never
+    /// overwriting a different file: "devis (2).pdf"), then opens the copy
+    /// with its default app if `action` says so. The core extracts the file
+    /// from the raw message and gives its path (`architecture.md`, section 5);
+    /// the app copies or opens it.
     func saveAttachment(_ id: Int, _ action: AttachmentAction) {
         guard let client = core, attachments.contains(where: { $0.id == id }) else { return }
         Task {
             do {
-                let dest = try await copyAttachment(id, client: client)
+                let result = try await copyAttachment(id, client: client)
                 let place = FileManager.default.displayName(atPath: saveDirectory.path)
+                let name = result.url.lastPathComponent
                 if action == .saveAndOpen {
-                    // The saved copy, so that changes made in the app that
-                    // opens it are kept.
-                    openFile(dest)
-                    flash = L("%@ saved to %@ and opened", dest.lastPathComponent, place)
+                    // The copy in `saveDirectory` (newly saved or already on
+                    // disk), so that changes made in the app that opens it
+                    // are kept.
+                    openFile(result.url)
+                    flash = result.alreadyPresent
+                        ? L("%@ opened from %@", name, place)
+                        : L("%@ saved to %@ and opened", name, place)
                 } else {
-                    flash = L("%@ saved to %@", dest.lastPathComponent, place)
+                    flash = result.alreadyPresent
+                        ? L("%@ is already downloaded in %@", name, place)
+                        : L("%@ saved to %@", name, place)
                 }
             } catch { report(error) }
         }
@@ -871,22 +879,17 @@ extension AppModel {
     }
 
     /// Asks the core for the file of attachment `id` and copies it to
-    /// `saveDirectory`, under a name no file has yet. Returns the copy.
-    private func copyAttachment(_ id: Int, client: any CoreCalling) async throws -> URL {
+    /// `saveDirectory` — or reuses an identical file (same name, MIME type
+    /// and SHA-256) already there, without creating duplicate copies.
+    private func copyAttachment(_ id: Int, client: any CoreCalling) async throws -> AttachmentDisplay.SavedAttachment {
         let file: AttachmentFileView = try await client.call("get_attachment", ["attachment_id": id])
         let dir = saveDirectory
-        // Copied off the main thread: a file can weigh tens of MB.
+        // Copied and hashed off the main thread: a file can weigh tens of MB.
         // Swift note: `Task.detached` runs the closure on a background
         // thread; `.value` waits for its result.
         return try await Task.detached {
-            let fm = FileManager.default
-            Self.ensureDirectory(dir)
-            let dest = AttachmentDisplay.freeURL(in: dir, name: file.filename) { fm.fileExists(atPath: $0.path) }
-            try fm.copyItem(at: URL(fileURLWithPath: file.path), to: dest)
-            // The core's copy is read-only; the user's is not. The quarantine
-            // attribute is kept by the copy.
-            try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: dest.path)
-            return dest
+            try AttachmentDisplay.copyOrReuse(from: URL(fileURLWithPath: file.path), into: dir,
+                                              name: file.filename, mimeType: file.mimeType)
         }.value
     }
 
@@ -912,68 +915,97 @@ extension AppModel {
                 flash = includingGraphics ? L("No attachment to save") : L("No attachment to save but graphics")
                 return
             }
-            var saved: [URL] = []
+            var results: [AttachmentDisplay.SavedAttachment] = []
             var failed = 0
             var firstError: Error?
-            // One after the other: names are chosen against the files
+            // One after the other: names are checked against the files
             // already there ("devis (2).pdf"), so two copies cannot race.
             for f in files {
-                do { saved.append(try await copyAttachment(f.id, client: client)) } catch {
+                do { results.append(try await copyAttachment(f.id, client: client)) } catch {
                     failed += 1
                     firstError = firstError ?? error
                 }
             }
             let place = FileManager.default.displayName(atPath: saveDirectory.path)
-            if saved.isEmpty, let firstError {
+            let newlySaved = results.filter { !$0.alreadyPresent }
+            let already = results.filter(\.alreadyPresent)
+            if results.isEmpty, let firstError {
                 report(firstError)
             } else if failed > 0 {
-                flash = L("%lld attachments saved to %@, %lld not available", saved.count, place, failed)
-            } else if saved.count == 1 {
-                flash = L("%@ saved to %@", saved[0].lastPathComponent, place)
+                flash = L("%lld attachments saved to %@, %lld not available", newlySaved.count, place, failed)
+            } else if results.count == 1 {
+                let name = results[0].url.lastPathComponent
+                flash = results[0].alreadyPresent
+                    ? L("%@ is already downloaded in %@", name, place)
+                    : L("%@ saved to %@", name, place)
+            } else if newlySaved.isEmpty {
+                flash = L("%lld attachments already downloaded in %@", already.count, place)
+            } else if !already.isEmpty {
+                flash = L("%lld attachments saved to %@, %lld already downloaded", newlySaved.count, place, already.count)
             } else {
-                flash = L("%lld attachments saved to %@", saved.count, place)
+                flash = L("%lld attachments saved to %@", newlySaved.count, place)
             }
         }
     }
 
     /// ↩ / ⌘↩ on the Files screen (`fichiers.md`, section 7): saves the
     /// files of the given attachment ids to `saveDirectory` (Téléchargements),
-    /// never overwriting, then opens them when `open` says so — at most
-    /// `maxOpened`, as the menu `s` does. A file the core cannot give is said
-    /// and does not stop the others.
+    /// reusing identical copies already there and never overwriting different
+    /// ones, then opens them when `open` says so — at most `maxOpened`, as
+    /// the menu `s` does. A file the core cannot give is said and does not
+    /// stop the others.
     func saveAttachmentFiles(_ ids: [Int], open: Bool) {
         guard let client = core, !ids.isEmpty else { return }
         Task {
-            var saved: [URL] = []
+            var results: [AttachmentDisplay.SavedAttachment] = []
             var failed = 0
             var firstError: Error?
-            // One after the other: names are chosen against the files
+            // One after the other: names are checked against the files
             // already there ("devis (2).pdf"), so two copies cannot race.
             for id in ids {
-                do { saved.append(try await copyAttachment(id, client: client)) } catch {
+                do { results.append(try await copyAttachment(id, client: client)) } catch {
                     failed += 1
                     firstError = firstError ?? error
                 }
             }
             let place = FileManager.default.displayName(atPath: saveDirectory.path)
-            let opening = open && saved.count <= Self.maxOpened
+            let newlySaved = results.filter { !$0.alreadyPresent }
+            let already = results.filter(\.alreadyPresent)
+            let opening = open && results.count <= Self.maxOpened
             if opening {
-                for url in saved { openFile(url) }
+                for r in results { openFile(r.url) }
             }
-            if saved.isEmpty, let firstError {
+            if results.isEmpty, let firstError {
                 report(firstError)
             } else if failed > 0 {
-                flash = L("%lld files saved to %@, %lld not available", saved.count, place, failed)
-            } else if saved.count == 1 {
-                flash = opening
-                    ? L("%@ saved to %@ and opened", saved[0].lastPathComponent, place)
-                    : L("%@ saved to %@", saved[0].lastPathComponent, place)
+                flash = L("%lld files saved to %@, %lld not available", newlySaved.count, place, failed)
+            } else if results.count == 1 {
+                let name = results[0].url.lastPathComponent
+                if results[0].alreadyPresent {
+                    flash = opening
+                        ? L("%@ opened from %@", name, place)
+                        : L("%@ is already downloaded in %@", name, place)
+                } else {
+                    flash = opening
+                        ? L("%@ saved to %@ and opened", name, place)
+                        : L("%@ saved to %@", name, place)
+                }
+            } else if newlySaved.isEmpty {
+                if opening {
+                    flash = L("%lld files opened from %@", results.count, place)
+                } else if open {
+                    flash = L("%lld files already downloaded in %@, not opened: more than %lld", results.count, place, Self.maxOpened)
+                } else {
+                    flash = L("%lld files already downloaded in %@", results.count, place)
+                }
             } else if opening {
-                flash = L("%lld files saved to %@ and opened", saved.count, place)
+                flash = L("%lld files saved to %@ and opened", results.count, place)
             } else if open {
-                flash = L("%lld files saved to %@, not opened: more than %lld", saved.count, place, Self.maxOpened)
+                flash = L("%lld files saved to %@, not opened: more than %lld", results.count, place, Self.maxOpened)
+            } else if !already.isEmpty {
+                flash = L("%lld files saved to %@, %lld already downloaded", newlySaved.count, place, already.count)
             } else {
-                flash = L("%lld files saved to %@", saved.count, place)
+                flash = L("%lld files saved to %@", newlySaved.count, place)
             }
         }
     }

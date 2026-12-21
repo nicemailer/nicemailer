@@ -221,9 +221,14 @@ struct FilesScreenTests {
         press("ret")
         #expect(await eventually { saved() == ["devis.pdf", "photo.jpg"] })
         #expect(await eventually { model.flash == L("%lld files saved to %@", 2, saveDir.lastPathComponent) })
-        // Saving again never overwrites: "devis (2).pdf".
+        // Saving the same file again does not duplicate it and says so.
         press("esc"); press("esc") // marks gone, back to the list
         await openFiles()
+        press("ret")
+        #expect(await eventually { model.flash == L("%@ is already downloaded in %@", "devis.pdf", saveDir.lastPathComponent) })
+        #expect(saved() == ["devis.pdf", "photo.jpg"])
+        // A different file with the same name is never overwritten: "devis (2).pdf".
+        try Data("other content".utf8).write(to: saveDir.appendingPathComponent("devis.pdf"))
         press("ret")
         #expect(await eventually { saved().contains("devis (2).pdf") })
         #expect(await eventually { model.flash == L("%@ saved to %@", "devis (2).pdf", saveDir.lastPathComponent) })
@@ -245,15 +250,16 @@ struct FilesScreenTests {
             model.flash == L("%lld files saved to %@, not opened: more than %lld", 6, saveDir.lastPathComponent, 5)
         })
         #expect(opened == 0)
-        // Five or less: opened with the default app.
+        // Five or less: opened with the default app (reusing the copies already downloaded above).
         press("esc"); press("esc")
         await openFiles()
         press("J"); press("J")
         press("cmd-ret")
         #expect(await eventually { opened == 2 })
         #expect(await eventually {
-            model.flash == L("%lld files saved to %@ and opened", 2, saveDir.lastPathComponent)
+            model.flash == L("%lld files opened from %@", 2, saveDir.lastPathComponent)
         })
+        #expect(saved().count == 6)
     }
 
     /// The save directory is `ui.export_directory` (`configuration.md`),
@@ -313,10 +319,10 @@ struct FilesScreenTests {
         #expect(controller.overlay == .none)
         #expect(await eventually { saved() == ["devis.pdf", "photo.jpg"] })
         #expect(await eventually { model.flash == L("%lld files saved to %@", 2, saveDir.lastPathComponent) })
-        // Saving the same rows again never overwrites: the copies are
-        // numbered ("devis (2).pdf", section 7).
+        // Saving the same rows again reuses the existing copies without duplicating them.
         press("s"); press("f")
-        #expect(await eventually { saved() == ["devis (2).pdf", "devis.pdf", "photo (2).jpg", "photo.jpg"] })
+        #expect(await eventually { model.flash == L("%lld files already downloaded in %@", 2, saveDir.lastPathComponent) })
+        #expect(saved() == ["devis.pdf", "photo.jpg"])
     }
 
     @Test func sThenZOnFilesZipsTheMarkedRowsAndNumbersTheArchive() async {

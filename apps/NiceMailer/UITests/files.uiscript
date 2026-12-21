@@ -64,11 +64,10 @@ snap files-fixture
 key ret
 expect flash ~ saved
 expect export_files = 1
-# Saving the same file again never overwrites it: the copy is numbered
-# (« devis (2).pdf »), no error.
+# Saving the same file again reuses it without duplicating it and says so.
 key ret
-expect flash ~ (2)
-expect export_files = 2
+expect flash ~ already downloaded
+expect export_files = 1
 # The Save menu (s) on the screen: same key and same icon (square.and.arrow
 # .down) as on the mail list; its rows are the files' ones. With rows
 # marked, `f` saves every one of them, `z` saves them as one zip.
@@ -95,18 +94,19 @@ expect overlay = menu(NiceMailer.InterfaceController.Prefix.save)
 snap files-save-menu
 key f
 expect overlay = none
-expect flash ~ 2 files saved
-expect export_files = 4
+expect flash ~ 1 file saved
+expect flash ~ 1 already downloaded
+expect export_files = 2
 # As a zip: one archive in the exports, named and numbered like a file.
 key s
 key z
 expect flash ~ .zip
 expect flash ~ 2 files
-expect export_files = 5
+expect export_files = 3
 key s
 key z
 expect flash ~ (2).zip
-expect export_files = 6
+expect export_files = 4
 key esc
 # Space: Quick Look on the file of the row, extracted by the core; it
 # follows the cursor; space closes it (the panel stays off screen here).
