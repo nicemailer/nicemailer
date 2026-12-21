@@ -238,16 +238,17 @@ enum Palette {
 /// the whole window (fonts, row heights, column widths, menus, the HTML
 /// view) and `statusBarSize` for the status bar alone. Their values come
 /// from `config.toml` (`ui.text_size`, 16 pt by default, and
-/// `ui.status_bar_text_size`, 18 pt); ⌘+ and ⌘− move both by one point for the session,
+/// `ui.status_bar_text_size`, 18 pt); ⌘+ and ⌘− move both by one point,
 /// ⌘0 comes back to the file's values.
 ///
-/// Why the step is not remembered across launches: the file is the one
-/// place that says the size. A size remembered by the app as well would
-/// silently win over an edit of the file.
+/// The step is remembered across launches in `AppDefaults.store` together
+/// with the file's sizes it started from: restarting keeps the chosen zoom,
+/// while editing either size in `config.toml` (live or while the app was
+/// stopped) still wins and clears the saved step.
 @MainActor
 @Observable
 final class TextSize {
-    static let shared = TextSize()
+    static let shared = TextSize(defaults: AppDefaults.store)
     /// What `ui.text_size` and `ui.status_bar_text_size` are when the file
     /// does not say (the same defaults as the core's, `config.rs`).
     static let defaultSize: Double = 16
@@ -260,12 +261,40 @@ final class TextSize {
     /// whatever the default size is.
     static let referenceSize: Double = 12
 
+    /// Keys in `AppDefaults.store` where the zoom step and the file sizes
+    /// it was taken from are remembered, next to `geek.columns` and
+    /// `geek.listLayout`.
+    static let stepKey = "geek.textSizeStep"
+    static let baseSizeKey = "geek.textSizeBase"
+    static let baseStatusBarKey = "geek.textSizeStatusBarBase"
+
+    /// Swift note: `@ObservationIgnored` keeps `@Observable` from tracking
+    /// `defaults`, which never changes after `init`. `nil` in unit tests
+    /// that do not test persistence, so parallel tests stay isolated.
+    @ObservationIgnored private let defaults: UserDefaults?
+
     /// The values of `config.toml`, before the step of ⌘+ / ⌘−.
     private(set) var configured: Double = TextSize.defaultSize
     private(set) var configuredStatusBar: Double = TextSize.defaultStatusBarSize
-    /// Points added by ⌘+ (and removed by ⌘−) since the launch or the last
-    /// ⌘0, to both sizes.
+    /// Points added by ⌘+ (and removed by ⌘−) relative to `config.toml`,
+    /// remembered across launches until ⌘0 or an edit of the file's sizes.
     private(set) var step: Double = 0
+
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        guard let defaults,
+              let savedStep = defaults.object(forKey: Self.stepKey) as? Double,
+              savedStep.isFinite, savedStep != 0 else { return }
+        let base = (defaults.object(forKey: Self.baseSizeKey) as? Double)
+            .flatMap { $0.isFinite ? Self.clamped($0) : nil } ?? Self.defaultSize
+        let barBase = (defaults.object(forKey: Self.baseStatusBarKey) as? Double)
+            .flatMap { $0.isFinite ? Self.clamped($0) : nil } ?? Self.defaultStatusBarSize
+        let minStep = Self.range.lowerBound - max(base, barBase)
+        let maxStep = Self.range.upperBound - min(base, barBase)
+        configured = base
+        configuredStatusBar = barBase
+        step = min(maxStep, max(minStep, savedStep.rounded()))
+    }
 
     /// Base size of the window, in points.
     var size: Double { Self.clamped(configured + step) }
@@ -281,12 +310,27 @@ final class TextSize {
         min(range.upperBound, max(range.lowerBound, v))
     }
 
+    /// Saves the current step and the file sizes it applies to, or clears
+    /// them when back at 0.
+    private func persist() {
+        guard let defaults else { return }
+        if step == 0 {
+            defaults.removeObject(forKey: Self.stepKey)
+            defaults.removeObject(forKey: Self.baseSizeKey)
+            defaults.removeObject(forKey: Self.baseStatusBarKey)
+        } else {
+            defaults.set(step, forKey: Self.stepKey)
+            defaults.set(configured, forKey: Self.baseSizeKey)
+            defaults.set(configuredStatusBar, forKey: Self.baseStatusBarKey)
+        }
+    }
+
     /// Applies the sizes of `config.toml`, read from `config_status` at
     /// launch and after each `ConfigChanged`. `nil` (an older core) leaves
-    /// the default. A changed value also clears the step: the user who
-    /// edits the file wants the size written there, not that size plus an
-    /// old ⌘+. An unchanged file keeps the step (the core announces every
-    /// change of `config.toml`, not only those of these two keys).
+    /// the default. A changed value also clears the saved step: the user
+    /// who edits the file wants the size written there, not that size plus
+    /// an old ⌘+. An unchanged file keeps the step (both across launches
+    /// and when another key of `config.toml` changes).
     func configure(size: Double?, statusBar: Double?) {
         let new = Self.clamped(size ?? Self.defaultSize)
         let newBar = Self.clamped(statusBar ?? Self.defaultStatusBarSize)
@@ -294,6 +338,7 @@ final class TextSize {
         configured = new
         configuredStatusBar = newBar
         step = 0
+        persist()
     }
 
     /// One point bigger (⌘+), as long as one of the two sizes can grow:
@@ -302,14 +347,19 @@ final class TextSize {
     func bigger() {
         guard size < Self.range.upperBound || statusBarSize < Self.range.upperBound else { return }
         step += 1
+        persist()
     }
     /// One point smaller (⌘−), as long as one of the two sizes can shrink.
     func smaller() {
         guard size > Self.range.lowerBound || statusBarSize > Self.range.lowerBound else { return }
         step -= 1
+        persist()
     }
     /// Back to the sizes of the file (⌘0).
-    func reset() { step = 0 }
+    func reset() {
+        step = 0
+        persist()
+    }
 
     /// What the status bar says after a change: the size of the window,
     /// and that of the status bar when it differs. Swift note: `Int(...)`

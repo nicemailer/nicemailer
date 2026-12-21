@@ -17,6 +17,7 @@ How to write it:
 ### Changed
 
 - **Accounts:** When an IMAP or SMTP server must be entered manually while adding an account, the user name field is now prefilled with the email address instead of being left empty.
+- **Display:** Text zoom changed with ⌘+ / ⌘− (or the View menu and Settings > Appearance) is now remembered across restarts; ⌘0 or editing `ui.text_size` / `ui.status_bar_text_size` in `config.toml` resets it.
 
 ## 0.4.5 — 2026-12-20
 

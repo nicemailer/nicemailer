@@ -2022,6 +2022,13 @@ private final class Runner {
             // and the height of its `?` block as laid out: it grows with
             // that size, not with the window's.
             "status_bar_font_size": "\(Int(TextSize.shared.statusBarSize))",
+            // What a relaunched app restores from `AppDefaults.store` once
+            // `config_status` gives the same file sizes: `size,statusBar`.
+            "saved_text_size": {
+                let restored = TextSize(defaults: AppDefaults.store)
+                restored.configure(size: TextSize.shared.configured, statusBar: TextSize.shared.configuredStatusBar)
+                return "\(Int(restored.size)),\(Int(restored.statusBarSize))"
+            }(),
             "status_help_height": "\(Int((UIScript.frames["status-help"]?.height ?? 0).rounded()))",
             // Its width: the reminder of its key (`key_hints`) widens it.
             "status_help_width": "\(Int((UIScript.frames["status-help"]?.width ?? 0).rounded()))",
