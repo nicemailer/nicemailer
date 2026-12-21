@@ -484,9 +484,13 @@ final class AppModel {
 
     /// Names of the virtual folders (names, like the folder names, not
     /// translated).
-    static let everythingName = "Everything"
-    static let allMailName = "All Mail"
-    static let workName = "Work"
+    ///
+    /// Swift note: `nonisolated` lets `Virtual.name` (and other nonisolated
+    /// code) read these immutable `String` constants on a `@MainActor` class
+    /// without a Swift 6 actor-isolation warning.
+    nonisolated static let everythingName = "Everything"
+    nonisolated static let allMailName = "All Mail"
+    nonisolated static let workName = "Work"
 
     /// The roles All Mail leaves out (`FolderRole::OUT_OF_ALL_MAIL`).
     static let outOfAllMail: Set<String> = ["deleted", "junk", "banned"]
@@ -2441,7 +2445,7 @@ final class AppModel {
             lastError = L("Not a link to a NiceMailer mail: %@", url.absoluteString)
             return
         }
-        guard case .connected = status, let client else {
+        guard case .connected = status, client != nil else {
             pendingDeepLink = url
             return
         }

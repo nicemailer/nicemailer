@@ -2,7 +2,10 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import os
-import QuickLookThumbnailing
+// Swift note: `@preconcurrency` tells Swift 6 concurrency checking that
+// Apple's Objective-C `QLThumbnailGenerator` API predates `Sendable`
+// annotations (`cancel(_:)` is safe to call from the timeout queue).
+@preconcurrency import QuickLookThumbnailing
 import UniformTypeIdentifiers
 
 // Previews of the attached images, PDFs and Word and PowerPoint documents,
