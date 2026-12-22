@@ -22,7 +22,6 @@ import concurrent.futures
 import ctypes
 import json
 import os
-import queue
 import shutil
 import signal
 import sqlite3
@@ -304,15 +303,13 @@ class Runner:
 
     # -- Scenarios ---------------------------------------------------------
 
-    def play(self, script, directory, slot):
-        """Plays one scenario; returns what went wrong, or None. `slot`: a
-        number no other scenario has at the same time. It places the windows
-        of the app: under another one, a window does not see the pointer."""
+    def play(self, script, directory):
+        """Plays one scenario; returns what went wrong, or None."""
         name = script.stem
         core = None
         try:
             self.prepare(name, directory)
-            env = dict(self.environment(name, directory), NICEMAILER_UI_SLOT=str(slot))
+            env = self.environment(name, directory)
             self.make_keychain(env)
             core = self.start_core(directory, env)
             self.import_mail(name, env)
@@ -389,18 +386,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="nmuit.", dir="/tmp") as work:
         runner = Runner(Path(work), binary)
 
-        slots = queue.SimpleQueue()
-        for slot in range(options.jobs):
-            slots.put(slot)
-
         def play(item):
             index, name = item
-            slot = slots.get()
             start = time.monotonic()
-            try:
-                why = runner.play(scripts[name], runner.work / str(index), slot)
-            finally:
-                slots.put(slot)
+            why = runner.play(scripts[name], runner.work / str(index))
             return name, why, time.monotonic() - start
 
         # An interruption (Ctrl-C, or `kill`) must not leave cores behind.

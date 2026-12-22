@@ -25,7 +25,7 @@ Results go to `apps/NiceMailer/.build/ui-test/<scenario>/`: `result.txt` (every 
 
 ## Nothing is shared
 
-Scenarios run side by side, so each one has everything of its own: data directory, core, keychain, exports, Trash, pasteboard, preferences of the app (a file of the data directory, `AppDefaults`), and place of its windows off screen (`NICEMAILER_UI_SLOT`: a window behind another one does not see the pointer pass). A new state kept outside the data directory would make scenarios fail at random: put it there in UI script mode.
+Scenarios run side by side, so each one has everything of its own: data directory, core, keychain, exports, Trash, pasteboard and preferences of the app (a file of the data directory, `AppDefaults`). A new state kept outside the data directory would make scenarios fail at random: put it there in UI script mode.
 
 Generating the mail takes most of the setup. It is done once per run for each mailbox size, and each scenario gets a clone of the directory (`clonefile`, about a millisecond on APFS). The templates are not kept from one run to the next: the dates of the mail count back from now, and a new core may change the schema. A database in memory would not do: the core, the CLI and the app's upgrade check are separate processes that open the same file.
 
@@ -40,7 +40,7 @@ So a check tells what is true **now or within 5 s**, which has two consequences 
 
 ## The app stays out of your way
 
-Each scenario's core, CLI and app use a throwaway keychain of the scenario's folder (`NICEMAILER_KEYCHAIN`, created by `scripts/ui_test.py`), never the login keychain: a password or an API key saved on the Mac neither changes what a scenario sees nor is used by it. In UI script mode the app is never activated (no Dock icon, no keyboard focus), its window is borderless, transparent and off screen, it uses empty preferences of its own, and it exports into the temporary directory. You can keep working while the tests run: your typing never reaches it.
+Each scenario's core, CLI and app use a throwaway keychain of the scenario's folder (`NICEMAILER_KEYCHAIN`, created by `scripts/ui_test.py`), never the login keychain: a password or an API key saved on the Mac neither changes what a scenario sees nor is used by it. In UI script mode the app is never activated (no Dock icon, no keyboard focus), its window is borderless, transparent and off screen, it uses empty preferences of its own, and it exports into the temporary directory. You can keep working while the tests run, or lock the screen: your typing never reaches it, and its pointer (`hover`) is not yours (`ScriptWindow`).
 
 ## Script language
 

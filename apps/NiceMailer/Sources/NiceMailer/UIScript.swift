@@ -167,12 +167,13 @@ enum UIScript {
     static func openWindow() {
         // The SwiftUI WindowGroup still opens an (empty) window: close it.
         for w in NSApp.windows { w.close() }
+        ScriptWindow.followScriptPointer()
         let model = AppModel()
         model.startUnified = true
         let host = NSHostingView(rootView: RootView().environment(model))
         // Borderless: the content fills the window (no title bar to offset
         // coordinates), and macOS lets it sit entirely off screen.
-        let w = ScriptWindow(contentRect: NSRect(x: origin.x, y: origin.y, width: 1400, height: 900),
+        let w = ScriptWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 1400, height: 900),
                              styleMask: [.borderless], backing: .buffered, defer: false)
         w.contentView = host
         w.isReleasedWhenClosed = false
@@ -227,16 +228,6 @@ enum UIScript {
     }
 
     static var testWindow: NSWindow? { window }
-
-    /// Where the windows of this scenario are, out of sight: a place of its
-    /// own among the scenarios played at the same time
-    /// (`NICEMAILER_UI_SLOT`, scripts/ui_test.py). Stacked at one place,
-    /// the windows behind would not see the pointer pass (`hover`).
-    static let origin: NSPoint = {
-        let slot = DevEnvironment.value("NICEMAILER_UI_SLOT").flatMap { Int($0) } ?? 0
-        // Six columns of windows at most 1800 points wide, then rows.
-        return NSPoint(x: -30_000 + 2_500 * (slot % 6), y: -30_000 + 5_000 * (slot / 6 % 4))
-    }()
 
 
     // MARK: Preferences
@@ -399,7 +390,7 @@ enum UIScript {
         let host = NSHostingView(rootView: PreferencesView().environment(model))
         // Taller than a tab's least height (`PreferencesWindow.minHeight`):
         // the tabs' bar above it, as in the window of the `Settings` scene.
-        let w = ScriptWindow(contentRect: NSRect(x: origin.x, y: origin.y - 2_000, width: PreferencesWindow.width(for: model.preferencesTab),
+        let w = ScriptWindow(contentRect: NSRect(x: -30_000, y: -32_000, width: PreferencesWindow.width(for: model.preferencesTab),
                                                  height: PreferencesWindow.minHeight(for: model.preferencesTab) + 60),
                              styleMask: [.borderless], backing: .buffered, defer: false)
         w.contentView = host
@@ -2925,7 +2916,22 @@ final class ScriptWindow: NSWindow {
     /// hover away.
     var pointer: NSPoint?
     override var mouseLocationOutsideOfEventStream: NSPoint { pointer ?? super.mouseLocationOutsideOfEventStream }
-    /// SwiftUI asks whether the window is on the space shown before it
-    /// follows the pointer, and no window is while the screen is locked.
-    override var isOnActiveSpace: Bool { true }
+
+    /// Makes SwiftUI follow the pointer of the script (`hover`) whatever
+    /// the Mac's own does. It drops every hover while the Mac's pointer is
+    /// hidden (`+[NSCursor _isHidden]`), and macOS hides it while the screen
+    /// is locked and as soon as the user types: the scenarios that hover
+    /// failed at random, depending on what the user was doing.
+    ///
+    /// Swift note: Objective-C finds a method by name when it is called, so
+    /// a program can replace one while it runs. The method is private to
+    /// AppKit: if a later macOS drops it, nothing is replaced. Debug builds
+    /// only, as the rest of UI script mode.
+    static func followScriptPointer() {
+        #if DEBUG
+        guard let method = class_getClassMethod(NSCursor.self, NSSelectorFromString("_isHidden")) else { return }
+        let never: @convention(block) (AnyObject) -> Bool = { _ in false }
+        method_setImplementation(method, imp_implementationWithBlock(never))
+        #endif
+    }
 }
