@@ -1,0 +1,97 @@
+diff --git a/crates/gpui_visual_tests/Cargo.toml b/crates/gpui_visual_tests/Cargo.toml
+index 81a7ce4..555cc04 100644
+--- a/crates/gpui_visual_tests/Cargo.toml
++++ b/crates/gpui_visual_tests/Cargo.toml
+@@ -32,6 +32,11 @@ required-features = ["test-support"]
+ name = "compare_scenes"
+ path = "src/bin/compare_scenes.rs"
+ 
++[[bin]]
++name = "nm_bench"
++path = "src/bin/nm_bench.rs"
++required-features = ["test-support"]
++
+ [[test]]
+ name = "fonts"
+ required-features = ["test-support"]
+diff --git a/crates/gpui_visual_tests/src/bin/nm_bench.rs b/crates/gpui_visual_tests/src/bin/nm_bench.rs
+new file mode 100644
+index 0000000..7f5e435
+--- /dev/null
++++ b/crates/gpui_visual_tests/src/bin/nm_bench.rs
+@@ -0,0 +1,75 @@
++//! NiceMailer audit: CPU cost of one key press in a mail list, no window.
++use anyhow::{Context as _, Result};
++use gpui::*;
++use std::time::Instant;
++
++struct Mail { date: String, from: String, subject: String, folder: &'static str, unread: bool, file: bool, count: usize, flag: bool }
++struct List { mails: Vec<Mail>, cursor: usize, scroll: UniformListScrollHandle, wide: bool }
++
++fn cell(w: f32, s: impl Into<SharedString>, c: u32) -> Div {
++    div().w(px(w)).flex_none().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(rgb(c)).child(s.into())
++}
++impl Render for List {
++    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
++        let list = uniform_list("mails", self.mails.len(), cx.processor(|this: &mut Self, range: std::ops::Range<usize>, _, _| {
++            range.map(|i| {
++                let m = &this.mails[i];
++                let from = cell(115., m.from.clone(), 0xd0d0c8);
++                div().id(i).h(px(20.)).w_full().flex().items_center().gap(px(7.))
++                    .bg(rgb(if i == this.cursor { 0x37432f } else { 0x1c1d22 }))
++                    .on_click(|_, _, _| {})
++                    .child(cell(10., if m.unread { "●" } else { " " }, 0xe0c080))
++                    .child(cell(58., m.date.clone(), 0x808080))
++                    .child(if m.unread { from.font_weight(FontWeight::BOLD) } else { from })
++                    .child(cell(14., if m.file { "@" } else { "" }, 0x808080))
++                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(rgb(0xd0d0c8)).child(m.subject.clone()))
++                    .child(cell(80., m.folder, 0x808080))
++                    .child(cell(20., if m.count > 1 { m.count.to_string() } else { String::new() }, 0x808080))
++                    .child(cell(14., if m.flag { "!" } else { "" }, 0xe08a40))
++            }).collect::<Vec<_>>()
++        })).track_scroll(&self.scroll).h_full();
++        let m = &self.mails[self.cursor];
++        let mut root = div().size_full().flex().bg(rgb(0x1c1d22)).font_family("Menlo").text_size(px(12.));
++        root = root.child(if self.wide { div().h_full().flex_1() } else { div().h_full().w(px(450.)) }.child(list));
++        if !self.wide {
++            root = root.child(div().flex_1().p_4().text_color(rgb(0xd0d0c8)).child(m.subject.clone())
++                .children((0..14).map(|i| div().child(format!("Ligne {i} du message de {} avec un peu de texte.", m.from)))));
++        }
++        root
++    }
++}
++fn main() -> Result<()> {
++    let folders = ["Inbox", "Archive", "Waiting", "Newsletter", "Quarantine"];
++    for (n, wide) in [(1_500usize, false), (1_500, true), (100_000, false)] {
++        let mut cx = TestAppContext::builder().with_text_system(gpui_platform::current_text_system())
++            .with_renderer_factory(gpui_platform::current_headless_renderer).build();
++        let mails = (0..n).map(|i| Mail { date: format!("{} Dec", 1 + i % 28), from: format!("Camille Exemple {}", i * 7919 % 9973),
++            subject: format!("Rappel : la réunion du projet numéro {i} de la semaine"), folder: folders[i % 5],
++            unread: i % 3 == 0, file: i % 7 == 0, count: i % 6, flag: i % 23 == 0 }).collect();
++        let window = cx.open_headless_window(size(px(1400.), px(900.)), |_, cx| cx.new(|_| List { mails, cursor: 0, scroll: UniformListScrollHandle::new(), wide }))?;
++        let list = window.entity(&cx).context("root")?;
++        let any: AnyWindowHandle = window.into();
++        cx.platform().window(any).context("window")?.simulate_scale_factor_change(2.);
++        let mut press = |cx: &mut TestAppContext, by: usize| -> Result<f64> {
++            let t = Instant::now();
++            cx.update(|cx| list.update(cx, |l, cx| {
++                l.cursor = (l.cursor + by).min(l.mails.len() - 1);
++                l.scroll.scroll_to_item(l.cursor, ScrollStrategy::Nearest); cx.notify();
++            }));
++            cx.update_window(any, |_, w, cx| w.draw(cx).clear(cx))?;
++            let ms = t.elapsed().as_secs_f64() * 1e3;
++            cx.run_until_parked_with_frame();
++            Ok(ms)
++        };
++        for _ in 0..10 { press(&mut cx, 1)?; }
++        for (key, by, runs) in [("j", 1, 300), ("ctrl-d", 22, 40)] {
++            let mut v = (0..runs).map(|_| press(&mut cx, by)).collect::<Result<Vec<_>>>()?;
++            v.sort_by(f64::total_cmp);
++            println!("GPUI rows={n} wide={wide} key={key} n={runs} p50={:.2} p95={:.2} max={:.2}", v[runs / 2], v[runs * 95 / 100], v[runs - 1]);
++        }
++        let img = cx.capture_screenshot(any)?; let s = img.size();
++        image::RgbaImage::from_raw(s.width.into(), s.height.into(), img.into_bytes().chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect())
++            .context("image")?.save(format!("{}/gpui-{n}-{wide}.png", std::env::args().nth(1).context("dir")?))?;
++    }
++    Ok(())
++}

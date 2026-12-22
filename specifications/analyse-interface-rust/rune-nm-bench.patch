@@ -1,0 +1,120 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index f5e01406..d6644f53 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -99,6 +99,7 @@ members = [
+     "examples/android-gallery",
+     "examples/android-hello",
+     "examples/hello",
++    "examples/nm-bench",
+     "examples/hello-400k",
+     "examples/hello-floor",
+     "examples/ios-hello",
+diff --git a/examples/nm-bench/Cargo.toml b/examples/nm-bench/Cargo.toml
+new file mode 100644
+index 00000000..9986c5ba
+--- /dev/null
++++ b/examples/nm-bench/Cargo.toml
+@@ -0,0 +1,24 @@
++[package]
++name = "nm-bench"
++version = "0.0.1"
++edition.workspace = true
++license.workspace = true
++publish = false
++
++[dependencies]
++procwatch = { workspace = true }
++rune = { workspace = true, default-features = false, features = [
++    "aat",
++    "autohint",
++    "css-grid",
++    "embedded-fonts",
++    "full-runtime",
++    "retained-paint",
++    "text-edit",
++    "text-full",
++    "text-selection",
++    "tt-hinting",
++    "virtual-list",
++] }
++rune-json = { workspace = true }
++
+diff --git a/examples/nm-bench/src/main.rs b/examples/nm-bench/src/main.rs
+new file mode 100644
+index 00000000..9074dd40
+--- /dev/null
++++ b/examples/nm-bench/src/main.rs
+@@ -0,0 +1,72 @@
++//! NiceMailer audit: CPU cost of one key press in a mail list, no window.
++use rune::text::TextSystem;
++use rune::{Color, Cx, El, Env, GrowthSpec, Key, KeyEvent, Runtime, ScrollSpec, TextStyle, Tx, col, row, text};
++use std::{borrow::Cow, time::Instant};
++
++const ROW: f32 = 20.0;
++const H: f32 = 900.0;
++struct Mail { key: String, date: String, from: String, subject: String, folder: &'static str, unread: bool, file: bool, count: String, flag: bool }
++struct S { mails: Vec<Mail>, cursor: usize, top: f32, wide: bool }
++const fn c(r: f32, g: f32, b: f32) -> Color { Color { r, g, b, a: 1.0 } }
++const BG: Color = c(0.012, 0.012, 0.016);
++const ON: Color = c(0.038, 0.056, 0.028);
++const INK: Color = c(0.62, 0.62, 0.58);
++const MUTED: Color = c(0.21, 0.21, 0.21);
++
++fn cell(w: f32, s: &str, col: Color, weight: f32) -> El { text(s).font(TextStyle::new(12.0, weight)).color(col).w(w).truncate() }
++fn mail_row(s: &S, i: usize) -> El {
++    let m = &s.mails[i];
++    row().w_full().h(ROW).gap(7.0).center_y().fill(if i == s.cursor { ON } else { BG })
++        .on_press(|_: &mut S| {})
++        .child(cell(10.0, if m.unread { "●" } else { " " }, INK, 400.0))
++        .child(cell(58.0, &m.date, MUTED, 400.0))
++        .child(cell(115.0, &m.from, INK, if m.unread { 700.0 } else { 400.0 }))
++        .child(cell(14.0, if m.file { "@" } else { " " }, MUTED, 400.0))
++        .child(text(m.subject.as_str()).font(TextStyle::new(12.0, 400.0)).color(INK).grow(1.0).shrink().min_w(0.0).truncate())
++        .child(cell(80.0, m.folder, MUTED, 400.0))
++        .child(cell(20.0, &m.count, MUTED, 400.0))
++        .child(cell(14.0, if m.flag { "!" } else { " " }, INK, 400.0))
++}
++fn view(s: &S, _: &mut Cx<S>) -> El {
++    let rows = col().key("rows").w_full().growth(GrowthSpec::default())
++        .virtual_rows(s.mails.len(), ROW, |s: &S, i| Cow::Borrowed(s.mails[i].key.as_str()), mail_row);
++    let list = col().key("list").h_full().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rows);
++    let root = row().key("root").w_full().h_full().fill(BG).focusable(true).on_key(|s: &mut S, e: &KeyEvent, tx: &mut Tx| {
++        let by = match &e.key { Key::Text(t) if t.as_str() == "j" => 1, Key::Text(t) if t.as_str() == "d" => 22, _ => return false };
++        s.cursor = (s.cursor + by).min(s.mails.len() - 1);
++        let y = s.cursor as f32 * ROW;
++        let top = if y < s.top { y } else if y + ROW > s.top + H { y + ROW - H } else { s.top };
++        if top != s.top { s.top = top; tx.scroll_to_instant("list", 0.0, top); }
++        true
++    });
++    if s.wide { return root.child(list.grow(1.0)); }
++    let m = &s.mails[s.cursor];
++    root.child(list.w(450.0)).child(col().grow(1.0).padding(16.0).child(text(m.subject.as_str()).color(INK))
++        .children((0..14).map(|i| text(format!("Ligne {i} du message de {} avec un peu de texte.", m.from)).color(INK))))
++}
++fn main() {
++    let folders = ["Inbox", "Archive", "Waiting", "Newsletter", "Quarantine"];
++    for (n, wide) in [(1_500usize, false), (1_500, true), (100_000, false)] {
++        let mails = (0..n).map(|i| Mail { key: format!("m{i}"), date: format!("{} Dec", 1 + i % 28), from: format!("Camille Exemple {}", i * 7919 % 9973),
++            subject: format!("Rappel : la réunion du projet numéro {i} de la semaine"), folder: folders[i % 5], unread: i % 3 == 0, file: i % 7 == 0,
++            count: if i % 6 > 1 { (i % 6).to_string() } else { " ".into() }, flag: i % 23 == 0 }).collect();
++        let mut rt = Runtime::with_text(S { mails, cursor: 0, top: 0.0, wide }, view, (1400.0, H), Env::new(true, 2.0), TextSystem::default());
++        rt.frame(0.0);
++        rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
++        for _ in 0..60 { rt.frame(1.0 / 120.0); }
++        let press = |rt: &mut Runtime<S>, k: &str| {
++            let t = Instant::now();
++            rt.key(KeyEvent { key: Key::Text(k.into()), mods: Default::default() });
++            rt.frame(1.0 / 120.0);
++            std::hint::black_box(rt.instances().len());
++            t.elapsed().as_secs_f64() * 1e3
++        };
++        for _ in 0..10 { press(&mut rt, "j"); }
++        for (name, k, runs) in [("j", "j", 300usize), ("ctrl-d", "d", 40)] {
++            let before = rt.state.cursor;
++            let mut v: Vec<f64> = (0..runs).map(|_| press(&mut rt, k)).collect();
++            v.sort_by(f64::total_cmp);
++            println!("RUNE rows={n} wide={wide} key={name} n={runs} p50={:.2} p95={:.2} max={:.2} moved={} glyphs+rects={}", v[runs / 2], v[runs * 95 / 100], v[runs - 1], rt.state.cursor - before, rt.instances().len());
++        }
++    }
++}
