@@ -7,15 +7,22 @@ import SwiftUI
 
 /// Where the app keeps its preferences (columns, list layout…).
 ///
-/// In UI script mode (`UIScript`), a separate, emptied domain is used, so
+/// In UI script mode (`UIScript`), separate, empty preferences are used, so
 /// automated tests always start from the defaults and never change the
 /// user's own settings. Unit tests pass their own `UserDefaults` too.
 enum AppDefaults {
-    static let store: UserDefaults = {
-        guard UIScript.isActive, let d = UserDefaults(suiteName: "NiceMailer.uitest") else { return .standard }
-        d.removePersistentDomain(forName: "NiceMailer.uitest")
-        return d
-    }()
+    static let store: UserDefaults = scenario("preferences") ?? .standard
+
+    /// Preferences of the scenario being played, or nil outside UI script
+    /// mode. A suite name that is an absolute path is a file at that path
+    /// (plus `.plist`) rather than a domain of the user's: here in the data
+    /// directory of the scenario, made for it and removed after it. A
+    /// domain shared by every scenario would let two of them, played at the
+    /// same time, change each other's text size or columns.
+    static func scenario(_ name: String) -> UserDefaults? {
+        guard UIScript.isActive else { return nil }
+        return UserDefaults(suiteName: DataDirectory.current.appendingPathComponent(name).path)
+    }
 }
 
 /// The bundle of the app's resources (fonts, translations).

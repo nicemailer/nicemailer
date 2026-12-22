@@ -6,7 +6,7 @@
 | `make test` | the editor built and its tests (`make editor-test`), Rust tests (`cargo test`, then `nm-signing` again in release, as a strict build), Python script tests and Swift unit tests (`swift test`) | Node, nothing running |
 | `make editor-test` | the editor of a mail's text: type check and Vitest ([editor.md](editor.md)) | Node |
 | `make swift-test` | Swift unit tests only | |
-| `make ui-test` | scripted UI tests of the app | builds the core; starts its own cores on temporary data |
+| `make ui-test` | scripted UI tests of the app, several scenarios at a time ([UITests/README.md](../apps/NiceMailer/UITests/README.md)) | builds the core; starts its own cores on temporary data |
 | `make imap-up`, `make imap-down` | start and stop the test IMAP servers (Dovecot, see below) | OrbStack or Docker |
 | `make imap-test` | the tests that talk to the test IMAP servers: the IMAP client on both servers, `probe_account` end to end, a large body streamed from the server into the raw store ([ingestion.md](ingestion.md)), the synchronization end to end against a second connection playing the phone, with network cuts ([sync.md](sync.md)), the spool: changes reaching the server, refusals, two cores, a crash after a MOVE ([spool.md](spool.md)), the screening of new mail ([screening.md](screening.md)), the sending of replies through the test SMTP servers ([sending.md](sending.md)), and the creation of an account with its initial import ([accounts.md](accounts.md)) | `make imap-up` |
 | `make volume-test` | the volume test: a generated mailbox of `NM_VOLUME` mails (100,000) synchronized from nothing by the real core; durations, memory, latency of the lists during the sync ([sync.md](sync.md), "Volume") | `make imap-up` |
@@ -14,7 +14,7 @@
 
 ## Rust
 
-Unit tests live next to the code (`#[cfg(test)]`), integration tests in `crates/*/tests/`. `crates/nm-daemon/tests/import_rpc.rs` starts the real core binary and talks to it over its socket. The harness (`tests/common/mod.rs`) gives the core `--config <temporary dir>/config.toml` (so its `accounts.toml` is in that directory too; the core creates both at its start), and `scripts/ui-test.sh` and `scripts/bench.sh` set settings files of their own, in a directory of their own, too: a test must never read the settings of the machine, whose accounts the core would start to synchronize.
+Unit tests live next to the code (`#[cfg(test)]`), integration tests in `crates/*/tests/`. `crates/nm-daemon/tests/import_rpc.rs` starts the real core binary and talks to it over its socket. The harness (`tests/common/mod.rs`) gives the core `--config <temporary dir>/config.toml` (so its `accounts.toml` is in that directory too; the core creates both at its start), and `scripts/ui_test.py` and `scripts/bench.sh` set settings files of their own, in a directory of their own, too: a test must never read the settings of the machine, whose accounts the core would start to synchronize.
 
 Nor its Keychain: the harness creates a throwaway keychain file in the test's directory (`security create-keychain`, which does not add it to the user's search list) and gives it to the core with `--keychain`; `crates/nm-engine/tests/keychain.rs` does the same. No test ever reads or writes the login keychain, and the core never shows a Keychain dialog (see [configuration.md](configuration.md), "Passwords").
 

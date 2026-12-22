@@ -39,7 +39,6 @@ expect compose_from = me@example.com
 expect compose_from_account = fixture
 key cmd-ret
 expect composing = false
-wait 4500
 expect flash ~ Sent
 # A new mail answers nothing: sent from another account, it is that
 # account's draft, not one of the account it was started from. Its

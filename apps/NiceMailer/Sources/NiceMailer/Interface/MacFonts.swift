@@ -95,12 +95,12 @@ enum MacFonts {
 
     /// The fonts chosen last, most recent first.
     static var recent: [String] {
-        UserDefaults.standard.stringArray(forKey: recentKey) ?? []
+        AppDefaults.store.stringArray(forKey: recentKey) ?? []
     }
 
     /// A font chosen in the menu (the editor's `fontUsed`).
     static func used(_ name: String) {
-        UserDefaults.standard.set(adding(name, to: recent), forKey: recentKey)
+        AppDefaults.store.set(adding(name, to: recent), forKey: recentKey)
     }
 
     /// `recent` with `name` first, once, at most `recentCount` (pure).

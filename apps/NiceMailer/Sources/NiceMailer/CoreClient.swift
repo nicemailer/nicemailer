@@ -110,6 +110,14 @@ final class CoreClient: @unchecked Sendable {
     /// its last line, without an id (`mise-a-jour.md`, section 2).
     private var closingMaintenance: CoreMaintenance?
 
+    /// Requests still waiting for their response. The UI scripts wait for
+    /// none to be left before the next command (`UIScript`).
+    var pendingCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return pending.count
+    }
+
     /// Why the core closed the connection, when a maintenance did.
     var closedForMaintenance: CoreMaintenance? {
         lock.lock()

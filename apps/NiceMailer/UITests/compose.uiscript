@@ -181,7 +181,6 @@ expect compose_filing = Waiting
 # ⌘↩ keeps that choice; the delay goes by: sent, filed in Waiting.
 key cmd-ret
 expect composing = false
-wait 4500
 expect flash ~ Sent · filed in Waiting
 expect sending_count = 0
 expect undo_count = 1
@@ -206,7 +205,6 @@ type Une précision
 key shift-cmd-ret
 key s
 expect composing = false
-wait 4500
 expect flash ~ Sent
 expect flash !~ filed
 expect folder = Inbox

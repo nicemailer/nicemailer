@@ -27,7 +27,6 @@ key ret
 expect compose_to = dan@exemple.fr
 key cmd-ret
 expect composing = false
-wait 4500
 expect flash ~ Sent
 expect flash !~ filed
 expect selected_subject ~ Point sur la commande de matériel
@@ -53,7 +52,6 @@ type Bonjour Eve.
 snap new-mail
 key cmd-ret
 expect composing = false
-wait 4500
 expect flash ~ Sent
 key ;
 key s
@@ -99,7 +97,6 @@ expect choice ~ Send, then file this mail in
 snap new-mail-filing
 key w
 expect composing = false
-wait 4500
 expect flash ~ Sent · filed in Waiting
 key ;
 key w

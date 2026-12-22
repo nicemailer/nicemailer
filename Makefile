@@ -53,7 +53,8 @@ swift-test: editor
 
 # Scripted UI tests of the app (apps/NiceMailer/UITests). Each scenario runs
 # on a fresh database; the app stays in the background, off screen, and never
-# takes the keyboard, so this can run while you work.
+# takes the keyboard, so this can run while you work. Six scenarios at a
+# time at most: UI_TEST_JOBS=2 make ui-test for fewer.
 ui-test: editor
 	scripts/ui-test.sh
 

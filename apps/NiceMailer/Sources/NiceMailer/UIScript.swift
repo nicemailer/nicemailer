@@ -12,9 +12,9 @@ import SwiftUI
 /// - it never becomes the active app (no Dock icon, no keyboard focus), so
 ///   the user's typing keeps going to their own app;
 /// - its window is transparent and moved off screen;
-/// - it uses its own, emptied preferences domain (`AppDefaults`);
+/// - it uses preferences of its own, empty at the start (`AppDefaults`);
 /// - exports go to the `ui.export_directory` of the scenario's own
-///   `config.toml` (scripts/ui-test.sh), never to ~/Downloads.
+///   `config.toml` (scripts/ui_test.py), never to ~/Downloads.
 ///
 /// Events are delivered with `NSApp.sendEvent` / `NSWindow.sendEvent`: they
 /// go through the same path as real ones (the key monitor, SwiftUI's
@@ -172,7 +172,7 @@ enum UIScript {
         let host = NSHostingView(rootView: RootView().environment(model))
         // Borderless: the content fills the window (no title bar to offset
         // coordinates), and macOS lets it sit entirely off screen.
-        let w = ScriptWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 1400, height: 900),
+        let w = ScriptWindow(contentRect: NSRect(x: origin.x, y: origin.y, width: 1400, height: 900),
                              styleMask: [.borderless], backing: .buffered, defer: false)
         w.contentView = host
         w.isReleasedWhenClosed = false
@@ -227,6 +227,17 @@ enum UIScript {
     }
 
     static var testWindow: NSWindow? { window }
+
+    /// Where the windows of this scenario are, out of sight: a place of its
+    /// own among the scenarios played at the same time
+    /// (`NICEMAILER_UI_SLOT`, scripts/ui_test.py). Stacked at one place,
+    /// the windows behind would not see the pointer pass (`hover`).
+    static let origin: NSPoint = {
+        let slot = DevEnvironment.value("NICEMAILER_UI_SLOT").flatMap { Int($0) } ?? 0
+        // Six columns of windows at most 1800 points wide, then rows.
+        return NSPoint(x: -30_000 + 2_500 * (slot % 6), y: -30_000 + 5_000 * (slot / 6 % 4))
+    }()
+
 
     // MARK: Preferences
 
@@ -388,7 +399,7 @@ enum UIScript {
         let host = NSHostingView(rootView: PreferencesView().environment(model))
         // Taller than a tab's least height (`PreferencesWindow.minHeight`):
         // the tabs' bar above it, as in the window of the `Settings` scene.
-        let w = ScriptWindow(contentRect: NSRect(x: -30_000, y: -32_000, width: PreferencesWindow.width(for: model.preferencesTab),
+        let w = ScriptWindow(contentRect: NSRect(x: origin.x, y: origin.y - 2_000, width: PreferencesWindow.width(for: model.preferencesTab),
                                                  height: PreferencesWindow.minHeight(for: model.preferencesTab) + 60),
                              styleMask: [.borderless], backing: .buffered, defer: false)
         w.contentView = host
@@ -620,15 +631,57 @@ private final class Runner {
             let line = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first
                 .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
             if line.isEmpty { continue }
+            // Checks in a row change nothing between them: no wait. Any
+            // other command finds the app at rest, whatever came before it.
+            let isCheck = line.hasPrefix("expect ")
+            if !isCheck { hovered = nil }
+            let began = Date()
+            let command = line.prefix { $0 != " " }
+            if !(isCheck && lastCommand == "expect") { await settle() }
+            lastCommand = String(command)
             await execute(line, lineNumber: n + 1)
-            // Let SwiftUI apply the change before the next command.
-            try? await Task.sleep(for: .milliseconds(60))
+            slowest.append((Date().timeIntervalSince(began), "\(n + 1): \(line)"))
+        }
+        // Where the time goes, for whoever makes a scenario faster.
+        for (seconds, line) in slowest.sorted(by: { $0.0 > $1.0 }).prefix(8) where seconds > 0.3 {
+            log.append(String(format: "slow %.1f s, ", seconds) + line)
         }
         log.append(failures == 0 ? "OK" : "FAILED: \(failures)")
         try? log.joined(separator: "\n").write(to: UIScript.outDir.appendingPathComponent("result.txt"),
                                                atomically: true, encoding: .utf8)
         FileHandle.standardError.write((log.joined(separator: "\n") + "\n").data(using: .utf8)!)
         return failures
+    }
+
+    /// How long each command took, with the wait before it.
+    private var slowest: [(Double, String)] = []
+    /// The command played last (`key`, `expect`…).
+    private var lastCommand = ""
+
+    /// Lets the app finish what the last command started: the answers of
+    /// the core, then what SwiftUI draws from them.
+    ///
+    /// Twice in a row, a few milliseconds apart, no request must be waiting
+    /// for the core: an answer often leads to another request (a list, then
+    /// the conversation under the cursor). The pause also gives the main
+    /// run loop its turn, where SwiftUI applies the changes. At most
+    /// 200 ms: a request may last on purpose (the AI, a synchronization),
+    /// and the `expect` that follows waits for its end.
+    ///
+    /// Two things happen where nothing here can see them end, and get a
+    /// fixed 60 ms: the editor of a reply handles its keys in another
+    /// process (WebKit), and SwiftUI recognizes a click after a delay.
+    private func settle() async {
+        let pointer = ["click", "dblclick", "hover", "drag", "contextmenu"].contains(lastCommand)
+        if pointer || model.composer != nil { try? await Task.sleep(for: .milliseconds(48)) }
+        let deadline = Date().addingTimeInterval(0.2)
+        var quiet = 0
+        while quiet < 2, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(6))
+            quiet = ((model.core as? CoreClient)?.pendingCount ?? 0) == 0 ? quiet + 1 : 0
+        }
+        // The frames a click aims at (`uiTarget`) are recorded by layout.
+        window?.contentView?.layoutSubtreeIfNeeded()
     }
 
     func execute(_ line: String, lineNumber: Int) async {
@@ -789,7 +842,7 @@ private final class Runner {
         case "mailbox":
             // "Change Mailbox…" with this folder, as the panel would give
             // it: a path relative to the scenario's data directory
-            // (`scripts/ui-test.sh` makes `mailboxes/old`, `early`…).
+            // (`scripts/ui_test.py` makes `mailboxes/old`, `early`…).
             let base = DataDirectory.environment.map { URL(fileURLWithPath: $0) } ?? FileManager.default.temporaryDirectory
             await model.changeMailbox(to: base.appendingPathComponent(arg))
         case "files", "clipfiles":
@@ -973,7 +1026,9 @@ private final class Runner {
                 fail(lineNumber, line, "target not found")
                 return
             }
+            (window as? ScriptWindow)?.pointer = point
             hover(at: point)
+            hovered = point
         case "click", "dblclick":
             let words = arg.split(separator: " ").map(String.init)
             var mods: NSEvent.ModifierFlags = []
@@ -1273,7 +1328,10 @@ private final class Runner {
     /// of the window's views is told, as the window server would, whether
     /// the point is now inside it (entered) or no longer (exited), then
     /// sees the move.
-    func hover(at point: CGPoint) {
+    ///
+    /// `resting`: the pointer has not moved since; only the areas made
+    /// under it meanwhile are told that it is inside.
+    func hover(at point: CGPoint, resting: Bool = false) {
         guard let w = window, let content = w.contentView else { return }
         func views(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(views) }
         for view in views(content) {
@@ -1281,7 +1339,7 @@ private final class Runner {
             for area in view.trackingAreas {
                 let rect = area.options.contains(.inVisibleRect) ? view.visibleRect : area.rect
                 let inside = rect.contains(local)
-                let was = hoverInside.contains(ObjectIdentifier(area))
+                let was = hoverInside[ObjectIdentifier(area)] != nil
                 guard let owner = area.owner as? NSResponder else { continue }
                 func event(_ type: NSEvent.EventType) -> NSEvent? {
                     NSEvent.enterExitEvent(with: type, location: point, modifierFlags: [],
@@ -1290,13 +1348,13 @@ private final class Runner {
                                            trackingNumber: unsafeBitCast(area, to: Int.self), userData: nil)
                 }
                 if inside && !was, let e = event(.mouseEntered) {
-                    hoverInside.insert(ObjectIdentifier(area))
+                    hoverInside[ObjectIdentifier(area)] = area
                     owner.mouseEntered(with: e)
                 } else if !inside && was, let e = event(.mouseExited) {
-                    hoverInside.remove(ObjectIdentifier(area))
+                    hoverInside[ObjectIdentifier(area)] = nil
                     owner.mouseExited(with: e)
                 }
-                if inside, area.options.contains(.mouseMoved),
+                if inside, !resting, area.options.contains(.mouseMoved),
                    let e = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
                                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
                                               context: nil, eventNumber: 0, clickCount: 0, pressure: 0) {
@@ -1306,7 +1364,14 @@ private final class Runner {
         }
     }
     /// The tracking areas the scripted pointer is inside (`hover`).
-    private var hoverInside: Set<ObjectIdentifier> = []
+    /// Kept with the areas themselves: the identity of an area is its
+    /// address, which a new area may take once the old one is gone.
+    private var hoverInside: [ObjectIdentifier: NSTrackingArea] = [:]
+    /// Where `hover` left the pointer, until the next command that is not
+    /// an `expect`. A menu makes its tracking areas a moment after its rows
+    /// have their place: the window server would tell them of a pointer
+    /// already there, and so does `expect` while it waits.
+    private var hovered: CGPoint?
 
     /// Center of the N-th preview of the images mode (`preview:N`), in
     /// window coordinates. The previews are drawn by the HTML reader, a web
@@ -1450,12 +1515,13 @@ private final class Runner {
         let visible = scroll.convert(scroll.bounds, to: nil).insetBy(dx: 0, dy: 24)
         if visible.contains(center) { return false }
         guard let doc = scroll.documentView else { return false }
+        let before = scroll.contentView.bounds.origin
         doc.scrollToVisible(doc.convert(f, from: nil).insetBy(dx: 0, dy: -60))
+        // A row near an end of the form, or a row that does not scroll with
+        // it (a search field above): nothing moved, nothing to wait for.
+        guard scroll.contentView.bounds.origin != before else { return false }
         // The new frame comes with the next layout (`uiTarget`'s onChange).
-        _ = await waitUntil(seconds: 1) {
-            guard let now = UIScript.frames[id] else { return false }
-            return visible.contains(CGPoint(x: now.midX, y: now.midY))
-        }
+        _ = await waitUntil(seconds: 1) { UIScript.frames[id] != f }
         return true
     }
 
@@ -1541,6 +1607,7 @@ private final class Runner {
                         "html_kept_background"].contains(field)
         let ok = await waitUntil(seconds: 5) {
             if liveHTML { UIScript.remeasureHTML?() }
+            if let point = self.hovered { self.hover(at: point, resting: true) }
             return Self.compare(self.state()[field] ?? "<unknown field>", op, wanted)
         }
         if ok {
@@ -1572,7 +1639,7 @@ private final class Runner {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(40))
+            try? await Task.sleep(for: .milliseconds(10))
         }
         return condition()
     }
@@ -2852,4 +2919,13 @@ private struct AgentSendResult: Decodable {
 final class ScriptWindow: NSWindow {
     override var isKeyWindow: Bool { true }
     override var canBecomeKey: Bool { true }
+    /// Where `hover` put the pointer, in the window. SwiftUI reads the
+    /// pointer's place from the window again after a layout, to tell the
+    /// views made under it: the real pointer, elsewhere, would take the
+    /// hover away.
+    var pointer: NSPoint?
+    override var mouseLocationOutsideOfEventStream: NSPoint { pointer ?? super.mouseLocationOutsideOfEventStream }
+    /// SwiftUI asks whether the window is on the space shown before it
+    /// follows the pointer, and no window is while the screen is locked.
+    override var isOnActiveSpace: Bool { true }
 }
