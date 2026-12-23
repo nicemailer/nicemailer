@@ -443,7 +443,11 @@ pub(crate) fn attribute(tag: &str, name: &str) -> Option<String> {
         while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
             i += 1;
         }
-        if i >= bytes.len() {
+        // A `>` here ends the tag, as in a browser. `tag_end` can leave one
+        // inside: it counts a stray quote (`<p "a>b">`) that is not around a
+        // value. It must stop the scan: no name starts with it, so `i` would
+        // never advance, and one broken mail would block the synchronization.
+        if i >= bytes.len() || bytes[i] == b'>' {
             break;
         }
         let name_start = i;
@@ -542,6 +546,37 @@ mod tests {
             find(Some(html), None),
             vec![link("https://x.org/f?id=1&k=2", Some("ici")), link("https://t.example/c?u=9", Some("Voir mon compte"))]
         );
+    }
+
+    #[test]
+    fn a_stray_gt_in_a_tag_ends_its_attributes() {
+        // `tag_end` counts a quote anywhere in the tag, `attribute` only
+        // around a value: a stray quote leaves a `>` inside the tag. It
+        // used to be read again forever.
+        assert_eq!(attribute(r#"p "a>b" style="x""#, "style"), None);
+        assert_eq!(attribute(r#"p style="x" "a>b""#, "style").as_deref(), Some("x"));
+        assert_eq!(attribute("p a=>b style=x", "style"), None);
+        assert_eq!(attribute(">", "style"), None);
+        // A `>` inside a quoted value is part of the value.
+        assert_eq!(attribute(r#"p title="a>b" style="x""#, "style").as_deref(), Some("x"));
+        // The callers get through such a mail, and keep what follows.
+        assert_eq!(crate::html_text::html_to_text(r#"<p "a>b">Un</p><p>Deux</p>"#), "Un\n\nDeux");
+        let html = r#"<a "x>y">Un</a><a href="https://x.org/">Deux</a>"#;
+        assert_eq!(find(Some(html), None), vec![link("https://x.org/", Some("Deux"))]);
+    }
+
+    #[test]
+    fn attributes_of_any_broken_tag_are_read_to_the_end() {
+        // Every string of up to 6 of the characters `attribute` treats
+        // apart: a loop that stops advancing would hang this test.
+        let alphabet = ['a', ' ', '=', '>', '/', '"', '\''];
+        let mut tags = vec![String::new()];
+        for _ in 0..6 {
+            tags = tags.iter().flat_map(|t| alphabet.iter().map(move |c| format!("{t}{c}"))).collect();
+            for tag in &tags {
+                attribute(tag, "style");
+            }
+        }
     }
 
     #[test]

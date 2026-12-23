@@ -14,6 +14,10 @@ How to write it:
 
 ## Unreleased
 
+### Fixed
+
+- **Synchronization:** A mail with broken HTML no longer blocks the synchronization of its account while using a whole processor core; the older mails waiting behind it are downloaded again.
+
 ## 0.4.6 — 2026-12-21
 
 Adding an IMAP account now shows how much space the mailbox will take on your Mac, and Synchronization status reports the disk space used by each folder. Text zoom is remembered across restarts, manual account setup prefills your email address as the user name, and saving or opening an attachment reuses an identical file already in your downloads folder.
