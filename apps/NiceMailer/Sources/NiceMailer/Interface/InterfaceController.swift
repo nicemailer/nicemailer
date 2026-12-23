@@ -1453,7 +1453,7 @@ final class InterfaceController {
     /// marked mails (or the one under the cursor) go there, if the core
     /// allows it from their folder (`move_targets`, `dossiers.md`).
     func moveTo(_ role: String) {
-        guard titleMoveTargets.contains(role) else {
+        guard cursorMoveTargets.contains(role) else {
             model.flash = L("Cannot move to %@ from this folder", model.folderNames.name(role))
             return
         }
@@ -1461,10 +1461,17 @@ final class InterfaceController {
     }
 
     /// The folders the mail under the cursor may go to, from its own
-    /// folder (`move_targets`): those `m` takes, and those the buttons of
-    /// the reader's title line show (`ReaderTitleAction.moveRole`).
-    var titleMoveTargets: [String] {
-        let folderId = model.selectedThread?.folderId ?? model.selectedFolderId
+    /// folder (`move_targets`): those `m` takes.
+    var cursorMoveTargets: [String] { moveTargets(of: model.selectedThread) }
+
+    /// The same for the mail in the reader: the buttons of its title line
+    /// (`ReaderTitleAction.moveRole`). Apart from the cursor's, so that a
+    /// move of the cursor does not lay the title out before the mail is
+    /// there (`AppModel.readerThread`).
+    var readerMoveTargets: [String] { moveTargets(of: model.thread(model.openThread?.id)) }
+
+    private func moveTargets(of thread: ThreadSummary?) -> [String] {
+        let folderId = thread?.folderId ?? model.selectedFolderId
         return model.folders.first { $0.id == folderId }?.moveTargets ?? []
     }
 

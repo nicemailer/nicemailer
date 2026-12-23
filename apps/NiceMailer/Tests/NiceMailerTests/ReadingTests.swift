@@ -95,6 +95,26 @@ struct ReadingTests {
         #expect(model.readerThread == nil && !model.readerLate)
     }
 
+    /// What the reader draws does not change with the cursor, only with the
+    /// mail it shows: a key would otherwise lay it out twice.
+    ///
+    /// Swift note: `withObservationTracking` calls `onChange` when one of
+    /// the properties read in its first block changes, as SwiftUI does to
+    /// know which views to draw again.
+    @Test func aMoveOfTheCursorDoesNotTouchTheReader() async {
+        final class Flag: @unchecked Sendable { var raised = false }
+        let touched = Flag()
+        box.hold(2)
+        withObservationTracking {
+            _ = (model.readerThread, model.readerFolderLabel, controller.readerMoveTargets, controller.readerState)
+            _ = (model.bodyFormat, model.unsubscribeOffer, model.trackingPixels, model.imagesOffered, model.senderBook)
+        } onChange: { touched.raised = true }
+        model.selectedThreadId = 2
+        #expect(!touched.raised)
+        box.release()
+        #expect(await eventually { touched.raised && model.readerThread?.id == 2 })
+    }
+
     /// The core could not read the selected mail (it was away): the next
     /// change it announces, whatever it is about, reads it again. The
     /// reader stayed without it until the cursor moved.

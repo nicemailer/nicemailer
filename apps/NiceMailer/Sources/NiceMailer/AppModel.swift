@@ -645,10 +645,10 @@ final class AppModel {
         return Self.folderLabels(folders, withAccount: e == .all, names: folderNames)
     }
 
-    /// Folder of the selected thread, in "Everything" only (the reader
-    /// shows it next to the subject).
-    var selectedThreadFolderLabel: String? {
-        guard let e = everything, let t = selectedThread else { return nil }
+    /// Folder of the conversation in the reader, in "Everything" only (shown
+    /// next to the subject).
+    var readerFolderLabel: String? {
+        guard let e = everything, let t = thread(openThread?.id) else { return nil }
         return folders.first { $0.id == t.folderId }.map { Self.folderLabel($0, withAccount: e == .all, names: folderNames).text }
     }
 
@@ -831,11 +831,13 @@ final class AppModel {
     /// to repeat a key: with `j` held, the reader stayed empty until the key
     /// was released. Past `readerPatience`, a mail that is not the selected
     /// one would mislead: nil, and the reader says it is loading.
-    var readerThread: ThreadView? {
-        guard let id = selectedThreadId, let open = openThread else { return nil }
-        return open.id == id || (!readerLate && threadFailure?.id != id) ? open : nil
-    }
+    ///
+    /// The views of the reader read this, never `selectedThreadId`: a move
+    /// of the cursor then costs them nothing until the mail is there.
+    var readerThread: ThreadView? { readerShowsOpen ? openThread : nil }
 
+    /// Whether `openThread` may be shown (`awaitReader`).
+    private var readerShowsOpen = false
     /// The selected conversation has been awaited for `readerPatience`.
     private(set) var readerLate = false
     /// How long the reader may show the mail before (seconds). A variable so
@@ -843,21 +845,28 @@ final class AppModel {
     @ObservationIgnored var readerPatience: TimeInterval = 0.3
     @ObservationIgnored private var readerWait: Task<Void, Never>?
 
-    /// Starts the wait of the reader, or ends it when it shows what is
+    /// Called when the selection, the open thread or its failure changes:
+    /// starts the wait of the reader, or ends it when it has what is
     /// selected. A move made while waiting does not start it again: the
     /// reader is late since the first.
     private func awaitReader() {
-        guard let id = selectedThreadId, openThread?.id != id, threadFailure?.id != id else {
-            readerWait?.cancel()
-            readerWait = nil
-            if readerLate { readerLate = false }
+        if let id = selectedThreadId, openThread?.id != id, threadFailure?.id != id {
+            guard readerWait == nil else { return }
+            readerWait = Task {
+                try? await Task.sleep(for: .seconds(readerPatience))
+                guard !Task.isCancelled else { return }
+                readerLate = true
+                readerShowsOpen = false
+            }
             return
         }
-        guard readerWait == nil else { return }
-        readerWait = Task {
-            try? await Task.sleep(for: .seconds(readerPatience))
-            if !Task.isCancelled { readerLate = true }
-        }
+        readerWait?.cancel()
+        readerWait = nil
+        // Swift note: setting an `@Observable` property redraws the views
+        // that read it even when the value is the same, hence the tests.
+        let shows = selectedThreadId != nil && openThread?.id == selectedThreadId
+        if readerShowsOpen != shows { readerShowsOpen = shows }
+        if readerLate { readerLate = false }
     }
 
     /// The load of the open thread running (`loadOpenThread`), and the one

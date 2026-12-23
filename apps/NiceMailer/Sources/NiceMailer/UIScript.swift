@@ -1142,13 +1142,14 @@ private final class Runner {
     /// - `reader`: the share of the keys whose mail was read before the next
     ///   key, the wait for the last one, and, for mails shown as HTML, the
     ///   pages shown while the key was held;
-    /// and the work of the key in millions of processor cycles, with the
-    /// share done on the fast cores. Compare versions by the cycles: macOS
+    /// and the work of the key in millions of instructions and of processor
+    /// cycles, with the share done on the fast cores. Compare versions by
+    /// the instructions, which do not depend on the core: macOS
     /// runs an app in the background, as this one is, on the slow cores as
     /// soon as it has little to do, and the same work then takes twice as
     /// long.
     func bench(_ name: String, times: Int) async {
-        var keys: [Double] = [], after: [Double] = [], cycles: [Double] = [], fast = 0.0, followed = 0
+        var keys: [Double] = [], after: [Double] = [], cycles: [Double] = [], work: [Double] = [], fast = 0.0, followed = 0
         // Swift note: the observer's block is called by the main run loop,
         // so on the main thread; the class holds what it changes.
         final class Turns { var began = CACurrentMediaTime(); var longest = 0.0 }
@@ -1165,13 +1166,14 @@ private final class Runner {
             CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
             UIScript.measuring = false
         }
-        /// The cycles the process has used: all, and those on the fast cores.
-        func used() -> (all: Double, fast: Double) {
+        /// What the process has used, in millions: cycles, those on the fast
+        /// cores, instructions.
+        func used() -> (all: Double, fast: Double, instructions: Double) {
             var usage = rusage_info_v6()
             _ = withUnsafeMutablePointer(to: &usage) {
                 $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V6, $0) }
             }
-            return (Double(usage.ri_cycles) / 1e6, Double(usage.ri_pcycles) / 1e6)
+            return (Double(usage.ri_cycles) / 1e6, Double(usage.ri_pcycles) / 1e6, Double(usage.ri_instructions) / 1e6)
         }
         let pagesBefore = UIScript.webPages
         for _ in 0..<times {
@@ -1185,6 +1187,7 @@ private final class Runner {
             let now = used()
             keys.append((end - start) * 1000)
             cycles.append(now.all - before.all)
+            work.append(now.instructions - before.instructions)
             fast += now.fast - before.fast
             // The turn of the key itself does not count as what follows.
             turns.began = end
@@ -1205,8 +1208,8 @@ private final class Runner {
             let within = 100 * sorted.filter { $0 <= 8.33 }.count / max(1, sorted.count)
             return "\(what) p50=\(at(0.5)) p95=\(at(0.95)) max=\(at(1)) within8.3=\(within)%"
         }
-        let work = String(format: "Mcycles=%.1f fast=%.0f%%", cycles.sorted()[cycles.count / 2], 100 * fast / max(1, cycles.reduce(0, +)))
-        log.append("bench \(name) \(work) rows=\(model.threads.count) reader=\(model.readerVisible) n=\(times) | \(line("key", keys)) | \(line("after", after)) | reader followed=\(100 * followed / max(1, times))% settled=\(settled) htmlpages=\(pages)")
+        let used = String(format: "Minstr=%.1f Mcycles=%.1f fast=%.0f%%", work.sorted()[work.count / 2], cycles.sorted()[cycles.count / 2], 100 * fast / max(1, cycles.reduce(0, +)))
+        log.append("bench \(name) \(used) rows=\(model.threads.count) reader=\(model.readerVisible) n=\(times) | \(line("key", keys)) | \(line("after", after)) | reader followed=\(100 * followed / max(1, times))% settled=\(settled) htmlpages=\(pages)")
     }
 
     // MARK: Events
@@ -2200,7 +2203,7 @@ private final class Runner {
             "list_reloads": "\(m.wholeReloadCount)",
             "startup_ms": m.startupTimings.map { "\(StartupTimings.milliseconds($0.firstList))" } ?? "",
             "sticky": m.stickyThreadId.map(String.init) ?? "",
-            "reader_folder": m.selectedThreadFolderLabel ?? "",
+            "reader_folder": m.readerFolderLabel ?? "",
             "list_rows": "\(c.listVisibleRows)",
             "reader_offset": "\(Int(c.readerScroll?.contentView.bounds.origin.y ?? 0))",
             "list_filter": m.listFilter.map { "\($0)" } ?? "",

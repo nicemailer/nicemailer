@@ -2632,7 +2632,7 @@ struct ReaderColumn: View {
     private func titleContext(_ state: ThreadDisplay.State, thread: ThreadView?) -> ReaderTitleAction.Context {
         let offer = model.unsubscribeOffer
         return ReaderTitleAction.Context(
-            folderLabel: model.selectedThreadFolderLabel,
+            folderLabel: model.readerFolderLabel,
             // `T` acts on the reader's conversation, not on the Files
             // screen's preview.
             showAll: thread != nil && state.showAll,
@@ -2644,7 +2644,7 @@ struct ReaderColumn: View {
             hasHtml: model.latestReceived?.bodyHtml != nil,
             imagesOffered: model.imagesOffered,
             quarantine: model.currentRole == "quarantine",
-            moveTargets: controller.screen == .files ? [] : controller.titleMoveTargets)
+            moveTargets: controller.screen == .files ? [] : controller.readerMoveTargets)
     }
 
     /// The controls of the title line, in the order the theme lists them
@@ -2687,7 +2687,7 @@ struct ReaderColumn: View {
             case .folderName:
                 // In "Everything", the folder of the mail (and its account
                 // in "all"): the list mixes every folder.
-                if let label = model.selectedThreadFolderLabel {
+                if let label = model.readerFolderLabel {
                     Text(label).foregroundStyle(Palette.muted).lineLimit(1)
                         .uiTarget("reader-folder")
                 }
