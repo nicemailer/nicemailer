@@ -14,15 +14,19 @@ How to write it:
 
 ## Unreleased
 
+## 0.4.7 — 2026-12-23
+
+Moving through your mail is much faster, and new keys go straight to the first or the last row of a list, or select up to it. A mail with broken HTML no longer blocks the synchronization of its account: the mails that were waiting behind it arrive by themselves after the update.
+
 ### Added
 
-- **Mail list, Files, contacts, history:** `ctrl-shift-u` or ⌘↑ goes to the first row of the list, `ctrl-shift-d` or ⌘↓ to the last one, even in a list not loaded to its end.
+- **Mail list, Files, contacts, history, tags, groups:** `ctrl-shift-u` or ⌘↑ goes to the first row of the list, `ctrl-shift-d` or ⌘↓ to the last one, even in a list not loaded to its end.
 - **Mail list, Files:** ⇧⌘↑ selects from the cursor to the first row, ⇧⌘↓ to the last one; one after the other, they select the whole list.
 
 ### Changed
 
 - **Mail list:** Moving through the list is much faster, above all half a page at a time (`ctrl-d` / `ctrl-u`), however many conversations are loaded.
-- **Files, contacts, history:** The cursor moves faster in these lists too.
+- **Files, contacts, history, tags, groups:** The cursor moves faster in these lists too.
 
 ### Fixed
 
