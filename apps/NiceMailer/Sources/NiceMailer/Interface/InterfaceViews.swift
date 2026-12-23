@@ -1996,15 +1996,17 @@ private struct ThreadRows: View {
     var body: some View {
         let stacked = controller.listLayout == .stacked
         let rowHeight = ListLayout.rowHeight(controller.listLayout)
+        let threads = model.threads
         // The column widths depend on the list width only, never on a row's
         // content: every row gets the same layout and the columns line up.
         GeometryReader { geo in
-            let style = ThreadListStyle.current(stacked: stacked, width: geo.size.width, pixels: displayScale)
-            ThreadTable(
-                threads: model.threads, cursor: model.threadIndex(model.selectedThreadId), style: style, row: rows(),
+            let style = RowStyle.current(stacked: stacked, width: geo.size.width, pixels: displayScale)
+            RowTable(
+                count: threads.count, cursor: model.threadIndex(model.selectedThreadId), style: style,
+                id: { threads[$0].id }, row: rows(),
                 // Click, ⌘-click, ⇧-click (`clickThread`).
-                click: { controller.clickThread($0, $1) },
-                lastRowShown: { last in Task { await model.loadMoreIfNeeded(after: last) } })
+                click: { controller.clickThread(threads[$0].id, $1) },
+                shownUpTo: { if $0 == threads.count - 1 { let last = threads[$0]; Task { await model.loadMoreIfNeeded(after: last) } } })
                 // How many rows fit, for ctrl-d / ctrl-u (half a page). Read
                 // again when the window or the text size changes.
                 .onChange(of: geo.size.height, initial: true) { _, h in
@@ -4670,7 +4672,8 @@ struct PickerPopup: View {
 // MARK: - Screens
 
 /// Generic full-window list with a title line.
-private struct ScreenList<Row: View>: View {
+private struct ScreenList: View {
+    @Environment(\.displayScale) private var displayScale
     let title: String
     let hint: String
     let count: Int
@@ -4683,7 +4686,8 @@ private struct ScreenList<Row: View>: View {
     /// Called with the height of the list: `ctrl-d` moves by half of what
     /// fits in it.
     var onHeight: (CGFloat) -> Void = { _ in }
-    @ViewBuilder let row: (Int) -> Row
+    /// The columns of the row at a place.
+    let row: (Int) -> [ColumnsRow.Cell]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -4695,27 +4699,16 @@ private struct ScreenList<Row: View>: View {
             .padding(.horizontal, 10)
             .frame(height: scaled(26))
             Palette.separator.frame(height: 1)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(0..<count, id: \.self) { i in
-                            row(i)
-                                .padding(.horizontal, 10)
-                                .frame(height: Look.rowHeight)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .rowFill(i == index ? Palette.cursor : nil, index: i)
-                                .contentShape(Rectangle())
-                                .onTapGesture { onClick(i) }
-                                .uiTarget("screen-\(i)")
-                                .id(i)
-                                .onAppear { onRowAppear(i) }
-                        }
-                    }
-                }
-                .scrollIndicators(Look.scrollIndicators)
-                .onChange(of: index) { _, i in proxy.scrollTo(i) }
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: onHeight)
+            GeometryReader { geo in
+                RowTable(
+                    count: count, cursor: index, style: .current(stacked: false, width: geo.size.width, pixels: displayScale),
+                    id: { $0 }, row: { ColumnsRow(index: $0, cursor: $0 == index, cells: row($0)) },
+                    click: { place, _ in onClick(place) },
+                    // Not at once: the table says it while SwiftUI updates
+                    // the views, when no state may change.
+                    shownUpTo: { place in Task { onRowAppear(place) } })
             }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: onHeight)
         }
     }
 }
@@ -4736,32 +4729,20 @@ private struct ContactsScreen: View {
             onHeight: { controller.screenHeightChanged($0) }
         ) { i in
             let c = controller.contacts[i]
-            // The row of the cursor on a fill of the accent (regular): its
-            // texts white (`Look.ink`).
-            let on = i == controller.screenIndex
-            HStack(spacing: 8) {
-                Text(c.addr).foregroundStyle(Look.ink(Palette.text, selected: on)).frame(width: scaled(300), alignment: .leading)
-                Text(c.name ?? "").foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                    .frame(width: scaled(200), alignment: .leading)
-                // The address's decision, or the domain's (marked "@"),
-                // which applies when the address has none.
-                if let own = c.screeningTarget {
-                    Text(controller.model.folderNames.name(own)).foregroundStyle(Look.ink(Palette.text, selected: on))
-                        .frame(width: scaled(110), alignment: .leading)
-                } else {
-                    Text(c.domainTarget.map { "@" + controller.model.folderNames.name($0) } ?? "")
-                        .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                        .frame(width: scaled(110), alignment: .leading)
-                }
+            // The address's decision, or the domain's (marked "@"), which
+            // applies when the address has none.
+            let names = controller.model.folderNames
+            let decision = c.screeningTarget.map { ColumnsRow.Cell(text: names.name($0), width: scaled(110)) }
+                ?? ColumnsRow.Cell(text: c.domainTarget.map { "@" + names.name($0) } ?? "", ink: .muted, faint: true, width: scaled(110))
+            return [
+                .init(text: c.addr, width: scaled(300)),
+                .init(text: c.name ?? "", ink: .muted, faint: true, width: scaled(200)),
+                decision,
                 // Human or robot; a choice of the user is marked "*".
-                Text(c.originLabel).foregroundStyle(c.forced ? Look.ink(Palette.text, selected: on)
-                                                             : Look.ink(Palette.muted, selected: on, faint: true))
-                    .frame(width: scaled(80), alignment: .leading)
-                Text("\(c.messageCount)").foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                    .frame(width: scaled(60), alignment: .trailing)
-                Text(c.groups.map { "@" + $0 }.joined(separator: " ")).foregroundStyle(Look.ink(Palette.accentText, selected: on))
-            }
-            .lineLimit(1)
+                .init(text: c.originLabel, ink: c.forced ? .text : .muted, faint: !c.forced, width: scaled(80)),
+                .init(text: "\(c.messageCount)", ink: .muted, faint: true, width: scaled(60), trailing: true),
+                .init(text: c.groups.map { "@" + $0 }.joined(separator: " "), ink: .accent),
+            ]
         }
     }
 }
@@ -4784,46 +4765,26 @@ private struct HistoryScreen: View {
             onRowAppear: { controller.screenRowAppeared($0) },
             onHeight: { controller.screenHeightChanged($0) }
         ) { i in
-            HistoryRow(row: rows[i], names: controller.model.folderNames, selected: i == controller.screenIndex)
+            historyCells(rows[i], names: controller.model.folderNames)
         }
     }
 }
 
 /// When, who, about what, the verb and what qualifies it. The subject takes
 /// the room left: it is what tells two rows apart.
-private struct HistoryRow: View {
-    let row: HistoryDisplay.Row
-    /// The names of the folders a move went to (`FolderNames`).
-    let names: FolderNames
-    /// The row of the cursor: on a fill of the accent (regular), its texts
-    /// white (`Look.ink`).
-    var selected = false
-
-    var body: some View {
-        let g = row.group
-        let action = HistoryDisplay.action(g, names: names)
-        let text = Look.ink(Palette.text, selected: selected)
-        let muted = Look.ink(Palette.muted, selected: selected, faint: true)
-        HStack(spacing: 8) {
-            Text(Format.historyDate(g.date)).foregroundStyle(muted).frame(width: scaled(112), alignment: .leading)
-            Text(HistoryDisplay.who(g)).foregroundStyle(Look.ink(Palette.accentText, selected: selected))
-                .frame(width: scaled(84), alignment: .leading)
-            HStack(spacing: scaled(5)) {
-                if g.count > 1 {
-                    Text(verbatim: row.isUnfolded ? "▾" : "▸").foregroundStyle(muted)
-                }
-                Text(HistoryDisplay.title(g)).foregroundStyle(text).truncationMode(.tail)
-                if g.count > 1 {
-                    Text(verbatim: "+\(g.count - 1)").foregroundStyle(muted).fixedSize()
-                }
-            }
-            .padding(.leading, row.isDetail ? scaled(16) : 0)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Text(action.verb).foregroundStyle(text).frame(width: scaled(104), alignment: .leading)
-            Text(action.detail).foregroundStyle(muted).frame(width: scaled(190), alignment: .leading)
-        }
-        .lineLimit(1)
-    }
+/// `names`: those of the folders a move went to (`FolderNames`).
+@MainActor
+private func historyCells(_ row: HistoryDisplay.Row, names: FolderNames) -> [ColumnsRow.Cell] {
+    let g = row.group
+    let action = HistoryDisplay.action(g, names: names)
+    return [
+        .init(text: Format.historyDate(g.date), ink: .muted, faint: true, width: scaled(112)),
+        .init(text: HistoryDisplay.who(g), ink: .accent, width: scaled(84)),
+        .init(text: HistoryDisplay.title(g), mark: g.count > 1 ? (row.isUnfolded ? "▾" : "▸") : nil,
+              suffix: g.count > 1 ? "+\(g.count - 1)" : nil, indent: row.isDetail ? scaled(16) : 0),
+        .init(text: action.verb, width: scaled(104)),
+        .init(text: action.detail, ink: .muted, faint: true, width: scaled(190)),
+    ]
 }
 
 /// Tags or groups: a name and a count per row.
@@ -4840,12 +4801,7 @@ private struct NamesScreen: View {
             onClick: { controller.clickScreenRow($0) },
             onHeight: { controller.screenHeightChanged($0) }
         ) { i in
-            // The row of the cursor on a fill of the accent: white.
-            let on = i == controller.screenIndex
-            HStack(spacing: 8) {
-                Text(rows[i].0).foregroundStyle(Look.ink(Palette.text, selected: on)).frame(width: scaled(260), alignment: .leading)
-                Text(rows[i].1).foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-            }
+            [.init(text: rows[i].0, width: scaled(260)), .init(text: rows[i].1, ink: .muted, faint: true)]
         }
     }
 }

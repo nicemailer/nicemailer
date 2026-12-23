@@ -465,9 +465,9 @@ struct FilesScreenTests {
         await openFiles()
         let notes = controller.files.first { $0.filename == "notes.txt" }
         #expect(notes?.isSent == true)
-        #expect(notes.map { String($0.fromTo.characters) } == "\(SenderColumn.mark) Helen Martin")
+        #expect(notes.map { $0.displaySender.arrow } == true && notes?.displaySender.name == "Helen Martin")
         let devis = controller.files.first { $0.filename == "devis.pdf" }
-        #expect(devis.map { String($0.fromTo.characters) } == "Sender 4")
+        #expect(devis.map { $0.displaySender.arrow } == false && devis?.displaySender.name == "Sender 4")
         // The selector has the pair on Files.
         press("f")
         let labels = controller.pickerEntries(.attributes).map(\.label)

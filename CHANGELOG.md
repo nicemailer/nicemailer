@@ -17,6 +17,7 @@ How to write it:
 ### Changed
 
 - **Mail list:** Moving through the list is much faster, above all half a page at a time (`ctrl-d` / `ctrl-u`), however many conversations are loaded.
+- **Files, contacts, history:** The cursor moves faster in these lists too.
 
 ## 0.4.6 — 2026-12-21
 

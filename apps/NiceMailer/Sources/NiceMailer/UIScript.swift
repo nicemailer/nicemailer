@@ -136,9 +136,9 @@ enum UIScript {
     /// folder in "Everything" (`RowLayout.showsAccount`), at the width the
     /// list was last given.
     static var rowFolderWithAccount = false
-    /// The mail list last drawn in the window, for `rows_shown` and the
+    /// The list last drawn in the window (mails, files, contacts…), for `rows_shown` and the
     /// check of each `snap` (`Runner.listProblem`).
-    static weak var threadTable: ThreadTableView?
+    static weak var rowTable: RowTableView?
     /// During `bench`: the list does not note where its rows are, work that
     /// only the scripts need and that would count in the time of a key.
     static var measuring = false
@@ -1338,10 +1338,10 @@ private final class Runner {
         // text field starts editing, a button waits to be released, a
         // table selects its row, each in a loop; from the view hit or any
         // view around it.
-        // The mail list is a table that follows no loop (`ThreadTableView`).
+        // The mail list is a table that follows no loop (`RowTableView`).
         let around = Array(sequence(first: target, next: { $0.superview }))
         let tracks = around.contains { $0 is NSTextView || $0 is NSControl || $0 is NSTableView }
-            && !around.contains { $0 is ThreadTableView }
+            && !around.contains { $0 is RowTableView }
         if tracks {
             // A text view follows a click in a tracking loop that waits for
             // the mouse up: queue it first, then send the mouse down.
@@ -1624,13 +1624,21 @@ private final class Runner {
     /// still answers the keys and the clicks: a scenario that only reads the
     /// state passes with an empty window.
     func listProblem() -> String? {
-        guard let table = UIScript.threadTable, table.window != nil, table.window === window, !table.isHiddenOrHasHiddenAncestor else { return nil }
-        let threads = controller.model.threads
+        guard let table = UIScript.rowTable, table.window != nil, table.window === window, !table.isHiddenOrHasHiddenAncestor else { return nil }
         let visible = table.rows(in: table.visibleRect)
-        guard table.visibleRect.height > 0, visible.upperBound <= threads.count else { return nil }
-        let expected = threads[visible.lowerBound..<visible.upperBound].map(\.id)
-        let shown = table.shownThreads
+        guard table.visibleRect.height > 0, visible.length > 0 else { return nil }
+        let expected = (visible.lowerBound..<visible.upperBound).compactMap(rowName)
+        let shown = table.shownRows
         return shown == expected ? nil : "the list shows \(shown.count) of the \(expected.count) rows in view"
+    }
+
+    /// The name of the row the model has at a place of the screen's list.
+    private func rowName(_ index: Int) -> String? {
+        switch controller.screen {
+        case .mail: model.threads.indices.contains(index) ? "thread-\(model.threads[index].id)" : nil
+        case .files: controller.files.indices.contains(index) ? "files-\(controller.files[index].attachmentId)" : nil
+        default: "screen-\(index)"
+        }
     }
 
     func snap(_ name: String) {
@@ -1834,7 +1842,7 @@ private final class Runner {
             "flash": m.flash ?? "",
             "error": m.lastError ?? "",
             "thread_count": "\(m.threads.count)",
-            "rows_shown": "\(UIScript.threadTable?.shownThreads.count ?? 0)",
+            "rows_shown": "\(UIScript.rowTable?.shownRows.count ?? 0)",
             "selected": index.map(String.init) ?? "-1",
             "selected_subject": sel?.subject ?? "",
             // The selected row shows a draft mark (`DraftMarks.listMark`),

@@ -4,7 +4,7 @@ import SwiftUI
 
 // What a row of the mail list shows, and where: the texts, symbols and
 // fills of one conversation, placed by plain functions (`ui.md`, "Liste").
-// `ThreadTable` draws them.
+// `RowTable` draws them.
 //
 // Why not SwiftUI views: the list is what the keys move through, and each
 // key has 8 ms to reach the screen at 120 Hz. Built of SwiftUI views, a row
@@ -14,8 +14,9 @@ import SwiftUI
 
 /// Everything one row depends on. Two equal values draw the same pixels, so
 /// a row is drawn again only when its value changes.
-struct ThreadRowModel: Equatable {
+struct ThreadRowModel: ListRow {
     let thread: ThreadSummary
+    var target: String { "thread-\(thread.id)" }
     /// Its place in the list, for the alternate rows (`layout.zebra`).
     var index = 0
     /// Under the cursor.
@@ -41,7 +42,7 @@ struct ThreadRowModel: Equatable {
 /// measures fonts and sample dates, so the last ones are kept (`current`)
 /// and a move of the cursor finds the same object again.
 @MainActor
-final class ThreadListStyle {
+final class RowStyle {
     let stacked: Bool
     /// The widths of the columns, for the width of the list.
     let layout: RowLayout
@@ -69,15 +70,15 @@ final class ThreadListStyle {
         let width, scale, pixels: CGFloat
         let locale: String
     }
-    private static var kept: [(key: Key, style: ThreadListStyle)] = []
+    private static var kept: [(key: Key, style: RowStyle)] = []
 
     /// The style of a list `width` points wide, in the theme and at the
     /// text size in effect.
-    static func current(stacked: Bool, width: CGFloat, pixels: CGFloat) -> ThreadListStyle {
+    static func current(stacked: Bool, width: CGFloat, pixels: CGFloat) -> RowStyle {
         let key = Key(theme: Look.theme, stacked: stacked, width: width, scale: TextSize.shared.scale, pixels: pixels,
                       locale: Format.dates.geekDayMonth.locale.identifier)
         if let found = kept.first(where: { $0.key == key }) { return found.style }
-        let style = ThreadListStyle(key)
+        let style = RowStyle(key)
         // Two: the main window's, and that of the preview of the Settings.
         kept = [(key, style)] + kept.prefix(1)
         return style
@@ -119,7 +120,7 @@ final class ThreadListStyle {
     /// The colors of the theme as they are in the appearance being drawn
     /// (light or dark), looked up once: the theme's own choose at each use.
     private var colors: [ColorKey: NSColor] = [:]
-    enum ColorKey: Hashable { case ink(ThreadRowItem.Ink), selection, fainterSelection, cursor, marked, zebra }
+    enum ColorKey: Hashable { case ink(RowItem.Ink), selection, fainterSelection, cursor, marked, zebra }
     private var colorsAppearance: NSAppearance.Name?
 
     func color(_ key: ColorKey) -> NSColor {
@@ -161,6 +162,7 @@ final class ThreadListStyle {
         let bold: Bool
         /// The room left, for a text that is cut; nil for a whole one.
         let room: CGFloat?
+        var cutsMiddle = false
     }
     private var lines: [LineKey: Line] = [:]
 
@@ -172,16 +174,27 @@ final class ThreadListStyle {
         return keep(made, key)
     }
 
-    /// `text` in at most `room` points, cut with "…" when it is longer.
-    func line(_ text: String, bold isBold: Bool = false, room: CGFloat) -> Line {
+    /// `text` in at most `room` points, cut with "…" when it is longer: at
+    /// its end, or in its middle (a file name keeps its extension).
+    func line(_ text: String, bold isBold: Bool = false, room: CGFloat, cutsMiddle: Bool = false) -> Line {
         let whole = line(text, bold: isBold)
         guard whole.width > room else { return whole }
-        let key = LineKey(text: text, bold: isBold, room: room)
+        let key = LineKey(text: text, bold: isBold, room: room, cutsMiddle: cutsMiddle)
         if let found = lines[key] { return found }
-        guard room > 0, let cut = CTLineCreateTruncatedLine(whole.line, Double(room), .end, line("…", bold: isBold).line) else {
-            return Line(line: line("").line, width: 0)
+        func cut(to width: CGFloat) -> CTLine? {
+            CTLineCreateTruncatedLine(whole.line, Double(width), cutsMiddle ? .middle : .end, line("…", bold: isBold).line)
         }
-        return keep(cut, key)
+        guard room > 0, var made = cut(to: room) else { return Line(line: line("").line, width: 0) }
+        // CoreText does not count a space it cuts after, and the "…" then
+        // goes past the room by one character: aim shorter, by half a space
+        // at a time, until the cut falls before that space.
+        let step = max(1, line(" ", bold: isBold).width / 2)
+        var aim = room
+        while CTLineGetTypographicBounds(made, nil, nil, nil) > room, aim > room - 4 * step, let shorter = cut(to: aim - step) {
+            aim -= step
+            made = shorter
+        }
+        return keep(made, key)
     }
 
     private func attributed(_ text: String, _ isBold: Bool) -> NSAttributedString {
@@ -205,12 +218,14 @@ final class ThreadListStyle {
 }
 
 /// One thing drawn in a row.
-struct ThreadRowItem {
+struct RowItem {
     enum Kind {
-        case text(ThreadListStyle.Line)
+        case text(RowStyle.Line)
         /// An SF Symbol, at `size` points.
         case symbol(String, size: CGFloat, weight: NSFont.Weight)
         case fill(radius: CGFloat)
+        /// Nothing drawn: a place to click, or that the UI scripts look for.
+        case area
     }
     /// The colors of the theme, named; `account` is the row's own.
     enum Ink { case text, muted, unread, accent, error, flag, markedBar, account }
@@ -227,12 +242,15 @@ struct ThreadRowItem {
     var tooltip: String? = nil
     /// The name the UI scripts know it by (`UIScript.frames`).
     var target: String? = nil
+    /// What a click on it does, instead of a click on the row
+    /// (`RowTable.act`).
+    var action: String? = nil
 }
 
 @MainActor
 extension ThreadRowModel {
     /// What the row shows, in a row `width` points wide.
-    func items(_ style: ThreadListStyle, width: CGFloat) -> [ThreadRowItem] {
+    func items(_ style: RowStyle, width: CGFloat) -> [RowItem] {
         var b = ThreadRowBuilder(row: self, style: style, width: width)
         if style.stacked { b.stacked() } else { b.columns() }
         return b.items
@@ -272,20 +290,20 @@ extension ThreadRowModel {
 @MainActor
 struct ThreadRowBuilder {
     let row: ThreadRowModel
-    let style: ThreadListStyle
+    let style: RowStyle
     let width: CGFloat
-    private(set) var items: [ThreadRowItem] = []
+    private(set) var items: [RowItem] = []
 
     private var thread: ThreadSummary { row.thread }
     private var gap: CGFloat { style.layout.char }
     private var unread: Bool { thread.unreadCount > 0 }
     /// The color of the sender and the subject: the account's when the
     /// theme colors the text (`layout.account_color_style`).
-    private var textInk: ThreadRowItem.Ink {
+    private var textInk: RowItem.Ink {
         style.accountColorStyle == .text && row.accountColor != nil ? .account : .text
     }
 
-    init(row: ThreadRowModel, style: ThreadListStyle, width: CGFloat) {
+    init(row: ThreadRowModel, style: RowStyle, width: CGFloat) {
         self.row = row
         self.style = style
         self.width = width
@@ -395,7 +413,7 @@ struct ThreadRowBuilder {
         // 1. Who, and when. The line is as tall as its tallest symbol.
         var height = style.lineHeight
         for (shown, name, weight) in [(thread.hasAttachments, "paperclip", NSFont.Weight.medium), (thread.isFlagged, "flag.fill", .semibold)] where shown {
-            height = max(height, ThreadSymbols.size(name, 11 * style.scale, weight).height)
+            height = max(height, RowSymbols.size(name, 11 * style.scale, weight).height)
         }
         var middle = top + height / 2
         let dot = style.line(RowLayout.unreadDot)
@@ -412,7 +430,7 @@ struct ThreadRowBuilder {
         }
         var x = under
         if row.showsKind, let name = SenderColumn.kindSymbol(thread) {
-            let size = ThreadSymbols.size(name, 10 * style.scale, .medium)
+            let size = RowSymbols.size(name, 10 * style.scale, .medium)
             symbol(name, 10, .medium, ink: kindInk, centeredIn: x, size.width, middle: middle)
             x += size.width + gap
         }
@@ -423,7 +441,7 @@ struct ThreadRowBuilder {
         // 2. What about.
         height = max(style.lineHeight, subjectHeight)
         if row.folder != nil, style.folderIcons {
-            height = max(height, ThreadSymbols.size(FolderIcon.symbol(forRole: row.folder?.role), 11 * style.scale, .medium).height)
+            height = max(height, RowSymbols.size(FolderIcon.symbol(forRole: row.folder?.role), 11 * style.scale, .medium).height)
         }
         middle = top + height / 2
         end = right
@@ -457,7 +475,7 @@ struct ThreadRowBuilder {
         // 3. How it begins.
         let snippet = style.line(ListLayout.snippetLine(thread.snippet), room: right - under)
         text(snippet, x: under, middle: top + style.lineHeight / 2, ink: .muted, faint: true)
-        items.append(ThreadRowItem(kind: .fill(radius: 0), ink: .account, rect: CGRect(x: under, y: top, width: right - under, height: 0),
+        items.append(RowItem(kind: .area, rect: CGRect(x: under, y: top, width: right - under, height: 0),
                                    target: "snippet-\(thread.id)"))
     }
 
@@ -467,20 +485,20 @@ struct ThreadRowBuilder {
     /// returns where they end.
     private mutating func bars(barInset: CGFloat, gapWhenMarked: CGFloat) -> CGFloat {
         if row.marked {
-            items.append(ThreadRowItem(kind: .fill(radius: 0), ink: .markedBar, keepsInk: true,
+            items.append(RowItem(kind: .fill(radius: 0), ink: .markedBar, keepsInk: true,
                                        rect: CGRect(x: 0, y: 0, width: 2, height: style.rowHeight)))
         }
         guard style.accountColorStyle == .bar, row.accountColor != nil else { return 2 }
         let x = 2 + (row.marked ? gapWhenMarked : 0)
         let inset = style.stacked ? barInset : barInset * style.scale
-        items.append(ThreadRowItem(kind: .fill(radius: style.rowRadius > 0 ? 1.5 : 0), ink: .account, keepsInk: true,
+        items.append(RowItem(kind: .fill(radius: style.rowRadius > 0 ? 1.5 : 0), ink: .account, keepsInk: true,
                                    rect: CGRect(x: x, y: inset, width: 3, height: style.rowHeight - 2 * inset)))
         return x + 3
     }
 
     /// The person in the accent colour: among the robots of Quarantine, the
     /// mail that most likely deserves the Inbox stands out.
-    private var kindInk: ThreadRowItem.Ink { thread.correspondentKind == "person" ? .accent : .muted }
+    private var kindInk: RowItem.Ink { thread.correspondentKind == "person" ? .accent : .muted }
 
     /// The person the conversation is with, not the user who answered last;
     /// "→", muted, says the user spoke last and the conversation waits on
@@ -502,8 +520,8 @@ struct ThreadRowBuilder {
     /// The height of the subject's line, with its symbols.
     private var subjectHeight: CGFloat {
         var height = style.lineHeight
-        if let mark = DraftMarks.listMark(thread) { height = max(height, ThreadSymbols.size(mark.icon, 11 * style.scale, .semibold).height) }
-        if thread.customSubject != nil { height = max(height, ThreadSymbols.size("pencil", 10 * style.scale, .semibold).height) }
+        if let mark = DraftMarks.listMark(thread) { height = max(height, RowSymbols.size(mark.icon, 11 * style.scale, .semibold).height) }
+        if thread.customSubject != nil { height = max(height, RowSymbols.size("pencil", 10 * style.scale, .semibold).height) }
         return height
     }
 
@@ -511,7 +529,7 @@ struct ThreadRowBuilder {
     /// the alias and the tags, between `x` and `end`.
     private mutating func subject(x start: CGFloat, end: CGFloat, middle: CGFloat, withAlias: Bool) {
         // What follows the subject, with its tooltip.
-        var labels: [(text: String, ink: ThreadRowItem.Ink, tooltip: String?)] = []
+        var labels: [(text: String, ink: RowItem.Ink, tooltip: String?)] = []
         // The alias the latest mail used ("via billing"), muted like the
         // other details of the row; the whole address in its tooltip.
         if withAlias, let alias = thread.alias { labels.append((AliasLabel.list(alias), .muted, alias)) }
@@ -525,13 +543,13 @@ struct ThreadRowBuilder {
         let room = max(0, end - start - gap * CGFloat(labels.count + 1))
         var x = start
         if let mark = DraftMarks.listMark(thread) {
-            let size = ThreadSymbols.size(mark.icon, 11 * style.scale, .semibold)
+            let size = RowSymbols.size(mark.icon, 11 * style.scale, .semibold)
             symbol(mark.icon, 11, .semibold, ink: .error, centeredIn: x, size.width, middle: middle, tooltip: mark.label,
                    target: "draft-mark-\(thread.id)")
             x += size.width + 2 * style.scale + small
         }
         if thread.customSubject != nil {
-            let size = ThreadSymbols.size("pencil", 10 * style.scale, .semibold)
+            let size = RowSymbols.size("pencil", 10 * style.scale, .semibold)
             symbol("pencil", 10, .semibold, ink: .muted, faint: true, centeredIn: x, size.width, middle: middle)
             x += size.width + small
         }
@@ -539,7 +557,7 @@ struct ThreadRowBuilder {
         text(line, x: x, middle: middle, ink: textInk,
              tooltip: thread.customSubject == nil ? nil : L("Subject of the mail: %@", thread.subject))
         x += line.width
-        items.append(ThreadRowItem(kind: .fill(radius: 0), rect: CGRect(x: start, y: middle - subjectHeight / 2, width: x - start, height: 0),
+        items.append(RowItem(kind: .area, rect: CGRect(x: start, y: middle - subjectHeight / 2, width: x - start, height: 0),
                                    target: "subject-\(thread.id)"))
         guard !labels.isEmpty else { return }
         // The labels share the room left, the shortest first: each may take
@@ -563,28 +581,28 @@ struct ThreadRowBuilder {
         text(style.line(name, room: column), x: x, middle: middle, ink: .muted, faint: true, target: "row-account-\(thread.id)")
     }
 
-    private mutating func text(_ line: ThreadListStyle.Line, x: CGFloat, middle: CGFloat, ink: ThreadRowItem.Ink, faint: Bool = false,
+    private mutating func text(_ line: RowStyle.Line, x: CGFloat, middle: CGFloat, ink: RowItem.Ink, faint: Bool = false,
                                keepsInk: Bool = false, tooltip: String? = nil, target: String? = nil) {
         guard line.width > 0 else { return }
-        items.append(ThreadRowItem(kind: .text(line), ink: ink, faint: faint, keepsInk: keepsInk,
+        items.append(RowItem(kind: .text(line), ink: ink, faint: faint, keepsInk: keepsInk,
                                    rect: CGRect(x: x, y: middle - style.lineHeight / 2, width: line.width, height: style.lineHeight),
                                    tooltip: tooltip, target: target))
     }
 
     /// A symbol of `size` points (for a 12 pt text) in the middle of a
     /// column.
-    private mutating func symbol(_ name: String, _ size: CGFloat, _ weight: NSFont.Weight, ink: ThreadRowItem.Ink, faint: Bool = false,
+    private mutating func symbol(_ name: String, _ size: CGFloat, _ weight: NSFont.Weight, ink: RowItem.Ink, faint: Bool = false,
                                  centeredIn x: CGFloat, _ column: CGFloat, middle: CGFloat, tooltip: String? = nil, target: String? = nil) {
-        let s = ThreadSymbols.size(name, size * style.scale, weight)
-        items.append(ThreadRowItem(kind: .symbol(name, size: size * style.scale, weight: weight), ink: ink, faint: faint,
+        let s = RowSymbols.size(name, size * style.scale, weight)
+        items.append(RowItem(kind: .symbol(name, size: size * style.scale, weight: weight), ink: ink, faint: faint,
                                    rect: CGRect(x: x + (column - s.width) / 2, y: middle - s.height / 2, width: s.width, height: s.height),
                                    tooltip: tooltip, target: target))
     }
 
     /// The same, ending at `end`; returns its width.
-    private mutating func symbol(_ name: String, _ size: CGFloat, _ weight: NSFont.Weight, ink: ThreadRowItem.Ink, faint: Bool = false,
+    private mutating func symbol(_ name: String, _ size: CGFloat, _ weight: NSFont.Weight, ink: RowItem.Ink, faint: Bool = false,
                                  endingAt end: CGFloat, middle: CGFloat, tooltip: String? = nil, target: String? = nil) -> CGFloat {
-        let width = ThreadSymbols.size(name, size * style.scale, weight).width
+        let width = RowSymbols.size(name, size * style.scale, weight).width
         symbol(name, size, weight, ink: ink, faint: faint, centeredIn: end - width, width, middle: middle, tooltip: tooltip, target: target)
         return width
     }
@@ -593,7 +611,7 @@ struct ThreadRowBuilder {
 /// The SF Symbols of the rows, made once for each size and color: making
 /// one takes longer than drawing the row.
 @MainActor
-enum ThreadSymbols {
+enum RowSymbols {
     private struct Key: Hashable {
         let name: String
         let size: CGFloat

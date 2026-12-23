@@ -3,7 +3,7 @@ import SwiftUI
 import Testing
 @testable import NiceMailer
 
-/// The native mail list (`ThreadTable`), in a window that is never shown.
+/// The native mail list (`RowTable`), in a window that is never shown.
 @MainActor
 struct ThreadTableTests {
     private static func thread(_ id: Int, _ fields: [String: Any] = [:]) throws -> ThreadSummary {
@@ -25,21 +25,23 @@ struct ThreadTableTests {
         }
 
         func show(_ threads: [ThreadSummary], cursor: Int?, marked: Set<Int> = []) {
-            host.rootView = AnyView(ThreadTable(
-                threads: threads, cursor: threads.firstIndex { $0.id == cursor }, style: .current(stacked: false, width: 600, pixels: 2),
+            host.rootView = AnyView(RowTable(
+                count: threads.count, cursor: threads.firstIndex { $0.id == cursor }, style: .current(stacked: false, width: 600, pixels: 2),
+                id: { threads[$0].id },
                 row: { ThreadRowModel(thread: threads[$0], index: $0, cursor: threads[$0].id == cursor, marked: marked.contains(threads[$0].id)) },
-                click: { self.clicks.append(($0, $1)) }, lastRowShown: { self.ends.append($0.id) }))
+                click: { self.clicks.append((threads[$0].id, $1)) },
+                shownUpTo: { if $0 == threads.count - 1 { self.ends.append(threads[$0].id) } }))
             host.layoutSubtreeIfNeeded()
         }
 
-        var table: ThreadTableView {
-            func find(_ view: NSView) -> ThreadTableView? { view as? ThreadTableView ?? view.subviews.lazy.compactMap(find).first }
+        var table: RowTableView {
+            func find(_ view: NSView) -> RowTableView? { view as? RowTableView ?? view.subviews.lazy.compactMap(find).first }
             return find(host)!
         }
 
-        func rows() -> [ThreadRowView] {
-            var rows: [ThreadRowView] = []
-            table.enumerateAvailableRowViews { view, _ in rows.append(view as! ThreadRowView) }
+        func rows() -> [DrawnRowView] {
+            var rows: [DrawnRowView] = []
+            table.enumerateAvailableRowViews { view, _ in rows.append(view as! DrawnRowView) }
             return rows
         }
 
@@ -70,17 +72,18 @@ struct ThreadTableTests {
         #expect(h.painted() == 0)
         h.show(try (1...40).map { try Self.thread($0) }, cursor: 1)
         #expect(h.rows().allSatisfy { $0.alphaValue == 1 })
-        #expect(h.table.shownThreads.first == 1)
-        #expect(h.table.shownThreads.count > 8)
+        #expect(h.table.shownRows.first == "thread-1")
+        #expect(h.table.shownRows.count > 8)
         #expect(h.painted() > 500)
     }
 
     @Test func aMoveOfTheCursorDrawsTwoRowsAgain() throws {
         let h = Harness(), threads = try (1...40).map { try Self.thread($0) }
         h.show(threads, cursor: 1)
-        let before = h.rows().map(\.model)
+        func models() -> [ThreadRowModel?] { h.rows().map { $0.model as? ThreadRowModel } }
+        let before = models()
         h.show(threads, cursor: 2)
-        let after = h.rows().map(\.model)
+        let after = models()
         #expect(before.count == after.count)
         #expect(zip(before, after).filter { $0 != $1 }.count == 2)
     }
@@ -90,7 +93,7 @@ struct ThreadTableTests {
         h.show(threads, cursor: 1)
         #expect(h.ends.isEmpty)
         h.show(threads, cursor: 40)
-        #expect(h.table.shownThreads.last == 40)
+        #expect(h.table.shownRows.last == "thread-40")
         #expect(h.ends == [40])
         // Another change of the list, at the same place.
         h.show(threads, cursor: 40, marked: [39])
@@ -98,7 +101,7 @@ struct ThreadTableTests {
         // A next page: its own end is not on screen yet.
         h.show(threads + (try (41...80).map { try Self.thread($0) }), cursor: 40)
         #expect(h.ends == [40])
-        #expect(h.table.shownThreads.contains(40))
+        #expect(h.table.shownRows.contains("thread-40"))
     }
 
     @Test func aClickGoesToTheRowPressedAndReleased() throws {
@@ -132,8 +135,8 @@ struct ThreadTableTests {
 
     private func comparePictures() throws {
         let thread = try Self.thread(1, ["unread_count": 1, "has_attachments": true, "is_flagged": true, "message_count": 3, "tags": ["urgent"]])
-        let style = ThreadListStyle.current(stacked: false, width: 600, pixels: 2)
-        let row = ThreadRowView(frame: CGRect(x: 0, y: 0, width: 600, height: style.rowHeight))
+        let style = RowStyle.current(stacked: false, width: 600, pixels: 2)
+        let row = DrawnRowView(frame: CGRect(x: 0, y: 0, width: 600, height: style.rowHeight))
         row.show(ThreadRowModel(thread: thread, cursor: true), style)
         let picture = try #require(row.picture())
         /// The pixels in one format, from the top.
@@ -171,7 +174,7 @@ struct ThreadTableTests {
 
     // MARK: What a row shows
 
-    private func items(_ row: ThreadRowModel, width: CGFloat, stacked: Bool = false) -> [ThreadRowItem] {
+    private func items(_ row: ThreadRowModel, width: CGFloat, stacked: Bool = false) -> [RowItem] {
         row.items(.current(stacked: stacked, width: width, pixels: 2), width: width).filter { $0.rect.height > 0 }
     }
 

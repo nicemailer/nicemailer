@@ -711,7 +711,10 @@ final class QuickLook: NSObject, @preconcurrency QLPreviewPanelDataSource {
 /// the current row (section 8).
 struct FilesScreen: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.displayScale) private var displayScale
     let controller: InterfaceController
+    /// The row under the pointer.
+    @State private var finder = RowFinder()
 
     var body: some View {
         GeometryReader { geo in
@@ -719,7 +722,7 @@ struct FilesScreen: View {
             VStack(alignment: .leading, spacing: 0) {
                 header(layout: layout)
                 Palette.separator.frame(height: 1)
-                rows(layout: layout, height: geo.size.height - 25)
+                rows(layout: layout)
             }
             .onAppear { controller.filesLayoutWidth = layout.width }
             .onChange(of: geo.size.width) { _, w in controller.filesLayoutWidth = w - 20 }
@@ -778,48 +781,35 @@ struct FilesScreen: View {
         return parts.joined(separator: " · ")
     }
 
-    private func rows(layout: FilesLayout, height: CGFloat) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(controller.files.enumerated()), id: \.element.attachmentId) { i, row in
-                        // A marked row gets the same background fill as in the
-                        // mail list (`Palette.marked`), not a recolored text.
-                        let marked = controller.filesMarked.contains(row.attachmentId)
-                        FilesRow(controller: controller, row: row, layout: layout,
-                                 cursor: i == controller.filesIndex, hovered: i == controller.filesHover)
-                            .padding(.horizontal, 10)
-                            .frame(height: Look.rowHeight)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .rowFill(i == controller.filesIndex ? Palette.cursor : (marked ? Palette.marked : nil), index: i)
-                            .contentShape(Rectangle())
-                            // The trailing icons have gestures of their own
-                            // (`FilesRow`): SwiftUI gives a click to the
-                            // innermost view with a gesture, so a click on an
-                            // icon never reaches the row, and the row needs
-                            // not guess from the click's place which icon
-                            // was meant.
-                            .onClick { mods in controller.clickFilesRow(i, mods) }
-                            .onHover { inside in controller.filesHover = inside ? i : (controller.filesHover == i ? nil : controller.filesHover) }
-                            .contextMenu { FilesContextMenu(controller: controller, row: row) }
-                            .uiTarget("files-\(row.attachmentId)")
-                            .id(row.attachmentId)
-                            .task { controller.filesRowAppeared(i) }
-                    }
-                }
-            }
-            .scrollIndicators(Look.scrollIndicators)
-            .onChange(of: controller.filesIndex) { _, i in
-                if controller.files.indices.contains(i) { proxy.scrollTo(controller.files[i].attachmentId) }
-            }
-            .onAppear {
-                if let id = controller.filesCurrent?.attachmentId { proxy.scrollTo(id) }
-            }
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { controller.screenHeightChanged($0) })
-            .overlay {
-                if controller.files.isEmpty {
-                    Text(L("No attachment")).foregroundStyle(Palette.muted)
-                }
+    private func rows(layout: FilesLayout) -> some View {
+        // Read here, once for the list: SwiftUI then knows what it depends
+        // on (`RowTable`).
+        let files = controller.files, current = controller.filesIndex, hovered = controller.filesHover, marked = controller.filesMarked
+        return GeometryReader { geo in
+            RowTable(
+                count: files.count, cursor: current, style: .current(stacked: false, width: geo.size.width, pixels: displayScale),
+                id: { files[$0].attachmentId },
+                row: { FilesRow(row: files[$0], layout: layout, index: $0, cursor: $0 == current, hovered: $0 == hovered,
+                                marked: marked.contains(files[$0].attachmentId)) },
+                click: { controller.clickFilesRow($0, $1) },
+                // Not at once: the table says it while SwiftUI updates the
+                // views, when no state may change.
+                shownUpTo: { place in Task { controller.filesRowAppeared(place) } },
+                act: { place, action in
+                    if action == FilesRow.save { controller.filesIconSave(files[place]) } else { controller.filesIconOpenMail(files[place]) }
+                },
+                // The entries of the row clicked, not of the cursor's.
+                menu: { controller.filesMenuItems(files[$0]).map { .init(label: $0.label, action: $0.action) } },
+                finder: finder)
+        }
+        .onContinuousHover { phase in
+            let place: Int? = if case .active(let point) = phase { finder.row(at: point) } else { nil }
+            if controller.filesHover != place { controller.filesHover = place }
+        }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { controller.screenHeightChanged($0) })
+        .overlay {
+            if controller.files.isEmpty {
+                Text(L("No attachment")).foregroundStyle(Palette.muted)
             }
         }
     }
@@ -937,128 +927,81 @@ struct FilesLayout: Equatable {
 /// (section 4). At the end of the hovered and current rows, two icons drawn
 /// over the end of the Type column, so that no row reserves room for them:
 /// save, and go to the mail (section 7).
-extension AttachmentRow {
-    /// The From / To column: the name, after a muted arrow for a file the
-    /// user sent (`displaySender`).
-    ///
-    /// Swift note: an `AttributedString` carries styles on ranges of its
-    /// text; a `Text` built from it draws each range in its own style.
-    var fromTo: AttributedString {
-        let (arrow, name) = displaySender
-        guard arrow else { return AttributedString(name) }
-        var mark = AttributedString("\(SenderColumn.mark) ")
-        mark.foregroundColor = Palette.muted
-        return mark + AttributedString(name)
-    }
-}
-
-private struct FilesRow: View {
-    let controller: InterfaceController
+struct FilesRow: ListRow {
     let row: AttachmentRow
     let layout: FilesLayout
+    let index: Int
     let cursor: Bool
     let hovered: Bool
-    // Whether the row is marked is read where the fill is drawn (`rows`):
-    // a marked row gets a background there, its text keeps its color.
+    /// A marked row gets the same background as in the mail list, not a
+    /// recolored text.
+    let marked: Bool
 
-    var body: some View {
-        let on = cursor
-        HStack(spacing: 8) {
-            Text(Format.geekListDate(row.date))
-                .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                .frame(width: layout.width(of: .date), alignment: .leading)
-            Text(AttachmentDisplay.middleTruncated(row.displayName, max: 60))
-                .foregroundStyle(Look.ink(Palette.text, selected: on))
-                .frame(width: layout.width(of: .name), alignment: .leading)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            // Sender and subject are left out in a narrow list
-            // (`FilesLayout`): no view, so no gap either.
-            if layout.shows(.sender) {
-                // A file the user sent: the muted arrow, then whom it went
-                // to (`fichiers.md`, section 4), as the mail list's sender
-                // column marks the user's last word (`SenderColumn`). One
-                // `Text`, so a long name is cut, never the arrow.
-                Text(row.fromTo)
-                    .foregroundStyle(Look.ink(Palette.text, selected: on))
-                    .frame(width: layout.width(of: .sender), alignment: .leading)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            if layout.shows(.subject) {
-                // The private title of the conversation, if it has one, as
-                // the mail list names it.
-                Text(row.shownSubject)
-                    .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                    .frame(width: layout.width(of: .subject), alignment: .leading)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            Text(Format.bytes(row.size))
-                .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                .frame(width: layout.width(of: .size), alignment: .trailing)
-            // The Type column ends the row. On the hovered and current
-            // rows, its two icons are drawn over the end of the column
-            // (section 7), reserving no width on the other rows; the
-            // category's symbol stays at its start, so the type of the
-            // current row is still seen (its name comes back when the
-            // cursor leaves). Each icon takes its own click.
-            HStack(spacing: 4) {
-                Text(Image(systemName: row.kind.symbol)).font(.system(size: 11))
-                if cursor || hovered {
-                    Spacer(minLength: 0)
-                    FilesRowIcon(symbol: "arrow.down.circle", help: L("Save to Downloads"),
-                                 target: "files-save-\(row.attachmentId)") {
-                        controller.filesIconSave(row)
-                    }
-                    FilesRowIcon(symbol: "envelope.circle", help: L("Go to the mail"),
-                                 target: "files-mail-\(row.attachmentId)") {
-                        controller.filesIconOpenMail(row)
-                    }
-                } else {
-                    Text(row.kind.label)
-                    Spacer(minLength: 0)
-                }
-            }
-            .foregroundStyle(Look.ink(Palette.accentText, selected: on))
-            .frame(width: layout.width(of: .kind), alignment: .leading)
-            .lineLimit(1)
-        }
-        .font(.interface(12))
+    /// What the two icons do (`RowItem.action`).
+    static let save = "save", mail = "mail"
+
+    var target: String { "files-\(row.attachmentId)" }
+
+    var spoken: String {
+        let (arrow, name) = row.displaySender
+        return [row.displayName, row.kind.label, Format.bytes(row.size), arrow ? "\(SenderColumn.mark) \(name)" : name, row.shownSubject,
+                Format.geekListDate(row.date)].filter { !$0.isEmpty }.joined(separator: ", ")
     }
-}
 
-/// One of the two icons at the end of a hovered or current Files row: save,
-/// go to the mail (section 7). It has its own click, so a click on it acts
-/// on its row whatever the row's own gesture does, and its own UI target.
-private struct FilesRowIcon: View {
-    let symbol: String
-    let help: String
-    let target: String
-    let action: () -> Void
-
-    var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 13))
-            .frame(width: 16, height: 16)
-            .contentShape(Rectangle())
-            .onClick { _ in action() }
-            .help(help)
-            .uiTarget(target)
-    }
-}
-
-/// The context menu of a row (right click): the entries of
-/// `filesMenuItems` (section 7), built from the row clicked, not from the
-/// cursor, which a right click does not move.
-private struct FilesContextMenu: View {
-    let controller: InterfaceController
-    let row: AttachmentRow
-
-    var body: some View {
-        ForEach(controller.filesMenuItems(row)) { item in
-            Button(item.label, action: item.action)
+    func items(_ style: RowStyle, width: CGFloat) -> [RowItem] {
+        let middle = style.rowHeight / 2
+        var items: [RowItem] = [], x = ColumnsRow.margin
+        /// A text in its column; returns nothing, moves to the next one.
+        func column(_ col: FilesColumn, _ text: String, ink: RowItem.Ink, faint: Bool = false, middleCut: Bool = false) {
+            let line = style.line(text, room: layout.width(of: col), cutsMiddle: middleCut)
+            items.append(.text(line, x: col == .size ? x + layout.width(of: col) - line.width : x, middle: middle, style, ink: ink, faint: faint))
+            x += layout.width(of: col) + FilesLayout.gap
         }
+        column(.date, Format.geekListDate(row.date), ink: .muted, faint: true)
+        column(.name, AttachmentDisplay.middleTruncated(row.displayName, max: 60), ink: .text, middleCut: true)
+        // Sender and subject are left out in a narrow list (`FilesLayout`),
+        // and their gap with them.
+        if layout.shows(.sender) {
+            // A file the user sent: the muted arrow, then whom it went to
+            // (`fichiers.md`, section 4), as the mail list's sender column
+            // marks the user's last word (`SenderColumn`). A long name is
+            // cut, never the arrow.
+            let (arrow, name) = row.displaySender
+            let from = x
+            if arrow {
+                let mark = style.line("\(SenderColumn.mark) ")
+                // Not rounded: the name follows as in one text.
+                let width = CTLineGetTypographicBounds(mark.line, nil, nil, nil)
+                items.append(.text(mark, x: x, middle: middle, style, ink: .muted, keepsInk: true))
+                x += width
+            }
+            items.append(.text(style.line(name, room: layout.sender - (x - from)), x: x, middle: middle, style, ink: .text))
+            x = from + layout.sender + FilesLayout.gap
+        }
+        // The private title of the conversation, if it has one, as the mail
+        // list names it.
+        if layout.shows(.subject) { column(.subject, row.shownSubject, ink: .muted, faint: true) }
+        column(.size, Format.bytes(row.size), ink: .muted, faint: true)
+        // The Type column ends the row. On the hovered and current rows, its
+        // two icons are drawn over the end of the column (section 7); the
+        // category's symbol stays at its start, so the type of the current
+        // row is still seen (its name comes back when the cursor leaves).
+        let symbol = RowSymbols.size(row.kind.symbol, 11, .regular)
+        items.append(.symbol(row.kind.symbol, size: 11, in: CGRect(x: x, y: 0, width: symbol.width, height: style.rowHeight), ink: .accent))
+        let gap: CGFloat = 4, side: CGFloat = 16, end = x + layout.width(of: .kind)
+        if cursor || hovered {
+            for (n, icon) in [("arrow.down.circle", L("Save to Downloads"), Self.save), ("envelope.circle", L("Go to the mail"), Self.mail)].enumerated() {
+                let box = CGRect(x: end - side - (n == 0 ? side + gap : 0), y: middle - side / 2, width: side, height: side)
+                items.append(.symbol(icon.0, size: 13, in: box, ink: .accent))
+                // The click and the tooltip take the whole square, and
+                // draw nothing.
+                items.append(RowItem(kind: .area, rect: box, tooltip: icon.1, target: "files-\(icon.2)-\(row.attachmentId)", action: icon.2))
+            }
+        } else {
+            let from = x + symbol.width + gap
+            items.append(.text(style.line(row.kind.label, room: end - from), x: from, middle: middle, style, ink: .accent))
+        }
+        return items
     }
 }
 
