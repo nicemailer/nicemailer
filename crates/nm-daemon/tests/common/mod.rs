@@ -47,6 +47,12 @@ impl Drop for Core {
     }
 }
 
+/// How long a test waits for the core to create its socket. A core starts in
+/// well under a second, but on a busy Mac (Spotlight, Time Machine, a build
+/// at the same time) it has taken more than 10 seconds. The wait ends as
+/// soon as the socket answers: only a real failure lasts this long.
+const SOCKET_WAIT: Duration = Duration::from_secs(30);
+
 pub struct Client {
     stream: UnixStream,
     reader: BufReader<UnixStream>,
@@ -87,7 +93,7 @@ impl Client {
     /// The socket of the core of `dir`, waited for (the core needs a
     /// moment to create it).
     pub fn socket(dir: &Path) -> UnixStream {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + SOCKET_WAIT;
         let stream = loop {
             match UnixStream::connect(dir.join("core.sock")) {
                 Ok(s) => break s,
@@ -111,7 +117,7 @@ impl Client {
     /// Connects declaring the client `client` (`app`, `cli`, `mcp`…).
     pub fn connect_as(dir: &Path, client: &str) -> Client {
         // The core needs a moment to create its socket.
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + SOCKET_WAIT;
         let stream = loop {
             match UnixStream::connect(dir.join("core.sock")) {
                 Ok(s) => break s,
