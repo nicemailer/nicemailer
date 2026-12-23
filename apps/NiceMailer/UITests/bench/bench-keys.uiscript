@@ -1,0 +1,14 @@
+# How long a key takes in the list (`make ui-bench`, docs/testing.md), on
+# 1,500 conversations loaded: with the reader beside, then the list alone.
+key ;
+key m
+expect folder = All Mail
+loadrows 1500
+wait 500
+bench j 60
+bench ctrl-d 40
+key v
+key 1
+wait 500
+bench k 60
+bench ctrl-u 40

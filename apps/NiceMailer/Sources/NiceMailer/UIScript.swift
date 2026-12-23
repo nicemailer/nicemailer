@@ -136,6 +136,12 @@ enum UIScript {
     /// folder in "Everything" (`RowLayout.showsAccount`), at the width the
     /// list was last given.
     static var rowFolderWithAccount = false
+    /// The mail list last drawn in the window, for `rows_shown` and the
+    /// check of each `snap` (`Runner.listProblem`).
+    static weak var threadTable: ThreadTableView?
+    /// During `bench`: the list does not note where its rows are, work that
+    /// only the scripts need and that would count in the time of a key.
+    static var measuring = false
     /// Titles of the help's groups, column by column (`HelpPanel`).
     static var helpColumns: [[String]] = []
     /// Width of the open picker panel, in points (`PickerPopup.width`).
@@ -1087,7 +1093,11 @@ private final class Runner {
                 w.setFrame(f, display: true)
             }
         case "snap":
+            // A mail and its images are laid out over a few turns after the
+            // core has answered: no request says when they are there.
+            try? await Task.sleep(for: .milliseconds(80))
             snap(arg)
+            if let problem = listProblem() { fail(lineNumber, line, problem) }
         case "snapconfirm":
             // The window of the oldest request to send of an agent.
             forcedWindow = SendConfirmationWindows.shared.first
@@ -1099,11 +1109,91 @@ private final class Runner {
             await snapEditor(arg)
         case "wait":
             try? await Task.sleep(for: .milliseconds(Int(arg) ?? 100))
+        case "loadrows":
+            // Pages until at least N conversations are loaded.
+            let want = Int(arg) ?? 60
+            _ = await waitUntil(seconds: 30) {
+                if self.model.threads.count < want, let last = self.model.threads.last { Task { await self.model.loadMoreIfNeeded(after: last) } }
+                return self.model.threads.count >= want
+            }
+            if model.threads.count < want { fail(lineNumber, line, "only \(model.threads.count) loaded") }
+        case "bench":
+            // `bench j 60`: the key, 60 times.
+            let parts = arg.split(separator: " ").map(String.init)
+            await bench(parts.first ?? "j", times: parts.count > 1 ? Int(parts[1]) ?? 60 : 60)
         case "expect":
             await expect(arg, line: line, lineNumber: lineNumber)
         default:
             fail(lineNumber, line, "unknown command")
         }
+    }
+
+    // MARK: Speed
+
+    /// Presses a key `times` times, as fast as macOS repeats one, and writes
+    /// two times of the main thread in `result.txt` (`make ui-bench`):
+    /// - `key`: from the key to the window laid out, drawn and handed to the
+    ///   window server, what the user waits for;
+    /// - `after`: the longest the app is then busy without a pause, while the
+    ///   conversation opens. A key pressed meanwhile waits as much;
+    /// and the work of the key in millions of processor cycles, with the
+    /// share done on the fast cores. Compare versions by the cycles: macOS
+    /// runs an app in the background, as this one is, on the slow cores as
+    /// soon as it has little to do, and the same work then takes twice as
+    /// long.
+    func bench(_ name: String, times: Int) async {
+        var keys: [Double] = [], after: [Double] = [], cycles: [Double] = [], fast = 0.0
+        // Swift note: the observer's block is called by the main run loop,
+        // so on the main thread; the class holds what it changes.
+        final class Turns { var began = CACurrentMediaTime(); var longest = 0.0 }
+        let turns = Turns()
+        let observer = CFRunLoopObserverCreateWithHandler(
+            nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0
+        ) { _, activity in
+            let now = CACurrentMediaTime()
+            if activity == .afterWaiting { turns.began = now } else { turns.longest = max(turns.longest, now - turns.began) }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        UIScript.measuring = true
+        defer {
+            CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
+            UIScript.measuring = false
+        }
+        /// The cycles the process has used: all, and those on the fast cores.
+        func used() -> (all: Double, fast: Double) {
+            var usage = rusage_info_v6()
+            _ = withUnsafeMutablePointer(to: &usage) {
+                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V6, $0) }
+            }
+            return (Double(usage.ri_cycles) / 1e6, Double(usage.ri_pcycles) / 1e6)
+        }
+        for _ in 0..<times {
+            let before = used()
+            let start = CACurrentMediaTime()
+            key(name)
+            window?.contentView?.layoutSubtreeIfNeeded()
+            window?.displayIfNeeded()
+            CATransaction.flush()
+            let end = CACurrentMediaTime()
+            let now = used()
+            keys.append((end - start) * 1000)
+            cycles.append(now.all - before.all)
+            fast += now.fast - before.fast
+            // The turn of the key itself does not count as what follows.
+            turns.began = end
+            turns.longest = 0
+            try? await Task.sleep(for: .milliseconds(33))
+            after.append(turns.longest * 1000)
+        }
+        func line(_ what: String, _ times: [Double]) -> String {
+            let sorted = times.sorted()
+            func at(_ part: Double) -> String { String(format: "%.1f", sorted[min(sorted.count - 1, Int(Double(sorted.count) * part))]) }
+            // 8.3 ms: a frame at 120 Hz.
+            let within = 100 * sorted.filter { $0 <= 8.33 }.count / max(1, sorted.count)
+            return "\(what) p50=\(at(0.5)) p95=\(at(0.95)) max=\(at(1)) within8.3=\(within)%"
+        }
+        let work = String(format: "Mcycles=%.1f fast=%.0f%%", cycles.sorted()[cycles.count / 2], 100 * fast / max(1, cycles.reduce(0, +)))
+        log.append("bench \(name) \(work) rows=\(model.threads.count) reader=\(model.readerVisible) n=\(times) | \(line("key", keys)) | \(line("after", after))")
     }
 
     // MARK: Events
@@ -1248,8 +1338,10 @@ private final class Runner {
         // text field starts editing, a button waits to be released, a
         // table selects its row, each in a loop; from the view hit or any
         // view around it.
-        let tracks = sequence(first: target, next: { $0.superview })
-            .contains { $0 is NSTextView || $0 is NSControl || $0 is NSTableView }
+        // The mail list is a table that follows no loop (`ThreadTableView`).
+        let around = Array(sequence(first: target, next: { $0.superview }))
+        let tracks = around.contains { $0 is NSTextView || $0 is NSControl || $0 is NSTableView }
+            && !around.contains { $0 is ThreadTableView }
         if tracks {
             // A text view follows a click in a tracking loop that waits for
             // the mouse up: queue it first, then send the mouse down.
@@ -1526,6 +1618,21 @@ private final class Runner {
             .write(to: UIScript.outDir.appendingPathComponent("\(name).png"))
     }
 
+    /// What is wrong with the mail list on screen, nil when nothing is:
+    /// every row in view must be visible and show the conversation the model
+    /// has there. Checked at each `snap`, because a list of invisible rows
+    /// still answers the keys and the clicks: a scenario that only reads the
+    /// state passes with an empty window.
+    func listProblem() -> String? {
+        guard let table = UIScript.threadTable, table.window != nil, table.window === window, !table.isHiddenOrHasHiddenAncestor else { return nil }
+        let threads = controller.model.threads
+        let visible = table.rows(in: table.visibleRect)
+        guard table.visibleRect.height > 0, visible.upperBound <= threads.count else { return nil }
+        let expected = threads[visible.lowerBound..<visible.upperBound].map(\.id)
+        let shown = table.shownThreads
+        return shown == expected ? nil : "the list shows \(shown.count) of the \(expected.count) rows in view"
+    }
+
     func snap(_ name: String) {
         guard let v = window?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
         v.cacheDisplay(in: v.bounds, to: rep)
@@ -1727,6 +1834,7 @@ private final class Runner {
             "flash": m.flash ?? "",
             "error": m.lastError ?? "",
             "thread_count": "\(m.threads.count)",
+            "rows_shown": "\(UIScript.threadTable?.shownThreads.count ?? 0)",
             "selected": index.map(String.init) ?? "-1",
             "selected_subject": sel?.subject ?? "",
             // The selected row shows a draft mark (`DraftMarks.listMark`),

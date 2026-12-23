@@ -15,7 +15,7 @@ THREADS ?= 2500
 ARCH ?=
 
 # These targets are commands, not files to produce.
-.PHONY: editor editor-test dev-cert build test swift-test ui-test bench seed autoconfig core core-stop core-start app bundle open release release-check imap-up imap-down imap-test volume-test
+.PHONY: editor editor-test dev-cert build test swift-test ui-test ui-bench bench seed autoconfig core core-stop core-start app bundle open release release-check imap-up imap-down imap-test volume-test
 
 # The editor of a mail's text (apps/editor, TypeScript, specifications/
 # edition.md): its dependencies installed from the lock file, then bundled
@@ -57,6 +57,10 @@ swift-test: editor
 # time at most: UI_TEST_JOBS=2 make ui-test for fewer.
 ui-test: editor
 	scripts/ui-test.sh
+
+# Times the keys of the mail list in an optimised build of the app.
+ui-bench: editor
+	scripts/ui-bench.sh
 
 # Times the thread lists of the core on a generated mailbox of 100,000
 # conversations (`THREADS=…` to change it), or on an existing data directory

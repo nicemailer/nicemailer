@@ -267,10 +267,12 @@ struct ReadingTests {
     }
 
     @Test func leavingTheAutomaticMailAtOnceDoesNotMarkIt() async {
-        // A delay well above the time the test takes to press j (50 ms
-        // could pass on a busy machine, making the test flaky).
-        model.seenDelay = 0.5
+        // Whether mail 1 was shown long enough is decided during the key:
+        // a delay that no machine, however busy, reaches before it, then the
+        // short one again for mail 2.
+        model.seenDelay = 3600
         press("j")
+        model.seenDelay = 0.05
         #expect(await eventually { seenCalls.contains(2) })
         #expect(!seenCalls.contains(1))
     }

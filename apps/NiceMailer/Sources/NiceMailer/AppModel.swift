@@ -2009,8 +2009,7 @@ final class AppModel {
     }
 
     /// Loads the next page when the last row appears on screen (called by
-    /// each row's `.task` in `ThreadRows`): the list
-    /// scrolled with the mouse or the trackpad.
+    /// `ThreadTable`): the list scrolled with the mouse or the trackpad.
     func loadMoreIfNeeded(after thread: ThreadSummary) async {
         guard thread.id == threads.last?.id else { return }
         await loadNextPage()

@@ -1,0 +1,167 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import NiceMailer
+
+/// The native mail list (`ThreadTable`), in a window that is never shown.
+@MainActor
+struct ThreadTableTests {
+    private static func thread(_ id: Int, _ fields: [String: Any] = [:]) throws -> ThreadSummary {
+        let json = Fixture.thread(id).merging(fields) { $1 }
+        return try CoreClient.decoder.decode(ThreadSummary.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    /// A list in a window, given new contents as SwiftUI does.
+    @MainActor
+    private final class Harness {
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 300), styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: AnyView(EmptyView()))
+        var clicks: [(Int, ClickModifiers)] = []
+        var ends: [Int] = []
+
+        init() {
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+        }
+
+        func show(_ threads: [ThreadSummary], cursor: Int?, marked: Set<Int> = []) {
+            host.rootView = AnyView(ThreadTable(
+                threads: threads, cursor: cursor, style: .current(stacked: false, width: 600, pixels: 2),
+                row: { ThreadRowModel(thread: threads[$0], index: $0, cursor: threads[$0].id == cursor, marked: marked.contains(threads[$0].id)) },
+                click: { self.clicks.append(($0, $1)) }, lastRowShown: { self.ends.append($0.id) }))
+            host.layoutSubtreeIfNeeded()
+        }
+
+        var table: ThreadTableView {
+            func find(_ view: NSView) -> ThreadTableView? { view as? ThreadTableView ?? view.subviews.lazy.compactMap(find).first }
+            return find(host)!
+        }
+
+        func rows() -> [ThreadRowView] {
+            var rows: [ThreadRowView] = []
+            table.enumerateAvailableRowViews { view, _ in rows.append(view as! ThreadRowView) }
+            return rows
+        }
+
+        /// How many points of the list are painted, among some.
+        func painted() -> Int {
+            let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+            host.cacheDisplay(in: host.bounds, to: rep)
+            var count = 0
+            for x in stride(from: 0, to: rep.pixelsWide, by: 4) {
+                for y in stride(from: 0, to: rep.pixelsHigh, by: 4) where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 { count += 1 }
+            }
+            return count
+        }
+
+        func mouse(_ type: NSEvent.EventType, row: Int, _ flags: NSEvent.ModifierFlags = []) {
+            let rect = table.convert(table.rect(ofRow: row), to: nil)
+            let event = NSEvent.mouseEvent(with: type, location: CGPoint(x: rect.midX, y: rect.midY), modifierFlags: flags, timestamp: 0,
+                                           windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            if type == .leftMouseDown { table.mouseDown(with: event) } else { table.mouseUp(with: event) }
+        }
+    }
+
+    /// The table fades new rows in unless told not to: they stayed invisible
+    /// while everything else, keys and clicks included, worked.
+    @Test func rowsThatArriveAfterTheListAreDrawnAtOnce() throws {
+        let h = Harness()
+        h.show([], cursor: nil)
+        #expect(h.painted() == 0)
+        h.show(try (1...40).map { try Self.thread($0) }, cursor: 1)
+        #expect(h.rows().allSatisfy { $0.alphaValue == 1 })
+        #expect(h.table.shownThreads.first == 1)
+        #expect(h.table.shownThreads.count > 8)
+        #expect(h.painted() > 500)
+    }
+
+    @Test func aMoveOfTheCursorDrawsTwoRowsAgain() throws {
+        let h = Harness(), threads = try (1...40).map { try Self.thread($0) }
+        h.show(threads, cursor: 1)
+        let before = h.rows().map(\.model)
+        h.show(threads, cursor: 2)
+        let after = h.rows().map(\.model)
+        #expect(before.count == after.count)
+        #expect(zip(before, after).filter { $0 != $1 }.count == 2)
+    }
+
+    @Test func theCursorStaysInViewAndTheEndIsSaidOnce() throws {
+        let h = Harness(), threads = try (1...40).map { try Self.thread($0) }
+        h.show(threads, cursor: 1)
+        #expect(h.ends.isEmpty)
+        h.show(threads, cursor: 40)
+        #expect(h.table.shownThreads.last == 40)
+        #expect(h.ends == [40])
+        // Another change of the list, at the same place.
+        h.show(threads, cursor: 40, marked: [39])
+        #expect(h.ends == [40])
+        // A next page: its own end is not on screen yet.
+        h.show(threads + (try (41...80).map { try Self.thread($0) }), cursor: 40)
+        #expect(h.ends == [40])
+        #expect(h.table.shownThreads.contains(40))
+    }
+
+    @Test func aClickGoesToTheRowPressedAndReleased() throws {
+        let h = Harness()
+        h.show(try (1...40).map { try Self.thread($0) }, cursor: 1)
+        h.mouse(.leftMouseDown, row: 2)
+        h.mouse(.leftMouseUp, row: 2)
+        h.mouse(.leftMouseDown, row: 3, .command)
+        h.mouse(.leftMouseUp, row: 3, .command)
+        h.mouse(.leftMouseDown, row: 4, .shift)
+        h.mouse(.leftMouseUp, row: 4, .shift)
+        // Released on another row: no click.
+        h.mouse(.leftMouseDown, row: 5)
+        h.mouse(.leftMouseUp, row: 6)
+        #expect(h.clicks.map(\.0) == [3, 4, 5])
+        #expect(h.clicks.map(\.1) == [.none, .command, .shift])
+    }
+
+    // MARK: What a row shows
+
+    private func items(_ row: ThreadRowModel, width: CGFloat, stacked: Bool = false) -> [ThreadRowItem] {
+        row.items(.current(stacked: stacked, width: width, pixels: 2), width: width).filter { $0.rect.height > 0 }
+    }
+
+    /// Whatever the width, nothing is drawn over something else, nor out of
+    /// the row.
+    @Test(arguments: [false, true])
+    func thePiecesOfARowNeverOverlap(stacked: Bool) throws {
+        let long = String(repeating: "un sujet assez long ", count: 12)
+        let thread = try Self.thread(1, [
+            "subject": long, "message_count": 12, "has_attachments": true, "is_flagged": true, "tags": ["travaux", "urgent"],
+            "correspondent": long, "last_is_mine": true, "unread_count": 2, "correspondent_kind": "person", "snippet": long,
+        ])
+        for width in stride(from: 320.0, through: 1400, by: 60) {
+            for folder in [nil, AppModel.FolderLabel(folder: "Newsletter", account: nil)] {
+                let row = ThreadRowModel(thread: thread, folder: folder, showsKind: true, suggestion: "Archive")
+                let pieces = items(row, width: width, stacked: stacked).map(\.rect)
+                if width >= 500 { #expect(pieces.allSatisfy { $0.minX >= 0 && $0.maxX <= width + 0.5 }) }
+                guard width >= 700 else { continue }
+                for (i, a) in pieces.enumerated() {
+                    for b in pieces[(i + 1)...] {
+                        let both = a.intersection(b)
+                        // Lines touch; a symbol is a little taller than one.
+                        #expect(both.isNull || both.width < 1 || both.height < 4, "width \(width): \(a) over \(b)")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func theColumnsLineUpFromRowToRow() throws {
+        let short = try Self.thread(1, ["subject": "Court", "message_count": 1])
+        let full = try Self.thread(2, ["subject": "Un autre sujet", "message_count": 30, "has_attachments": true, "is_flagged": true])
+        func start(_ t: ThreadSummary) -> CGFloat? {
+            ThreadRowModel(thread: t).items(.current(stacked: false, width: 900, pixels: 2), width: 900).first { $0.target == "subject-\(t.id)" }?.rect.minX
+        }
+        #expect(start(short) != nil)
+        #expect(start(short) == start(full))
+    }
+
+    @Test func voiceOverReadsTheMarksInWords() throws {
+        let row = ThreadRowModel(thread: try Self.thread(1, ["subject": "", "unread_count": 1, "has_attachments": true, "is_flagged": true, "tags": ["urgent"]]))
+        #expect(row.spoken.hasPrefix(L("unread")))
+        for words in [L("(no subject)"), L("with attachments"), L("flagged"), "#urgent", "Sender 1"] { #expect(row.spoken.contains(words)) }
+    }
+}

@@ -7,6 +7,7 @@
 | `make editor-test` | the editor of a mail's text: type check and Vitest ([editor.md](editor.md)) | Node |
 | `make swift-test` | Swift unit tests only | |
 | `make ui-test` | scripted UI tests of the app, several scenarios at a time ([UITests/README.md](../apps/NiceMailer/UITests/README.md)) | builds the core; starts its own cores on temporary data |
+| `make ui-bench` | times the keys `j`, `k`, `ctrl-d` and `ctrl-u` in the mail list, in an optimised build (see "Speed of the keys") | builds the core and a second copy of the app (about 2 min the first time); nothing else running |
 | `make imap-up`, `make imap-down` | start and stop the test IMAP servers (Dovecot, see below) | OrbStack or Docker |
 | `make imap-test` | the tests that talk to the test IMAP servers: the IMAP client on both servers, `probe_account` end to end, a large body streamed from the server into the raw store ([ingestion.md](ingestion.md)), the synchronization end to end against a second connection playing the phone, with network cuts ([sync.md](sync.md)), the spool: changes reaching the server, refusals, two cores, a crash after a MOVE ([spool.md](spool.md)), the screening of new mail ([screening.md](screening.md)), the sending of replies through the test SMTP servers ([sending.md](sending.md)), and the creation of an account with its initial import ([accounts.md](accounts.md)) | `make imap-up` |
 | `make volume-test` | the volume test: a generated mailbox of `NM_VOLUME` mails (100,000) synchronized from nothing by the real core; durations, memory, latency of the lists during the sync ([sync.md](sync.md), "Volume") | `make imap-up` |
@@ -32,6 +33,18 @@ NICEMAILER_TEST_SIGNED_CLI=/Applications/NiceMailer.app/Contents/Helpers/nicemai
 It listens on a socket, lets that CLI connect, and verifies it under the strict policy of its own team (a few milliseconds in a release build, about a second in this debug test).
 
 Speed is tested by the plans of the queries rather than by timing them, which would be slow and flaky. `plan_tests` in `crates/nm-store/src/queries.rs` runs `EXPLAIN QUERY PLAN` on every list query (each filter, sort, scope and page) on an empty database, that is without planner statistics, and fails if one reads a whole folder, scans `message`, runs a subquery for each row, or, without criterion, does anything but walk its own index of `thread`. `crates/nm-store/tests/conversation_folder.rs` checks the folder of a conversation (`dossiers.md`, "Dossier d'une conversation"): a reply listed in the folder and in Sent, a new mail bringing the conversation back to the Inbox, rejected and technical mails, the unified view of several accounts, a folder that changes role, Conversation date… against Mail date…, the folder counts. `crates/nm-store/tests/bodies.rs` checks the second file, `nicemailer_body.db` ([backup.md](backup.md)): bodies and search there and from a reader, a message deleted taking its body and search row along, a body file deleted then rebuilt from the raw files, rows left by a crash between the two commits cleaned at opening, a body file left by a deleted database emptied. `refresh_all_threads_matches_refresh_thread` (`crates/nm-store/src/lib.rs`) checks that the set-based SQL of the migration gives exactly what `refresh_thread` gives. `crates/nm-store/tests/statistics.rs` checks that statistics computed before an account existed do not make the planner take it for empty (`ANALYZE` samples are removed at opening and after an import). `crates/nm-store/tests/everything.rs` checks that Everything and All Mail list exactly what their folders listed together list, page after page, on a generated mailbox. `crates/nm-store/tests/migrations.rs` checks that a version 1 database (`tests/fixtures/schema_v1.sql`) migrated by the core has exactly the schema of a fresh one, and repaired data.
+
+## Speed of the keys
+
+`make ui-bench` plays `apps/NiceMailer/UITests/bench/bench-keys.uiscript` on 1,500 conversations loaded, with the reader beside the list, then the list alone. Each `bench KEY N` prints a line:
+
+- `key`: from the key to the window drawn and handed to macOS, in milliseconds, with the share within 8.3 ms (a frame at 120 Hz), the aim for 95% of the keys with the reader open;
+- `after`: the longest the app is then busy without a pause, while the conversation opens. A key pressed meanwhile waits as much;
+- `Mcycles` and `fast`: the work of the key in millions of processor cycles, and the share done on the fast cores.
+
+**Compare two versions by the cycles.** The app of the scripts is in the background, and macOS moves it to the slow cores when it has little to do: with the list alone, a key takes the same cycles as with the reader and up to twice the time. The times say nothing there.
+
+It is a measure to read, not a test that fails: times depend on the machine.
 
 ## Test IMAP servers
 

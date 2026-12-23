@@ -1990,66 +1990,21 @@ private struct ThreadColumn: View {
 
 private struct ThreadRows: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.displayScale) private var displayScale
     let controller: InterfaceController
 
     var body: some View {
-        let cursor = model.selectedThreadId
-        let marked = model.marked
-        // In "Everything", the folder of each row (nil elsewhere).
-        let folderLabels = model.everythingFolderLabels
-        // Read once per redraw, like the labels, not row by row.
-        let showsKind = model.listShowsSenderKind
         let stacked = controller.listLayout == .stacked
         let rowHeight = ListLayout.rowHeight(controller.listLayout)
-        let isUnified = model.isUnifiedList
-        let accountColors = model.folderAccountColors
-        let accountNames = model.folderAccountNames
-        let colorMode = Look.accountColorMode
-        let colorStyle = Look.accountColorStyle
-        let showAccountName = Look.showAccountName && isUnified
-        let folderIcons = Look.folderIcons
         // The column widths depend on the list width only, never on a row's
         // content: every row gets the same layout and the columns line up.
         GeometryReader { geo in
-            let layout = RowLayout(width: geo.size.width)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        // Swift note: `enumerated()` pairs each thread with
-                        // its place, for the alternate rows of a theme
-                        // (`layout.zebra`); the id stays the thread's.
-                        ForEach(Array(model.threads.enumerated()), id: \.element.id) { index, t in
-                            // One line in columns, or three (`ListLayout`, `v` `l`).
-                            let rowColor = AccountColorDisplay.resolvedColor(hex: accountColors[t.folderId], mode: colorMode, isUnified: isUnified)
-                            let rowAccount = showAccountName ? accountNames[t.folderId] : nil
-                            Group {
-                                if stacked {
-                                    StackedThreadRow(
-                                        thread: t, cursor: t.id == cursor, marked: marked.contains(t.id), layout: layout,
-                                        index: index,
-                                        folder: folderLabels.map { $0[t.folderId] ?? .init(folder: "", account: nil) },
-                                        showsKind: showsKind, suggestion: model.aiSuggestions[t.id], names: model.folderNames,
-                                        accountName: rowAccount, accountColor: rowColor, accountColorStyle: colorStyle,
-                                        folderIcons: folderIcons)
-                                } else {
-                                    ThreadRow(
-                                        thread: t, cursor: t.id == cursor, marked: marked.contains(t.id), layout: layout, index: index,
-                                        folder: folderLabels.map { $0[t.folderId] ?? .init(folder: "", account: nil) },
-                                        showsKind: showsKind, suggestion: model.aiSuggestions[t.id], names: model.folderNames,
-                                        accountName: rowAccount, accountColor: rowColor, accountColorStyle: colorStyle,
-                                        folderIcons: folderIcons)
-                                }
-                            }
-                                .contentShape(Rectangle())
-                                // Click, ⌘-click, ⇧-click (`clickThread`).
-                                .onClick { controller.clickThread(t.id, $0) }
-                                .uiTarget("thread-\(t.id)")
-                                .id(t.id)
-                                .task { await model.loadMoreIfNeeded(after: t) }
-                        }
-                    }
-                }
-                .scrollIndicators(Look.scrollIndicators)
+            let style = ThreadListStyle.current(stacked: stacked, width: geo.size.width, pixels: displayScale)
+            ThreadTable(
+                threads: model.threads, cursor: model.selectedThreadId, style: style, row: rows(),
+                // Click, ⌘-click, ⇧-click (`clickThread`).
+                click: { controller.clickThread($0, $1) },
+                lastRowShown: { last in Task { await model.loadMoreIfNeeded(after: last) } })
                 // How many rows fit, for ctrl-d / ctrl-u (half a page). Read
                 // again when the window or the text size changes.
                 .onChange(of: geo.size.height, initial: true) { _, h in
@@ -2064,41 +2019,59 @@ private struct ThreadRows: View {
                 .onChange(of: geo.size.width, initial: true) { _, w in
                     if UIScript.isActive { UIScript.rowFolderWithAccount = RowLayout(width: w).showsAccount }
                 }
-                // Keep the cursor visible, without animation: `scrollTo`
-                // with no anchor scrolls only as much as needed.
-                .onChange(of: model.selectedThreadId) { _, id in
-                    if let id { proxy.scrollTo(id) }
+                .overlay { if model.threads.isEmpty { emptyList } }
+        }
+    }
+
+    /// What the row at an index shows. Everything it needs of the model is
+    /// read here, once for the whole list: SwiftUI then knows what the list
+    /// depends on, and calls again when any of it changes.
+    private func rows() -> (Int) -> ThreadRowModel {
+        let threads = model.threads
+        let cursor = model.selectedThreadId
+        let marked = model.marked
+        // In "Everything", the folder of each row (nil elsewhere).
+        let folderLabels = model.everythingFolderLabels
+        let showsKind = model.listShowsSenderKind
+        let suggestions = model.aiSuggestions
+        let names = model.folderNames
+        let isUnified = model.isUnifiedList
+        let accountNames = Look.showAccountName && isUnified ? model.folderAccountNames : [:]
+        let colorMode = Look.accountColorMode
+        // The color of each folder's account, once rather than row by row.
+        let accountColors = model.folderAccountColors.compactMapValues { hex in
+            AccountColorDisplay.applies(mode: colorMode, isUnified: isUnified) ? NSColor(hex: hex) : nil
+        }
+        return { index in
+            let t = threads[index]
+            return ThreadRowModel(
+                thread: t, index: index, cursor: t.id == cursor, marked: marked.contains(t.id),
+                folder: folderLabels.map { $0[t.folderId] ?? .init(folder: "", account: nil) },
+                showsKind: showsKind, suggestion: suggestions[t.id].map { names.name($0.target) },
+                accountName: accountNames[t.folderId], accountColor: accountColors[t.folderId])
+        }
+    }
+
+    /// During the launch, what is happening (the core starting, the list
+    /// loading) rather than "No mail", which an empty list would otherwise
+    /// say of a full mailbox. Then, while a first synchronization fills the
+    /// folders, how far it is (`AppModel.emptyListText`).
+    @ViewBuilder private var emptyList: some View {
+        if let starting = model.startupPhase.message {
+            Text(starting).foregroundStyle(Palette.muted)
+        } else if let waiting = model.emptyListText {
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(waiting.title)
                 }
-                // After a rebuild (new text size, new layout), bring the
-                // cursor back into view.
-                .onAppear { if let id = model.selectedThreadId { proxy.scrollTo(id) } }
-                .overlay {
-                    if model.threads.isEmpty {
-                        // During the launch, what is happening (the core
-                        // starting, the list loading) rather than "No
-                        // mail", which an empty list would otherwise say
-                        // of a full mailbox. Then, while a first
-                        // synchronization fills the folders, how far it is
-                        // (`AppModel.emptyListText`).
-                        if let starting = model.startupPhase.message {
-                            Text(starting).foregroundStyle(Palette.muted)
-                        } else if let waiting = model.emptyListText {
-                            VStack(spacing: 6) {
-                                HStack(spacing: 8) {
-                                    ProgressView().controlSize(.small)
-                                    Text(waiting.title)
-                                }
-                                if let detail = waiting.detail { Text(detail) }
-                            }
-                            .foregroundStyle(Palette.muted)
-                            .multilineTextAlignment(.center)
-                            .padding(24)
-                        } else {
-                            Text(L("No mail")).foregroundStyle(Palette.muted)
-                        }
-                    }
-                }
+                if let detail = waiting.detail { Text(detail) }
             }
+            .foregroundStyle(Palette.muted)
+            .multilineTextAlignment(.center)
+            .padding(24)
+        } else {
+            Text(L("No mail")).foregroundStyle(Palette.muted)
         }
     }
 }
@@ -2254,188 +2227,6 @@ enum SenderColumn {
         case "robot": "gearshape.fill"
         default: nil
         }
-    }
-}
-
-/// One list row: mark bar, unread dot, date, sender, paperclip, subject and
-/// tags, (in "Everything") folder, count, flag. Every column but the
-/// subject has a fixed width.
-///
-/// The paperclip says the conversation has attachments, without a number,
-/// and sits before the subject: next to the message count at the end of
-/// the row, "📎 3" would read as three attachments (`ui.md`, "Liste").
-private struct ThreadRow: View {
-    let thread: ThreadSummary
-    let cursor: Bool
-    let marked: Bool
-    let layout: RowLayout
-    /// Its place in the list, for the alternate rows (`layout.zebra`).
-    var index = 0
-    /// Folder of the row, shown in "Everything" only (`nil` elsewhere).
-    var folder: AppModel.FolderLabel? = nil
-    /// The icon person / robot before the name (Quarantine only,
-    /// `AppModel.listShowsSenderKind`).
-    var showsKind = false
-    /// The target the AI suggests for the conversation (`a` `s`).
-    var suggestion: AISuggestion? = nil
-    /// The names of the folders, for the suggestion (`FolderNames`).
-    var names: FolderNames = .english
-    /// Account name shown on unified rows when `layout.show_account_name` is on.
-    var accountName: String? = nil
-    /// Resolved account color for this row when `layout.account_colors` applies.
-    var accountColor: Color? = nil
-    /// How `accountColor` is drawn (`bar`, `background`, `text`).
-    var accountColorStyle: AccountColorStyle = .bar
-    /// Replace the folder name in Everything with its SF Symbol icon.
-    var folderIcons: Bool = false
-
-    var body: some View {
-        // The row under the cursor on a fill of the accent (regular): every
-        // text and icon in the selection's text color (`Look.ink`).
-        let on = cursor
-        let rowTextColor = (accountColorStyle == .text ? accountColor : nil) ?? Palette.text
-        HStack(spacing: layout.char) {
-            HStack(spacing: marked && accountColorStyle == .bar && accountColor != nil ? 1 : 0) {
-                (marked ? Palette.markedBar : Color.clear).frame(width: 2)
-                if accountColorStyle == .bar, let accountColor {
-                    RoundedRectangle(cornerRadius: Look.theme.layout.rowRadius > 0 ? 1.5 : 0, style: .continuous)
-                        .fill(accountColor)
-                        .frame(width: 3)
-                        .padding(.vertical, scaled(2))
-                }
-            }
-            Text(thread.unreadCount > 0 ? RowLayout.unreadDot : " ").foregroundStyle(Look.ink(Palette.unread, selected: on)).frame(width: layout.dot)
-            Text(Format.geekListDate(thread.dateLastReceived)).foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                .frame(width: layout.date, alignment: .leading)
-            // The person the conversation is with, not the user who
-            // answered last; "→" says the user spoke last and the
-            // conversation waits on them (`ui.md`, "Liste"). One `Text`,
-            // so a long name is cut after the arrow, never the arrow.
-            //
-            // In Quarantine an icon comes first, inside the column: the
-            // columns after it stay where they are, and the name gives up
-            // the room. A row without verdict keeps the blank place, so
-            // every name starts at the same x.
-            HStack(spacing: layout.char / 2) {
-                if showsKind {
-                    Group {
-                        if let symbol = SenderColumn.kindSymbol(thread) {
-                            Image(systemName: symbol)
-                                .font(.system(size: scaled(10), weight: .medium))
-                                // The person in the accent colour: among
-                                // the robots of Quarantine, the mail that
-                                // most likely deserves the Inbox stands out.
-                                .foregroundStyle(Look.ink(thread.correspondentKind == "person" ? Palette.accentText : Palette.muted, selected: on))
-                        } else {
-                            Color.clear
-                        }
-                    }
-                    .frame(width: layout.icon)
-                    // Read once, with the name (`spoken`), not as an image.
-                    .accessibilityHidden(true)
-                }
-                Text(SenderColumn.text(thread))
-                    .fontWeight(ListLayout.senderIsBold(.columns, unread: thread.unreadCount > 0) ? .bold : .regular)
-                    .foregroundStyle(Look.ink(rowTextColor, selected: on))
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .frame(width: layout.sender, alignment: .leading)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(SenderColumn.spoken(thread, showsKind: showsKind))
-            Group {
-                if thread.hasAttachments {
-                    Image(systemName: "paperclip")
-                        .font(.system(size: scaled(11), weight: .medium))
-                        .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                        .accessibilityLabel(L("with attachments"))
-                } else {
-                    Color.clear
-                }
-            }
-            .frame(width: layout.icon)
-            // The subject takes the remaining width; tags follow it and are
-            // cut first.
-            HStack(spacing: layout.char) {
-                ThreadSubjectText(thread: thread, on: on, textColor: rowTextColor).layoutPriority(1)
-                // The alias the latest mail used ("via billing", `ui.md`,
-                // "Alias"), muted like the other details of the row: cut
-                // with the tags, before the subject. The whole address in
-                // its tooltip and for VoiceOver.
-                if let alias = thread.alias {
-                    Text(AliasLabel.list(alias))
-                        .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                        .lineLimit(1)
-                        .help(alias)
-                        .accessibilityLabel(AliasLabel.full(alias))
-                }
-                ForEach(thread.tags, id: \.self) { Text("#\($0)").foregroundStyle(Look.ink(Palette.accentText, selected: on)) }
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // Muted, fixed width. The account follows only when the
-            // subject keeps enough room (`RowLayout.showsAccount`) and
-            // `layout.show_account_name` is on; the reader always shows it.
-            if let folder {
-                let withAccount = accountName != nil && layout.showsAccount
-                if folderIcons {
-                    HStack(spacing: layout.char) {
-                        Image(systemName: FolderIcon.symbol(forRole: folder.role))
-                            .font(.system(size: scaled(11), weight: .medium))
-                            .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                            .frame(width: layout.icon)
-                            .help(folder.folder)
-                            .accessibilityLabel(folder.folder)
-                        if withAccount, let accountName {
-                            Text(accountName)
-                                .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                                .frame(width: layout.account, alignment: .leading)
-                                .uiTarget("row-account-\(thread.id)")
-                        }
-                    }
-                    .frame(width: layout.folder(withAccount: withAccount, icons: true), alignment: .leading)
-                } else {
-                    let label = withAccount ? (accountName.map { "\(folder.folder) · \($0)" } ?? folder.folder) : folder.folder
-                    Text(label).foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                        .frame(width: layout.folder(withAccount: withAccount), alignment: .leading)
-                }
-            } else if let accountName, layout.showsAccount {
-                Text(accountName)
-                    .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                    .frame(width: layout.account, alignment: .leading)
-                    .uiTarget("row-account-\(thread.id)")
-            }
-            // The AI's suggestion, before the count: the target's name in
-            // the accent colour, after an arrow, as the move it proposes.
-            if let s = suggestion {
-                Text(AI.suggestionTag(names.name(s.target), narrow: layout.narrowSuggestion))
-                    .foregroundStyle(Look.ink(Palette.accentText, selected: on))
-                    .fixedSize()
-                    .accessibilityLabel(L("AI suggests %@", names.name(s.target)))
-            }
-            Text(thread.messageCount > 1 ? "\(thread.messageCount)" : "").foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                .frame(width: layout.count, alignment: .trailing)
-            // The flag: an icon in its own colour, apart from the unread
-            // dot's, at the end of the row.
-            Group {
-                if thread.isFlagged {
-                    Image(systemName: "flag.fill")
-                        .font(.system(size: scaled(11), weight: .semibold))
-                        .foregroundStyle(Look.ink(Palette.flag, selected: on))
-                        .accessibilityLabel(L("flagged"))
-                        .uiTarget("flag-\(thread.id)")
-                } else {
-                    Color.clear
-                }
-            }
-            .frame(width: layout.icon)
-        }
-        .font(.interface(RowLayout.fontSize, weight: .regular))
-        .lineLimit(1)
-        // Inside the fill of the selected row (`RowLayout.trailingPadding`).
-        .padding(.trailing, RowLayout.trailingPadding)
-        .frame(height: Look.rowHeight)
-        .rowFill(cursor ? Palette.cursor : marked ? Palette.marked : (accountColorStyle == .background ? accountColor : nil), index: index)
     }
 }
 

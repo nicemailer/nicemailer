@@ -1,6 +1,8 @@
 # Keyboard navigation and selection in the mail list.
 expect folder = Inbox
 expect selected = 0
+# The rows are drawn, not only counted.
+expect rows_shown > 10
 key j
 key j
 expect selected = 2
