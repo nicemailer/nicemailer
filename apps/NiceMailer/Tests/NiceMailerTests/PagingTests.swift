@@ -194,7 +194,9 @@ struct PagingTests {
         core.delays["list_threads"] = .milliseconds(50)
         model.selectLast()
         model.sort = "modified"
-        #expect(await eventually { core.calls("list_threads").last?["sort"] as? String == "modified" })
+        // Any call, not the last one: the two requests leave together, and
+        // may reach the core in either order.
+        #expect(await eventually { core.calls("list_threads").contains { $0["sort"] as? String == "modified" } })
         try? await Task.sleep(for: .milliseconds(250))
         #expect(model.threads.count == 60)
         #expect(model.selectedThreadId == 1)
