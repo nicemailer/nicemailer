@@ -127,7 +127,7 @@ enum ShortcutSections {
     /// language of that moment after the user changes it.
     static let contextSections: [(id: String, title: () -> String, actions: [String])] = [
         ("bar", { L("Menus of the bar") }, ["picker.accounts", "menu.goto", "picker.attributes", "menu.view", "menu.move", "menu.save", "ai.menu", "help.show"]),
-        ("navigate", { L("Navigate") }, ["list.down", "list.up", "list.half_page_down", "list.half_page_up", "message.next", "message.previous"]),
+        ("navigate", { L("Navigate") }, ["list.down", "list.up", "list.half_page_down", "list.half_page_up", "list.first", "list.last", "message.next", "message.previous"]),
         ("read", { L("Read") }, ["mail.open", "reader.open_or_page_down", "reader.page_down", "reader.page_up", "reader.toggle_all",
                                  "reader.skip_quoted", "view.toggle_html", "view.toggle_remote_images", "picker.links", "sender.card", "sender.copy"]),
         ("select", { L("Select") }, ["list.mark_down", "list.mark_up", "list.mark_all"]),
@@ -136,7 +136,7 @@ enum ShortcutSections {
         ("write", { L("Write") }, ["compose.reply_all", "compose.reply_sender", "compose.forward", "compose.new"]),
         ("find", { L("Find and go") }, ["picker.search", "sender.mails"]),
         ("window", { L("Window") }, ["window.full_screen", "text.bigger", "text.smaller", "text.reset", "app.reload"]),
-        ("screens", { L("Screens") }, ["screen.down", "screen.up", "screen.half_page_down", "screen.half_page_up", "screen.open",
+        ("screens", { L("Screens") }, ["screen.down", "screen.up", "screen.half_page_down", "screen.half_page_up", "screen.first", "screen.last", "screen.open",
                                        "label.rename", "label.delete", "contacts.filter", "contacts.decide_address",
                                        "contacts.decide_domain", "contacts.sender_kind", "history.toggle_read", "history.filter_source"]),
         ("files", { L("Files") }, ["files.save", "files.save_open", "files.open_mail", "files.preview", "files.filter_name",

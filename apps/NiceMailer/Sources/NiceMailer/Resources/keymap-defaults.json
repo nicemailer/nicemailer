@@ -36,6 +36,8 @@
     "list.mark_all",
     "list.half_page_down",
     "list.half_page_up",
+    "list.first",
+    "list.last",
     "message.next",
     "message.previous",
     "mail.open",
@@ -107,6 +109,8 @@
     "screen.open",
     "screen.half_page_down",
     "screen.half_page_up",
+    "screen.first",
+    "screen.last",
     "history.toggle_read",
     "history.filter_source",
     "files.save",
@@ -499,6 +503,22 @@
         "key": "ctrl-u"
       },
       {
+        "action": "list.first",
+        "key": "ctrl-shift-u"
+      },
+      {
+        "action": "list.first",
+        "key": "cmd-up"
+      },
+      {
+        "action": "list.last",
+        "key": "ctrl-shift-d"
+      },
+      {
+        "action": "list.last",
+        "key": "cmd-down"
+      },
+      {
         "action": "message.next",
         "key": "ctrl-j"
       },
@@ -759,6 +779,22 @@
       {
         "action": "screen.half_page_up",
         "key": "ctrl-u"
+      },
+      {
+        "action": "screen.first",
+        "key": "ctrl-shift-u"
+      },
+      {
+        "action": "screen.first",
+        "key": "cmd-up"
+      },
+      {
+        "action": "screen.last",
+        "key": "ctrl-shift-d"
+      },
+      {
+        "action": "screen.last",
+        "key": "cmd-down"
       },
       {
         "action": "screen.open",

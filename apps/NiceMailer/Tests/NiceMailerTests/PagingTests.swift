@@ -19,7 +19,7 @@ struct PagingTests {
     final class Paged: @unchecked Sendable {
         private let lock = NSLock()
         private var generation = 0
-        let total = 300
+        var total = 300
 
         func answer(_ method: String, _ params: [String: Any]) -> Any {
             guard method == "list_threads" else { return Fixture.answer(method, params) }
@@ -110,5 +110,109 @@ struct PagingTests {
         await reload.value
         #expect(await eventually { model.threads.count == 120 })
         #expect(Set(model.threads.map(\.id)).count == 120)
+    }
+
+    // MARK: First and last mail (ctrl-shift-u, ctrl-shift-d)
+
+    /// The last mail is the real one, not the last one loaded: the rest of
+    /// the list is read, then the cursor moves, once.
+    @Test func theLastMailIsTheEndOfTheList() async {
+        core.delays["list_threads"] = .milliseconds(20)
+        model.selectLast()
+        #expect(model.selectedThreadId == 1, "the cursor waits for the rows")
+        #expect(await eventually { model.selectedThreadId == 300 })
+        #expect(model.threads.map(\.id) == Array(1...300), "each mail once, in order")
+        #expect(model.nextCursor == nil)
+        #expect(model.flash == nil)
+        // Loaded: at once, both ways.
+        let calls = core.calls("list_threads").count
+        model.selectFirst()
+        #expect(model.selectedThreadId == 1)
+        model.selectLast()
+        #expect(model.selectedThreadId == 300)
+        #expect(core.calls("list_threads").count == calls)
+    }
+
+    /// A list long to read says so; a key held does not start again.
+    @Test func aLongWayToTheEndSaysSo() async {
+        core.delays["list_threads"] = .milliseconds(400)
+        model.selectLast()
+        #expect(model.flash == nil)
+        #expect(await eventually { model.flash == L("Loading the list to its end…") })
+        model.selectLast()
+        #expect(await eventually { model.selectedThreadId == 300 })
+        #expect(core.calls("list_threads").filter { $0["cursor"] != nil }.count == 2, "300 rows, 60 loaded, 200 at most at once")
+        #expect(model.flash == nil)
+    }
+
+    /// Choosing another mail stops the wait: the cursor stays on it.
+    @Test func choosingAMailStopsTheWayToTheEnd() async {
+        core.delays["list_threads"] = .milliseconds(50)
+        model.selectLast()
+        model.selectNext(1)
+        #expect(!model.cancelListEnd(), "stopped already")
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(model.selectedThreadId == 2)
+        #expect(model.threads.count == 60)
+        // And it can start again.
+        model.selectLast()
+        #expect(await eventually { model.selectedThreadId == 300 })
+    }
+
+    /// Another list meanwhile: it is not given the rows of the one before.
+    @Test func anotherListMeanwhileKeepsItsRows() async {
+        core.delays["list_threads"] = .milliseconds(50)
+        model.selectLast()
+        model.sort = "modified"
+        #expect(await eventually { core.calls("list_threads").last?["sort"] as? String == "modified" })
+        try? await Task.sleep(for: .milliseconds(250))
+        #expect(model.threads.count == 60)
+        #expect(model.selectedThreadId == 1)
+    }
+
+    /// The core fails on the way: the list and the cursor stay, and the key
+    /// can be pressed again.
+    @Test func aFailureOnTheWayLeavesTheListAsItWas() async {
+        let answer = core.handler
+        core.handler = { method, params in
+            method == "list_threads" ? CoreClient.RPCError(code: 1, message: "no") : answer(method, params)
+        }
+        model.selectLast()
+        #expect(await eventually { model.lastError != nil })
+        #expect(model.selectedThreadId == 1 && model.threads.count == 60)
+        core.handler = answer
+        model.selectLast()
+        #expect(await eventually { model.selectedThreadId == 300 })
+    }
+
+    /// Back at the top of a very long list, what was read to reach its end
+    /// goes: a refresh reads again as many rows as are loaded.
+    @Test func goingBackToTheTopOfAVeryLongListCutsIt() async {
+        paged.total = 2500
+        model.selectLast()
+        #expect(await eventually { model.selectedThreadId == 2500 })
+        model.selectFirst()
+        #expect(model.selectedThreadId == 1)
+        #expect(model.threads.map(\.id) == Array(1...60))
+        // The next pages follow as before.
+        model.selectNext(50)
+        #expect(await eventually { model.threads.map(\.id) == Array(1...120) })
+        // A refresh of the whole list under way, for the rows cut, does not
+        // bring them back.
+        model.selectLast()
+        #expect(await eventually { model.selectedThreadId == 2500 })
+        core.delays["list_threads"] = .milliseconds(20)
+        let refresh = Task { await model.reloadThreads(keepDepth: true) }
+        try? await Task.sleep(for: .milliseconds(70))
+        model.selectFirst()
+        await refresh.value
+        #expect(model.threads.map(\.id) == Array(1...120) && model.selectedThreadId == 1)
+        core.delays = [:]
+        // Marks may be on the rows further down: the list stays then.
+        model.selectLast()
+        #expect(await eventually { model.selectedThreadId == 2500 })
+        model.marked = [2400]
+        model.selectFirst()
+        #expect(model.threads.count == 2500 && model.marked == [2400])
     }
 }

@@ -79,6 +79,7 @@ Le tri est propre à la fenêtre et dure jusqu'au relancement de l'app. Égalit�
 Comme la liste de mails (`ui.md`, « raccourcis ») :
 - `j`/`k` et les flèches : ligne suivante ou précédente ;
 - `ctrl-d`/`ctrl-u` : une demi-page plus bas ou plus haut. Le curseur avance de la moitié des lignes visibles et s'arrête à la première ou à la dernière ligne. Les pages suivantes se chargent avant que le curseur atteigne la fin de ce qui est chargé ;
+- `ctrl-shift-u`/`ctrl-shift-d`, ou ⌘↑/⌘↓ : premier ou dernier fichier ; les pages non chargées sont lues d'abord ;
 - `J`/`K` et ⇧-flèches : marquer en avançant. Souris : ⌘-clic marque ou démarque une ligne, ⇧-clic marque une plage. Une ligne marquée a le même rendu que dans la liste de mails : un fond de couleur (`marked`), pas un texte recoloré ;
 - échap : ferme un panneau, puis démarque, puis revient à la liste de mails, telle qu'elle était.
 

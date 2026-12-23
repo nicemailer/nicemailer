@@ -92,6 +92,7 @@ enum Help {
             (L("Navigate"), [
                 line([.listDown, .listUp], L("next / previous mail"), arrows: .no),
                 line([.listHalfPageDown, .listHalfPageUp], L("half a page down / up in the list")),
+                line([.listFirst, .listLast], L("first / last mail of the list")),
                 line([.messagePrevious, .messageNext], L("previous / next message of the conversation")),
                 // Escape is not in the keymap: it always goes back.
                 HelpEntry(key: "esc", label: L("cancel, unmark, back")),

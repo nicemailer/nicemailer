@@ -281,6 +281,30 @@ struct HistoryScreenTests {
         #expect(!controller.historyIncludesRead, "ctrl-u is not u")
     }
 
+    /// ctrl-shift-d reads the rest of the history, then goes to its last
+    /// row; Escape on the way stops there and stays on the screen.
+    @Test func theFirstAndTheLastLine() async {
+        let row = { (id: Int) -> [String: Any] in
+            ["first_id": id, "last_id": id, "count": 1, "date": 1_700_000_000, "source": "app", "entity": "message",
+             "entity_id": id, "kind": "move", "value": "archive", "title": "Mail \(id)"]
+        }
+        let (controller, _, core) = await screen(pages: [(1...30).map(row), (31...40).map(row)])
+        core.delays["list_history_groups"] = .milliseconds(50)
+        press(controller, "D", mods: [.control, .shift])
+        press(controller, "\u{1b}", code: KeyCode.escape)
+        #expect(controller.screen == .history)
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(controller.screenIndex == 0 && controller.history.count == 30)
+        // The page coming because the cursor is near the end, and the way to
+        // the end, do not list its rows twice.
+        controller.screenRowAppeared(29)
+        press(controller, "D", mods: [.control, .shift])
+        #expect(await eventually { controller.screenIndex == 39 })
+        #expect(controller.history.count == 40)
+        press(controller, "U", mods: [.control, .shift])
+        #expect(controller.screenIndex == 0)
+    }
+
     /// The wheel moves no cursor: the rows coming into view load the next
     /// page, once.
     @Test func scrollingToTheEndLoadsTheNextPageOnce() async {

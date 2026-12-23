@@ -505,6 +505,7 @@ Voici la liste des principaux raccourcis clavier dans le contexte "navigation"
 hjkl : naviguer dans les mails
 j et k : mail suivant et précédent
 ctrl-d et ctrl-u : une demi-page plus bas ou plus haut dans la liste des mails, comme dans Zed ; le curseur avance de la moitié des lignes visibles et s'arrête au premier ou au dernier mail
+ctrl-shift-u et ctrl-shift-d (ou ⌘↑ et ⌘↓) : premier et dernier mail de la liste. Shift prolonge ctrl-u et ctrl-d jusqu'au bout ; les flèches doublent les lettres, comme pour j et k. Le dernier mail est le vrai dernier de la liste, pas le dernier chargé : la suite est lue d'abord, puis le curseur y va d'un coup. Si c'est long, la barre de statut le dit ; une autre touche ou un clic arrête l'attente, et échap ne fait que cela. De même sur les écrans (Fichiers, Contacts, Historique, Tags, Groupes)
 h et l : change de "colonne"
 	Si on est focus sur la liste des mails, h déclenche l'écran pour passer à un autre dossier. Ce rôle est tenu par `;` dans les trois thèmes (regular et clean ont aussi la colonne des dossiers, `v3`) : `h` n'y fait rien. 
 	Et depuis la liste des mails, l déclenche l'écran de "link".

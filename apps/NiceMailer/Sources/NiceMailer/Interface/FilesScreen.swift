@@ -89,8 +89,9 @@ extension InterfaceController {
     /// Loads a page of the Files screen: the first one (`reset`), the next
     /// one, or the pages up to the row of the cursor again (`keep`), after
     /// an event changed the list (section 9: the cursor stays on the same
-    /// attachment; if it left the perimeter, it goes to the next one).
-    func loadFiles(reset: Bool, keep: Bool = false) async {
+    /// attachment; if it left the perimeter, it goes to the next one). With
+    /// `toEnd`, every next page, added at once.
+    func loadFiles(reset: Bool, keep: Bool = false, toEnd: Bool = false) async {
         guard let client = model.core else { return }
         if reset {
             filesRequest += 1
@@ -102,7 +103,7 @@ extension InterfaceController {
         }
         let request = filesRequest
         let keepId = keep ? filesCurrent?.attachmentId : nil
-        let wanted = keep ? max(files.count, 200) : 200
+        let wanted = toEnd ? Int.max : keep ? max(files.count, 200) : 200
         var items: [AttachmentRow] = []
         // A next page continues where the loaded ones stopped; a reset
         // starts from the beginning.
@@ -120,8 +121,8 @@ extension InterfaceController {
                 cursor = page.nextCursor
                 // With `keep`, stop once the row of the cursor is back.
                 if let keepId, items.contains(where: { $0.attachmentId == keepId }) { break }
-            } while cursor != nil && items.count < wanted
-            guard request == filesRequest else { return }
+            } while cursor != nil && items.count < wanted && !Task.isCancelled
+            guard !Task.isCancelled, request == filesRequest else { return }
             files = reset ? items : files + items
             filesCursor = cursor
             if let hidden { filesHiddenSmall = hidden }
@@ -151,7 +152,7 @@ extension InterfaceController {
         } catch {
             // An answer to a load that a newer one replaced says nothing
             // about the list shown.
-            guard request == filesRequest else { return }
+            guard !Task.isCancelled, request == filesRequest else { return }
             model.report(error)
         }
     }

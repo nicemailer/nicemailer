@@ -215,6 +215,8 @@ pub const ACTIONS: &[Action] = &[
     a("list.mark_all", Mail),
     a("list.half_page_down", Mail),
     a("list.half_page_up", Mail),
+    a("list.first", Mail),
+    a("list.last", Mail),
     a("message.next", Mail),
     a("message.previous", Mail),
     a("mail.open", Mail),
@@ -298,6 +300,8 @@ pub const ACTIONS: &[Action] = &[
     a("screen.open", Screen),
     a("screen.half_page_down", Screen),
     a("screen.half_page_up", Screen),
+    a("screen.first", Screen),
+    a("screen.last", Screen),
     a("history.toggle_read", History),
     a("history.filter_source", History),
     // files (the Files screen, `fichiers.md`)

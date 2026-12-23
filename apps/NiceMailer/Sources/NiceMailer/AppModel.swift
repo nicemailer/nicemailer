@@ -783,6 +783,8 @@ final class AppModel {
         didSet {
             guard selectedThreadId != oldValue else { return }
             let auto = selectingAutomatically
+            // The user chose a mail while the end of the list was read.
+            if !auto { cancelListEnd() }
             if let old = oldValue {
                 // Moving by hand from an automatically selected mail (still
                 // in the list: a moved mail is not marked) to another one.
@@ -1907,6 +1909,11 @@ final class AppModel {
         // Read once: every page of this reload lists the same thing.
         let scope = Self.listScope(everything: everything, virtual: virtual, folderIds: folderIds, listFilter: listFilter)
         let filterParameters = Self.filterParameters(filter, listFilter: listFilter)
+        if !keepDepth {
+            // Another list: the way to the end of the one before stops.
+            cancelListEnd()
+            beforeListEnd = nil
+        }
         // How deep to load. With `keepDepth`, the depth is read again after
         // each page, not once at the start: a deep list takes several pages
         // to reload (a dozen at 2 000 rows), and the next page loaded
@@ -1920,9 +1927,15 @@ final class AppModel {
         let wanted = { keepDepth ? max(self.threads.count, Self.pageSize) : Self.pageSize }
         var items: [ThreadSummary] = []
         var cursor: String?
+        var cuts = listCuts
         do {
             // `repeat { } while` runs the body at least once.
             repeat {
+                if cuts != listCuts {
+                    cuts = listCuts
+                    items = []
+                    cursor = nil
+                }
                 var params = scope
                 params["limit"] = min(200, wanted() - items.count)
                 params["sort"] = sort
@@ -1931,7 +1944,7 @@ final class AppModel {
                 let page: Page<ThreadSummary> = try await client.call("list_threads", params)
                 items += page.items
                 cursor = page.nextCursor
-            } while cursor != nil && items.count < wanted()
+            } while cuts != listCuts || (cursor != nil && items.count < wanted())
             // The user may have changed folder while we were loading: then
             // this result is stale and must not replace the new list.
             guard folderIds == listedFolderIds, sort == self.sort, filter == attributes, listFilter == self.listFilter else { return }
@@ -2179,6 +2192,155 @@ final class AppModel {
         if nextCursor != cursor { prefetchIfNearEnd() }
     }
 
+    // MARK: First and last mail
+
+    /// The reading of the rest of the list, while the cursor waits to go to
+    /// its last mail (`selectLast`).
+    @ObservationIgnored private var listEnd: Task<Void, Never>?
+    /// The conversations the core said changed meanwhile: they may be among
+    /// the rows already read and not listed yet.
+    @ObservationIgnored private var changedBeforeListEnd: Set<Int> = []
+    /// Where the list stopped before its end was read: the place in its
+    /// order of the first row read then, and the cursor that reads it again.
+    /// `selectFirst` cuts a very long list back there.
+    @ObservationIgnored private var beforeListEnd: (key: (Int, Int), cursor: String)?
+    /// How many times `selectFirst` cut the list: a reload under way then
+    /// starts again, rather than bring back the rows cut.
+    @ObservationIgnored private var listCuts = 0
+    /// Above this many rows, going back to the first mail cuts the list. A
+    /// refresh reads again as many rows as are loaded (`keepDepth`): one key
+    /// must not leave tens of thousands to read at each refresh.
+    nonisolated static let deepList = 2000
+    /// How long the end of the list may take before the status bar says it
+    /// is being read. Most lists are there sooner: a message then would only
+    /// blink.
+    nonisolated static let listEndPatience = Duration.milliseconds(300)
+
+    /// Moves the selection to the first mail of the list.
+    func selectFirst() {
+        guard let first = threads.first else { return }
+        selectedThreadId = first.id
+        // The marks may be on the rows cut: they stay then.
+        guard threads.count > Self.deepList, marked.isEmpty, let before = beforeListEnd else { return }
+        let sort = self.sort
+        let top = Array(threads.prefix { ListPatch.key($0, sort: sort) > before.key })
+        guard !top.isEmpty else { return }
+        threads = top
+        nextCursor = before.cursor
+        beforeListEnd = nil
+        listCuts += 1
+    }
+
+    /// Moves the selection to the last mail of the list, the real one: the
+    /// pages not loaded yet are read first, and the cursor moves once, when
+    /// they are all there. Going to the last row *loaded* would stop at a
+    /// place that means nothing to the user.
+    ///
+    /// Every page is read rather than the last one alone: the core gives
+    /// 100,000 conversations in under 2 s, and a list with a hole in it
+    /// would need a second way of scrolling, refreshing and marking.
+    ///
+    /// Any other key or a click stops the wait (`cancelListEnd`).
+    func selectLast() {
+        guard !threads.isEmpty else { return }
+        if listEnd != nil {
+            // The key repeats while it is held: the wait goes on.
+            flash = L("Loading the list to its end…")
+            return
+        }
+        guard let start = nextCursor else {
+            selectedThreadId = threads.last?.id
+            return
+        }
+        changedBeforeListEnd = []
+        Self.listLog.info("reading to the end of the list after \(self.threads.count) rows")
+        // What is listed is read here, at the key, and not in the task: a
+        // task starts a moment later, and the user may have asked for
+        // another sort by then, in which this cursor means nothing.
+        let list = ListRead(folderIds: listedFolderIds, listFilter: listFilter, sort: sort, filter: attributes)
+        var params = Self.listScope(everything: everything, virtual: virtual, folderIds: list.folderIds, listFilter: list.listFilter)
+        // The most the core gives at once.
+        params["limit"] = 200
+        params["sort"] = sort
+        if let p = Self.filterParameters(attributes, listFilter: listFilter) { params["filter"] = p }
+        let selected = selectedThreadId
+        let reloads = wholeReloadCount
+        listEnd = Task { await readToListEnd(of: list, params, from: start, selected: selected, reloads: reloads) }
+    }
+
+    /// What a list shows, to tell whether it is still the one shown after a
+    /// wait.
+    private struct ListRead: Equatable {
+        let folderIds: [Int]
+        let listFilter: ListFilter?
+        let sort: String
+        let filter: ThreadFilter
+    }
+
+    /// Stops the wait of `selectLast`; the list and the cursor stay as they
+    /// are. Returns false when there was none.
+    @discardableResult
+    func cancelListEnd() -> Bool {
+        guard let task = listEnd else { return false }
+        // Swift note: cancelling a task only asks it to stop; it reads
+        // `Task.isCancelled` after each `await` and leaves by itself.
+        task.cancel()
+        listEnd = nil
+        flash = nil
+        return true
+    }
+
+    private func readToListEnd(of list: ListRead, _ parameters: [String: Any], from start: String,
+                               selected: Int?, reloads: Int) async {
+        let message = Task {
+            try? await Task.sleep(for: Self.listEndPatience)
+            if !Task.isCancelled { flash = L("Loading the list to its end…") }
+        }
+        defer { message.cancel() }
+        var params = parameters
+        // Kept aside until the end: adding them to `threads` page by page
+        // would lay the list out hundreds of times.
+        var rest: [ThreadSummary] = []
+        var cursor: String? = start
+        while let c = cursor {
+            params["cursor"] = c
+            do {
+                guard let client else { throw CancellationError() }
+                let page: Page<ThreadSummary> = try await client.call("list_threads", params)
+                rest += page.items
+                cursor = page.nextCursor
+            } catch {
+                if !Task.isCancelled {
+                    listEnd = nil
+                    flash = nil
+                    report(error)
+                }
+                return
+            }
+            if Task.isCancelled { return }
+        }
+        listEnd = nil
+        flash = nil
+        // Another list, or a cursor that moved by itself (its mail left the
+        // list): where the user was going is no longer known.
+        guard list == ListRead(folderIds: listedFolderIds, listFilter: listFilter, sort: sort, filter: attributes),
+              selected == selectedThreadId, composer == nil else { return }
+        if let first = rest.first { beforeListEnd = (ListPatch.key(first, sort: sort), start) }
+        // A page loaded meanwhile, by a refresh for instance, is there
+        // already.
+        let listed = Set(threads.map(\.id))
+        threads += rest.filter { !listed.contains($0.id) }
+        nextCursor = nil
+        Self.listLog.info("read to the end of the list: \(self.threads.count) rows")
+        selectedThreadId = threads.last?.id
+        // What changed while the rows were being read.
+        if wholeReloadCount != reloads {
+            await reloadThreads(keepDepth: true)
+        } else if !changedBeforeListEnd.isEmpty, await !patchThreads(changedBeforeListEnd) {
+            await reloadThreads(keepDepth: true)
+        }
+    }
+
     /// Reloads the conversations `ids` of the list, and puts them at their
     /// place (`ListPatch.patched`), instead of the whole list: the refresh
     /// of a list after a change the core announced conversation by
@@ -2189,6 +2351,7 @@ final class AppModel {
     /// when the request left: a page loaded meanwhile (`loadNextPage`) is
     /// kept.
     func patchThreads(_ ids: Set<Int>) async -> Bool {
+        if listEnd != nil { changedBeforeListEnd.formUnion(ids) }
         let folderIds = listedFolderIds
         let listFilter = self.listFilter
         guard let client, !ids.isEmpty, ids.count <= ListPatch.maxThreads,

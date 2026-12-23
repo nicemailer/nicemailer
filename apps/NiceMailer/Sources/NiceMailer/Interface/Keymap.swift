@@ -91,6 +91,8 @@ enum KeyAction: String, CaseIterable {
     case listMarkAll = "list.mark_all"
     case listHalfPageDown = "list.half_page_down"
     case listHalfPageUp = "list.half_page_up"
+    case listFirst = "list.first"
+    case listLast = "list.last"
     case messageNext = "message.next"
     case messagePrevious = "message.previous"
     case mailOpen = "mail.open"
@@ -162,6 +164,8 @@ enum KeyAction: String, CaseIterable {
     case screenOpen = "screen.open"
     case screenHalfPageDown = "screen.half_page_down"
     case screenHalfPageUp = "screen.half_page_up"
+    case screenFirst = "screen.first"
+    case screenLast = "screen.last"
     case historyToggleRead = "history.toggle_read"
     case historyFilterSource = "history.filter_source"
     case filesSave = "files.save"
@@ -367,6 +371,8 @@ enum KeyAction: String, CaseIterable {
         case .listMarkAll: return L("mark every mail of the list")
         case .listHalfPageDown: return L("half a page down in the list")
         case .listHalfPageUp: return L("half a page up in the list")
+        case .listFirst: return L("first mail of the list")
+        case .listLast: return L("last mail of the list")
         case .messageNext: return L("next message of the conversation")
         case .messagePrevious: return L("previous message of the conversation")
         case .mailOpen: return L("read the mail in the whole window (one column)")
@@ -434,6 +440,8 @@ enum KeyAction: String, CaseIterable {
         case .screenOpen: return L("open the row: its mails, or the mail of a history line")
         case .screenHalfPageDown: return L("half a page down in the list")
         case .screenHalfPageUp: return L("half a page up in the list")
+        case .screenFirst: return L("first row")
+        case .screenLast: return L("last row")
         case .historyToggleRead: return L("show or hide the mails marked as read")
         case .historyFilterSource: return L("only the actions of me, NiceMailer, the terminal or an AI agent")
         case .contactsFilter: return L("filter the contacts")

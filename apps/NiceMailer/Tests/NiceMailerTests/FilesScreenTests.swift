@@ -168,6 +168,24 @@ struct FilesScreenTests {
 
     // MARK: Navigation and marks
 
+    /// The first and the last file; the pages not loaded are read first.
+    @Test func theFirstAndTheLastFile() async {
+        core.handler = { method, params in
+            method == "list_attachments" ? self.pagedHandler(params) : Fixture.answer(method, params)
+        }
+        await openFiles()
+        #expect(await eventually { controller.files.count == 200 })
+        press("ctrl-D")
+        #expect(await eventually { controller.filesIndex == 229 })
+        #expect(Set(controller.files.map(\.attachmentId)).count == 230 && controller.files.count == 230)
+        #expect(controller.filesCursor == nil)
+        press("ctrl-U")
+        #expect(controller.filesIndex == 0)
+        // Loaded: at once.
+        press("ctrl-D")
+        #expect(controller.filesIndex == 229)
+    }
+
     @Test func halfPagesAndMarksWalkThePages() async {
         core.handler = { method, params in
             method == "list_attachments" ? self.pagedHandler(params) : Fixture.answer(method, params)

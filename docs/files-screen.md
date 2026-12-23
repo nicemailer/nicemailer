@@ -52,6 +52,7 @@ Default sort: by date, newest first. Click a column header to sort by it, click 
 | --- | --- |
 | `j`/`k`, arrows | next / previous row |
 | `ctrl-d` / `ctrl-u` | half a page down / up (the next pages load before the cursor reaches the end of what is loaded) |
+| `ctrl-shift-u` / `ctrl-shift-d`, ⌘↑ / ⌘↓ | the first / last file; the pages not loaded are read first, and any other key stops the wait |
 | `J`/`K`, ⇧-arrows | mark and move |
 | `↩` | save to the `ui.export_directory` folder (`~/Downloads` by default, [configuration.md](configuration.md)), reusing an existing copy when one with the same name, MIME type and SHA-256 is already there (and never overwriting a different file: "devis (2).pdf") |
 | `⌘↩` | save (or reuse the existing copy), then open with the default app (beyond 5 files: saved, not opened, and the status bar says so) |
