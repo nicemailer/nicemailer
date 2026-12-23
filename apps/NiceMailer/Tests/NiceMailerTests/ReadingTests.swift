@@ -77,6 +77,51 @@ struct ReadingTests {
         _ = await eventually { model.threads.count == 6 && model.openThread != nil }
     }
 
+    /// The reader keeps the mail before while the core reads the selected
+    /// one, so that it is not taken away at each move of the cursor; not
+    /// for long, since it is not the mail selected.
+    @Test func theReaderKeepsTheMailBeforeForAnInstant() async {
+        #expect(model.readerThread?.id == 1)
+        box.hold(2)
+        model.selectedThreadId = 2
+        #expect(model.readerThread?.id == 1 && !model.readerLate)
+        #expect(await eventually { model.readerLate })
+        #expect(model.readerThread == nil)
+        box.release()
+        #expect(await eventually { model.readerThread?.id == 2 })
+        #expect(!model.readerLate)
+        // Nothing selected, nothing shown.
+        model.selectedThreadId = nil
+        #expect(model.readerThread == nil && !model.readerLate)
+    }
+
+    /// The core could not read the selected mail (it was away): the next
+    /// change it announces, whatever it is about, reads it again. The
+    /// reader stayed without it until the cursor moved.
+    @Test func aReaderWithoutTheSelectedMailAsksAgain() async {
+        let answers = core.handler
+        core.handler = { method, params in
+            method == "get_thread" ? CoreClient.RPCError(code: -32603, message: "away") : answers(method, params)
+        }
+        model.selectedThreadId = 2
+        #expect(await eventually { model.threadFailure?.id == 2 })
+        #expect(model.readerThread == nil)
+        core.handler = answers
+        model.handle(CoreClient.Event(method: "AccountChanged", epoch: "e_test", seq: 1, params: [:]))
+        #expect(await eventually { model.readerThread?.id == 2 })
+    }
+
+    /// Moving on does not give the mail before more time.
+    @Test func aCursorThatKeepsMovingDoesNotKeepAnOldMail() async {
+        box.hold(2)
+        model.selectedThreadId = 2
+        #expect(await eventually { model.readerLate })
+        model.selectedThreadId = 3
+        #expect(model.readerThread == nil)
+        box.release()
+        #expect(await eventually { model.readerThread?.id == 3 })
+    }
+
     func press(_ chars: String) {
         let e = NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,

@@ -797,6 +797,7 @@ final class AppModel {
                 }
             }
             autoShown = auto ? selectedThreadId.map { ($0, Date()) } : nil
+            awaitReader()
             Task { await loadOpenThread(markSeen: !auto) }
             // Going down the list with the keys loads the rows that follow.
             prefetchIfNearEnd()
@@ -821,6 +822,44 @@ final class AppModel {
     /// content arrived late, after the reader came back, both used to wait
     /// their delay, then both marked it.
     @ObservationIgnored private var seenTask: Task<Void, Never>?
+    /// The conversation the reader shows: the selected one, or, for the few
+    /// milliseconds the core takes to read it, the one shown before.
+    ///
+    /// Why not nothing meanwhile: the reader was then taken away and made
+    /// again at each move of the cursor. For a mail shown as HTML that is a
+    /// whole web view, which takes longer to show its page than macOS takes
+    /// to repeat a key: with `j` held, the reader stayed empty until the key
+    /// was released. Past `readerPatience`, a mail that is not the selected
+    /// one would mislead: nil, and the reader says it is loading.
+    var readerThread: ThreadView? {
+        guard let id = selectedThreadId, let open = openThread else { return nil }
+        return open.id == id || (!readerLate && threadFailure?.id != id) ? open : nil
+    }
+
+    /// The selected conversation has been awaited for `readerPatience`.
+    private(set) var readerLate = false
+    /// How long the reader may show the mail before (seconds). A variable so
+    /// that the tests can change it.
+    @ObservationIgnored var readerPatience: TimeInterval = 0.3
+    @ObservationIgnored private var readerWait: Task<Void, Never>?
+
+    /// Starts the wait of the reader, or ends it when it shows what is
+    /// selected. A move made while waiting does not start it again: the
+    /// reader is late since the first.
+    private func awaitReader() {
+        guard let id = selectedThreadId, openThread?.id != id, threadFailure?.id != id else {
+            readerWait?.cancel()
+            readerWait = nil
+            if readerLate { readerLate = false }
+            return
+        }
+        guard readerWait == nil else { return }
+        readerWait = Task {
+            try? await Task.sleep(for: .seconds(readerPatience))
+            if !Task.isCancelled { readerLate = true }
+        }
+    }
+
     /// The load of the open thread running (`loadOpenThread`), and the one
     /// wanted next.
     @ObservationIgnored private var threadLoader: Task<Void, Never>?
@@ -1757,7 +1796,10 @@ final class AppModel {
             if chosen { selectFirstList() }
             // The open thread first: the list refresh reads its new state to
             // keep it in place if it no longer matches (`keepingSelected`).
-            if let open = openThread?.id, full || threads.contains(open) {
+            // Also when the reader does not have the selected mail (the core
+            // was away when it was selected): it would stay empty until the
+            // cursor moves.
+            if let selected = selectedThreadId, full || threads.contains(selected) || openThread?.id != selected {
                 await loadOpenThread(markSeen: false)
             }
             if !chosen, !listedFolderIds.isEmpty, full || !folders.isDisjoint(with: listedFolderIds) {
@@ -2304,6 +2346,7 @@ final class AppModel {
             if remoteImagesOnce != id { remoteImagesOnce = nil }
             threadFailure = nil
             openThread = view
+            awaitReader()
             // The senders' cards, if the book may already be read: macOS's
             // question is only asked from `l` (`linksOpened`).
             Task { await loadSenderCards(asking: false) }
@@ -2314,7 +2357,10 @@ final class AppModel {
             // The core's own sentence for a core error: the title above it
             // already says what failed.
             let message = (error as? CoreClient.RPCError)?.message ?? error.localizedDescription
-            if id == selectedThreadId { threadFailure = (id, message) }
+            if id == selectedThreadId {
+                threadFailure = (id, message)
+                awaitReader()
+            }
             report(error)
         }
     }

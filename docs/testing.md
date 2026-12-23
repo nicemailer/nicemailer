@@ -40,6 +40,7 @@ Speed is tested by the plans of the queries rather than by timing them, which wo
 
 - `key`: from the key to the window drawn and handed to macOS, in milliseconds, with the share within 8.3 ms (a frame at 120 Hz), the aim for 95% of the keys with the reader open;
 - `after`: the longest the app is then busy without a pause, while the conversation opens. A key pressed meanwhile waits as much;
+- `reader`: `followed`, the share of the keys whose mail was read before the next key; `settled`, the wait in ms for the last one; `htmlpages`, the pages shown while the key was held, for mails read as HTML;
 - `Mcycles` and `fast`: the work of the key in millions of processor cycles, and the share done on the fast cores.
 
 **Compare two versions by the cycles.** The app of the scripts is in the background, and macOS moves it to the slow cores when it has little to do: with the list alone, a key takes the same cycles as with the reader and up to twice the time. The times say nothing there.

@@ -1,0 +1,20 @@
+# The reader shows the mail under the cursor, also while a key is held
+# (`ui.md`, "Lecture"), here with HTML mails (fixtures/reader-follows.mbox):
+# one web view for all of them, its pages shown one after the other. It used
+# to be made again for each mail, and stayed blank until the key was released.
+key @
+type fixture
+key ret
+key ;
+key a
+expect html_text ~ Contenu 1.
+expect web_views = 1
+# As fast as macOS repeats a key.
+bench j 20
+expect html_text ~ Contenu 21.
+expect web_views = 1
+# Some may be skipped on a busy Mac, not all.
+expect web_pages > 5
+# Then one mail at a time, as before.
+key k
+expect html_text ~ Contenu 20.

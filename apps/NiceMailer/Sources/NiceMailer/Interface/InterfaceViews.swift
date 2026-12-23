@@ -2555,7 +2555,7 @@ struct ReaderColumn: View {
             // The reply being written takes the reader's place
             // (`reponse.md`, section 6); Escape brings the mail back.
             ComposerView(controller: controller)
-        } else if let thread = preview?.0 ?? (model.openThread.flatMap { $0.id == model.selectedThreadId ? $0 : nil }) {
+        } else if let thread = preview?.0 ?? model.readerThread {
             let state = preview?.1 ?? controller.readerState
             // The address book's icons are part of the blocks: the text is
             // rebuilt when the cards arrive (`TextReader.refresh`).
@@ -2618,7 +2618,10 @@ struct ReaderColumn: View {
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            Text(L("No mail")).foregroundStyle(Palette.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
+            // A mail is selected and not read yet: said only when it takes
+            // time (`AppModel.readerLate`), so that nothing flashes.
+            Text(model.selectedThreadId == nil ? L("No mail") : model.readerLate ? L("Loading the mail…") : "")
+                .foregroundStyle(Palette.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -3754,6 +3757,7 @@ private struct HTMLReader: NSViewRepresentable {
         view.navigationDelegate = context.coordinator
         view.setValue(false, forKey: "drawsBackground")
         controller.readerWeb = view
+        if UIScript.isActive { UIScript.webViews += 1 }
         return view
     }
 
@@ -3766,42 +3770,23 @@ private struct HTMLReader: NSViewRepresentable {
         view.toolTip = controller.readerEditsDraft ? L("Click to edit the draft (%@)", controller.keyLabel(.mailOpen)) : nil
         // ⌘+ ⌘−: the same page, zoomed.
         if view.pageZoom != zoom { view.pageZoom = zoom }
-        guard c.html != html || c.images.allowed != allowedImages || c.inline.allowed != inlineImages
-            || c.previews.allowed != previews else { return }
-        // Scripts of the app apply from the next load on: set before it.
-        // `MailFrame.fitUserScript()` always runs in its own content world so
-        // wide HTML mails expand into unused pane width and shrink-to-fit when
-        // narrower than the pane (`docs/thread-display.md`).
-        let scripts = view.configuration.userContentController
-        scripts.removeAllUserScripts()
-        scripts.addUserScript(MailFrame.fitUserScript())
-        // The white or pale sheets of the mails let the theme show.
-        scripts.addUserScript(MailBackground.userScript())
-        scripts.addUserScript(WKUserScript(
-            source: """
-            document.addEventListener('click', e => {
-                if (e.target && e.target.closest && e.target.closest('a, summary')) return;
-                window.webkit.messageHandlers.nmDraftClick.postMessage(null);
-            });
-            """,
-            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
-        ))
-        if darkMode, let script = DarkMode.userScript() { scripts.addUserScript(script) }
+        let page = Page(html: html, images: allowedImages, inline: inlineImages, previews: previews, darkMode: darkMode)
+        guard c.page.map({ !$0.hasSameContent(as: page) }) ?? true else { return }
         if UIScript.isActive { UIScript.remeasureHTML = nil }
-        c.html = html
-        c.images.allowed = allowedImages
-        c.inline.allowed = inlineImages
-        c.previews.allowed = previews
-        // The page is loaded once the block list is in place (compiled
-        // once, then immediate). A newer page asked meanwhile wins.
-        Task { @MainActor in
-            if let list = await RemoteBlocker.list(), !c.blocking {
-                view.configuration.userContentController.add(list)
-                c.blocking = true
-            }
-            guard c.html == html else { return }
-            if UIScript.isActive { UIScript.remoteImagesAllowed = allowedImages.count }
-            view.loadHTMLString(html, baseURL: nil)
+        c.show(page, in: view)
+    }
+
+    /// What the web view shows, and what it may load for it.
+    struct Page {
+        let html: String
+        let images: Set<String>
+        let inline: Set<Int>
+        let previews: Set<Int>
+        let darkMode: Bool
+
+        /// Without `darkMode`: Dark Reader follows the appearance by itself.
+        func hasSameContent(as other: Page) -> Bool {
+            html == other.html && images == other.images && inline == other.inline && previews == other.previews
         }
     }
 
@@ -3817,8 +3802,96 @@ private struct HTMLReader: NSViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
-        var html = ""
         weak var controller: InterfaceController?
+        /// The page asked last, and the same until its load starts.
+        private(set) var page: Page?
+        private var waiting: Page?
+        /// When the load running started.
+        private var loadStarted: ContinuousClock.Instant?
+        private var retry: Task<Void, Never>?
+        /// How long a page may keep the next one waiting. Its images may
+        /// come from the network: they are not waited for longer than this.
+        private static let patience: Duration = .milliseconds(100)
+
+        /// Shows `page`, once the one loading is on screen.
+        ///
+        /// A load replaces the one running. With `j` held, a mail comes
+        /// every 30 ms, less than a page takes: each load stopped the one
+        /// before, and nothing showed until the key was released. The page
+        /// loading is now left to finish, then the latest asked is loaded:
+        /// the mails passed over in between are skipped.
+        @MainActor
+        func show(_ page: Page, in view: WKWebView) {
+            self.page = page
+            waiting = page
+            loadNext(in: view)
+        }
+
+        @MainActor
+        private func loadNext(in view: WKWebView) {
+            guard let next = waiting else { return }
+            if let started = loadStarted {
+                let left = Self.patience - (ContinuousClock.now - started)
+                if left > .zero {
+                    guard retry == nil else { return }
+                    retry = Task { @MainActor [weak self, weak view] in
+                        try? await Task.sleep(for: left)
+                        self?.retry = nil
+                        if let self, let view { self.loadNext(in: view) }
+                    }
+                    return
+                }
+            }
+            waiting = nil
+            loadStarted = .now
+            load(next, in: view)
+        }
+
+        @MainActor
+        private func load(_ page: Page, in view: WKWebView) {
+            // Scripts of the app apply from the next load on: set before it.
+            // `MailFrame.fitUserScript()` always runs in its own content world so
+            // wide HTML mails expand into unused pane width and shrink-to-fit when
+            // narrower than the pane (`docs/thread-display.md`).
+            let scripts = view.configuration.userContentController
+            scripts.removeAllUserScripts()
+            scripts.addUserScript(MailFrame.fitUserScript())
+            // The white or pale sheets of the mails let the theme show.
+            scripts.addUserScript(MailBackground.userScript())
+            scripts.addUserScript(WKUserScript(
+                source: """
+                document.addEventListener('click', e => {
+                    if (e.target && e.target.closest && e.target.closest('a, summary')) return;
+                    window.webkit.messageHandlers.nmDraftClick.postMessage(null);
+                });
+                """,
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
+            ))
+            if page.darkMode, let script = DarkMode.userScript() { scripts.addUserScript(script) }
+            images.allowed = page.images
+            inline.allowed = page.inline
+            previews.allowed = page.previews
+            // The page is loaded once the block list is in place (compiled
+            // once, then immediate).
+            Task { @MainActor in
+                if let list = await RemoteBlocker.list(), !blocking {
+                    view.configuration.userContentController.add(list)
+                    blocking = true
+                }
+                if UIScript.isActive { UIScript.remoteImagesAllowed = page.images.count }
+                view.loadHTMLString(page.html, baseURL: nil)
+            }
+        }
+
+        /// The process that draws the pages stopped (a crash, macOS short of
+        /// memory): the page again, in a new one. The web view now lives as
+        /// long as the reader, so moving to another mail no longer makes one.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            MainActor.assumeIsolated {
+                loadStarted = nil
+                if let page { show(page, in: webView) }
+            }
+        }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             MainActor.assumeIsolated { controller?.clickDraftReader() }
@@ -3842,9 +3915,15 @@ private struct HTMLReader: NSViewRepresentable {
         /// of the first `<font face>`, the width of the first table with a
         /// width, and whether the Content Security Policy is in the page.
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            // ctrl-k / ctrl-j: the message to show, once the page is there.
             MainActor.assumeIsolated {
-                if let message = controller?.pendingMessageScroll {
+                if UIScript.isActive { UIScript.webPages += 1 }
+                loadStarted = nil
+                loadNext(in: webView)
+            }
+            // ctrl-k / ctrl-j: the message to show, once the page is there
+            // (and is the last asked).
+            MainActor.assumeIsolated {
+                if waiting == nil, loadStarted == nil, let message = controller?.pendingMessageScroll {
                     controller?.pendingMessageScroll = nil
                     controller?.scrollToMessage(message)
                 }

@@ -112,6 +112,9 @@ enum UIScript {
     /// The controls of the reader's title line, in the order shown
     /// (`reader.title_actions` filtered by what the mail offers).
     static var readerTitleActions: [String]?
+    /// The web views made for the reader, and the pages they showed whole:
+    /// the reader follows the cursor in one view (`web_views`, `web_pages`).
+    static var webViews = 0, webPages = 0
     /// The button back to the list is on screen (`reader_back`).
     static var readerBack = false
     /// How the buttons of the reader's title line are drawn: `shown`,
@@ -1136,13 +1139,16 @@ private final class Runner {
     ///   window server, what the user waits for;
     /// - `after`: the longest the app is then busy without a pause, while the
     ///   conversation opens. A key pressed meanwhile waits as much;
+    /// - `reader`: the share of the keys whose mail was read before the next
+    ///   key, the wait for the last one, and, for mails shown as HTML, the
+    ///   pages shown while the key was held;
     /// and the work of the key in millions of processor cycles, with the
     /// share done on the fast cores. Compare versions by the cycles: macOS
     /// runs an app in the background, as this one is, on the slow cores as
     /// soon as it has little to do, and the same work then takes twice as
     /// long.
     func bench(_ name: String, times: Int) async {
-        var keys: [Double] = [], after: [Double] = [], cycles: [Double] = [], fast = 0.0
+        var keys: [Double] = [], after: [Double] = [], cycles: [Double] = [], fast = 0.0, followed = 0
         // Swift note: the observer's block is called by the main run loop,
         // so on the main thread; the class holds what it changes.
         final class Turns { var began = CACurrentMediaTime(); var longest = 0.0 }
@@ -1167,6 +1173,7 @@ private final class Runner {
             }
             return (Double(usage.ri_cycles) / 1e6, Double(usage.ri_pcycles) / 1e6)
         }
+        let pagesBefore = UIScript.webPages
         for _ in 0..<times {
             let before = used()
             let start = CACurrentMediaTime()
@@ -1184,7 +1191,13 @@ private final class Runner {
             turns.longest = 0
             try? await Task.sleep(for: .milliseconds(33))
             after.append(turns.longest * 1000)
+            if model.openThread?.id == model.selectedThreadId { followed += 1 }
         }
+        let pages = UIScript.webPages - pagesBefore
+        // The mail the cursor stopped on: how long until the reader has it.
+        let stopped = CACurrentMediaTime()
+        while model.openThread?.id != model.selectedThreadId, CACurrentMediaTime() - stopped < 5 { try? await Task.sleep(for: .milliseconds(1)) }
+        let settled = String(format: "%.0f", (CACurrentMediaTime() - stopped) * 1000)
         func line(_ what: String, _ times: [Double]) -> String {
             let sorted = times.sorted()
             func at(_ part: Double) -> String { String(format: "%.1f", sorted[min(sorted.count - 1, Int(Double(sorted.count) * part))]) }
@@ -1193,7 +1206,7 @@ private final class Runner {
             return "\(what) p50=\(at(0.5)) p95=\(at(0.95)) max=\(at(1)) within8.3=\(within)%"
         }
         let work = String(format: "Mcycles=%.1f fast=%.0f%%", cycles.sorted()[cycles.count / 2], 100 * fast / max(1, cycles.reduce(0, +)))
-        log.append("bench \(name) \(work) rows=\(model.threads.count) reader=\(model.readerVisible) n=\(times) | \(line("key", keys)) | \(line("after", after))")
+        log.append("bench \(name) \(work) rows=\(model.threads.count) reader=\(model.readerVisible) n=\(times) | \(line("key", keys)) | \(line("after", after)) | reader followed=\(100 * followed / max(1, times))% settled=\(settled) htmlpages=\(pages)")
     }
 
     // MARK: Events
@@ -2471,6 +2484,8 @@ private final class Runner {
             // The height of their line, as laid out (CSS pixels).
             "html_pt_line": UIScript.html["ptLine"] ?? "",
             "html_small_line": UIScript.html["smallLine"] ?? "",
+            "web_views": "\(UIScript.webViews)",
+            "web_pages": "\(UIScript.webPages)",
             // The zoom of the HTML page: the text size (1 at 12 pt).
             "html_zoom": controller.readerWeb.map { String(format: "%.2f", Double($0.pageZoom)) } ?? "",
             "html_styled_background": UIScript.html["styledBackground"] ?? "",

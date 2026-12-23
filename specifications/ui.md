@@ -367,6 +367,7 @@ Les contrôles sont alignés à droite : avec les informations d'abord, les bout
 
 ### Lecture
 
+- **Le lecteur montre toujours le mail sélectionné** (décembre 2026), en deux ou trois colonnes, y compris quand une touche est maintenue : les mails défilent alors à droite comme à gauche, quitte à en sauter. Le temps de lire un mail, le lecteur garde le précédent, au plus 0,3 s ; au-delà il dit « Chargement du mail… », pour ne pas laisser croire que le mail affiché est celui de la ligne.
 - Un mail choisi par l'utilisateur (`j` `k`, un clic, le mail suivant après un déplacement) est marqué lu après une seconde d'affichage. Parcourir vite la liste ne marque rien. En une colonne, la liste seule ne montre pas le contenu : rester sur une ligne ne marque rien. Ouvrir le mail (Entrée, double-clic) le marque lu aussitôt ; dans le mail ouvert, j / k suivent la règle de la seconde.
 - Un mail sélectionné par l'app (le premier à l'ouverture d'une liste, ou celui qui remplace un mail sorti de la liste) n'est pas marqué lu tout seul. Il l'est quand l'utilisateur le quitte pour un autre mail de la liste après au moins une seconde. Le déplacer ou changer de dossier ne le marque pas.
 - Dans une liste filtrée (non lus, avec drapeau…), le mail sélectionné qui ne correspond plus (lu après une seconde, `u`, `U`, `I`) reste sous le curseur, affiché avec son nouvel état, jusqu'à ce qu'on le quitte ; il sort alors de la liste. Sans cela, une liste de mails non lus se vidait toute seule, un mail par seconde.
