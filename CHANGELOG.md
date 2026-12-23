@@ -26,6 +26,7 @@ How to write it:
 
 ### Fixed
 
+- **Synchronization:** A mail with broken HTML no longer blocks the synchronization of its account while using a whole processor core; the older mails waiting behind it are downloaded again.
 - **Reading:** The mail on the right follows the selected one while you hold `j`, `k` or `ctrl-d`; mails shown as HTML stayed blank until you released the key.
 
 ## 0.4.6 — 2026-12-21
