@@ -1122,6 +1122,11 @@ impl RpcError {
 }
 
 /// A response sent by the core. Exactly one of `result` and `error` is set.
+///
+/// The order of the fields is the order they are written in, and the app
+/// relies on it to find the result without reading the whole line twice
+/// (`CoreClient.result` in Swift): a new field goes before `result`, never
+/// after.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Response {
     pub jsonrpc: String,
@@ -6850,5 +6855,19 @@ mod attachment_kind_tests {
         }
         let w: WithKind = serde_json::from_value(v).unwrap();
         assert_eq!(w.kind, AttachmentKind::File);
+    }
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::*;
+
+    /// The app cuts the result out of the line without reading the JSON
+    /// (`CoreClient.result` in Swift): the id comes before it, and nothing
+    /// comes after.
+    #[test]
+    fn a_response_ends_with_its_result() {
+        let line = serde_json::to_string(&Response::ok(7.into(), serde_json::json!({"items": []}))).unwrap();
+        assert_eq!(line, r#"{"jsonrpc":"2.0","id":7,"result":{"items":[]}}"#);
     }
 }
