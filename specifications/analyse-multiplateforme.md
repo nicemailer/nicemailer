@@ -2,6 +2,8 @@
 
 Statut : analyse, décembre 2026. Aucune décision n'est prise ici ; ce document prépare celle du framework de la version iPhone.
 
+Mise à jour du 23 décembre 2026 : `analyse-interface-rust.md` compare GPUI, GPUI Kit et Rune avec des mesures. Il corrige les sections 4 et 5.3 (web view, contributeurs de Rune, support d'iOS par GPUI). La recommandation pour l'iPhone ne change pas.
+
 ## 1. Question posée
 
 Rune (https://github.com/anomalyco/rune) serait-il un bon outil pour une version multiplateforme de NiceMailer ? La prochaine cible est l'iPhone ; Android, Windows et Linux sont moins prioritaires. Les autres options envisagées sont SwiftUI (si l'on se limite à l'iPhone), un framework à base de technologies web comme Tauri, et un autre framework 100 % Rust comme GPUI.
