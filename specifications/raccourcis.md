@@ -134,8 +134,12 @@ Ce tableau est l'inventaire des touches d'aujourd'hui. Il devient les valeurs pa
 | `J` `shift-down`       | `list.mark_down`            | marquer et descendre                                                                                                           |
 | `K` `shift-up`         | `list.mark_up`              | marquer et monter                                                                                                              |
 | `cmd-a`                | `list.mark_all`             | marquer toute la liste                                                                                                         |
+| `cmd-shift-up`         | `list.mark_to_first`        | marquer du curseur jusqu'au premier mail                                                                                       |
+| `cmd-shift-down`       | `list.mark_to_last`         | marquer du curseur jusqu'au dernier mail, même s'il n'est pas encore chargé (`ui.md`, « Liste »)                               |
 | `ctrl-d`               | `list.half_page_down`       | demi-page vers le bas                                                                                                          |
 | `ctrl-u`               | `list.half_page_up`         | demi-page vers le haut                                                                                                         |
+| `ctrl-shift-u` `cmd-up` | `list.first`                | premier mail de la liste                                                                                                       |
+| `ctrl-shift-d` `cmd-down` | `list.last`                 | dernier mail de la liste, même s'il n'est pas encore chargé (`ui.md`, « raccourcis »)                                          |
 | `ctrl-j`               | `message.next`              | message suivant de la conversation                                                                                             |
 | `ctrl-k`               | `message.previous`          | message précédent de la conversation                                                                                           |
 | `enter`                | `mail.open`                 | suggestion de l'IA acceptée, brouillon rouvert, ou mail en pleine fenêtre (une colonne)                                        |
@@ -185,11 +189,13 @@ Les actions refusées en Quarantine sont une propriété du catalogue, **pas des
 | `k` `up`    | `screen.up`                                                                                                           |
 | `ctrl-d`    | `screen.half_page_down` (demi-page vers le bas)                                                                       |
 | `ctrl-u`    | `screen.half_page_up` (demi-page vers le haut)                                                                        |
+| `ctrl-shift-u` `cmd-up` | `screen.first` (première ligne) |
+| `ctrl-shift-d` `cmd-down` | `screen.last` (dernière ligne) |
 | `enter` `l` | `screen.open` (mails du contact, du tag ou du groupe ; dans l'historique, le mail de la ligne, ou le détail d'un lot) |
 
 **`history`** : `u` `history.toggle_read` (affiche ou masque les mails marqués comme lus), `f` `history.filter_source` (ne garde que les actions de moi, de NiceMailer, du terminal ou d'un agent IA).
 
-**`files`** (écran Files, `fichiers.md`) : `enter` `files.save` (enregistrer dans Téléchargements), `cmd-enter` `files.save_open` (enregistrer et ouvrir), `o` `files.open_mail` (aller au mail qui porte le fichier), `space` `files.preview` (aperçu Quick Look), `/` `files.filter_name` (filtrer sur le nom du fichier), `J` `shift-down` `files.mark_down` et `K` `shift-up` `files.mark_up` (marquer en avançant), `s` `menu.save` (menu d'enregistrement : sur Files, ses lignes sont celles des fichiers, section 7). La navigation (`j` `k` `ctrl-d` `ctrl-u`) vient de `screen`.
+**`files`** (écran Files, `fichiers.md`) : `enter` `files.save` (enregistrer dans Téléchargements), `cmd-enter` `files.save_open` (enregistrer et ouvrir), `o` `files.open_mail` (aller au mail qui porte le fichier), `space` `files.preview` (aperçu Quick Look), `/` `files.filter_name` (filtrer sur le nom du fichier), `J` `shift-down` `files.mark_down` et `K` `shift-up` `files.mark_up` (marquer en avançant), `cmd-shift-up` `files.mark_to_first` et `cmd-shift-down` `files.mark_to_last` (marquer jusqu'au premier ou au dernier fichier), `s` `menu.save` (menu d'enregistrement : sur Files, ses lignes sont celles des fichiers, section 7). La navigation (`j` `k` `ctrl-d` `ctrl-u`) vient de `screen`.
 
 **`contacts`** : `/` `contacts.filter`, `m` `contacts.decide_address`, `M` `contacts.decide_domain`, `o` `contacts.sender_kind`.
 
@@ -335,9 +341,9 @@ Une liste unique, en sections, avec au-dessus un champ de recherche et un interr
 | Section | Actions |
 | --- | --- |
 | Menus de la barre | `picker.accounts`, `menu.goto`, `picker.attributes` (mails, Fichiers), `menu.view` (mails, Fichiers), `menu.move`, `menu.save` (mails, Fichiers), `ai.menu`, `help.show` |
-| Naviguer | `list.down`, `list.up`, `list.half_page_down`, `list.half_page_up`, `message.next`, `message.previous` |
+| Naviguer | `list.down`, `list.up`, `list.half_page_down`, `list.half_page_up`, `list.first`, `list.last`, `message.next`, `message.previous` |
 | Lire | `mail.open`, `reader.open_or_page_down`, `reader.page_down`, `reader.page_up`, `reader.toggle_all`, `reader.skip_quoted`, `view.toggle_html`, `view.toggle_remote_images`, `picker.links`, `sender.card`, `sender.copy` |
-| Sélectionner | `list.mark_down`, `list.mark_up`, `list.mark_all` |
+| Sélectionner | `list.mark_down`, `list.mark_up`, `list.mark_to_first`, `list.mark_to_last`, `list.mark_all` |
 | Agir sur les mails | `mail.archive`, `mail.delete`, `mail.toggle_seen`, `mail.mark_seen`, `mail.toggle_flag`, `picker.tag`, `picker.group`, `mail.rename`, `undo.last`, `mail.unsubscribe` |
 | Écrire | `compose.reply_all`, `compose.reply_sender`, `compose.forward`, `compose.new` |
 | Chercher | `picker.search`, `sender.mails` |

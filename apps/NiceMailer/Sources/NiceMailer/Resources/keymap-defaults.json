@@ -34,8 +34,12 @@
     "list.mark_down",
     "list.mark_up",
     "list.mark_all",
+    "list.mark_to_first",
+    "list.mark_to_last",
     "list.half_page_down",
     "list.half_page_up",
+    "list.first",
+    "list.last",
     "message.next",
     "message.previous",
     "mail.open",
@@ -107,6 +111,8 @@
     "screen.open",
     "screen.half_page_down",
     "screen.half_page_up",
+    "screen.first",
+    "screen.last",
     "history.toggle_read",
     "history.filter_source",
     "files.save",
@@ -116,6 +122,8 @@
     "files.filter_name",
     "files.mark_down",
     "files.mark_up",
+    "files.mark_to_first",
+    "files.mark_to_last",
     "files.sort_date",
     "files.sort_name",
     "files.sort_sender",
@@ -367,6 +375,14 @@
         "key": "shift-up"
       },
       {
+        "action": "files.mark_to_first",
+        "key": "cmd-shift-up"
+      },
+      {
+        "action": "files.mark_to_last",
+        "key": "cmd-shift-down"
+      },
+      {
         "action": "menu.view",
         "key": "v"
       },
@@ -491,12 +507,36 @@
         "key": "cmd-a"
       },
       {
+        "action": "list.mark_to_first",
+        "key": "cmd-shift-up"
+      },
+      {
+        "action": "list.mark_to_last",
+        "key": "cmd-shift-down"
+      },
+      {
         "action": "list.half_page_down",
         "key": "ctrl-d"
       },
       {
         "action": "list.half_page_up",
         "key": "ctrl-u"
+      },
+      {
+        "action": "list.first",
+        "key": "ctrl-shift-u"
+      },
+      {
+        "action": "list.first",
+        "key": "cmd-up"
+      },
+      {
+        "action": "list.last",
+        "key": "ctrl-shift-d"
+      },
+      {
+        "action": "list.last",
+        "key": "cmd-down"
       },
       {
         "action": "message.next",
@@ -759,6 +799,22 @@
       {
         "action": "screen.half_page_up",
         "key": "ctrl-u"
+      },
+      {
+        "action": "screen.first",
+        "key": "ctrl-shift-u"
+      },
+      {
+        "action": "screen.first",
+        "key": "cmd-up"
+      },
+      {
+        "action": "screen.last",
+        "key": "ctrl-shift-d"
+      },
+      {
+        "action": "screen.last",
+        "key": "cmd-down"
       },
       {
         "action": "screen.open",

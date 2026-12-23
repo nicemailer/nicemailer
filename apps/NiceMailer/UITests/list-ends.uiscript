@@ -1,0 +1,84 @@
+# The first and the last row of a list, in a mailbox of 8,000 conversations:
+# ctrl-shift-u / ctrl-shift-d, and cmd-up / cmd-down.
+key ;
+key m
+expect folder = All Mail
+expect thread_count = 60
+expect selected = 0
+# The last mail of the list, not of the 60 loaded.
+key ctrl-D
+expect selected > 6000
+expect thread_count > 6000
+expect rows_shown > 10
+expect flash =
+snap list-ends-last
+# It is the last one: down goes nowhere, up goes to the one before.
+key j
+key k
+expect rows_shown > 10
+# Back to the first mail: what was read to reach the end goes (a page may
+# follow the 60 rows).
+key ctrl-U
+expect selected = 0
+expect thread_count < 200
+expect rows_shown > 10
+snap list-ends-first
+# The arrows' own keys, and a mail deleted at the very end.
+key cmd-down
+expect selected > 6000
+key d
+expect selected > 6000
+key cmd-up
+expect selected = 0
+# Marks from the cursor to the last mail, those not loaded included, then
+# to the first one: the whole list.
+key j
+key shift-cmd-down
+expect selected > 6000
+expect marked_count > 6000
+expect rows_shown > 10
+snap list-ends-marked
+key shift-cmd-up
+expect selected = 0
+expect marked_count > 6000
+key esc
+expect marked_count = 0
+key ctrl-U
+expect thread_count < 200
+# In a folder read whole, both ways at once.
+key ;
+key i
+expect folder = Inbox
+key ctrl-D
+expect selected > 0
+key ctrl-U
+expect selected = 0
+# Files.
+key ;
+key F
+expect screen = files
+expect files_count > 0
+key ctrl-D
+expect files_index > 0
+snap list-ends-files
+key shift-cmd-up
+expect files_index = 0
+expect files_marked_count > 1
+key esc
+expect files_marked_count = 0
+key esc
+# Contacts, more than one page.
+key ;
+key c
+expect screen = contacts
+expect contacts_count = 100
+key cmd-down
+expect contacts_count > 100
+expect screen_index > 100
+snap list-ends-contacts
+key ctrl-U
+expect screen_index = 0
+key esc
+# The list of keys names them.
+key ?
+snap list-ends-help

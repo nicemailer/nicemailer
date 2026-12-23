@@ -528,6 +528,12 @@ final class InterfaceController {
     /// A page of the screen is being read: scrolling asks for the next one
     /// at each row that appears, and it must be read only once.
     private var loadingMoreRows = false
+    /// The reading of the rest of the screen's list, while its cursor waits
+    /// to go to the last row (`goToLastRow`).
+    @ObservationIgnored private var screenEnd: Task<Void, Never>?
+    /// Whether the files on the way are marked once there; the last key
+    /// pressed during the wait decides.
+    @ObservationIgnored private var marksToScreenEnd = false
     /// The latest read of the history from its top: the answer of an earlier
     /// one, overtaken by `u`, is dropped.
     private var historyRequest = 0
@@ -1062,6 +1068,12 @@ final class InterfaceController {
             return handleComposeKey(event, key: key, chain: chain, mods: mods)
         }
         let action = keymap.action(key, in: chain)
+        // Any other key stops the way to the end of a list; Escape does
+        // only that.
+        if action != .listLast, action != .listMarkToLast, action != .screenLast, action != .filesMarkToLast {
+            let stopped = model.cancelListEnd() || cancelScreenEnd()
+            if stopped, event.keyCode == KeyCode.escape { return true }
+        }
         // ⌘⎋ abandons the draft under the reader's cursor, as it does in
         // the editor: the key of the button Discard (`DraftMarks.tip`).
         if action == nil, screen == .mail, overlay == .none, activeChoice == nil, model.aiRun == nil,
@@ -1230,6 +1242,8 @@ final class InterfaceController {
         case .listUp: moveCursor(-1)
         case .listMarkDown: model.markAndMove(1)
         case .listMarkUp: model.markAndMove(-1)
+        case .listMarkToFirst: model.markToFirst()
+        case .listMarkToLast: model.markToLast()
         case .listMarkAll:
             // Every mail of the list as shown now (the rows loaded so far,
             // as far as one can scroll), for a grouped action (`ui.md`,
@@ -1239,6 +1253,8 @@ final class InterfaceController {
         // list the cursor belongs to (j / k move it too).
         case .listHalfPageDown: moveCursor(halfPage)
         case .listHalfPageUp: moveCursor(-halfPage)
+        case .listFirst: model.selectFirst()
+        case .listLast: model.selectLast()
         case .messageNext: stepMessage(1)
         case .messagePrevious: stepMessage(-1)
         case .mailOpen:
@@ -1372,6 +1388,8 @@ final class InterfaceController {
             loadMoreIfNeeded()
         case .screenHalfPageUp:
             if screen == .files { moveFilesCursor(-Self.halfPage(screenVisibleRows)) } else { screenIndex = max(0, screenIndex - Self.halfPage(screenVisibleRows)) }
+        case .screenFirst: moveScreenCursor(to: 0)
+        case .screenLast: goToLastRow()
         case .screenOpen:
             activateScreenRow()
         case .historyToggleRead:
@@ -1402,6 +1420,10 @@ final class InterfaceController {
             if screen == .files { markFilesAndMove(1) } else { return false }
         case .filesMarkUp:
             if screen == .files { markFilesAndMove(-1) } else { return false }
+        case .filesMarkToFirst:
+            if screen == .files { markFiles(to: 0) } else { return false }
+        case .filesMarkToLast:
+            if screen == .files { goToLastRow(marking: true) } else { return false }
         // The sorts of Files, rows of `v` on that screen only; bound to a
         // key elsewhere (`keymap.toml`), they do nothing and let the key go.
         case .filesSortDate, .filesSortName, .filesSortSender, .filesSortSize, .filesSortKind:
@@ -1453,7 +1475,7 @@ final class InterfaceController {
     /// marked mails (or the one under the cursor) go there, if the core
     /// allows it from their folder (`move_targets`, `dossiers.md`).
     func moveTo(_ role: String) {
-        guard titleMoveTargets.contains(role) else {
+        guard cursorMoveTargets.contains(role) else {
             model.flash = L("Cannot move to %@ from this folder", model.folderNames.name(role))
             return
         }
@@ -1461,10 +1483,17 @@ final class InterfaceController {
     }
 
     /// The folders the mail under the cursor may go to, from its own
-    /// folder (`move_targets`): those `m` takes, and those the buttons of
-    /// the reader's title line show (`ReaderTitleAction.moveRole`).
-    var titleMoveTargets: [String] {
-        let folderId = model.selectedThread?.folderId ?? model.selectedFolderId
+    /// folder (`move_targets`): those `m` takes.
+    var cursorMoveTargets: [String] { moveTargets(of: model.selectedThread) }
+
+    /// The same for the mail in the reader: the buttons of its title line
+    /// (`ReaderTitleAction.moveRole`). Apart from the cursor's, so that a
+    /// move of the cursor does not lay the title out before the mail is
+    /// there (`AppModel.readerThread`).
+    var readerMoveTargets: [String] { moveTargets(of: model.thread(model.openThread?.id)) }
+
+    private func moveTargets(of thread: ThreadSummary?) -> [String] {
+        let folderId = thread?.folderId ?? model.selectedFolderId
         return model.folders.first { $0.id == folderId }?.moveTargets ?? []
     }
 
@@ -4458,6 +4487,96 @@ final class InterfaceController {
         Task { await loadContacts(reset: true) }
     }
 
+    private func moveScreenCursor(to index: Int) {
+        if screen == .files {
+            moveFilesCursor(index - filesIndex)
+        } else {
+            screenIndex = max(0, min(screenCount - 1, index))
+        }
+    }
+
+    /// Whether the list of the screen goes on after the rows loaded.
+    private var moreScreenRows: Bool {
+        switch screen {
+        case .contacts: contactsCursor != nil
+        case .history: historyCursor != nil
+        case .files: filesCursor != nil
+        case .mail, .tags, .groups: false
+        }
+    }
+
+    /// The last row of the screen's list, the real one, as in the mail list
+    /// (`AppModel.selectLast`): what is not loaded yet is read first, and
+    /// any other key stops the wait. `marking`: the rows from the cursor to
+    /// it are marked, on Files, the only screen with marks.
+    private func goToLastRow(marking: Bool = false) {
+        marksToScreenEnd = marking
+        let arrive = { [self] in
+            let last = screenCount - 1
+            if marksToScreenEnd, screen == .files { markFiles(to: last) } else { moveScreenCursor(to: last) }
+        }
+        if screenEnd != nil {
+            model.flash = L("Loading the list to its end…")
+            return
+        }
+        guard moreScreenRows else {
+            arrive()
+            return
+        }
+        let current = screen
+        let from = screenIndex
+        screenEnd = Task {
+            let message = Task {
+                try? await Task.sleep(for: AppModel.listEndPatience)
+                if !Task.isCancelled { model.flash = L("Loading the list to its end…") }
+            }
+            defer { message.cancel() }
+            // A read overtaken by another one gives nothing (the screen was
+            // refreshed): tried again, but not for ever, as the core may
+            // fail.
+            for _ in 0..<3 where !Task.isCancelled && screen == current && moreScreenRows {
+                await loadScreenToEnd(current)
+            }
+            guard !Task.isCancelled else { return }
+            screenEnd = nil
+            model.flash = nil
+            // Elsewhere meanwhile, by a click: the cursor stays there.
+            guard screen == current, screenIndex == from else { return }
+            arrive()
+        }
+    }
+
+    private func loadScreenToEnd(_ current: Screen) async {
+        // The next page may be on its way: two reads from one place would
+        // list its rows twice.
+        while loadingMoreRows || filesLoadingMore {
+            // Swift note: in a cancelled task, `sleep` throws at once.
+            do { try await Task.sleep(for: .milliseconds(5)) } catch { return }
+        }
+        // That page may have been the last one.
+        guard screen == current, moreScreenRows else { return }
+        if current == .files {
+            filesLoadingMore = true
+            await loadFiles(reset: false, toEnd: true)
+            filesLoadingMore = false
+            return
+        }
+        loadingMoreRows = true
+        if current == .contacts { await loadContacts(reset: false, toEnd: true) }
+        if current == .history { await loadHistory(reset: false, toEnd: true) }
+        loadingMoreRows = false
+    }
+
+    /// Stops the wait of `goToLastRow`. Returns false when there was none.
+    @discardableResult
+    private func cancelScreenEnd() -> Bool {
+        guard let task = screenEnd else { return false }
+        task.cancel()
+        screenEnd = nil
+        model.flash = nil
+        return true
+    }
+
     private func loadMoreIfNeeded(near index: Int? = nil) {
         // Files has its own guard against two loads of the same page
         // (`loadMoreFiles`), shared with its rows coming into view.
@@ -4486,19 +4605,34 @@ final class InterfaceController {
 
     /// Loads the contacts: the first page (`reset`), the next one, or with
     /// `keep` the rows already shown again (after a decision), so that the
-    /// cursor stays on its row.
-    func loadContacts(reset: Bool, keep: Bool = false) async {
+    /// cursor stays on its row. With `toEnd`, every next page, added at
+    /// once.
+    func loadContacts(reset: Bool, keep: Bool = false, toEnd: Bool = false) async {
         guard let client = model.core else { return }
-        var params: [String: Any] = ["limit": keep ? max(100, contacts.count) : 100]
+        var params: [String: Any] = ["limit": toEnd ? 200 : keep ? max(100, contacts.count) : 100]
         if !contactsQuery.isEmpty { params["query"] = contactsQuery }
-        if !reset, !keep, let c = contactsCursor { params["cursor"] = c }
         let query = contactsQuery
+        let start = contactsCursor
+        var cursor = reset || keep ? nil : start
+        var items: [ContactView] = []
         do {
-            let page: Page<ContactView> = try await client.call("list_contacts", params)
-            guard query == contactsQuery else { return }
-            contacts = reset || keep ? page.items : contacts + page.items
-            contactsCursor = page.nextCursor
-        } catch { model.report(error) }
+            repeat {
+                if let cursor { params["cursor"] = cursor }
+                let page: Page<ContactView> = try await client.call("list_contacts", params)
+                items += page.items
+                cursor = page.nextCursor
+            } while toEnd && cursor != nil && !Task.isCancelled
+            guard !Task.isCancelled, query == contactsQuery else { return }
+            if reset || keep {
+                contacts = items
+            } else {
+                // The list was read again meanwhile: these rows may not
+                // follow it any more.
+                guard start == contactsCursor else { return }
+                contacts += items
+            }
+            contactsCursor = cursor
+        } catch { if !Task.isCancelled { model.report(error) } }
     }
 
     /// The History, filtered on AI agents: Settings > AI, "Show What
@@ -4526,21 +4660,29 @@ final class InterfaceController {
         return historyAuthor ?? historySource.label
     }
 
-    func loadHistory(reset: Bool) async {
+    /// Loads the history from its top (`reset`), its next page, or with
+    /// `toEnd` every next page, added at once.
+    func loadHistory(reset: Bool, toEnd: Bool = false) async {
         guard let client = model.core else { return }
-        var params: [String: Any] = ["limit": 100, "include_read": historyIncludesRead]
+        var params: [String: Any] = ["limit": toEnd ? 200 : 100, "include_read": historyIncludesRead]
         if !historySource.sources.isEmpty { params["sources"] = historySource.sources }
         if let a = historyAuthor { params["authors"] = [a] }
-        if !reset, let c = historyCursor { params["cursor"] = c }
+        var cursor = reset ? nil : historyCursor
+        var items: [HistoryGroup] = []
         if reset { historyRequest += 1 }
         let request = historyRequest
         do {
-            let page: Page<HistoryGroup> = try await client.call("list_history_groups", params)
-            guard request == historyRequest else { return }
+            repeat {
+                if let cursor { params["cursor"] = cursor }
+                let page: Page<HistoryGroup> = try await client.call("list_history_groups", params)
+                items += page.items
+                cursor = page.nextCursor
+            } while toEnd && cursor != nil && !Task.isCancelled
+            guard !Task.isCancelled, request == historyRequest else { return }
             if reset { historyUnfolded = [:] }
-            history = reset ? page.items : history + page.items
-            historyCursor = page.nextCursor
-        } catch { model.report(error) }
+            history = reset ? items : history + items
+            historyCursor = cursor
+        } catch { if !Task.isCancelled { model.report(error) } }
     }
 
     func loadTags() async {

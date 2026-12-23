@@ -51,6 +51,8 @@ struct FilesScreenTests {
         case "up": chars = "\u{F700}"; code = KeyCode.up
         case "shift-down": chars = "\u{F701}"; code = KeyCode.down; mods = .shift
         case "cmd-ret": chars = "\r"; code = KeyCode.returnKey; mods = .command
+        case "shift-cmd-up": chars = "\u{F700}"; code = KeyCode.up; mods = [.function, .shift, .command]
+        case "shift-cmd-down": chars = "\u{F701}"; code = KeyCode.down; mods = [.function, .shift, .command]
         default:
             if name.hasPrefix("ctrl-") { mods = .control; chars = String(name.dropFirst(5)) }
             if name.hasPrefix("cmd-") { mods = .command; chars = String(name.dropFirst(4)) }
@@ -167,6 +169,47 @@ struct FilesScreenTests {
     }
 
     // MARK: Navigation and marks
+
+    /// The first and the last file; the pages not loaded are read first.
+    @Test func theFirstAndTheLastFile() async {
+        core.handler = { method, params in
+            method == "list_attachments" ? self.pagedHandler(params) : Fixture.answer(method, params)
+        }
+        await openFiles()
+        #expect(await eventually { controller.files.count == 200 })
+        press("ctrl-D")
+        #expect(await eventually { controller.filesIndex == 229 })
+        #expect(Set(controller.files.map(\.attachmentId)).count == 230 && controller.files.count == 230)
+        #expect(controller.filesCursor == nil)
+        press("ctrl-U")
+        #expect(controller.filesIndex == 0)
+        // Loaded: at once.
+        press("ctrl-D")
+        #expect(controller.filesIndex == 229)
+    }
+
+    /// ⇧⌘↓ marks from the cursor to the last file, not loaded yet; ⇧⌘↑ to
+    /// the first one, and the marks add up.
+    @Test func marksGoToTheFirstAndTheLastFile() async {
+        core.handler = { method, params in
+            method == "list_attachments" ? self.pagedHandler(params) : Fixture.answer(method, params)
+        }
+        await openFiles()
+        #expect(await eventually { controller.files.count == 200 })
+        press("j"); press("j")
+        press("shift-cmd-down")
+        #expect(await eventually { controller.filesIndex == 229 })
+        #expect(controller.filesMarked == Set(controller.files[2...].map(\.attachmentId)))
+        // Without Shift, the same way marks nothing more.
+        press("ctrl-U")
+        #expect(controller.filesMarked.count == 228)
+        press("esc")
+        press("j")
+        press("shift-cmd-up")
+        #expect(controller.filesIndex == 0 && controller.filesTargets.count == 2)
+        press("shift-cmd-down")
+        #expect(controller.filesTargets.count == 230)
+    }
 
     @Test func halfPagesAndMarksWalkThePages() async {
         core.handler = { method, params in
@@ -465,9 +508,9 @@ struct FilesScreenTests {
         await openFiles()
         let notes = controller.files.first { $0.filename == "notes.txt" }
         #expect(notes?.isSent == true)
-        #expect(notes.map { String($0.fromTo.characters) } == "\(SenderColumn.mark) Helen Martin")
+        #expect(notes.map { $0.displaySender.arrow } == true && notes?.displaySender.name == "Helen Martin")
         let devis = controller.files.first { $0.filename == "devis.pdf" }
-        #expect(devis.map { String($0.fromTo.characters) } == "Sender 4")
+        #expect(devis.map { $0.displaySender.arrow } == false && devis?.displaySender.name == "Sender 4")
         // The selector has the pair on Files.
         press("f")
         let labels = controller.pickerEntries(.attributes).map(\.label)

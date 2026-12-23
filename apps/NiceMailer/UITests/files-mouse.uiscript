@@ -51,6 +51,7 @@ expect flash ~ saved
 hover files:1
 click files-save:1
 expect flash ~ saved
+expect export_files = 2
 click files-mail:1
 expect screen = mail
 key esc

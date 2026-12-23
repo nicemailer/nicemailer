@@ -172,6 +172,7 @@ Questions ouvertes :
   - Le thème donne la présentation de départ (`list_layout` de `[window]`, `themes.md` : en colonnes dans geek, sur trois lignes dans clean et regular). Une fois choisie avec `v` `l`, elle est retenue par l'app, comme le nombre de colonnes, et vaut pour tous les dossiers, tous les écrans de mails et tous les thèmes.
   - Chaque présentation garde sa propre largeur de liste : un tiers de la fenêtre en colonnes, un quart sur trois lignes, jusqu'à ce que l'utilisateur déplace le séparateur ; la largeur qu'il donne est retenue pour cette présentation seulement. Trois lignes par mail sont faites pour une liste étroite, où les colonnes n'auraient plus la place du sujet.
 - ⌘A marque tous les mails de la liste telle qu'affichée (les lignes chargées jusqu'ici), pour une action groupée ; la barre de statut dit combien ; Échap les démarque. Seulement sur l'écran des mails, sans panneau ouvert.
+- ⇧⌘↓ marque du curseur jusqu'au dernier mail de la liste, ⇧⌘↑ jusqu'au premier, et le curseur y va, comme Maj avec un déplacement sur macOS. Le dernier mail est le vrai dernier, comme pour ⌘↓ : la suite est lue d'abord, et une autre touche arrête l'attente sans rien marquer. Les marques s'ajoutent, comme avec `J` et `K` : ⇧⌘↑ puis ⇧⌘↓ marquent toute la liste, même ce qui n'était pas chargé, ce que ⌘A ne fait pas. De même sur l'écran Fichiers.
 
 #### Actions groupées
 
@@ -367,6 +368,7 @@ Les contrôles sont alignés à droite : avec les informations d'abord, les bout
 
 ### Lecture
 
+- **Le lecteur montre toujours le mail sélectionné** (décembre 2026), en deux ou trois colonnes, y compris quand une touche est maintenue : les mails défilent alors à droite comme à gauche, quitte à en sauter. Le temps de lire un mail, le lecteur garde le précédent, au plus 0,3 s ; au-delà il dit « Chargement du mail… », pour ne pas laisser croire que le mail affiché est celui de la ligne.
 - Un mail choisi par l'utilisateur (`j` `k`, un clic, le mail suivant après un déplacement) est marqué lu après une seconde d'affichage. Parcourir vite la liste ne marque rien. En une colonne, la liste seule ne montre pas le contenu : rester sur une ligne ne marque rien. Ouvrir le mail (Entrée, double-clic) le marque lu aussitôt ; dans le mail ouvert, j / k suivent la règle de la seconde.
 - Un mail sélectionné par l'app (le premier à l'ouverture d'une liste, ou celui qui remplace un mail sorti de la liste) n'est pas marqué lu tout seul. Il l'est quand l'utilisateur le quitte pour un autre mail de la liste après au moins une seconde. Le déplacer ou changer de dossier ne le marque pas.
 - Dans une liste filtrée (non lus, avec drapeau…), le mail sélectionné qui ne correspond plus (lu après une seconde, `u`, `U`, `I`) reste sous le curseur, affiché avec son nouvel état, jusqu'à ce qu'on le quitte ; il sort alors de la liste. Sans cela, une liste de mails non lus se vidait toute seule, un mail par seconde.
@@ -504,6 +506,7 @@ Voici la liste des principaux raccourcis clavier dans le contexte "navigation"
 hjkl : naviguer dans les mails
 j et k : mail suivant et précédent
 ctrl-d et ctrl-u : une demi-page plus bas ou plus haut dans la liste des mails, comme dans Zed ; le curseur avance de la moitié des lignes visibles et s'arrête au premier ou au dernier mail
+ctrl-shift-u et ctrl-shift-d (ou ⌘↑ et ⌘↓) : premier et dernier mail de la liste. Shift prolonge ctrl-u et ctrl-d jusqu'au bout ; les flèches doublent les lettres, comme pour j et k. Le dernier mail est le vrai dernier de la liste, pas le dernier chargé : la suite est lue d'abord, puis le curseur y va d'un coup. Si c'est long, la barre de statut le dit ; une autre touche ou un clic arrête l'attente, et échap ne fait que cela. De même sur les écrans (Fichiers, Contacts, Historique, Tags, Groupes)
 h et l : change de "colonne"
 	Si on est focus sur la liste des mails, h déclenche l'écran pour passer à un autre dossier. Ce rôle est tenu par `;` dans les trois thèmes (regular et clean ont aussi la colonne des dossiers, `v3`) : `h` n'y fait rien. 
 	Et depuis la liste des mails, l déclenche l'écran de "link".

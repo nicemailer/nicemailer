@@ -157,8 +157,14 @@ final class ThemePreviewRenderer {
         model.theme = ThemeStore()
         // A domain of its own, emptied: the columns and widths the preview
         // sets are not remembered as the user's.
-        let defaults = UserDefaults(suiteName: "nicemailer.theme-preview") ?? .standard
-        defaults.removePersistentDomain(forName: "nicemailer.theme-preview")
+        // (`AppDefaults.scenario`: one per scenario of the UI tests.)
+        let defaults: UserDefaults
+        if let own = AppDefaults.scenario("theme-preview") {
+            defaults = own
+        } else {
+            defaults = UserDefaults(suiteName: "nicemailer.theme-preview") ?? .standard
+            defaults.removePersistentDomain(forName: "nicemailer.theme-preview")
+        }
         controller = InterfaceController(model: model, defaults: defaults)
         window.isReleasedWhenClosed = false
     }

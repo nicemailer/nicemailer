@@ -46,6 +46,8 @@ struct InterfaceControllerTests {
         case "up": chars = "\u{F700}"; code = KeyCode.up
         case "shift-down": chars = "\u{F701}"; code = KeyCode.down; mods = .shift
         case "cmd-ret": chars = "\r"; code = KeyCode.returnKey; mods = .command
+        case "shift-cmd-up": chars = "\u{F700}"; code = KeyCode.up; mods = [.function, .shift, .command]
+        case "shift-cmd-down": chars = "\u{F701}"; code = KeyCode.down; mods = [.function, .shift, .command]
         case "ctrl-cmd-f": chars = "\u{6}"; code = 3; mods = [.control, .command]
         case "shift-up": chars = "\u{F700}"; code = KeyCode.up; mods = .shift
         case "left": chars = "\u{F702}"; code = KeyCode.left; mods = .function
@@ -54,12 +56,19 @@ struct InterfaceControllerTests {
         case "cmd-left": chars = "\u{F702}"; code = KeyCode.left; mods = [.function, .command]
         case "cmd-right": chars = "\u{F703}"; code = KeyCode.right; mods = [.function, .command]
         case "home": chars = "\u{F729}"; code = KeyCode.home; mods = .function
+        case "cmd-up": chars = "\u{F700}"; code = KeyCode.up; mods = [.function, .command]
+        case "cmd-down": chars = "\u{F701}"; code = KeyCode.down; mods = [.function, .command]
         case "end": chars = "\u{F72B}"; code = KeyCode.end; mods = .function
         case "fdel": chars = "\u{F728}"; code = KeyCode.forwardDelete; mods = .function
         case "alt-del": chars = "\u{7f}"; code = KeyCode.delete; mods = .option
         case "cmd-del": chars = "\u{7f}"; code = KeyCode.delete; mods = .command
         default:
-            if name.hasPrefix("ctrl-") { mods = .control; chars = String(name.dropFirst(5)) }
+            if name.hasPrefix("ctrl-") {
+                mods = .control
+                chars = String(name.dropFirst(5))
+                // `ctrl-D`: with Shift, as a keyboard sends it.
+                if chars != chars.lowercased() { mods.insert(.shift) }
+            }
             if name.hasPrefix("cmd-") { mods = .command; chars = String(name.dropFirst(4)) }
         }
         let event = NSEvent.keyEvent(
@@ -103,6 +112,64 @@ struct InterfaceControllerTests {
         #expect(selectedIndex == 4)
         press("ctrl-u"); press("ctrl-u")
         #expect(selectedIndex == 0)  // and on the first
+    }
+
+    @Test func theFirstAndTheLastMail() {
+        press("j")
+        press("ctrl-D")
+        #expect(selectedIndex == 7)
+        press("ctrl-U")
+        #expect(selectedIndex == 0)
+        press("cmd-down")
+        #expect(selectedIndex == 7)
+        press("cmd-up")
+        #expect(selectedIndex == 0)
+        #expect(model.marked.isEmpty, "Shift marks nothing here")
+    }
+
+    /// ⇧⌘↓ and ⇧⌘↑ mark from the cursor to the end they go to; one then the
+    /// other mark the whole list.
+    @Test func marksGoToTheFirstAndTheLastMail() {
+        press("j"); press("j")
+        press("shift-cmd-down")
+        #expect(selectedIndex == 7)
+        #expect(model.marked == Set(model.threads[2...].map(\.id)))
+        press("esc")
+        #expect(model.marked.isEmpty)
+        press("k")
+        press("shift-cmd-up")
+        #expect(selectedIndex == 0)
+        #expect(model.marked == Set(model.threads[...6].map(\.id)))
+        press("shift-cmd-down")
+        #expect(model.marked == Set(model.threads.map(\.id)))
+    }
+
+    /// While the end of a long list is read, Escape only stops that, and any
+    /// other key stops it and does what it does.
+    @Test func aKeyStopsTheWayToTheLastMail() async {
+        let answer = core.handler
+        core.handler = { method, params in
+            guard method == "list_threads" else { return answer(method, params) }
+            let start = params["cursor"] == nil ? 1 : 61
+            return ["items": (start..<(start + 60)).map { Fixture.thread($0) },
+                    "next_cursor": start == 1 ? "p2" : NSNull(), "as_of": Fixture.position] as [String: Any]
+        }
+        await model.reloadThreads()
+        #expect(model.threads.count == 60)
+        core.delays["list_threads"] = .milliseconds(50)
+        model.marked = [2]
+        press("ctrl-D")
+        press("esc")
+        #expect(model.marked == [2], "Escape did only that")
+        press("cmd-down")
+        press("?")
+        #expect(controller.overlay == .help)
+        press("esc")
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(selectedIndex == 0 && model.threads.count == 60)
+        // The key held: it repeats, and gets there all the same.
+        press("ctrl-D"); press("ctrl-D")
+        #expect(await eventually { selectedIndex == 119 })
     }
 
     @Test func theHTMLReaderScrollsByAFractionOfThePage() {

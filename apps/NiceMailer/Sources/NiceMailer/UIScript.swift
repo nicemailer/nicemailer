@@ -12,9 +12,9 @@ import SwiftUI
 /// - it never becomes the active app (no Dock icon, no keyboard focus), so
 ///   the user's typing keeps going to their own app;
 /// - its window is transparent and moved off screen;
-/// - it uses its own, emptied preferences domain (`AppDefaults`);
+/// - it uses preferences of its own, empty at the start (`AppDefaults`);
 /// - exports go to the `ui.export_directory` of the scenario's own
-///   `config.toml` (scripts/ui-test.sh), never to ~/Downloads.
+///   `config.toml` (scripts/ui_test.py), never to ~/Downloads.
 ///
 /// Events are delivered with `NSApp.sendEvent` / `NSWindow.sendEvent`: they
 /// go through the same path as real ones (the key monitor, SwiftUI's
@@ -112,6 +112,9 @@ enum UIScript {
     /// The controls of the reader's title line, in the order shown
     /// (`reader.title_actions` filtered by what the mail offers).
     static var readerTitleActions: [String]?
+    /// The web views made for the reader, and the pages they showed whole:
+    /// the reader follows the cursor in one view (`web_views`, `web_pages`).
+    static var webViews = 0, webPages = 0
     /// The button back to the list is on screen (`reader_back`).
     static var readerBack = false
     /// How the buttons of the reader's title line are drawn: `shown`,
@@ -136,6 +139,12 @@ enum UIScript {
     /// folder in "Everything" (`RowLayout.showsAccount`), at the width the
     /// list was last given.
     static var rowFolderWithAccount = false
+    /// The list last drawn in the window (mails, files, contacts…), for `rows_shown` and the
+    /// check of each `snap` (`Runner.listProblem`).
+    static weak var rowTable: RowTableView?
+    /// During `bench`: the list does not note where its rows are, work that
+    /// only the scripts need and that would count in the time of a key.
+    static var measuring = false
     /// Titles of the help's groups, column by column (`HelpPanel`).
     static var helpColumns: [[String]] = []
     /// Width of the open picker panel, in points (`PickerPopup.width`).
@@ -167,6 +176,7 @@ enum UIScript {
     static func openWindow() {
         // The SwiftUI WindowGroup still opens an (empty) window: close it.
         for w in NSApp.windows { w.close() }
+        ScriptWindow.followScriptPointer()
         let model = AppModel()
         model.startUnified = true
         let host = NSHostingView(rootView: RootView().environment(model))
@@ -227,6 +237,7 @@ enum UIScript {
     }
 
     static var testWindow: NSWindow? { window }
+
 
     // MARK: Preferences
 
@@ -620,15 +631,57 @@ private final class Runner {
             let line = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first
                 .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
             if line.isEmpty { continue }
+            // Checks in a row change nothing between them: no wait. Any
+            // other command finds the app at rest, whatever came before it.
+            let isCheck = line.hasPrefix("expect ")
+            if !isCheck { hovered = nil }
+            let began = Date()
+            let command = line.prefix { $0 != " " }
+            if !(isCheck && lastCommand == "expect") { await settle() }
+            lastCommand = String(command)
             await execute(line, lineNumber: n + 1)
-            // Let SwiftUI apply the change before the next command.
-            try? await Task.sleep(for: .milliseconds(60))
+            slowest.append((Date().timeIntervalSince(began), "\(n + 1): \(line)"))
+        }
+        // Where the time goes, for whoever makes a scenario faster.
+        for (seconds, line) in slowest.sorted(by: { $0.0 > $1.0 }).prefix(8) where seconds > 0.3 {
+            log.append(String(format: "slow %.1f s, ", seconds) + line)
         }
         log.append(failures == 0 ? "OK" : "FAILED: \(failures)")
         try? log.joined(separator: "\n").write(to: UIScript.outDir.appendingPathComponent("result.txt"),
                                                atomically: true, encoding: .utf8)
         FileHandle.standardError.write((log.joined(separator: "\n") + "\n").data(using: .utf8)!)
         return failures
+    }
+
+    /// How long each command took, with the wait before it.
+    private var slowest: [(Double, String)] = []
+    /// The command played last (`key`, `expect`…).
+    private var lastCommand = ""
+
+    /// Lets the app finish what the last command started: the answers of
+    /// the core, then what SwiftUI draws from them.
+    ///
+    /// Twice in a row, a few milliseconds apart, no request must be waiting
+    /// for the core: an answer often leads to another request (a list, then
+    /// the conversation under the cursor). The pause also gives the main
+    /// run loop its turn, where SwiftUI applies the changes. At most
+    /// 200 ms: a request may last on purpose (the AI, a synchronization),
+    /// and the `expect` that follows waits for its end.
+    ///
+    /// Two things happen where nothing here can see them end, and get a
+    /// fixed 60 ms: the editor of a reply handles its keys in another
+    /// process (WebKit), and SwiftUI recognizes a click after a delay.
+    private func settle() async {
+        let pointer = ["click", "dblclick", "hover", "drag", "contextmenu"].contains(lastCommand)
+        if pointer || model.composer != nil { try? await Task.sleep(for: .milliseconds(48)) }
+        let deadline = Date().addingTimeInterval(0.2)
+        var quiet = 0
+        while quiet < 2, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(6))
+            quiet = ((model.core as? CoreClient)?.pendingCount ?? 0) == 0 ? quiet + 1 : 0
+        }
+        // The frames a click aims at (`uiTarget`) are recorded by layout.
+        window?.contentView?.layoutSubtreeIfNeeded()
     }
 
     func execute(_ line: String, lineNumber: Int) async {
@@ -789,7 +842,7 @@ private final class Runner {
         case "mailbox":
             // "Change Mailbox…" with this folder, as the panel would give
             // it: a path relative to the scenario's data directory
-            // (`scripts/ui-test.sh` makes `mailboxes/old`, `early`…).
+            // (`scripts/ui_test.py` makes `mailboxes/old`, `early`…).
             let base = DataDirectory.environment.map { URL(fileURLWithPath: $0) } ?? FileManager.default.temporaryDirectory
             await model.changeMailbox(to: base.appendingPathComponent(arg))
         case "files", "clipfiles":
@@ -973,7 +1026,9 @@ private final class Runner {
                 fail(lineNumber, line, "target not found")
                 return
             }
+            (window as? ScriptWindow)?.pointer = point
             hover(at: point)
+            hovered = point
         case "click", "dblclick":
             let words = arg.split(separator: " ").map(String.init)
             var mods: NSEvent.ModifierFlags = []
@@ -1041,7 +1096,11 @@ private final class Runner {
                 w.setFrame(f, display: true)
             }
         case "snap":
+            // A mail and its images are laid out over a few turns after the
+            // core has answered: no request says when they are there.
+            try? await Task.sleep(for: .milliseconds(80))
             snap(arg)
+            if let problem = listProblem() { fail(lineNumber, line, problem) }
         case "snapconfirm":
             // The window of the oldest request to send of an agent.
             forcedWindow = SendConfirmationWindows.shared.first
@@ -1053,11 +1112,104 @@ private final class Runner {
             await snapEditor(arg)
         case "wait":
             try? await Task.sleep(for: .milliseconds(Int(arg) ?? 100))
+        case "loadrows":
+            // Pages until at least N conversations are loaded.
+            let want = Int(arg) ?? 60
+            _ = await waitUntil(seconds: 30) {
+                if self.model.threads.count < want, let last = self.model.threads.last { Task { await self.model.loadMoreIfNeeded(after: last) } }
+                return self.model.threads.count >= want
+            }
+            if model.threads.count < want { fail(lineNumber, line, "only \(model.threads.count) loaded") }
+        case "bench":
+            // `bench j 60`: the key, 60 times.
+            let parts = arg.split(separator: " ").map(String.init)
+            await bench(parts.first ?? "j", times: parts.count > 1 ? Int(parts[1]) ?? 60 : 60)
         case "expect":
             await expect(arg, line: line, lineNumber: lineNumber)
         default:
             fail(lineNumber, line, "unknown command")
         }
+    }
+
+    // MARK: Speed
+
+    /// Presses a key `times` times, as fast as macOS repeats one, and writes
+    /// two times of the main thread in `result.txt` (`make ui-bench`):
+    /// - `key`: from the key to the window laid out, drawn and handed to the
+    ///   window server, what the user waits for;
+    /// - `after`: the longest the app is then busy without a pause, while the
+    ///   conversation opens. A key pressed meanwhile waits as much;
+    /// - `reader`: the share of the keys whose mail was read before the next
+    ///   key, the wait for the last one, and, for mails shown as HTML, the
+    ///   pages shown while the key was held;
+    /// and the work of the key in millions of instructions and of processor
+    /// cycles, with the share done on the fast cores. Compare versions by
+    /// the instructions, which do not depend on the core: macOS
+    /// runs an app in the background, as this one is, on the slow cores as
+    /// soon as it has little to do, and the same work then takes twice as
+    /// long.
+    func bench(_ name: String, times: Int) async {
+        var keys: [Double] = [], after: [Double] = [], cycles: [Double] = [], work: [Double] = [], fast = 0.0, followed = 0
+        // Swift note: the observer's block is called by the main run loop,
+        // so on the main thread; the class holds what it changes.
+        final class Turns { var began = CACurrentMediaTime(); var longest = 0.0 }
+        let turns = Turns()
+        let observer = CFRunLoopObserverCreateWithHandler(
+            nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0
+        ) { _, activity in
+            let now = CACurrentMediaTime()
+            if activity == .afterWaiting { turns.began = now } else { turns.longest = max(turns.longest, now - turns.began) }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        UIScript.measuring = true
+        defer {
+            CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
+            UIScript.measuring = false
+        }
+        /// What the process has used, in millions: cycles, those on the fast
+        /// cores, instructions.
+        func used() -> (all: Double, fast: Double, instructions: Double) {
+            var usage = rusage_info_v6()
+            _ = withUnsafeMutablePointer(to: &usage) {
+                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V6, $0) }
+            }
+            return (Double(usage.ri_cycles) / 1e6, Double(usage.ri_pcycles) / 1e6, Double(usage.ri_instructions) / 1e6)
+        }
+        let pagesBefore = UIScript.webPages
+        for _ in 0..<times {
+            let before = used()
+            let start = CACurrentMediaTime()
+            key(name)
+            window?.contentView?.layoutSubtreeIfNeeded()
+            window?.displayIfNeeded()
+            CATransaction.flush()
+            let end = CACurrentMediaTime()
+            let now = used()
+            keys.append((end - start) * 1000)
+            cycles.append(now.all - before.all)
+            work.append(now.instructions - before.instructions)
+            fast += now.fast - before.fast
+            // The turn of the key itself does not count as what follows.
+            turns.began = end
+            turns.longest = 0
+            try? await Task.sleep(for: .milliseconds(33))
+            after.append(turns.longest * 1000)
+            if model.openThread?.id == model.selectedThreadId { followed += 1 }
+        }
+        let pages = UIScript.webPages - pagesBefore
+        // The mail the cursor stopped on: how long until the reader has it.
+        let stopped = CACurrentMediaTime()
+        while model.openThread?.id != model.selectedThreadId, CACurrentMediaTime() - stopped < 5 { try? await Task.sleep(for: .milliseconds(1)) }
+        let settled = String(format: "%.0f", (CACurrentMediaTime() - stopped) * 1000)
+        func line(_ what: String, _ times: [Double]) -> String {
+            let sorted = times.sorted()
+            func at(_ part: Double) -> String { String(format: "%.1f", sorted[min(sorted.count - 1, Int(Double(sorted.count) * part))]) }
+            // 8.3 ms: a frame at 120 Hz.
+            let within = 100 * sorted.filter { $0 <= 8.33 }.count / max(1, sorted.count)
+            return "\(what) p50=\(at(0.5)) p95=\(at(0.95)) max=\(at(1)) within8.3=\(within)%"
+        }
+        let used = String(format: "Minstr=%.1f Mcycles=%.1f fast=%.0f%%", work.sorted()[work.count / 2], cycles.sorted()[cycles.count / 2], 100 * fast / max(1, cycles.reduce(0, +)))
+        log.append("bench \(name) \(used) rows=\(model.threads.count) reader=\(model.readerVisible) n=\(times) | \(line("key", keys)) | \(line("after", after)) | reader followed=\(100 * followed / max(1, times))% settled=\(settled) htmlpages=\(pages)")
     }
 
     // MARK: Events
@@ -1202,8 +1354,10 @@ private final class Runner {
         // text field starts editing, a button waits to be released, a
         // table selects its row, each in a loop; from the view hit or any
         // view around it.
-        let tracks = sequence(first: target, next: { $0.superview })
-            .contains { $0 is NSTextView || $0 is NSControl || $0 is NSTableView }
+        // The mail list is a table that follows no loop (`RowTableView`).
+        let around = Array(sequence(first: target, next: { $0.superview }))
+        let tracks = around.contains { $0 is NSTextView || $0 is NSControl || $0 is NSTableView }
+            && !around.contains { $0 is RowTableView }
         if tracks {
             // A text view follows a click in a tracking loop that waits for
             // the mouse up: queue it first, then send the mouse down.
@@ -1273,7 +1427,10 @@ private final class Runner {
     /// of the window's views is told, as the window server would, whether
     /// the point is now inside it (entered) or no longer (exited), then
     /// sees the move.
-    func hover(at point: CGPoint) {
+    ///
+    /// `resting`: the pointer has not moved since; only the areas made
+    /// under it meanwhile are told that it is inside.
+    func hover(at point: CGPoint, resting: Bool = false) {
         guard let w = window, let content = w.contentView else { return }
         func views(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(views) }
         for view in views(content) {
@@ -1281,7 +1438,7 @@ private final class Runner {
             for area in view.trackingAreas {
                 let rect = area.options.contains(.inVisibleRect) ? view.visibleRect : area.rect
                 let inside = rect.contains(local)
-                let was = hoverInside.contains(ObjectIdentifier(area))
+                let was = hoverInside[ObjectIdentifier(area)] != nil
                 guard let owner = area.owner as? NSResponder else { continue }
                 func event(_ type: NSEvent.EventType) -> NSEvent? {
                     NSEvent.enterExitEvent(with: type, location: point, modifierFlags: [],
@@ -1290,13 +1447,13 @@ private final class Runner {
                                            trackingNumber: unsafeBitCast(area, to: Int.self), userData: nil)
                 }
                 if inside && !was, let e = event(.mouseEntered) {
-                    hoverInside.insert(ObjectIdentifier(area))
+                    hoverInside[ObjectIdentifier(area)] = area
                     owner.mouseEntered(with: e)
                 } else if !inside && was, let e = event(.mouseExited) {
-                    hoverInside.remove(ObjectIdentifier(area))
+                    hoverInside[ObjectIdentifier(area)] = nil
                     owner.mouseExited(with: e)
                 }
-                if inside, area.options.contains(.mouseMoved),
+                if inside, !resting, area.options.contains(.mouseMoved),
                    let e = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
                                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
                                               context: nil, eventNumber: 0, clickCount: 0, pressure: 0) {
@@ -1306,7 +1463,14 @@ private final class Runner {
         }
     }
     /// The tracking areas the scripted pointer is inside (`hover`).
-    private var hoverInside: Set<ObjectIdentifier> = []
+    /// Kept with the areas themselves: the identity of an area is its
+    /// address, which a new area may take once the old one is gone.
+    private var hoverInside: [ObjectIdentifier: NSTrackingArea] = [:]
+    /// Where `hover` left the pointer, until the next command that is not
+    /// an `expect`. A menu makes its tracking areas a moment after its rows
+    /// have their place: the window server would tell them of a pointer
+    /// already there, and so does `expect` while it waits.
+    private var hovered: CGPoint?
 
     /// Center of the N-th preview of the images mode (`preview:N`), in
     /// window coordinates. The previews are drawn by the HTML reader, a web
@@ -1450,12 +1614,13 @@ private final class Runner {
         let visible = scroll.convert(scroll.bounds, to: nil).insetBy(dx: 0, dy: 24)
         if visible.contains(center) { return false }
         guard let doc = scroll.documentView else { return false }
+        let before = scroll.contentView.bounds.origin
         doc.scrollToVisible(doc.convert(f, from: nil).insetBy(dx: 0, dy: -60))
+        // A row near an end of the form, or a row that does not scroll with
+        // it (a search field above): nothing moved, nothing to wait for.
+        guard scroll.contentView.bounds.origin != before else { return false }
         // The new frame comes with the next layout (`uiTarget`'s onChange).
-        _ = await waitUntil(seconds: 1) {
-            guard let now = UIScript.frames[id] else { return false }
-            return visible.contains(CGPoint(x: now.midX, y: now.midY))
-        }
+        _ = await waitUntil(seconds: 1) { UIScript.frames[id] != f }
         return true
     }
 
@@ -1467,6 +1632,29 @@ private final class Runner {
         guard let tiff = image?.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return }
         try? rep.representation(using: .png, properties: [:])?
             .write(to: UIScript.outDir.appendingPathComponent("\(name).png"))
+    }
+
+    /// What is wrong with the mail list on screen, nil when nothing is:
+    /// every row in view must be visible and show the conversation the model
+    /// has there. Checked at each `snap`, because a list of invisible rows
+    /// still answers the keys and the clicks: a scenario that only reads the
+    /// state passes with an empty window.
+    func listProblem() -> String? {
+        guard let table = UIScript.rowTable, table.window != nil, table.window === window, !table.isHiddenOrHasHiddenAncestor else { return nil }
+        let visible = table.rows(in: table.visibleRect)
+        guard table.visibleRect.height > 0, visible.length > 0 else { return nil }
+        let expected = (visible.lowerBound..<visible.upperBound).compactMap(rowName)
+        let shown = table.shownRows
+        return shown == expected ? nil : "the list shows \(shown.count) of the \(expected.count) rows in view"
+    }
+
+    /// The name of the row the model has at a place of the screen's list.
+    private func rowName(_ index: Int) -> String? {
+        switch controller.screen {
+        case .mail: model.threads.indices.contains(index) ? "thread-\(model.threads[index].id)" : nil
+        case .files: controller.files.indices.contains(index) ? "files-\(controller.files[index].attachmentId)" : nil
+        default: "screen-\(index)"
+        }
     }
 
     func snap(_ name: String) {
@@ -1541,6 +1729,7 @@ private final class Runner {
                         "html_kept_background"].contains(field)
         let ok = await waitUntil(seconds: 5) {
             if liveHTML { UIScript.remeasureHTML?() }
+            if let point = self.hovered { self.hover(at: point, resting: true) }
             return Self.compare(self.state()[field] ?? "<unknown field>", op, wanted)
         }
         if ok {
@@ -1572,7 +1761,7 @@ private final class Runner {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(40))
+            try? await Task.sleep(for: .milliseconds(10))
         }
         return condition()
     }
@@ -1669,6 +1858,7 @@ private final class Runner {
             "flash": m.flash ?? "",
             "error": m.lastError ?? "",
             "thread_count": "\(m.threads.count)",
+            "rows_shown": "\(UIScript.rowTable?.shownRows.count ?? 0)",
             "selected": index.map(String.init) ?? "-1",
             "selected_subject": sel?.subject ?? "",
             // The selected row shows a draft mark (`DraftMarks.listMark`),
@@ -2013,7 +2203,7 @@ private final class Runner {
             "list_reloads": "\(m.wholeReloadCount)",
             "startup_ms": m.startupTimings.map { "\(StartupTimings.milliseconds($0.firstList))" } ?? "",
             "sticky": m.stickyThreadId.map(String.init) ?? "",
-            "reader_folder": m.selectedThreadFolderLabel ?? "",
+            "reader_folder": m.readerFolderLabel ?? "",
             "list_rows": "\(c.listVisibleRows)",
             "reader_offset": "\(Int(c.readerScroll?.contentView.bounds.origin.y ?? 0))",
             "list_filter": m.listFilter.map { "\($0)" } ?? "",
@@ -2297,6 +2487,8 @@ private final class Runner {
             // The height of their line, as laid out (CSS pixels).
             "html_pt_line": UIScript.html["ptLine"] ?? "",
             "html_small_line": UIScript.html["smallLine"] ?? "",
+            "web_views": "\(UIScript.webViews)",
+            "web_pages": "\(UIScript.webPages)",
             // The zoom of the HTML page: the text size (1 at 12 pt).
             "html_zoom": controller.readerWeb.map { String(format: "%.2f", Double($0.pageZoom)) } ?? "",
             "html_styled_background": UIScript.html["styledBackground"] ?? "",
@@ -2852,4 +3044,28 @@ private struct AgentSendResult: Decodable {
 final class ScriptWindow: NSWindow {
     override var isKeyWindow: Bool { true }
     override var canBecomeKey: Bool { true }
+    /// Where `hover` put the pointer, in the window. SwiftUI reads the
+    /// pointer's place from the window again after a layout, to tell the
+    /// views made under it: the real pointer, elsewhere, would take the
+    /// hover away.
+    var pointer: NSPoint?
+    override var mouseLocationOutsideOfEventStream: NSPoint { pointer ?? super.mouseLocationOutsideOfEventStream }
+
+    /// Makes SwiftUI follow the pointer of the script (`hover`) whatever
+    /// the Mac's own does. It drops every hover while the Mac's pointer is
+    /// hidden (`+[NSCursor _isHidden]`), and macOS hides it while the screen
+    /// is locked and as soon as the user types: the scenarios that hover
+    /// failed at random, depending on what the user was doing.
+    ///
+    /// Swift note: Objective-C finds a method by name when it is called, so
+    /// a program can replace one while it runs. The method is private to
+    /// AppKit: if a later macOS drops it, nothing is replaced. Debug builds
+    /// only, as the rest of UI script mode.
+    static func followScriptPointer() {
+        #if DEBUG
+        guard let method = class_getClassMethod(NSCursor.self, NSSelectorFromString("_isHidden")) else { return }
+        let never: @convention(block) (AnyObject) -> Bool = { _ in false }
+        method_setImplementation(method, imp_implementationWithBlock(never))
+        #endif
+    }
 }

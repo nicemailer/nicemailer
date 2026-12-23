@@ -201,26 +201,26 @@ struct AccountPickerTests {
 
     @Test func everythingOfAllShowsTheFolderAndAccountOfEachMail() async {
         // A plain folder: no folder label, the status bar names it.
-        #expect(model.everythingFolderLabels == nil && model.selectedThreadFolderLabel == nil)
+        #expect(model.everythingFolderLabels == nil && model.readerFolderLabel == nil)
         controller.goToAccount(nil)
         controller.open(controller.scopeFolders.last!)
         #expect(model.everythingFolderLabels?[1]?.text == "Inbox · perso")
         #expect(model.everythingFolderLabels?[13]?.text == "Archive · archive")
         // The fake core puts every thread in the first folder listed.
-        #expect(await eventually { model.selectedThread != nil })
+        #expect(await eventually { model.readerThread != nil })
         let folder = try! #require(model.selectedThread?.folderId)
-        #expect(model.selectedThreadFolderLabel == model.everythingFolderLabels?[folder]?.text)
-        #expect(model.selectedThreadFolderLabel?.contains(" · ") == true)
+        #expect(model.readerFolderLabel == model.everythingFolderLabels?[folder]?.text)
+        #expect(model.readerFolderLabel?.contains(" · ") == true)
     }
 
     @Test func everythingOfAnAccountShowsTheFolderOnly() async {
         press(";"); press("e")
         #expect(model.everythingFolderLabels?[2] == .init(folder: "Todo", account: nil, role: "todo"))
-        #expect(await eventually { model.selectedThread != nil })
-        #expect(model.selectedThreadFolderLabel == "Inbox")
+        #expect(await eventually { model.readerThread != nil })
+        #expect(model.readerFolderLabel == "Inbox")
         // Leaving "Everything" hides the labels again.
         press(";"); press("a")
-        #expect(model.everythingFolderLabels == nil && model.selectedThreadFolderLabel == nil)
+        #expect(model.everythingFolderLabels == nil && model.readerFolderLabel == nil)
     }
 
     @Test func folderLabelsCarryTheAccountOnlyWhenAsked() {

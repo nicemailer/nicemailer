@@ -80,7 +80,6 @@ type Fin
 # Sent at once, before the editor's pause: the last word goes with it.
 key cmd-ret
 expect composing = false
-wait 4500
 expect flash ~ Sent
 key ;
 key s

@@ -1990,66 +1990,23 @@ private struct ThreadColumn: View {
 
 private struct ThreadRows: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.displayScale) private var displayScale
     let controller: InterfaceController
 
     var body: some View {
-        let cursor = model.selectedThreadId
-        let marked = model.marked
-        // In "Everything", the folder of each row (nil elsewhere).
-        let folderLabels = model.everythingFolderLabels
-        // Read once per redraw, like the labels, not row by row.
-        let showsKind = model.listShowsSenderKind
         let stacked = controller.listLayout == .stacked
         let rowHeight = ListLayout.rowHeight(controller.listLayout)
-        let isUnified = model.isUnifiedList
-        let accountColors = model.folderAccountColors
-        let accountNames = model.folderAccountNames
-        let colorMode = Look.accountColorMode
-        let colorStyle = Look.accountColorStyle
-        let showAccountName = Look.showAccountName && isUnified
-        let folderIcons = Look.folderIcons
+        let threads = model.threads
         // The column widths depend on the list width only, never on a row's
         // content: every row gets the same layout and the columns line up.
         GeometryReader { geo in
-            let layout = RowLayout(width: geo.size.width)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        // Swift note: `enumerated()` pairs each thread with
-                        // its place, for the alternate rows of a theme
-                        // (`layout.zebra`); the id stays the thread's.
-                        ForEach(Array(model.threads.enumerated()), id: \.element.id) { index, t in
-                            // One line in columns, or three (`ListLayout`, `v` `l`).
-                            let rowColor = AccountColorDisplay.resolvedColor(hex: accountColors[t.folderId], mode: colorMode, isUnified: isUnified)
-                            let rowAccount = showAccountName ? accountNames[t.folderId] : nil
-                            Group {
-                                if stacked {
-                                    StackedThreadRow(
-                                        thread: t, cursor: t.id == cursor, marked: marked.contains(t.id), layout: layout,
-                                        index: index,
-                                        folder: folderLabels.map { $0[t.folderId] ?? .init(folder: "", account: nil) },
-                                        showsKind: showsKind, suggestion: model.aiSuggestions[t.id], names: model.folderNames,
-                                        accountName: rowAccount, accountColor: rowColor, accountColorStyle: colorStyle,
-                                        folderIcons: folderIcons)
-                                } else {
-                                    ThreadRow(
-                                        thread: t, cursor: t.id == cursor, marked: marked.contains(t.id), layout: layout, index: index,
-                                        folder: folderLabels.map { $0[t.folderId] ?? .init(folder: "", account: nil) },
-                                        showsKind: showsKind, suggestion: model.aiSuggestions[t.id], names: model.folderNames,
-                                        accountName: rowAccount, accountColor: rowColor, accountColorStyle: colorStyle,
-                                        folderIcons: folderIcons)
-                                }
-                            }
-                                .contentShape(Rectangle())
-                                // Click, ⌘-click, ⇧-click (`clickThread`).
-                                .onClick { controller.clickThread(t.id, $0) }
-                                .uiTarget("thread-\(t.id)")
-                                .id(t.id)
-                                .task { await model.loadMoreIfNeeded(after: t) }
-                        }
-                    }
-                }
-                .scrollIndicators(Look.scrollIndicators)
+            let style = RowStyle.current(stacked: stacked, width: geo.size.width, pixels: displayScale)
+            RowTable(
+                count: threads.count, cursor: model.threadIndex(model.selectedThreadId), style: style,
+                id: { threads[$0].id }, row: rows(),
+                // Click, ⌘-click, ⇧-click (`clickThread`).
+                click: { controller.clickThread(threads[$0].id, $1) },
+                shownUpTo: { if $0 == threads.count - 1 { let last = threads[$0]; Task { await model.loadMoreIfNeeded(after: last) } } })
                 // How many rows fit, for ctrl-d / ctrl-u (half a page). Read
                 // again when the window or the text size changes.
                 .onChange(of: geo.size.height, initial: true) { _, h in
@@ -2064,41 +2021,59 @@ private struct ThreadRows: View {
                 .onChange(of: geo.size.width, initial: true) { _, w in
                     if UIScript.isActive { UIScript.rowFolderWithAccount = RowLayout(width: w).showsAccount }
                 }
-                // Keep the cursor visible, without animation: `scrollTo`
-                // with no anchor scrolls only as much as needed.
-                .onChange(of: model.selectedThreadId) { _, id in
-                    if let id { proxy.scrollTo(id) }
+                .overlay { if model.threads.isEmpty { emptyList } }
+        }
+    }
+
+    /// What the row at an index shows. Everything it needs of the model is
+    /// read here, once for the whole list: SwiftUI then knows what the list
+    /// depends on, and calls again when any of it changes.
+    private func rows() -> (Int) -> ThreadRowModel {
+        let threads = model.threads
+        let cursor = model.selectedThreadId
+        let marked = model.marked
+        // In "Everything", the folder of each row (nil elsewhere).
+        let folderLabels = model.everythingFolderLabels
+        let showsKind = model.listShowsSenderKind
+        let suggestions = model.aiSuggestions
+        let names = model.folderNames
+        let isUnified = model.isUnifiedList
+        let accountNames = Look.showAccountName && isUnified ? model.folderAccountNames : [:]
+        let colorMode = Look.accountColorMode
+        // The color of each folder's account, once rather than row by row.
+        let accountColors = model.folderAccountColors.compactMapValues { hex in
+            AccountColorDisplay.applies(mode: colorMode, isUnified: isUnified) ? NSColor(hex: hex) : nil
+        }
+        return { index in
+            let t = threads[index]
+            return ThreadRowModel(
+                thread: t, index: index, cursor: t.id == cursor, marked: marked.contains(t.id),
+                folder: folderLabels.map { $0[t.folderId] ?? .init(folder: "", account: nil) },
+                showsKind: showsKind, suggestion: suggestions[t.id].map { names.name($0.target) },
+                accountName: accountNames[t.folderId], accountColor: accountColors[t.folderId])
+        }
+    }
+
+    /// During the launch, what is happening (the core starting, the list
+    /// loading) rather than "No mail", which an empty list would otherwise
+    /// say of a full mailbox. Then, while a first synchronization fills the
+    /// folders, how far it is (`AppModel.emptyListText`).
+    @ViewBuilder private var emptyList: some View {
+        if let starting = model.startupPhase.message {
+            Text(starting).foregroundStyle(Palette.muted)
+        } else if let waiting = model.emptyListText {
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(waiting.title)
                 }
-                // After a rebuild (new text size, new layout), bring the
-                // cursor back into view.
-                .onAppear { if let id = model.selectedThreadId { proxy.scrollTo(id) } }
-                .overlay {
-                    if model.threads.isEmpty {
-                        // During the launch, what is happening (the core
-                        // starting, the list loading) rather than "No
-                        // mail", which an empty list would otherwise say
-                        // of a full mailbox. Then, while a first
-                        // synchronization fills the folders, how far it is
-                        // (`AppModel.emptyListText`).
-                        if let starting = model.startupPhase.message {
-                            Text(starting).foregroundStyle(Palette.muted)
-                        } else if let waiting = model.emptyListText {
-                            VStack(spacing: 6) {
-                                HStack(spacing: 8) {
-                                    ProgressView().controlSize(.small)
-                                    Text(waiting.title)
-                                }
-                                if let detail = waiting.detail { Text(detail) }
-                            }
-                            .foregroundStyle(Palette.muted)
-                            .multilineTextAlignment(.center)
-                            .padding(24)
-                        } else {
-                            Text(L("No mail")).foregroundStyle(Palette.muted)
-                        }
-                    }
-                }
+                if let detail = waiting.detail { Text(detail) }
             }
+            .foregroundStyle(Palette.muted)
+            .multilineTextAlignment(.center)
+            .padding(24)
+        } else {
+            Text(L("No mail")).foregroundStyle(Palette.muted)
         }
     }
 }
@@ -2254,188 +2229,6 @@ enum SenderColumn {
         case "robot": "gearshape.fill"
         default: nil
         }
-    }
-}
-
-/// One list row: mark bar, unread dot, date, sender, paperclip, subject and
-/// tags, (in "Everything") folder, count, flag. Every column but the
-/// subject has a fixed width.
-///
-/// The paperclip says the conversation has attachments, without a number,
-/// and sits before the subject: next to the message count at the end of
-/// the row, "📎 3" would read as three attachments (`ui.md`, "Liste").
-private struct ThreadRow: View {
-    let thread: ThreadSummary
-    let cursor: Bool
-    let marked: Bool
-    let layout: RowLayout
-    /// Its place in the list, for the alternate rows (`layout.zebra`).
-    var index = 0
-    /// Folder of the row, shown in "Everything" only (`nil` elsewhere).
-    var folder: AppModel.FolderLabel? = nil
-    /// The icon person / robot before the name (Quarantine only,
-    /// `AppModel.listShowsSenderKind`).
-    var showsKind = false
-    /// The target the AI suggests for the conversation (`a` `s`).
-    var suggestion: AISuggestion? = nil
-    /// The names of the folders, for the suggestion (`FolderNames`).
-    var names: FolderNames = .english
-    /// Account name shown on unified rows when `layout.show_account_name` is on.
-    var accountName: String? = nil
-    /// Resolved account color for this row when `layout.account_colors` applies.
-    var accountColor: Color? = nil
-    /// How `accountColor` is drawn (`bar`, `background`, `text`).
-    var accountColorStyle: AccountColorStyle = .bar
-    /// Replace the folder name in Everything with its SF Symbol icon.
-    var folderIcons: Bool = false
-
-    var body: some View {
-        // The row under the cursor on a fill of the accent (regular): every
-        // text and icon in the selection's text color (`Look.ink`).
-        let on = cursor
-        let rowTextColor = (accountColorStyle == .text ? accountColor : nil) ?? Palette.text
-        HStack(spacing: layout.char) {
-            HStack(spacing: marked && accountColorStyle == .bar && accountColor != nil ? 1 : 0) {
-                (marked ? Palette.markedBar : Color.clear).frame(width: 2)
-                if accountColorStyle == .bar, let accountColor {
-                    RoundedRectangle(cornerRadius: Look.theme.layout.rowRadius > 0 ? 1.5 : 0, style: .continuous)
-                        .fill(accountColor)
-                        .frame(width: 3)
-                        .padding(.vertical, scaled(2))
-                }
-            }
-            Text(thread.unreadCount > 0 ? RowLayout.unreadDot : " ").foregroundStyle(Look.ink(Palette.unread, selected: on)).frame(width: layout.dot)
-            Text(Format.geekListDate(thread.dateLastReceived)).foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                .frame(width: layout.date, alignment: .leading)
-            // The person the conversation is with, not the user who
-            // answered last; "→" says the user spoke last and the
-            // conversation waits on them (`ui.md`, "Liste"). One `Text`,
-            // so a long name is cut after the arrow, never the arrow.
-            //
-            // In Quarantine an icon comes first, inside the column: the
-            // columns after it stay where they are, and the name gives up
-            // the room. A row without verdict keeps the blank place, so
-            // every name starts at the same x.
-            HStack(spacing: layout.char / 2) {
-                if showsKind {
-                    Group {
-                        if let symbol = SenderColumn.kindSymbol(thread) {
-                            Image(systemName: symbol)
-                                .font(.system(size: scaled(10), weight: .medium))
-                                // The person in the accent colour: among
-                                // the robots of Quarantine, the mail that
-                                // most likely deserves the Inbox stands out.
-                                .foregroundStyle(Look.ink(thread.correspondentKind == "person" ? Palette.accentText : Palette.muted, selected: on))
-                        } else {
-                            Color.clear
-                        }
-                    }
-                    .frame(width: layout.icon)
-                    // Read once, with the name (`spoken`), not as an image.
-                    .accessibilityHidden(true)
-                }
-                Text(SenderColumn.text(thread))
-                    .fontWeight(ListLayout.senderIsBold(.columns, unread: thread.unreadCount > 0) ? .bold : .regular)
-                    .foregroundStyle(Look.ink(rowTextColor, selected: on))
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .frame(width: layout.sender, alignment: .leading)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(SenderColumn.spoken(thread, showsKind: showsKind))
-            Group {
-                if thread.hasAttachments {
-                    Image(systemName: "paperclip")
-                        .font(.system(size: scaled(11), weight: .medium))
-                        .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                        .accessibilityLabel(L("with attachments"))
-                } else {
-                    Color.clear
-                }
-            }
-            .frame(width: layout.icon)
-            // The subject takes the remaining width; tags follow it and are
-            // cut first.
-            HStack(spacing: layout.char) {
-                ThreadSubjectText(thread: thread, on: on, textColor: rowTextColor).layoutPriority(1)
-                // The alias the latest mail used ("via billing", `ui.md`,
-                // "Alias"), muted like the other details of the row: cut
-                // with the tags, before the subject. The whole address in
-                // its tooltip and for VoiceOver.
-                if let alias = thread.alias {
-                    Text(AliasLabel.list(alias))
-                        .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                        .lineLimit(1)
-                        .help(alias)
-                        .accessibilityLabel(AliasLabel.full(alias))
-                }
-                ForEach(thread.tags, id: \.self) { Text("#\($0)").foregroundStyle(Look.ink(Palette.accentText, selected: on)) }
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // Muted, fixed width. The account follows only when the
-            // subject keeps enough room (`RowLayout.showsAccount`) and
-            // `layout.show_account_name` is on; the reader always shows it.
-            if let folder {
-                let withAccount = accountName != nil && layout.showsAccount
-                if folderIcons {
-                    HStack(spacing: layout.char) {
-                        Image(systemName: FolderIcon.symbol(forRole: folder.role))
-                            .font(.system(size: scaled(11), weight: .medium))
-                            .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                            .frame(width: layout.icon)
-                            .help(folder.folder)
-                            .accessibilityLabel(folder.folder)
-                        if withAccount, let accountName {
-                            Text(accountName)
-                                .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                                .frame(width: layout.account, alignment: .leading)
-                                .uiTarget("row-account-\(thread.id)")
-                        }
-                    }
-                    .frame(width: layout.folder(withAccount: withAccount, icons: true), alignment: .leading)
-                } else {
-                    let label = withAccount ? (accountName.map { "\(folder.folder) · \($0)" } ?? folder.folder) : folder.folder
-                    Text(label).foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                        .frame(width: layout.folder(withAccount: withAccount), alignment: .leading)
-                }
-            } else if let accountName, layout.showsAccount {
-                Text(accountName)
-                    .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                    .frame(width: layout.account, alignment: .leading)
-                    .uiTarget("row-account-\(thread.id)")
-            }
-            // The AI's suggestion, before the count: the target's name in
-            // the accent colour, after an arrow, as the move it proposes.
-            if let s = suggestion {
-                Text(AI.suggestionTag(names.name(s.target), narrow: layout.narrowSuggestion))
-                    .foregroundStyle(Look.ink(Palette.accentText, selected: on))
-                    .fixedSize()
-                    .accessibilityLabel(L("AI suggests %@", names.name(s.target)))
-            }
-            Text(thread.messageCount > 1 ? "\(thread.messageCount)" : "").foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                .frame(width: layout.count, alignment: .trailing)
-            // The flag: an icon in its own colour, apart from the unread
-            // dot's, at the end of the row.
-            Group {
-                if thread.isFlagged {
-                    Image(systemName: "flag.fill")
-                        .font(.system(size: scaled(11), weight: .semibold))
-                        .foregroundStyle(Look.ink(Palette.flag, selected: on))
-                        .accessibilityLabel(L("flagged"))
-                        .uiTarget("flag-\(thread.id)")
-                } else {
-                    Color.clear
-                }
-            }
-            .frame(width: layout.icon)
-        }
-        .font(.interface(RowLayout.fontSize, weight: .regular))
-        .lineLimit(1)
-        // Inside the fill of the selected row (`RowLayout.trailingPadding`).
-        .padding(.trailing, RowLayout.trailingPadding)
-        .frame(height: Look.rowHeight)
-        .rowFill(cursor ? Palette.cursor : marked ? Palette.marked : (accountColorStyle == .background ? accountColor : nil), index: index)
     }
 }
 
@@ -2762,7 +2555,7 @@ struct ReaderColumn: View {
             // The reply being written takes the reader's place
             // (`reponse.md`, section 6); Escape brings the mail back.
             ComposerView(controller: controller)
-        } else if let thread = preview?.0 ?? (model.openThread.flatMap { $0.id == model.selectedThreadId ? $0 : nil }) {
+        } else if let thread = preview?.0 ?? model.readerThread {
             let state = preview?.1 ?? controller.readerState
             // The address book's icons are part of the blocks: the text is
             // rebuilt when the cards arrive (`TextReader.refresh`).
@@ -2825,7 +2618,10 @@ struct ReaderColumn: View {
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            Text(L("No mail")).foregroundStyle(Palette.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
+            // A mail is selected and not read yet: said only when it takes
+            // time (`AppModel.readerLate`), so that nothing flashes.
+            Text(model.selectedThreadId == nil ? L("No mail") : model.readerLate ? L("Loading the mail…") : "")
+                .foregroundStyle(Palette.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -2836,7 +2632,7 @@ struct ReaderColumn: View {
     private func titleContext(_ state: ThreadDisplay.State, thread: ThreadView?) -> ReaderTitleAction.Context {
         let offer = model.unsubscribeOffer
         return ReaderTitleAction.Context(
-            folderLabel: model.selectedThreadFolderLabel,
+            folderLabel: model.readerFolderLabel,
             // `T` acts on the reader's conversation, not on the Files
             // screen's preview.
             showAll: thread != nil && state.showAll,
@@ -2844,11 +2640,11 @@ struct ReaderColumn: View {
             trackingPixels: model.trackingPixels,
             unsubscribedAt: offer?.senderUnsubscribedAt,
             unsubscribeOffered: offer != nil && offer?.senderUnsubscribedAt == nil,
-            flagged: model.threads.first(where: { $0.id == model.openThread?.id })?.isFlagged,
+            flagged: model.thread(model.openThread?.id)?.isFlagged,
             hasHtml: model.latestReceived?.bodyHtml != nil,
             imagesOffered: model.imagesOffered,
             quarantine: model.currentRole == "quarantine",
-            moveTargets: controller.screen == .files ? [] : controller.titleMoveTargets)
+            moveTargets: controller.screen == .files ? [] : controller.readerMoveTargets)
     }
 
     /// The controls of the title line, in the order the theme lists them
@@ -2891,7 +2687,7 @@ struct ReaderColumn: View {
             case .folderName:
                 // In "Everything", the folder of the mail (and its account
                 // in "all"): the list mixes every folder.
-                if let label = model.selectedThreadFolderLabel {
+                if let label = model.readerFolderLabel {
                     Text(label).foregroundStyle(Palette.muted).lineLimit(1)
                         .uiTarget("reader-folder")
                 }
@@ -2974,7 +2770,7 @@ struct ReaderColumn: View {
                 // The flag of the mail shown, on or off (`ui.md`, "Boutons de
                 // l'en-tête"): filled and orange while flagged; a click flags
                 // or unflags this mail alone, whatever rows are marked.
-                if let thread = model.threads.first(where: { $0.id == model.openThread?.id }) {
+                if let thread = model.thread(model.openThread?.id) {
                     let key = controller.keyLabel(.mailToggleFlag)
                     let flagged = thread.isFlagged
                     FramedButton(help: flagged ? L("Remove the flag of this mail (%@)", key) : L("Flag this mail (%@)", key),
@@ -3961,6 +3757,7 @@ private struct HTMLReader: NSViewRepresentable {
         view.navigationDelegate = context.coordinator
         view.setValue(false, forKey: "drawsBackground")
         controller.readerWeb = view
+        if UIScript.isActive { UIScript.webViews += 1 }
         return view
     }
 
@@ -3973,42 +3770,23 @@ private struct HTMLReader: NSViewRepresentable {
         view.toolTip = controller.readerEditsDraft ? L("Click to edit the draft (%@)", controller.keyLabel(.mailOpen)) : nil
         // ⌘+ ⌘−: the same page, zoomed.
         if view.pageZoom != zoom { view.pageZoom = zoom }
-        guard c.html != html || c.images.allowed != allowedImages || c.inline.allowed != inlineImages
-            || c.previews.allowed != previews else { return }
-        // Scripts of the app apply from the next load on: set before it.
-        // `MailFrame.fitUserScript()` always runs in its own content world so
-        // wide HTML mails expand into unused pane width and shrink-to-fit when
-        // narrower than the pane (`docs/thread-display.md`).
-        let scripts = view.configuration.userContentController
-        scripts.removeAllUserScripts()
-        scripts.addUserScript(MailFrame.fitUserScript())
-        // The white or pale sheets of the mails let the theme show.
-        scripts.addUserScript(MailBackground.userScript())
-        scripts.addUserScript(WKUserScript(
-            source: """
-            document.addEventListener('click', e => {
-                if (e.target && e.target.closest && e.target.closest('a, summary')) return;
-                window.webkit.messageHandlers.nmDraftClick.postMessage(null);
-            });
-            """,
-            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
-        ))
-        if darkMode, let script = DarkMode.userScript() { scripts.addUserScript(script) }
+        let page = Page(html: html, images: allowedImages, inline: inlineImages, previews: previews, darkMode: darkMode)
+        guard c.page.map({ !$0.hasSameContent(as: page) }) ?? true else { return }
         if UIScript.isActive { UIScript.remeasureHTML = nil }
-        c.html = html
-        c.images.allowed = allowedImages
-        c.inline.allowed = inlineImages
-        c.previews.allowed = previews
-        // The page is loaded once the block list is in place (compiled
-        // once, then immediate). A newer page asked meanwhile wins.
-        Task { @MainActor in
-            if let list = await RemoteBlocker.list(), !c.blocking {
-                view.configuration.userContentController.add(list)
-                c.blocking = true
-            }
-            guard c.html == html else { return }
-            if UIScript.isActive { UIScript.remoteImagesAllowed = allowedImages.count }
-            view.loadHTMLString(html, baseURL: nil)
+        c.show(page, in: view)
+    }
+
+    /// What the web view shows, and what it may load for it.
+    struct Page {
+        let html: String
+        let images: Set<String>
+        let inline: Set<Int>
+        let previews: Set<Int>
+        let darkMode: Bool
+
+        /// Without `darkMode`: Dark Reader follows the appearance by itself.
+        func hasSameContent(as other: Page) -> Bool {
+            html == other.html && images == other.images && inline == other.inline && previews == other.previews
         }
     }
 
@@ -4024,8 +3802,96 @@ private struct HTMLReader: NSViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
-        var html = ""
         weak var controller: InterfaceController?
+        /// The page asked last, and the same until its load starts.
+        private(set) var page: Page?
+        private var waiting: Page?
+        /// When the load running started.
+        private var loadStarted: ContinuousClock.Instant?
+        private var retry: Task<Void, Never>?
+        /// How long a page may keep the next one waiting. Its images may
+        /// come from the network: they are not waited for longer than this.
+        private static let patience: Duration = .milliseconds(100)
+
+        /// Shows `page`, once the one loading is on screen.
+        ///
+        /// A load replaces the one running. With `j` held, a mail comes
+        /// every 30 ms, less than a page takes: each load stopped the one
+        /// before, and nothing showed until the key was released. The page
+        /// loading is now left to finish, then the latest asked is loaded:
+        /// the mails passed over in between are skipped.
+        @MainActor
+        func show(_ page: Page, in view: WKWebView) {
+            self.page = page
+            waiting = page
+            loadNext(in: view)
+        }
+
+        @MainActor
+        private func loadNext(in view: WKWebView) {
+            guard let next = waiting else { return }
+            if let started = loadStarted {
+                let left = Self.patience - (ContinuousClock.now - started)
+                if left > .zero {
+                    guard retry == nil else { return }
+                    retry = Task { @MainActor [weak self, weak view] in
+                        try? await Task.sleep(for: left)
+                        self?.retry = nil
+                        if let self, let view { self.loadNext(in: view) }
+                    }
+                    return
+                }
+            }
+            waiting = nil
+            loadStarted = .now
+            load(next, in: view)
+        }
+
+        @MainActor
+        private func load(_ page: Page, in view: WKWebView) {
+            // Scripts of the app apply from the next load on: set before it.
+            // `MailFrame.fitUserScript()` always runs in its own content world so
+            // wide HTML mails expand into unused pane width and shrink-to-fit when
+            // narrower than the pane (`docs/thread-display.md`).
+            let scripts = view.configuration.userContentController
+            scripts.removeAllUserScripts()
+            scripts.addUserScript(MailFrame.fitUserScript())
+            // The white or pale sheets of the mails let the theme show.
+            scripts.addUserScript(MailBackground.userScript())
+            scripts.addUserScript(WKUserScript(
+                source: """
+                document.addEventListener('click', e => {
+                    if (e.target && e.target.closest && e.target.closest('a, summary')) return;
+                    window.webkit.messageHandlers.nmDraftClick.postMessage(null);
+                });
+                """,
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
+            ))
+            if page.darkMode, let script = DarkMode.userScript() { scripts.addUserScript(script) }
+            images.allowed = page.images
+            inline.allowed = page.inline
+            previews.allowed = page.previews
+            // The page is loaded once the block list is in place (compiled
+            // once, then immediate).
+            Task { @MainActor in
+                if let list = await RemoteBlocker.list(), !blocking {
+                    view.configuration.userContentController.add(list)
+                    blocking = true
+                }
+                if UIScript.isActive { UIScript.remoteImagesAllowed = page.images.count }
+                view.loadHTMLString(page.html, baseURL: nil)
+            }
+        }
+
+        /// The process that draws the pages stopped (a crash, macOS short of
+        /// memory): the page again, in a new one. The web view now lives as
+        /// long as the reader, so moving to another mail no longer makes one.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            MainActor.assumeIsolated {
+                loadStarted = nil
+                if let page { show(page, in: webView) }
+            }
+        }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             MainActor.assumeIsolated { controller?.clickDraftReader() }
@@ -4049,9 +3915,15 @@ private struct HTMLReader: NSViewRepresentable {
         /// of the first `<font face>`, the width of the first table with a
         /// width, and whether the Content Security Policy is in the page.
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            // ctrl-k / ctrl-j: the message to show, once the page is there.
             MainActor.assumeIsolated {
-                if let message = controller?.pendingMessageScroll {
+                if UIScript.isActive { UIScript.webPages += 1 }
+                loadStarted = nil
+                loadNext(in: webView)
+            }
+            // ctrl-k / ctrl-j: the message to show, once the page is there
+            // (and is the last asked).
+            MainActor.assumeIsolated {
+                if waiting == nil, loadStarted == nil, let message = controller?.pendingMessageScroll {
                     controller?.pendingMessageScroll = nil
                     controller?.scrollToMessage(message)
                 }
@@ -4879,7 +4751,8 @@ struct PickerPopup: View {
 // MARK: - Screens
 
 /// Generic full-window list with a title line.
-private struct ScreenList<Row: View>: View {
+private struct ScreenList: View {
+    @Environment(\.displayScale) private var displayScale
     let title: String
     let hint: String
     let count: Int
@@ -4892,7 +4765,8 @@ private struct ScreenList<Row: View>: View {
     /// Called with the height of the list: `ctrl-d` moves by half of what
     /// fits in it.
     var onHeight: (CGFloat) -> Void = { _ in }
-    @ViewBuilder let row: (Int) -> Row
+    /// The columns of the row at a place.
+    let row: (Int) -> [ColumnsRow.Cell]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -4904,27 +4778,16 @@ private struct ScreenList<Row: View>: View {
             .padding(.horizontal, 10)
             .frame(height: scaled(26))
             Palette.separator.frame(height: 1)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(0..<count, id: \.self) { i in
-                            row(i)
-                                .padding(.horizontal, 10)
-                                .frame(height: Look.rowHeight)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .rowFill(i == index ? Palette.cursor : nil, index: i)
-                                .contentShape(Rectangle())
-                                .onTapGesture { onClick(i) }
-                                .uiTarget("screen-\(i)")
-                                .id(i)
-                                .onAppear { onRowAppear(i) }
-                        }
-                    }
-                }
-                .scrollIndicators(Look.scrollIndicators)
-                .onChange(of: index) { _, i in proxy.scrollTo(i) }
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: onHeight)
+            GeometryReader { geo in
+                RowTable(
+                    count: count, cursor: index, style: .current(stacked: false, width: geo.size.width, pixels: displayScale),
+                    id: { $0 }, row: { ColumnsRow(index: $0, cursor: $0 == index, cells: row($0)) },
+                    click: { place, _ in onClick(place) },
+                    // Not at once: the table says it while SwiftUI updates
+                    // the views, when no state may change.
+                    shownUpTo: { place in Task { onRowAppear(place) } })
             }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: onHeight)
         }
     }
 }
@@ -4945,32 +4808,20 @@ private struct ContactsScreen: View {
             onHeight: { controller.screenHeightChanged($0) }
         ) { i in
             let c = controller.contacts[i]
-            // The row of the cursor on a fill of the accent (regular): its
-            // texts white (`Look.ink`).
-            let on = i == controller.screenIndex
-            HStack(spacing: 8) {
-                Text(c.addr).foregroundStyle(Look.ink(Palette.text, selected: on)).frame(width: scaled(300), alignment: .leading)
-                Text(c.name ?? "").foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                    .frame(width: scaled(200), alignment: .leading)
-                // The address's decision, or the domain's (marked "@"),
-                // which applies when the address has none.
-                if let own = c.screeningTarget {
-                    Text(controller.model.folderNames.name(own)).foregroundStyle(Look.ink(Palette.text, selected: on))
-                        .frame(width: scaled(110), alignment: .leading)
-                } else {
-                    Text(c.domainTarget.map { "@" + controller.model.folderNames.name($0) } ?? "")
-                        .foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                        .frame(width: scaled(110), alignment: .leading)
-                }
+            // The address's decision, or the domain's (marked "@"), which
+            // applies when the address has none.
+            let names = controller.model.folderNames
+            let decision = c.screeningTarget.map { ColumnsRow.Cell(text: names.name($0), width: scaled(110)) }
+                ?? ColumnsRow.Cell(text: c.domainTarget.map { "@" + names.name($0) } ?? "", ink: .muted, faint: true, width: scaled(110))
+            return [
+                .init(text: c.addr, width: scaled(300)),
+                .init(text: c.name ?? "", ink: .muted, faint: true, width: scaled(200)),
+                decision,
                 // Human or robot; a choice of the user is marked "*".
-                Text(c.originLabel).foregroundStyle(c.forced ? Look.ink(Palette.text, selected: on)
-                                                             : Look.ink(Palette.muted, selected: on, faint: true))
-                    .frame(width: scaled(80), alignment: .leading)
-                Text("\(c.messageCount)").foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-                    .frame(width: scaled(60), alignment: .trailing)
-                Text(c.groups.map { "@" + $0 }.joined(separator: " ")).foregroundStyle(Look.ink(Palette.accentText, selected: on))
-            }
-            .lineLimit(1)
+                .init(text: c.originLabel, ink: c.forced ? .text : .muted, faint: !c.forced, width: scaled(80)),
+                .init(text: "\(c.messageCount)", ink: .muted, faint: true, width: scaled(60), trailing: true),
+                .init(text: c.groups.map { "@" + $0 }.joined(separator: " "), ink: .accent),
+            ]
         }
     }
 }
@@ -4993,46 +4844,26 @@ private struct HistoryScreen: View {
             onRowAppear: { controller.screenRowAppeared($0) },
             onHeight: { controller.screenHeightChanged($0) }
         ) { i in
-            HistoryRow(row: rows[i], names: controller.model.folderNames, selected: i == controller.screenIndex)
+            historyCells(rows[i], names: controller.model.folderNames)
         }
     }
 }
 
 /// When, who, about what, the verb and what qualifies it. The subject takes
 /// the room left: it is what tells two rows apart.
-private struct HistoryRow: View {
-    let row: HistoryDisplay.Row
-    /// The names of the folders a move went to (`FolderNames`).
-    let names: FolderNames
-    /// The row of the cursor: on a fill of the accent (regular), its texts
-    /// white (`Look.ink`).
-    var selected = false
-
-    var body: some View {
-        let g = row.group
-        let action = HistoryDisplay.action(g, names: names)
-        let text = Look.ink(Palette.text, selected: selected)
-        let muted = Look.ink(Palette.muted, selected: selected, faint: true)
-        HStack(spacing: 8) {
-            Text(Format.historyDate(g.date)).foregroundStyle(muted).frame(width: scaled(112), alignment: .leading)
-            Text(HistoryDisplay.who(g)).foregroundStyle(Look.ink(Palette.accentText, selected: selected))
-                .frame(width: scaled(84), alignment: .leading)
-            HStack(spacing: scaled(5)) {
-                if g.count > 1 {
-                    Text(verbatim: row.isUnfolded ? "▾" : "▸").foregroundStyle(muted)
-                }
-                Text(HistoryDisplay.title(g)).foregroundStyle(text).truncationMode(.tail)
-                if g.count > 1 {
-                    Text(verbatim: "+\(g.count - 1)").foregroundStyle(muted).fixedSize()
-                }
-            }
-            .padding(.leading, row.isDetail ? scaled(16) : 0)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Text(action.verb).foregroundStyle(text).frame(width: scaled(104), alignment: .leading)
-            Text(action.detail).foregroundStyle(muted).frame(width: scaled(190), alignment: .leading)
-        }
-        .lineLimit(1)
-    }
+/// `names`: those of the folders a move went to (`FolderNames`).
+@MainActor
+private func historyCells(_ row: HistoryDisplay.Row, names: FolderNames) -> [ColumnsRow.Cell] {
+    let g = row.group
+    let action = HistoryDisplay.action(g, names: names)
+    return [
+        .init(text: Format.historyDate(g.date), ink: .muted, faint: true, width: scaled(112)),
+        .init(text: HistoryDisplay.who(g), ink: .accent, width: scaled(84)),
+        .init(text: HistoryDisplay.title(g), mark: g.count > 1 ? (row.isUnfolded ? "▾" : "▸") : nil,
+              suffix: g.count > 1 ? "+\(g.count - 1)" : nil, indent: row.isDetail ? scaled(16) : 0),
+        .init(text: action.verb, width: scaled(104)),
+        .init(text: action.detail, ink: .muted, faint: true, width: scaled(190)),
+    ]
 }
 
 /// Tags or groups: a name and a count per row.
@@ -5049,12 +4880,7 @@ private struct NamesScreen: View {
             onClick: { controller.clickScreenRow($0) },
             onHeight: { controller.screenHeightChanged($0) }
         ) { i in
-            // The row of the cursor on a fill of the accent: white.
-            let on = i == controller.screenIndex
-            HStack(spacing: 8) {
-                Text(rows[i].0).foregroundStyle(Look.ink(Palette.text, selected: on)).frame(width: scaled(260), alignment: .leading)
-                Text(rows[i].1).foregroundStyle(Look.ink(Palette.muted, selected: on, faint: true))
-            }
+            [.init(text: rows[i].0, width: scaled(260)), .init(text: rows[i].1, ink: .muted, faint: true)]
         }
     }
 }

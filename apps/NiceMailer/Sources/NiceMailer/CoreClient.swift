@@ -110,6 +110,14 @@ final class CoreClient: @unchecked Sendable {
     /// its last line, without an id (`mise-a-jour.md`, section 2).
     private var closingMaintenance: CoreMaintenance?
 
+    /// Requests still waiting for their response. The UI scripts wait for
+    /// none to be left before the next command (`UIScript`).
+    var pendingCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return pending.count
+    }
+
     /// Why the core closed the connection, when a maintenance did.
     var closedForMaintenance: CoreMaintenance? {
         lock.lock()
@@ -292,18 +300,63 @@ final class CoreClient: @unchecked Sendable {
             // connection, a negative value an error.
             let n = read(fd, &chunk, chunk.count)
             if n <= 0 { break }
-            buffer.append(contentsOf: chunk[0..<n])
-            while let nl = buffer.firstIndex(of: 0x0A) {
-                let line = buffer[buffer.startIndex..<nl]
-                buffer.removeSubrange(buffer.startIndex...nl)
-                if !line.isEmpty { handle(Data(line)) }
+            // Each byte is looked at once, and by `memchr`, the C function
+            // that finds a byte many at a time: `firstIndex(of:)` on a
+            // `Data` reads them one by one, which took longer than reading
+            // the JSON itself on a long list.
+            // Swift note: inside `withUnsafeBytes`, the array is plain
+            // memory, which C functions can read; the pointer must not
+            // leave the braces.
+            chunk.withUnsafeBytes { bytes in
+                guard let base = bytes.baseAddress else { return }
+                var start = 0
+                while start < n, let found = memchr(base + start, 0x0A, n - start) {
+                    let end = UnsafeRawPointer(found) - base
+                    buffer.append(contentsOf: bytes[start..<end])
+                    start = end + 1
+                    let line = buffer
+                    buffer = Data()
+                    if !line.isEmpty { handle(line) }
+                }
+                buffer.append(contentsOf: bytes[start..<n])
             }
         }
         disconnect()
     }
 
+    /// The id and the result of a successful response, cut out of its line
+    /// without reading the JSON; nil for any other line.
+    ///
+    /// Nearly everything the core sends is such a response, and `call` reads
+    /// its result anyway, into the struct wanted. Reading the line here as
+    /// well, then writing the result out again for `call`, was a good part of the
+    /// work of a long list.
+    ///
+    /// It relies on the order the core writes the members in (`Response` in
+    /// nm-api, whose test `a_response_ends_with_its_result` keeps it): the
+    /// id, then the result, last. A line written otherwise is not lost, it
+    /// takes the long way (`handle`).
+    static func result(in line: Data) -> (id: Int, json: Data)? {
+        // Swift note: `utf8` gives the bytes of a text; `starts(with:)` and
+        // `dropFirst` work on bytes as on any collection.
+        let head = Data(#"{"jsonrpc":"2.0","id":"#.utf8), middle = Data(#","result":"#.utf8)
+        guard line.starts(with: head), line.last == UInt8(ascii: "}") else { return nil }
+        let rest = line.dropFirst(head.count)
+        let digits = rest.prefix { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }
+        guard let id = Int(String(decoding: digits, as: UTF8.self)),
+              rest.dropFirst(digits.count).starts(with: middle) else { return nil }
+        return (id, Data(rest.dropFirst(digits.count + middle.count).dropLast()))
+    }
+
     /// Dispatches one line: response to a pending request, or event.
     private func handle(_ line: Data) {
+        if let (id, json) = Self.result(in: line) {
+            lock.lock()
+            let c = pending.removeValue(forKey: id)
+            lock.unlock()
+            c?.resume(returning: json)
+            return
+        }
         // `try?` turns an error into nil; `as? [String: Any]` checks that the
         // JSON is an object. Invalid lines are ignored.
         guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }

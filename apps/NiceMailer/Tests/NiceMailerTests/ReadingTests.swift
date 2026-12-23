@@ -77,6 +77,71 @@ struct ReadingTests {
         _ = await eventually { model.threads.count == 6 && model.openThread != nil }
     }
 
+    /// The reader keeps the mail before while the core reads the selected
+    /// one, so that it is not taken away at each move of the cursor; not
+    /// for long, since it is not the mail selected.
+    @Test func theReaderKeepsTheMailBeforeForAnInstant() async {
+        #expect(model.readerThread?.id == 1)
+        box.hold(2)
+        model.selectedThreadId = 2
+        #expect(model.readerThread?.id == 1 && !model.readerLate)
+        #expect(await eventually { model.readerLate })
+        #expect(model.readerThread == nil)
+        box.release()
+        #expect(await eventually { model.readerThread?.id == 2 })
+        #expect(!model.readerLate)
+        // Nothing selected, nothing shown.
+        model.selectedThreadId = nil
+        #expect(model.readerThread == nil && !model.readerLate)
+    }
+
+    /// What the reader draws does not change with the cursor, only with the
+    /// mail it shows: a key would otherwise lay it out twice.
+    ///
+    /// Swift note: `withObservationTracking` calls `onChange` when one of
+    /// the properties read in its first block changes, as SwiftUI does to
+    /// know which views to draw again.
+    @Test func aMoveOfTheCursorDoesNotTouchTheReader() async {
+        final class Flag: @unchecked Sendable { var raised = false }
+        let touched = Flag()
+        box.hold(2)
+        withObservationTracking {
+            _ = (model.readerThread, model.readerFolderLabel, controller.readerMoveTargets, controller.readerState)
+            _ = (model.bodyFormat, model.unsubscribeOffer, model.trackingPixels, model.imagesOffered, model.senderBook)
+        } onChange: { touched.raised = true }
+        model.selectedThreadId = 2
+        #expect(!touched.raised)
+        box.release()
+        #expect(await eventually { touched.raised && model.readerThread?.id == 2 })
+    }
+
+    /// The core could not read the selected mail (it was away): the next
+    /// change it announces, whatever it is about, reads it again. The
+    /// reader stayed without it until the cursor moved.
+    @Test func aReaderWithoutTheSelectedMailAsksAgain() async {
+        let answers = core.handler
+        core.handler = { method, params in
+            method == "get_thread" ? CoreClient.RPCError(code: -32603, message: "away") : answers(method, params)
+        }
+        model.selectedThreadId = 2
+        #expect(await eventually { model.threadFailure?.id == 2 })
+        #expect(model.readerThread == nil)
+        core.handler = answers
+        model.handle(CoreClient.Event(method: "AccountChanged", epoch: "e_test", seq: 1, params: [:]))
+        #expect(await eventually { model.readerThread?.id == 2 })
+    }
+
+    /// Moving on does not give the mail before more time.
+    @Test func aCursorThatKeepsMovingDoesNotKeepAnOldMail() async {
+        box.hold(2)
+        model.selectedThreadId = 2
+        #expect(await eventually { model.readerLate })
+        model.selectedThreadId = 3
+        #expect(model.readerThread == nil)
+        box.release()
+        #expect(await eventually { model.readerThread?.id == 3 })
+    }
+
     func press(_ chars: String) {
         let e = NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
@@ -267,10 +332,12 @@ struct ReadingTests {
     }
 
     @Test func leavingTheAutomaticMailAtOnceDoesNotMarkIt() async {
-        // A delay well above the time the test takes to press j (50 ms
-        // could pass on a busy machine, making the test flaky).
-        model.seenDelay = 0.5
+        // Whether mail 1 was shown long enough is decided during the key:
+        // a delay that no machine, however busy, reaches before it, then the
+        // short one again for mail 2.
+        model.seenDelay = 3600
         press("j")
+        model.seenDelay = 0.05
         #expect(await eventually { seenCalls.contains(2) })
         #expect(!seenCalls.contains(1))
     }

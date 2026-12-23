@@ -80,7 +80,31 @@ struct SenderIcon: Equatable, Hashable {
     /// The symbol at `size` points in `color`, struck out when it says so:
     /// a diagonal from the bottom left to the top right, in the same color,
     /// over a thin line of the background so that it reads on the symbol.
+    ///
+    /// Kept once made: the same few icons are on every mail opened, and
+    /// making them took a good part of the time to show one.
+    @MainActor
     func image(size: CGFloat, color: NSColor, background: NSColor? = nil) -> NSImage? {
+        let key = ImageKey(symbol: symbol, struck: struck, label: label, size: size, color: color, background: background)
+        if let found = Self.images[key] { return found }
+        let image = makeImage(size: size, color: color, background: background)
+        // A color dragged in the theme editor makes one at each step.
+        if Self.images.count > 200 { Self.images.removeAll() }
+        Self.images[key] = image
+        return image
+    }
+
+    private struct ImageKey: Hashable {
+        let symbol: String
+        let struck: Bool
+        let label: String
+        let size: CGFloat
+        let color: NSColor
+        let background: NSColor?
+    }
+    @MainActor private static var images: [ImageKey: NSImage] = [:]
+
+    private func makeImage(size: CGFloat, color: NSColor, background: NSColor?) -> NSImage? {
         let config = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
             .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
         guard let base = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?.withSymbolConfiguration(config)

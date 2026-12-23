@@ -213,8 +213,12 @@ pub const ACTIONS: &[Action] = &[
     a("list.mark_down", Mail),
     a("list.mark_up", Mail),
     a("list.mark_all", Mail),
+    a("list.mark_to_first", Mail),
+    a("list.mark_to_last", Mail),
     a("list.half_page_down", Mail),
     a("list.half_page_up", Mail),
+    a("list.first", Mail),
+    a("list.last", Mail),
     a("message.next", Mail),
     a("message.previous", Mail),
     a("mail.open", Mail),
@@ -298,6 +302,8 @@ pub const ACTIONS: &[Action] = &[
     a("screen.open", Screen),
     a("screen.half_page_down", Screen),
     a("screen.half_page_up", Screen),
+    a("screen.first", Screen),
+    a("screen.last", Screen),
     a("history.toggle_read", History),
     a("history.filter_source", History),
     // files (the Files screen, `fichiers.md`)
@@ -308,6 +314,8 @@ pub const ACTIONS: &[Action] = &[
     a("files.filter_name", Files),
     a("files.mark_down", Files),
     a("files.mark_up", Files),
+    a("files.mark_to_first", Files),
+    a("files.mark_to_last", Files),
     // The sort block of `menu.view` on the Files screen: the actions are
     // scoped to `Normal` so they may be rows of a menu (`Action::in_menu`);
     // the app shows them only on that screen.

@@ -14,6 +14,20 @@ How to write it:
 
 ## Unreleased
 
+### Added
+
+- **Mail list, Files, contacts, history:** `ctrl-shift-u` or ⌘↑ goes to the first row of the list, `ctrl-shift-d` or ⌘↓ to the last one, even in a list not loaded to its end.
+- **Mail list, Files:** ⇧⌘↑ selects from the cursor to the first row, ⇧⌘↓ to the last one; one after the other, they select the whole list.
+
+### Changed
+
+- **Mail list:** Moving through the list is much faster, above all half a page at a time (`ctrl-d` / `ctrl-u`), however many conversations are loaded.
+- **Files, contacts, history:** The cursor moves faster in these lists too.
+
+### Fixed
+
+- **Reading:** The mail on the right follows the selected one while you hold `j`, `k` or `ctrl-d`; mails shown as HTML stayed blank until you released the key.
+
 ## 0.4.6 — 2026-12-21
 
 Adding an IMAP account now shows how much space the mailbox will take on your Mac, and Synchronization status reports the disk space used by each folder. Text zoom is remembered across restarts, manual account setup prefills your email address as the user name, and saving or opening an attachment reuses an identical file already in your downloads folder.

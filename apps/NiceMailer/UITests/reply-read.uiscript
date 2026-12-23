@@ -17,7 +17,6 @@ type Bien reçu, merci.
 key shift-cmd-ret
 key s
 expect composing = false
-wait 4500
 expect flash ~ Sent
 expect folder = Inbox
 expect selected_unread = 0

@@ -45,5 +45,4 @@ expect composing = true
 expect compose_attachments = devis.pdf,notes été.txt
 key cmd-ret
 expect composing = false
-wait 4500
 expect flash ~ Sent
