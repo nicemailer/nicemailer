@@ -86,10 +86,32 @@ final class AppModel {
     // `private(set)` setter would only be reachable from this file.
     var threads: [ThreadSummary] = [] {
         didSet {
+            threadPlaces = nil
             // The AI's suggestions follow the rows shown (`AppModel+AI`).
             if threads.map(\.id) != oldValue.map(\.id) { scheduleSuggestions() }
         }
     }
+    /// Where each conversation is in `threads`, made when first asked for
+    /// after a change. A key asks for the selected one a dozen times: read
+    /// one by one, thousands of rows loaded would slow every key down.
+    @ObservationIgnored private var threadPlaces: [Int: Int]?
+
+    /// The place in the list of the conversation `id`, nil when it is not
+    /// loaded.
+    func threadIndex(_ id: Int?) -> Int? {
+        guard let id else { return nil }
+        // Read even when the places are known: SwiftUI then knows that the
+        // view asking depends on the list.
+        let threads = self.threads
+        if threadPlaces == nil {
+            threadPlaces = Dictionary(threads.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+        return threadPlaces?[id]
+    }
+
+    /// The conversation `id` of the list.
+    func thread(_ id: Int?) -> ThreadSummary? { threadIndex(id).map { threads[$0] } }
+
     /// Cursor of the next page of `threads`; nil when everything is loaded.
     private(set) var nextCursor: String?
     /// Thread shown in the reading pane.
@@ -766,7 +788,7 @@ final class AppModel {
                 // in the list: a moved mail is not marked) to another one.
                 if !auto, readerVisible, selectedThreadId != nil, let shown = autoShown, shown.id == old,
                    Date().timeIntervalSince(shown.since) >= seenDelay,
-                   threads.first(where: { $0.id == old }).map({ $0.unreadCount > 0 }) == true {
+                   thread(old).map({ $0.unreadCount > 0 }) == true {
                     markSeen(old)
                 }
                 if old == stickyThreadId {
@@ -832,7 +854,7 @@ final class AppModel {
 
     // Computed properties: looked up from the ids on each access.
     var selectedFolder: FolderView? { folders.first { $0.id == selectedFolderId } }
-    var selectedThread: ThreadSummary? { threads.first { $0.id == selectedThreadId } }
+    var selectedThread: ThreadSummary? { thread(selectedThreadId) }
 
     /// The open conversation with another private title (`renameThread`):
     /// here, because only this file may set `openThread`.
@@ -1639,7 +1661,7 @@ final class AppModel {
     /// in (twenty per batch, one event each), only those of the mails on
     /// screen cost a reload, and `scheduleRefresh` groups them.
     private func messageDirties(thread t: Int) -> Set<Int>? {
-        let row = threads.first { $0.id == t }
+        let row = thread(t)
         guard row != nil || openThread?.id == t else { return nil }
         // An empty set still reloads the open thread (`dirtyThreads`).
         return row.map { [$0.folderId] } ?? []
@@ -2038,7 +2060,7 @@ final class AppModel {
     /// and `ctrl-d` / `j` stopped at that row for good, however much mail
     /// followed. The cursor is what the keys move, so it is what asks.
     func prefetchIfNearEnd() {
-        let index = threads.firstIndex { $0.id == selectedThreadId }
+        let index = threadIndex(selectedThreadId)
         guard Self.needsNextPage(selected: index, count: threads.count) else { return }
         // Near the end and nothing asked: said in the log, since that is
         // where a list that stops growing can be understood afterwards.
@@ -2202,7 +2224,7 @@ final class AppModel {
     /// the core itself accepts `set_thread_seen`, so a client that asks
     /// explicitly (the CLI) still can.
     func isInQuarantine(_ id: Int) -> Bool {
-        guard let folderId = threads.first(where: { $0.id == id })?.folderId else { return false }
+        guard let folderId = thread(id)?.folderId else { return false }
         return folders.first { $0.id == folderId }?.role == "quarantine"
     }
 
@@ -2223,7 +2245,7 @@ final class AppModel {
     /// itself is marked: opening it is the user's choice.
     func markSelectedSeen() {
         guard let id = selectedThreadId,
-              threads.first(where: { $0.id == id }).map({ $0.unreadCount > 0 }) == true
+              thread(id).map({ $0.unreadCount > 0 }) == true
         else { return }
         // Its leaving no longer needs to mark it (see `selectedThreadId`),
         // and the delay started by the reader appearing is now pointless.
@@ -2413,7 +2435,7 @@ final class AppModel {
     /// the list. With no selection, j selects the first row.
     func selectNext(_ delta: Int) {
         guard !threads.isEmpty else { return }
-        let current = threads.firstIndex { $0.id == selectedThreadId } ?? -1
+        let current = threadIndex(selectedThreadId) ?? -1
         let next = max(0, min(threads.count - 1, current + delta))
         selectedThreadId = threads[next].id
     }

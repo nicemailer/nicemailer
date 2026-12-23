@@ -26,7 +26,7 @@ struct ThreadTableTests {
 
         func show(_ threads: [ThreadSummary], cursor: Int?, marked: Set<Int> = []) {
             host.rootView = AnyView(ThreadTable(
-                threads: threads, cursor: cursor, style: .current(stacked: false, width: 600, pixels: 2),
+                threads: threads, cursor: threads.firstIndex { $0.id == cursor }, style: .current(stacked: false, width: 600, pixels: 2),
                 row: { ThreadRowModel(thread: threads[$0], index: $0, cursor: threads[$0].id == cursor, marked: marked.contains(threads[$0].id)) },
                 click: { self.clicks.append(($0, $1)) }, lastRowShown: { self.ends.append($0.id) }))
             host.layoutSubtreeIfNeeded()
@@ -115,6 +115,58 @@ struct ThreadTableTests {
         h.mouse(.leftMouseUp, row: 6)
         #expect(h.clicks.map(\.0) == [3, 4, 5])
         #expect(h.clicks.map(\.1) == [.none, .command, .shift])
+    }
+
+    /// The screen gets a picture (`picture`), a snapshot of the window the
+    /// drawing itself (`draw`): the scenarios see the second only, so both
+    /// must be the same.
+    @Test(arguments: ["geek", "clean", "regular"])
+    func theScreenShowsWhatASnapshotShows(theme: String) throws {
+        // `drawing` takes a function that cannot fail: what fails is told
+        // to the test inside it.
+        let wanted = try #require(ThemeStore.builtins[theme])
+        ThemeStore.drawing(wanted) {
+            #expect(throws: Never.self) { try comparePictures() }
+        }
+    }
+
+    private func comparePictures() throws {
+        let thread = try Self.thread(1, ["unread_count": 1, "has_attachments": true, "is_flagged": true, "message_count": 3, "tags": ["urgent"]])
+        let style = ThreadListStyle.current(stacked: false, width: 600, pixels: 2)
+        let row = ThreadRowView(frame: CGRect(x: 0, y: 0, width: 600, height: style.rowHeight))
+        row.show(ThreadRowModel(thread: thread, cursor: true), style)
+        let picture = try #require(row.picture())
+        /// The pixels in one format, from the top.
+        func pixels(_ draw: (CGContext) -> Void) throws -> [UInt8] {
+            let context = try #require(CGContext(
+                data: nil, width: picture.width, height: picture.height, bitsPerComponent: 8, bytesPerRow: picture.width * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            draw(context)
+            return Array(UnsafeRawBufferPointer(start: context.data, count: picture.width * picture.height * 4))
+        }
+        let screen = try pixels { $0.draw(picture, in: CGRect(x: 0, y: 0, width: picture.width, height: picture.height)) }
+        let snapshot = try pixels { context in
+            context.translateBy(x: 0, y: CGFloat(picture.height))
+            context.scaleBy(x: 2, y: -2)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+            row.draw(row.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        #expect(screen.contains { $0 != screen[0] })
+        let different = zip(screen, snapshot).filter { abs(Int($0) - Int($1)) > 8 }.count
+        #expect(different < screen.count / 1000)
+    }
+
+    /// Finding a conversation of the list does not depend on its length, and
+    /// follows every change.
+    @Test func theModelFindsAConversationAfterEachChange() throws {
+        let model = AppModel()
+        model.threads = try (1...5).map { try Self.thread($0) }
+        #expect(model.threadIndex(4) == 3)
+        model.threads.removeFirst()
+        #expect(model.threadIndex(4) == 2 && model.threadIndex(1) == nil && model.threadIndex(nil) == nil)
+        #expect(model.thread(5)?.id == 5)
     }
 
     // MARK: What a row shows

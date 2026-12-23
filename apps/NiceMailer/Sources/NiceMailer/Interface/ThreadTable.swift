@@ -15,6 +15,7 @@ import SwiftUI
 /// *coordinator* is the object that lives as long as the view.
 struct ThreadTable: NSViewRepresentable {
     let threads: [ThreadSummary]
+    /// The place of the conversation under the cursor.
     let cursor: Int?
     let style: ThreadListStyle
     /// What the row at `index` shows.
@@ -23,6 +24,9 @@ struct ThreadTable: NSViewRepresentable {
     /// The last conversation loaded came on screen.
     let lastRowShown: (ThreadSummary) -> Void
     @Environment(\.recordsUITargets) private var recordsTargets
+
+    /// The conversation under the cursor.
+    var cursorId: Int? { cursor.flatMap { threads.indices.contains($0) ? threads[$0].id : nil } }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -103,7 +107,7 @@ struct ThreadTable: NSViewRepresentable {
             // The cursor is kept in view when it moves, and when the list
             // is laid out otherwise (another text size, `v` `l`): scrolled
             // only as much as needed. The user's own scrolling stays.
-            if old == nil || old?.cursor != new.cursor || old?.style.rowHeight != new.style.rowHeight { scrollsToCursor = true }
+            if old == nil || old?.cursorId != new.cursorId || old?.style.rowHeight != new.style.rowHeight { scrollsToCursor = true }
             shown()
         }
 
@@ -117,7 +121,7 @@ struct ThreadTable: NSViewRepresentable {
         /// After a change of the rows, of the place or of the size.
         private func shown() {
             guard let list, let clip = table.enclosingScrollView?.contentView, clip.bounds.height > 0 else { return }
-            if scrollsToCursor, let index = list.threads.firstIndex(where: { $0.id == list.cursor }) {
+            if scrollsToCursor, let index = list.cursor, index < list.threads.count {
                 scrollsToCursor = false
                 // The table takes its new height before it scrolls in it.
                 table.tile()
@@ -276,13 +280,57 @@ final class ThreadRowView: NSTableRowView, NSViewToolTipOwner {
         needsDisplay = true
     }
 
+    /// The row gives its layer a picture instead of drawing in it.
+    ///
+    /// AppKit note: a view drawn by `draw(_:)` is recorded as a list of
+    /// commands, then played in a bitmap of 16 bits per color. Half a page
+    /// is some twenty rows: painting each once, in the 8 bits the colors of
+    /// a theme have, is what lets it fit in a frame.
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        guard let layer else { return }
+        layer.contentsScale = scale
+        layer.contents = picture()
+    }
+
+    private var scale: CGFloat { window?.backingScaleFactor ?? style?.pixels ?? 2 }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsDisplay = true
+    }
+
+    /// What the screen shows of the row.
+    func picture() -> CGImage? {
+        // In the colors of the screen, so that macOS has nothing to convert.
+        guard let space = window?.colorSpace?.cgColorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: Int((bounds.width * scale).rounded(.up)), height: Int((bounds.height * scale).rounded(.up)),
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        // From the top down, as the view.
+        context.translateBy(x: 0, y: CGFloat(context.height))
+        context.scaleBy(x: scale, y: -scale)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+        paint(context)
+        return context.makeImage()
+    }
+
+    /// For what is not a screen: a snapshot of the window, a print.
     override func draw(_ dirtyRect: NSRect) {
-        guard let model, let style, let context = NSGraphicsContext.current?.cgContext else { return }
+        if let context = NSGraphicsContext.current?.cgContext { paint(context) }
+    }
+
+    private func paint(_ context: CGContext) {
+        guard let model, let style else { return }
         if style.zebra, model.index % 2 == 1 {
-            NSColor(Palette.statusBar).resolved.withAlphaComponent(0.45).setFill()
+            style.color(.zebra).setFill()
             bounds.fill(using: .sourceOver)
         }
-        let fill = model.cursor ? NSColor(Palette.cursor) : model.marked ? NSColor(Palette.marked)
+        let fill = model.cursor ? style.color(.cursor) : model.marked ? style.color(.marked)
             : style.accountColorStyle == .background ? model.accountColor : nil
         if let fill {
             fill.setFill()
@@ -320,20 +368,10 @@ final class ThreadRowView: NSTableRowView, NSViewToolTipOwner {
 
     private func color(of item: ThreadRowItem, _ model: ThreadRowModel, _ style: ThreadListStyle) -> NSColor {
         if model.cursor, style.strongSelection, !item.keepsInk {
-            let color = NSColor(Palette.selectionText).resolved
-            return item.faint ? color.withAlphaComponent(color.alphaComponent * 0.8) : color
+            return style.color(item.faint ? .fainterSelection : .selection)
         }
-        let color = switch item.ink {
-        case .text: NSColor(Palette.text)
-        case .muted: NSColor(Palette.muted)
-        case .unread: NSColor(Palette.unread)
-        case .accent: NSColor(Palette.accentText)
-        case .error: NSColor(Palette.error)
-        case .flag: NSColor(Palette.flag)
-        case .markedBar: NSColor(Palette.markedBar)
-        case .account: model.accountColor ?? NSColor(Palette.text)
-        }
-        return color.resolved
+        if item.ink == .account, let color = model.accountColor { return color }
+        return style.color(.ink(item.ink))
     }
 
     // MARK: VoiceOver
@@ -346,11 +384,4 @@ final class ThreadRowView: NSTableRowView, NSViewToolTipOwner {
         table.clicked?(table.row(for: self), .none)
         return true
     }
-}
-
-private extension NSColor {
-    /// The color in the appearance being drawn. The theme's colors choose
-    /// between light and dark each time they are used; a copy with another
-    /// alpha, or a key of a cache, needs the one in effect.
-    var resolved: NSColor { NSColor(cgColor: cgColor) ?? self }
 }

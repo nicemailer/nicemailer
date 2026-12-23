@@ -2001,7 +2001,7 @@ private struct ThreadRows: View {
         GeometryReader { geo in
             let style = ThreadListStyle.current(stacked: stacked, width: geo.size.width, pixels: displayScale)
             ThreadTable(
-                threads: model.threads, cursor: model.selectedThreadId, style: style, row: rows(),
+                threads: model.threads, cursor: model.threadIndex(model.selectedThreadId), style: style, row: rows(),
                 // Click, ⌘-click, ⇧-click (`clickThread`).
                 click: { controller.clickThread($0, $1) },
                 lastRowShown: { last in Task { await model.loadMoreIfNeeded(after: last) } })
@@ -2635,7 +2635,7 @@ struct ReaderColumn: View {
             trackingPixels: model.trackingPixels,
             unsubscribedAt: offer?.senderUnsubscribedAt,
             unsubscribeOffered: offer != nil && offer?.senderUnsubscribedAt == nil,
-            flagged: model.threads.first(where: { $0.id == model.openThread?.id })?.isFlagged,
+            flagged: model.thread(model.openThread?.id)?.isFlagged,
             hasHtml: model.latestReceived?.bodyHtml != nil,
             imagesOffered: model.imagesOffered,
             quarantine: model.currentRole == "quarantine",
@@ -2765,7 +2765,7 @@ struct ReaderColumn: View {
                 // The flag of the mail shown, on or off (`ui.md`, "Boutons de
                 // l'en-tête"): filled and orange while flagged; a click flags
                 // or unflags this mail alone, whatever rows are marked.
-                if let thread = model.threads.first(where: { $0.id == model.openThread?.id }) {
+                if let thread = model.thread(model.openThread?.id) {
                     let key = controller.keyLabel(.mailToggleFlag)
                     let flagged = thread.isFlagged
                     FramedButton(help: flagged ? L("Remove the flag of this mail (%@)", key) : L("Flag this mail (%@)", key),

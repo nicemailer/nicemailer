@@ -114,6 +114,39 @@ final class ThreadListStyle {
     }
     private static var lineHeights: [String: CGFloat] = [:]
 
+    // MARK: Colors
+
+    /// The colors of the theme as they are in the appearance being drawn
+    /// (light or dark), looked up once: the theme's own choose at each use.
+    private var colors: [ColorKey: NSColor] = [:]
+    enum ColorKey: Hashable { case ink(ThreadRowItem.Ink), selection, fainterSelection, cursor, marked, zebra }
+    private var colorsAppearance: NSAppearance.Name?
+
+    func color(_ key: ColorKey) -> NSColor {
+        let appearance = NSAppearance.currentDrawing().name
+        if appearance != colorsAppearance {
+            colors = [:]
+            colorsAppearance = appearance
+        }
+        if let found = colors[key] { return found }
+        let color = switch key {
+        case .ink(.text), .ink(.account): NSColor(Palette.text).resolved
+        case .ink(.muted): NSColor(Palette.muted).resolved
+        case .ink(.unread): NSColor(Palette.unread).resolved
+        case .ink(.accent): NSColor(Palette.accentText).resolved
+        case .ink(.error): NSColor(Palette.error).resolved
+        case .ink(.flag): NSColor(Palette.flag).resolved
+        case .ink(.markedBar): NSColor(Palette.markedBar).resolved
+        case .selection: NSColor(Palette.selectionText).resolved
+        case .fainterSelection: self.color(.selection).withAlphaComponent(self.color(.selection).alphaComponent * 0.8)
+        case .cursor: NSColor(Palette.cursor).resolved
+        case .marked: NSColor(Palette.marked).resolved
+        case .zebra: NSColor(Palette.statusBar).resolved.withAlphaComponent(0.45)
+        }
+        colors[key] = color
+        return color
+    }
+
     // MARK: Measured texts
 
     /// A text ready to draw, on one line. It takes its color from the
@@ -585,4 +618,11 @@ enum ThreadSymbols {
     static func size(_ name: String, _ size: CGFloat, _ weight: NSFont.Weight) -> CGSize {
         image(name, size, weight, color: nil)?.size ?? .zero
     }
+}
+
+private extension NSColor {
+    /// The color in the appearance being drawn. The theme's colors choose
+    /// between light and dark each time they are used; a copy with another
+    /// alpha, or a key of a cache, needs the one in effect.
+    var resolved: NSColor { NSColor(cgColor: cgColor) ?? self }
 }
