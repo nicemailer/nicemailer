@@ -30,6 +30,21 @@ key d
 expect selected > 6000
 key cmd-up
 expect selected = 0
+# Marks from the cursor to the last mail, those not loaded included, then
+# to the first one: the whole list.
+key j
+key shift-cmd-down
+expect selected > 6000
+expect marked_count > 6000
+expect rows_shown > 10
+snap list-ends-marked
+key shift-cmd-up
+expect selected = 0
+expect marked_count > 6000
+key esc
+expect marked_count = 0
+key ctrl-U
+expect thread_count < 200
 # In a folder read whole, both ways at once.
 key ;
 key i
@@ -46,8 +61,11 @@ expect files_count > 0
 key ctrl-D
 expect files_index > 0
 snap list-ends-files
-key cmd-up
+key shift-cmd-up
 expect files_index = 0
+expect files_marked_count > 1
+key esc
+expect files_marked_count = 0
 key esc
 # Contacts, more than one page.
 key ;

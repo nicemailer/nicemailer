@@ -143,7 +143,7 @@ extension InterfaceController {
                     // The marks of the rows still in the list stay (the
                     // return from a mail opened with `o` keeps them,
                     // section 7).
-                    filesMarked = filesMarked.filter { id in items.contains { $0.attachmentId == id } }
+                    if !filesMarked.isEmpty { filesMarked.formIntersection(items.map(\.attachmentId)) }
                 }
             }
             filesIndex = max(0, min(filesIndex, max(0, files.count - 1)))
@@ -283,6 +283,14 @@ extension InterfaceController {
         guard let row = filesCurrent else { return }
         filesMarked.insert(row.attachmentId)
         moveFilesCursor(delta)
+    }
+
+    /// ⇧⌘↑ and ⇧⌘↓: mark every row from the cursor to `index`, and go
+    /// there (section 6). The marks add up, as with J / K.
+    func markFiles(to index: Int) {
+        guard files.indices.contains(index), files.indices.contains(filesIndex) else { return }
+        filesMarked.formUnion(files[min(index, filesIndex)...max(index, filesIndex)].map(\.attachmentId))
+        moveFilesCursor(index - filesIndex)
     }
 
     /// A click: select the row and clear the marks; ⌘-click toggles the

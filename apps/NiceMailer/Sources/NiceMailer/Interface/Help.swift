@@ -111,6 +111,7 @@ enum Help {
             (L("Select"), [
                 line([.listMarkDown, .listMarkUp], L("mark and move (multiple selection)"), arrows: .no),
                 line([.listMarkDown, .listMarkUp], L("the same, with the arrows"), arrows: .only),
+                line([.listMarkToFirst, .listMarkToLast], L("mark to the first / last mail")),
                 line([.listMarkAll], L("mark every mail of the list")),
             ]),
             (L("Act on mails"), [
@@ -156,6 +157,7 @@ enum Help {
                 line([.filesFilterName], L("filter on the file name")),
                 line([.pickerAttributes], L("filter by attributes")),
                 line([.filesMarkDown, .filesMarkUp], L("mark and move"), arrows: .no),
+                line([.filesMarkToFirst, .filesMarkToLast], L("mark to the first / last file")),
                 line([.menuView], L("sort by a column"), suffix: "…"),
                 line([.menuSave], L("save"), suffix: "…"),
             ]))

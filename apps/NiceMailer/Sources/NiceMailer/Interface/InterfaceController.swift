@@ -531,6 +531,9 @@ final class InterfaceController {
     /// The reading of the rest of the screen's list, while its cursor waits
     /// to go to the last row (`goToLastRow`).
     @ObservationIgnored private var screenEnd: Task<Void, Never>?
+    /// Whether the files on the way are marked once there; the last key
+    /// pressed during the wait decides.
+    @ObservationIgnored private var marksToScreenEnd = false
     /// The latest read of the history from its top: the answer of an earlier
     /// one, overtaken by `u`, is dropped.
     private var historyRequest = 0
@@ -1067,7 +1070,7 @@ final class InterfaceController {
         let action = keymap.action(key, in: chain)
         // Any other key stops the way to the end of a list; Escape does
         // only that.
-        if action != .listLast, action != .screenLast {
+        if action != .listLast, action != .listMarkToLast, action != .screenLast, action != .filesMarkToLast {
             let stopped = model.cancelListEnd() || cancelScreenEnd()
             if stopped, event.keyCode == KeyCode.escape { return true }
         }
@@ -1239,6 +1242,8 @@ final class InterfaceController {
         case .listUp: moveCursor(-1)
         case .listMarkDown: model.markAndMove(1)
         case .listMarkUp: model.markAndMove(-1)
+        case .listMarkToFirst: model.markToFirst()
+        case .listMarkToLast: model.markToLast()
         case .listMarkAll:
             // Every mail of the list as shown now (the rows loaded so far,
             // as far as one can scroll), for a grouped action (`ui.md`,
@@ -1415,6 +1420,10 @@ final class InterfaceController {
             if screen == .files { markFilesAndMove(1) } else { return false }
         case .filesMarkUp:
             if screen == .files { markFilesAndMove(-1) } else { return false }
+        case .filesMarkToFirst:
+            if screen == .files { markFiles(to: 0) } else { return false }
+        case .filesMarkToLast:
+            if screen == .files { goToLastRow(marking: true) } else { return false }
         // The sorts of Files, rows of `v` on that screen only; bound to a
         // key elsewhere (`keymap.toml`), they do nothing and let the key go.
         case .filesSortDate, .filesSortName, .filesSortSender, .filesSortSize, .filesSortKind:
@@ -4498,14 +4507,20 @@ final class InterfaceController {
 
     /// The last row of the screen's list, the real one, as in the mail list
     /// (`AppModel.selectLast`): what is not loaded yet is read first, and
-    /// any other key stops the wait.
-    private func goToLastRow() {
+    /// any other key stops the wait. `marking`: the rows from the cursor to
+    /// it are marked, on Files, the only screen with marks.
+    private func goToLastRow(marking: Bool = false) {
+        marksToScreenEnd = marking
+        let arrive = { [self] in
+            let last = screenCount - 1
+            if marksToScreenEnd, screen == .files { markFiles(to: last) } else { moveScreenCursor(to: last) }
+        }
         if screenEnd != nil {
             model.flash = L("Loading the list to its end…")
             return
         }
         guard moreScreenRows else {
-            moveScreenCursor(to: screenCount - 1)
+            arrive()
             return
         }
         let current = screen
@@ -4527,7 +4542,7 @@ final class InterfaceController {
             model.flash = nil
             // Elsewhere meanwhile, by a click: the cursor stays there.
             guard screen == current, screenIndex == from else { return }
-            moveScreenCursor(to: screenCount - 1)
+            arrive()
         }
     }
 

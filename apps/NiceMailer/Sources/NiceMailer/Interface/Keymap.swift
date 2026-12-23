@@ -89,6 +89,8 @@ enum KeyAction: String, CaseIterable {
     case listMarkDown = "list.mark_down"
     case listMarkUp = "list.mark_up"
     case listMarkAll = "list.mark_all"
+    case listMarkToFirst = "list.mark_to_first"
+    case listMarkToLast = "list.mark_to_last"
     case listHalfPageDown = "list.half_page_down"
     case listHalfPageUp = "list.half_page_up"
     case listFirst = "list.first"
@@ -175,6 +177,8 @@ enum KeyAction: String, CaseIterable {
     case filesFilterName = "files.filter_name"
     case filesMarkDown = "files.mark_down"
     case filesMarkUp = "files.mark_up"
+    case filesMarkToFirst = "files.mark_to_first"
+    case filesMarkToLast = "files.mark_to_last"
     case filesSortDate = "files.sort_date"
     case filesSortName = "files.sort_name"
     case filesSortSender = "files.sort_sender"
@@ -357,6 +361,8 @@ enum KeyAction: String, CaseIterable {
         case .filesFilterName: return L("filter on the file name")
         case .filesMarkDown: return L("mark and move down")
         case .filesMarkUp: return L("mark and move up")
+        case .filesMarkToFirst: return L("mark to the first file")
+        case .filesMarkToLast: return L("mark to the last file")
         case .filesSortDate: return L("Date")
         case .filesSortName: return L("Name")
         case .filesSortSender: return L("From / To")
@@ -369,6 +375,8 @@ enum KeyAction: String, CaseIterable {
         case .listMarkDown: return L("mark and move down")
         case .listMarkUp: return L("mark and move up")
         case .listMarkAll: return L("mark every mail of the list")
+        case .listMarkToFirst: return L("mark to the first mail")
+        case .listMarkToLast: return L("mark to the last mail")
         case .listHalfPageDown: return L("half a page down in the list")
         case .listHalfPageUp: return L("half a page up in the list")
         case .listFirst: return L("first mail of the list")

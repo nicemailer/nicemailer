@@ -46,6 +46,8 @@ struct InterfaceControllerTests {
         case "up": chars = "\u{F700}"; code = KeyCode.up
         case "shift-down": chars = "\u{F701}"; code = KeyCode.down; mods = .shift
         case "cmd-ret": chars = "\r"; code = KeyCode.returnKey; mods = .command
+        case "shift-cmd-up": chars = "\u{F700}"; code = KeyCode.up; mods = [.function, .shift, .command]
+        case "shift-cmd-down": chars = "\u{F701}"; code = KeyCode.down; mods = [.function, .shift, .command]
         case "ctrl-cmd-f": chars = "\u{6}"; code = 3; mods = [.control, .command]
         case "shift-up": chars = "\u{F700}"; code = KeyCode.up; mods = .shift
         case "left": chars = "\u{F702}"; code = KeyCode.left; mods = .function
@@ -123,6 +125,23 @@ struct InterfaceControllerTests {
         press("cmd-up")
         #expect(selectedIndex == 0)
         #expect(model.marked.isEmpty, "Shift marks nothing here")
+    }
+
+    /// ⇧⌘↓ and ⇧⌘↑ mark from the cursor to the end they go to; one then the
+    /// other mark the whole list.
+    @Test func marksGoToTheFirstAndTheLastMail() {
+        press("j"); press("j")
+        press("shift-cmd-down")
+        #expect(selectedIndex == 7)
+        #expect(model.marked == Set(model.threads[2...].map(\.id)))
+        press("esc")
+        #expect(model.marked.isEmpty)
+        press("k")
+        press("shift-cmd-up")
+        #expect(selectedIndex == 0)
+        #expect(model.marked == Set(model.threads[...6].map(\.id)))
+        press("shift-cmd-down")
+        #expect(model.marked == Set(model.threads.map(\.id)))
     }
 
     /// While the end of a long list is read, Escape only stops that, and any

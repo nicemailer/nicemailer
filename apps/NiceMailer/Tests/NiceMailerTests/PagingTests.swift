@@ -133,6 +133,36 @@ struct PagingTests {
         #expect(core.calls("list_threads").count == calls)
     }
 
+    /// ⇧⌘↓: the mails not loaded yet are marked too, once all are there.
+    @Test func marksGoToTheEndOfTheList() async {
+        core.delays["list_threads"] = .milliseconds(20)
+        model.selectNext(9)
+        model.markToLast()
+        #expect(model.marked.isEmpty, "nothing marked while the rows are read")
+        #expect(await eventually { model.selectedThreadId == 300 })
+        #expect(model.marked == Set(10...300))
+        #expect(model.targetThreads.count == 291)
+        // A refresh keeps the marks.
+        await model.reloadThreads(keepDepth: true)
+        #expect(model.marked == Set(10...300))
+        model.markToFirst()
+        #expect(model.selectedThreadId == 1 && model.marked == Set(1...300))
+    }
+
+    /// Stopped on the way, it marks nothing; of two keys pressed during the
+    /// wait, the last one decides.
+    @Test func theLastKeyDecidesWhetherTheWayIsMarked() async {
+        core.delays["list_threads"] = .milliseconds(50)
+        model.markToLast()
+        #expect(model.cancelListEnd())
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(model.marked.isEmpty && model.selectedThreadId == 1)
+        model.markToLast()
+        model.selectLast()
+        #expect(await eventually { model.selectedThreadId == 300 })
+        #expect(model.marked.isEmpty)
+    }
+
     /// A list long to read says so; a key held does not start again.
     @Test func aLongWayToTheEndSaysSo() async {
         core.delays["list_threads"] = .milliseconds(400)

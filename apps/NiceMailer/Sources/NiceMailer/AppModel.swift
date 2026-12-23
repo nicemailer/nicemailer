@@ -1980,7 +1980,10 @@ final class AppModel {
     /// list does not. The one exception is a search result opened in an old
     /// part of a folder, not in the pages loaded yet (`keepSelection`).
     private func selectFirstIfNeeded(previous: [ThreadSummary] = []) {
-        marked = marked.filter { id in threads.contains { $0.id == id } }
+        // Through a set: tens of thousands of mails may be marked at once
+        // (`markToLast`), and looking for each in the list would take
+        // billions of steps.
+        if !marked.isEmpty { marked.formIntersection(threads.map(\.id)) }
         if let keep = keepSelection {
             keepSelection = nil
             selectedThreadId = keep
@@ -2197,6 +2200,9 @@ final class AppModel {
     /// The reading of the rest of the list, while the cursor waits to go to
     /// its last mail (`selectLast`).
     @ObservationIgnored private var listEnd: Task<Void, Never>?
+    /// Whether the mails on the way are marked once there (`markToLast`).
+    /// The last key pressed during the wait decides.
+    @ObservationIgnored private var marksToListEnd = false
     /// The conversations the core said changed meanwhile: they may be among
     /// the rows already read and not listed yet.
     @ObservationIgnored private var changedBeforeListEnd: Set<Int> = []
@@ -2242,13 +2248,39 @@ final class AppModel {
     ///
     /// Any other key or a click stops the wait (`cancelListEnd`).
     func selectLast() {
+        goToListEnd(marking: false)
+    }
+
+    /// Marks every mail from the cursor to the first one, and goes there
+    /// (cmd-shift-up). The marks add up, as with J / K: this key then
+    /// `markToLast` marks the whole list, wherever the cursor was.
+    func markToFirst() {
+        guard let first = threads.first else { return }
+        markFromCursor(to: 0)
+        selectedThreadId = first.id
+    }
+
+    /// Marks every mail from the cursor to the last one of the list, the
+    /// real one as for `selectLast`, and goes there (cmd-shift-down).
+    func markToLast() {
+        goToListEnd(marking: true)
+    }
+
+    private func markFromCursor(to end: Int) {
+        guard let cursor = threads.firstIndex(where: { $0.id == selectedThreadId }) else { return }
+        marked.formUnion(threads[min(cursor, end)...max(cursor, end)].map(\.id))
+    }
+
+    private func goToListEnd(marking: Bool) {
         guard !threads.isEmpty else { return }
+        marksToListEnd = marking
         if listEnd != nil {
             // The key repeats while it is held: the wait goes on.
             flash = L("Loading the list to its end…")
             return
         }
         guard let start = nextCursor else {
+            if marking { markFromCursor(to: threads.count - 1) }
             selectedThreadId = threads.last?.id
             return
         }
@@ -2332,6 +2364,7 @@ final class AppModel {
         threads += rest.filter { !listed.contains($0.id) }
         nextCursor = nil
         Self.listLog.info("read to the end of the list: \(self.threads.count) rows")
+        if marksToListEnd { markFromCursor(to: threads.count - 1) }
         selectedThreadId = threads.last?.id
         // What changed while the rows were being read.
         if wholeReloadCount != reloads {

@@ -17,6 +17,7 @@ How to write it:
 ### Added
 
 - **Mail list, Files, contacts, history:** `ctrl-shift-u` or ⌘↑ goes to the first row of the list, `ctrl-shift-d` or ⌘↓ to the last one, even in a list not loaded to its end.
+- **Mail list, Files:** ⇧⌘↑ selects from the cursor to the first row, ⇧⌘↓ to the last one; one after the other, they select the whole list.
 
 ### Changed
 

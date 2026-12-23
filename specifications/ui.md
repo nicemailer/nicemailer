@@ -172,6 +172,7 @@ Questions ouvertes :
   - Le thème donne la présentation de départ (`list_layout` de `[window]`, `themes.md` : en colonnes dans geek, sur trois lignes dans clean et regular). Une fois choisie avec `v` `l`, elle est retenue par l'app, comme le nombre de colonnes, et vaut pour tous les dossiers, tous les écrans de mails et tous les thèmes.
   - Chaque présentation garde sa propre largeur de liste : un tiers de la fenêtre en colonnes, un quart sur trois lignes, jusqu'à ce que l'utilisateur déplace le séparateur ; la largeur qu'il donne est retenue pour cette présentation seulement. Trois lignes par mail sont faites pour une liste étroite, où les colonnes n'auraient plus la place du sujet.
 - ⌘A marque tous les mails de la liste telle qu'affichée (les lignes chargées jusqu'ici), pour une action groupée ; la barre de statut dit combien ; Échap les démarque. Seulement sur l'écran des mails, sans panneau ouvert.
+- ⇧⌘↓ marque du curseur jusqu'au dernier mail de la liste, ⇧⌘↑ jusqu'au premier, et le curseur y va, comme Maj avec un déplacement sur macOS. Le dernier mail est le vrai dernier, comme pour ⌘↓ : la suite est lue d'abord, et une autre touche arrête l'attente sans rien marquer. Les marques s'ajoutent, comme avec `J` et `K` : ⇧⌘↑ puis ⇧⌘↓ marquent toute la liste, même ce qui n'était pas chargé, ce que ⌘A ne fait pas. De même sur l'écran Fichiers.
 
 #### Actions groupées
 

@@ -34,6 +34,8 @@
     "list.mark_down",
     "list.mark_up",
     "list.mark_all",
+    "list.mark_to_first",
+    "list.mark_to_last",
     "list.half_page_down",
     "list.half_page_up",
     "list.first",
@@ -120,6 +122,8 @@
     "files.filter_name",
     "files.mark_down",
     "files.mark_up",
+    "files.mark_to_first",
+    "files.mark_to_last",
     "files.sort_date",
     "files.sort_name",
     "files.sort_sender",
@@ -371,6 +375,14 @@
         "key": "shift-up"
       },
       {
+        "action": "files.mark_to_first",
+        "key": "cmd-shift-up"
+      },
+      {
+        "action": "files.mark_to_last",
+        "key": "cmd-shift-down"
+      },
+      {
         "action": "menu.view",
         "key": "v"
       },
@@ -493,6 +505,14 @@
       {
         "action": "list.mark_all",
         "key": "cmd-a"
+      },
+      {
+        "action": "list.mark_to_first",
+        "key": "cmd-shift-up"
+      },
+      {
+        "action": "list.mark_to_last",
+        "key": "cmd-shift-down"
       },
       {
         "action": "list.half_page_down",
