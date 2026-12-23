@@ -85,7 +85,8 @@ Avec 100 000 lignes, GPUI ne change pas ; Rune passe à 2,0 (`j`) et 5,5 (`ctrl-
 
 ### 4.5 Les tests d'interface
 
-- Les 129 scénarios passent en **171 s** à 6 en parallèle. 5 échouent alors, et réussissent rejoués seuls : `files-mouse`, `menu-hover`, `textsize`, `textsize-config`, `themes-regular`.
+- Les 129 scénarios passent en **171 s** à 6 en parallèle, avec 5 échecs. Le parallélisme n'explique que deux d'entre eux : `textsize` et `textsize-config` partageaient un même fichier de préférences. Les trois autres (`files-mouse`, `menu-hover`, `themes-regular`) échouent quand le pointeur du Mac est masqué (écran verrouillé, frappe en cours) : SwiftUI ignore alors le survol, même pour un scénario joué seul.
+- **Suite donnée** (branche `perf/native-list`) : ces causes sont corrigées, les 129 scénarios passent en 90 à 100 s. La liste est devenue une `NSTableView` : lecteur ouvert, 1 500 conversations, médianes de `j` 8,5 → 4 ms et de `ctrl-d` 46 → 6,5 ms. L'essentiel du gain attendu d'un changement de framework est donc obtenu sans quitter Swift.
 - Le lanceur dort 60 ms après chaque commande : environ 7 min 30 cumulées pour 7 553 commandes.
 - La lenteur vient donc du lanceur, pas de Swift : **ce n'est pas un argument pour migrer**.
 
