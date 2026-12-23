@@ -38,7 +38,8 @@ build: editor
 # Every test that runs without a window: Rust (core), Python scripts and
 # Swift unit tests.
 test: editor editor-test
-	cargo test
+	# cargo test, several test programs at a time: CARGO_TEST_JOBS=1 for one.
+	scripts/cargo_test.py
 	# The signature checks again as a strict (release) build compiles them:
 	# fail-closed without a team, an unsigned peer refused (crates/nm-signing).
 	cargo test --release -q -p nm-signing
